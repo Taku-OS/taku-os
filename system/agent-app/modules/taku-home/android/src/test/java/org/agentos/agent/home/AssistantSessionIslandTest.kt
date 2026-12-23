@@ -106,6 +106,31 @@ class AssistantSessionIslandTest {
     assertEquals("Answer", state.turn?.reply)
   }
 
+  @Test fun aTurnThatStartsWithNothingOnScreenShowsTheCapsuleAndThenOpensItsAnswerOnce() {
+    showReply()
+    session.onChatVoiceFocus("chat")
+    session.onChatVoiceFocus(null)
+    assertEquals(IslandMode.Hidden, state.island)
+    // Someone else (the chat earlier, Taku Live, a schedule) starts the agent in this conversation.
+    snapshot(2, "inProgress", "new")
+    await { state.island == IslandMode.Collapsed }
+    assertTrue(state.working)
+    assertEquals("new", state.handoff?.turnId)
+    snapshot(3, id = "new", answer = "Done")
+    await { state.revealPending }
+    assertEquals(IslandMode.Expanded, state.island)
+    assertEquals("Done", state.turn?.reply)
+  }
+
+  @Test fun aRunningTurnTheChatTookBackStaysOffTheIslandUntilItIsHandedOffAgain() {
+    showReply("inProgress")
+    assertTrue(session.reclaim("chat"))
+    snapshot(2, "inProgress")
+    assertEquals(IslandMode.Hidden, state.island)
+    session.handoff("chat", "last", "job")
+    await { state.island == IslandMode.Collapsed }
+  }
+
   @Test fun onlyTheMatchingChatConsumesTheResult() {
     showReply()
     session.onChatVoiceFocus("another")

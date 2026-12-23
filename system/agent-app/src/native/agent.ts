@@ -25,7 +25,7 @@ type AgentNativeModule = {
   setSecureScreen(enabled: boolean): Promise<void>;
   submitSecret(fieldId: string, action: string, params: string): Promise<string>;
   submitSecretFields(fields: Record<string, string>, action: string, params: string): Promise<string>;
-  collapseToIsland(threadId: string): Promise<void>;
+  collapseToIsland(threadId: string, reveal: boolean): Promise<void>;
   showKeyboard(): Promise<void>;
   checkWebApp(project: string, revision: string): Promise<boolean>;
   openWebApp(project: string, revision: string): Promise<boolean>;
@@ -177,7 +177,8 @@ export function holdSecureScreen(): () => void {
 export const showKeyboard = () => nativeModule?.showKeyboard() ?? Promise.resolve();
 
 /** Collapse (2-1 → 1-1): the home Dynamic Island takes over [threadId] and Home comes forward. */
-export const collapseToIsland = (threadId: string) => requireAgentNative().collapseToIsland(threadId);
+/** [reveal]: the island opens on this thread; false only brings Home forward. */
+export const collapseToIsland = (threadId: string, reveal: boolean) => requireAgentNative().collapseToIsland(threadId, reveal);
 export const onOpenConversation = (listener: () => void): {remove(): void} =>
   nativeModule?.addListener('onOpenConversation', listener) ?? {remove() {}};
 export const onOpenThread = (listener: (threadId: string, target: PanelTarget | null, problem?: AgentGatewayError) => void) =>

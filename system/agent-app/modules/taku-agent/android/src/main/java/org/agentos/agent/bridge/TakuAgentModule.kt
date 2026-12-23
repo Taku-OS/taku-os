@@ -829,14 +829,18 @@ class TakuAgentModule : Module() {
     }.runOnQueue(Queues.MAIN)
 
     // Collapse (2-1 → 1-1): the home island takes over this thread, then Home comes forward.
-    AsyncFunction("collapseToIsland") { threadId: String ->
+    // With reveal=false (nothing running: the user has just read all there is) only Home comes
+    // forward, so the island does not open on a reply the user has already seen.
+    AsyncFunction("collapseToIsland") { threadId: String, reveal: Boolean ->
       val activity = conversationActivity() ?: throw IOException("Agent UI is not ready")
-      val response = activity.contentResolver.call(
-        Uri.parse("content://org.agentos.agent.home-assistant"), "assistant/resume",
-        JSONObject().put("threadId", threadId).put("home", false).toString(), null,
-      ) ?: throw IOException("Taku Home is unavailable")
-      val result = JSONObject(response.getString("result") ?: "{}")
-      if (!result.optBoolean("ok")) throw IOException(result.optString("code", "HOME_UNAVAILABLE"))
+      if (reveal) {
+        val response = activity.contentResolver.call(
+          Uri.parse("content://org.agentos.agent.home-assistant"), "assistant/resume",
+          JSONObject().put("threadId", threadId).put("home", false).toString(), null,
+        ) ?: throw IOException("Taku Home is unavailable")
+        val result = JSONObject(response.getString("result") ?: "{}")
+        if (!result.optBoolean("ok")) throw IOException(result.optString("code", "HOME_UNAVAILABLE"))
+      }
       activity.startActivity(Intent().setClassName(activity.packageName, "org.agentos.agent.home.HomeActivity"))
       Unit
     }.runOnQueue(Queues.MAIN)

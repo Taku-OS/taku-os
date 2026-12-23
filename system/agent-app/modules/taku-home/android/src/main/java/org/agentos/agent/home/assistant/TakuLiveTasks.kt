@@ -35,11 +35,16 @@ internal class TakuLiveTasks internal constructor(
   private val title: String,
   main: CoroutineDispatcher,
   private val worker: CoroutineDispatcher,
+  /** A request reached the agent in conversation `thread` as task `taskId` (null: taken into its running turn). */
+  private val onDelivered: (thread: String, taskId: String?) -> Unit = { _, _ -> },
   onUpdate: (Update) -> Unit,
 ) {
+  // The island follows the task like one the chat left running: its capsule while the agent works,
+  // its card when there is an answer or a question, also after the voice session has ended.
   constructor(context: Context, onUpdate: (Update) -> Unit) : this(
     { action, params -> AgentGateway(context.applicationContext.contentResolver).call(action, params) },
-    PreferenceConversation(context.applicationContext), title(context), Dispatchers.Main, Dispatchers.IO, onUpdate,
+    PreferenceConversation(context.applicationContext), title(context), Dispatchers.Main, Dispatchers.IO,
+    { thread, taskId -> AssistantSession.get(context.applicationContext).followLiveTask(thread, taskId) }, onUpdate,
   )
 
   /** [final]: nothing more follows for the requests the text names. */
@@ -109,11 +114,13 @@ internal class TakuLiveTasks internal constructor(
           val delivered = withContext(worker) { deliver(request, unfinished) }
           if (!closed) when (delivered) {
             is Task -> {
+              onDelivered(delivered.thread, delivered.id)
               open += delivered
               asked.clear() // A question that is still open holds this task back too: say so once more.
               follow()
             }
             is Joined -> {
+              onDelivered(delivered.thread, null)
               // The running turn belongs to the oldest open task of the conversation, if it is one of these.
               val running = open.firstOrNull { it.thread == delivered.thread }
               if (running != null) running.requests += request
@@ -190,7 +197,20 @@ internal class TakuLiveTasks internal constructor(
       throw Refused("It is not signed in to Gemini. The user has to sign in under Taku AI, Accounts and model services, and then ask again.")
   }
 
+  /**
+   * TAKU's conversation (gateway `readMainThread`), or null when it has none or cannot be read. What is asked by voice
+   * belongs there: it is the one conversation that keeps the assistant's memory of the user, and the one the island
+   * follows. Its name is TAKU's own and is never set from here.
+   */
+  private fun mainConversation(): String? {
+    val result = try { call("readMainThread", JSONObject()) } catch (_: Exception) { return null }
+    if (result.isNull("threadId")) return null
+    return result.optString("threadId").takeIf { it.isNotEmpty() && it != "null" }
+  }
+
   private fun findOrCreate(): String {
+    mainConversation()?.let { shownTitle = MAIN_TITLE; return it }
+    // No TAKU conversation yet: the standing voice-task conversation, as before.
     val saved = conversation.id
     if (saved != null) {
       // Archived and deleted conversations leave the list. A failed read throws: it must not look like a deletion.
@@ -409,6 +429,7 @@ internal class TakuLiveTasks internal constructor(
     const val MAX_PROMPT = 8_000
     const val MAX_ANSWER = 1_500
     private const val MAX_SENDING = 8
+    private const val MAIN_TITLE = "TAKU"
     private const val MAX_UNFINISHED = 5
     private const val POLL_MS = 2_000L
     private const val BUSY_RETRY_MS = 300L

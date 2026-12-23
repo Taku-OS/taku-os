@@ -69,6 +69,8 @@ export interface MessageBlock {
   activity: Activity[];
   /** Present only when the reply has reasoning to show: its text, its live state or its duration. */
   thinking?: Thinking;
+  /** The newest progress message ("Checking now.") that is not part of the answer; shown only as work detail. */
+  progress?: string;
   status: ItemStatus;
   active: boolean;
   /** Taku's emoji reaction on a user message (Jev's choice, Figma 297:433); absent when none. */
@@ -449,10 +451,13 @@ export function projectSession(value: unknown): SessionView {
         const text = string(item.text);
         if (text) parts.push({id: `${turnId}/${label(item.id) || `part-${index}`}`, text, active: false});
       }
+      const progressItem = (lastProgress as {item: Json; index: number} | null)?.item;
+      const progressText = progressItem ? string(progressItem.text).trim() : '';
+      const progress = progressText && !parts.some(part => part.text === string(progressItem?.text)) ? progressText : '';
       const primary = parts.find(part => part.card?.kind === 'primary')?.card;
       if (parts.length || activities.length || thinking || finalState) blocks.push({id: primary?.kind === 'primary' ? `${turnId}/reply-anchor/${primary.reply.provenance.anchorOrdinal}` : `${turnId}/after/${anchor}`,
         turnId, role: 'assistant', text: parts.map(part => part.text).filter(Boolean).join('\n\n'), parts, attachments: [], activity: activities,
-        ...(thinking ? {thinking} : {}), status, active: tail && active});
+        ...(thinking ? {thinking} : {}), ...(progress ? {progress} : {}), status, active: tail && active});
       segment = []; thoughts = []; thoughtLast = false;
     };
     list(turn.items).forEach((rawItem, itemIndex) => {

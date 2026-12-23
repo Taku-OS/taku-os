@@ -28,7 +28,7 @@ import {turnError, turnErrorKey} from '../model/turnError';
 import {runtimeFailureMessage, taskMessage} from '../model/taskMessage';
 import {FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
 import {WorkingDots} from '../chat/WorkingDots';
-import {workStatusText, workStep} from '../chat/workStatus';
+import {workDetail, workStatusText, workStep, workTrail, type TrailRow} from '../chat/workStatus';
 import {callAgent, gatewayLoad, onImeInsets, showKeyboard, type PanelTarget} from '../native/agent';
 import {useChatBackdrop} from '../chat/useChatBackdrop';
 import {ReplyMenu, type ReplyMenuTarget} from './ReplyMenu';
@@ -248,12 +248,29 @@ function MessageBody({block, language, renderMarkdown, renderCard, demand}: {blo
   </View>;
 }
 
-/** What Taku is doing now: the nine-dot loader and one short line, updated step by step (BUG-0061). */
-function WorkStatus({text}: {text: string}) {
-  return <View testID="work-status" accessible accessibilityRole="progressbar" accessibilityLabel={text} accessibilityState={{busy: true}}
-    accessibilityLiveRegion="polite" style={styles.workStatus}>
+/**
+ * What Taku is doing now: the nine-dot loader, one short line and, when the step has one, a line of
+ * detail under it (BUG-0061). A tap opens the steps so far.
+ */
+function WorkStatus({text, detail, open, onToggle, hint}: {text: string; detail: string; open: boolean; onToggle?: () => void; hint: string}) {
+  return <Pressable testID="work-status" disabled={!onToggle} onPress={onToggle} hitSlop={6} accessible accessibilityRole="progressbar"
+    accessibilityLabel={detail ? `${text} ${detail}` : text} accessibilityHint={onToggle ? hint : undefined}
+    accessibilityState={{busy: true, expanded: onToggle ? open : undefined}} accessibilityLiveRegion="polite" style={styles.workStatus}>
     <WorkingDots/>
-    <Label role="meta" numberOfLines={1} style={[styles.secondary, styles.workStatusText]}>{text}</Label>
+    <View style={styles.workStatusLines}>
+      <Label role="meta" numberOfLines={1} style={[styles.secondary, styles.workStatusText]}>{text}</Label>
+      {!!detail && <Label testID="work-detail" role="meta" numberOfLines={1} style={[styles.secondary, styles.workDetailText]}>{detail}</Label>}
+    </View>
+  </Pressable>;
+}
+
+/** The steps of a reply, oldest first: reasoning and each tool call with what it ran. */
+function WorkTrail({rows}: {rows: TrailRow[]}) {
+  return <View testID="work-trail" style={styles.workTrail}>
+    {rows.map(row => <View key={row.id} style={styles.workTrailRow}>
+      <Label role="meta" style={[styles.secondary, row.status === 'failed' && {color: colors.error}]}>{row.status === 'running' ? `${row.title}…` : row.title}</Label>
+      {!!row.detail && <Label role="meta" numberOfLines={row.kind === 'thinking' ? 8 : 3} style={[styles.secondary, styles.workDetailText]}>{row.detail}</Label>}
+    </View>)}
   </View>;
 }
 
@@ -272,6 +289,9 @@ function Message({block, language, renderMarkdown, renderCard, demand, onLongPre
   const untrackedPending = waiting && block.responsePending === undefined;
   // The timeout belongs to the block it was started for; a different block starts unexpired.
   const [timedOutBlock, setTimedOutBlock] = useState<string | null>(null);
+  // The steps stay behind the status: a tap on it, or on the count once the turn ended, opens them.
+  const [trailOpen, setTrailOpen] = useState(false);
+  const trail = useMemo(() => workTrail(block, key => textFor(language)(key as TextKey)), [block, language]);
   const untrackedTimeout = timedOutBlock === block.id;
   useEffect(() => {
     if (!untrackedPending) return;
@@ -322,6 +342,7 @@ function Message({block, language, renderMarkdown, renderCard, demand, onLongPre
   const showState = !responseError && (block.status === 'failed' || block.status === 'stopped');
   // While the turn runs, one line says what Taku is doing; finished tool calls are not listed.
   const step = responseError ? null : workStep(block) ?? (pending && !hasBody(block) ? {kind: 'working' as const} : null);
+  const toggleTrail = trail.length ? () => setTrailOpen(open => !open) : undefined;
   return <View style={styles.assistant}>
     {(hasBody(block) || !!responseError) && <Pressable ref={body} testID={`reply-body-${block.id}`} style={{minHeight: 26 * fontScale}}
       disabled={!canCopy || !onLongPressReply} onLongPress={() => { if (body.current) onLongPressReply?.(block, body.current); }}
@@ -330,7 +351,13 @@ function Message({block, language, renderMarkdown, renderCard, demand, onLongPre
       {hasBody(block) && <MessageBody block={block} language={language} renderMarkdown={renderMarkdown} renderCard={renderCard} demand={demand}/>}
       {!!responseError && <Label accessibilityLiveRegion="polite" role="meta" style={{color: colors.error}}>{responseError}</Label>}
     </Pressable>}
-    {step && <WorkStatus text={workStatusText(step, key => t(key as TextKey))}/>}
+    {step && <WorkStatus text={workStatusText(step, key => t(key as TextKey))} detail={workDetail(step, block)} open={trailOpen}
+      onToggle={toggleTrail} hint={t(trailOpen ? 'workTrailHide' : 'workTrailShow')}/>}
+    {!step && trail.length > 0 && <Pressable testID={`work-trail-toggle-${block.id}`} onPress={toggleTrail} hitSlop={6} accessibilityRole="button"
+      accessibilityState={{expanded: trailOpen}} accessibilityHint={t(trailOpen ? 'workTrailHide' : 'workTrailShow')} style={styles.workTrailToggle}>
+      <Label role="meta" style={styles.secondary}>{t('workTrail').replace('{count}', String(trail.length))}</Label>
+    </Pressable>}
+    {trailOpen && trail.length > 0 && <WorkTrail rows={trail}/>}
     {showState && <View style={styles.stateRow}><Label role="meta" style={{color: block.status === 'failed' ? colors.error : colors.secondary}}>{t(block.status === 'stopped' ? (hasText || block.activity.length ? 'responseStopped' : 'requestStopped') : statusKey[block.status])}</Label></View>}
   </View>;
 }
@@ -1373,7 +1400,11 @@ const styles = themedStyles(() => StyleSheet.create({
   reactionText: {...chatType.bodyLg(), color: '#FFFFFF'}, assistant: {gap: chatMetrics.replyGap}, messageParts: {gap: chatMetrics.replyGap},
   // Live work status (BUG-0061): the 16dp nine-dot loader, then one line of what Taku is doing.
   workStatus: {flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 28, alignSelf: 'flex-start', maxWidth: '100%'},
-  workStatusText: {flexShrink: 1, lineHeight: 20},
+  workStatusLines: {flexShrink: 1}, workStatusText: {flexShrink: 1, lineHeight: 20},
+  workDetailText: {flexShrink: 1, lineHeight: 18, fontSize: 12, opacity: 0.72},
+  workTrailToggle: {alignSelf: 'flex-start', minHeight: 28, justifyContent: 'center'},
+  workTrail: {alignSelf: 'stretch', gap: 8, paddingLeft: 12, marginTop: 2, borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: colors.secondary},
+  workTrailRow: {gap: 2},
   stateRow: {flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 28}, historyHint: {color: colors.muted},
   workspace: {backgroundColor: chatColors.surfaceRaised, borderRadius: 16, padding: 8, gap: 8}, workspaceHeading: {minHeight: 28, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 4},
   // 1-1 1725:2765: an opened Task's screen, 200 dp, Rounded/2xl; and the scrim behind the card.
