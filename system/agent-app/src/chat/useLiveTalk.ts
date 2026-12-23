@@ -101,30 +101,35 @@ export function useLiveTalk(conversation: string, loading: boolean, selectThread
     const next = snapshot?.liveTalk;
     if (!next || (latest.current && next.sequence <= latest.current.sequence)) return;
     latest.current = next;
-    if (starting && starting.previous !== next.sessionId) {
-      unbound = {...starting, sessionId: next.sessionId};
-      starting = null;
-    } else if (unbound?.sessionId !== next.sessionId) {
-      unbound = !next.threadId && next.lifecycle !== 'closed' && !threadOf(origin.current.conversation)
-        ? {...origin.current, sessionId: next.sessionId} : null;
-    }
-    // Keep the last owner locally for a final thread binding delivered just after hangup.
-    if (unbound) setHosted(unbound);
-    if (next.threadId || next.lifecycle === 'closed') unbound = null;
-    // A brand new open session starts fullscreen; closing resets minimized state.
     if (next.lifecycle === 'closed') {
+      // An ended call claims no page. The view that already hosts it keeps `hosted`, for a thread bound
+      // just after hangup; `starting` still waits for its own call, as this may be the one before it.
+      unbound = null;
       setMinimized(false);
-    } else if (lastSessionId.current !== next.sessionId) {
-      lastSessionId.current = next.sessionId;
-      setMinimized(false);
+    } else {
+      if (starting && starting.previous !== next.sessionId) {
+        unbound = {...starting, sessionId: next.sessionId};
+        starting = null;
+      } else if (unbound?.sessionId !== next.sessionId) {
+        unbound = !next.threadId && !threadOf(origin.current.conversation)
+          ? {...origin.current, sessionId: next.sessionId} : null;
+      }
+      if (unbound) setHosted(unbound);
+      if (next.threadId) unbound = null;
+      // A brand new open session starts fullscreen.
+      if (lastSessionId.current !== next.sessionId) {
+        lastSessionId.current = next.sessionId;
+        setMinimized(false);
+      }
     }
     setState(next);
   }, []);
-  const action = useCallback(async (method: string, params: object) => {
+  const action = useCallback(async (method: string, params: object): Promise<Snapshot> => {
     if (!native) throw new Error('Live Talk is not available');
     const response = JSON.parse(await native.liveAction(method, JSON.stringify(params)));
     if (!response?.ok) throw Object.assign(new Error(response?.message || 'Live Talk did not respond'), {code: response?.code});
     accept(response.result);
+    return response.result;
   }, [accept]);
   const stopSession = useCallback((sessionId: string) => {
     void action('assistant/live-stop', {sessionId}).catch(() => {});
@@ -166,7 +171,9 @@ export function useLiveTalk(conversation: string, loading: boolean, selectThread
       starting = attempt;
       try {
         if (conversation === NEW_TASK) await beforeTaskCall();
-        await action('assistant/live-start', {threadId});
+        const reply = await action('assistant/live-start', {threadId});
+        // The reply shows the call this start led to; if that has already ended, no later call is its own.
+        if (reply?.liveTalk && starting === attempt) starting = null;
       } catch (failure) { if (starting === attempt) starting = null; throw failure; }
     },
     stop: () => { if (open && state) stopSession(state.sessionId); },

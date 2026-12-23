@@ -14,9 +14,11 @@ const react = mock(`
 `);
 const expo = mock('export const requireOptionalNativeModule = () => new Proxy({}, {get: (_target, key) => runtime.native[key]});');
 await replaceModules(import.meta.url, [['react', react, {overlay: true}], ['expo', expo]]);
-const {useLiveTalk} = await import('./useLiveTalk.ts');
 const {NEW_TASK} = await import('../model/singleChat.ts');
 const same = (a, b) => a.length === b.length && a.every((value, index) => Object.is(value, b[index]));
+let useLiveTalk, modules = 0;
+// Call ownership lives in the module, so each test loads its own.
+test.beforeEach(async () => { ({useLiveTalk} = await import(`./useLiveTalk.ts?test=${++modules}`)); });
 let sequence = 0;
 const snapshot = (threadId, active = true, revision = ++sequence, sessionId = 'live-1') => ({liveTalk: {
   sessionId, sequence: revision, threadId, lifecycle: active ? 'active' : 'closed', provider: 'fal-grok', muted: false,
@@ -141,6 +143,38 @@ test('inactive and loading empty chats do not adopt stale conversations', async 
   assert.deepEqual(env.selected, []);
   env.host.loading = false; env.host.render(); await env.settle();
   assert.deepEqual(env.selected, ['new']);
+});
+
+test('a start ignores the ended call before it and adopts its own', async t => {
+  const env = environment(t);
+  await env.host.result.start();
+  // The view has seen no call yet, so the ended one is new to it.
+  env.initial(snapshot('old', false, undefined, 'ended-call')); await env.settle();
+  assert.deepEqual(env.selected, []);
+  await show(env, 'other-thread');
+  env.emit(snapshot(null, true, undefined, 'own-call')); await env.settle();
+  await show(env, '');
+  assert.equal(env.host.result.active, true);
+  env.emit(snapshot('new', true, undefined, 'own-call')); await env.settle();
+  assert.deepEqual(env.selected, ['new']);
+});
+
+test('a call that ended while the view was replaced does not open its conversation', async t => {
+  const env = environment(t);
+  await env.host.result.start();
+  env.emit(snapshot(null)); await env.settle();
+  env.host.remove(); env.host.slots = []; env.host.render();
+  env.emit(snapshot('old', false)); await env.settle();
+  assert.deepEqual(env.selected, []);
+});
+
+test('a start whose call has already ended in the reply claims no later call', async t => {
+  const env = environment(t);
+  runtime.native.liveAction = async () => JSON.stringify({ok: true, result: snapshot(null, false, undefined, 'failed-call')});
+  await env.host.result.start(); await env.settle();
+  env.emit(snapshot('island-thread', true, undefined, 'island-call')); await env.settle();
+  assert.deepEqual(env.selected, []);
+  assert.deepEqual([env.host.result.active, env.host.result.floating], [false, true]);
 });
 
 test('an empty chat never adopts the conversation of a detached Live session', async t => {
