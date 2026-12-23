@@ -106,6 +106,19 @@ PATCHED_AOSP_REPOS_COMMON = (
     "vendor/google/tokay",
 )
 PATCHED_AOSP_REPOS_WITH_AV = (*PATCHED_AOSP_REPOS_COMMON, "frameworks/av")
+BUILD_WORKAROUND_REPOS = ("build/soong", "build/blueprint")
+LOCAL_DEVICE_REPOS = (
+    "device/google/zumapro",
+    "device/google/caimito-kernels",
+    "device/google/tokay",
+    "device/google/caimito",
+    "vendor/google/tokay",
+)
+PRE_SYNC_RESET_REPOS = tuple(dict.fromkeys((
+    *PATCHED_AOSP_REPOS_WITH_AV,
+    *BUILD_WORKAROUND_REPOS,
+    *LOCAL_DEVICE_REPOS,
+)))
 
 
 class NightlyError(RuntimeError):
@@ -1949,6 +1962,182 @@ def _reset_patched_aosp_repos(
     )
 
 
+def _load_platform_manifest_pins(repo: Path) -> tuple[str, dict[str, str]]:
+    """Read and validate the pinned LineageOS platform manifest commit and project revisions."""
+    lock_path = repo / "image/source-lock.json"
+    manifest_path = repo / "image/manifests/platform.xml"
+    require(lock_path.is_file() and not lock_path.is_symlink(), f"Missing source lock: {lock_path}")
+    require(manifest_path.is_file() and not manifest_path.is_symlink(), f"Missing platform manifest: {manifest_path}")
+    lock = json.loads(lock_path.read_text(encoding="utf-8"))
+    manifest_commit = str(lock.get("manifestCommit", ""))
+    require(COMMIT_RE.fullmatch(manifest_commit) is not None,
+            f"Invalid manifestCommit in source-lock.json: {manifest_commit!r}")
+    expected_sha = str(lock.get("platformManifestSha256", ""))
+    require(SHA256_RE.fullmatch(expected_sha) is not None,
+            f"Invalid platformManifestSha256 in source-lock.json: {expected_sha!r}")
+    require(sha256_file(manifest_path) == expected_sha,
+            "image/manifests/platform.xml does not match image/source-lock.json")
+    projects: dict[str, str] = {}
+    for elem in ET.parse(manifest_path).getroot().findall("project"):
+        raw_path = elem.attrib.get("path") or elem.attrib.get("name") or ""
+        rel = PurePosixPath(raw_path)
+        require(bool(raw_path) and not rel.is_absolute() and ".." not in rel.parts,
+                f"Unsafe project path in platform.xml: {raw_path!r}")
+        rev = elem.attrib.get("revision", "")
+        require(COMMIT_RE.fullmatch(rev) is not None,
+                f"Unpinned revision for {raw_path!r} in platform.xml: {rev!r}")
+        projects[rel.as_posix()] = rev
+    require(bool(projects), "image/manifests/platform.xml contains no projects")
+    return manifest_commit, projects
+
+
+def _read_repo_project_head(source_root: Path, rel_path: str) -> str | None:
+    """Read a repo project's detached HEAD commit SHA strictly inside source_root."""
+    root = source_root.resolve()
+    repo_dir = root / rel_path
+    try:
+        resolved_repo = repo_dir.resolve()
+    except OSError:
+        return None
+    if not resolved_repo.is_relative_to(root):
+        return None
+    git_entry = resolved_repo / ".git"
+    try:
+        if git_entry.is_dir():
+            gitdir = git_entry.resolve()
+        elif git_entry.is_file():
+            if not git_entry.resolve().is_relative_to(root):
+                return None
+            first_line = git_entry.read_text(encoding="utf-8", errors="replace").splitlines()
+            if not first_line or not first_line[0].startswith("gitdir:"):
+                return None
+            raw_gitdir = first_line[0].split(":", 1)[1].strip()
+            gitdir = (resolved_repo / raw_gitdir).resolve()
+        else:
+            return None
+        if not gitdir.is_relative_to(root):
+            return None
+        head_file = gitdir / "HEAD"
+        if head_file.is_symlink() or not head_file.is_file():
+            return None
+        if not head_file.resolve().is_relative_to(root):
+            return None
+        head = head_file.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return None
+    return head if COMMIT_RE.fullmatch(head) else None
+
+
+def _find_platform_manifest_drift(source_root: Path, projects: dict[str, str]) -> list[tuple[str, str | None, str]]:
+    """Return [(path, actual_head, expected_rev)] for every platform.xml project not at its pin."""
+    drift: list[tuple[str, str | None, str]] = []
+    for rel_path, expected_rev in sorted(projects.items()):
+        actual = _read_repo_project_head(source_root, rel_path)
+        if actual != expected_rev:
+            drift.append((rel_path, actual, expected_rev))
+    return drift
+
+
+def _sync_platform_source_if_needed(
+    *,
+    target: str,
+    repo: Path,
+    merged: Path,
+    input_dir: Path,
+    base_dir: Path,
+    results_dir: Path,
+    build_number: str,
+    builder_image: str,
+    status_cb,
+) -> bool:
+    """Sync a non-tokay OverlayFS checkout to the pinned platform.xml whenever its HEADs drift."""
+    manifest_commit, projects = _load_platform_manifest_pins(repo)
+    drift = _find_platform_manifest_drift(merged, projects)
+    if not drift:
+        print(f"[nightly] {target} platform source matches pinned manifest ({len(projects)} projects)", flush=True)
+        return False
+
+    sample = ", ".join(
+        f"{p} ({(actual or 'missing')[:12]}!={expected[:12]})"
+        for p, actual, expected in drift[:3]
+    )
+    print(
+        f"[nightly] {target} platform source drifted ({len(drift)}/{len(projects)} projects: {sample}); "
+        f"syncing to {manifest_commit[:12]}...",
+        flush=True,
+    )
+    status_cb(f"syncing:{target}")
+    empty_ref = base_dir / "empty-ref"
+    empty_ref.mkdir(parents=True, exist_ok=True)
+    sync_script = (
+        "set -euo pipefail\n"
+        "cd /src\n"
+        "export GIT_TERMINAL_PROMPT=0\n"
+        "git config --global --add safe.directory '*'\n"
+        "git config --global user.name 'Taku Image Builder'\n"
+        "git config --global user.email 'taku-image@example.invalid'\n"
+        "git config --global credential.helper ''\n"
+        "git config --global http.version HTTP/1.1\n"
+        "git config --global http.lowSpeedLimit 1024\n"
+        "git config --global http.lowSpeedTime 60\n"
+        "for sub in \"$@\"; do\n"
+        "  if [ -e \"$sub/.git\" ]; then\n"
+        "    echo \"[nightly] pre-sync reset $sub\"\n"
+        "    git -C \"$sub\" reset --hard HEAD\n"
+        "    git -C \"$sub\" clean -fdx\n"
+        "  fi\n"
+        "done\n"
+        "rm -f .repo/local_manifests/taku-devices.xml\n"
+        "manifest_commit=$(python3 - <<'PY'\n"
+        "import hashlib, json, pathlib, re\n"
+        "root = pathlib.Path('/taku/image')\n"
+        "lock = json.loads((root / 'source-lock.json').read_text())\n"
+        "if not re.fullmatch('[0-9a-f]{40}', lock['manifestCommit']):\n"
+        "    raise SystemExit('Manifest commit must be pinned')\n"
+        "if hashlib.sha256((root / 'manifests/platform.xml').read_bytes()).hexdigest() != lock['platformManifestSha256']:\n"
+        "    raise SystemExit('Platform manifest does not match source lock')\n"
+        "print(lock['manifestCommit'])\n"
+        "PY\n"
+        ")\n"
+        "python3 /taku/image/init-source-manifest.py --source-root /src \\\n"
+        "    --url https://github.com/LineageOS/android.git --commit \"$manifest_commit\" \\\n"
+        "    --manifest /taku/image/manifests/platform.xml\n"
+        "python3 /taku/image/prepare-reference-cache.py --source-root /src \\\n"
+        "    --reference-root /previous --empty-reference-parent /previous\n"
+        "repo sync --detach --force-sync -c -j4 --optimized-fetch --no-clone-bundle\n"
+        "repo manifest -r -o /results/resolved-manifest.xml\n"
+    )
+    docker_run_checked(
+        container_name=f"taku-nightly-{target}-sync-{build_number}",
+        image=builder_image,
+        mounts=[
+            (merged, "/src", False),
+            (input_dir, "/taku", True),
+            (results_dir, "/results", False),
+            (empty_ref, "/previous", True),
+        ],
+        env={},
+        cmd=["bash", "-c", sync_script, "sync-platform", *PRE_SYNC_RESET_REPOS],
+        log_path=results_dir / "sync.log",
+        network="bridge",
+        cpus=16,
+        memory_gib=32,
+        swap_gib=32,
+    )
+    post_drift = _find_platform_manifest_drift(merged, projects)
+    if post_drift:
+        post_sample = ", ".join(
+            f"{p} ({(actual or 'missing')[:12]}!={expected[:12]})"
+            for p, actual, expected in post_drift[:5]
+        )
+        raise NightlyError(
+            f"{target} platform source still drifted after repo sync "
+            f"({len(post_drift)}/{len(projects)} projects: {post_sample})"
+        )
+    print(f"[nightly] {target} platform source synced and verified ({len(projects)} projects)", flush=True)
+    return True
+
+
 def resolve_google_services_mount(repo: Path, asset_cache: Path, sub_env: dict[str, str]) -> tuple[Path, dict[str, object]]:
     gms_mod = runpy.run_path(str(repo / "image/google_services.py"))
     lock, lock_sha = gms_mod["load_lock"](repo / "image/google-services.lock.json")
@@ -2236,7 +2425,11 @@ def build_tokay_target(
                 builder_image=builder_image,
                 container_name=f"taku-nightly-tokay-reset-{build_number}",
                 results_dir=results_dir,
-                repos=PATCHED_AOSP_REPOS_COMMON if incremental else PATCHED_AOSP_REPOS_WITH_AV,
+                repos=(
+                    PATCHED_AOSP_REPOS_COMMON
+                    if incremental
+                    else (*PATCHED_AOSP_REPOS_WITH_AV, *BUILD_WORKAROUND_REPOS)
+                ),
             )
 
             status_cb(f"building:tokay({'incremental' if incremental else 'full-sync'})")
@@ -2586,8 +2779,19 @@ def build_emulator_target(
     results_dir = work_dir / target / "results"
     results_dir.mkdir(parents=True, exist_ok=True)
 
-    status_cb(f"building:{target}")
     with overlay_mount(base_dir, target) as merged:
+        _sync_platform_source_if_needed(
+            target=target,
+            repo=repo,
+            merged=merged,
+            input_dir=input_dir,
+            base_dir=base_dir,
+            results_dir=results_dir,
+            build_number=build_number,
+            builder_image=builder_image,
+            status_cb=status_cb,
+        )
+        status_cb(f"building:{target}")
         _reset_patched_aosp_repos(
             merged=merged,
             builder_image=builder_image,
@@ -2666,9 +2870,20 @@ def build_gsi_target(
     results_dir = work_dir / "gsi_arm64/results"
     results_dir.mkdir(parents=True, exist_ok=True)
 
-    status_cb("building:gsi_arm64")
     try:
         with overlay_mount(base_dir, "gsi_arm64") as merged:
+            _sync_platform_source_if_needed(
+                target="gsi_arm64",
+                repo=repo,
+                merged=merged,
+                input_dir=input_dir,
+                base_dir=base_dir,
+                results_dir=results_dir,
+                build_number=build_number,
+                builder_image=builder_image,
+                status_cb=status_cb,
+            )
+            status_cb("building:gsi_arm64")
             _reset_patched_aosp_repos(
                 merged=merged,
                 builder_image=builder_image,

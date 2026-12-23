@@ -5,11 +5,26 @@
 set -eo pipefail
 cd /src
 export GIT_OPTIONAL_LOCKS=0
-test "$(git -C frameworks/base rev-parse HEAD)" = 7f6de40b6429462d47ba9ba351b99943269c8067
-test "$(git -C vendor/lineage rev-parse HEAD)" = 87daf527b0288b60c9cc07c05a5f5aad1660c234
-test -f vendor/lineage/build/target/product/lineage_gsi_arm64.mk
 # Same sealed development input as the emulator (image/emulator/prepare-input.py).
 test -f /taku/emulator-input.json
+python3 - /taku/image/source-lock.json /taku/image/manifests/platform.xml frameworks/base vendor/lineage <<'PY'
+import hashlib, json, re, subprocess, sys, xml.etree.ElementTree as ET
+from pathlib import Path
+lock = json.loads(Path(sys.argv[1]).read_text())
+manifest = Path(sys.argv[2])
+if hashlib.sha256(manifest.read_bytes()).hexdigest() != lock['platformManifestSha256']:
+    raise SystemExit('Platform manifest does not match source-lock.json')
+projects = {p.attrib.get('path') or p.attrib['name']: p.attrib.get('revision', '')
+            for p in ET.parse(manifest).iter('project')}
+for repo in sys.argv[3:]:
+    expected = projects.get(repo, '')
+    if not re.fullmatch(r'[0-9a-f]{40}', expected):
+        raise SystemExit(f'Missing pinned revision for {repo} in platform.xml')
+    actual = subprocess.check_output(['git', '-c', 'safe.directory=*', '-C', repo, 'rev-parse', 'HEAD'], text=True).strip()
+    if actual != expected:
+        raise SystemExit(f'{repo}: expected pinned {expected}, got {actual}')
+PY
+test -f vendor/lineage/build/target/product/lineage_gsi_arm64.mk
 # The public GSI is a debuggable developer preview that keeps ADB authentication.
 if [ "${TAKU_RELEASE_HARDENED:-false}" != "false" ]; then
     echo "The GSI is a dev-only product; TAKU_RELEASE_HARDENED must be false" >&2
@@ -63,6 +78,7 @@ export BUILD_USERNAME=taku BUILD_HOSTNAME=taku-gsi-builder
 export BUILD_NUMBER="${TAKU_GSI_BUILD_NUMBER:?Set a unique GSI build number}"
 export SOONG_NINJA=ninja TAKU_R8_SERIAL_GC=1
 unset SOONG_UI_NINJA_ARGS
+python3 /taku/image/apply-build-workarounds.py --source-root /src --results-dir /results
 source build/envsetup.sh
 source vendor/lineage/vars/aosp_target_release
 TARGET_PRODUCT=lineage_taku_gsi_arm64 TARGET_RELEASE="$aosp_target_release" TARGET_BUILD_VARIANT=userdebug \

@@ -3,14 +3,24 @@
 set -eo pipefail
 cd /src
 export GIT_OPTIONAL_LOCKS=0
-base_revision=$(python3 - <<'PY'
-from xml.etree import ElementTree
-manifest = ElementTree.parse('/taku/image/manifests/platform.xml')
-print(manifest.find('project[@path="frameworks/base"]').attrib['revision'])
-PY
-)
-test "$(git -C frameworks/base rev-parse HEAD)" = "$base_revision"
 test -f /taku/emulator-input.json
+python3 - /taku/image/source-lock.json /taku/image/manifests/platform.xml frameworks/base vendor/lineage <<'PY'
+import hashlib, json, re, subprocess, sys, xml.etree.ElementTree as ET
+from pathlib import Path
+lock = json.loads(Path(sys.argv[1]).read_text())
+manifest = Path(sys.argv[2])
+if hashlib.sha256(manifest.read_bytes()).hexdigest() != lock['platformManifestSha256']:
+    raise SystemExit('Platform manifest does not match source-lock.json')
+projects = {p.attrib.get('path') or p.attrib['name']: p.attrib.get('revision', '')
+            for p in ET.parse(manifest).iter('project')}
+for repo in sys.argv[3:]:
+    expected = projects.get(repo, '')
+    if not re.fullmatch(r'[0-9a-f]{40}', expected):
+        raise SystemExit(f'Missing pinned revision for {repo} in platform.xml')
+    actual = subprocess.check_output(['git', '-c', 'safe.directory=*', '-C', repo, 'rev-parse', 'HEAD'], text=True).strip()
+    if actual != expected:
+        raise SystemExit(f'{repo}: expected pinned {expected}, got {actual}')
+PY
 # WITH_ADB_INSECURE is allowed only here, so this product can never be release-preview.
 if [ "${TAKU_RELEASE_HARDENED:-false}" != "false" ]; then
     echo "The emulator is a dev-only product; TAKU_RELEASE_HARDENED must be false" >&2
@@ -88,6 +98,7 @@ export BUILD_USERNAME=taku BUILD_HOSTNAME=taku-emulator-builder
 export BUILD_NUMBER="${TAKU_EMULATOR_BUILD_NUMBER:?Set a unique emulator build number}"
 export SOONG_NINJA=ninja TAKU_R8_SERIAL_GC=1 GOMEMLIMIT=80GiB GOMAXPROCS=24 GODEBUG=asyncpreemptoff=1
 unset SOONG_UI_NINJA_ARGS
+python3 /taku/image/apply-build-workarounds.py --source-root /src --results-dir /results
 source build/envsetup.sh
 source vendor/lineage/vars/aosp_target_release
 # Avoid lunch's roomservice fallback on a local product-configuration error.
