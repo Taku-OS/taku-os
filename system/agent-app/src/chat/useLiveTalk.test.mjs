@@ -26,7 +26,7 @@ const snapshot = (threadId, active = true, revision = ++sequence, sessionId = 'l
 }});
 
 function environment(t, threadId = '', beforeTaskCall = async () => async () => {}) {
-  const actions = [], selected = [], followed = [], listeners = new Set();
+  const actions = [], selected = [], followed = [], latest = [], listeners = new Set();
   let current = snapshot(null, false), initialResolve;
   const initial = new Promise(resolve => { initialResolve = resolve; });
   runtime.native = {
@@ -35,7 +35,7 @@ function environment(t, threadId = '', beforeTaskCall = async () => async () => 
     addListener: (_event, listener) => { listeners.add(listener); return {remove: () => listeners.delete(listener)}; },
   };
   const select = (id, key) => { selected.push(id); host.threadId = id; host.pageKey = key; host.dirty = true; };
-  const follow = id => { followed.push(id); select(id); };
+  const follow = (id, isLatestCall) => { followed.push(id); latest.push(isLatestCall); select(id); };
   const host = {
     threadId, loading: false, slots: [], queued: [], index: 0, dirty: true, result: null,
     ref(initialValue) { return this.slots[this.index++] ??= {current: initialValue}; },
@@ -65,7 +65,7 @@ function environment(t, threadId = '', beforeTaskCall = async () => async () => 
   };
   host.render(); t.after(() => host.remove());
   return {
-    host, actions, selected, followed, listeners,
+    host, actions, selected, followed, latest, listeners,
     emit(value) { current = value; for (const listener of listeners) listener({json: JSON.stringify(current)}); },
     initial(value) { initialResolve(JSON.stringify(value)); },
     async settle() {
@@ -260,6 +260,25 @@ test('New task starts a call without a thread and adopts the one created for it'
 });
 
 const show = async (env, conversation) => { env.host.threadId = conversation; env.host.render(); await env.settle(); };
+
+for (const remount of [false, true]) {
+  test(`a binding belongs to the latest call until the next one starts${remount ? ', also across a palette remount' : ''}`, async t => {
+    const env = environment(t, NEW_TASK);
+    await env.host.result.start();
+    env.emit(snapshot(null, true, undefined, 'call-a')); await env.settle();
+    env.emit(snapshot(null, false, undefined, 'call-a')); await env.settle();
+    env.emit(snapshot('thread-a', false, undefined, 'call-a')); await env.settle();
+    const [isLatestCall] = env.latest;
+    assert.equal(isLatestCall(), true, 'a thread bound just after hangup');
+    if (remount) { env.host.remove(); env.host.slots = []; }
+    await show(env, NEW_TASK);
+    await env.host.result.start();
+    assert.equal(isLatestCall(), false, 'the next call is starting');
+    env.emit(snapshot(null, true, undefined, 'call-b')); await env.settle();
+    assert.equal(isLatestCall(), false);
+    assert.deepEqual(env.followed, ['thread-a']);
+  });
+}
 
 for (const seen of ['before', 'after']) {
   test(`a call started on New task and first seen ${seen} leaving it stays New task's when TAKU's empty conversation opens`, async t => {

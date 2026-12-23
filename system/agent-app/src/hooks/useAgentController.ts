@@ -8,7 +8,7 @@ import {handoffCandidate, sendInFlight} from '../model/islandHandoff';
 import {onComposerAttachment, pickComposerAttachment, type ComposerPickerKind} from '../native/composerPicker';
 import {continuedSessionRoot, dismissedSessionRoot, projectSession, projectThreads, projectWorkspaces, record, string, NATIVE_PENDING, type Json, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
 import {isAcceptedReceipt, isNotSentReceipt, pendingKey, preserveAndReleaseUnconfirmed, unconfirmedArchivePrefix, type PendingSubmission} from './submission';
-import {ComposerDraft, isDraftRevisionConflict, parseComposerSnapshot, type ComposerQuote, type ComposerSnapshot, type ComposerSubmission} from './composerDraft';
+import {ComposerDraft, isDraftRevisionConflict, isEmptyDraft, parseComposerSnapshot, type ComposerQuote, type ComposerSnapshot, type ComposerSubmission} from './composerDraft';
 import {readCurrent, restoreConversation, retryingRead, type RetryingRead} from './readLifecycle';
 import {sessionReadOptions} from './sessionRead';
 import {emptySessionStream, reduceSessionBatch, retainSessionBlocks, streamCursor, streamSessionRoot, sessionRootForDisplay, reconcileStreamHistory} from '../model/sessionStream';
@@ -39,6 +39,46 @@ async function pendingTaskMove(): Promise<FirstThread | undefined> {
 const clearTaskMove = (source: string) => {
   if (source === NEW_TASK) void AsyncStorage.removeItem(TASK_MOVE).catch(() => {});
 };
+
+/** The stored guard that keeps a new task from becoming TAKU's conversation, with what storage and startup held before it. */
+type PrimaryGuard = {key: string; previous: string | null; legacySelected: string | null};
+/**
+ * The attempts to create a New task thread, by a first message or by a call that creates its own.
+ * They outlive the screen that began them, so the one mounted next shares them.
+ * [created]: the threads New task got here, which the startup rule never takes for TAKU's conversation.
+ * [unnamed]: one may exist whose ID never came (a lost answer, a call that creates its own).
+ * [creating] counts the attempts that have not ended: a listing may already show their thread under
+ * an ID not known yet. [relist] asks again for the listing that could not decide meanwhile.
+ * [guard] is the one those attempts share while it can still be taken back: until one of them may
+ * have created a thread, or TAKU's conversation is set. [guardSteps] keeps its reads and writes in order.
+ */
+const newTasks = {created: new Set<string>(), unnamed: false, creating: 0, relist: undefined as (() => void) | undefined,
+  guard: undefined as PrimaryGuard | undefined, guardSteps: Promise.resolve()};
+
+function inGuardOrder<T>(step: () => Promise<T>): Promise<T> {
+  const done = newTasks.guardSteps.then(step);
+  newTasks.guardSteps = done.then(() => {}, () => {});
+  return done;
+}
+
+/** Ends one attempt. The guard is taken back when every attempt it covered was refused. */
+const settleTaskThread: SettleTaskThread = outcome => inGuardOrder(async () => {
+  if (outcome !== 'refused') {
+    if (outcome === 'unnamed') newTasks.unnamed = true;
+    else newTasks.created.add(outcome.id);
+    newTasks.guard = undefined;
+  } else if (newTasks.creating === 1 && newTasks.guard) {
+    const {key, previous} = newTasks.guard;
+    newTasks.guard = undefined;
+    // A guard that cannot be taken back only keeps a restart from promoting a conversation.
+    await (previous === null ? AsyncStorage.removeItem(key) : AsyncStorage.setItem(key, previous)).catch(() => {});
+  }
+  if (--newTasks.creating) return;
+  const relist = newTasks.relist;
+  newTasks.relist = undefined;
+  relist?.();
+});
+
 /** Refusals that say an earlier attempt's thread can no longer take the first message. */
 const FIRST_THREAD_SPENT = ['THREAD_UNAVAILABLE', 'DRAFT_TARGET_OCCUPIED'];
 
@@ -158,7 +198,7 @@ export function useAgentController() {
   const historyRevision = useRef(0);
   const pendingOpen = useRef<PendingOpen | null>(null);
   /** A Live binding that arrived while an action ran ([followLiveThread]); a [pendingOpen] replaces it. */
-  const pendingLiveThread = useRef<(() => void) | null>(null);
+  const pendingLiveThread = useRef<(() => Promise<void>) | null>(null);
   const isNavigationCurrent = useCallback((revision: number) =>
     mounted.current && navigationRevision.current === revision && pendingOpen.current === null, []);
   /** The native route the chat last chose ([nameConversation]); a different one is an outside request not announced yet. */
@@ -199,17 +239,6 @@ export function useAgentController() {
    * first latest listing to answer while nothing set TAKU here since resolves it ([adoptUnrecordedPrimary]).
    */
   const startupPrimary = useRef<{local: string | null; legacySelected: string | null; revision: number} | null>(null);
-  /**
-   * The threads New task got here, which the startup rule never takes for TAKU's conversation.
-   * [creating] counts the attempts to create one that have not ended ([beginTaskThread]): a listing
-   * may already show it under an ID not known yet; [postponed] is such a listing, whose answer is
-   * asked for again.
-   * [unnamed]: one may exist whose ID never came (a lost answer, a call that creates its own).
-   * [undoGuard] takes back the stored guard those attempts share ([protectPrimary]), until one of them
-   * may have created a thread. [guardWrites] keeps its writes in order.
-   */
-  const newTasks = useRef({created: new Set<string>(), creating: 0, postponed: false, unnamed: false,
-    undoGuard: undefined as (() => Promise<void>) | undefined, guardWrites: Promise.resolve()});
   /**
    * Requests from outside the chat for the next message: Ask Taku text from Home, a plugin from the
    * Plugin Market. Each waits for the conversation it goes into ([applyIncoming]), then is applied once.
@@ -292,6 +321,7 @@ export function useAgentController() {
       PLUGIN_LIMIT: ['A message can use up to 4 plugins.', '每条消息最多使用 4 个插件。'],
       PANEL_UPDATE_PENDING: ['The last Panel change is still being applied. Send again in a moment.', '上一次面板修改仍在应用中，请稍后再发送。'],
       ATTACHMENT_ACCESS_DENIED: ['Taku could not get access to that file. Choose it again.', 'Taku 无法访问该文件，请重新选择。'],
+      DRAFT_TARGET_OCCUPIED: ['That conversation already has content. Your draft stays here.', '该会话已有内容，草稿仍保留在此处。'],
       PICKER_UNAVAILABLE: ['The attachment picker could not open. Please try again.', '无法打开附件选择器，请重试。'],
       PICKER_BUSY: ['An attachment picker is already open.', '附件选择器已经打开。'],
     };
@@ -519,6 +549,13 @@ export function useAgentController() {
     await read.run();
   }, [assignPanelTarget, composer, drafts, nameConversation, openConversationId, restoreDraft, setFirstReadSettled, showDraft, syncNativeSelection, updateOptimistic]);
 
+  /** Takes [id] as TAKU's conversation on this screen only; what storage holds stays, an open attempt's guard included. */
+  const showPrimaryThread = useCallback((id: string) => {
+    primaryRevision.current++;
+    primaryThreadRef.current = id;
+    if (mounted.current) setPrimaryThreadId(id);
+  }, []);
+
   /**
    * The one writer of TAKU's conversation here, whether this app set it or followed the assistant's
    * record. '' is stored too (as NO_PRIMARY_THREAD): it says TAKU was started afresh and has no
@@ -526,11 +563,11 @@ export function useAgentController() {
    * that never had a main conversation.
    */
   const adoptPrimaryThread = useCallback((id: string) => {
-    primaryRevision.current++;
-    primaryThreadRef.current = id;
-    if (mounted.current) setPrimaryThreadId(id);
+    showPrimaryThread(id);
+    // What a guard replaced is older than this.
+    newTasks.guard = undefined;
     void AsyncStorage.setItem(PRIMARY_THREAD, id || NO_PRIMARY_THREAD).catch(() => {});
-  }, []);
+  }, [showPrimaryThread]);
 
   /**
    * The one place the hold on TAKU's conversation opened from this app's copy ends. [confirmed]: the
@@ -577,23 +614,23 @@ export function useAgentController() {
    * otherwise the startup rule's pick from [threads], or none yet, recorded here and there. Only
    * while nothing set TAKU's conversation here since startup. Resolves whether TAKU's conversation is
    * settled: this app's copy is never confirmed without a listing that has it, nor anything while a
-   * new task's thread is being created, which [threads] may show already.
+   * new task's thread is being created, which [threads] may show already: [relist] is called after that.
    */
-  const adoptUnrecordedPrimary = useCallback((threads: readonly ThreadSummary[] | null) => {
+  const adoptUnrecordedPrimary = useCallback((threads: readonly ThreadSummary[] | null, relist: () => void) => {
     // A listing answering after the screen went away records nothing.
     if (!mounted.current) return false;
     const copy = startupPrimary.current;
     if (!copy || primaryRevision.current !== copy.revision) return true;
-    const local = copy.local, tasks = newTasks.current;
-    if (tasks.creating) { tasks.postponed = true; return false; }
+    if (newTasks.creating) { newTasks.relist = relist; return false; }
+    const local = copy.local;
     if (local && !threads) return false;
     startupPrimary.current = null;
     const id = local !== null && (local === '' || threads?.some(thread => thread.id === local)) ? local
       : resolveSingleChatStartup({storedPrimaryId: null, legacySelectedId: copy.legacySelected,
         // The conversation open before this start is older than any new task; no other is sure to be.
-        threads: (threads ?? []).filter(({id}) => tasks.unnamed ? id === copy.legacySelected : !tasks.created.has(id))}).primaryThreadId;
+        threads: (threads ?? []).filter(({id}) => newTasks.unnamed ? id === copy.legacySelected : !newTasks.created.has(id))}).primaryThreadId;
     // A device that never recorded TAKU and has no conversation has nothing to record.
-    if (local === null && !id && !tasks.created.size && !tasks.unnamed) return true;
+    if (local === null && !id && !newTasks.created.size && !newTasks.unnamed) return true;
     if (id !== primaryThreadRef.current) adoptPrimaryThread(id);
     if (local) void AsyncStorage.removeItem(GUARDED_PRIMARY).catch(() => {});
     void callAgent('setMainThread', {threadId: id}).catch(() => {});
@@ -604,7 +641,7 @@ export function useAgentController() {
    * Reads the conversation list and TAKU's conversation with it. Only the latest listing answers:
    * an older one never moves TAKU's conversation or ends its hold, since a newer one is on its way.
    */
-  const loadThreads = useCallback(async (): Promise<ThreadListing> => {
+  const loadThreads = useCallback(async function load(): Promise<ThreadListing> {
     const ticket = ++historyRevision.current, revision = primaryRevision.current;
     const latest = () => historyRevision.current === ticket;
     let listed: Json | null = null, threads: ThreadSummary[] | null = null;
@@ -626,7 +663,7 @@ export function useAgentController() {
         startupPrimary.current = null;
         followMainThread(threads, mainThread, revision);
         settleProvisionalPrimary(true);
-      } else if (mainThread === null && adoptUnrecordedPrimary(threads)) settleProvisionalPrimary(true);
+      } else if (mainThread === null && adoptUnrecordedPrimary(threads, () => { if (mounted.current) void load(); })) settleProvisionalPrimary(true);
     }
     return {threads, mainThread};
   }, [adoptUnrecordedPrimary, followMainThread, settleProvisionalPrimary]);
@@ -707,17 +744,24 @@ export function useAgentController() {
     void (async () => {
       try {
         // Which conversation is TAKU is learned first, whatever the user opens meanwhile.
-        const [recordedPrimary, legacySelected, guarded] = await Promise.all([
-          AsyncStorage.getItem(PRIMARY_THREAD), AsyncStorage.getItem(SELECTED), AsyncStorage.getItem(GUARDED_PRIMARY),
-        ]);
-        if (!mounted.current) return;
-        // null: never recorded (an upgrade). '': TAKU was started afresh and has no thread yet.
-        const localPrimary = recordedPrimary === NO_PRIMARY_THREAD ? '' : recordedPrimary;
-        const interrupted = localPrimary && guarded === localPrimary;
-        if (interrupted) newTasks.current.unnamed = true;
-        if (localPrimary) adoptPrimaryThread(localPrimary);
-        // A task opened before a restart can itself be the last selection.
-        startupPrimary.current = {local: localPrimary, legacySelected: interrupted ? null : legacySelected, revision: primaryRevision.current};
+        const localPrimary = await inGuardOrder(async () => {
+          const [storedPrimary, storedSelected, storedGuarded] = await Promise.all([
+            AsyncStorage.getItem(PRIMARY_THREAD), AsyncStorage.getItem(SELECTED), AsyncStorage.getItem(GUARDED_PRIMARY),
+          ]);
+          if (!mounted.current) return;
+          // An attempt an earlier screen began can still be refused: its guard is not a record.
+          const {guard} = newTasks;
+          const recordedPrimary = guard?.key === PRIMARY_THREAD ? guard.previous : storedPrimary;
+          const guarded = guard?.key === GUARDED_PRIMARY ? guard.previous : storedGuarded;
+          // null: never recorded (an upgrade). '': TAKU was started afresh and has no thread yet.
+          const local = recordedPrimary === NO_PRIMARY_THREAD ? '' : recordedPrimary;
+          if (local && guarded === local) newTasks.unnamed = true;
+          if (local) showPrimaryThread(local);
+          // A task opened before a restart can itself be the last selection.
+          const legacySelected = guard ? guard.legacySelected : newTasks.unnamed ? null : storedSelected;
+          startupPrimary.current = {local, legacySelected, revision: primaryRevision.current};
+          return local;
+        });
         const target = await launchPanelTarget();
         if (!mounted.current) return;
         if (generation.current !== initialGeneration) { refreshThreads(); return; }
@@ -763,7 +807,7 @@ export function useAgentController() {
       listener.remove(); visibility.remove(); openListener.remove();
     };
     // Locale changes do not recreate the session or discard a draft.
-  }, [adoptPrimaryThread, assignPanelTarget, externalOpenListeners, holdUnconfirmedPrimary, loadThreads, refreshThreads, select, settleProvisionalPrimary]);
+  }, [assignPanelTarget, externalOpenListeners, holdUnconfirmedPrimary, loadThreads, refreshThreads, select, settleProvisionalPrimary, showPrimaryThread]);
 
   useEffect(() => {
     if (!threadOf(selected) || !visible) return;
@@ -919,11 +963,16 @@ export function useAgentController() {
       return false;
     }
     finally {
+      // Still part of the action: the page a Live binding leaves takes no edit or send meanwhile.
+      for (let follow = pendingLiveThread.current; follow; follow = pendingLiveThread.current) {
+        pendingLiveThread.current = null;
+        await follow();
+      }
       actionRunning.current = false;
       if (mounted.current) {
         setBusy(false);
-        const next = pendingOpen.current?.open ?? pendingLiveThread.current;
-        pendingOpen.current = null; pendingLiveThread.current = null;
+        const next = pendingOpen.current?.open;
+        pendingOpen.current = null;
         next?.();
       }
     }
@@ -1063,56 +1112,30 @@ export function useAgentController() {
 
   /**
    * Until startup confirms a local thread, keep it eligible but forbid promoting a newly created
-   * task if it turns out to be archived. What it resolves to takes back only our write.
+   * task if it turns out to be archived.
    */
   const protectPrimary = useCallback(async () => {
-    const local = primaryThreadRef.current, revision = primaryRevision.current;
-    if (local && startupPrimary.current?.revision !== revision) return;
-    const key = local ? GUARDED_PRIMARY : PRIMARY_THREAD;
+    if (newTasks.guard) return;
+    const local = primaryThreadRef.current, revision = primaryRevision.current, startup = startupPrimary.current;
+    if (local && startup?.revision !== revision) return;
+    const key = local ? GUARDED_PRIMARY : PRIMARY_THREAD, value = local || NO_PRIMARY_THREAD;
     const previous = await AsyncStorage.getItem(key);
-    if (revision !== primaryRevision.current) return;
-    const guard = local || NO_PRIMARY_THREAD;
-    if (previous === guard) return;
-    await AsyncStorage.setItem(key, guard);
-    return async () => {
-      if (revision !== primaryRevision.current) return;
-      if (previous === null) await AsyncStorage.removeItem(key);
-      else await AsyncStorage.setItem(key, previous);
-    };
+    if (revision !== primaryRevision.current || previous === value) return;
+    newTasks.guard = {key, previous, legacySelected: startup?.legacySelected ?? null};
+    try { await AsyncStorage.setItem(key, value); }
+    catch (problem) { newTasks.guard = undefined; throw problem; }
   }, []);
 
   /**
-   * Begins one attempt to create a New task thread, by a first message or by a call that creates its
-   * own: once this resolves, the guard is stored. Until the attempt is settled no listing decides
-   * which conversation is TAKU. The guard is taken back when every attempt it covered was refused.
+   * Begins one attempt to create a New task thread: once this resolves, the guard is stored. Until
+   * the attempt is settled no listing decides which conversation is TAKU.
    */
   const beginTaskThread = useCallback(async (): Promise<SettleTaskThread> => {
-    const tasks = newTasks.current;
-    const inOrder = (step: () => Promise<void>) => {
-      const written = tasks.guardWrites.then(step);
-      tasks.guardWrites = written.catch(() => {});
-      return written;
-    };
-    const settle: SettleTaskThread = outcome => inOrder(async () => {
-      if (outcome !== 'refused') {
-        if (outcome === 'unnamed') tasks.unnamed = true;
-        else tasks.created.add(outcome.id);
-        tasks.undoGuard = undefined;
-      } else if (tasks.creating === 1) {
-        const undo = tasks.undoGuard;
-        tasks.undoGuard = undefined;
-        // A guard that cannot be taken back only keeps a restart from promoting a conversation.
-        await undo?.().catch(() => {});
-      }
-      if (--tasks.creating || !tasks.postponed) return;
-      tasks.postponed = false;
-      refreshThreads();
-    });
-    tasks.creating++;
-    try { await inOrder(async () => { tasks.undoGuard ??= await protectPrimary(); }); }
-    catch (problem) { await settle('refused'); throw problem; }
-    return settle;
-  }, [protectPrimary, refreshThreads]);
+    newTasks.creating++;
+    try { await inGuardOrder(protectPrimary); }
+    catch (problem) { await settleTaskThread('refused'); throw problem; }
+    return settleTaskThread;
+  }, [protectPrimary]);
 
   /**
    * Creates the thread of a first message sent from [source]. TAKU claims its own, also in place of
@@ -1143,42 +1166,49 @@ export function useAgentController() {
   }, [beginTaskThread, drafts, persistPrimaryThread]);
 
   /**
-   * Puts a first message sent from TAKU's empty conversation or the New task page ([source]) into its
-   * thread, created now or left by an attempt that failed. The delivery survives a change of destination.
+   * Moves the draft of [source], a page without a thread, at [revision] into the thread [target]. A
+   * refusal leaves it on the page. When its outcome is unknown, the page finds the draft again.
    */
-  const create = useCallback(async (source: string, nav: number, move: {revision: string; requestId: string}) => {
-    const slot = composer(source);
-    const moveInto = async (target: string) => {
-      const pending = {id: target, unsettled: move.revision};
-      if (source === NEW_TASK) await AsyncStorage.setItem(TASK_MOVE, JSON.stringify(pending));
-      try { return await slot.move(move.revision, target); }
-      catch (problem) {
-        if (!definitelyRefused(problem)) {
-          const moved = await slot.movedInto(target, move.revision).catch(() => undefined);
-          if (moved) return moved;
-          if (moved === undefined) {
-            firstThreads.current.set(source, pending);
-            // Nothing is edited or sent until the draft is found.
-            if (isNavigationCurrent(nav)) await select(source, true);
-            throw problem;
-          }
+  const moveDraft = useCallback(async (source: string, target: string, revision: string, nav: number) => {
+    const slot = composer(source), pending = {id: target, unsettled: revision};
+    if (source === NEW_TASK) await AsyncStorage.setItem(TASK_MOVE, JSON.stringify(pending));
+    let moved: ComposerSnapshot | null | undefined;
+    try { moved = await slot.move(revision, target); }
+    catch (problem) {
+      if (!definitelyRefused(problem)) {
+        moved = await slot.movedInto(target, revision).catch(() => undefined);
+        if (moved === undefined) {
+          firstThreads.current.set(source, pending);
+          // Nothing is edited or sent until the draft is found.
+          if (isNavigationCurrent(nav)) await select(source, true);
+          throw problem;
         }
+      }
+      if (!moved) {
         clearTaskMove(source);
         throw problem;
       }
-    };
-    const earlier = firstThreads.current.get(source)?.id;
-    let id = earlier ?? await createFirstThread(source), draft: ComposerSnapshot;
-    try { draft = await moveInto(id); }
-    catch (problem) {
-      if (!earlier || firstThreads.current.get(source)?.unsettled !== undefined
-          || !(problem instanceof AgentGatewayError) || !FIRST_THREAD_SPENT.includes(problem.code)) throw problem;
-      id = await createFirstThread(source, earlier);
-      draft = await moveInto(id);
     }
     firstThreads.current.delete(source);
     drafts.delete(source);
     clearTaskMove(source);
+    return moved;
+  }, [composer, drafts, isNavigationCurrent, select]);
+
+  /**
+   * Puts a first message sent from TAKU's empty conversation or the New task page ([source]) into its
+   * thread, created now or left by an attempt that failed. The delivery survives a change of destination.
+   */
+  const create = useCallback(async (source: string, nav: number, move: {revision: string; requestId: string}) => {
+    const earlier = firstThreads.current.get(source)?.id;
+    let id = earlier ?? await createFirstThread(source), draft: ComposerSnapshot;
+    try { draft = await moveDraft(source, id, move.revision, nav); }
+    catch (problem) {
+      if (!earlier || firstThreads.current.get(source)?.unsettled !== undefined
+          || !(problem instanceof AgentGatewayError) || !FIRST_THREAD_SPENT.includes(problem.code)) throw problem;
+      id = await createFirstThread(source, earlier);
+      draft = await moveDraft(source, id, move.revision, nav);
+    }
     // Earlier attempts that never got a thread stay behind with the page they failed on.
     updateOptimistic(requests => requests.filter(request => request.requestId === move.requestId || request.threadId !== source)
       .map(request => request.requestId === move.requestId ? {...request, threadId: id} : request));
@@ -1188,7 +1218,7 @@ export function useAgentController() {
     if (!superseded) nameConversation(id);
     if (mounted.current) refreshThreads();
     return {id, draft, superseded};
-  }, [composer, createFirstThread, drafts, isNavigationCurrent, nameConversation, refreshThreads, select, updateOptimistic]);
+  }, [createFirstThread, isNavigationCurrent, moveDraft, nameConversation, refreshThreads, select, updateOptimistic]);
 
   const deliver = useCallback(async (pending: ComposerSubmission, lookupOnly = false) => {
     const id = pending.threadId, ticket = generation.current;
@@ -1472,21 +1502,43 @@ export function useAgentController() {
 
   /**
    * Opens the thread the Live call on this page got. A binding is automatic: only the route this chat
-   * already follows can yield to it. A running action keeps its page, so the binding waits for its end
-   * and then opens only if the page and the route are still those it arrived at.
+   * already follows can yield to it, and only while no newer call replaced its own ([isLatestCall]).
+   * A running action keeps its page, so the binding waits for its end and then opens only if the page
+   * and the route are still those it arrived at. The draft that action left on the page goes along; one
+   * the thread cannot take keeps the page open.
    */
-  const followLiveThread = useCallback((id: string) => {
-    if (threadOf(selectedRef.current) || pendingOpen.current) return;
+  const followLiveThread = useCallback((id: string, isLatestCall: () => boolean) => {
+    const source = selectedRef.current;
+    if (threadOf(source) || pendingOpen.current) return;
     const page = openConversationId(), nav = navigationRevision.current, route = followedRoute.current;
-    const follow = () => {
-      if (openConversationId() !== page || !isNavigationCurrent(nav) || !nameConversation(id, route)) return;
+    const isExpected = () => openConversationId() === page && isNavigationCurrent(nav) && isLatestCall();
+    const open = () => {
       settleProvisionalPrimary(false);
       ++navigationRevision.current;
       void select(id).catch(e => { if (selectedRef.current === id) setError(messageRef.current(e)); });
     };
-    if (actionRunning.current) pendingLiveThread.current = follow;
-    else follow();
-  }, [isNavigationCurrent, nameConversation, openConversationId, select, settleProvisionalPrimary]);
+    const follow = () => { if (isExpected() && nameConversation(id, route)) open(); };
+    if (!actionRunning.current) { follow(); return; }
+    pendingLiveThread.current = async () => {
+      if (!isExpected()) return;
+      if (!draftReady.current) { follow(); return; }
+      try {
+        const draft = await composer(source).flush();
+        if (isEmptyDraft(draft)) { follow(); return; }
+        if (!isExpected() || conversationRoute() !== route) return;
+        await moveDraft(source, id, draft.revision, nav);
+      } catch (problem) {
+        if (isNavigationCurrent(nav)) setError(messageRef.current(problem));
+        return;
+      }
+      // Attempts that never got a thread stay behind with the page they failed on.
+      updateOptimistic(requests => requests.filter(request => request.threadId !== source));
+      if (!isNavigationCurrent(nav)) return;
+      // The page is empty now, so it is left even when a newer route is about to be announced.
+      nameConversation(id, route);
+      open();
+    };
+  }, [composer, isNavigationCurrent, moveDraft, nameConversation, openConversationId, select, settleProvisionalPrimary, updateOptimistic]);
 
   /** The New task page. Nothing is created for it until its first message ([create]). */
   const openNewTask = useCallback(() => openChosen(() => NEW_TASK), [openChosen]);

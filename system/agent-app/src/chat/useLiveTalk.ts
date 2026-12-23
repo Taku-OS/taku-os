@@ -89,14 +89,17 @@ type Origin = {conversation: string; key: string};
 type Host = Origin & {sessionId: string};
 let starting: (Origin & {previous?: string}) | null = null;
 let unbound: Host | null = null;
+let latestCall = '';
 
 /**
  * [conversation] is the open selection: a thread, or a conversation that has none yet (TAKU's empty one, New task).
  * [beforeTaskCall] must succeed before a call starts on the New task page, whose thread the call creates;
  * what it resolves to is told how the start ended.
+ * [followThread] opens the thread a call got on its own page, now or once an action there ends; by then
+ * the call may have been replaced, which `isLatestCall` tells.
  */
 export function useLiveTalk(conversation: string, loading: boolean, selectThread: (id: string, page?: string) => void,
-  beforeTaskCall: () => Promise<SettleTaskThread>, pageKey: string | undefined, followThread: (id: string) => void) {
+  beforeTaskCall: () => Promise<SettleTaskThread>, pageKey: string | undefined, followThread: (id: string, isLatestCall: () => boolean) => void) {
   const key = conversation === NEW_TASK ? pageKey ?? conversation : conversation;
   const [hosted, setHosted] = useState<Host | null>(null);
   const origin = useRef({conversation, key});
@@ -110,6 +113,7 @@ export function useLiveTalk(conversation: string, loading: boolean, selectThread
     const next = snapshot?.liveTalk;
     if (!next || (latest.current && next.sequence <= latest.current.sequence)) return;
     latest.current = next;
+    latestCall = next.sessionId;
     if (next.lifecycle === 'closed') {
       // An ended call claims no page. The view that already hosts it keeps `hosted`, for a thread bound
       // just after hangup; `starting` still waits for its own call, as this may be the one before it.
@@ -151,12 +155,13 @@ export function useLiveTalk(conversation: string, loading: boolean, selectThread
     return () => { mounted = false; subscription.remove(); };
   }, [accept]);
   const open = !!state && state.lifecycle !== 'closed';
-  const sessionThread = state?.threadId;
-  const hosting = hosted !== null && hosted.sessionId === state?.sessionId && hosted.key === key;
+  const sessionThread = state?.threadId, sessionId = state?.sessionId;
+  const hosting = hosted !== null && hosted.sessionId === sessionId && hosted.key === key;
   if (hosted && !hosting && (sessionThread || !open)) setHosted(null);
   useEffect(() => {
-    if (!loading && !threadId && sessionThread && hosting) followThread(sessionThread);
-  }, [loading, sessionThread, threadId, hosting, followThread]);
+    if (!loading && !threadId && sessionThread && hosting)
+      followThread(sessionThread, () => !starting && latestCall === sessionId);
+  }, [loading, sessionThread, sessionId, threadId, hosting, followThread]);
   // Switching conversations keeps Live Talk running for its own thread; only an explicit stop ends it.
   // An empty chat owns only a session that has no conversation yet or that it started itself, never a
   // detached session running for another conversation. Elsewhere the call shows as the floating card.

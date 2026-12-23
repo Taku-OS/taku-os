@@ -103,6 +103,8 @@ function parsePlugins(items: unknown[]): ComposerPlugin[] {
 }
 
 const sameIds = (a: readonly {id: string}[], b: readonly {id: string}[]) => a.length === b.length && a.every((item, index) => item.id === b[index].id);
+export const isEmptyDraft = ({text, attachments, plugins, quote}: ComposerSnapshot) =>
+  !text && !attachments.length && !plugins.length && !quote;
 /** Whether a message sent from [a] and one sent from [b] would be the same. */
 const sameMessage = (a: ComposerSnapshot, b: ComposerSnapshot) =>
   a.text === b.text && sameIds(a.attachments, b.attachments) && sameIds(a.plugins, b.plugins) && a.quote?.id === b.quote?.id;
@@ -257,8 +259,7 @@ export class ComposerDraft {
       // A failed reply is not proof of a move. The source must also have been emptied
       // at a different revision. After a restart only the two native slots remain.
       const [source, target] = await Promise.all([this.read(), composerCall('composer/read', {threadId: targetThreadId})]);
-      if (source.revision === revision || source.text || source.attachments.length || source.plugins.length || source.quote ||
-          !target.revision || (!target.text && !target.attachments.length) || (this.saved && !sameMessage(target, this.saved))) return null;
+      if (source.revision === revision || !isEmptyDraft(source) || !target.revision || isEmptyDraft(target) || (this.saved && !sameMessage(target, this.saved))) return null;
       return target;
     });
   }

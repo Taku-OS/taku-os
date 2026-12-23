@@ -55,8 +55,12 @@ await replaceModules(import.meta.url, [
     export class AgentGatewayError extends Error {constructor(message, code = 'GATEWAY_UNAVAILABLE') {super(message); this.code = code;}};`)],
 ]);
 const {AgentGatewayError} = await import('../native/agent');
-const {useAgentController} = await import('./useAgentController.ts');
 const {NEW_TASK} = await import('../model/singleChat.ts');
+let useAgentController, processes = 0;
+/** Attempts to create a thread live in the module, as long as the app's process: each test, and each restart in one, loads its own. */
+const startProcess = async () => { ({useAgentController} = await import(`./useAgentController.ts?process=${++processes}`)); };
+test.beforeEach(startProcess);
+const restartProcess = async host => { host.unmount(); await startProcess(); };
 
 const target = {panelId: 'panel-a', sourceVersion: 3, originThreadId: 'thread-a', launchId: 'launch-a'};
 const pendingKey = id => `taku.agent.pending.v1.${id}`;
@@ -138,6 +142,7 @@ function reset(t) {
 }
 
 function mount() {
+  const useController = useAgentController;
   const host = {
     slots: [], queued: [], index: 0, dirty: true, active: true, result: null,
     state(initial) {
@@ -168,7 +173,7 @@ function mount() {
     },
     Render() {
       this.index = 0; this.dirty = false; runtime.current = this;
-      this.result = useAgentController(); runtime.current = null;
+      this.result = useController(); runtime.current = null;
       for (const effect of this.queued.splice(0)) effect();
     },
     unmount() {
@@ -212,7 +217,7 @@ test('an accepted continuation consumes the restored launch before retiring its 
   assert.equal(runtime.consumed.has('launch-a'), true);
   assert.ok(runtime.events.findIndex(event => event[0] === 'consume') < runtime.events.findIndex(event => event[0] === 'remove'));
   assert.equal(runtime.storage.has(pendingKey('thread-a')), false);
-  first.unmount();
+  await restartProcess(first);
   const restored = mount(); await flush(restored);
   await send(restored, 'An ordinary follow-up');
   assert.equal(runtime.calls.at(-1).action, 'sendMessage');
@@ -370,7 +375,7 @@ for (const state of ['notSent', 'deliveryUnknown']) {
     assert.equal(runtime.consumed.size, 0);
     assert.equal(first.result.draft, 'Keep this panel edit');
     assert.equal(runtime.storage.has(pendingKey('thread-a')), state !== 'notSent');
-    first.unmount();
+    await restartProcess(first);
     if (state === 'deliveryUnknown') {
       const request = runtime.calls[0];
       runtime.receipts.set(request.requestId, accepted(request, request.panelId));
@@ -500,7 +505,7 @@ test('an archived unconfirmed message survives an interrupted migration without 
   };
   const first = mount(); await flush(first);
   assert.equal(runtime.storage.has(key), true);
-  first.unmount();
+  await restartProcess(first);
   runtime.callAgent = gateway;
   const restored = mount(); await flush(restored);
   assert.equal(runtime.storage.has(key), false);
@@ -739,7 +744,7 @@ test('while TAKU has no thread, a Task stays a Task and going back opens the emp
   host.result.onSelectMainChat();
   await flush(host);
   assert.deepEqual([host.result.primaryThreadId, host.result.draftSessionId, host.result.isMainChat], ['', '', true]);
-  host.unmount();
+  await restartProcess(host);
   // After a restart TAKU is still on its empty conversation.
   const restarted = mount(); await flush(restarted);
   assert.deepEqual([restarted.result.primaryThreadId, restarted.result.draftSessionId, restarted.result.isMainChat], ['', '', true]);
@@ -1064,7 +1069,7 @@ test('TAKU moved elsewhere since this app last saw it: the opened copy gives way
   const host = mount(); await flush(host);
   runtime.callAgent = (gateway => async (action, params) => action === 'listThreads'
     ? {data: [{id: 'thread-a'}, {id: 'thread-b'}], mainThread: 'thread-b'} : gateway(action, params))(runtime.callAgent);
-  host.unmount();
+  await restartProcess(host);
   const restarted = mount(); await flush(restarted);
   assert.deepEqual([restarted.result.primaryThreadId, restarted.result.draftSessionId], ['thread-b', 'thread-b']);
   assert.equal(runtime.storage.get(primaryKey), 'thread-b');
@@ -1700,7 +1705,7 @@ for (const timing of ['before', 'after']) {
     gate.resolve(); await flush(host);
     host.result.onOpenHistory(); await flush(host);
     assert.deepEqual([host.result.draftSessionId, host.result.primaryThreadId, host.result.isMainChat], ['created-1', '', false]);
-    host.unmount();
+    await restartProcess(host);
     runtime.threadId = ''; // a new process has no route
     const restarted = mount(); await flush(restarted);
     assert.deepEqual([...page(restarted), restarted.result.primaryThreadId], ['', true, '', '']);
@@ -1749,7 +1754,7 @@ test('text, plugins, attachments and dictation of a new task go with it and stay
   host.result.onSelectMainChat(); await flush(host);
   assert.deepEqual([...page(host), host.result.attachments, host.result.plugins], ['thread-a', true, 'For TAKU', [], []]);
   // The page is as it was left, also after a restart.
-  host.unmount();
+  await restartProcess(host);
   const restarted = mount(); await flush(restarted);
   await newTask(restarted);
   assert.deepEqual([restarted.result.draft, restarted.result.attachments, restarted.result.plugins],
@@ -2112,7 +2117,7 @@ test('a new task whose createThread answer is lost is not TAKU either, now or af
   list.resolve(); await flush(host);
   assert.deepEqual(host.result.threads.map(thread => thread.id), ['created-1']);
   assert.deepEqual([...page(host), host.result.primaryThreadId], [NEW_TASK, false, 'Book a table', '']);
-  host.unmount();
+  await restartProcess(host);
   runtime.threadId = '';
   const restarted = mount(); await flush(restarted);
   assert.deepEqual([...page(restarted), restarted.result.primaryThreadId], ['', true, '', '']);
@@ -2134,7 +2139,7 @@ for (const restarted of [false, true]) {
     await settle('unnamed');
     host.result.onSelectThread('created-1'); await flush(host);
     if (restarted) {
-      host.unmount(); runtime.threadId = '';
+      await restartProcess(host); runtime.threadId = '';
       host = mount();
     }
     list.resolve(); await flush(host);
@@ -2305,7 +2310,7 @@ for (const restart of [false, true]) {
     host.result.onSelectMainChat(); await flush(host);
     gate.resolve(); await flush(host);
     assert.equal(host.result.draftSessionId, 'thread-a');
-    if (restart) { host.unmount(); runtime.threadId = ''; host = mount(); await flush(host); }
+    if (restart) { await restartProcess(host); runtime.threadId = ''; host = mount(); await flush(host); }
     await newTask(host);
     assert.deepEqual([...page(host), host.result.attachments], ['created-1', false, 'Dinner', [photo('photo-1')]]);
     host.result.onSend(); await flush(host);
@@ -2324,7 +2329,7 @@ test('a lost creation before an archived primary is checked stays a task after r
   loseAnswer('createThread');
   const host = mount(); await flush(host);
   await newTask(host); await send(host, 'New task');
-  host.unmount(); runtime.threadId = '';
+  await restartProcess(host); runtime.threadId = '';
   gate.resolve();
   const restarted = mount(); await flush(restarted);
   assert.deepEqual(restarted.result.threads.map(row => row.id), ['created-1']);
@@ -2382,7 +2387,7 @@ test('a refused Live start takes back the guard of an archived TAKU conversation
   await newTask(host);
   const settle = await host.result.onBeforeTaskCall();
   await settle('refused');
-  host.unmount(); runtime.threadId = '';
+  await restartProcess(host); runtime.threadId = '';
   list.resolve();
   const restarted = mount(); await flush(restarted);
   assert.equal(restarted.result.primaryThreadId, 'existing');
@@ -2396,12 +2401,64 @@ for (const restarted of [false, true]) {
     const settle = await host.result.onBeforeTaskCall();
     await runtime.callAgent('createThread');
     await settle('unnamed');
-    if (restarted) { host.unmount(); runtime.threadId = ''; host = mount(); }
+    if (restarted) { await restartProcess(host); runtime.threadId = ''; host = mount(); }
     list.resolve(); await flush(host);
     assert.deepEqual([host.result.threads.map(row => row.id), host.result.primaryThreadId, runtime.storage.get(primaryKey)],
       [['created-1'], '', 'none']);
   });
 }
+
+for (const main of [null, 'archived']) {
+  for (const listed of ['before', 'after']) {
+    test(`a start refused after the controller was mounted again gives TAKU (${main ?? 'unrecorded'}) back its older conversation, listed ${listed} the refusal`, async t => {
+      const {actions, list} = delayedListing(t, {main, threads: ['newest', 'existing']});
+      runtime.storage.set('taku.agent.selected.v1', 'existing');
+      const first = mount(); await flush(first);
+      await newTask(first);
+      const settle = await first.result.onBeforeTaskCall();
+      first.unmount();
+      const second = mount(); await flush(second);
+      if (listed === 'before') {
+        list.resolve(); await flush(second);
+        assert.deepEqual(setMainThreads(actions), [], 'nothing is settled before the start is');
+      }
+      await settle('refused'); await flush(second);
+      list.resolve(); await flush(second);
+      assert.deepEqual([second.result.primaryThreadId, runtime.storage.get(primaryKey), setMainThreads(actions)],
+        ['existing', 'existing', ['existing']]);
+    });
+  }
+
+  test(`a start of unknown outcome keeps its conversation from becoming TAKU (${main ?? 'unrecorded'}) after the controller was mounted again`, async t => {
+    const {list} = delayedListing(t, {main, threads: []});
+    const first = mount(); await flush(first);
+    await newTask(first);
+    const settle = await first.result.onBeforeTaskCall();
+    first.unmount();
+    const second = mount(); await flush(second);
+    list.resolve();
+    await runtime.callAgent('createThread');
+    await settle('unnamed'); await flush(second);
+    assert.deepEqual([second.result.threads.map(row => row.id), second.result.primaryThreadId], [['created-1'], '']);
+    await restartProcess(second); runtime.threadId = '';
+    const restarted = mount(); await flush(restarted);
+    assert.equal(restarted.result.primaryThreadId, '');
+  });
+}
+
+test('a start refused after TAKU got its conversation in a newly mounted controller leaves that record', async t => {
+  const {list} = delayedListing(t, {main: null, threads: []});
+  const first = mount(); await flush(first);
+  await newTask(first);
+  const settle = await first.result.onBeforeTaskCall();
+  first.unmount();
+  const second = mount(); await flush(second);
+  second.result.onStartMainAfresh(); await flush(second);
+  await send(second, 'Hello TAKU');
+  await settle('refused');
+  list.resolve(); await flush(second);
+  assert.deepEqual([second.result.primaryThreadId, runtime.storage.get(primaryKey)], ['created-1', 'created-1']);
+});
 
 for (const refused of [false, true]) {
   test(`a refused Live start leaves the guard to a first message still ${refused ? 'to be refused' : 'creating its thread'}`, async t => {
@@ -2427,12 +2484,14 @@ for (const refused of [false, true]) {
   });
 }
 
+const latestCall = () => true;
+
 test('a Live binding leaves a newer Panel in place while native reads it', async t => {
   newTaskGateway(t);
   const host = mount(); await flush(host);
   await newTask(host);
   arrive(outside);
-  host.result.onLiveThread('live-thread'); await flush(host);
+  host.result.onLiveThread('live-thread', latestCall); await flush(host);
   assert.deepEqual(runtime.target, outside);
   announce(outside); await flush(host);
   assert.deepEqual([host.result.draftSessionId, host.result.panelTarget], ['thread-b', outside]);
@@ -2442,22 +2501,27 @@ test('a Live binding follows its own page when no other route arrived', async t 
   newTaskGateway(t);
   const host = mount(); await flush(host);
   await newTask(host);
-  host.result.onLiveThread('live-thread'); await flush(host);
+  host.result.onLiveThread('live-thread', latestCall); await flush(host);
   assert.deepEqual([host.result.draftSessionId, runtime.threadId, host.result.primaryThreadId], ['live-thread', 'live-thread', 'thread-a']);
 });
 
-/** New task with the attachment picker open, which a Live binding arrives behind; [cancel] closes the picker. */
-async function bindBehindPicker(t) {
-  newTaskGateway(t);
-  const picker = deferred();
-  runtime.pick = async () => { await picker.promise; return null; };
+/**
+ * New task with the attachment picker open, which a Live binding arrives behind: [cancel] closes the
+ * picker, [choose] picks a photo. [page] opens the page it happens on.
+ */
+async function bindBehindPicker(t, {page = newTask, main, isLatestCall = latestCall} = {}) {
+  const actions = newTaskGateway(t, {main});
+  const picker = deferred(), choosePhoto = runtime.pick;
+  runtime.pick = async (...args) => await picker.promise ? choosePhoto(...args) : null;
   const host = mount(); await flush(host);
-  await newTask(host);
+  await page(host);
+  const source = host.result.draftSessionId;
   const picked = host.result.onPickAttachment('image'); await flush(host);
   assert.equal(host.result.busy, true);
-  host.result.onLiveThread('live-thread'); await flush(host);
-  assert.equal(host.result.draftSessionId, NEW_TASK, 'the picker keeps its page');
-  return {host, cancel: async () => { picker.resolve(); await picked; await flush(host); }};
+  host.result.onLiveThread('live-thread', isLatestCall); await flush(host);
+  assert.equal(host.result.draftSessionId, source, 'the picker keeps its page');
+  const close = async chosen => { picker.resolve(chosen); await flush(host); await picked; await flush(host); };
+  return {host, actions, cancel: () => close(false), choose: () => close(true)};
 }
 
 test('a Live binding that arrives behind the attachment picker opens once the picker is cancelled', async t => {
@@ -2469,6 +2533,73 @@ test('a Live binding that arrives behind the attachment picker opens once the pi
   host.result.onSelectThread('thread-b'); await flush(host);
   await host.result.onPickAttachment('image'); await flush(host);
   assert.equal(host.result.draftSessionId, 'thread-b', 'a binding opens once');
+});
+
+for (const outcome of ['cancel', 'choose']) {
+  test(`a binding whose call was replaced behind the attachment picker opens nothing (${outcome})`, async t => {
+    let latest = 'call-a';
+    const picker = await bindBehindPicker(t, {isLatestCall: () => latest === 'call-a'}), {host} = picker;
+    latest = 'call-b';
+    await picker[outcome]();
+    assert.deepEqual([host.result.draftSessionId, runtime.threadId], [NEW_TASK, '']);
+    assert.deepEqual(host.result.attachments, outcome === 'choose' ? [photo('photo-1')] : [], 'the photo stays on its page');
+    host.result.onLiveThread('thread-of-b', () => latest === 'call-b'); await flush(host);
+    assert.equal(host.result.draftSessionId, 'thread-of-b', 'the page is the newer call\'s');
+  });
+}
+
+for (const [name, page, main] of [['New task', newTask, 'thread-a'], ['TAKU\'s empty conversation', async () => {}, '']]) {
+  test(`a photo chosen on ${name} goes with the page into the call's conversation and is sent there`, async t => {
+    const {host, choose} = await bindBehindPicker(t, {page, main});
+    await choose();
+    assert.deepEqual([host.result.draftSessionId, host.result.attachments, host.result.busy, host.result.error],
+      ['live-thread', [photo('photo-1')], false, '']);
+    await send(host, 'What is this?');
+    assert.deepEqual(runtime.calls.map(call => [call.threadId, call.attachmentIds]), [['live-thread', ['photo-1']]]);
+    await newTask(host);
+    assert.deepEqual([host.result.draftSessionId, host.result.attachments], [NEW_TASK, []], 'the next page is empty');
+  });
+}
+
+test('a photo stays on New task when the call\'s conversation already has a draft, and is sent from there', async t => {
+  const {host, choose} = await bindBehindPicker(t);
+  const occupied = {threadId: 'live-thread', revision: 'live-1', text: 'Written there', attachments: []};
+  runtime.drafts.set('live-thread', occupied);
+  await choose();
+  assert.deepEqual([host.result.draftSessionId, host.result.attachments, host.result.draftReady], [NEW_TASK, [photo('photo-1')], true]);
+  assert.match(host.result.error, /already has content/);
+  assert.equal(runtime.drafts.get('live-thread'), occupied);
+  await send(host, 'What is this?');
+  assert.deepEqual(runtime.calls.map(call => [call.threadId, call.attachmentIds]), [['created-1', ['photo-1']]]);
+  assert.equal(runtime.drafts.get('live-thread'), occupied);
+});
+
+test('a photo whose move was refused stays on New task', async t => {
+  const {host, choose} = await bindBehindPicker(t), gateway = runtime.callAgent;
+  runtime.callAgent = (action, params) => action === 'composer/move' ? busy() : gateway(action, params);
+  await choose();
+  assert.deepEqual([host.result.draftSessionId, host.result.attachments], [NEW_TASK, [photo('photo-1')]]);
+  assert.ok(host.result.error);
+});
+
+test('a photo whose move got no answer is found again in the call\'s conversation', async t => {
+  t.mock.timers.enable({apis: ['setTimeout', 'Date']});
+  const {host, choose} = await bindBehindPicker(t), connection = {goesSilent: true};
+  loseAnswer('composer/move', connection);
+  await choose();
+  assert.deepEqual([host.result.draftSessionId, host.result.draftReady], [NEW_TASK, false]);
+  connection.silent = false;
+  t.mock.timers.tick(1000); await flush(host);
+  assert.deepEqual([host.result.draftSessionId, host.result.attachments], ['live-thread', [photo('photo-1')]]);
+});
+
+test('a photo chosen before a Panel from outside arrived stays on New task', async t => {
+  const {host, choose, actions} = await bindBehindPicker(t);
+  arrive(outside);
+  await choose();
+  assert.deepEqual([host.result.attachments, count(actions, 'composer/move')], [[photo('photo-1')], 0]);
+  announce(outside); await flush(host);
+  assert.deepEqual([host.result.draftSessionId, host.result.panelTarget], ['thread-b', outside]);
 });
 
 for (const [name, supersede, opened, native] of [

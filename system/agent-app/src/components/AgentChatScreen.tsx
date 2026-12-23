@@ -142,7 +142,7 @@ export interface AgentChatScreenProps {
   /** Opens the New task page at once; its thread is created with its first message. */
   onNewTask: () => void;
   /** Follow a newly bound call only while the chat still owns the route. */
-  onLiveThread: (id: string) => void;
+  onLiveThread: (id: string, isLatestCall: () => boolean) => void;
   /** Awaited before a Live call starts on the New task page, whose thread the call creates; told how the start ended. */
   onBeforeTaskCall: () => Promise<SettleTaskThread>;
   onRefresh: () => void;
