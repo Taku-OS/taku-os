@@ -235,6 +235,9 @@ final class MemoryStore extends SQLiteOpenHelper {
  synchronized Object reminderGrant(String source){
   return reminderGrants.computeIfAbsent(source,key->new Object());
  }
+ synchronized boolean currentReminderGrant(String source,Object grant){
+  return grant!=null && reminderGrants.get(source)==grant;
+ }
  synchronized JSONObject configure(JSONObject input)throws Exception{
   SharedPreferences.Editor e=prefs.edit();boolean feedWas=feedOn(),chatsWere=chatsOn();lastPrune=0;   // Retention may have changed: prune before the next search.
   for(String key:new String[]{"enabled","takuChats","analysisEnabled","queryEnabled","proactive","nudges","feedCards","feedDescribe"})if(input.has(key))e.putBoolean(key,input.getBoolean(key));
@@ -261,6 +264,7 @@ final class MemoryStore extends SQLiteOpenHelper {
   if(input.has("queryEnabled") && !input.getBoolean("queryEnabled")) explicit.revokeAll();
   if(withdrewRead)markRevoked();
   if(input.has("retentionDays"))decisions.signal();
+  if(input.has("sources") || input.has("enabled") || input.has("nudges"))decisions.shadowChanged();
   if(feedWas&&!feedOn())ProactiveNotice.withdrawLater(context,this);   // Home cards or proactive speech disabled: retract Memory's Home cards.
   if(chatsWere!=chatsOn())tellBroker();
   return config();

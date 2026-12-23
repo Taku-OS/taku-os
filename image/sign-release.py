@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import datetime
 import hashlib
 import importlib.util
 import io
@@ -810,6 +811,151 @@ def read_plan(target_files: Path) -> dict[str, object]:
         return plan | {"recoveryImages": required_recovery_images(archive)}
 
 
+def parse_security_patch(value: object, label: str) -> str:
+    require(isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) is not None,
+            f"Missing or invalid {label}: {value!r}")
+    try:
+        datetime.date.fromisoformat(value)
+    except ValueError as error:
+        raise SigningError(f"Invalid calendar date for {label}: {value!r}") from error
+    return value
+
+
+def extract_bootloader_version(android_info: str | None, misc_info: dict[str, str],
+                               vendor_props: dict[str, str]) -> str | None:
+    if android_info:
+        for line in android_info.splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            match = re.fullmatch(r"(?:require\s+)?version-bootloader\s*=\s*(.+)", stripped)
+            if match:
+                value = match.group(1).strip()
+                if value:
+                    return value
+    for candidate in (
+        misc_info.get("bootloader_version"),
+        vendor_props.get("ro.build.expect.bootloader"),
+        vendor_props.get("ro.bootloader"),
+    ):
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip()
+    return None
+
+
+def extract_build_metadata(signed_target_files: Path, images_zip: Path | None = None) -> dict[str, str | None]:
+    with zipfile.ZipFile(signed_target_files) as archive:
+        names = set(archive.namelist())
+        system_props = parse_properties(zip_text(archive, "SYSTEM/build.prop")) if "SYSTEM/build.prop" in names else {}
+        vendor_props = parse_properties(zip_text(archive, "VENDOR/build.prop")) if "VENDOR/build.prop" in names else {}
+        misc_info = parse_properties(zip_text(archive, "META/misc_info.txt")) if "META/misc_info.txt" in names else {}
+        android_info = zip_text(archive, "OTA/android-info.txt") if "OTA/android-info.txt" in names else None
+    if android_info is None and images_zip is not None and images_zip.is_file():
+        with zipfile.ZipFile(images_zip) as img_archive:
+            if "android-info.txt" in img_archive.namelist():
+                android_info = img_archive.read("android-info.txt").decode("utf-8", errors="replace")
+
+    def _clean(value: str | None) -> str | None:
+        return value.strip() if isinstance(value, str) and value.strip() else None
+
+    return {
+        "platformSecurityPatch": _clean(system_props.get("ro.build.version.security_patch")),
+        "vendorSecurityPatch": _clean(vendor_props.get("ro.vendor.build.security_patch")),
+        "bootloaderVersion": extract_bootloader_version(android_info, misc_info, vendor_props),
+    }
+
+
+def extract_avb_rollback_indices(avb_evidence: dict[str, object] | None) -> dict[str, int]:
+    if not isinstance(avb_evidence, dict):
+        return {}
+    nodes = avb_evidence.get("nodes")
+    if not isinstance(nodes, list):
+        return {}
+    indices: dict[str, int] = {}
+    for node in nodes:
+        require(isinstance(node, dict), "Malformed AVB node entry")
+        name = node.get("partition")
+        rollback = node.get("rollbackIndex")
+        require(isinstance(name, str) and bool(name), f"Invalid AVB partition name: {name!r}")
+        require(type(rollback) is int and rollback >= 0,
+                f"Missing or invalid AVB rollbackIndex for {name}: {rollback!r}")
+        require(name not in indices, f"Duplicate AVB rollbackIndex entry: {name}")
+        indices[name] = rollback
+    return dict(sorted(indices.items()))
+
+
+def _read_rollback_map(record: dict[str, object], label: str) -> dict[str, int]:
+    nodes_map: dict[str, int] | None = None
+    explicit_map: dict[str, int] | None = None
+    if "avb" in record and record["avb"] is not None:
+        avb = record["avb"]
+        require(isinstance(avb, dict) and isinstance(avb.get("nodes"), list) and len(avb["nodes"]) > 0,
+                f"{label} is missing avb.nodes for ARB check")
+        nodes_map = extract_avb_rollback_indices(avb)
+        require(bool(nodes_map), f"{label} has empty avb.nodes for ARB check")
+    if "avbRollbackIndices" in record and record["avbRollbackIndices"] is not None:
+        raw_map = record["avbRollbackIndices"]
+        require(isinstance(raw_map, dict) and len(raw_map) > 0,
+                f"{label} has invalid or empty avbRollbackIndices for ARB check")
+        explicit_map = {}
+        for name, rollback in raw_map.items():
+            require(isinstance(name, str) and bool(name), f"{label} has invalid AVB partition name: {name!r}")
+            require(type(rollback) is int and rollback >= 0,
+                    f"{label} has invalid avbRollbackIndices[{name}]: {rollback!r}")
+            explicit_map[name] = rollback
+        explicit_map = dict(sorted(explicit_map.items()))
+    if nodes_map is not None and explicit_map is not None:
+        require(nodes_map == explicit_map, f"{label} avbRollbackIndices disagrees with avb.nodes")
+    result = nodes_map if nodes_map is not None else explicit_map
+    require(bool(result), f"{label} is missing AVB rollback indices for ARB check")
+    assert result is not None
+    return result
+
+
+def verify_arb_monotonicity(previous_path: Path, current: dict[str, object]) -> dict[str, object]:
+    """Fail-closed anti-rollback verification against a previous release-signing.json."""
+    require(previous_path.is_file(), f"Previous release-signing.json not found: {previous_path}")
+    previous_bytes = previous_path.read_bytes()
+    try:
+        previous = json.loads(previous_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise SigningError(f"Invalid previous release-signing.json: {error}") from error
+    require(isinstance(previous, dict), "Previous release-signing.json must be a JSON object")
+
+    prev_spl = parse_security_patch(previous.get("platformSecurityPatch"), "previous platformSecurityPatch")
+    curr_spl = parse_security_patch(current.get("platformSecurityPatch"), "current platformSecurityPatch")
+    require(curr_spl >= prev_spl,
+            f"ARB violation: platformSecurityPatch regressed ({prev_spl} -> {curr_spl})")
+
+    prev_vspl = parse_security_patch(previous.get("vendorSecurityPatch"), "previous vendorSecurityPatch")
+    curr_vspl = parse_security_patch(current.get("vendorSecurityPatch"), "current vendorSecurityPatch")
+    require(curr_vspl >= prev_vspl,
+            f"ARB violation: vendorSecurityPatch regressed ({prev_vspl} -> {curr_vspl})")
+
+    prev_rb = _read_rollback_map(previous, "previous release-signing.json")
+    curr_rb = _read_rollback_map(current, "current release-signing.json")
+    missing_parts = sorted(set(prev_rb) - set(curr_rb))
+    require(not missing_parts,
+            f"ARB violation: current build dropped AVB partitions: {', '.join(missing_parts)}")
+    for name in sorted(prev_rb):
+        require(curr_rb[name] >= prev_rb[name],
+                f"ARB violation: AVB rollbackIndex decreased for {name} ({prev_rb[name]} -> {curr_rb[name]})")
+
+    return {
+        "previousReleaseSigningPath": str(previous_path),
+        "previousReleaseSigningSha256": hashlib.sha256(previous_bytes).hexdigest(),
+        "previousPlatformSecurityPatch": prev_spl,
+        "platformSecurityPatch": curr_spl,
+        "previousVendorSecurityPatch": prev_vspl,
+        "vendorSecurityPatch": curr_vspl,
+        "previousBootloaderVersion": previous.get("bootloaderVersion"),
+        "bootloaderVersion": current.get("bootloaderVersion"),
+        "avbPartitionsChecked": sorted(prev_rb),
+        "addedAvbPartitions": sorted(set(curr_rb) - set(prev_rb)),
+        "monotonic": True,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--target-files", type=Path, required=True, help="Unsigned *-target_files*.zip from the build")
@@ -819,6 +965,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--check", action="store_true", help="Only check key coverage; sign nothing")
     parser.add_argument("--verify-only", action="store_true",
                         help="Verify already-signed outputs in --output and write release-signing.json without re-signing")
+    parser.add_argument("--previous-release-signing", type=Path,
+                        help="Previous release-signing.json for fail-closed ARB monotonicity verification")
     args = parser.parse_args(argv)
     try:
         require(args.target_files.is_file(), f"Target files not found: {args.target_files}")
@@ -874,11 +1022,17 @@ def main(argv: list[str] | None = None) -> int:
             if avb_evidence
             else set()
         )
+        build_metadata = extract_build_metadata(signed, images)
+        avb_rollback_indices = extract_avb_rollback_indices(avb_evidence)
         evidence = {
             "schema": "taku.release-signing/1",
             "verifyOnly": args.verify_only,
             "input": file_record(args.target_files),
             "outputs": [file_record(path) for path in (signed, ota, images)],
+            "platformSecurityPatch": build_metadata["platformSecurityPatch"],
+            "vendorSecurityPatch": build_metadata["vendorSecurityPatch"],
+            "bootloaderVersion": build_metadata["bootloaderVersion"],
+            "avbRollbackIndices": avb_rollback_indices,
             "releaseCertificates": certificates,
             "presigned": plan["presigned"],
             "independentPresigned": plan.get("independentPresigned", {}),
@@ -897,6 +1051,8 @@ def main(argv: list[str] | None = None) -> int:
             "images": verify_signed_images(signed, images, expected_images=expected_avb_images),
             "physicalDeviceVerified": False,
         }
+        if args.previous_release_signing is not None:
+            evidence["arbVerification"] = verify_arb_monotonicity(args.previous_release_signing, evidence)
         (args.output / "release-signing.json").write_text(json.dumps(evidence, indent=2) + "\n")
         print(json.dumps({"ok": True, "evidence": str(args.output / "release-signing.json")}))
         return 0

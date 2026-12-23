@@ -119,14 +119,14 @@ def _chain_descriptor(name: str, key: bytes) -> bytes:
     return blob + b"\0" * (16 + following - len(blob))
 
 
-def _vbmeta(key: bytes, chains: list[tuple[str, bytes]] = (), algorithm: int = 1, footer: bool = False) -> bytes:
+def _vbmeta(key: bytes, chains: list[tuple[str, bytes]] = (), algorithm: int = 1, footer: bool = False, rollback_index: int = 12345) -> bytes:
     descriptors = b"".join(_chain_descriptor(name, public) for name, public in chains)
     key_area = (len(key) + 63) // 64 * 64
     auxiliary = key + b"\0" * (key_area - len(key)) + descriptors
     auxiliary += b"\0" * (-len(auxiliary) % 64)
     header = bytearray(256)
     struct.pack_into(">4sIIQQI", header, 0, b"AVB0", 1, 0, 64, len(auxiliary), algorithm)
-    struct.pack_into(">11QII", header, 32, 0, 32, 32, 32, 0, len(key), 0, 0, key_area, len(descriptors), 12345, 0, 0)
+    struct.pack_into(">11QII", header, 32, 0, 32, 32, 32, 0, len(key), 0, 0, key_area, len(descriptors), rollback_index, 0, 0)
     blob = bytes(header) + b"\0" * 64 + auxiliary
     if footer:
         prefix = b"boot-partition-payload" * 8
@@ -593,6 +593,118 @@ class ReleaseSigningTests(unittest.TestCase):
                     "--verify-only", "--target-files", str(unsigned), "--keys", str(keys),
                     "--source-root", str(source), "--output", str(out_dir),
                 ]), 1)
+
+    def test_verify_only_records_arb_metadata_and_enforces_previous_release_signing(self) -> None:
+        if shutil.which("openssl") is None:
+            self.skipTest("openssl not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            source = base / "src"
+            (source / DEV).mkdir(parents=True)
+            _install_fake_tools(source)
+
+            unsigned = base / "unsigned-target_files.zip"
+            with zipfile.ZipFile(unsigned, "w") as archive:
+                archive.writestr("META/apkcerts.txt", APKCERTS)
+                archive.writestr("META/apexkeys.txt", APEXKEYS)
+                archive.writestr("META/misc_info.txt", MISC)
+
+            keys = base / "keys"
+            self.assertEqual(KEYS.main([str(keys), "--target-files", str(unsigned), "--bits", "2048"]), 0)
+            target_plan = SIGN.read_plan(unsigned)
+            certs = SIGN.check_not_development_keys(keys, source, target_plan)
+            avb_pub = (keys / "avb.pem").read_bytes()
+            boot_img = _vbmeta(avb_pub, footer=True, rollback_index=200)
+            vbmeta_img = _vbmeta(avb_pub, chains=[("boot", avb_pub)], rollback_index=201)
+            otacerts_buf = io.BytesIO()
+            with zipfile.ZipFile(otacerts_buf, "w") as otacerts:
+                otacerts.writestr("releasekey.x509.pem", (keys / "releasekey.x509.pem").read_text())
+            vendor_store = "VENDOR_BOOT/RAMDISK/" + SIGN.RAMDISK_OTACERTS
+            vendor_boot_img = _boot_image(("vendor_ramdisk00", "", _ramdisk(otacerts_buf.getvalue())))
+
+            out_dir = base / "out"
+            out_dir.mkdir()
+            with zipfile.ZipFile(out_dir / "signed-target_files.zip", "w") as archive:
+                archive.writestr("SYSTEM/build.prop", "ro.build.tags=release-keys\nro.build.version.security_patch=2026-12-01\n")
+                archive.writestr("VENDOR/build.prop", "ro.vendor.build.security_patch=2026-10-05\n")
+                archive.writestr("OTA/android-info.txt", "require board=tokay\nrequire version-bootloader=ripcurrent-15.5-99999999\n")
+                archive.writestr("SYSTEM/etc/security/otacerts.zip", otacerts_buf.getvalue())
+                archive.writestr(vendor_store, otacerts_buf.getvalue())
+                archive.writestr("SYSTEM/framework/framework-res.apk", b"framework")
+                archive.writestr("SYSTEM_EXT/priv-app/TakuAgent/TakuAgent.apk", b"agent")
+                archive.writestr("SYSTEM_EXT/app/TakuInputMethod/TakuInputMethod.apk", b"ime")
+                archive.writestr("SYSTEM_EXT/priv-app/TakuAssistant/TakuAssistant.apk", b"assistant")
+                archive.writestr("IMAGES/vbmeta.img", vbmeta_img)
+                archive.writestr("IMAGES/boot.img", boot_img)
+                archive.writestr("IMAGES/vendor_boot.img", vendor_boot_img)
+            _write_ota(
+                out_dir / "signed-full-ota.zip",
+                "ota-type=AB\npost-build=Taku/x/tokay:17/ID/1:userdebug/release-keys\n",
+                (keys / "releasekey.x509.pem").read_text(),
+            )
+            with zipfile.ZipFile(out_dir / "signed-img.zip", "w") as archive:
+                archive.writestr("vbmeta.img", vbmeta_img)
+                archive.writestr("boot.img", boot_img)
+                archive.writestr("vendor_boot.img", vendor_boot_img)
+
+            prev_path = base / "prev-release-signing.json"
+            prev_ok = {
+                "platformSecurityPatch": "2026-10-01",
+                "vendorSecurityPatch": "2026-08-05",
+                "bootloaderVersion": "ripcurrent-15.4-12345678",
+                "avbRollbackIndices": {"boot": 199, "vbmeta": 201},
+                "avb": {
+                    "nodes": [
+                        {"partition": "boot", "rollbackIndex": 199},
+                        {"partition": "vbmeta", "rollbackIndex": 201},
+                    ]
+                },
+            }
+            prev_path.write_text(json.dumps(prev_ok))
+            env_patch = {
+                "TAKU_SIGN_TEST_RELEASE_SHA": certs["releasekey"],
+                "TAKU_SIGN_TEST_PLATFORM_SHA": certs["platform"],
+                "TAKU_SIGN_TEST_IME_SHA": certs["ime"],
+            }
+            with mock.patch.dict(os.environ, env_patch):
+                rc = SIGN.main([
+                    "--verify-only", "--target-files", str(unsigned), "--keys", str(keys),
+                    "--source-root", str(source), "--output", str(out_dir),
+                    "--previous-release-signing", str(prev_path),
+                ])
+            self.assertEqual(rc, 0)
+            evidence = json.loads((out_dir / "release-signing.json").read_text())
+            self.assertEqual(evidence["platformSecurityPatch"], "2026-12-01")
+            self.assertEqual(evidence["vendorSecurityPatch"], "2026-10-05")
+            self.assertEqual(evidence["bootloaderVersion"], "ripcurrent-15.5-99999999")
+            self.assertEqual(evidence["avbRollbackIndices"], {"boot": 200, "vbmeta": 201})
+            self.assertTrue(evidence["arbVerification"]["monotonic"])
+
+            for label, bad_prev, needle in (
+                ("spl-regressed", {**prev_ok, "platformSecurityPatch": "2026-12-05"}, "platformSecurityPatch regressed"),
+                ("vspl-regressed", {**prev_ok, "vendorSecurityPatch": "2026-11-05"}, "vendorSecurityPatch regressed"),
+                ("rb-regressed", {**prev_ok, "avbRollbackIndices": {"boot": 201, "vbmeta": 201},
+                                  "avb": {"nodes": [{"partition": "boot", "rollbackIndex": 201}, {"partition": "vbmeta", "rollbackIndex": 201}]}},
+                 "rollbackIndex decreased"),
+                ("dropped-part", {**prev_ok, "avbRollbackIndices": {"boot": 100, "pvmfw": 1, "vbmeta": 201},
+                                  "avb": {"nodes": [{"partition": "boot", "rollbackIndex": 100}, {"partition": "pvmfw", "rollbackIndex": 1}, {"partition": "vbmeta", "rollbackIndex": 201}]}},
+                 "dropped AVB partitions"),
+                ("missing-vspl", {k: v for k, v in prev_ok.items() if k != "vendorSecurityPatch"}, "vendorSecurityPatch"),
+                ("mismatch-maps", {**prev_ok, "avbRollbackIndices": {"boot": 1, "vbmeta": 201}}, "disagrees with avb.nodes"),
+            ):
+                with self.subTest(case=label):
+                    (out_dir / "release-signing.json").unlink(missing_ok=True)
+                    prev_path.write_text(json.dumps(bad_prev))
+                    stderr = io.StringIO()
+                    with mock.patch.dict(os.environ, env_patch), mock.patch.object(sys, "stderr", stderr):
+                        rc = SIGN.main([
+                            "--verify-only", "--target-files", str(unsigned), "--keys", str(keys),
+                            "--source-root", str(source), "--output", str(out_dir),
+                            "--previous-release-signing", str(prev_path),
+                        ])
+                    self.assertEqual(rc, 1)
+                    self.assertIn(needle, stderr.getvalue())
+                    self.assertFalse((out_dir / "release-signing.json").exists())
 
     def test_ime_key_isolation_and_assistant_resource_verification(self) -> None:
         if shutil.which("openssl") is None:

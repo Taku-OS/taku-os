@@ -13,7 +13,7 @@ import pathlib
 import subprocess
 
 SCHEMA = "taku.launcher3-patch/1"
-UPSTREAM = "818f72b74e6f914cbca2b465776d6d20f960ee87"
+UPSTREAM = "e8af433fa8f0dcfeb01d304e827dd3f5d990d5d1"
 REPOSITORY = "packages/apps/Launcher3"
 PATCH = "nav-handle-double-tap.patch"
 TARGETS = {
