@@ -673,12 +673,16 @@ class BumpLineageLockTests(unittest.TestCase):
                 connections.append(self.record)
                 self._target = ""
 
-            def request(self, method: str, target: str, headers=None, **kwargs):
+            def request(self, method: str, target: str, headers=None):
                 self._target = target
                 self.record["method"] = method
                 self.record["target"] = target
                 self.record["headers"] = dict(headers or {})
-                self.record["skip_host"] = kwargs.get("skip_host")
+                # Serialize offline with the same API as the production connection.
+                client = MOD.http.client.HTTPConnection(self.record["hostname"])
+                with mock.patch.object(client, "send") as send:
+                    client.request(method, target, headers=headers)
+                self.record["wire"] = b"".join(call.args[0] for call in send.call_args_list).split(b"\r\n")
 
             def getresponse(self):
                 return hop_responses[(self.record["hostname"], self.record["pinned_ip"], self._target)]
@@ -697,7 +701,11 @@ class BumpLineageLockTests(unittest.TestCase):
         self.assertEqual([c["pinned_ip"] for c in connections], ["93.184.216.34", "151.101.1.69"])
         self.assertEqual([c["hostname"] for c in connections], ["origin.example", "cdn.example"])
         self.assertEqual([c["headers"]["Host"] for c in connections], ["origin.example", "cdn.example"])
-        self.assertTrue(all(c["skip_host"] for c in connections))
+        for conn in connections:
+            self.assertEqual([h for h in conn["wire"] if h.lower().startswith(b"host:")],
+                             [f"Host: {conn['hostname']}".encode()])
+            self.assertEqual([h for h in conn["wire"] if h.lower().startswith(b"accept-encoding:")],
+                             [b"Accept-Encoding: identity"])
 
         # Redirect to HTTP downgrade or private DNS target aborts without connecting to the bad hop.
         for label, location, needle in (

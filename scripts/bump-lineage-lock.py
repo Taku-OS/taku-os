@@ -287,7 +287,7 @@ def fetch_url_bytes(
                     timeout=timeout,
                     context=ssl_ctx,
                 )
-                candidate.request("GET", target, headers=headers, skip_host=True, skip_accept_encoding=True)  # type: ignore[union-attr]
+                candidate.request("GET", target, headers=headers)  # type: ignore[union-attr]
                 response = candidate.getresponse()  # type: ignore[union-attr]
                 conn = candidate
                 break
