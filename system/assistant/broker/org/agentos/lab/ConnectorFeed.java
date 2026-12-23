@@ -17,10 +17,8 @@ import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Iterator;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
 import org.json.JSONArray;
@@ -28,9 +26,9 @@ import org.json.JSONObject;
 
 /**
  * The tracked items and Home Feed cards of automatic reminders. The Feed agent ({@link FeedAgent})
- * decides what deserves a card and designs it; this class decides when the card is shown and when it
- * goes, by fixed time windows per card kind ({@link #KINDS}), and keeps its lifecycle: published,
- * replaced, scheduled for later, expired, withdrawn, removed by the user.
+ * decides what deserves a card, designs it and chooses when it shows ({@code showAt}) and when it goes
+ * ({@code expiresAt}); this class holds those times to their limits ({@link #window}) and keeps the
+ * card's lifecycle: published, replaced, scheduled for later, expired, withdrawn, removed by the user.
  *
  * <p>A tracked item is one thing in one app (an email thread, an event, a conversation, a page),
  * keyed {@code <app id>:<the app's own ID>}. An item has at most one card, whose ID comes from the
@@ -70,29 +68,9 @@ final class ConnectorFeed {
         }
     }
 
-    /** One card kind: what it is for and its time window, fixed in code. */
-    record Kind(String name, String purpose, double base, String appears, String expires) {}
-
     static final long MINUTE = 60_000L, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
-    /** No card stays longer than this, whatever its kind. */
+    /** A card shows at most this far ahead, and no card stays longer than this. */
     static final long MAX_LIFE = 48 * HOUR;
-    static final String MEETING = "meeting", SCHEDULE_CHANGE = "schedule_change", REPLY_NEEDED = "reply_needed", DEADLINE = "deadline",
-            DIGEST = "digest", UPDATE = "update", SUGGESTION = "suggestion";
-    static final Map<String, Kind> KINDS = new LinkedHashMap<>();
-    static {
-        kind(MEETING, "An event about to start, or time to leave for it", 0.9,
-                "60 minutes before it starts, or at leaveAt when given (at most 3 hours before)", "when it ends; 30 minutes after it starts without an end");
-        kind(SCHEDULE_CHANGE, "An event cancelled, moved or relocated", 0.85, "now", "1 hour after its (original) start; at most 24 hours");
-        kind(REPLY_NEEDED, "A message that needs the user's answer or action", 0.8, "now", "2 hours after dueAt; 24 hours without dueAt");
-        kind(DEADLINE, "Something due at a time (a task, a bill, an application)", 0.75, "24 hours before dueAt", "2 hours after dueAt");
-        kind(DIGEST, "Several items summarised on one card (the daily digest)", 0.6, "now", "the next 08:00 at least 1 hour away");
-        kind(UPDATE, "News worth a look (a comment, a share, an assignment, a recording ready)", 0.5, "now", "24 hours");
-        kind(SUGGESTION, "A suggestion", 0.4, "now", "12 hours");
-    }
-
-    private static void kind(String name, String purpose, double base, String appears, String expires) {
-        KINDS.put(name, new Kind(name, purpose, base, appears, expires));
-    }
 
     static final Set<String> DISPOSITIONS = Set.of("card", "digest", "track", "ignore");
     /** Components of the Home Feed's {@code taku-feed-1} catalog (system/agent-app/src/feed/feedCatalog.ts). */
@@ -157,7 +135,6 @@ final class ConnectorFeed {
         for (String field : new String[] {"title", "summary"}) if (args.has(field)) item.put(field, cut(args.optString(field), field.equals("title") ? 160 : 400));
         if (args.has("state")) item.put("state", cut(args.optString("state"), 200));
         item.put("judgedState", item.optString("state"));
-        if (args.has("kind")) item.put("kind", cut(args.optString("kind"), 40));
         for (String field : new String[] {"startsAt", "endsAt", "dueAt"}) if (args.has(field)) item.put(field, time(args.opt(field), field));
         if (check >= 0) item.put("nextCheckAt", check);
         return item;
@@ -179,7 +156,7 @@ final class ConnectorFeed {
 
     private JSONObject view(JSONObject item, long now) throws Exception {
         JSONObject view = new JSONObject();
-        for (String field : new String[] {"item", "app", "kind", "title", "summary", "state", "disposition", "cardId"})
+        for (String field : new String[] {"item", "app", "title", "summary", "state", "disposition", "cardId"})
             if (!item.optString(field).isEmpty()) view.put(field, item.getString(field));
         for (String field : new String[] {"startsAt", "endsAt", "dueAt", "nextCheckAt"})
             if (item.optLong(field) > 0) view.put(field, Instant.ofEpochMilli(item.getLong(field)).toString());
@@ -192,59 +169,56 @@ final class ConnectorFeed {
     // ---------------------------------------------------------------- cards
 
     /**
-     * Publishes (or schedules) the card of one item. The agent gives {@code item}, {@code kind},
-     * {@code score} (0 to 1), {@code title}, {@code summary}, the card's {@code spec}, {@code uiState}
-     * and {@code actions} in {@code taku-feed-1} form, an optional {@code pin}, the item's
-     * {@code state}, and the times its kind needs. When the card is shown and when it expires come
-     * from {@link #window}.
+     * Publishes (or schedules) the card of one item. The agent gives {@code item}, {@code score}
+     * (0 to 1), {@code title}, {@code summary}, the card's {@code spec}, {@code uiState} and
+     * {@code actions} in {@code taku-feed-1} form, an optional {@code pin}, the item's {@code state},
+     * and when the card shows ({@code showAt}, now when left out) and goes ({@code expiresAt}),
+     * which {@link #window} checks. The item's own times ({@code startsAt}, {@code endsAt},
+     * {@code dueAt}) are kept with it, and do not move the card.
      */
     synchronized JSONObject publish(String account, JSONObject args) throws Exception {
         long now = clock.now();
         JSONObject items = load(account).getJSONObject("items");
         String key = itemKey(args.optString("item"));
-        String kind = args.optString("kind");
-        if (!KINDS.containsKey(kind) || kind.equals(DIGEST)) throw new Rejected("INVALID_KIND", "kind is one of " + without(KINDS.keySet(), DIGEST) + "; the digest action makes the daily digest");
         JSONObject existing = items.optJSONObject(key);
         String stateValue = cut(args.optString("state", existing == null ? "" : existing.optString("state")), 200);
         if (existing != null && contains(existing.optJSONArray("removedStates"), stateValue))
             throw new Rejected("REMOVED_BY_USER", "the user removed this item's card in this state; publish again only when the item changes");
-        JSONObject anchors = new JSONObject();
-        for (String field : new String[] {"startsAt", "endsAt", "dueAt", "leaveAt"}) {
-            if (args.has(field)) anchors.put(field, time(args.opt(field), field));
-            else if (existing != null && existing.optLong(field) > 0) anchors.put(field, existing.getLong(field));
-        }
-        long[] window = window(kind, anchors, now);
+        long[] window = window(args, now);
         String app = key.substring(0, key.indexOf(':'));
         String cardId = PREFIX + app + "." + digest(key);
-        JSONObject card = envelope(cardId, appName(app), kind, args, window, now);
+        JSONObject card = envelope(cardId, appName(app), "bolt", args, window, now);
         JSONObject trackArgs = new JSONObject(args.toString()).put("disposition", "card").put("state", stateValue);
-        for (String field : new String[] {"spec", "uiState", "actions", "pin", "score", "leaveAt"}) trackArgs.remove(field);
+        for (String field : new String[] {"spec", "uiState", "actions", "pin", "score", "showAt", "expiresAt"}) trackArgs.remove(field);
         JSONObject item = upsert(items, trackArgs, now);
-        item.put("cardId", cardId).put("kind", kind);
-        return place(key, app, cardId, kind, stateValue, card, window, now);
+        item.put("cardId", cardId);
+        return place(key, app, cardId, stateValue, card, window, now);
     }
 
     /**
      * The daily digest: one card for several items ({@code items}, keys of tracked items), with the
      * agent's {@code title}, {@code summary}, {@code spec}, {@code uiState} and {@code actions}. One
-     * digest a day; publishing it again the same day replaces it.
+     * digest a day; publishing it again the same day replaces it. Its times are fixed: it shows now
+     * and expires at the next 08:00 ({@link #digestWindow}).
      */
     synchronized JSONObject digestCard(String account, JSONObject args) throws Exception {
         long now = clock.now();
         JSONObject items = load(account).getJSONObject("items");
         JSONArray covered = args.optJSONArray("items");
         if (covered == null || covered.length() == 0 || covered.length() > 50) throw new Rejected("INVALID_ITEMS", "items lists 1 to 50 tracked item keys");
+        if (args.has("showAt") || args.has("expiresAt"))
+            throw new Rejected("FIXED_TIMES", "the digest shows now and expires at the next 08:00; leave out showAt and expiresAt");
         List<String> keys = new ArrayList<>();
         for (int index = 0; index < covered.length(); index++) {
             String key = itemKey(covered.optString(index));
             if (!items.has(key)) throw new Rejected("UNKNOWN_ITEM", key + " is not tracked; track it first");
             keys.add(key);
         }
-        long[] window = window(DIGEST, new JSONObject(), now);
+        long[] window = digestWindow(now);
         String cardId = PREFIX + "digest." + day(now).replace("-", "");
-        JSONObject card = envelope(cardId, "Taku", DIGEST, args, window, now);
+        JSONObject card = envelope(cardId, "Taku", "list", args, window, now);
         for (String key : keys) items.getJSONObject(key).put("disposition", "digest").put("digestCard", cardId).put("updatedAt", now).put("judgedDay", day(now));
-        return place("digest:" + day(now), "digest", cardId, DIGEST, day(now), card, window, now).put("items", keys.size());
+        return place("digest:" + day(now), "digest", cardId, day(now), card, window, now).put("items", keys.size());
     }
 
     /** Takes an item's card down ({@code item}), or one card by its ID ({@code cardId}). {@code ignore:true} also stops tracking the item. */
@@ -273,7 +247,7 @@ final class ConnectorFeed {
             if (card.optString("pending").equals("retract")) continue;
             JSONObject pin = card.optJSONObject("card") == null ? null : card.getJSONObject("card").optJSONObject("pin");
             rows.add(new JSONObject().put("cardId", id).put("item", card.optString("item")).put("app", card.optString("app"))
-                    .put("kind", card.optString("kind")).put("line", pin == null ? "" : pin.optString("detail"))
+                    .put("line", pin == null ? "" : pin.optString("detail"))
                     .put("score", card.optDouble("score")).put("rank", card.optDouble("rank")).put("createdAt", card.optLong("createdAt"))
                     .put("showFrom", card.optLong("showFrom")).put("expiresAt", card.optLong("expiresAt"))
                     .put("shown", card.optBoolean("shown")).put("waiting", !card.optBoolean("shown") && card.optLong("showFrom") > now)
@@ -291,10 +265,10 @@ final class ConnectorFeed {
         return out;
     }
 
-    private JSONObject place(String key, String app, String cardId, String kind, String stateValue, JSONObject card, long[] window, long now) throws Exception {
+    private JSONObject place(String key, String app, String cardId, String stateValue, JSONObject card, long[] window, long now) throws Exception {
         JSONObject cards = state.getJSONObject("cards");
         JSONObject before = cards.optJSONObject(cardId);
-        JSONObject entry = new JSONObject().put("cardId", cardId).put("item", key).put("app", app).put("kind", kind).put("state", stateValue)
+        JSONObject entry = new JSONObject().put("cardId", cardId).put("item", key).put("app", app).put("state", stateValue)
                 .put("score", card.getDouble("score")).put("rank", card.getDouble("rank")).put("createdAt", now)
                 .put("showFrom", window[0]).put("expiresAt", window[1]).put("card", card)
                 .put("shown", before != null && before.optBoolean("shown")).put("pending", "");
@@ -305,7 +279,7 @@ final class ConnectorFeed {
             if (withdrawFromFeed(entry)) entry.put("shown", false);
             else entry.put("pending", "hide");
         }
-        if (before == null) record(now, cardId, key, kind, app, "published");
+        if (before == null) record(now, cardId, key, app, "published");
         save();
         JSONObject answer = new JSONObject().put("cardId", cardId).put("showFrom", Instant.ofEpochMilli(window[0]).toString())
                 .put("expiresAt", Instant.ofEpochMilli(window[1]).toString()).put("shown", entry.optBoolean("shown"))
@@ -317,56 +291,27 @@ final class ConnectorFeed {
     // ---------------------------------------------------------------- time windows
 
     /**
-     * When a card of {@code kind} is shown and when it expires, from its anchors ({@code startsAt},
-     * {@code endsAt}, {@code dueAt}, {@code leaveAt}, epoch ms). Every card expires within
-     * {@link #MAX_LIFE} of now; one whose window is already over, or begins later than that, is
-     * refused so the agent tracks the item instead.
+     * When an item's card shows and when it expires, as the agent chose them: {@code showAt} (an
+     * ISO 8601 time or epoch milliseconds; now when left out or past) and {@code expiresAt}
+     * (required). A card shows at most {@link #MAX_LIFE} ahead and stays at most {@link #MAX_LIFE};
+     * a time outside those limits is refused, not moved, so the agent always knows the card's real
+     * times and chooses new ones (or tracks the item with {@code nextCheckAt}).
      */
-    long[] window(String kind, JSONObject anchors, long now) {
-        long start = anchors.optLong("startsAt"), end = anchors.optLong("endsAt"), due = anchors.optLong("dueAt"), leave = anchors.optLong("leaveAt");
-        long show, expires;
-        switch (kind) {
-            case MEETING:
-                if (start <= 0) throw new Rejected("MISSING_TIME", "a meeting card needs startsAt");
-                show = start - HOUR;
-                if (leave > 0 && leave < start && leave >= start - 3 * HOUR) show = Math.min(show, leave);
-                expires = end > start ? end : start + 30 * MINUTE;
-                break;
-            case SCHEDULE_CHANGE:
-                show = now;
-                // An hour after the original start, however soon that is; a start over an hour ago is over.
-                expires = start > 0 ? start + HOUR : now + DAY;
-                expires = Math.min(expires, now + DAY);
-                break;
-            case REPLY_NEEDED:
-                show = now;
-                expires = due > 0 ? due + 2 * HOUR : now + DAY;
-                break;
-            case DEADLINE:
-                if (due <= 0) throw new Rejected("MISSING_TIME", "a deadline card needs dueAt");
-                show = due - DAY;
-                expires = due + 2 * HOUR;
-                break;
-            case DIGEST:
-                show = now;
-                expires = nextMorning(now + HOUR);
-                break;
-            case UPDATE:
-                show = now;
-                expires = now + DAY;
-                break;
-            case SUGGESTION:
-                show = now;
-                expires = now + 12 * HOUR;
-                break;
-            default:
-                throw new Rejected("INVALID_KIND", "kind is one of " + KINDS.keySet());
-        }
-        show = Math.max(show, now);
-        if (expires <= now) throw new Rejected("ALREADY_OVER", "this card's time has passed; track or ignore the item");
-        if (show >= now + MAX_LIFE) throw new Rejected("TOO_EARLY", "this card would show more than 48 hours from now; track the item with nextCheckAt instead");
-        expires = Math.min(expires, show + MAX_LIFE);
+    long[] window(JSONObject args, long now) {
+        if (!args.has("expiresAt") || args.isNull("expiresAt"))
+            throw new Rejected("MISSING_TIME", "expiresAt is when the card goes (ISO 8601 time or epoch milliseconds); showAt is when it shows, now when left out");
+        long expires = time(args.opt("expiresAt"), "expiresAt");
+        long show = args.has("showAt") && !args.isNull("showAt") ? Math.max(time(args.opt("showAt"), "showAt"), now) : now;
+        if (expires <= now) throw new Rejected("ALREADY_OVER", "expiresAt has passed; choose a later one, or track or ignore the item");
+        if (expires <= show) throw new Rejected("INVALID_WINDOW", "expiresAt is after showAt");
+        if (show - now > MAX_LIFE) throw new Rejected("TOO_EARLY", "showAt is more than 48 hours from now; track the item with nextCheckAt and publish it closer to the time");
+        if (expires - show > MAX_LIFE) throw new Rejected("TOO_LONG", "a card stays at most 48 hours; choose an expiresAt within 48 hours of showAt");
         return new long[] {show, expires};
+    }
+
+    /** The digest's fixed times: now until the first 08:00 at least an hour away. */
+    long[] digestWindow(long now) {
+        return new long[] {now, nextMorning(now + HOUR)};
     }
 
     /** The first 08:00 local time at or after {@code at}. */
@@ -379,8 +324,11 @@ final class ConnectorFeed {
 
     // ---------------------------------------------------------------- the card itself
 
-    /** The Home Feed card ({@code taku.feed-card/1}) from the agent's parts, after checking them. */
-    private JSONObject envelope(String cardId, String appName, String kind, JSONObject args, long[] window, long now) throws Exception {
+    /**
+     * The Home Feed card ({@code taku.feed-card/1}) from the agent's parts, after checking them. Its
+     * rank comes from the agent's score; {@code glyph} is the pin's icon when the agent gives no pin.
+     */
+    private JSONObject envelope(String cardId, String appName, String glyph, JSONObject args, long[] window, long now) throws Exception {
         if (!args.has("score")) throw new Rejected("MISSING_SCORE", "score is a number from 0 to 1");
         double score = args.optDouble("score");
         if (Double.isNaN(score) || score < 0 || score > 1) throw new Rejected("INVALID_SCORE", "score is a number from 0 to 1");
@@ -394,28 +342,18 @@ final class ConnectorFeed {
         if (!issues.isEmpty()) throw new Rejected("INVALID_CARD", String.join("; ", issues.subList(0, Math.min(issues.size(), 8))));
         JSONObject pin = args.optJSONObject("pin");
         if (pin == null) pin = new JSONObject().put("label", cut(appName, 24)).put("detail", cut(title, 32))
-                .put("icon", new JSONObject().put("kind", "pixel").put("glyph", glyph(kind)));
+                .put("icon", new JSONObject().put("kind", "pixel").put("glyph", glyph));
         else pin = checkedPin(pin);
-        double base = KINDS.get(kind).base(), rank = 1.0 + 0.4 * (0.5 * base + 0.5 * score) + now * 1e-14;
+        double rank = 1.0 + 0.4 * score + now * 1e-14;
         JSONObject card = new JSONObject().put("schema", "taku.feed-card/1").put("id", cardId)
                 .put("source", new JSONObject().put("id", "agent").put("app", cut(appName, 40)).put("icon", ICON))
                 .put("layout", new JSONObject().put("span", "full").put("surface", "card"))
-                .put("rank", rank).put("score", score).put("kind", kind).put("createdAt", now).put("showAt", window[0]).put("expiresAt", window[1]).put("pinned", false)
+                .put("rank", rank).put("score", score).put("createdAt", now).put("showAt", window[0]).put("expiresAt", window[1]).put("pinned", false)
                 .put("summary", summary).put("pin", pin)
                 .put("ui", new JSONObject().put("catalog", "taku-feed-1").put("state", uiState).put("spec", spec))
                 .put("actions", actions);
         if (card.toString().length() > MAX_CARD_CHARS) throw new Rejected("CARD_TOO_LARGE", "the card is larger than " + MAX_CARD_CHARS + " characters");
         return card;
-    }
-
-    private static String glyph(String kind) {
-        return switch (kind) {
-            case MEETING, SCHEDULE_CHANGE -> "pin";
-            case REPLY_NEEDED -> "chat";
-            case DEADLINE -> "lock";
-            case DIGEST -> "list";
-            default -> "bolt";
-        };
     }
 
     private static JSONObject checkedPin(JSONObject pin) throws Exception {
@@ -514,7 +452,7 @@ final class ConnectorFeed {
         try {
             JSONObject card = new JSONObject(entry.getJSONObject("card").toString());
             // The task service's own fields stay here; the Home Feed takes its card format.
-            for (String field : new String[] {"score", "kind", "showAt"}) card.remove(field);
+            for (String field : new String[] {"score", "showAt"}) card.remove(field);
             feed.call("feed/publish", new JSONObject().put("card", card));
             entry.put("shown", true).put("pending", "").remove("refused");
         } catch (Refused refused) {
@@ -607,7 +545,7 @@ final class ConnectorFeed {
         }
     }
 
-    /** Counts for the status read: tracked items, shown and waiting cards, and today's user actions by kind. */
+    /** Counts for the status read: tracked items, shown and waiting cards, and today's user actions by type (opened, done, ...). */
     synchronized JSONObject status(String account) throws Exception {
         long now = clock.now();
         JSONObject root = load(account);
@@ -668,7 +606,7 @@ final class ConnectorFeed {
             };
             if (action.isEmpty() || !frame.optString("phase", "accepted").equals("accepted")) continue;
             try {
-                record(frame.optLong("at", now), cardId, entry.optString("item"), entry.optString("kind"), entry.optString("app"), action);
+                record(frame.optLong("at", now), cardId, entry.optString("item"), entry.optString("app"), action);
                 if (action.equals("removed") || action.equals("done")) {
                     JSONObject item = items.optJSONObject(entry.optString("item"));
                     if (item != null) {
@@ -688,9 +626,9 @@ final class ConnectorFeed {
         try { root.put("cursor", cursor); } catch (Exception impossible) { /* a string always fits */ }
     }
 
-    private void record(long at, String cardId, String item, String kind, String app, String action) throws Exception {
+    private void record(long at, String cardId, String item, String app, String action) throws Exception {
         JSONArray actions = state.getJSONArray("actions");
-        actions.put(new JSONObject().put("at", at).put("cardId", cardId).put("item", item).put("kind", kind).put("app", app).put("action", action));
+        actions.put(new JSONObject().put("at", at).put("cardId", cardId).put("item", item).put("app", app).put("action", action));
         while (actions.length() > MAX_ACTIONS_KEPT) actions.remove(0);
     }
 
@@ -729,12 +667,6 @@ final class ConnectorFeed {
     private static String appName(String app) {
         Connectors.App known = Connectors.find(app);
         return known != null ? known.name : "Taku";
-    }
-
-    private static String without(Set<String> values, String left) {
-        List<String> out = new ArrayList<>(values);
-        out.remove(left);
-        return out.toString();
     }
 
     private static boolean contains(JSONArray values, String value) {

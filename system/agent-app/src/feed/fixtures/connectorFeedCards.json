@@ -10,7 +10,7 @@
     "pinned": false,
     "pin": {
       "icon": {
-        "glyph": "chat",
+        "glyph": "bolt",
         "kind": "pixel"
       },
       "label": "Gmail",
@@ -164,7 +164,7 @@
     "pinned": false,
     "pin": {
       "icon": {
-        "glyph": "chat",
+        "glyph": "bolt",
         "kind": "pixel"
       },
       "label": "Gmail",

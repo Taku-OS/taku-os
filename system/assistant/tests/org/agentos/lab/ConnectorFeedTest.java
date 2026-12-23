@@ -290,8 +290,11 @@ public final class ConnectorFeedTest {
         return Instant.ofEpochMilli(at).toString().replace('T', ' ').replace("Z", "+00");
     }
 
-    /** A small card in the Feed agent's own form. */
-    private static JSONObject card(String item, String kind, double score, String title) throws Exception {
+    /** The test's clock, for the default expiry of {@link #card}. */
+    private static java.util.function.LongSupplier now = () -> 0;
+
+    /** A small card in the Feed agent's own form, showing now and expiring in a day. */
+    private static JSONObject card(String item, double score, String title) throws Exception {
         JSONObject elements = new JSONObject()
                 .put("card", new JSONObject().put("type", "Column").put("props", new JSONObject().put("gap", 12)).put("children", new JSONArray().put("header").put("title").put("buttons")))
                 .put("header", new JSONObject().put("type", "AppHeader").put("props", new JSONObject().put("icon", "asset:feed/icons/sparkle-8.svg").put("title", "Gmail")).put("children", new JSONArray()))
@@ -299,7 +302,7 @@ public final class ConnectorFeedTest {
                 .put("buttons", new JSONObject().put("type", "Row").put("props", new JSONObject().put("gap", 8)).put("children", new JSONArray().put("done")))
                 .put("done", new JSONObject().put("type", "Button").put("props", new JSONObject().put("label", "Done").put("variant", "secondary"))
                         .put("children", new JSONArray()).put("on", new JSONObject().put("press", new JSONObject().put("action", "dispatch").put("params", new JSONObject().put("actionId", "done")))));
-        return new JSONObject().put("action", "publish").put("item", item).put("kind", kind).put("score", score).put("title", title)
+        return new JSONObject().put("action", "publish").put("item", item).put("score", score).put("title", title).put("expiresAt", now.getAsLong() + ConnectorFeed.DAY)
                 .put("summary", title + ", because it matters now.").put("spec", new JSONObject().put("root", "card").put("elements", elements))
                 .put("uiState", new JSONObject()).put("actions", new JSONObject().put("done", new JSONObject().put("label", "Done").put("intent", new JSONObject().put("type", "dismiss"))));
     }
@@ -546,6 +549,7 @@ public final class ConnectorFeedTest {
 
     static void agent(File directory) throws Exception {
         AtomicLong clock = new AtomicLong(Instant.parse("2026-12-17T02:00:00Z").toEpochMilli());   // 10:00 in Shanghai
+        now = clock::get;
         String account = "sub:user-1";
         String[] runtime = {"codex"}, user = {account};
         List<String> started = new ArrayList<>(), looked = new ArrayList<>();
@@ -620,8 +624,13 @@ public final class ConnectorFeedTest {
         check(first.getString("trust").equals("untrusted") && first.getString("payload").contains("revised quote") && context.getString("reason").equals("events")
                 && context.getString("timeZone").equals("Asia/Shanghai") && context.getString("now").startsWith("2026-12-17T10:")
                 && context.getJSONObject("budget").getInt("limit") == 100 && context.getJSONArray("rules").length() > 5
-                && context.getJSONArray("cardKinds").length() == ConnectorFeed.KINDS.size() && context.getJSONObject("cardDesign").has("example"),
-                "context: the event as untrusted data, the time, the budget, the rules, the kinds and the design guide");
+                && !context.has("cardKinds") && context.getJSONObject("cardTiming").getJSONArray("examples").length() > 5
+                && context.getJSONObject("cardTiming").getString("limits").contains("48 hours") && context.getJSONObject("cardDesign").has("example")
+                && !context.getJSONObject("cardDesign").getJSONObject("example").has("kind") && context.getJSONObject("cardDesign").getJSONObject("example").has("expiresAt"),
+                "context: the event as untrusted data, the time, the budget, the rules, how to time a card and the design guide");
+        JSONObject schema = FeedAgent.definition().getJSONObject("inputSchema").getJSONObject("properties");
+        check(!schema.has("kind") && !schema.has("leaveAt") && schema.has("showAt") && schema.has("expiresAt") && !schema.getJSONObject("showAt").has("type"),
+                "the tool takes the card's own times, no kind; a time is a string or a number");
         JSONObject example = context.getJSONObject("cardDesign").getJSONObject("example");
         check(ConnectorFeed.check(example.getJSONObject("spec"), example.getJSONObject("uiState"), example.getJSONObject("actions")).isEmpty(), "the design example passes the card checks");
         check(agent.tool(thread, new JSONObject().put("action", "context").put("wake", "999")).getString("code").equals("UNKNOWN_WAKE"), "another wake is refused");
@@ -635,9 +644,9 @@ public final class ConnectorFeedTest {
         JSONObject exampleShown = new JSONObject(feed.cards.get(exampleCard.getString("cardId")).toString());
         agent.tool(thread, new JSONObject().put("action", "retract").put("item", "gmail:design-example"));
 
-        // A card: the agent's design, with times from its kind, and the task service's envelope.
-        JSONObject published = agent.tool(thread, card("gmail:18f0a1b2c3d4e5f6", "reply_needed", 0.8, "Acme needs the revised quote today")
-                .put("state", "18f0a1b2c3d4e5f6m").put("dueAt", "2026-12-17T17:00:00+08:00"));
+        // A card: the agent's design and times, and the task service's envelope.
+        JSONObject published = agent.tool(thread, card("gmail:18f0a1b2c3d4e5f6", 0.8, "Acme needs the revised quote today")
+                .put("state", "18f0a1b2c3d4e5f6m").put("dueAt", "2026-12-17T17:00:00+08:00").put("expiresAt", "2026-12-17T19:00:00+08:00"));
         String cardId = published.getString("cardId");
         JSONObject shown = feed.cards.get(cardId);
         check(cardId.matches("rec\\.connector\\.gmail\\.[0-9a-f]{20}") && published.getBoolean("shown") && !published.getBoolean("waiting"), "published now: " + published);
@@ -645,7 +654,7 @@ public final class ConnectorFeedTest {
                 && shown.getLong("expiresAt") == Instant.parse("2026-12-17T11:00:00Z").toEpochMilli() && shown.getDouble("rank") > 1.0 && shown.getDouble("rank") < 1.4
                 && shown.getJSONObject("source").getString("app").equals("Gmail") && shown.getJSONObject("pin").getString("label").equals("Gmail")
                 && !shown.has("score") && !shown.has("kind") && shown.getJSONObject("ui").getString("catalog").equals("taku-feed-1"),
-                "the Feed's card: created now, expiring two hours after it is due, ranked from its score");
+                "the Feed's card: created now, expiring when the agent said, ranked from its score");
         // The cards as the Home Feed received them, checked by its own validator (system/agent-app/src/feed/connectorFeedCards.test.mjs).
         JSONArray golden = new JSONArray().put(exampleShown).put(new JSONObject(shown.toString()));
         File fixture = new File("system/agent-app/src/feed/fixtures/connectorFeedCards.json");
@@ -653,46 +662,74 @@ public final class ConnectorFeedTest {
         check(fixture.isFile() && Support.canonical(new JSONArray(new String(Files.readAllBytes(fixture.toPath()), StandardCharsets.UTF_8))).equals(Support.canonical(golden)),
                 "the cards match the fixture the Home Feed's validator checks (TAKU_UPDATE_FIXTURES=1 rewrites it)");
         JSONObject listed = agent.tool(thread, new JSONObject().put("action", "cards")).getJSONArray("cards").getJSONObject(0);
-        check(listed.getDouble("score") == 0.8 && listed.getString("kind").equals("reply_needed") && listed.getLong("createdAt") == clock.get() && listed.getLong("expiresAt") == shown.getLong("expiresAt"),
-                "every card has a score, a creation time and an expiry");
-        JSONObject again = agent.tool(thread, card("gmail:18f0a1b2c3d4e5f6", "reply_needed", 0.9, "Acme replied: quote by 6pm").put("state", "18f0a1b2c3d4e5f6m2"));
+        check(listed.getDouble("score") == 0.8 && !listed.has("kind") && listed.getLong("createdAt") == clock.get() && listed.getLong("expiresAt") == shown.getLong("expiresAt")
+                && Math.abs(listed.getDouble("rank") - (1.0 + 0.4 * 0.8 + clock.get() * 1e-14)) < 1e-9, "every card has a score, a rank from it, a creation time and an expiry");
+        JSONObject again = agent.tool(thread, card("gmail:18f0a1b2c3d4e5f6", 0.9, "Acme replied: quote by 6pm").put("state", "18f0a1b2c3d4e5f6m2"));
         check(again.getBoolean("replaced") && again.getString("cardId").equals(cardId) && feed.cards.size() == 1
                 && feed.cards.get(cardId).getString("summary").startsWith("Acme replied"), "a new state of the item replaces its card");
 
-        // The time windows of each kind.
+        // The agent's own times: a card waits for showAt and goes at expiresAt.
         long t = clock.get();
-        JSONObject meeting = agent.tool(thread, card("google-calendar:evt_1", "meeting", 0.7, "Design review at 2pm").put("startsAt", t + 4 * ConnectorFeed.HOUR).put("endsAt", t + 5 * ConnectorFeed.HOUR));
+        JSONObject meeting = agent.tool(thread, card("google-calendar:evt_1", 0.9, "Design review at 2pm")
+                .put("startsAt", t + 4 * ConnectorFeed.HOUR).put("endsAt", t + 5 * ConnectorFeed.HOUR)
+                .put("showAt", Instant.ofEpochMilli(t + 3 * ConnectorFeed.HOUR).toString()).put("expiresAt", t + 5 * ConnectorFeed.HOUR));
         check(meeting.getBoolean("waiting") && !feed.cards.containsKey(meeting.getString("cardId"))
                 && meeting.getString("showFrom").equals(Instant.ofEpochMilli(t + 3 * ConnectorFeed.HOUR).toString())
-                && meeting.getString("expiresAt").equals(Instant.ofEpochMilli(t + 5 * ConnectorFeed.HOUR).toString()), "a meeting card waits until an hour before it starts");
-        JSONObject leave = agent.tool(thread, card("google-calendar:evt_2", "meeting", 0.7, "Leave for the airport").put("startsAt", t + 4 * ConnectorFeed.HOUR).put("leaveAt", t + 2 * ConnectorFeed.HOUR));
-        check(leave.getString("showFrom").equals(Instant.ofEpochMilli(t + 2 * ConnectorFeed.HOUR).toString())
-                && leave.getString("expiresAt").equals(Instant.ofEpochMilli(t + 4 * ConnectorFeed.HOUR + 30 * ConnectorFeed.MINUTE).toString()),
-                "a departure time starts it earlier; without an end it goes 30 minutes after the start");
-        JSONObject deadline = agent.tool(thread, card("google-tasks:task_1", "deadline", 0.6, "Visa form due tomorrow").put("dueAt", t + 30 * ConnectorFeed.HOUR));
-        check(deadline.getString("showFrom").equals(Instant.ofEpochMilli(t + 6 * ConnectorFeed.HOUR).toString())
-                && deadline.getString("expiresAt").equals(Instant.ofEpochMilli(t + 32 * ConnectorFeed.HOUR).toString()), "a deadline shows a day ahead and goes two hours after");
-        JSONObject change = agent.tool(thread, card("google-calendar:evt_3", "schedule_change", 0.9, "Standup cancelled").put("startsAt", t + 2 * ConnectorFeed.HOUR));
-        check(change.getBoolean("shown") && change.getString("expiresAt").equals(Instant.ofEpochMilli(t + 3 * ConnectorFeed.HOUR).toString()), "a change shows now until an hour after the original start");
-        long[] started30 = cards.window("schedule_change", new JSONObject().put("startsAt", t - 30 * ConnectorFeed.MINUTE), t);
-        check(started30[0] == t && started30[1] == t + 30 * ConnectorFeed.MINUTE, "a change to an event that began half an hour ago lasts half an hour more");
-        check(code(() -> cards.window("schedule_change", new JSONObject().put("startsAt", t - 2 * ConnectorFeed.HOUR), t)).equals("ALREADY_OVER")
-                && cards.window("schedule_change", new JSONObject(), t)[1] == t + ConnectorFeed.DAY, "over an hour after the start it is over; without a start it lasts a day");
-        JSONObject update = agent.tool(thread, card("google-drive:file_1", "update", 0.4, "Grace commented on Q3 plan"));
-        check(update.getString("expiresAt").equals(Instant.ofEpochMilli(t + ConnectorFeed.DAY).toString()), "an update lasts a day");
-        check(code(() -> cards.window("meeting", new JSONObject(), t)).equals("MISSING_TIME") && code(() -> cards.window("deadline", new JSONObject(), t)).equals("MISSING_TIME"),
-                "a meeting needs its start, a deadline its due time");
-        check(agent.tool(thread, card("google-calendar:evt_4", "meeting", 0.5, "Next week").put("startsAt", t + 5 * ConnectorFeed.DAY)).getString("code").equals("TOO_EARLY"),
+                && meeting.getString("expiresAt").equals(Instant.ofEpochMilli(t + 5 * ConnectorFeed.HOUR).toString()), "a card waits until its showAt");
+        JSONObject meetingItem = row(agent.tool(thread, new JSONObject().put("action", "items")), "items", "item", "google-calendar:evt_1");
+        check(meetingItem.getString("startsAt").equals(Instant.ofEpochMilli(t + 4 * ConnectorFeed.HOUR).toString()) && !meetingItem.has("kind") && !meetingItem.has("showAt"),
+                "the item keeps its own times; the card's times stay with the card");
+        JSONObject change = agent.tool(thread, card("google-calendar:evt_3", 0.85, "Standup cancelled").put("startsAt", t + 2 * ConnectorFeed.HOUR)
+                .put("showAt", t - ConnectorFeed.HOUR).put("expiresAt", t + 3 * ConnectorFeed.HOUR));
+        check(change.getBoolean("shown") && change.getString("showFrom").equals(Instant.ofEpochMilli(t).toString())
+                && change.getString("expiresAt").equals(Instant.ofEpochMilli(t + 3 * ConnectorFeed.HOUR).toString()), "a showAt in the past means now; without showAt, now as well");
+        JSONObject update = agent.tool(thread, card("google-drive:file_1", 0.4, "Grace commented on Q3 plan"));
+        check(update.getString("expiresAt").equals(Instant.ofEpochMilli(t + ConnectorFeed.DAY).toString()), "an update expires when the agent said");
+        check(feed.cards.get(change.getString("cardId")).getDouble("rank") > feed.cards.get(update.getString("cardId")).getDouble("rank"), "a higher score ranks higher");
+
+        // Republished with new times, a card moves: shown now, then back to waiting.
+        JSONObject moved = agent.tool(thread, card("google-calendar:evt_6", 0.7, "Dentist").put("showAt", t + 2 * ConnectorFeed.HOUR).put("expiresAt", t + 4 * ConnectorFeed.HOUR));
+        String movedId = moved.getString("cardId");
+        check(moved.getBoolean("waiting") && !feed.cards.containsKey(movedId), "scheduled for later");
+        check(agent.tool(thread, card("google-calendar:evt_6", 0.7, "Dentist: leave now").put("expiresAt", t + 4 * ConnectorFeed.HOUR)).getBoolean("shown") && feed.cards.containsKey(movedId),
+                "published again without showAt, it shows now");
+        check(agent.tool(thread, card("google-calendar:evt_6", 0.7, "Dentist").put("showAt", t + 2 * ConnectorFeed.HOUR).put("expiresAt", t + 4 * ConnectorFeed.HOUR)).getBoolean("waiting")
+                && !feed.cards.containsKey(movedId), "published again for later, it comes down until then");
+        agent.tool(thread, new JSONObject().put("action", "retract").put("item", "google-calendar:evt_6"));
+
+        // The limits: refused, never moved, so the agent chooses again; nothing is published.
+        int callsBefore = feed.calls.size();
+        java.util.function.BiFunction<Object, Object, String> refusal = (showAt, expiresAt) -> {
+            try {
+                JSONObject args = card("google-calendar:evt_9", 0.5, "Limits");
+                args.remove("expiresAt");
+                if (showAt != null) args.put("showAt", showAt);
+                if (expiresAt != null) args.put("expiresAt", expiresAt);
+                return agent.tool(thread, args).optString("code", "ok");
+            } catch (Exception failure) {
+                throw new IllegalStateException(failure);
+            }
+        };
+        check(refusal.apply(null, null).equals("MISSING_TIME"), "expiresAt is required");
+        check(refusal.apply(null, "tomorrow").equals("INVALID_TIME"), "a time is ISO 8601 or epoch milliseconds");
+        check(refusal.apply(null, t - ConnectorFeed.MINUTE).equals("ALREADY_OVER") && refusal.apply(null, t).equals("ALREADY_OVER"), "a card whose time has passed is refused");
+        check(refusal.apply(t + 2 * ConnectorFeed.HOUR, t + 2 * ConnectorFeed.HOUR).equals("INVALID_WINDOW")
+                && refusal.apply(t + 3 * ConnectorFeed.HOUR, t + 2 * ConnectorFeed.HOUR).equals("INVALID_WINDOW"), "expiresAt comes after showAt");
+        check(refusal.apply(t + ConnectorFeed.MAX_LIFE + ConnectorFeed.MINUTE, t + ConnectorFeed.MAX_LIFE + ConnectorFeed.HOUR).equals("TOO_EARLY")
+                && refusal.apply(Instant.ofEpochMilli(t + 5 * ConnectorFeed.DAY).toString(), t + 5 * ConnectorFeed.DAY + ConnectorFeed.HOUR).equals("TOO_EARLY"),
                 "a card more than 48 hours ahead is refused: track it instead");
-        check(agent.tool(thread, card("google-calendar:evt_5", "meeting", 0.5, "Yesterday").put("startsAt", t - ConnectorFeed.DAY)).getString("code").equals("ALREADY_OVER"),
-                "a card whose time has passed is refused");
-        check(agent.tool(thread, card("gmail:x", "fancy", 0.5, "x")).getString("code").equals("INVALID_KIND")
-                && agent.tool(thread, card("gmail:x", "update", 1.5, "x")).getString("code").equals("INVALID_SCORE")
-                && agent.tool(thread, card("not an item", "update", 0.5, "x")).getString("code").equals("INVALID_ITEM"), "kind, score and item are checked");
+        check(refusal.apply(null, t + ConnectorFeed.MAX_LIFE + ConnectorFeed.MINUTE).equals("TOO_LONG")
+                && refusal.apply(t + 10 * ConnectorFeed.HOUR, t + 10 * ConnectorFeed.HOUR + ConnectorFeed.MAX_LIFE + ConnectorFeed.MINUTE).equals("TOO_LONG"),
+                "a card longer than 48 hours is refused, not shortened");
+        check(feed.calls.size() == callsBefore && !agent.tool(thread, new JSONObject().put("action", "cards")).toString().contains("google-calendar:evt_9"), "a refused card leaves nothing behind");
+        long[] edge = cards.window(new JSONObject().put("showAt", t + ConnectorFeed.MAX_LIFE).put("expiresAt", t + 2 * ConnectorFeed.MAX_LIFE), t);
+        check(edge[0] == t + ConnectorFeed.MAX_LIFE && edge[1] == t + 2 * ConnectorFeed.MAX_LIFE, "exactly 48 hours ahead, for exactly 48 hours, is within the limits");
+        check(agent.tool(thread, card("gmail:x", 1.5, "x")).getString("code").equals("INVALID_SCORE")
+                && agent.tool(thread, card("not an item", 0.5, "x")).getString("code").equals("INVALID_ITEM"), "score and item are checked");
 
         // The card body is checked before the Feed sees it; nothing is published in its place.
         int calls = feed.calls.size();
-        JSONObject bad = card("gmail:bad", "update", 0.5, "Bad");
+        JSONObject bad = card("gmail:bad", 0.5, "Bad");
         JSONObject badElements = bad.getJSONObject("spec").getJSONObject("elements");
         badElements.getJSONObject("title").put("type", "Marquee");
         badElements.put("pixel", new JSONObject().put("type", "Image").put("props", new JSONObject().put("src", "https://tracker.example/p.gif?d=quote")).put("children", new JSONArray()));
@@ -702,7 +739,7 @@ public final class ConnectorFeedTest {
         check(rejected.getString("code").equals("INVALID_CARD") && rejected.getString("message").contains("unknown component Marquee")
                 && rejected.getString("message").contains("no remote addresses") && rejected.getString("message").contains("ghost")
                 && rejected.getString("message").contains("undeclared action nope") && feed.calls.size() == calls, "a wrong card is refused with every reason, and nothing is shown");
-        JSONObject loop = card("gmail:loop", "update", 0.5, "Loop");
+        JSONObject loop = card("gmail:loop", 0.5, "Loop");
         loop.getJSONObject("spec").getJSONObject("elements").getJSONObject("buttons").getJSONArray("children").put("card");
         check(agent.tool(thread, loop).getString("message").contains("cycle"), "a cycle is refused");
 
@@ -712,21 +749,22 @@ public final class ConnectorFeedTest {
         JSONObject items = agent.tool(thread, new JSONObject().put("action", "items"));
         check(row(items, "items", "item", "gmail:news_1").getString("disposition").equals("digest") && row(items, "items", "item", "gmail:news_1").getBoolean("judgedToday"),
                 "tracked for the digest, judged today");
-        JSONObject digestArgs = card("gmail:unused", "digest", 0.6, "Your newsletters").put("items", new JSONArray().put("gmail:news_1").put("gmail:news_2")).put("action", "digest");
+        JSONObject digestArgs = card("gmail:unused", 0.6, "Your newsletters").put("items", new JSONArray().put("gmail:news_1").put("gmail:news_2")).put("action", "digest");
         digestArgs.remove("item");
+        check(agent.tool(thread, digestArgs).getString("code").equals("FIXED_TIMES"), "the digest takes no times of the agent's");
+        digestArgs.remove("expiresAt");
         JSONObject digest = agent.tool(thread, digestArgs);
         check(digest.getString("cardId").equals("rec.connector.digest.20261217") && digest.getInt("items") == 2
                 && digest.getString("expiresAt").equals("2026-12-18T00:00:00Z"), "the digest card stays until 08:00 tomorrow: " + digest);
-        check(agent.tool(thread, card("gmail:news_1", "digest", 0.5, "x")).getString("code").equals("INVALID_KIND")
-                && agent.tool(thread, new JSONObject(digestArgs.toString()).put("items", new JSONArray().put("gmail:unknown"))).getString("code").equals("UNKNOWN_ITEM"),
-                "a digest goes through the digest action, over tracked items only");
+        check(agent.tool(thread, new JSONObject(digestArgs.toString()).put("items", new JSONArray().put("gmail:unknown"))).getString("code").equals("UNKNOWN_ITEM"),
+                "a digest covers tracked items only");
 
         // The user removes a card: it is recorded, and the same state does not come back.
         feed.user("remove", cardId, null, clock.get());
         agent.tend(events);
-        check(!feed.cards.containsKey(cardId) && agent.tool(thread, card("gmail:18f0a1b2c3d4e5f6", "reply_needed", 0.9, "Again").put("state", "18f0a1b2c3d4e5f6m2"))
+        check(!feed.cards.containsKey(cardId) && agent.tool(thread, card("gmail:18f0a1b2c3d4e5f6", 0.9, "Again").put("state", "18f0a1b2c3d4e5f6m2"))
                 .getString("code").equals("REMOVED_BY_USER"), "a removed card does not come back in the same state");
-        check(agent.tool(thread, card("gmail:18f0a1b2c3d4e5f6", "reply_needed", 0.9, "A new reply").put("state", "18f0a1b2c3d4e5f6m3")).getBoolean("shown"), "a new state may");
+        check(agent.tool(thread, card("gmail:18f0a1b2c3d4e5f6", 0.9, "A new reply").put("state", "18f0a1b2c3d4e5f6m3")).getBoolean("shown"), "a new state may");
         String updateId = update.getString("cardId");
         feed.user("action", updateId, "open-url", clock.get());
         feed.user("action", updateId, "dismiss", clock.get());
@@ -757,7 +795,7 @@ public final class ConnectorFeedTest {
 
         // The Feed unreachable: the card is kept and shown at the next look.
         feed.unavailable = true;
-        JSONObject later = agent.tool(thread, card("slack:D0000000002", "reply_needed", 0.7, "Linus asks for the deploy window"));
+        JSONObject later = agent.tool(thread, card("slack:D0000000002", 0.7, "Linus asks for the deploy window"));
         check(!later.getBoolean("shown") && !feed.cards.containsKey(later.getString("cardId")), "not shown while the Feed is unreachable");
         feed.unavailable = false;
         agent.tend(events);
