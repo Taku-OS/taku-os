@@ -432,6 +432,104 @@ def load_baseline_binding(path, expected_hash):
     return value["baseline"]
 
 
+def _index_avb_chains(node, label):
+    chains = node.get("chains")
+    require(isinstance(chains, list), "Invalid AVB chains list: " + label)
+    indexed = {}
+    for entry in chains:
+        require(isinstance(entry, dict), "Malformed AVB chain descriptor: " + label)
+        child = entry.get("partition")
+        require(isinstance(child, str) and bool(child), "Invalid AVB chain partition name: " + label)
+        require(child not in indexed, "Duplicate AVB chain partition in " + label + ": " + child)
+        indexed[child] = entry
+    return indexed
+
+
+def _validate_avb_upgrade_graph(before, after):
+    require(before.keys() <= after.keys(), "AVB partition dropped during baseline upgrade")
+    added_nodes = set(after) - set(before)
+    existing_slot_owners = {}
+    for name, node in before.items():
+        newer = after[name]
+        for key in ("algorithmId", "publicKeySha256", "flags", "rollbackIndexLocation"):
+            require(node.get(key) == newer.get(key), "AVB signing/chain configuration changed: " + name)
+        old_chains = _index_avb_chains(node, name)
+        new_chains = _index_avb_chains(newer, name)
+        for child_name, old_edge in old_chains.items():
+            require(new_chains.get(child_name) == old_edge, "AVB signing/chain configuration changed: " + name)
+            slot = old_edge.get("rollbackIndexLocation")
+            if type(slot) is int:
+                existing_slot_owners.setdefault(slot, set()).add(child_name)
+        old_rb = read_rollback_index(node, name)
+        new_rb = read_rollback_index(newer, name)
+        require(new_rb >= old_rb, "AVB rollback index decreased: " + name)
+
+    for extra_name in sorted(added_nodes):
+        extra = after[extra_name]
+        read_rollback_index(extra, extra_name)
+        require(type(extra.get("algorithmId")) is int and extra["algorithmId"] != 0
+                and sha(extra.get("publicKeySha256")),
+                "Invalid added AVB node signing metadata: " + extra_name)
+        require(type(extra.get("flags")) is int and extra["flags"] >= 0,
+                "Invalid added AVB node flags: " + extra_name)
+        require(type(extra.get("rollbackIndexLocation")) is int and extra["rollbackIndexLocation"] >= 0,
+                "Invalid added AVB node rollbackIndexLocation: " + extra_name)
+        _index_avb_chains(extra, extra_name)
+
+    vbmeta_loc = after["vbmeta"]["rollbackIndexLocation"]
+    new_slot_owners = {}
+    new_child_slots = {}
+    expected_edge_keys = {"partition", "rollbackIndexLocation", "flags", "publicKeySha256"}
+    for parent_name, node in sorted(after.items()):
+        old_chains = _index_avb_chains(before[parent_name], parent_name) if parent_name in before else {}
+        new_chains = _index_avb_chains(node, parent_name)
+        for child_name, edge in sorted(new_chains.items()):
+            if parent_name in before and child_name in old_chains:
+                continue
+            require(child_name in added_nodes,
+                    "AVB baseline upgrade cannot add chain edge to existing partition: " + parent_name + " -> " + child_name)
+            require(set(edge.keys()) == expected_edge_keys,
+                    "Invalid AVB chain descriptor fields: " + parent_name + " -> " + child_name)
+            slot = edge["rollbackIndexLocation"]
+            require(type(slot) is int and slot > 0,
+                    "Invalid AVB chain rollbackIndexLocation: " + parent_name + " -> " + child_name)
+            require(type(edge["flags"]) is int and edge["flags"] >= 0,
+                    "Invalid AVB chain flags: " + parent_name + " -> " + child_name)
+            require(sha(edge["publicKeySha256"]),
+                    "Invalid AVB chain publicKeySha256: " + parent_name + " -> " + child_name)
+            child = after[child_name]
+            require(edge["publicKeySha256"] == child["publicKeySha256"],
+                    "AVB new chain public key mismatch: " + parent_name + " -> " + child_name)
+            child_loc = child["rollbackIndexLocation"]
+            require(child_loc in (0, slot),
+                    "AVB new chain rollbackIndexLocation mismatch: " + parent_name + " -> " + child_name)
+            require(slot != vbmeta_loc and slot not in existing_slot_owners,
+                    "AVB new chain rollbackIndexLocation collides with existing slot: " + str(slot))
+            require(slot not in new_slot_owners or new_slot_owners[slot] == child_name,
+                    "AVB new chain rollbackIndexLocation collides between added partitions: " + str(slot))
+            require(child_name not in new_child_slots or new_child_slots[child_name] == slot,
+                    "AVB new chain rollbackIndexLocation disagrees across parents: " + child_name)
+            new_slot_owners[slot] = child_name
+            new_child_slots[child_name] = slot
+
+    visited, active = set(), set()
+
+    def walk(node_name):
+        require(node_name not in active, "Cycle in AVB chain")
+        require(node_name in after, "Missing AVB chain target: " + node_name)
+        if node_name in visited:
+            return
+        active.add(node_name)
+        for edge in _index_avb_chains(after[node_name], node_name).values():
+            walk(edge["partition"])
+        active.remove(node_name)
+        visited.add(node_name)
+
+    walk("vbmeta")
+    for extra_name in sorted(added_nodes):
+        require(extra_name in visited, "Disconnected added AVB partition node: " + extra_name)
+
+
 def create_plan(source, target, *, allow_baseline_upgrade=False):
     require(type(allow_baseline_upgrade) is bool, "allow_baseline_upgrade must be boolean")
     check_product_upgrade(source, target)
@@ -469,18 +567,16 @@ def create_plan(source, target, *, allow_baseline_upgrade=False):
     require(len(before) == len(source["avbNodes"]) and len(after) == len(target["avbNodes"]),
             "Duplicate AVB partition node")
     if allow_baseline_upgrade:
-        require(before.keys() <= after.keys(), "AVB partition dropped during baseline upgrade")
-        for extra_name in sorted(after.keys() - before.keys()):
-            read_rollback_index(after[extra_name], extra_name)
+        _validate_avb_upgrade_graph(before, after)
     else:
         require(before.keys() == after.keys(), "AVB partition graph changed")
-    for name, node in before.items():
-        newer = after[name]
-        for key in ("algorithmId", "publicKeySha256", "chains", "flags", "rollbackIndexLocation"):
-            require(node.get(key) == newer.get(key), "AVB signing/chain configuration changed: " + name)
-        old_rb = read_rollback_index(node, name)
-        new_rb = read_rollback_index(newer, name)
-        require(new_rb >= old_rb, "AVB rollback index decreased: " + name)
+        for name, node in before.items():
+            newer = after[name]
+            for key in ("algorithmId", "publicKeySha256", "chains", "flags", "rollbackIndexLocation"):
+                require(node.get(key) == newer.get(key), "AVB signing/chain configuration changed: " + name)
+            old_rb = read_rollback_index(node, name)
+            new_rb = read_rollback_index(newer, name)
+            require(new_rb >= old_rb, "AVB rollback index decreased: " + name)
     pair = {"sourceTargetFilesSha256": source["targetFiles"]["sha256"],
             "targetTargetFilesSha256": target["targetFiles"]["sha256"]}
     identifier = old["buildNumber"] + "-to-" + new["buildNumber"] + "-" + hashlib.sha256(

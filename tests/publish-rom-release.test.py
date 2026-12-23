@@ -136,6 +136,43 @@ def _build_synthetic_full_ota(
     return expected_images, hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _write_signing_receipt(
+    path: Path,
+    *,
+    ota_sha256: str,
+    ota_bytes: int,
+    platform_spl: str = "2026-12-01",
+    vendor_spl: str = "2026-10-05",
+    bootloader: str = "ripcurrent-15.5-99999999",
+    rollback_indices: dict[str, int] | None = None,
+    outputs: list[dict[str, object]] | None = None,
+    schema: str | None = "taku.release-signing/1",
+) -> Path:
+    indices = rollback_indices or {"boot": 200, "pvmfw": 200, "vbmeta": 200}
+    payload: dict[str, object] = {
+        "outputs": outputs if outputs is not None else [
+            {"file": "signed-target_files.zip", "bytes": 123, "sha256": "1" * 64},
+            {"file": "signed-full-ota.zip", "bytes": ota_bytes, "sha256": ota_sha256},
+            {"file": "signed-img.zip", "bytes": 456, "sha256": "2" * 64},
+        ],
+        "platformSecurityPatch": platform_spl,
+        "vendorSecurityPatch": vendor_spl,
+        "bootloaderVersion": bootloader,
+        "avbRollbackIndices": indices,
+        "avb": {
+            "nodes": [
+                {"partition": name, "rollbackIndex": value}
+                for name, value in sorted(indices.items())
+            ]
+        },
+    }
+    if schema is not None:
+        payload["schema"] = schema
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
 class PublishRomReleaseTests(unittest.TestCase):
     def test_url_validation_rejects_untrusted_origins_and_queries(self) -> None:
         valid = (
@@ -337,20 +374,11 @@ class PublishRomReleaseTests(unittest.TestCase):
                 security_patch="2026-12-01",
                 firmware_baseline="CP3A.261005.005",
             )
-            signing_json = base / "release-signing.json"
-            signing_json.write_text(json.dumps({
-                "platformSecurityPatch": "2026-12-01",
-                "vendorSecurityPatch": "2026-10-05",
-                "bootloaderVersion": "ripcurrent-15.5-99999999",
-                "avbRollbackIndices": {"boot": 200, "pvmfw": 200, "vbmeta": 200},
-                "avb": {
-                    "nodes": [
-                        {"partition": "boot", "rollbackIndex": 200},
-                        {"partition": "pvmfw", "rollbackIndex": 200},
-                        {"partition": "vbmeta", "rollbackIndex": 200},
-                    ]
-                },
-            }))
+            signing_json = _write_signing_receipt(
+                base / "release-signing.json",
+                ota_sha256=full_sha,
+                ota_bytes=ota.stat().st_size,
+            )
 
             # Historical latest.json without `arb` still succeeds if candidate has complete `arb`.
             historical_prev = {
@@ -426,6 +454,169 @@ class PublishRomReleaseTests(unittest.TestCase):
             }))
             with self.assertRaisesRegex(MOD.ReleasePublishError, "rollbackIndex decreased"):
                 MOD.write_repo_manifests(releases_dir, packaged["manifest"], enforce_arb=True)
+
+    def test_signing_receipt_must_match_ota_digest_and_size_and_batch_selects_per_build(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            ota_a = base / "ota-a.zip"
+            ota_b = base / "ota-b.zip"
+            _, sha_a = _build_synthetic_full_ota(
+                ota_a,
+                build="20261221010101",
+                security_patch="2026-12-01",
+                firmware_baseline="CP3A.261005.005",
+            )
+            _, sha_b = _build_synthetic_full_ota(
+                ota_b,
+                build="20261222020202",
+                security_patch="2026-12-01",
+                firmware_baseline="CP3A.261005.005",
+                extra_metadata="post-build-note=second-build\n",
+            )
+            self.assertNotEqual(sha_a, sha_b)
+            bytes_a = ota_a.stat().st_size
+            bytes_b = ota_b.stat().st_size
+            url_a = (
+                "https://worker.taku.ai/os-update/v1/download/taku-os/android/tokay/releases/"
+                f"20261221010101-22cb53203be9da8f/{'a' * 64}/full.zip"
+            )
+            url_b = (
+                "https://worker.taku.ai/os-update/v1/download/taku-os/android/tokay/releases/"
+                f"20261222020202-22cb53203be9da8f/{'b' * 64}/full.zip"
+            )
+
+            receipt_dir = base / "receipts"
+            rec_a = _write_signing_receipt(
+                receipt_dir / "20261221010101" / "release-signing.json",
+                ota_sha256=sha_a,
+                ota_bytes=bytes_a,
+                platform_spl="2026-12-01",
+                vendor_spl="2026-10-05",
+                rollback_indices={"boot": 200, "pvmfw": 200, "vbmeta": 200},
+            )
+            rec_b = _write_signing_receipt(
+                receipt_dir / "20261222020202" / "release-signing.json",
+                ota_sha256=sha_b,
+                ota_bytes=bytes_b,
+                platform_spl="2026-12-01",
+                vendor_spl="2026-11-05",
+                rollback_indices={"boot": 205, "pvmfw": 205, "vbmeta": 205},
+            )
+
+            # Same patch date, wrong OTA digest is rejected.
+            with self.assertRaisesRegex(MOD.ReleasePublishError, "sha256"):
+                MOD.package_release(
+                    full_url=url_a,
+                    full_bytes=bytes_a,
+                    full_sha256=sha_a,
+                    version="1.4.5",
+                    output_dir=base / "mismatch-sha",
+                    repo="Taku-OS/taku-os",
+                    local_full_zip=ota_a,
+                    release_signing_json=rec_b,
+                    enforce_arb=True,
+                )
+
+            # Matching sha256 but wrong byte size is rejected.
+            bad_size = _write_signing_receipt(
+                base / "bad-size.json",
+                ota_sha256=sha_a,
+                ota_bytes=bytes_a + 1,
+            )
+            with self.assertRaisesRegex(MOD.ReleasePublishError, "bytes"):
+                MOD.load_release_signing_arb(bad_size, expected_ota_sha256=sha_a, expected_ota_bytes=bytes_a)
+
+            # Missing or duplicate signed-full-ota.zip records and bad schema are rejected.
+            for label, kwargs, needle in (
+                ("missing-outputs", {"outputs": []}, "exactly one signed-full-ota.zip"),
+                (
+                    "duplicate-ota",
+                    {
+                        "outputs": [
+                            {"file": "signed-full-ota.zip", "bytes": bytes_a, "sha256": sha_a},
+                            {"file": "signed-full-ota.zip", "bytes": bytes_a, "sha256": sha_a},
+                        ]
+                    },
+                    "exactly one signed-full-ota.zip",
+                ),
+                ("bad-schema", {"schema": "taku.other/1"}, "schema"),
+                (
+                    "bad-record-sha",
+                    {"outputs": [{"file": "signed-full-ota.zip", "bytes": bytes_a, "sha256": "XYZ"}]},
+                    "invalid sha256",
+                ),
+            ):
+                bad = _write_signing_receipt(base / f"{label}.json", ota_sha256=sha_a, ota_bytes=bytes_a, **kwargs)
+                with self.subTest(case=label), self.assertRaisesRegex(MOD.ReleasePublishError, needle):
+                    MOD.load_release_signing_arb(bad, expected_ota_sha256=sha_a, expected_ota_bytes=bytes_a)
+
+            # Tampered local ZIP cannot borrow another build's receipt even when expected hash matches receipt.
+            with self.assertRaisesRegex(MOD.ReleasePublishError, "Local full OTA SHA-256 mismatch"):
+                MOD.package_release(
+                    full_url=url_a,
+                    full_bytes=bytes_a,
+                    full_sha256="f" * 64,
+                    version="1.4.5",
+                    output_dir=base / "tampered-zip",
+                    repo="Taku-OS/taku-os",
+                    local_full_zip=ota_a,
+                    release_signing_json=rec_a,
+                )
+
+            # Batch mode rejects reusing one --release-signing-json across two builds.
+            candidates = [
+                {"version": "1.4.5", "build": "20261221010101", "url": url_a, "bytes": bytes_a, "sha256": sha_a, "sourceBuild": "20261202140001"},
+                {"version": "1.4.6", "build": "20261222020202", "url": url_b, "bytes": bytes_b, "sha256": sha_b, "sourceBuild": "20261221010101"},
+            ]
+            releases_dir = base / "releases"
+            releases_dir.mkdir()
+            local_by_url = {url_a: ota_a, url_b: ota_b}
+            orig_package = MOD.package_release
+
+            def fake_package(**kwargs):
+                return orig_package(**{**kwargs, "local_full_zip": local_by_url[kwargs["full_url"]]})
+
+            with mock.patch.object(MOD, "discover_canary_candidates", return_value=candidates), \
+                 self.assertRaisesRegex(MOD.ReleasePublishError, "Cannot reuse a single --release-signing-json"):
+                MOD.main([
+                    "--from-canary",
+                    "--release-signing-json", str(rec_a),
+                    "--releases-dir", str(releases_dir),
+                    "--output-dir", str(base / "batch-single-fail"),
+                ])
+
+            # Batch mode with --release-signing-dir picks each build's own receipt.
+            with mock.patch.object(MOD, "discover_canary_candidates", return_value=candidates), \
+                 mock.patch.object(MOD, "package_release", side_effect=fake_package), \
+                 mock.patch("sys.stdout"):
+                rc = MOD.main([
+                    "--from-canary",
+                    "--release-signing-dir", str(receipt_dir),
+                    "--releases-dir", str(releases_dir),
+                    "--output-dir", str(base / "batch-ok"),
+                    "--write-repo-manifests",
+                    "--enforce-arb",
+                ])
+            self.assertEqual(rc, 0)
+            man_a = json.loads((releases_dir / "tokay-20261221010101.json").read_text(encoding="utf-8"))
+            man_b = json.loads((releases_dir / "tokay-20261222020202.json").read_text(encoding="utf-8"))
+            self.assertEqual(man_a["arb"]["vendorSecurityPatch"], "2026-10-05")
+            self.assertEqual(man_a["arb"]["avbRollbackIndices"], {"boot": 200, "pvmfw": 200, "vbmeta": 200})
+            self.assertEqual(man_b["arb"]["vendorSecurityPatch"], "2026-11-05")
+            self.assertEqual(man_b["arb"]["avbRollbackIndices"], {"boot": 205, "pvmfw": 205, "vbmeta": 205})
+
+            # Duplicate matching receipts in signing dir fail closed as ambiguous.
+            dup_dir = base / "dup-receipts"
+            _write_signing_receipt(dup_dir / "r1.json", ota_sha256=sha_a, ota_bytes=bytes_a)
+            _write_signing_receipt(dup_dir / "r2.json", ota_sha256=sha_a, ota_bytes=bytes_a)
+            with self.assertRaisesRegex(MOD.ReleasePublishError, "Ambiguous"):
+                MOD.select_release_signing_json(dup_dir, build="20261221010101", expected_ota_sha256=sha_a, expected_ota_bytes=bytes_a)
+
+            # Missing matching receipt fails closed.
+            with self.assertRaisesRegex(MOD.ReleasePublishError, "No release-signing.json matching"):
+                MOD.select_release_signing_json(receipt_dir, build="20261223030303", expected_ota_sha256="c" * 64, expected_ota_bytes=999)
 
 
 if __name__ == "__main__":

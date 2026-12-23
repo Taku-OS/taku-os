@@ -13,6 +13,24 @@ Scans all active Taku patch manifests (plus inline policy scripts and Pixel came
 framework upstream-lock.json) to report exact file overlaps and conflict preflight risk.
 Supports --check (read-only, suitable for CI cron) and --write (writes draft lock/manifest
 files to --draft-dir without mutating tracked image/ files by default).
+
+Outbound transport policy (shared by HTTP fetches and Git smart-HTTP fallback paths):
+- Only https:// URLs on port 443 with no userinfo/credentials, no whitespace/control chars,
+  and no IPv6 zone identifiers are permitted.
+- Every DNS A/AAAA record returned for the host (including IP literals) is validated as
+  globally routable public space; RFC1918 private, loopback, link-local, CGNAT
+  (100.64.0.0/10), multicast, reserved, unspecified, documentation/benchmark ranges, and
+  IPv4-mapped non-public IPv6 addresses fail closed. If any resolved record is non-public,
+  the entire lookup is rejected.
+- Connections pin directly to a validated resolved IP address with no second DNS lookup,
+  bypass environment HTTP(S) proxies, enforce TLS 1.2+ certificate verification with SNI
+  and Host set to the original hostname, and bound response bodies to 16 MiB.
+- Redirects (301/302/303/307/308, max 5 hops) re-run full URL validation, DNS validation,
+  and IP pinning on every hop; scheme downgrades, credentials, non-443 ports, and
+  non-public destinations abort immediately.
+- Git fallback paths (branch HEAD, default branch symref, and kernel ref/tag resolution)
+  use the same fetch_url_bytes transport against /info/refs?service=git-upload-pack instead
+  of spawning git ls-remote with unvalidated redirects or user/system proxy config.
 """
 from __future__ import annotations
 
@@ -20,15 +38,16 @@ import argparse
 import ast
 import datetime
 import hashlib
+import http.client
+import ipaddress
 import json
 from pathlib import Path
 import re
-import subprocess
+import socket
+import ssl
 import sys
 from typing import Callable
-import urllib.error
 import urllib.parse
-import urllib.request
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -78,6 +97,12 @@ SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 BUILD_ID_RE = re.compile(r"\b(?P<series>[A-Z]{2}\d[A-Z])\.(?P<yymmdd>\d{6})\.(?P<rev>\d{3})(?:\.(?P<suffix>[A-Z0-9]+))?\b")
 ISO_DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 USER_AGENT = "taku-os-bump-lineage-lock/1"
+MAX_REDIRECTS = 5
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+_DOWNLOAD_ARTIFACTS_RE = re.compile(r"download_artifacts_repo\((.*?)\)", re.DOTALL)
+_MAKE_VAR_REF_RE = re.compile(r"\$\(([A-Za-z0-9_]+)\)")
 
 
 class BumpLockError(ValueError):
@@ -93,27 +118,300 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _require_https(url: str) -> None:
+def _validate_https_url(url: str) -> tuple[str, int, str]:
+    require(isinstance(url, str) and bool(url), f"Refusing empty upstream URL: {url!r}")
+    require(
+        not any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url),
+        f"Refusing upstream URL with whitespace or control characters: {url!r}",
+    )
     parsed = urllib.parse.urlsplit(url)
     require(
-        parsed.scheme == "https" and bool(parsed.netloc) and not parsed.username and not parsed.password,
+        parsed.scheme == "https"
+        and bool(parsed.netloc)
+        and not parsed.username
+        and not parsed.password
+        and "@" not in parsed.netloc,
         f"Refusing non-HTTPS or credentialed upstream URL: {url}",
     )
-
-
-def fetch_url_bytes(url: str, *, accept: str | None = None, timeout: int = 30) -> bytes:
-    _require_https(url)
-    headers = {"User-Agent": USER_AGENT}
-    if accept:
-        headers["Accept"] = accept
-    request = urllib.request.Request(url, headers=headers, method="GET")
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.read()
-    except urllib.error.HTTPError as error:
-        raise BumpLockError(f"HTTP {error.code} fetching {url}") from error
-    except urllib.error.URLError as error:
-        raise BumpLockError(f"Failed fetching {url}: {error.reason}") from error
+        raw_port = parsed.port
+    except ValueError as error:
+        raise BumpLockError(f"Invalid port in upstream URL: {url}") from error
+    require(raw_port is None or raw_port == 443, f"Refusing non-443 port in upstream URL: {url}")
+    raw_host = parsed.hostname or ""
+    require("%" not in raw_host, f"Refusing IPv6 zone identifier in upstream URL: {url}")
+    hostname = raw_host.lower().rstrip(".")
+    require(bool(hostname), f"Refusing upstream URL without hostname: {url}")
+    target = urllib.parse.urlunsplit(("", "", parsed.path or "/", parsed.query, ""))
+    return hostname, 443, target
+
+
+def _require_https(url: str) -> None:
+    _validate_https_url(url)
+
+
+def _require_public_ip(ip_text: str, hostname: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    require("%" not in ip_text, f"Refusing scoped address {ip_text} resolved for {hostname}")
+    try:
+        ip = ipaddress.ip_address(ip_text)
+    except ValueError as error:
+        raise BumpLockError(f"Invalid IP address {ip_text!r} resolved for {hostname}") from error
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    is_disallowed = (
+        not ip.is_global
+        or ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+        or (isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT_NET)
+    )
+    require(not is_disallowed, f"Refusing non-public address {ip_text} resolved for {hostname}")
+    return ip
+
+
+def resolve_public_addresses(
+    hostname: str,
+    port: int,
+    *,
+    resolver: Callable[..., list[object]] | None = None,
+) -> list[tuple[int, str, int]]:
+    try:
+        literal = ipaddress.ip_address(hostname)
+    except ValueError:
+        literal = None
+    if literal is not None:
+        validated = _require_public_ip(hostname, hostname)
+        family = socket.AF_INET6 if validated.version == 6 else socket.AF_INET
+        return [(family, str(validated), port)]
+
+    active_resolver = resolver if resolver is not None else socket.getaddrinfo
+    try:
+        infos = active_resolver(hostname, port, type=socket.SOCK_STREAM)
+    except OSError as error:
+        raise BumpLockError(f"DNS resolution failed for {hostname}: {error}") from error
+    require(bool(infos), f"DNS resolution returned no addresses for {hostname}")
+
+    validated_addrs: list[tuple[int, str, int]] = []
+    seen: set[tuple[int, str, int]] = set()
+    for info in infos:
+        sockaddr = info[4]  # type: ignore[index]
+        ip_text = str(sockaddr[0])
+        validated = _require_public_ip(ip_text, hostname)
+        family = socket.AF_INET6 if validated.version == 6 else socket.AF_INET
+        entry = (family, str(validated), port)
+        if entry not in seen:
+            seen.add(entry)
+            validated_addrs.append(entry)
+    return validated_addrs
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPS connection pinned directly to a pre-validated IP with SNI/cert verification for hostname."""
+
+    def __init__(
+        self,
+        *,
+        hostname: str,
+        pinned_ip: str,
+        port: int,
+        family: int,
+        timeout: int,
+        context: ssl.SSLContext,
+    ) -> None:
+        super().__init__(hostname, port=port, timeout=timeout, context=context)
+        self.tls_hostname = hostname
+        self.pinned_ip = pinned_ip
+        self.address_family = family
+
+    def connect(self) -> None:
+        raw_sock = socket.socket(self.address_family, socket.SOCK_STREAM)
+        raw_sock.settimeout(self.timeout)
+        try:
+            raw_sock.connect((self.pinned_ip, self.port))
+            self.sock = self._context.wrap_socket(raw_sock, server_hostname=self.tls_hostname)
+        except Exception:
+            raw_sock.close()
+            raise
+
+
+def _default_ssl_context() -> ssl.SSLContext:
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = True
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    return ctx
+
+
+def fetch_url_bytes(
+    url: str,
+    *,
+    accept: str | None = None,
+    timeout: int = 30,
+    max_redirects: int = MAX_REDIRECTS,
+    max_bytes: int = MAX_RESPONSE_BYTES,
+    resolver: Callable[..., list[object]] | None = None,
+    connection_factory: Callable[..., object] | None = None,
+) -> bytes:
+    active_factory = connection_factory if connection_factory is not None else _PinnedHTTPSConnection
+    ssl_ctx = _default_ssl_context() if connection_factory is None else None
+    current_url = url
+    redirects = 0
+
+    while True:
+        hostname, port, target = _validate_https_url(current_url)
+        addresses = resolve_public_addresses(hostname, port, resolver=resolver)
+        host_header = f"[{hostname}]" if ":" in hostname else hostname
+        headers = {
+            "User-Agent": USER_AGENT,
+            "Host": host_header,
+            "Accept-Encoding": "identity",
+            "Connection": "close",
+        }
+        if accept:
+            headers["Accept"] = accept
+
+        response = None
+        conn = None
+        last_error: Exception | None = None
+        for family, pinned_ip, addr_port in addresses:
+            candidate = None
+            try:
+                candidate = active_factory(
+                    hostname=hostname,
+                    pinned_ip=pinned_ip,
+                    port=addr_port,
+                    family=family,
+                    timeout=timeout,
+                    context=ssl_ctx,
+                )
+                candidate.request("GET", target, headers=headers, skip_host=True, skip_accept_encoding=True)  # type: ignore[union-attr]
+                response = candidate.getresponse()  # type: ignore[union-attr]
+                conn = candidate
+                break
+            except ssl.SSLError as error:
+                if candidate is not None:
+                    candidate.close()  # type: ignore[union-attr]
+                raise BumpLockError(f"TLS verification failed fetching {current_url}: {error}") from error
+            except (OSError, http.client.HTTPException) as error:
+                if candidate is not None:
+                    candidate.close()  # type: ignore[union-attr]
+                last_error = error
+
+        if response is None or conn is None:
+            raise BumpLockError(f"Failed fetching {current_url}: {last_error}")
+
+        try:
+            status = int(response.status)
+            if status in REDIRECT_STATUSES:
+                require(
+                    redirects < max_redirects,
+                    f"Too many redirects (>{max_redirects}) fetching {url}",
+                )
+                locations = response.headers.get_all("Location") if hasattr(response, "headers") else None
+                if locations is None:
+                    loc = response.getheader("Location")
+                    locations = [loc] if loc is not None else []
+                require(
+                    len(locations) == 1 and isinstance(locations[0], str) and bool(locations[0].strip()),
+                    f"Redirect HTTP {status} missing unique Location header fetching {current_url}",
+                )
+                current_url = urllib.parse.urljoin(current_url, locations[0].strip())
+                redirects += 1
+                continue
+            if status != 200:
+                raise BumpLockError(f"HTTP {status} fetching {current_url}")
+            data = response.read(max_bytes + 1)
+            require(
+                len(data) <= max_bytes,
+                f"Response exceeded {max_bytes} byte limit fetching {current_url}",
+            )
+            return data
+        finally:
+            response.close()
+            conn.close()  # type: ignore[union-attr]
+
+
+def parse_git_upload_pack_refs(payload: bytes) -> dict[str, object]:
+    """Parse Git smart-HTTP v1 info/refs?service=git-upload-pack pkt-line output."""
+    packets: list[bytes | None] = []
+    offset = 0
+    total = len(payload)
+    while offset < total:
+        require(offset + 4 <= total, "Truncated Git pkt-line length prefix")
+        length_hex = payload[offset : offset + 4]
+        try:
+            length = int(length_hex.decode("ascii"), 16)
+        except (UnicodeDecodeError, ValueError) as error:
+            raise BumpLockError(f"Invalid Git pkt-line length prefix: {length_hex!r}") from error
+        offset += 4
+        if length in (0, 1, 2):
+            packets.append(None)
+            continue
+        require(length >= 4 and offset + (length - 4) <= total, "Invalid or truncated Git pkt-line payload")
+        packets.append(payload[offset : offset + length - 4])
+        offset += length - 4
+
+    require(
+        len(packets) >= 2 and packets[0] is not None and packets[0].rstrip(b"\n") == b"# service=git-upload-pack"
+        and packets[1] is None,
+        "Unexpected Git smart-HTTP advertisement header",
+    )
+
+    refs: dict[str, str] = {}
+    symrefs: dict[str, str] = {}
+    for pkt in packets[2:]:
+        if pkt is None:
+            break
+        line = pkt.rstrip(b"\n")
+        if b"\x00" in line:
+            line, caps_raw = line.split(b"\x00", 1)
+            for cap in caps_raw.decode("utf-8", errors="replace").split():
+                if cap.startswith("symref=") and ":" in cap:
+                    src, dst = cap.removeprefix("symref=").split(":", 1)
+                    if src and dst:
+                        symrefs[src] = dst
+        decoded = line.decode("utf-8", errors="replace")
+        parts = decoded.split(" ", 1)
+        if len(parts) != 2:
+            continue
+        sha, refname = parts
+        if refname == "capabilities^{}":
+            continue
+        if SHA1_RE.fullmatch(sha):
+            refs[refname] = sha
+    return {"refs": refs, "symrefs": symrefs}
+
+
+def fetch_git_refs(
+    remote_url: str,
+    *,
+    fetcher: Callable[..., bytes] | None = None,
+) -> dict[str, object]:
+    """Fetch refs via Git smart-HTTP using the same validated HTTPS transport."""
+    _validate_https_url(remote_url)
+    active_fetcher = fetcher if fetcher is not None else fetch_url_bytes
+    discovery_url = f"{remote_url.rstrip('/')}/info/refs?service=git-upload-pack"
+    raw = active_fetcher(discovery_url, accept="application/x-git-upload-pack-advertisement")
+    return parse_git_upload_pack_refs(raw)
+
+
+def resolve_git_ref(
+    remote_url: str,
+    ref: str,
+    *,
+    fetcher: Callable[..., bytes] | None = None,
+) -> str:
+    advert = fetch_git_refs(remote_url, fetcher=fetcher)
+    refs = advert["refs"]
+    assert isinstance(refs, dict)
+    if ref.startswith("refs/tags/") and f"{ref}^{{}}" in refs:
+        return str(refs[f"{ref}^{{}}"])
+    if ref in refs:
+        return str(refs[ref])
+    raise BumpLockError(f"Ref {ref} not found at {remote_url}")
 
 
 def resolve_github_head(
@@ -141,22 +439,13 @@ def resolve_github_head(
     if git_ls_remote:
         remote_url = f"https://github.com/{repo}.git"
         ref = f"refs/heads/{branch}"
-        proc = subprocess.run(
-            ["git", "ls-remote", "--refs", remote_url, ref],
-            capture_output=True,
-            text=True,
-            env={"PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "GIT_TERMINAL_PROMPT": "0"},
-            timeout=30,
-        )
-        if proc.returncode == 0:
-            for line in proc.stdout.splitlines():
-                parts = line.split()
-                if len(parts) == 2 and parts[1] == ref and SHA1_RE.fullmatch(parts[0]):
-                    return parts[0]
-        raise BumpLockError(
-            f"Unable to resolve HEAD for {repo}@{branch}: API failed ({last_error}); "
-            f"git ls-remote failed ({proc.stderr.strip() or proc.returncode})"
-        )
+        try:
+            return resolve_git_ref(remote_url, ref, fetcher=active_fetcher)
+        except BumpLockError as git_error:
+            raise BumpLockError(
+                f"Unable to resolve HEAD for {repo}@{branch}: API failed ({last_error}); "
+                f"smart-HTTP git fallback failed ({git_error})"
+            ) from git_error
     raise BumpLockError(f"Unable to resolve HEAD for {repo}@{branch}: {last_error}")
 
 
@@ -416,11 +705,56 @@ def build_platform_and_devices_manifests(
     }
 
 
+def _manifest_projects_by_path(parsed: dict[str, object]) -> dict[str, dict[str, str]]:
+    defaults = parsed["defaults"]
+    projects = parsed["projects"]
+    assert isinstance(defaults, list) and isinstance(projects, list)
+    default_remote = str(defaults[0].get("remote", "")) if defaults else ""
+    result: dict[str, dict[str, str]] = {}
+    for proj in projects:
+        attrib = proj["attrib"]
+        assert isinstance(attrib, dict)
+        path = str(attrib["path"])
+        result[path] = {
+            "name": str(attrib["name"]),
+            "path": path,
+            "remote": str(attrib.get("remote") or default_remote),
+            "revision": str(attrib.get("revision", "")),
+            "upstream": str(attrib.get("upstream", "")),
+        }
+    return result
+
+
+def _effective_git_ref(raw_rev: str) -> str:
+    cleaned = raw_rev.strip()
+    if not cleaned:
+        return ""
+    if cleaned.startswith("refs/"):
+        return cleaned
+    return f"refs/heads/{cleaned}"
+
+
+def _project_remote_url(
+    remote_name: str,
+    project_name: str,
+    remotes_by_name: dict[str, dict[str, str]],
+) -> str | None:
+    fetch = str(remotes_by_name.get(remote_name, {}).get("fetch", "")).strip()
+    if fetch in ("..", "../"):
+        return f"https://github.com/{project_name}.git"
+    if fetch.startswith("https://"):
+        return f"{fetch.rstrip('/')}/{project_name}"
+    return None
+
+
 def build_kernel_manifest(
     upstream_kernel_xml: bytes,
     *,
     kernel_head: str,
     kernel_manifest_repo: str = DEFAULT_KERNEL_MANIFEST_REPO,
+    current_projects: dict[str, dict[str, str]] | None = None,
+    retain_current_pins: bool = False,
+    ref_resolver: Callable[[str, str, str], str] | None = None,
 ) -> dict[str, object]:
     require(SHA1_RE.fullmatch(kernel_head) is not None, f"Invalid kernel manifest HEAD SHA: {kernel_head!r}")
     parsed = parse_manifest_xml(upstream_kernel_xml)
@@ -429,18 +763,88 @@ def build_kernel_manifest(
     remotes = parsed["remotes"]
     assert isinstance(projects, list) and isinstance(defaults, list) and isinstance(remotes, list)
 
+    default_remote = str(defaults[0].get("remote", "")) if defaults else ""
+    default_rev = str(defaults[0].get("revision", "")) if defaults else ""
+    remotes_by_name = {str(r["name"]): r for r in remotes if r.get("name")}
+
     updated_projects: list[dict[str, object]] = []
     lock_repos: list[dict[str, str]] = []
+    unresolved: list[dict[str, str]] = []
     for proj in projects:
         attrib = dict(proj["attrib"])  # type: ignore[arg-type]
-        if attrib.get("name") == kernel_manifest_repo:
+        name = str(attrib["name"])
+        path = str(attrib["path"])
+        remote_name = str(attrib.get("remote") or default_remote)
+        remote_rev = str(remotes_by_name.get(remote_name, {}).get("revision", ""))
+        raw_rev = str(attrib.get("revision", "")).strip()
+        inherited_rev = raw_rev or remote_rev or default_rev
+        explicit_upstream = str(attrib.get("upstream", "")).strip()
+        effective_ref = explicit_upstream or (
+            _effective_git_ref(inherited_rev) if inherited_rev and not SHA1_RE.fullmatch(inherited_rev) else ""
+        )
+
+        if name == kernel_manifest_repo:
             attrib["revision"] = kernel_head
+            if effective_ref and not explicit_upstream:
+                attrib["upstream"] = effective_ref
+        elif SHA1_RE.fullmatch(raw_rev):
+            attrib["revision"] = raw_rev
+        else:
+            retained = False
+            if retain_current_pins and current_projects is not None and path in current_projects:
+                cur = current_projects[path]
+                cur_rev = str(cur.get("revision", ""))
+                cur_upstream = str(cur.get("upstream", ""))
+                if (
+                    cur.get("name") == name
+                    and str(cur.get("remote", "")) == remote_name
+                    and SHA1_RE.fullmatch(cur_rev) is not None
+                    and (cur_upstream == effective_ref or (not cur_upstream and not effective_ref))
+                ):
+                    attrib["revision"] = cur_rev
+                    if effective_ref:
+                        attrib["upstream"] = effective_ref
+                    retained = True
+
+            if not retained:
+                resolved_sha: str | None = None
+                failure_reason: str | None = None
+                if not effective_ref:
+                    failure_reason = "missing revision, remote revision, and default revision"
+                elif ref_resolver is None:
+                    failure_reason = f"unpinned ref {effective_ref} requires resolver"
+                else:
+                    remote_url = _project_remote_url(remote_name, name, remotes_by_name)
+                    if remote_url is None:
+                        failure_reason = f"unsupported fetch URL for remote {remote_name!r}"
+                    else:
+                        try:
+                            candidate = ref_resolver(remote_url, name, effective_ref).strip()
+                            if SHA1_RE.fullmatch(candidate):
+                                resolved_sha = candidate
+                            else:
+                                failure_reason = f"resolver returned invalid commit SHA {candidate!r}"
+                        except BumpLockError as error:
+                            failure_reason = str(error)
+
+                if resolved_sha is not None:
+                    attrib["revision"] = resolved_sha
+                    attrib["upstream"] = effective_ref
+                else:
+                    unresolved.append({
+                        "path": path,
+                        "name": name,
+                        "remote": remote_name,
+                        "ref": effective_ref,
+                        "reason": failure_reason or "unresolved revision",
+                    })
+
         updated_projects.append({"attrib": attrib, "children": proj["children"]})
         lock_repos.append({
-            "name": str(attrib["name"]),
-            "path": str(attrib["path"]),
+            "name": name,
+            "path": path,
             "revision": str(attrib.get("revision", "")),
-            "remote": str(attrib.get("remote") or (defaults[0].get("remote", "") if defaults else "")),
+            "remote": remote_name,
             "upstream": str(attrib.get("upstream", "")),
         })
 
@@ -461,6 +865,7 @@ def build_kernel_manifest(
         "upstreamManifestSha256": sha256_bytes(upstream_kernel_xml),
         "repositories": lock_repos,
         "revisions": _project_revisions({"projects": updated_projects}),
+        "unresolvedProjects": unresolved,
     }
 
 
@@ -694,21 +1099,233 @@ def _build_id_sort_key(build_id: str) -> tuple[int, int, str]:
     return (int(match.group("yymmdd")), int(match.group("rev")), build_id)
 
 
-def resolve_default_branch(repo: str) -> str | None:
-    remote_url = f"https://github.com/{repo}.git"
-    proc = subprocess.run(
-        ["git", "ls-remote", "--symref", remote_url, "HEAD"],
-        capture_output=True,
-        text=True,
-        env={"PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "GIT_TERMINAL_PROMPT": "0"},
-        timeout=30,
-    )
-    if proc.returncode != 0:
-        return None
-    for line in proc.stdout.splitlines():
-        match = re.match(r"^ref:\s+refs/heads/(\S+)\s+HEAD$", line.strip())
+def parse_makefile_assignments(text: str) -> dict[str, str]:
+    """Parse simple Make assignments (supporting trailing backslash continuations)."""
+    logical_lines: list[str] = []
+    buffer = ""
+    for raw_line in text.splitlines():
+        line = raw_line.split("#", 1)[0].rstrip()
+        if line.endswith("\\"):
+            buffer += line[:-1] + " "
+            continue
+        logical_lines.append(buffer + line)
+        buffer = ""
+    if buffer:
+        logical_lines.append(buffer)
+
+    values: dict[str, str] = {}
+    for line in logical_lines:
+        match = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::=|\?=|=)\s*(.*?)\s*$", line)
         if match:
-            return match.group(1)
+            values[match.group(1)] = match.group(2).strip()
+    return values
+
+
+def resolve_makefile_var(assignments: dict[str, str], key: str, *, max_depth: int = 5) -> str | None:
+    value = assignments.get(key)
+    if value is None:
+        return None
+    for _ in range(max_depth):
+        if "$(" not in value:
+            return value.strip()
+        replaced = _MAKE_VAR_REF_RE.sub(lambda m: assignments.get(m.group(1), m.group(0)), value)
+        if replaced == value:
+            break
+        value = replaced
+    return value.strip() if "$(" not in value else None
+
+
+def parse_vendor_baseline(lineage_device_mk: str, board_config_common_mk: str) -> str:
+    """Derive source-lock vendorBaseline from pinned lineage_<device>.mk and BoardConfigCommon.mk."""
+    fp_match = re.search(r"\bBuildFingerprint=([^\s\\]+)", lineage_device_mk)
+    desc_match = re.search(r'\bBuildDesc="([^"]+)"', lineage_device_mk)
+    source_text = fp_match.group(1) if fp_match else (desc_match.group(1) if desc_match else "")
+    build_id = _extract_build_id(source_text)
+    require(build_id is not None, "Could not parse vendor build ID from BuildFingerprint/BuildDesc")
+
+    assignments = parse_makefile_assignments(board_config_common_mk)
+    vendor_spl = resolve_makefile_var(assignments, "VENDOR_SECURITY_PATCH")
+    require(
+        isinstance(vendor_spl, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", vendor_spl) is not None,
+        f"Could not resolve VENDOR_SECURITY_PATCH from BoardConfigCommon.mk: {vendor_spl!r}",
+    )
+    assert isinstance(vendor_spl, str)
+    try:
+        datetime.date.fromisoformat(vendor_spl)
+    except ValueError as error:
+        raise BumpLockError(f"Invalid VENDOR_SECURITY_PATCH calendar date: {vendor_spl!r}") from error
+    return f"{build_id} / SPL {vendor_spl} as declared by pinned device tree"
+
+
+def parse_device_bazelrc_gki_build(text: str) -> str:
+    """Extract the signed prebuilt GKI build number from google/common/device.bazelrc."""
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = re.search(r'KLEAF_DOWNLOAD_BUILD_NUMBER_MAP=(?:"([^"]+)"|(\S+))', line)
+        if not match:
+            continue
+        raw_map = match.group(1) or match.group(2)
+        pairs: dict[str, str] = {}
+        for item in raw_map.split(","):
+            if "=" in item:
+                k, v = item.split("=", 1)
+                pairs[k.strip()] = v.strip()
+        b4k = pairs.get("gki_prebuilts")
+        b16k = pairs.get("gki_prebuilts_aarch64_16k")
+        require(
+            isinstance(b4k, str) and b4k.isdigit() and b4k == b16k,
+            f"Mismatched or missing signed GKI build numbers in device.bazelrc: {pairs!r}",
+        )
+        assert b4k is not None
+        return b4k
+    raise BumpLockError("KLEAF_DOWNLOAD_BUILD_NUMBER_MAP not found in device.bazelrc")
+
+
+def parse_root_workspace_fips140(text: str) -> dict[str, str]:
+    """Extract FIPS140 prebuilt build number and target from root.WORKSPACE."""
+    for block in _DOWNLOAD_ARTIFACTS_RE.findall(text):
+        if re.search(r'\bname\s*=\s*"gki_prebuilt_fips140"', block) is None:
+            continue
+        build_match = re.search(r'\bbuild_number\s*=\s*"(\d+)"', block)
+        target_match = re.search(r'\btarget\s*=\s*"([^"]+)"', block)
+        require(build_match is not None and target_match is not None, "Incomplete gki_prebuilt_fips140 block in root.WORKSPACE")
+        assert build_match is not None and target_match is not None
+        return {"fips140Build": build_match.group(1), "fips140Target": target_match.group(1)}
+    raise BumpLockError("gki_prebuilt_fips140 declaration not found in root.WORKSPACE")
+
+
+def refresh_build_metadata(
+    *,
+    device: str,
+    current_source_lock: dict[str, object],
+    current_kernel_lock: dict[str, object],
+    current_devices_revs: dict[str, str],
+    current_kernel_revs: dict[str, str],
+    device_repositories: list[dict[str, str]],
+    kernel_repositories: list[dict[str, str]],
+    fetcher: Callable[..., bytes],
+) -> dict[str, object]:
+    """Refresh vendorBaseline, build.gkiSourceTag, and prebuiltInputs from selected revisions."""
+    unresolved: list[dict[str, str]] = []
+
+    vendor_baseline: str | None = None
+    caimito_entry = next((r for r in device_repositories if r.get("path") == "device/google/caimito"), None)
+    cur_caimito_rev = current_devices_revs.get("device/google/caimito")
+    cur_vendor_baseline = current_source_lock.get("vendorBaseline")
+    if caimito_entry is None:
+        unresolved.append({"file": "source-lock.json", "field": "vendorBaseline", "reason": "device/google/caimito missing from device manifest"})
+    elif (
+        caimito_entry.get("revision") == cur_caimito_rev
+        and isinstance(cur_vendor_baseline, str)
+        and bool(cur_vendor_baseline.strip())
+    ):
+        vendor_baseline = cur_vendor_baseline
+    else:
+        caimito_repo = str(caimito_entry.get("repo", ""))
+        caimito_rev = str(caimito_entry.get("revision", ""))
+        if not caimito_repo or SHA1_RE.fullmatch(caimito_rev) is None:
+            unresolved.append({"file": "source-lock.json", "field": "vendorBaseline", "reason": f"invalid caimito revision {caimito_rev!r}"})
+        else:
+            try:
+                mk_url = f"https://raw.githubusercontent.com/{caimito_repo}/{caimito_rev}/lineage_{device}.mk"
+                bc_url = f"https://raw.githubusercontent.com/{caimito_repo}/{caimito_rev}/BoardConfigCommon.mk"
+                mk_text = fetcher(mk_url).decode("utf-8")
+                bc_text = fetcher(bc_url).decode("utf-8")
+                vendor_baseline = parse_vendor_baseline(mk_text, bc_text)
+            except (BumpLockError, UnicodeDecodeError, ValueError) as error:
+                unresolved.append({"file": "source-lock.json", "field": "vendorBaseline", "reason": str(error)})
+
+    cur_build = current_kernel_lock.get("build") if isinstance(current_kernel_lock.get("build"), dict) else {}
+    gki_source_tag: str | None = None
+    gki_entry = next((r for r in kernel_repositories if r.get("path") == "common/gki"), None)
+    cur_gki_rev = current_kernel_revs.get("common/gki")
+    cur_gki_tag = cur_build.get("gkiSourceTag") if isinstance(cur_build, dict) else None
+    if gki_entry is not None:
+        upstream_ref = str(gki_entry.get("upstream", "")).strip()
+        if upstream_ref.startswith("refs/tags/") and len(upstream_ref) > len("refs/tags/"):
+            gki_source_tag = upstream_ref.removeprefix("refs/tags/")
+        elif (
+            gki_entry.get("revision") == cur_gki_rev
+            and isinstance(cur_gki_tag, str)
+            and bool(cur_gki_tag.strip())
+        ):
+            gki_source_tag = cur_gki_tag
+        else:
+            unresolved.append({
+                "file": "kernel-source-lock.json",
+                "field": "build.gkiSourceTag",
+                "reason": f"common/gki has no refs/tags/ upstream ({upstream_ref!r})",
+            })
+    elif "common/gki" in current_kernel_revs:
+        unresolved.append({
+            "file": "kernel-source-lock.json",
+            "field": "build.gkiSourceTag",
+            "reason": "common/gki missing from kernel manifest",
+        })
+    elif isinstance(cur_gki_tag, str) and bool(cur_gki_tag.strip()):
+        gki_source_tag = cur_gki_tag
+
+    prebuilt_inputs: dict[str, object] | None = None
+    devices_entry = next((r for r in kernel_repositories if r.get("path") == "private/devices"), None)
+    cur_kdev_rev = current_kernel_revs.get("private/devices")
+    cur_prebuilts = current_kernel_lock.get("prebuiltInputs")
+    if devices_entry is None:
+        unresolved.append({"file": "kernel-source-lock.json", "field": "prebuiltInputs", "reason": "private/devices missing from kernel manifest"})
+    elif (
+        devices_entry.get("revision") == cur_kdev_rev
+        and isinstance(cur_prebuilts, dict)
+    ):
+        prebuilt_inputs = dict(cur_prebuilts)
+    else:
+        kdev_repo = str(devices_entry.get("name", ""))
+        kdev_rev = str(devices_entry.get("revision", ""))
+        if not kdev_repo or SHA1_RE.fullmatch(kdev_rev) is None:
+            unresolved.append({"file": "kernel-source-lock.json", "field": "prebuiltInputs", "reason": f"invalid private/devices revision {kdev_rev!r}"})
+        else:
+            try:
+                bazelrc_url = f"https://raw.githubusercontent.com/{kdev_repo}/{kdev_rev}/google/common/device.bazelrc"
+                workspace_url = f"https://raw.githubusercontent.com/{kdev_repo}/{kdev_rev}/google/common/workspace/root.WORKSPACE"
+                bazelrc_bytes = fetcher(bazelrc_url)
+                workspace_bytes = fetcher(workspace_url)
+                signed_gki_build = parse_device_bazelrc_gki_build(bazelrc_bytes.decode("utf-8"))
+                fips = parse_root_workspace_fips140(workspace_bytes.decode("utf-8"))
+                prebuilt_inputs = {
+                    **(cur_prebuilts if isinstance(cur_prebuilts, dict) else {}),
+                    "signedGkiBuild": signed_gki_build,
+                    "signedGkiTargets": ["kernel_aarch64", "kernel_aarch64_16k"],
+                    "fips140Build": fips["fips140Build"],
+                    "fips140Target": fips["fips140Target"],
+                    "source": "declared by pinned upstream device.bazelrc and root.WORKSPACE",
+                    "declarations": [
+                        {"url": bazelrc_url, "sha256": sha256_bytes(bazelrc_bytes)},
+                        {"url": workspace_url, "sha256": sha256_bytes(workspace_bytes)},
+                    ],
+                    "downloadedOutputSha256": "recorded after successful build in kernel-artifacts.json",
+                }
+            except (BumpLockError, UnicodeDecodeError, ValueError) as error:
+                unresolved.append({"file": "kernel-source-lock.json", "field": "prebuiltInputs", "reason": str(error)})
+
+    return {
+        "vendorBaseline": vendor_baseline,
+        "gkiSourceTag": gki_source_tag,
+        "prebuiltInputs": prebuilt_inputs,
+        "unresolvedMetadata": unresolved,
+    }
+
+
+def resolve_default_branch(repo: str, *, fetcher: Callable[..., bytes] | None = None) -> str | None:
+    remote_url = f"https://github.com/{repo}.git"
+    try:
+        advert = fetch_git_refs(remote_url, fetcher=fetcher)
+    except BumpLockError:
+        return None
+    symrefs = advert["symrefs"]
+    assert isinstance(symrefs, dict)
+    head_ref = symrefs.get("HEAD")
+    if isinstance(head_ref, str) and head_ref.startswith("refs/heads/"):
+        return head_ref.removeprefix("refs/heads/")
     return None
 
 
@@ -723,7 +1340,7 @@ def fetch_adevtool_index(
     except BumpLockError:
         if adevtool_url != DEFAULT_ADEVTOOL_INDEX_URL:
             raise
-        branch = resolve_default_branch(DEFAULT_ADEVTOOL_REPO)
+        branch = resolve_default_branch(DEFAULT_ADEVTOOL_REPO, fetcher=active_fetcher)
         if not branch:
             raise
         fallback_url = (
@@ -896,15 +1513,24 @@ def run_bump(
     write_draft: bool = False,
     draft_dir: Path = DEFAULT_DRAFT_DIR,
     fetcher: Callable[..., bytes] | None = None,
+    ref_resolver: Callable[[str, str, str], str] | None = None,
     resolved_on: str | None = None,
 ) -> dict[str, object]:
     active_fetcher = fetcher if fetcher is not None else fetch_url_bytes
+    if ref_resolver is not None:
+        active_ref_resolver: Callable[[str, str, str], str] | None = ref_resolver
+    elif fetcher is None:
+        active_ref_resolver = lambda remote_url, _name, ref: resolve_git_ref(remote_url, ref, fetcher=active_fetcher)
+    else:
+        active_ref_resolver = None
     image_dir = repo_root / "image"
     current_source_lock = json.loads((image_dir / "source-lock.json").read_text(encoding="utf-8"))
     current_kernel_lock = json.loads((image_dir / "kernel-source-lock.json").read_text(encoding="utf-8"))
     current_platform_revs = _project_revisions(parse_manifest_xml((image_dir / "manifests/platform.xml").read_bytes()))
     current_devices_revs = _project_revisions(parse_manifest_xml((image_dir / "manifests/devices.xml").read_bytes()))
-    current_kernel_revs = _project_revisions(parse_manifest_xml((image_dir / "manifests/kernel.xml").read_bytes()))
+    current_kernel_parsed = parse_manifest_xml((image_dir / "manifests/kernel.xml").read_bytes())
+    current_kernel_revs = _project_revisions(current_kernel_parsed)
+    current_kernel_projects = _manifest_projects_by_path(current_kernel_parsed)
 
     if builds_json_path is not None:
         builds_payload = json.loads(builds_json_path.read_text(encoding="utf-8"))
@@ -947,6 +1573,7 @@ def run_bump(
     else:
         upstream_kernel_xml = active_fetcher(kernel_xml_url)
 
+    kernel_same_commit = current_kernel_lock.get("manifestCommit") == kernel_head
     manifests = build_platform_and_devices_manifests(
         upstream_build_xml,
         vendor_head=vendor_head,
@@ -958,18 +1585,36 @@ def run_bump(
         upstream_kernel_xml,
         kernel_head=kernel_head,
         kernel_manifest_repo=kernel_manifest_repo,
+        current_projects=current_kernel_projects,
+        retain_current_pins=kernel_same_commit,
+        ref_resolver=active_ref_resolver,
     )
+    unresolved_kernel_projects = list(kernel_manifest["unresolvedProjects"])  # type: ignore[arg-type]
 
     current_all_revs = {**current_platform_revs, **current_devices_revs}
     new_all_revs = {**manifests["platformRevisions"], **manifests["deviceRevisions"]}  # type: ignore[dict-item]
     platform_diff = _diff_revisions(current_platform_revs, manifests["platformRevisions"])  # type: ignore[arg-type]
     devices_diff = _diff_revisions(current_devices_revs, manifests["deviceRevisions"])  # type: ignore[arg-type]
-    kernel_same_commit = current_kernel_lock.get("manifestCommit") == kernel_head
     kernel_diff = _diff_revisions(
         current_kernel_revs,
         kernel_manifest["revisions"],  # type: ignore[arg-type]
         ignore_unpinned_downgrade=kernel_same_commit,
     )
+
+    refreshed_metadata = refresh_build_metadata(
+        device=device,
+        current_source_lock=current_source_lock,
+        current_kernel_lock=current_kernel_lock,
+        current_devices_revs=current_devices_revs,
+        current_kernel_revs=current_kernel_revs,
+        device_repositories=manifests["deviceRepositories"],  # type: ignore[arg-type]
+        kernel_repositories=kernel_manifest["repositories"],  # type: ignore[arg-type]
+        fetcher=active_fetcher,
+    )
+    unresolved_metadata = list(refreshed_metadata["unresolvedMetadata"])  # type: ignore[arg-type]
+    new_vendor_baseline = refreshed_metadata["vendorBaseline"]
+    new_gki_source_tag = refreshed_metadata["gkiSourceTag"]
+    new_prebuilt_inputs = refreshed_metadata["prebuiltInputs"]
 
     patch_scan = scan_taku_patches(repo_root)
     conflict_report = build_conflict_report(patch_scan, current_all_revs, new_all_revs)
@@ -998,6 +1643,18 @@ def run_bump(
         "resolvedOn": today,
         "upstreamBuild": upstream_build,
     }
+    if new_vendor_baseline is not None:
+        new_source_lock["vendorBaseline"] = new_vendor_baseline
+    else:
+        new_source_lock.pop("vendorBaseline", None)
+
+    cur_build = current_kernel_lock.get("build") if isinstance(current_kernel_lock.get("build"), dict) else {}
+    new_build = dict(cur_build)
+    if new_gki_source_tag is not None:
+        new_build["gkiSourceTag"] = new_gki_source_tag
+    else:
+        new_build.pop("gkiSourceTag", None)
+
     new_kernel_lock = {
         **current_kernel_lock,
         "manifestCommit": kernel_manifest["manifestCommit"],
@@ -1009,7 +1666,12 @@ def run_bump(
             "sha256": kernel_manifest["upstreamManifestSha256"],
             "revision": kernel_head,
         },
+        **({"build": new_build} if new_build else {}),
     }
+    if new_prebuilt_inputs is not None:
+        new_kernel_lock["prebuiltInputs"] = new_prebuilt_inputs
+    else:
+        new_kernel_lock.pop("prebuiltInputs", None)
 
     has_lock_updates = bool(
         platform_diff["changed"]
@@ -1023,6 +1685,9 @@ def run_bump(
         or kernel_diff["removed"]
         or current_source_lock.get("manifestCommit") != new_source_lock.get("manifestCommit")
         or current_kernel_lock.get("manifestCommit") != new_kernel_lock.get("manifestCommit")
+        or (new_vendor_baseline is not None and new_vendor_baseline != current_source_lock.get("vendorBaseline"))
+        or (new_gki_source_tag is not None and new_gki_source_tag != cur_build.get("gkiSourceTag"))
+        or (new_prebuilt_inputs is not None and new_prebuilt_inputs != current_kernel_lock.get("prebuiltInputs"))
     )
 
     draft_files: list[str] = []
@@ -1039,12 +1704,18 @@ def run_bump(
             "vendorBaseline": current_source_lock.get("vendorBaseline"),
             "vendorRevision": current_devices_revs.get(vendor_path),
             "kernelManifestCommit": current_kernel_lock.get("manifestCommit"),
+            "gkiSourceTag": cur_build.get("gkiSourceTag"),
+            "signedGkiBuild": (current_kernel_lock.get("prebuiltInputs") or {}).get("signedGkiBuild")
+            if isinstance(current_kernel_lock.get("prebuiltInputs"), dict) else None,
         },
         "upstream": {
             "manifestCommit": new_source_lock["manifestCommit"],
             "upstreamBuild": upstream_build,
+            "vendorBaseline": new_vendor_baseline,
             "vendorHead": vendor_head,
             "kernelManifestCommit": kernel_head,
+            "gkiSourceTag": new_gki_source_tag,
+            "prebuiltInputs": new_prebuilt_inputs,
             "platformManifestSha256": manifests["platformManifestSha256"],
             "devicesManifestSha256": manifests["devicesManifestSha256"],
             "kernelManifestSha256": kernel_manifest["kernelManifestSha256"],
@@ -1054,6 +1725,8 @@ def run_bump(
             "devices": devices_diff,
             "kernel": kernel_diff,
         },
+        "unresolvedKernelProjects": unresolved_kernel_projects,
+        "unresolvedMetadata": unresolved_metadata,
         "conflictPreflight": conflict_report,
         "firmwareAlert": firmware_alert,
         "draftDir": str(draft_dir) if write_draft else None,
@@ -1061,6 +1734,24 @@ def run_bump(
     }
 
     if write_draft:
+        if unresolved_kernel_projects:
+            detail = "; ".join(
+                f"{item['path']} ({item['name']} ref={item['ref'] or '<none>'}): {item['reason']}"
+                for item in unresolved_kernel_projects
+            )
+            raise BumpLockError(f"Refusing to write draft with unresolved kernel project revisions: {detail}")
+        for repo_entry in kernel_manifest["repositories"]:  # type: ignore[union-attr]
+            rev = str(repo_entry.get("revision", ""))
+            require(
+                SHA1_RE.fullmatch(rev) is not None,
+                f"Refusing to write draft with unpinned kernel project {repo_entry.get('path')}: {rev!r}",
+            )
+        if unresolved_metadata:
+            detail = "; ".join(
+                f"{item['file']}:{item['field']}: {item['reason']}"
+                for item in unresolved_metadata
+            )
+            raise BumpLockError(f"Refusing to write draft with unresolved build metadata: {detail}")
         target = draft_dir if draft_dir.is_absolute() else (repo_root / draft_dir)
         manifests_out = target / "manifests"
         manifests_out.mkdir(parents=True, exist_ok=True)
@@ -1113,6 +1804,16 @@ def format_text_report(report: dict[str, object]) -> str:
         )
     if conflict["unmappedManifests"]:
         lines.append("  Unmapped manifests: " + ", ".join(conflict["unmappedManifests"]))
+    if report.get("unresolvedKernelProjects"):
+        lines.append(
+            "  Unresolved kernel projects: "
+            + ", ".join(str(item["path"]) for item in report["unresolvedKernelProjects"])  # type: ignore[union-attr]
+        )
+    if report.get("unresolvedMetadata"):
+        lines.append(
+            "  Unresolved metadata: "
+            + ", ".join(f"{item['file']}:{item['field']}" for item in report["unresolvedMetadata"])  # type: ignore[union-attr]
+        )
     if isinstance(fw, dict):
         prefix = "ALERT: " if fw.get("updateAvailable") else "Firmware: "
         lines.append(f"  {prefix}{fw['message']}")

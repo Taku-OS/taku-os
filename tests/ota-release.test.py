@@ -292,38 +292,41 @@ class PlanningGate(unittest.TestCase):
         self.b["sourceLockSha256"] = "1" * 64
         self.b["kernelSourceLockSha256"] = "2" * 64
         self.b["abPartitions"] = sorted(set(self.a["abPartitions"]) | {"pvmfw"})
-        self.a["avbNodes"].append({
-            "partition": "boot",
-            "algorithmId": 1,
-            "publicKeySha256": self.a["avbNodes"][0]["publicKeySha256"],
-            "chains": [],
-            "flags": 0,
-            "rollbackIndexLocation": 1,
-            "rollbackIndex": 1,
-        })
-        self.b["avbNodes"].append({
-            "partition": "boot",
-            "algorithmId": 1,
-            "publicKeySha256": self.a["avbNodes"][0]["publicKeySha256"],
-            "chains": [],
-            "flags": 0,
-            "rollbackIndexLocation": 1,
-            "rollbackIndex": 1,
-        })
-        self.b["avbNodes"].append({
+        pvmfw_key = "3" * 64
+        pvmfw_node = {
             "partition": "pvmfw",
             "algorithmId": 1,
-            "publicKeySha256": self.a["avbNodes"][0]["publicKeySha256"],
+            "publicKeySha256": pvmfw_key,
             "chains": [],
             "flags": 0,
-            "rollbackIndexLocation": 2,
+            "rollbackIndexLocation": 0,  # real avbtool chained header location is 0
             "rollbackIndex": 1,
-        })
-        self.b["avbNodes"][0]["rollbackIndex"] = max(self.a["avbNodes"][0]["rollbackIndex"] + 1, 1)
+        }
+        pvmfw_edge = {
+            "partition": "pvmfw",
+            "rollbackIndexLocation": 2,
+            "flags": 0,
+            "publicKeySha256": pvmfw_key,
+        }
+        src_root = next(node for node in self.a["avbNodes"] if node["partition"] == "vbmeta")
+        tgt_root = next(node for node in self.b["avbNodes"] if node["partition"] == "vbmeta")
+        self.assertEqual([c["partition"] for c in src_root["chains"]], ["vbmeta_system"])
+        tgt_root["chains"].append(pvmfw_edge)
+        tgt_root["rollbackIndex"] = max(src_root["rollbackIndex"] + 1, 1)
+        self.b["avbNodes"].append(pvmfw_node)
 
         with self.assertRaisesRegex(release.ReleaseError, "sourceLockSha256"):
             release.create_plan(self.a, self.b)
 
+        # Strict non-upgrade mode still rejects added AVB partition and chain edge.
+        same_locks = json.loads(json.dumps(self.b))
+        same_locks["sourceLockSha256"] = self.a["sourceLockSha256"]
+        same_locks["kernelSourceLockSha256"] = self.a["kernelSourceLockSha256"]
+        same_locks["abPartitions"] = list(self.a["abPartitions"])
+        with self.assertRaisesRegex(release.ReleaseError, "AVB partition graph changed"):
+            release.create_plan(self.a, same_locks)
+
+        # Connected addition from vbmeta succeeds in baseline upgrade mode (both child loc 0 and loc == edge slot).
         plan = release.create_plan(self.a, self.b, allow_baseline_upgrade=True)
         self.assertTrue(plan["allowBaselineUpgrade"])
         self.assertEqual(plan["baselineTransition"], {
@@ -336,12 +339,76 @@ class PlanningGate(unittest.TestCase):
         write(path, plan)
         self.assertEqual(release.load_plan(path, release.digest(path)), plan)
 
+        matching_loc = json.loads(json.dumps(self.b))
+        next(n for n in matching_loc["avbNodes"] if n["partition"] == "pvmfw")["rollbackIndexLocation"] = 2
+        self.assertTrue(release.create_plan(self.a, matching_loc, allow_baseline_upgrade=True)["allowBaselineUpgrade"])
+
         # Dropping allowBaselineUpgrade flag fails validation.
         tampered = dict(plan)
         tampered["allowBaselineUpgrade"] = False
         write(path, tampered)
         with self.assertRaisesRegex(release.ReleaseError, "sourceLockSha256"):
             release.load_plan(path, release.digest(path))
+
+        # Changing an existing chain edge fails even with allow_baseline_upgrade=True.
+        for label, mutate, needle in (
+            (
+                "edge-flags",
+                lambda tgt: next(n for n in tgt["avbNodes"] if n["partition"] == "vbmeta")["chains"][0].update(flags=1),
+                "AVB signing/chain configuration changed: vbmeta",
+            ),
+            (
+                "edge-slot",
+                lambda tgt: next(n for n in tgt["avbNodes"] if n["partition"] == "vbmeta")["chains"][0].update(rollbackIndexLocation=9),
+                "AVB signing/chain configuration changed: vbmeta",
+            ),
+            (
+                "edge-key",
+                lambda tgt: next(n for n in tgt["avbNodes"] if n["partition"] == "vbmeta")["chains"][0].update(publicKeySha256="4" * 64),
+                "AVB signing/chain configuration changed: vbmeta",
+            ),
+            (
+                "edge-removed",
+                lambda tgt: next(n for n in tgt["avbNodes"] if n["partition"] == "vbmeta")["chains"].pop(0),
+                "AVB signing/chain configuration changed: vbmeta",
+            ),
+            (
+                "disconnected-added-node",
+                lambda tgt: next(n for n in tgt["avbNodes"] if n["partition"] == "vbmeta")["chains"].pop(1),
+                "Disconnected added AVB partition node: pvmfw",
+            ),
+            (
+                "new-edge-key-mismatch",
+                lambda tgt: next(n for n in tgt["avbNodes"] if n["partition"] == "vbmeta")["chains"][1].update(publicKeySha256="5" * 64),
+                "public key mismatch",
+            ),
+            (
+                "new-edge-slot-collision",
+                lambda tgt: next(n for n in tgt["avbNodes"] if n["partition"] == "vbmeta")["chains"][1].update(rollbackIndexLocation=1),
+                "collides with existing slot",
+            ),
+            (
+                "new-edge-slot-zero",
+                lambda tgt: next(n for n in tgt["avbNodes"] if n["partition"] == "vbmeta")["chains"][1].update(rollbackIndexLocation=0),
+                "rollbackIndexLocation",
+            ),
+            (
+                "new-child-loc-mismatch",
+                lambda tgt: next(n for n in tgt["avbNodes"] if n["partition"] == "pvmfw").update(rollbackIndexLocation=7),
+                "rollbackIndexLocation mismatch",
+            ),
+            (
+                "new-edge-to-existing-node",
+                lambda tgt: next(n for n in tgt["avbNodes"] if n["partition"] == "vbmeta_system")["chains"].append({
+                    "partition": "vbmeta", "rollbackIndexLocation": 3, "flags": 0, "publicKeySha256": src_root["publicKeySha256"],
+                }),
+                "existing partition",
+            ),
+        ):
+            bad = json.loads(json.dumps(self.b))
+            mutate(bad)
+            with self.subTest(case=label), self.assertRaisesRegex(release.ReleaseError, needle):
+                release.create_plan(self.a, bad, allow_baseline_upgrade=True)
 
         # Missing vendorSecurityPatch fails closed on cross-baseline upgrade.
         no_vspl = json.loads(json.dumps(self.b))
@@ -371,7 +438,7 @@ class PlanningGate(unittest.TestCase):
             release.create_plan(self.a, dropped_ab, allow_baseline_upgrade=True)
 
         dropped_avb = json.loads(json.dumps(self.b))
-        dropped_avb["avbNodes"] = [n for n in dropped_avb["avbNodes"] if n["partition"] != "boot"]
+        dropped_avb["avbNodes"] = [n for n in dropped_avb["avbNodes"] if n["partition"] != "vbmeta_system"]
         with self.assertRaisesRegex(release.ReleaseError, "AVB partition dropped"):
             release.create_plan(self.a, dropped_avb, allow_baseline_upgrade=True)
 

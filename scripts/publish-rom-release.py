@@ -706,13 +706,112 @@ def _validate_rollback_indices(raw_map: object, label: str) -> dict[str, int]:
     return dict(sorted(cleaned.items()))
 
 
-def load_release_signing_arb(path: Path) -> dict[str, object]:
+def _extract_matching_ota_output_record(
+    data: dict[str, object],
+    label: str,
+) -> dict[str, object]:
+    schema = data.get("schema")
+    if schema is not None:
+        require(schema == "taku.release-signing/1", f"Unsupported {label} schema: {schema!r}")
+    outputs = data.get("outputs")
+    require(isinstance(outputs, list), f"{label} is missing outputs list for OTA binding check")
+    assert isinstance(outputs, list)
+    ota_records: list[dict[str, object]] = []
+    for entry in outputs:
+        require(isinstance(entry, dict), f"{label} contains malformed outputs entry")
+        assert isinstance(entry, dict)
+        if entry.get("file") == "signed-full-ota.zip":
+            ota_records.append(entry)
+    require(
+        len(ota_records) == 1,
+        f"{label} must contain exactly one signed-full-ota.zip output record (found {len(ota_records)})",
+    )
+    record = ota_records[0]
+    rec_bytes = record.get("bytes")
+    rec_sha = record.get("sha256")
+    require(type(rec_bytes) is int and rec_bytes > 0, f"{label} signed-full-ota.zip record has invalid bytes: {rec_bytes!r}")
+    require(
+        isinstance(rec_sha, str) and SHA256_RE.fullmatch(rec_sha) is not None,
+        f"{label} signed-full-ota.zip record has invalid sha256: {rec_sha!r}",
+    )
+    return {"bytes": rec_bytes, "sha256": rec_sha}
+
+
+def select_release_signing_json(
+    signing_dir: Path,
+    *,
+    build: str,
+    expected_ota_sha256: str,
+    expected_ota_bytes: int,
+) -> Path:
+    """Select the unique release-signing.json matching a candidate build's OTA digest and size."""
+    require(signing_dir.is_dir(), f"release-signing directory not found: {signing_dir}")
+    require(SHA256_RE.fullmatch(expected_ota_sha256) is not None, f"Invalid expected OTA SHA-256: {expected_ota_sha256!r}")
+    require(type(expected_ota_bytes) is int and expected_ota_bytes > 0, f"Invalid expected OTA bytes: {expected_ota_bytes!r}")
+
+    candidate_paths = sorted({
+        path
+        for path in (*signing_dir.glob("*.json"), *signing_dir.glob("*/release-signing.json"))
+        if path.is_file()
+    })
+    matches: list[Path] = []
+    for path in candidate_paths:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise ReleasePublishError(f"Invalid JSON in release-signing directory ({path}): {error}") from error
+        if not isinstance(data, dict) or not isinstance(data.get("outputs"), list):
+            continue
+        ota_records = [
+            entry
+            for entry in data["outputs"]
+            if isinstance(entry, dict) and entry.get("file") == "signed-full-ota.zip"
+        ]
+        if any(entry.get("sha256") == expected_ota_sha256 for entry in ota_records):
+            record = _extract_matching_ota_output_record(data, str(path))
+            require(
+                record["bytes"] == expected_ota_bytes,
+                f"release-signing.json {path} signed-full-ota.zip bytes {record['bytes']} != OTA {expected_ota_bytes}",
+            )
+            matches.append(path)
+
+    require(
+        bool(matches),
+        f"No release-signing.json matching build {build} "
+        f"(sha256={expected_ota_sha256}, bytes={expected_ota_bytes}) in {signing_dir}",
+    )
+    require(
+        len(matches) == 1,
+        f"Ambiguous release-signing.json match for build {build} (sha256={expected_ota_sha256}): "
+        + ", ".join(str(p) for p in matches),
+    )
+    return matches[0]
+
+
+def load_release_signing_arb(
+    path: Path,
+    *,
+    expected_ota_sha256: str,
+    expected_ota_bytes: int,
+) -> dict[str, object]:
     require(path.is_file(), f"release-signing.json not found: {path}")
+    require(SHA256_RE.fullmatch(expected_ota_sha256) is not None, f"Invalid expected OTA SHA-256: {expected_ota_sha256!r}")
+    require(type(expected_ota_bytes) is int and expected_ota_bytes > 0, f"Invalid expected OTA bytes: {expected_ota_bytes!r}")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
         raise ReleasePublishError(f"Invalid release-signing.json: {error}") from error
     require(isinstance(data, dict), "release-signing.json must be a JSON object")
+
+    ota_record = _extract_matching_ota_output_record(data, "release-signing.json")
+    require(
+        ota_record["sha256"] == expected_ota_sha256,
+        f"release-signing.json signed-full-ota.zip sha256 {ota_record['sha256']} != OTA {expected_ota_sha256}",
+    )
+    require(
+        ota_record["bytes"] == expected_ota_bytes,
+        f"release-signing.json signed-full-ota.zip bytes {ota_record['bytes']} != OTA {expected_ota_bytes}",
+    )
 
     nodes_map: dict[str, int] | None = None
     explicit_map: dict[str, int] | None = None
@@ -745,6 +844,8 @@ def load_release_signing_arb(path: Path) -> dict[str, object]:
         bootloader = bootloader.strip()
 
     return {
+        "otaSha256": ota_record["sha256"],
+        "otaBytes": ota_record["bytes"],
         "platformSecurityPatch": platform_spl,
         "vendorSecurityPatch": vendor_spl,
         "avbRollbackIndices": nodes_map if nodes_map is not None else explicit_map,
@@ -867,7 +968,7 @@ def package_release(
     if local_full_zip is not None:
         require(local_full_zip.is_file(), f"Missing local full OTA: {local_full_zip}")
         require(local_full_zip.stat().st_size == full_bytes, "Local full OTA size mismatch")
-        if must_verify_full:
+        if must_verify_full or release_signing_json is not None:
             require(sha256_file(local_full_zip) == full_sha256, "Local full OTA SHA-256 mismatch")
         if attach_full:
             output_dir.mkdir(parents=True, exist_ok=True)
@@ -967,7 +1068,15 @@ def package_release(
     else:
         partition_contract = "legacy-partial-14"
 
-    signing_arb = load_release_signing_arb(release_signing_json) if release_signing_json is not None else None
+    signing_arb = (
+        load_release_signing_arb(
+            release_signing_json,
+            expected_ota_sha256=full_sha256,
+            expected_ota_bytes=full_bytes,
+        )
+        if release_signing_json is not None
+        else None
+    )
     if signing_arb is not None and signing_arb["platformSecurityPatch"] is not None:
         require(
             signing_arb["platformSecurityPatch"] == sec_patch,
@@ -1258,7 +1367,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--verify-full-sha256", action="store_true", help="Download/stream entire full.zip and verify its outer SHA-256")
     parser.add_argument("--include-full-ota", action="store_true", help="Verify and attach full OTA ZIP (+ TakuOS-tokay-full.zip alias) when within GitHub 2 GiB asset limit")
     parser.add_argument("--allow-legacy-partial-14", action="store_true", help="Allow historical 14-partition preserved-firmware packages without pvmfw")
-    parser.add_argument("--release-signing-json", type=Path, help="Optional release-signing.json to populate vendorSecurityPatch, bootloaderVersion, and avbRollbackIndices")
+    signing_group = parser.add_mutually_exclusive_group()
+    signing_group.add_argument("--release-signing-json", type=Path, help="Optional release-signing.json for a single build to populate vendorSecurityPatch, bootloaderVersion, and avbRollbackIndices")
+    signing_group.add_argument("--release-signing-dir", type=Path, help="Optional directory containing per-build release-signing.json receipts matched by signed-full-ota.zip SHA-256 and byte size")
     parser.add_argument("--vendor-security-patch", help="Optional vendor SPL override (YYYY-MM-DD)")
     parser.add_argument("--min-bootloader-version", help="Optional minimum bootloader version string")
     parser.add_argument("--previous-manifest", type=Path, help="Previous release manifest (defaults to <releases-dir>/latest.json when --enforce-arb is set)")
@@ -1315,8 +1426,30 @@ def main(argv: list[str] | None = None) -> int:
             "sourceBuild": args.source_build,
         })
 
-    published_summaries: list[dict[str, object]] = []
+    if args.release_signing_json is not None and len(targets) > 1:
+        raise ReleasePublishError(
+            "Cannot reuse a single --release-signing-json across multiple builds; pass --release-signing-dir"
+        )
+    signing_dir: Path | None = None
+    if args.release_signing_dir is not None:
+        signing_dir = args.release_signing_dir if args.release_signing_dir.is_absolute() else (ROOT / args.release_signing_dir)
+    target_signing_paths: list[Path | None] = []
     for item in targets:
+        item_build = str(item.get("build") or validate_full_ota_url(str(item["url"]))["build"])
+        if signing_dir is not None:
+            target_signing_paths.append(
+                select_release_signing_json(
+                    signing_dir,
+                    build=item_build,
+                    expected_ota_sha256=str(item["sha256"]),
+                    expected_ota_bytes=int(item["bytes"]),
+                )
+            )
+        else:
+            target_signing_paths.append(args.release_signing_json)
+
+    published_summaries: list[dict[str, object]] = []
+    for item, item_signing_json in zip(targets, target_signing_paths):
         build_out = output_dir / str(item.get("build") or validate_full_ota_url(str(item["url"]))["build"])
         packaged = package_release(
             full_url=str(item["url"]),
@@ -1332,7 +1465,7 @@ def main(argv: list[str] | None = None) -> int:
             verify_full_sha256=args.verify_full_sha256,
             include_full_ota=args.include_full_ota,
             allow_legacy_partial_14=args.allow_legacy_partial_14,
-            release_signing_json=args.release_signing_json,
+            release_signing_json=item_signing_json,
             vendor_security_patch=args.vendor_security_patch,
             min_bootloader_version=args.min_bootloader_version,
             previous_manifest=previous_manifest,
