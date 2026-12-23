@@ -239,6 +239,29 @@ Start with the [Getting Started Guide](docs/getting-started.md) to set up prereq
 - [Contributing guide](CONTRIBUTING.md) — Read workflow, testing, and PR guidelines before opening a pull request.
 - [Good first tasks](docs/contributing-first-tasks.md) — Browse scoped starter contributions.
 
+### Bounties
+
+We offer rewards for selected contributions that expand what Taku OS can do, such as device and app compatibility testing, app integrations and creative features. If your idea involves core functionality, please email our team at [emily@taku.ai](mailto:emily@taku.ai) to discuss it further.
+
+Only issues labeled [`bounty-open`](https://github.com/Taku-OS/taku-os/issues?q=is%3Aissue%20is%3Aopen%20label%3Abounty-open) are accepting proposals. `bounty-assigned` means a contributor has already been confirmed.
+
+1. **Submit a proposal.** Comment on the issue and cover the points below. Price-only comments will not be considered.
+   - **Scope:** which part of the issue you will cover and what you will leave out.
+   - **Approach:** the APIs, permissions or app flows you will use, and their known limits.
+   - **User control:** where the user needs to confirm an action or take over.
+   - **Testing:** the device or emulator, the test cases and the evidence you will provide.
+   - **Timeline:** when you expect to deliver.
+
+   For testing-only tasks, describe your device, Taku OS build and test plan instead of an implementation approach.
+2. **Get selected.** Maintainers review proposals and reply to selected contributors on the issue. You can use [Discord](https://discord.gg/NYK47Ngucm) for technical questions.
+3. **Confirm the terms.** Once selected, email [emily@taku.ai](mailto:emily@taku.ai) with the issue link and your GitHub username. We agree on the scope, acceptance criteria, timeline, reward and payment arrangements with you privately by email.
+4. **Start work.** Wait until we confirm the terms from step 3 by email before you begin. Being selected on the issue is not a signal to start. A comment, proposal or unsolicited pull request does not reserve a task or guarantee a reward.
+5. **Submit your work.** Link your pull request, test report or other agreed deliverable to the original issue. Rewards are issued after maintainers accept the work, according to the agreed terms.
+
+AI-assisted development is allowed. You are responsible for reviewing and confirming everything you submit, and it must pass the required tests. See [AI-assisted contributions](CONTRIBUTING.md#ai-assisted-contributions).
+
+Each issue may add its own requirements. Contributions outside the bounty process are always welcome. See the [contributing guide](CONTRIBUTING.md).
+
 ---
 
 ## Community & Support
