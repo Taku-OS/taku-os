@@ -62,7 +62,11 @@ def manifest_tree(text):
 
 
 def declared(parent, tag, name, **attributes):
-    nodes = [node for node in parent.findall(tag) if node.get('name') == name]
+    names = {name}
+    # Linking an Android library can expand relative names in the merged backend manifest.
+    if tag in ('activity', 'provider') and name.startswith('.'):
+        names.add('org.agentos.assistant' + name)
+    nodes = [node for node in parent.findall(tag) if node.get('name') in names]
     if len(nodes) != 1 or any(nodes[0].get(key) != value for key, value in attributes.items()):
         raise ValueError('Invalid APK declaration: ' + name)
     return nodes[0]
