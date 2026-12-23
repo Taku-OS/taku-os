@@ -17,6 +17,7 @@ public final class ComposerDeliveryTest {
             // The signed Agent UI (AgentGatewayProvider) marks its messages as the user's words; open-access callers do not.
             for (boolean agentUi : new boolean[]{true, false})
                 for (boolean active : new boolean[]{true, false}) testSteer(files, active, agentUi);
+            testMoveLeavesFromTheNamedDraft(files);
             testScreenshotStagedOutsideComposerLock(files);
             for (boolean granted : new boolean[]{false, true}) testSwitchTurnedOffWhileScreenshotStaged(files, granted);
         } finally {
@@ -25,6 +26,32 @@ public final class ComposerDeliveryTest {
             }
         }
         System.out.println("PASS ComposerDeliveryTest");
+    }
+
+    /** `composer/move` takes the draft its threadId names, Home's or New task's, and only into a thread nothing was sent in. */
+    private static void testMoveLeavesFromTheNamedDraft(Path files) throws Exception {
+        Context context = new Context(files.toFile());
+        SharedPreferences prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE);
+        String home = ComposerState.write(prefs, "", ComposerState.read(prefs, "").getString("revision"), "Written in Home").getString("revision");
+        String task = ComposerState.write(prefs, ComposerPreferences.NEW_TASK, "", "For the task").getString("revision");
+        String target = UUID.randomUUID().toString();
+        var fresh = new AtomicReference<>(false);
+        TaskRequests.threadRead = params -> new JSONObject().put("threadId", params.getString("threadId")).put("loaded", true).put("freshEmpty", fresh.get());
+        NativeClient.transport = request -> new JSONObject().put("ready", true).put("activeTurnId", "");
+        try {
+            JSONObject input = AgentGatewayProtocol.request(AgentGatewayProtocol.COMPOSER_MOVE, new JSONObject()
+                    .put("threadId", ComposerPreferences.NEW_TASK).put("revision", task).put("targetThreadId", target).toString());
+            try {
+                ComposerDelivery.move(context, input);
+                throw new AssertionError("a thread with a conversation takes no draft");
+            } catch (Exception expected) { check("DRAFT_TARGET_OCCUPIED".equals(expected.getMessage()), "occupied"); }
+            fresh.set(true);
+            check(ComposerDelivery.move(context, input).getString("text").equals("For the task"), "New task's draft moves");
+            check(ComposerState.read(prefs, "").getString("revision").equals(home), "Home's draft stays as it was");
+            input = AgentGatewayProtocol.request(AgentGatewayProtocol.COMPOSER_MOVE, new JSONObject()
+                    .put("threadId", "").put("revision", home).put("targetThreadId", UUID.randomUUID().toString()).toString());
+            check(ComposerDelivery.move(context, input).getString("text").equals("Written in Home"), "an existing caller still moves the \"\" draft");
+        } finally { TaskRequests.threadRead = null; }
     }
 
     private static void testSteer(Path files, boolean active, boolean agentUi) throws Exception {
