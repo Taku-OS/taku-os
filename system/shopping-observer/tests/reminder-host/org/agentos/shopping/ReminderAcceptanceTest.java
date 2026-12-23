@@ -8,9 +8,10 @@ public final class ReminderAcceptanceTest {
     static void check(boolean value,String reason){checks++;if(!value)throw new AssertionError(reason);}
     public static void main(String[] args)throws Exception {
         Context context=new Context();
-        boolean[] granted={false}; long[] revision={1}; int[] accepted={0},rejected={0},revoked={0},published={0};
+        boolean[] granted={false},eligible={true},providerAvailable={true}; long[] revision={1}; int[] accepted={0},rejected={0},revoked={0},published={0};
         context.resolver.answer=fields->{
-            if("status".equals(fields.optString("operation")))return new JSONObject().put("allowed",granted[0]).put("eligible",true)
+            if(!providerAvailable[0])throw new IllegalStateException("provider disconnected");
+            if("status".equals(fields.optString("operation")))return new JSONObject().put("allowed",granted[0]).put("eligible",eligible[0])
                 .put("bindingId","bnd_1").put("revision",revision[0]).put("code","not_authorized");
             if(!granted[0])throw new IllegalStateException("revoked");
             if("choice".equals(fields.optString("operation")))return new JSONObject().put("promptType","choice").put("actionId",fields.getString("actionId"));
@@ -30,7 +31,15 @@ public final class ReminderAcceptanceTest {
         refresh(c);check(!c.allowed && revoked[0]==1,"revocation clears grant");
         granted[0]=true;refresh(c);c.emit("shopping-next",8);Handler.next();
         LiveChoiceIsland.latest.choose("accept");Handler.next();check(accepted[0]==1,"explicit accept callback");
+        eligible[0]=false;refresh(c);check(c.allowed&&revoked[0]==1,"accepted connection keeps polling during cooldown");
         revision[0]++;refresh(c);check(revoked[0]==2,"grant revision changes invalidate retained sessions");
+        eligible[0]=true;refresh(c);c.emit("shopping-revoke",9);Handler.next();
+        LiveChoiceIsland.latest.choose("accept");Handler.next();check(accepted[0]==2,"accepted invitation stays connected");
+        granted[0]=false;refresh(c);check(!c.allowed&&revoked[0]==3,"accepted connection reports grant revoked during preparation");
+        granted[0]=true;refresh(c);c.emit("shopping-provider-loss",10);Handler.next();
+        LiveChoiceIsland.latest.choose("accept");Handler.next();check(accepted[0]==3,"accepted before provider loss");
+        providerAvailable[0]=false;refresh(c);check(!c.connected&&!c.allowed&&revoked[0]==4,"accepted connection reports provider loss");
+        providerAvailable[0]=true;refresh(c);
         LiveChoiceIsland.block="channel_disabled";refresh(c);check(!c.allowed&&c.displayBlocked(),"channel off gates classification");
         c.close();check(!LiveChoiceIsland.latest.visible,"close withdraws card");
         check(ReminderConnection.CONSENT_SUMMARY.contains("camera video")&&ReminderConnection.CONSENT_SUMMARY.contains("Billed"),"billed video consent retained");

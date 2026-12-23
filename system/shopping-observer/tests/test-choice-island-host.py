@@ -60,13 +60,14 @@ STUBS = {'android.app.Notification': 'import android.os.Bundle;\n'
                                     '        public boolean enabled=true, fail;\n'
                                     '        public int posts;\n'
                                     '        public NotificationChannel channel;\n'
+                                    '        public final java.util.Map<String,NotificationChannel> channels=new java.util.HashMap<>();\n'
                                     '        public Notification current;\n'
                                     '        private String key;\n'
                                     '        public boolean areNotificationsEnabled(){return enabled;}\n'
                                     '        public NotificationChannel getNotificationChannel(String '
-                                    'id){return channel!=null && channel.id().equals(id)?channel:null;}\n'
+                                    'id){if(channel!=null && channel.id().equals(id))return channel;return channels.get(id);}\n'
                                     '        public void createNotificationChannel(NotificationChannel '
-                                    'c){if(channel==null)channel=c;}\n'
+                                    'c){if(channel==null)channel=c;channels.putIfAbsent(c.id(),c);}\n'
                                     '        public void notify(String tag,int id,Notification n){\n'
                                     '            if(fail)throw new IllegalStateException("simulated '
                                     'notification failure");\n'
@@ -97,14 +98,17 @@ STUBS = {'android.app.Notification': 'import android.os.Bundle;\n'
                             ' public String getPackageName(){return "org.agentos.shopping";}\n'
                             '}',
  'android.content.Intent': 'public class Intent {\n'
-                           '        public static final String ACTION_SCREEN_OFF="screen_off";\n'
+                           '        public static final String ACTION_SCREEN_OFF="screen_off", ACTION_VIEW="android.intent.action.VIEW";\n'
                            '        private final String action;\n'
+                           '        private final android.net.Uri data;\n'
                            '        private final android.os.Bundle extras=new android.os.Bundle();\n'
                            '        public String pkg,identifier;\n'
-                           '        public Intent(String action){this.action=action;}\n'
+                           '        public Intent(String action){this(action,null);}\n'
+                           '        public Intent(String action,android.net.Uri data){this.action=action;this.data=data;}\n'
                            '        public Intent(Intent '
-                           'other){this(other.action);pkg=other.pkg;identifier=other.identifier;extras.putAll(other.extras);}\n'
+                           'other){this(other.action,other.data);pkg=other.pkg;identifier=other.identifier;extras.putAll(other.extras);}\n'
                            '        public String getAction(){return action;}\n'
+                           '        public android.net.Uri getData(){return data;}\n'
                            '        public Intent setPackage(String value){pkg=value;return this;}\n'
                            '        public Intent setIdentifier(String value){identifier=value;return '
                            'this;}\n'
@@ -114,6 +118,13 @@ STUBS = {'android.app.Notification': 'import android.os.Bundle;\n'
                            '(Long)extras.getOrDefault(k,fallback);}\n'
                            '    }',
  'android.content.IntentFilter': 'public record IntentFilter(String action) {}',
+ 'android.net.Uri': 'public record Uri(String value) {public static Uri parse(String value){return new Uri(value);} public String toString(){return value;}}',
+ 'android.provider.Settings': 'public final class Settings {\n'
+                              '        public static final String ACTION_APP_NOTIFICATION_SETTINGS="android.settings.APP_NOTIFICATION_SETTINGS";\n'
+                              '        public static final String ACTION_CHANNEL_NOTIFICATION_SETTINGS="android.settings.CHANNEL_NOTIFICATION_SETTINGS";\n'
+                              '        public static final String EXTRA_APP_PACKAGE="android.provider.extra.APP_PACKAGE";\n'
+                              '        public static final String EXTRA_CHANNEL_ID="android.provider.extra.CHANNEL_ID";\n'
+                              '    }',
  'android.graphics.drawable.Icon': 'public class Icon {}',
  'android.os.Bundle': 'public class Bundle extends java.util.HashMap<String,Object> {\n'
                       '        public String getString(String key,String fallback){return '
@@ -124,9 +135,16 @@ STUBS = {'android.app.Notification': 'import android.os.Bundle;\n'
                       '    }',
  'org.agentos.shopping.R': 'public class R {public static class drawable {public static int '
                            'tryon_island_mark=19;}}',
- 'org.agentos.shopping.ReminderConnection': 'class ReminderConnection {static final String '
+ 'org.agentos.shopping.ReminderConnection': 'class ReminderConnection {static final String SOURCE="live_tryon"; static final String '
                                             'CONSENT_SUMMARY="LIVE image + camera video · Cloud AI / Up to '
                                             '60s · Billed by usage";}'}
+main_activity = (ROOT / 'system/shopping-observer/src/org/agentos/shopping/MainActivity.java').read_text()
+start = main_activity.index('    static Intent reminderSettingsIntent(')
+end = main_activity.index('\n    }', start) + 6
+STUBS['org.agentos.shopping.MainActivityRouting'] = (
+    'import android.content.Intent; import android.net.Uri; import android.provider.Settings;\n'
+    'final class MainActivityRouting {\n' + main_activity[start:end] + '\n}\n'
+)
 with tempfile.TemporaryDirectory(prefix='observer-choice-') as temporary:
     out = Path(temporary)
     files = []

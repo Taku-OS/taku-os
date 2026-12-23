@@ -63,7 +63,7 @@ public class IslandPublisher {
  public void dismiss(String id){dismissals++;}
 }''',
 'org/agentos/shopping/MainActivity.java':'''package org.agentos.shopping; class MainActivity {}''',
-'org/agentos/shopping/ReminderConnection.java':'''package org.agentos.shopping; class ReminderConnection {String stateCode="ready";static final String CONSENT_SUMMARY="LIVE image + camera video · Cloud AI";}''',
+'org/agentos/shopping/ReminderConnection.java':'''package org.agentos.shopping; class ReminderConnection {String stateCode="ready";static final String CONSENT_SUMMARY="LIVE image + camera video · Cloud AI";int closes;void close(){closes++;}}''',
 }
 # Compile the service's actual failure transitions against the same notification fake.
 service=(sources/'ShoppingObserverService.java').read_text()
@@ -125,7 +125,9 @@ public final class LiveFrameProgressTest {
   void cancelPendingAcceptance(){}
   String progressNotifications(){return IslandPublisher.postResult?"ready":"channel_disabled";}
   boolean beginExplicit(ObservationPolicy.Candidate candidate,boolean resumeSelection){
-   LiveFrameProgressHost.Session presentation=null;
+   return beginExplicit(candidate,resumeSelection,null,false);
+  }
+  boolean beginExplicit(ObservationPolicy.Candidate candidate,boolean resumeSelection,LiveFrameProgressHost.Session presentation,boolean fromReminder){
    // PROGRESS_GATE
    throw new AssertionError("blocked progress must stop before capture");
   }
@@ -185,7 +187,6 @@ public final class LiveFrameProgressTest {
   long retryClicks;
   String retryState,acceptanceCode,acceptanceStage;
   static class Toast extends OfferService.Toast {}
-  LiveFrameProgressHost.Session acceptedReminderSession;
   LiveFrameContinuity.Result room=LiveFrameContinuity.Result.VERIFIED;
   int starts,models;
   final Deque<Runnable> pending=new ArrayDeque<>();
@@ -379,6 +380,100 @@ public final class LiveFrameProgressTest {
    replacement.close();
   }
  }
+ static final class AcceptedReminderService extends Context {
+  static final LivePage PAGE=LivePage.of("com.zhiliaoapp.musically",5,"presenter","");
+  final ObservationPolicy policy=new ObservationPolicy();
+  static final class LiveAdmissionStore {static int clears; static void clear(){clears++;}}
+  static final class CapturedOutfit {long expiresAt=90000; boolean selected(){return true;}}
+  static final class Toast extends OfferService.Toast {}
+  final java.util.concurrent.atomic.AtomicBoolean MODEL_CALL_ACTIVE=new java.util.concurrent.atomic.AtomicBoolean();
+  final class Clock {
+   Runnable expiry;
+   void postDelayed(Runnable step,long delay){expiry=step;}
+   void removeCallbacks(Runnable step){if(expiry==step)expiry=null;}
+  }
+  final Clock main=new Clock();
+  ReminderConnection reminders,acceptedReminder;
+  LiveFrameProgressHost.Session livePresentationSession,failedPresentationSession;
+  Runnable acceptedReminderExpiry;
+  LiveFrameCapturePolicy liveFrame,failedLiveFrame;
+  ObservationPolicy.Candidate liveFrameCandidate,failedLiveCandidate,offer;
+  CapturedOutfit capturedOutfit;
+  Object liveContinuity,outfitPicker;
+  LiveFrameProgress liveProgress,confirmation;
+  LiveFrameContinuity failureContinuity;
+  String liveFrameEventId="",eventId="",phase="",displayStatus="",retryState="",acceptanceStage="",acceptanceCode="",liveAnalysisStage="";
+  long lifecycle,liveFailureExpiresAt,retryClicks;
+  boolean destroyed,captureBusy,decisionBusy,confirmWhenReady;
+  int starts,pickerCloses;
+  long time=1000; long now(){return time;}
+  boolean unlocked(){return true;}
+  LiveFrameContinuity.Result failedLiveRoom(LiveFrameCapturePolicy s){return LiveFrameContinuity.Result.VERIFIED;}
+  void renderLiveFailure(LiveFrameCapturePolicy s,LiveFrameContinuity.Result r){}
+  void finishLiveDiagnostic(LiveFrameCapturePolicy s,String stage,String code){}
+  void clearCapturedOutfit(){closeOutfitPicker();capturedOutfit=null;}
+  void closeOutfitPicker(){if(outfitPicker!=null)pickerCloses++;outfitPicker=null;}
+  void cancelPendingAcceptance(){}
+  void failLiveFrame(LiveFrameCapturePolicy s,String code,String msg){}
+  boolean beginExplicit(ObservationPolicy.Candidate c,boolean selected,LiveFrameProgressHost.Session presentation){
+   starts++;
+   retainAcceptedReminder(now()+ObservationPolicy.ACCEPTED_RETRY_TTL_MS,acceptedReminder!=null);
+   liveFrame=new LiveFrameCapturePolicy(PAGE,1,now());
+   liveFrameCandidate=c;
+   livePresentationSession=presentation;
+   return true;
+  }
+  // ACCEPTED_REMINDER_METHODS
+  void exerciseNoFactoryLifecycle(){
+   LiveFrameProgressHost.installFactory(null);
+   policy.configure(true,true,true,time);policy.observe(PAGE,time);
+   check(LiveFrameProgressHost.session(new JSONObject())==null,"no factory yields null presentation session");
+   // 1) Accepted invitation without factory retains reminder connection across preparation and retry, then revocation stops and clears all state.
+   ReminderConnection conn=new ReminderConnection();
+   reminders=conn;
+   var attempt=new LiveFrameCapturePolicy(PAGE,1,now());
+   retainAcceptedReminder(now()+ObservationPolicy.ACCEPTED_RETRY_TTL_MS,true);
+   liveFrame=attempt;liveFrameCandidate=policy.explicit(now());capturedOutfit=new CapturedOutfit();
+   check(reminders==null&&acceptedReminder==conn&&conn.closes==0,"accepted connection stays open without a presentation host");
+   Runnable originalExpiry=main.expiry;
+   // Simulate failure -> explicit retry with presentation == null: connection must remain open.
+   failedLiveFrame=attempt;failedLiveCandidate=liveFrameCandidate;failedPresentationSession=null;liveFrame=null;liveFailureExpiresAt=now()+60_000;
+   retryLiveFrame(attempt,true);
+   check("started".equals(retryState)&&acceptedReminder==conn&&conn.closes==0&&liveFrame!=null,"retry without presentation host keeps accepted connection alive");
+   check(main.expiry==originalExpiry,"retry does not renew the original accepted connection deadline");
+   // A stale connection callback must not stop the accepted preparation.
+   reminderAuthorizationRevoked(lifecycle-1);
+   check(liveFrame!=null&&acceptedReminder==conn&&conn.closes==0,"stale revocation does not affect the current attempt");
+   // The real authorizationRevoked listener delegates to this production transition.
+   outfitPicker=new Object();
+   LiveFrameCapturePolicy preparing=liveFrame;
+   reminderAuthorizationRevoked(lifecycle);
+   check(preparing.stage()==LiveFrameCapturePolicy.Stage.CANCELLED,"revoked preparation is cancelled");
+   check(liveFrame==null&&failedLiveFrame==null&&capturedOutfit==null&&outfitPicker==null&&pickerCloses==1&&acceptedReminder==null&&conn.closes==1,
+         "revocation during preparation stops session, clears retained state, and closes connection");
+   // 2) Expiry releases active preparation and closes accepted connection.
+   ReminderConnection expiring=new ReminderConnection();
+   reminders=expiring;
+   retainAcceptedReminder(now()+ObservationPolicy.ACCEPTED_RETRY_TTL_MS,true);
+   liveFrame=new LiveFrameCapturePolicy(PAGE,2,now());liveFrameCandidate=policy.explicit(now());capturedOutfit=new CapturedOutfit();
+   check(main.expiry!=null&&acceptedReminder==expiring&&expiring.closes==0,"expiry timer armed for accepted connection");
+   main.expiry.run();
+   check(liveFrame==null&&capturedOutfit==null&&acceptedReminder==null&&expiring.closes==1,"expiry cancels active preparation and closes accepted connection");
+   // 3) Cancellation releases accepted connection.
+   ReminderConnection cancelledConn=new ReminderConnection();
+   reminders=cancelledConn;
+   retainAcceptedReminder(now()+ObservationPolicy.ACCEPTED_RETRY_TTL_MS,true);
+   var cancelAttempt=new LiveFrameCapturePolicy(PAGE,3,now());
+   liveFrame=cancelAttempt;liveFrameCandidate=policy.explicit(now());
+   cancelLiveFrame(cancelAttempt);
+   check(liveFrame==null&&acceptedReminder==null&&cancelledConn.closes==1,"cancellation closes accepted connection");
+   // 4) Manual try-on (not from reminder) closes reminders instead of retaining it as acceptedReminder.
+   ReminderConnection manualConn=new ReminderConnection();
+   reminders=manualConn;
+   retainAcceptedReminder(now()+ObservationPolicy.ACCEPTED_RETRY_TTL_MS,false);
+   check(reminders==null&&acceptedReminder==null&&manualConn.closes==1,"manual try-on does not retain unaccepted reminder connection");
+  }
+ }
  public static void main(String[] ignored){
   Context context=new Context();LiveFrameProgressHost.installFactory(null);
   check(LiveFrameProgressHost.session(new JSONObject())==null,"normal build never parses optional capabilities");
@@ -454,6 +549,7 @@ public final class LiveFrameProgressTest {
   new FailureService().channelDisabled(true);
   new OfferService().blockedOffer(false);
   new OfferService().blockedOffer(true);
+  new AcceptedReminderService().exerciseNoFactoryLifecycle();
   System.out.println("LiveFrameProgress production transport/callback checks: "+checks);
  }
 }'''
@@ -468,6 +564,11 @@ main_test=main_test.replace('// SERVICE_METHODS','\n'.join(service_method(sig) f
     'cancelLiveFrame(', 'dismissLiveFrameFailure()', 'dismissLiveFrameFailure(boolean', 'closeLiveProgress(',
     'selectable(', 'choiceStage(', 'selectOutfit(', 'continuePickedOutfit(', 'startLiveAnalysis(',
     'executeCommand(', 'reply(', 'liveFrameFailureText(')))
+main_test=main_test.replace('// ACCEPTED_REMINDER_METHODS','\n'.join(service_method(sig) for sig in (
+    'reminderAuthorizationRevoked(', 'retainAcceptedReminder(', 'closeAcceptedReminder()', 'rejectRetry(',
+    'retryLiveFrame(LiveFrameCapturePolicy session, boolean', 'cancelLiveFrame(',
+    'dismissLiveFrameFailure()', 'dismissLiveFrameFailure(boolean', 'closeLiveProgress(',
+    'withdraw()', 'reset(')))
 main_test=main_test.replace('// SELECTION_PHASE',next(line for line in service.splitlines()
     if 'private static final String CHECKING_SELECTION' in line))
 if __name__ == '__main__':

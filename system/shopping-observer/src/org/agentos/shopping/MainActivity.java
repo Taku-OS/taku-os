@@ -123,7 +123,8 @@ public final class MainActivity extends Activity {
                 case "quiet_hours" -> "Quiet hours";
                 case "cooldown" -> "Cooling down";
                 case "not_authorized" -> "Not allowed";
-                case "notifications_disabled", "channel_disabled" -> "Notifications off";
+                case "notifications_disabled" -> "Notifications off";
+                case "channel_disabled" -> "Channel off";
                 default -> "Unavailable";
             });
         }
@@ -192,10 +193,31 @@ public final class MainActivity extends Activity {
         catch (RuntimeException unavailable) { toast("Allow Live Try-On notifications in Android settings."); }
     }
 
+    static Intent reminderSettingsIntent(String packageName, String stateCode) {
+        if ("channel_disabled".equals(stateCode)) {
+            return new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                .putExtra(Settings.EXTRA_CHANNEL_ID, LiveChoiceIsland.CHANNEL);
+        }
+        if ("notifications_disabled".equals(stateCode) || "notification_unavailable".equals(stateCode)) {
+            return new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, packageName);
+        }
+        return new Intent(Intent.ACTION_VIEW, Uri.parse("taku-agent://proactive-events?source=" + ReminderConnection.SOURCE));
+    }
+
     private void reminderSettings() {
+        String state = connection != null ? connection.stateCode : reminderState;
+        Intent intent = reminderSettingsIntent(getPackageName(), state);
         try {
-            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("taku-agent://proactive-events?source=" + ReminderConnection.SOURCE)));
-        } catch (RuntimeException unavailable) { toast("Install or update Taku Agent and the system Assistant."); }
+            startActivity(intent);
+        } catch (RuntimeException unavailable) {
+            boolean notificationRoute = Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS.equals(intent.getAction())
+                || Settings.ACTION_APP_NOTIFICATION_SETTINGS.equals(intent.getAction());
+            toast(notificationRoute
+                ? "Allow Live Try-On notifications in Android settings."
+                : "Install or update Taku Agent and the system Assistant.");
+        }
     }
 
     private void aiSettings() {
