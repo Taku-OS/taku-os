@@ -1,0 +1,12 @@
+{
+  "schema": "taku.deskclock-patch/1",
+  "upstreamCommit": "f2a918d77ff90be2c18c4dfed8c09ab1b12781fb",
+  "patchSha256": "d1743ff57a13291ce2b56581c08775337ae3dfd0cd6dc776174a38c75a784037",
+  "files": [
+    {
+      "path": "AndroidManifest.xml",
+      "beforeSha256": "5d30d03972456768336e41512ad9af746a36b7794656ec57a8dc8524d2a42250",
+      "afterSha256": "cde7177e7e10d49a42399a42e6690ab75b02f062ba70ec27918c2567277973b9"
+    }
+  ]
+}

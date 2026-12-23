@@ -1153,6 +1153,69 @@ public final class NativeBridgeRoutingTest {
         complete(thread,turn);
     }
 
+    private static void clockPhonePermissions(CodexAppServer server) throws Exception {
+        String thread="clock-thread",turn="clock-turn";start(thread,turn);
+        int id=21000,before=PhoneNativeTools.executions.get();
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        for(String action:new String[]{"list_alarms","get_alarm","next_alarm","create_alarm","update_alarm","toggle_alarm","delete_alarm","set_timer","dismiss_timer","unknown"}){
+            int request=id++;JSONObject args=new JSONObject().put("action",action).put("alarmId",42).put("enabled",true);
+            NativeBridge.request(server,call(request,thread,turn,"taku_phone.clock",args));
+            awaitReply(server,request);
+            check(server.replies.get(request).getBoolean("success")==ClockBridge.observation(args),"Clock read-only gate: "+action);
+        }
+        awaitCleanup();check(PhoneNativeTools.executions.get()==before+3,"Only three clock reads dispatch in read-only mode");
+        for(String mode:new String[]{"ask","full"}){
+            NativeBridge.setPhonePermission(thread,mode);
+            JSONObject args=new JSONObject().put("action","delete_alarm").put("alarmId",42);
+            int request=id++;
+            NativeBridge.request(server,call(request,thread,turn,"taku_phone__clock",args));
+            check(!server.replies.containsKey(request)&&NativeBridge.hasPhoneQuestion(thread),"Clock deletion always asks in "+mode);
+            String details=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params").getJSONArray("approvalDetails").toString();
+            check(details.contains("07:30")&&details.contains("mon")&&details.contains("Wake up"),"Clock deletion shows current time/days/label");
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","cancel"));
+            check(!server.replies.get(request).getBoolean("success"),"Cancelled alarm deletion never dispatches");
+            request=id++;
+            NativeBridge.request(server,call(request,thread,turn,"taku_phone/clock",args));
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+            awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Accepted alarm deletion dispatches");
+            int direct=id++;
+            NativeBridge.executePhone(server,direct,call(direct,thread,turn,"clock",args).getJSONObject("params"));
+            awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Direct dispatch cannot bypass deletion approval");
+        }
+        for(String action:new String[]{"create_alarm","update_alarm","toggle_alarm","set_timer","dismiss_timer"}){
+            JSONObject args=new JSONObject().put("action",action).put("alarmId",42).put("hour",8).put("minutes",0)
+                    .put("enabled",false).put("label","Tea").put("durationSeconds",90);
+            NativeBridge.setPhonePermission(thread,"ask");
+            int direct=id++;
+            NativeBridge.executePhone(server,direct,call(direct,thread,turn,"clock",args).getJSONObject("params"));
+            awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Ask mode direct dispatch blocked: "+action);
+            int request=id++;
+            NativeBridge.request(server,call(request,thread,turn,"clock",args));
+            check(!server.replies.containsKey(request)&&NativeBridge.hasPhoneQuestion(thread),action+" asks in ask mode");
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+            awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Accepted "+action);
+            NativeBridge.setPhonePermission(thread,"full");
+            request=id++;
+            NativeBridge.request(server,call(request,thread,turn,"clock",args));
+            awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),action+" runs in full mode");
+        }
+        for(String action:new String[]{"create_alarm","update_alarm","toggle_alarm","delete_alarm","set_timer","dismiss_timer"}){
+            JSONObject args=new JSONObject().put("action",action).put("alarmId",42).put("enabled",true)
+                    .put("hour",8).put("minutes",0).put("durationSeconds",90);
+            NativeBridge.setPhonePermission(thread,"ask");
+            int request=id++;
+            NativeBridge.request(server,call(request,thread,turn,"clock",args));
+            NativeBridge.setPhonePermission(thread,"readOnly");
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+            awaitReply(server,request);check(!server.replies.get(request).getBoolean("success"),"Read-only transition prevents queued "+action);
+            int direct=id++;
+            NativeBridge.executePhone(server,direct,call(direct,thread,turn,"clock",args).getJSONObject("params"));
+            awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Read-only direct dispatch rejects "+action);
+        }
+        awaitCleanup();check(PhoneNativeTools.executions.get()==before+15,"Only approved/authorized clock operations dispatched");
+        complete(thread,turn);
+    }
+
     private static void contactsPhonePermissions(CodexAppServer server) throws Exception {
         String thread="contacts-thread",turn="contacts-turn";start(thread,turn);
         int id=19900,before=PhoneNativeTools.executions.get();
@@ -2242,6 +2305,7 @@ public final class NativeBridgeRoutingTest {
             cropHolders();
             callsPhonePermissions(server);
             photosPhonePermissions(server);
+            clockPhonePermissions(server);
             contactsPhonePermissions(server);
             smsPhonePermissions(server);
             System.out.println("NativeBridgeRoutingTest: "+checks+" checks passed (test doubles; no device actions)");

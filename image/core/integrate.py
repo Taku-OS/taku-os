@@ -22,6 +22,7 @@ PATCHES = (
     'apply-localapp-install-policy.py',
     'apply-island-patches.py',
     'apply-lockscreen-patches.py',
+    'apply-deskclock-patch.py',
 )
 
 

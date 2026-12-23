@@ -1,0 +1,14 @@
+diff --git a/AndroidManifest.xml b/AndroidManifest.xml
+index 0000000..1111111 100644
+--- a/AndroidManifest.xml
++++ b/AndroidManifest.xml
+@@ -167,7 +167,8 @@
+             android:name=".provider.ClockProvider"
+             android:authorities="${applicationId}"
+             android:directBootAware="true"
+-            android:exported="false" />
++            android:exported="true"
++            android:permission="org.agentos.permission.ACCESS_DESKCLOCK" />
+ 
+         <receiver
+             android:name=".AlarmInitReceiver"

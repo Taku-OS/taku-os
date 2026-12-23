@@ -197,6 +197,17 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
             'finally { Binder.restoreCallingIdentity(identity); }',
         ),
     },
+    # DeskClock alarms and timers stay trusted-only, before parsing or Binder identity changes.
+    ('system/assistant/AndroidManifest.xml', 'provider', '.ClockProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/ClockProvider.java',
+        'authorities': 'org.agentos.assistant.clock',
+        'guards': (
+            'NativeAppAccess.enforceTrustedCaller(context, Binder.getCallingUid(), "CLOCK_PERMISSION_DENIED"); JSONObject answer;',
+            'JSONObject input = NativeAppAccess.parseRequest(arg, 32_000); long identity = Binder.clearCallingIdentity();',
+            'finally { Binder.restoreCallingIdentity(identity); }',
+        ),
+    },
     # SMS bodies are OTP-redacted, trusted callers are checked before parsing/identity changes;
     # send additionally consumes an in-process, single-use UI voucher bound to recipient and body.
     ('system/assistant/AndroidManifest.xml', 'provider', '.SmsProvider'): {
@@ -435,11 +446,13 @@ def copy_audited_tree(target_root: pathlib.Path):
 
 class ExportedComponentSecurityTests(unittest.TestCase):
     def test_repo_permissionless_exports_match_audited_registry_and_invariants(self):
-        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 41)
+        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 42)
         validate_exported_components(ROOT)
 
     def test_rejects_weakened_provider_permissions(self):
         for provider, before, after in (
+            ('ClockProvider', 'NativeAppAccess.enforceTrustedCaller(context, Binder.getCallingUid(), "CLOCK_PERMISSION_DENIED");', 'Binder.getCallingUid();'),
+            ('ClockProvider', 'finally { Binder.restoreCallingIdentity(identity); }', 'finally {}'),
             ('PreviewProvider', '&& "receipt".equals(method)', ''),
             ('PreviewProvider', 'upload.uid != uid ||', ''),
             ('PreviewProvider', '!= PackageManager.SIGNATURE_MATCH', '== PackageManager.SIGNATURE_MATCH'),
