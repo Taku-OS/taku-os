@@ -1,3 +1,6 @@
 package android.content;
-/** No Android service is constructed by the offline reminder declaration tests. */
-public final class Context {}
+public class Context {
+ public final ContentResolver resolver = new ContentResolver();
+ public ContentResolver getContentResolver(){ return resolver; }
+ public <T> T getSystemService(Class<T> type){return type.cast(new android.app.NotificationManager());}
+}

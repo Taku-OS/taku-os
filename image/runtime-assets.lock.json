@@ -134,17 +134,17 @@
     {
       "path": "system/agent-app/out/TakuAgent.apk",
       "bytes": 66901462,
-      "sha256": "20dacaa7e292587fa529d0b446b88a6b3995d3470df3a0977b05be9fffa25cc0",
+      "sha256": "07a71a8c7a0192d0d27c20a0cf939515a6ff9499ebd69585622ec28a08bd8d2a",
       "package": "org.agentos.agent",
-      "versionCode": 93,
-      "versionName": "0.5.80",
+      "versionCode": 94,
+      "versionName": "0.5.81",
       "certificateSha256": "c8a2e9bccf597c2fb6dc66bee293fc13f2fc47ec77bc6b2b0d52c11f51192ab8",
       "homeActivity": "org.agentos.agent.home.HomeActivity",
-      "sourceCommit": "a07ce70a57fedba8a1ba4cd53892b2a63c42b017",
+      "sourceCommit": "268235119760889f7b44ac9a05ed3acf71c2894f",
       "sourceInputs": {
         "system/agent-app/.gitignore": "dcabecbba3d00a4b785b977b894fdfb2ac1f59b6a6efa1750646473694de228b",
         "system/agent-app/.npmrc": "d1c42404143c006922404cbb43573a3e217b2fe9700d9cfb72cd6d8689e4ad26",
-        "system/agent-app/app.json": "9a51730a7b55f38637402ca6c2cb96384f8296b2414ed81595dda8a67322aec0",
+        "system/agent-app/app.json": "b5b60871452cd2ca6157bcd8db3d3990eadf10076928e292125c8a2b958e2a94",
         "system/agent-app/contract/localapp/org/agentos/localapp/LocalAppReply.kt": "dd3e702a24fb03218b3232b5ee436c9e7a45a89e28d22fd9f40fb4d600fccf3c",
         "system/agent-app/eslint.config.js": "391bb1853efe6c398a1fe974c415f15a08bf1dd1c2e035b752f222dcfddb5e63",
         "system/agent-app/index.ts": "ad670449bb75ac5682ced50be97963aaa4bfcef99e0036ca7c3e8af098ba3d3f",
@@ -719,7 +719,7 @@
         "system/agent-app/src/components/Icon.tsx": "5dafcbd8eedb18e851e7f028b41afe31c65189043d7508254c3d7098e7cd0d7d",
         "system/agent-app/src/components/MatterSourceStatus.tsx": "8b3203aa4523ad03eb9049e14da4fff9cadb91eb50ad59a7e53eadb8361ddd95",
         "system/agent-app/src/components/MemoryCitations.tsx": "ceae30f7a9413d23dd542cf6284a447453f477bbd0a1372c8f55049e7e31cf25",
-        "system/agent-app/src/components/ProactiveEventsScreen.tsx": "d7f382cb05e0eb2a9ef667306b3f49f6c1df320c4dbd369f882278d6dd19b5bb",
+        "system/agent-app/src/components/ProactiveEventsScreen.tsx": "892fcbbee16e9258129a7f98e14dd39f6e5ebec5ab2aaedf60f58732f424db79",
         "system/agent-app/src/components/ReplyMenu.tsx": "903ced928251335587fda9622c3cb1ad38251003bf6814ede8190b012c2b5909",
         "system/agent-app/src/components/genuiAssembly.tsx": "eaf8931c0a6abc4ca12b41f23f6d7bf206b3902d420a283af9e7926b7922b855",
         "system/agent-app/src/components/genuiCapture.tsx": "e36259555dd1bde45d24a5f5577226381b6b9cf411f6db24101c6be17a9c4ebf",
@@ -803,7 +803,7 @@
         "system/agent-app/src/i18n/accounts.ts": "0692d93090181a6c35930f538ecff59bdc15e89e74faa1ba649519b85538ebbb",
         "system/agent-app/src/i18n/index.ts": "04d9349fbed2d6f3abf142cf826abc540affb6303c2778816d35c94b8cac6362",
         "system/agent-app/src/i18n/permissions.ts": "6d6518888afab9dc059b636b027596ee04aea8ca62de6cee298fc84506cb978b",
-        "system/agent-app/src/i18n/proactive.ts": "8f9001aeca379b75c913ae3ea2220782439d1bcef54454d498c30cececd8a534",
+        "system/agent-app/src/i18n/proactive.ts": "b2ce86967dc89a8f3220ab2443ca6e377d582562360c51faa8cef17e91bc28a1",
         "system/agent-app/src/i18n/settings.ts": "21e2aaa96a63f8f78d55c8d16123095a98de0d390e475c939ad3cf8ff84b6f20",
         "system/agent-app/src/i18n/workspaces.ts": "b6a1d57a6f53dac573ae09703f811931c84f0e9f13d50ed2111838c608033469",
         "system/agent-app/src/management/CodexManagement.tsx": "4d1bac61c380ab9d3c49f20e46e24e039c3297e71ec97df80def020170e0b3b8",
@@ -840,8 +840,8 @@
         "system/agent-app/src/model/presetReplyFixture.json": "7ec390edbd76e3762c0602b7691c63cd6d9783b084c0c466322c6b2f8f8e9f43",
         "system/agent-app/src/model/presets.ts": "53c5a659215c38d8f8d72b56b1f4e8763234b8c5fad5282f138cd7e1d311409a",
         "system/agent-app/src/model/preview.ts": "6ee14940d581c8139604f2922c06044c4747c5abd9d133563d8aad6c15d94f8d",
-        "system/agent-app/src/model/proactiveEvents.ts": "35fd96e552eeb99287511d5ecd68c3115a01f237291521f87958bf456db10d1e",
-        "system/agent-app/src/model/proactiveEventsBusAnswers.mjs": "18aa0ee73eed73f53fd482b78d8bddc9940a46a315b5a3348ff6a626b2c38b18",
+        "system/agent-app/src/model/proactiveEvents.ts": "6056510b29eab6d8af1145ae1147c3080dd21013c7552855e1358fb60f2b9c29",
+        "system/agent-app/src/model/proactiveEventsBusAnswers.mjs": "ade553040b90316d9ada18d6ea4f20891d351fc47512570622a743efd7b6237a",
         "system/agent-app/src/model/proactiveEventsFixture.ts": "cf96d76423cbc5a4369f0a9e82dd3d6f3b4d2e4723f9183d70292878d223e2e0",
         "system/agent-app/src/model/proactiveEventsRepository.ts": "806fd16b7fc6b303834920e2ba50b4f32171912667b7042bdb08d21539c4c9bc",
         "system/agent-app/src/model/serviceConfirm.ts": "742142ada753193e4a986dd885c89bbb43a7b193e212f41f83f65c096272a176",
@@ -996,11 +996,11 @@
         "system/tryon/contract/org/taku/cosplay/api/CosplayContract.java": "6f8912c0e55bfb80ed6a72b267603af0efc1b0d57fc743b3415aabace139fb62",
         "system/tryon/contract/org/taku/tryon/contract/LiveTryOnContract.java": "ce6299508700e912710583da1a32aa67e1b6e748adbe15a1237a3458996550d4"
       },
-      "url": "https://github.com/Taku-OS/taku-os/releases/download/agent-ui-0.5.80-code93-a07ce70a/TakuAgent-0.5.80-code93-arm64.apk",
+      "url": "https://github.com/Taku-OS/taku-os/releases/download/agent-ui-0.5.81-code94-26823511/TakuAgent-0.5.81-code94-arm64.apk",
       "githubRelease": {
         "repo": "Taku-OS/taku-os",
-        "tag": "agent-ui-0.5.80-code93-a07ce70a",
-        "asset": "TakuAgent-0.5.80-code93-arm64.apk"
+        "tag": "agent-ui-0.5.81-code94-26823511",
+        "asset": "TakuAgent-0.5.81-code94-arm64.apk"
       }
     }
   ],

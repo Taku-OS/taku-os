@@ -311,12 +311,12 @@ export function parseDelete(raw: unknown): EventResult<DeleteReceipt> {
 // ---- Sources ----
 
 /** The five first-party sources of #143, in the page's order, then schedules. */
-export const P0_SOURCES = ['notification', 'location_arrival', 'calendar', 'subagent', 'memory_nudge'] as const;
+export const P0_SOURCES = ['notification', 'location_arrival', 'calendar', 'subagent', 'memory_nudge', 'live_tryon'] as const;
 export type P0Source = typeof P0_SOURCES[number];
 export type SourceRow = P0Source | 'cron';
 export const SOURCE_ROWS: readonly SourceRow[] = [...P0_SOURCES, 'cron'];
 /** What the bus calls private when its registry cannot be read: only the user may bind these. */
-const USER_GRANT: readonly string[] = ['notification', 'location_arrival', 'calendar', 'memory_nudge'];
+const USER_GRANT: readonly string[] = ['notification', 'location_arrival', 'calendar', 'memory_nudge', 'live_tryon'];
 
 export const isSourceRow = (source: string): source is SourceRow => (SOURCE_ROWS as readonly string[]).includes(source);
 
