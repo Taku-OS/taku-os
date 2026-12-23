@@ -3,6 +3,7 @@ package org.agentos.assistant;
 import android.content.Context;
 import android.os.UserManager;
 import android.provider.Settings;
+import android.util.Log;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URLDecoder;
@@ -33,6 +34,7 @@ import org.json.JSONObject;
  * locked_boot, signed_out, oauth_pending, signed_in, refreshing, expired.
  */
 final class TakuAuthManager {
+    private static final String TAG = "TakuAuthManager";
     static final String STATE_SETTING = "taku_account_state";
     static final String STATE_LOCKED_BOOT = "locked_boot";
     static final String STATE_SIGNED_OUT = "signed_out";
@@ -161,8 +163,19 @@ final class TakuAuthManager {
     private final Object lock = new Object();
     /** Serializes broker IPC; never held together with [lock] while waiting on the broker. */
     private final Object brokerLock = new Object();
-    private final ExecutorService brokerWorker = Executors.newSingleThreadExecutor(r -> {
-        Thread thread = new Thread(r, "taku-account-broker-sync");
+    /**
+     * One [reconcileBroker] pass running and at most one waiting. A pass reads the desired state
+     * when it starts, so the waiting one already covers every request made meanwhile.
+     */
+    private final ExecutorService brokerWorker = new ThreadPoolExecutor(
+            1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(1), r -> {
+                Thread thread = new Thread(r, "taku-account-broker-sync");
+                thread.setDaemon(true);
+                return thread;
+            }, new ThreadPoolExecutor.DiscardPolicy());
+    /** The first balance of each sign-in; apart from [brokerWorker] so a slow broker never delays it. */
+    private final ExecutorService balanceWorker = Executors.newSingleThreadExecutor(r -> {
+        Thread thread = new Thread(r, "taku-account-balance");
         thread.setDaemon(true);
         return thread;
     });
@@ -193,6 +206,13 @@ final class TakuAuthManager {
     private EmailCodeAttempt emailCode;
     private Double cachedCreditsBalance;
     private long creditsUpdatedAtMs;
+    /** Numbers balance requests in the order they start. */
+    private long lastBalanceRequest;
+    /**
+     * Balance requests up to this number are settled: a later one answered, or the session they
+     * were made for ended. Their results are dropped, so no balance outlives its account.
+     */
+    private long settledBalanceRequest;
     private long sessionGeneration;
     private java.util.function.Consumer<TakuAccountStore.Session> relayRetirement = session -> {};
 
@@ -595,7 +615,7 @@ final class TakuAuthManager {
                 currentSession = null;
                 providerRegistered = false;
                 transientOffline = false;
-                cachedCreditsBalance = null;
+                clearBalanceLocked();
                 publishStateLocked();
             }
         }
@@ -647,6 +667,10 @@ final class TakuAuthManager {
 
     JSONObject refreshAccount() throws Exception {
         requireUnlocked();
+        long request;
+        synchronized (lock) {
+            request = ++lastBalanceRequest;
+        }
         String token = getValidAccessToken(false);
         TakuAccountClient.BalanceInfo balance;
         try {
@@ -661,7 +685,7 @@ final class TakuAuthManager {
             }
         } catch (IOException transientError) {
             synchronized (lock) {
-                if (currentSession != null) {
+                if (request > settledBalanceRequest) {
                     transientOffline = true;
                     publishStateLocked();
                 }
@@ -669,15 +693,26 @@ final class TakuAuthManager {
             throw transientError;
         }
         synchronized (lock) {
-            cachedCreditsBalance = balance.availableCredits;
-            creditsUpdatedAtMs = clock.getAsLong();
-            transientOffline = false;
-            if (currentSession != null && !STATE_EXPIRED.equals(authState)) {
-                authState = STATE_SIGNED_IN;
-            }
-            publishStateLocked();
+            recordBalanceLocked(request, balance);
             return buildCallerStatusLocked();
         }
+    }
+
+    /** Stores the balance [request] fetched, unless that request is already settled. */
+    private void recordBalanceLocked(long request, TakuAccountClient.BalanceInfo balance) {
+        if (request <= settledBalanceRequest) return;
+        settledBalanceRequest = request;
+        cachedCreditsBalance = balance.availableCredits;
+        creditsUpdatedAtMs = clock.getAsLong();
+        transientOffline = false;
+        publishStateLocked();
+    }
+
+    /** Every session change comes through here: the balance goes, and so does any still on its way. */
+    private void clearBalanceLocked() {
+        settledBalanceRequest = lastBalanceRequest;
+        cachedCreditsBalance = null;
+        creditsUpdatedAtMs = 0L;
     }
 
     JSONObject logout() throws Exception {
@@ -694,8 +729,7 @@ final class TakuAuthManager {
             pendingPkce = null;
             emailCode = null;
             currentSession = null;
-            cachedCreditsBalance = null;
-            creditsUpdatedAtMs = 0L;
+            clearBalanceLocked();
             brokerDirty = true;
             transientOffline = false;
             authState = STATE_SIGNED_OUT;
@@ -716,6 +750,9 @@ final class TakuAuthManager {
      * Check the Google or email attempt before the user lookup and again under the
      * save lock. Logout or replacement can invalidate it during either network call.
      * Password sign-in has neither kind of attempt.
+     *
+     * Returns as soon as the session is saved. The broker registration and the first balance
+     * follow in the background; [status] and the Settings projection report each as it lands.
      */
     private JSONObject verifyAndPersistLogin(
             TakuAccountClient.SessionResult sessionResult, PendingPkce googleAttempt,
@@ -746,6 +783,8 @@ final class TakuAuthManager {
                         resolvedEmail,
                         now);
         CompletableFuture<String> staleFlight;
+        long balanceRequest;
+        JSONObject signedIn;
         synchronized (lock) {
             requireCurrentAttemptLocked(googleAttempt, emailAttempt);
             store.save(session);
@@ -756,32 +795,37 @@ final class TakuAuthManager {
             currentSession = session;
             relayActivation.accept(session);
             brokerDirty = true;
+            // The broker has yet to confirm this session, whatever it confirmed for the last one.
+            providerRegistered = false;
             pendingPkce = null;
             emailCode = null;
             transientOffline = false;
-            cachedCreditsBalance = null;
-            creditsUpdatedAtMs = 0L;
+            clearBalanceLocked();
+            balanceRequest = ++lastBalanceRequest;
             authState = STATE_SIGNED_IN;
             publishStateLocked();
+            signedIn = buildCallerStatusLocked();
         }
         if (staleFlight != null) {
             staleFlight.completeExceptionally(new IOException("ERR_SESSION_REPLACED"));
         }
-        reconcileBroker();
-        try {
-            TakuAccountClient.BalanceInfo balance = client.fetchBalance(session.accessToken);
-            synchronized (lock) {
-                if (currentSession == session) {
-                    cachedCreditsBalance = balance.availableCredits;
-                    creditsUpdatedAtMs = clock.getAsLong();
-                    publishStateLocked();
-                }
-            }
-        } catch (Exception ignored) {
-            // Balance lookup failure never rolls back a verified login.
-        }
+        reconcileBrokerAsync();
+        balanceWorker.execute(() -> loadFirstBalance(balanceRequest, session.accessToken));
+        return signedIn;
+    }
+
+    /** A failed balance lookup never rolls back a verified login; the next refresh fetches it. */
+    private void loadFirstBalance(long request, String accessToken) {
         synchronized (lock) {
-            return buildCallerStatusLocked();
+            if (request <= settledBalanceRequest) return;
+        }
+        try {
+            TakuAccountClient.BalanceInfo balance = client.fetchBalance(accessToken);
+            synchronized (lock) {
+                recordBalanceLocked(request, balance);
+            }
+        } catch (Exception failure) {
+            Log.w(TAG, "Balance not loaded after sign-in", failure);
         }
     }
 
@@ -851,8 +895,7 @@ final class TakuAuthManager {
                 retireRelayLocked();
                 sessionGeneration++;
                 currentSession = null;
-                cachedCreditsBalance = null;
-                creditsUpdatedAtMs = 0L;
+                clearBalanceLocked();
                 brokerDirty = true;
                 transientOffline = false;
                 authState = STATE_EXPIRED;
@@ -897,7 +940,9 @@ final class TakuAuthManager {
                 try {
                     if (wantActive) brokerSync.activate(); else brokerSync.deactivate();
                     applied = true;
-                } catch (Exception ignored) {
+                } catch (Exception failure) {
+                    // Still brokerDirty: the next status, token request or observer pass retries.
+                    Log.w(TAG, "Broker did not " + (wantActive ? "register" : "remove") + " taku-credits", failure);
                     applied = false;
                 }
                 synchronized (lock) {

@@ -291,14 +291,14 @@ stateDiagram-v2
 | 操作名 | 参数 | 返回 / 行为 | 错误码 |
 | :--- | :--- | :--- | :--- |
 | `taku_account_status` | 无 | 返回 `authState`、`email`、`providerRegistered`、`transientOffline`、`creditsBalance` 及与 BYOK/订阅的相对优先级；**脱敏返回，不含 Token** | `ERR_USER_LOCKED` |
-| `taku_account_login_password` | `email`、`password`（或 shell/root 的 `passwordFile`，仅接受 ≤4096 字节的普通文件） | 触发校验并登录、写 Keystore、注册 `taku-credits` | `PERMISSION_DENIED`、`ERR_USER_LOCKED`、`ERR_INVALID_ARGUMENT`、`ERR_INVALID_CREDENTIALS`、`ERR_TRANSIENT_OFFLINE` |
+| `taku_account_login_password` | `email`、`password`（或 shell/root 的 `passwordFile`，仅接受 ≤4096 字节的普通文件） | 触发校验并登录、写 Keystore 后立即返回；注册 `taku-credits` 与首次余额在后台完成，以 `taku_account_status` 为准 | `PERMISSION_DENIED`、`ERR_USER_LOCKED`、`ERR_INVALID_ARGUMENT`、`ERR_INVALID_CREDENTIALS`、`ERR_TRANSIENT_OFFLINE` |
 | `taku_account_login_oauth_start` | 可选 `redirect_uri`、`launchBrowser` | 生成并启动 Google PKCE 授权 URL（供机上 Agent 或用户接管浏览器完成最后 OAuth 授权同意） | `PERMISSION_DENIED`、`ERR_USER_LOCKED`、`ERR_ALREADY_SIGNED_IN` |
 | `taku_account_cancel_oauth` | 无 | 取消待完成的 Google 登录（`oauth_pending` → `signed_out`） | `ERR_USER_LOCKED` |
 | `taku_account_refresh` | 无 | 触发单飞令牌健康检查并刷新 Credits 余额 | `ERR_NOT_SIGNED_IN`、`ERR_TRANSIENT_OFFLINE`、`ERR_TOKEN_EXPIRED` |
 | `taku_account_logout` | 无 | 清除 Keystore `session.enc`、注销 `taku-credits` Provider、置空状态 | `PERMISSION_DENIED`、`ERR_USER_LOCKED` |
 | `taku_account_clear_expired` | 无 | 确认过期提示（`expired` → `signed_out`），以便重新登录 | `ERR_USER_LOCKED` |
 
-`taku-credits` 在 Broker 中的注册由 `TakuAuthManager` 按当前状态对齐：登录、登出、过期与首次解锁都会标记待同步；Broker 不可用时登出仍立即生效，注销在下次解锁或 Broker 每分钟拉起观察服务时重试。一次在新登录之后才返回 `invalid_grant` 的旧刷新不会删除新会话或注销 Provider。
+`taku-credits` 在 Broker 中的注册由 `TakuAuthManager` 按当前状态对齐：登录、登出、过期与首次解锁都会标记待同步；Broker 不可用时登出仍立即生效，注销在下次解锁或 Broker 每分钟拉起观察服务时重试。登录在会话落盘后立即返回，注册与首次余额查询在后台各自进行；期间登出或换账号时，旧会话的在途结果一律丢弃，Broker 最终只对齐当前状态。一次在新登录之后才返回 `invalid_grant` 的旧刷新不会删除新会话或注销 Provider。
 
 ### 7.3 预置文档与隔离模拟器验证要求
 1. **预置 Agent 文档同步**：随改动同步更新系统预置 Agent 文档，记录上述 7 个接口的真实调用格式、参数、错误码，并如实注明 *Google OAuth 同意页面依赖交互式浏览器完成外部身份授权*，而状态查询、邮箱密码登录、刷新与登出均具备 100% 机上对等能力。
