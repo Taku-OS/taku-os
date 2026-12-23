@@ -268,6 +268,12 @@ export function retainSessionBlocks(next: SessionView, prior: SessionView | null
       return old.id === item.id && old.type === item.type && old.titleKey === item.titleKey
         && old.name === item.name && old.node === item.node && old.text === item.text && old.status === item.status;
     });
+    // Tool steps are compared above; here their place among the reasoning, and the reasoning itself.
+    const sameTrail = previous.trail?.length === block.trail?.length && (block.trail ?? []).every((step, i) => {
+      const old = previous.trail![i];
+      return step.kind === 'tool' ? old.kind === 'tool' && old.activity.id === step.activity.id
+        : old.kind === 'thinking' && old.id === step.id && old.text === step.text && old.active === step.active;
+    });
     const was = previous.thinking, now = block.thinking;
     const sameThinking = was === now || !!was && !!now && was.id === now.id && was.text === now.text && was.active === now.active
       && was.startedAtMs === now.startedAtMs && was.durationMs === now.durationMs;
@@ -277,7 +283,7 @@ export function retainSessionBlocks(next: SessionView, prior: SessionView | null
       && previous.liveCall.callId === block.liveCall.callId && previous.liveCall.title === block.liveCall.title
       && previous.liveCall.durationSec === block.liveCall.durationSec && previous.liveCall.endReason === block.liveCall.endReason
       && previous.liveCall.transcript.length === block.liveCall.transcript.length);
-    return sameThinking && sameLiveCall && previous.text === block.text && previous.active === block.active && previous.status === block.status
+    return sameThinking && sameTrail && previous.progress === block.progress && sameLiveCall && previous.text === block.text && previous.active === block.active && previous.status === block.status
       && previous.parts.length === block.parts.length && block.parts.every((part, i) => part === previous.parts[i])
       && sameActivity && previous.attachments.length === block.attachments.length
       && block.attachments.every((attachment, i) => attachment === previous.attachments[i]) ? previous : block;

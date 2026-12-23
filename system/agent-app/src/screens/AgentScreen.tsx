@@ -41,8 +41,11 @@ export default function AgentScreen() {
       active={conversationVisible && demand !== null} preload={demand === 'preload'}/>
     : null, [conversationVisible, threadId]);
   // Collapse (2-1 → 1-1): the home island continues this thread; without Taku Home, just hide.
+  // The island opens only on work still going on. An idle conversation was just read here, so
+  // opening the island would show an old reply again, however long ago it was written.
   const {onClose} = controller;
-  const collapse = useCallback(() => { collapseToIsland(threadId).catch(onClose); }, [threadId, onClose]);
+  const running = controller.session?.running === true;
+  const collapse = useCallback(() => { collapseToIsland(threadId, running).catch(onClose); }, [threadId, running, onClose]);
   if (!fonts && !fontError) return <View style={styles.loading}><ActivityIndicator color={chatColors.textPrimary}/></View>;
   // A background switch remounts the chat's views (not the controller, so the draft and thread stay),
   // so every surface, the native window tint included, takes the new palette at once.

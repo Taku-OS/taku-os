@@ -25,6 +25,17 @@ class AssistantCardPresentationTest {
     val turn = TurnView("turn", "summary", false, false, "question", "The actual agent response.", emptyList(), emptyList())
     assertEquals("The actual agent response.", assistantCardHeadline(AssistantState(turn = turn), VoiceState()))
   }
+  @Test fun aRefusedLiveTaskSaysWhichOneAndWhyAndOffersNoRetry() {
+    for (why in TaskRefusal.entries) for (zh in listOf(false, true)) {
+      val state = AssistantState(error = why.code, failedText = "look up\n the weather", draft = "something else")
+      val text = assistantCardHeadline(state, VoiceState(), zh)
+      assertTrue(text, text.startsWith("“look up the weather”"))
+      assertTrue(text, text.length > 30)
+      assertNull("neither the task nor an unrelated draft", state.retryText)
+    }
+    val long = AssistantState(error = TaskRefusal.NoAnswer.code, failedText = "x".repeat(8_000))
+    assertTrue(assistantCardHeadline(long, VoiceState()).length < 250)
+  }
   @Test fun aReceiptOnlyAnswerSaysItsAppIsReady() {
     val id = "ab".repeat(16)
     fun done(kind: LocalAppKind, pkg: String) = AssistantState(turn = TurnView("turn", "question", false, false, null, null,

@@ -181,16 +181,22 @@ object ThreadProjection {
   private val toolTypes = setOf("commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "webSearch", "collabAgentToolCall", "collabToolCall")
   private val terminal = setOf("completed", "failed", "errored", "cancelled", "canceled", "interrupted")
 
-  /** A consumed latest turn must not expose an older reply on a replay or reconnect. */
+  /**
+   * The agent's newest turn; a call record listed after it is not one ([isCallRecord]). A consumed latest turn must
+   * not expose an older reply on a replay or reconnect.
+   */
   fun latest(state: SessionStreamState, baseline: Set<String>): TurnView? {
-    val turn = state.turns.values.lastOrNull() ?: return null
+    val turn = state.turns.values.lastOrNull { !isCallRecord(it.id) } ?: return null
     if (turn.id in baseline) return null
     return view(turn, state.thread)
   }
 
+  /** Whether [turn] is still running. */
+  fun active(turn: SessionStreamState.Turn): Boolean = turn.data.optString("status") !in terminal
+
   fun view(turn: SessionStreamState.Turn, thread: JSONObject): TurnView {
     val status = turn.data.optString("status")
-    val active = status !in terminal
+    val active = active(turn)
     val items = turn.items.values.toList()
     val lastTool = items.indexOfLast { it.optString("type") in toolTypes }
     var userText: String? = null

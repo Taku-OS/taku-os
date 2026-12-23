@@ -184,8 +184,11 @@ internal class HomeComposer(
      * TAKU's conversation (gateway `readMainThread`): its ID, "" when TAKU has none yet, or null
      * when none is recorded or the recorded one is gone.
      */
-    fun mainThread(gateway: AgentGateway): String? {
-      val result = gateway.call("readMainThread")
+    fun mainThread(gateway: AgentGateway): String? = mainThread(gateway.call("readMainThread"))
+
+    /** The same from the call's [result]; one that does not say is a failed read, never "none". */
+    fun mainThread(result: JSONObject): String? {
+      if (!result.has("threadId")) throw GatewayException("GATEWAY_UNAVAILABLE", "Missing main conversation")
       return if (result.isNull("threadId")) null else result.optString("threadId").takeIf { it.isEmpty() || it != "null" }
     }
 

@@ -7,6 +7,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import org.agentos.agent.home.assistant.GatewayException
 import org.agentos.agent.home.assistant.TakuLiveTasks
+import org.agentos.agent.home.assistant.TaskRefusal
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -21,10 +22,11 @@ class TakuLiveTasksTest {
   private val agent = FakeAgent()
   private val saved = object : TakuLiveTasks.SavedConversation { override var id: String? = null }
   private val updates = ArrayList<TakuLiveTasks.Update>()
+  private val refusedLate = ArrayList<Pair<String, TaskRefusal>>()
 
   private fun TestScope.tasks(): TakuLiveTasks {
     val dispatcher = StandardTestDispatcher(testScheduler)
-    return TakuLiveTasks(agent::call, saved, TITLE, dispatcher, dispatcher) { updates += it }
+    return TakuLiveTasks(agent::call, saved, TITLE, dispatcher, dispatcher, { request, why -> refusedLate += request to why }) { updates += it }
   }
 
   private fun check(body: TestScope.(TakuLiveTasks) -> Unit) = runTest {
@@ -55,6 +57,74 @@ class TakuLiveTasksTest {
     assertEquals(listOf("thread-1", "thread-1"), agent.published.map { it.thread })
     assertEquals(1, agent.count("createThread"))
     later.close()
+  }
+
+  @Test fun aTaskGoesToTakusOwnConversationWhenItHasOneAndNeverRenamesIt() = check { tasks ->
+    agent.main = "taku"
+    agent.threads["taku"] = null
+    assertNull(tasks.send("look up the weather in Kyoto"))
+    advanceTimeBy(100)
+    assertEquals("taku", agent.published.single().thread)
+    assertNull("no voice-task conversation is made", saved.id)
+    assertEquals(0, agent.count("createThread"))
+    assertNull("TAKU keeps its own name", agent.threads["taku"])
+    agent.finish(agent.published.single().task, "Sunny.")
+    advanceTimeBy(5_000)
+    assertTrue(updates.last().text, "Sunny." in updates.last().text)
+  }
+
+  @Test fun aMainConversationThatCannotBeReadIsReadAgainNotReplaced() = check { tasks ->
+    agent.main = "taku"
+    agent.threads["taku"] = null
+    saved.id = "thread-old"
+    agent.threads["thread-old"] = TITLE
+    agent.failNext("readMainThread", "GATEWAY_UNAVAILABLE")
+    tasks.send("one")
+    advanceTimeBy(1_000)
+    assertEquals("taku", agent.published.single().thread)
+    assertEquals(2, agent.count("readMainThread"))
+    assertEquals(0, agent.count("createThread"))
+  }
+
+  @Test fun aMainConversationThatStaysUnreadableRefusesTheTaskInsteadOfMovingIt() = check { tasks ->
+    agent.failAlways("readMainThread", "BUSY")
+    tasks.send("one")
+    advanceTimeBy(60_000)
+    assertTrue(agent.published.isEmpty())
+    assertEquals(0, agent.count("createThread"))
+    assertTrue(updates.single().text, "not answering" in updates.single().text)
+    assertEquals("the voice session said it already", 0, refusedLate.size)
+  }
+
+  @Test fun aTaskRefusedAfterCloseIsStillReportedWithItsReason() {
+    val cases = listOf<Pair<TaskRefusal, () -> Unit>>(
+      TaskRefusal.NoAnswer to { agent.failAlways("readMainThread", "BUSY") },
+      TaskRefusal.Rejected to { agent.failAlways("sendMessage", "INVALID_REQUEST") },
+      TaskRefusal.SignInNeeded to { agent.account = JSONObject().put("installed", true).put("state", "needs_login") },
+      TaskRefusal.AgentMissing to { agent.account = JSONObject().put("installed", false) },
+    )
+    for ((why, arrange) in cases) runTest {
+      agent.account = JSONObject().put("installed", true).put("state", "ready")
+      agent.recover()
+      arrange()
+      refusedLate.clear()
+      val tasks = tasks()
+      assertNull(tasks.send("one"))
+      tasks.close()
+      advanceTimeBy(60_000)
+      assertEquals(listOf("one" to why), refusedLate)
+      assertEquals(0, updates.size)
+    }
+  }
+
+  @Test fun aTaskOfUnknownOutcomeAfterCloseIsNotCalledRefused() = runTest {
+    agent.loseReply("sendMessage")
+    agent.failAlways("composer/receipt", "GATEWAY_UNAVAILABLE")
+    val tasks = tasks()
+    tasks.send("one")
+    tasks.close()
+    advanceTimeBy(60_000)
+    assertEquals(listOf("one" to TaskRefusal.Unconfirmed), refusedLate)
   }
 
   @Test fun aDeletedOrArchivedConversationIsReplacedButAFailedReadIsNotADeletion() = check { tasks ->
@@ -384,6 +454,8 @@ class TakuLiveTasksTest {
     val requests = ArrayList<JSONObject>()
     var account: JSONObject = JSONObject().put("installed", true).put("state", "ready")
     var draft = ""
+    /** TAKU's conversation, when it has one. */
+    var main: String? = null
     /** A started message stays queued until [startTurn]. */
     var startsLate = false
     /** A runtime that takes a steer into the running turn: accepted, with no task of its own. */
@@ -400,6 +472,7 @@ class TakuLiveTasksTest {
     fun before(action: String, run: () -> Unit) { before[action] = run }
     fun failNext(action: String, code: String) = before(action) { throw GatewayException(code, code) }
     fun failAlways(action: String, code: String) { failing[action] = code }
+    fun recover() = failing.clear()
     fun loseReply(action: String) { lost += action }
 
     fun publish(thread: String, text: String, how: String): Message {
@@ -439,6 +512,7 @@ class TakuLiveTasksTest {
 
     private fun answer(action: String, params: JSONObject): JSONObject = when (action) {
       "accounts/agyRead" -> account
+      "readMainThread" -> JSONObject().put("threadId", main ?: JSONObject.NULL)
       "listThreads" -> JSONObject().put("data", JSONArray(threads.map { (id, name) -> JSONObject().put("id", id).put("name", name ?: JSONObject.NULL) }))
       "createThread" -> "thread-${count("createThread")}".let { id -> threads[id] = null; JSONObject().put("thread", JSONObject().put("id", id)) }
       "readSession" -> JSONObject().put("native", JSONObject().put("activeTurnId", active?.turn ?: JSONObject.NULL)
@@ -487,6 +561,6 @@ class TakuLiveTasksTest {
 
   private companion object {
     const val TITLE = "Taku Live voice tasks"
-    val KNOWN = setOf("accounts/agyRead", "createThread", "manageAssistant", "readSession", "sendMessage", "readTaskDetail")
+    val KNOWN = setOf("accounts/agyRead", "readMainThread", "createThread", "manageAssistant", "readSession", "sendMessage", "readTaskDetail")
   }
 }

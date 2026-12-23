@@ -1,6 +1,8 @@
 package org.agentos.agent.home
 
 import androidx.compose.ui.geometry.Offset
+import org.agentos.agent.home.assistant.Handoff
+import org.agentos.agent.home.assistant.IslandHandoff
 import org.agentos.agent.home.assistant.SessionStreamState
 import org.agentos.agent.home.assistant.StepKind
 import org.agentos.agent.home.assistant.ThreadProjection
@@ -70,6 +72,20 @@ class AssistantProjectionTest {
     assertNull(ThreadProjection.latest(st, setOf("old")))
     assertFalse(st.apply(event("turn/started", JSONObject("""{"turnId":"t2"}"""), 5)))
     assertNull("a sequence gap needs a fresh snapshot", st.cursor())
+  }
+
+  @Test fun aCallRecordListedLastIsNotTheLatestTurn() {
+    val st = SessionStreamState(thread)
+    st.apply(snapshot("""[{"id":"task","status":"inProgress"},{"id":"live-call:xyz","status":"completed"}]"""))
+    val latest = ThreadProjection.latest(st, emptySet())!!
+    assertEquals("task", latest.turnId)
+    assertTrue(latest.active)
+    val waiting = IslandHandoff.step(Handoff(thread, "task"), thread, latest, null, null, null, 0)
+    assertEquals(IslandHandoff.Outcome.WAIT, waiting.outcome)
+    st.apply(snapshot("""[{"id":"task","status":"completed","items":[{"id":"a","type":"agentMessage","text":"Done"}]},{"id":"live-call:xyz","status":"completed"}]"""))
+    assertEquals(IslandHandoff.Outcome.REVEAL,
+      IslandHandoff.step(Handoff(thread, "task"), thread, ThreadProjection.latest(st, emptySet()), null, null, null, 0).outcome)
+    assertNull("a consumed turn stays consumed behind a call record", ThreadProjection.latest(st, setOf("task")))
   }
 
   @Test fun replayOfAConsumedReplyCannotExposeAnOlderTurn() {
