@@ -70,3 +70,39 @@ test('the steps stay available after the turn, and the answer is still the only 
   // A progress message promoted to the reply (no answer followed) is not repeated as detail.
   assert.equal(reply([checking], false).progress, undefined);
 });
+
+test('a command is shown exactly as it ran; only reasoning loses its Markdown marks', async () => {
+  const {workDetail, workTrail} = await import('./workStatus.ts');
+  const command = 'ls my_dir/*.kt';
+  const listing = {id: 't', type: 'commandExecution', command, aggregatedOutput: '- `a_b.kt`\n# *done*', status: 'inProgress'};
+  const running = reply([{id: 'r', type: 'reasoning', summary: ['**Listing** the `sources`']}, listing]);
+  assert.equal(workDetail(workStep(running), running), command);
+  const rows = workTrail(running, key => textFor('en')(key));
+  assert.deepEqual(rows.map(row => row.detail), ['Listing the sources', `${command}\n- \`a_b.kt\`\n# *done*`]);
+  const waiting = reply([{...checking, text: 'Reading my_dir/*.kt'}]);
+  assert.equal(workDetail({kind: 'working'}, waiting), 'Reading my_dir/*.kt');
+});
+
+test('the steps keep the order in which they happened', async () => {
+  const {workTrail} = await import('./workStatus.ts');
+  const thought = (id, text) => ({id, type: 'reasoning', summary: [text]});
+  const items = [thought('r1', 'A'), battery('completed'), thought('r2', 'C'), thought('r3', 'C again'), version('completed')];
+  const order = block => workTrail(block, key => textFor('en')(key)).map(row => row.detail);
+  assert.deepEqual(order(reply(items)), ['A', 'dumpsys battery', 'C\nC again', 'getprop ro.build.version.release']);
+  assert.deepEqual(order(reply([...items, answer], false)), ['A', 'dumpsys battery', 'C\nC again', 'getprop ro.build.version.release']);
+  const writing = workTrail(reply([thought('r1', 'A'), battery('completed'), {...thought('r2', 'C'), _streamCompleted: false}]), key => textFor('en')(key));
+  assert.deepEqual(writing.map(row => row.status), ['completed', 'completed', 'running'], 'only the thought being written is running');
+});
+
+test('a new progress message or a new order of the same steps is not hidden by the retained block', async () => {
+  const {retainSessionBlocks} = await import('../model/sessionStream.ts');
+  const view = items => projectSession({thread: {id: 'thread', turns: [{id: 'turn', status: 'inProgress', items: [user, ...items]}]}, native: {activeTurnId: 'turn'}});
+  const thought = {id: 'r', type: 'reasoning', summary: ['A'], _streamCompleted: true};
+  const before = view([checking, thought, battery('completed')]);
+  const progressed = retainSessionBlocks(view([checking, thought, battery('completed'), {...checking, id: 'c2', text: 'Now the version.'}]), before);
+  assert.equal(progressed.blocks[1].progress, 'Now the version.');
+  const reordered = retainSessionBlocks(view([checking, battery('completed'), thought]), before);
+  assert.deepEqual(reordered.blocks[1].trail.map(step => step.kind), ['tool', 'thinking']);
+  const same = view([checking, thought, battery('completed')]);
+  assert.equal(retainSessionBlocks(same, before).blocks[1], before.blocks[1], 'an unchanged block keeps its identity');
+});

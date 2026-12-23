@@ -43,6 +43,8 @@ export interface Thinking {
   /** Time spent on the finished records; absent unless the runtime reported every one of them. */
   durationMs?: number;
 }
+/** One step of a reply as it happened: a stretch of reasoning, or a tool call (the same object as in `activity`). */
+export type TrailStep = {kind: 'thinking'; id: string; text: string; active: boolean} | {kind: 'tool'; activity: Activity};
 export interface LiveCallTranscriptEntry {
   role: 'assistant' | 'user';
   text: string;
@@ -69,6 +71,8 @@ export interface MessageBlock {
   activity: Activity[];
   /** Present only when the reply has reasoning to show: its text, its live state or its duration. */
   thinking?: Thinking;
+  /** Reasoning and tool calls in the order they happened; absent when there were none. */
+  trail?: TrailStep[];
   /** The newest progress message ("Checking now.") that is not part of the answer; shown only as work detail. */
   progress?: string;
   status: ItemStatus;
@@ -328,6 +332,22 @@ function thinkingOf(id: string, records: Json[], writing: boolean): Thinking | u
     ...(startedAtMs !== undefined ? {startedAtMs} : {}), ...(known ? {durationMs} : {})};
 }
 
+/** The reasoning and tool calls of one reply in [order]; reasoning records with no step between them are one step. */
+function trailOf(id: string, order: Json[], activityOf: Map<Json, Activity>, writing: Json | undefined): TrailStep[] {
+  const steps: TrailStep[] = [];
+  order.forEach((item, index) => {
+    const done = activityOf.get(item);
+    if (done) { steps.push({kind: 'tool', activity: done}); return; }
+    if (item.type !== 'reasoning') return;
+    const active = item === writing, text = trimPartialSurrogate(reasoningText(item), active);
+    if (!text) return;
+    const last = steps[steps.length - 1];
+    if (last?.kind === 'thinking') { last.text += `\n\n${text}`; last.active = active; }
+    else steps.push({kind: 'thinking', id: `${id}/${label(item.id) || index}`, text, active});
+  });
+  return steps;
+}
+
 function parseLiveCall(item: Json, fallbackThreadId: string): LiveCallRecord | null {
   const callId = label(item.callId) || label(item.id).replace(/^live-call:/, '');
   if (!callId) return null;
@@ -382,7 +402,7 @@ export function projectSession(value: unknown): SessionView {
     const turn = record(raw), turnId = label(turn.id) || `turn-${turnIndex}`, status = itemStatus(turn);
     const active = status === 'running' || turnId === activeTurnId;
     const replies = record(turn.mainReplies), shownReplies = new Set<string>();
-    let segment: Json[] = [], thoughts: Json[] = [], thoughtLast = false, anchor = 'start';
+    let segment: Json[] = [], thoughts: Json[] = [], order: Json[] = [], thoughtLast = false, anchor = 'start';
     const flush = (tail: boolean) => {
       const finalState = tail && (active || status === 'failed' || status === 'stopped');
       // Reasoning is being written while the turn runs and nothing has followed its last record.
@@ -393,7 +413,7 @@ export function projectSession(value: unknown): SessionView {
       // calls only feed the live work status while the turn runs.
       // A card is part of the answer, so text before it is not demoted to progress.
       const lastTool = segment.reduce((last, item, i) => toolTypes.has(string(item.type)) && !isStateCardItem(item) ? i : last, -1);
-      const parts: MessagePart[] = [], activities: Activity[] = [];
+      const parts: MessagePart[] = [], activities: Activity[] = [], activityOf = new Map<Json, Activity>();
       let lastProgress: {item: Json; index: number} | null = null;
       segment.forEach((item, i) => {
         const type = string(item.type);
@@ -430,7 +450,7 @@ export function projectSession(value: unknown): SessionView {
         const card = isStateCardItem(item) && itemStatus(item) === 'completed' && item.success !== false ? presentationRequest(item, id) : null;
         if (card) parts.push({id: `${turnId}/${label(item.id) || `part-${i}`}`, text: '', active: false,
           card: {kind: 'matter', request: card, sourceId: `${turnId}/${label(item.id) || `part-${i}`}`}});
-        else if (toolTypes.has(type)) activities.push(activity(item, turnId, outputs, i));
+        else if (toolTypes.has(type)) { const done = activity(item, turnId, outputs, i); activities.push(done); activityOf.set(item, done); }
         else if (progress) lastProgress = {item, index: i};
         else if (type === 'agentMessage' || type === 'plan') {
           const statusOfItem = itemStatus(item);
@@ -454,11 +474,12 @@ export function projectSession(value: unknown): SessionView {
       const progressItem = (lastProgress as {item: Json; index: number} | null)?.item;
       const progressText = progressItem ? string(progressItem.text).trim() : '';
       const progress = progressText && !parts.some(part => part.text === string(progressItem?.text)) ? progressText : '';
+      const trail = trailOf(`${turnId}/thinking/${anchor}`, order, activityOf, writing ? thoughts[thoughts.length - 1] : undefined);
       const primary = parts.find(part => part.card?.kind === 'primary')?.card;
       if (parts.length || activities.length || thinking || finalState) blocks.push({id: primary?.kind === 'primary' ? `${turnId}/reply-anchor/${primary.reply.provenance.anchorOrdinal}` : `${turnId}/after/${anchor}`,
         turnId, role: 'assistant', text: parts.map(part => part.text).filter(Boolean).join('\n\n'), parts, attachments: [], activity: activities,
-        ...(thinking ? {thinking} : {}), ...(progress ? {progress} : {}), status, active: tail && active});
-      segment = []; thoughts = []; thoughtLast = false;
+        ...(thinking ? {thinking} : {}), ...(trail.length ? {trail} : {}), ...(progress ? {progress} : {}), status, active: tail && active});
+      segment = []; thoughts = []; order = []; thoughtLast = false;
     };
     list(turn.items).forEach((rawItem, itemIndex) => {
       const item = record(rawItem), type = string(item.type);
@@ -479,8 +500,8 @@ export function projectSession(value: unknown): SessionView {
             attachments: [], activity: [], status: 'completed', active: false, liveCall: call,
           });
         }
-      } else if (type === 'agentMessage' || type === 'plan' || toolTypes.has(type)) { segment.push(item); thoughtLast = false; }
-      else if (type === 'reasoning') { thoughts.push(item); thoughtLast = true; }
+      } else if (type === 'agentMessage' || type === 'plan' || toolTypes.has(type)) { segment.push(item); order.push(item); thoughtLast = false; }
+      else if (type === 'reasoning') { thoughts.push(item); order.push(item); thoughtLast = true; }
       // Unknown and authentication records never become display text; reasoning shows its public summary only.
     });
     flush(true);
