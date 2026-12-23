@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {insertDictation, dictationResult, failureOf} from './dictationText.ts';
+import {chatText} from './chatText.ts';
+import {dictationFailureText, insertDictation, dictationResult, failureOf} from './dictationText.ts';
 
 test('dictation replaces only the captured selection and places the caret after the insert', () => {
   assert.deepEqual(insertDictation('say OLD now', {start: 4, end: 7}, ' new words '), {text: 'say new words now', caret: 13});
@@ -15,6 +16,18 @@ test('a missing fal key is its own failure, from the engine or from Home', () =>
   assert.equal(failureOf('VOICE_FAL_KEY_MISSING'), 'falKeyMissing');
   assert.equal(dictationResult({kind: 'Failed', code: 'PROVIDER_NOT_CONFIGURED'}).reason, 'falKeyMissing');
   assert.equal(failureOf('PROVIDER_AUTH_FAILED'), 'unavailable', 'a saved but rejected key is not a missing one');
+});
+
+test('a denied microphone asks for the permission, not for the voice input switch', () => {
+  const hint = (code, language) => chatText(language)(dictationFailureText[failureOf(code)]);
+  assert.equal(hint('PERMISSION_DENIED', 'zh'), '缺少麦克风权限，请前往 Taku Audio 授权。');
+  assert.equal(hint('PERMISSION_DENIED', 'en'), 'Microphone permission is required in Taku Audio.');
+  for (const code of ['POLICY_DISABLED', 'POLICY_REVOKED', 'CONSUMER_NOT_AUTHORIZED']) {
+    assert.equal(hint(code, 'zh'), '语音输入已在 Taku AI 设置中关闭');
+    assert.equal(hint(code, 'en'), 'Voice input is turned off in Taku AI settings');
+  }
+  for (const code of ['RESOURCE_BUSY', 'VOICE_BUSY', 'CAPTURE_SILENCED']) assert.equal(failureOf(code), 'busy');
+  for (const code of ['CAPTURE_FAILED', 'ENGINE_UNAVAILABLE', undefined]) assert.equal(failureOf(code), 'unavailable');
 });
 
 test('only a successful outcome delivers, and it delivers its own complete text', () => {
