@@ -28,6 +28,8 @@ CP="$JSON_JAR:$ANDROID_JAR"
   system/assistant/src/org/agentos/assistant/TakuAccountStore.java \
   system/assistant/src/org/agentos/assistant/TakuAccountClient.java \
   system/assistant/src/org/agentos/assistant/TakuAuthManager.java \
+  system/assistant/src/org/agentos/assistant/OpenAccessInput.java \
+  system/assistant/src/org/agentos/assistant/TakuAccountOpenAccess.java \
   system/assistant/tests/org/agentos/assistant/TakuAccountStoreTest.java \
   system/assistant/tests/org/agentos/assistant/TakuAuthManagerTest.java \
   system/assistant/tests/org/agentos/assistant/TakuSignInSyncTest.java \

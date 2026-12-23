@@ -2,9 +2,11 @@ package org.agentos.assistant;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -17,6 +19,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import javax.crypto.KeyGenerator;
@@ -24,8 +27,9 @@ import javax.crypto.SecretKey;
 import org.json.JSONObject;
 
 /**
- * A sign-in returns once its session is saved. The broker registration and the first balance follow
- * in the background, and neither may reach an account that has since signed out or been replaced.
+ * A sign-in returns once its session is saved, and an open-access refresh once it is asked for. The
+ * broker registration and the balance follow in the background, and neither may reach an account
+ * that has since signed out or been replaced.
  */
 public final class TakuSignInSyncTest {
     private static final long NOW = 1_700_000_000_000L;
@@ -212,11 +216,35 @@ public final class TakuSignInSyncTest {
             return refresh;
         }
 
-        /** Every sign-in balance released so far has been handled, without starting another. */
-        void awaitSignInBalances() throws Exception {
+        ThreadPoolExecutor balanceWorker() throws Exception {
             Field worker = TakuAuthManager.class.getDeclaredField("balanceWorker");
             worker.setAccessible(true);
-            ((ExecutorService) worker.get(manager)).submit(() -> {}).get(5, TimeUnit.SECONDS);
+            return (ThreadPoolExecutor) worker.get(manager);
+        }
+
+        /** Every background balance released so far has been handled, without starting another. */
+        void awaitBackgroundBalances() throws Exception {
+            for (int i = 0; i < 100; i++) {
+                try {
+                    balanceWorker().submit(() -> {}).get(50, TimeUnit.MILLISECONDS);
+                    return;
+                } catch (TimeoutException dropped) {
+                    // A full queue drops the marker: ask again once the waiting request has started.
+                }
+            }
+            throw new AssertionError("background balances still running");
+        }
+
+        /** One `taku_account` method as the open-access provider runs it for an admitted caller. */
+        JSONObject openAccess(String method) throws Exception {
+            return promptly(method, () -> TakuAccountOpenAccess.execute(null, manager, method, new JSONObject(), true));
+        }
+
+        /** Waits for the background balance through `status`, as an open-access caller does. */
+        JSONObject awaitBalanceRefresh(String state) throws Exception {
+            awaitPublished("balance refresh ends " + state,
+                    () -> state.equals(openAccess("taku_account/status").getJSONObject("balanceRefresh").getString("state")));
+            return openAccess("taku_account/status");
         }
 
         @Override public void close() throws Exception {
@@ -239,6 +267,9 @@ public final class TakuSignInSyncTest {
         sharedTokenRefreshCountsForItsNewestCaller();
         tokenRefreshOutranksAnOlderBalance();
         failuresKeepTheSignIn();
+        openAccessRefreshReturnsAtOnce();
+        openAccessRefreshReportsHowItEnded();
+        accountSwitchesKeepOnlyTheLatestBalanceRequest();
         System.out.println("TakuSignInSyncTest: PASS");
     }
 
@@ -261,7 +292,8 @@ public final class TakuSignInSyncTest {
                 activation.awaitEntered("registration started: " + method);
                 balance.awaitEntered("balance requested while the broker is held: " + method);
                 check("signed_in".equals(signedIn.getString("authState")) && f.store.exists(), "signed in and saved: " + method);
-                check(!signedIn.getBoolean("providerRegistered") && signedIn.isNull("creditsBalance"),
+                check(!signedIn.getBoolean("providerRegistered") && signedIn.isNull("creditsBalance")
+                        && "pending".equals(signedIn.getJSONObject("balanceRefresh").getString("state")),
                         "what has not landed is not claimed: " + method);
                 // The next task asks for the token, which must not wait for the broker either.
                 check(!promptly("token", () -> f.manager.getValidAccessToken(false)).isEmpty(), "token served: " + method);
@@ -272,7 +304,8 @@ public final class TakuSignInSyncTest {
                 balance.release.countDown();
                 f.awaitPublished("both land in Settings: " + method, () -> f.registered() && f.credits() == ALICE_CREDITS);
                 JSONObject status = f.manager.status();
-                check(status.getBoolean("providerRegistered") && status.getDouble("creditsBalance") == ALICE_CREDITS,
+                check(status.getBoolean("providerRegistered") && status.getDouble("creditsBalance") == ALICE_CREDITS
+                        && "idle".equals(status.getJSONObject("balanceRefresh").getString("state")),
                         "status agrees with Settings: " + method);
                 check(f.broker.applied.stream().filter("activate"::equals).count() == 1, "registered once: " + f.broker.applied);
             }
@@ -349,35 +382,39 @@ public final class TakuSignInSyncTest {
         }
     }
 
-    /** An explicit refresh shares the guard: neither its balance nor its failure crosses accounts. */
+    /**
+     * An explicit refresh shares the guard: neither its balance nor its failure crosses accounts, and
+     * its caller learns how the session ended instead of seeing the next account.
+     */
     private static void refreshCannotCrossAccounts() throws Exception {
+        Map<String, String> endings = Map.of("signed out", "ERR_NOT_SIGNED_IN", "expired", "ERR_TOKEN_EXPIRED",
+                "replaced", "ERR_SESSION_REPLACED", "signed out, then replaced", "ERR_SESSION_REPLACED");
         for (boolean fails : new boolean[] {false, true}) {
-            for (boolean replace : new boolean[] {false, true}) {
+            for (Map.Entry<String, String> ending : endings.entrySet()) {
                 try (Fixture f = new Fixture()) {
-                    f.manager.loginWithPassword(ALICE, "pw");
-                    f.awaitPublished("first balance", () -> f.registered() && f.credits() == ALICE_CREDITS);
+                    String scenario = ending.getKey() + ", fails: " + fails;
+                    f.signInAsAliceAndFinish();
                     Gate balance = new Gate();
                     f.accounts.balanceGates.put(ALICE, balance);
                     if (fails) f.accounts.balanceFailure = new TakuAccountClient.TransientAuthException("ERR_TRANSIENT_OFFLINE");
                     Future<JSONObject> refresh = callers.submit(f.manager::refreshAccount);
-                    balance.awaitEntered("refresh in flight");
+                    balance.awaitEntered("refresh in flight: " + scenario);
                     f.accounts.balanceFailure = null;
-                    f.manager.logout();
-                    if (replace) {
-                        f.manager.loginWithPassword(BOB, "pw");
-                        f.awaitPublished("second balance", () -> f.credits() == BOB_CREDITS);
+                    if (ending.getKey().startsWith("signed out")) f.manager.logout();
+                    if (ending.getKey().equals("expired")) {
+                        f.accounts.refreshFailure = new TakuAccountClient.PermanentAuthException("ERR_TOKEN_EXPIRED");
+                        check("ERR_TOKEN_EXPIRED".equals(failureCode(callers.submit(() -> f.manager.getValidAccessToken(true)))),
+                                "the session expires: " + scenario);
                     }
+                    boolean replaced = ending.getKey().endsWith("replaced");
+                    if (replaced) f.signInAsBobAndFinish();
                     balance.release.countDown();
-                    try {
-                        refresh.get(5, TimeUnit.SECONDS);
-                        check(!fails, "a failed refresh is reported to its caller");
-                    } catch (ExecutionException failure) {
-                        check(fails && "ERR_TRANSIENT_OFFLINE".equals(failure.getCause().getMessage()), "refresh failure: " + failure);
-                    }
+                    check(ending.getValue().equals(failureCode(refresh)), "the caller learns the session ended: " + scenario);
                     JSONObject status = f.manager.status();
-                    check(!status.getBoolean("transientOffline"), "a stale failure marks nobody offline");
-                    check(replace ? status.getDouble("creditsBalance") == BOB_CREDITS : status.isNull("creditsBalance"),
-                            "a stale refresh changes no balance: " + status);
+                    check(!status.getBoolean("transientOffline") && status.getJSONObject("balanceRefresh").isNull("error"),
+                            "a stale failure marks nobody offline: " + scenario + " " + status);
+                    check(replaced ? status.getDouble("creditsBalance") == BOB_CREDITS : status.isNull("creditsBalance"),
+                            "a stale refresh changes no balance: " + scenario + " " + status);
                 }
             }
         }
@@ -452,7 +489,7 @@ public final class TakuSignInSyncTest {
                     f.accounts.balanceFailure = null;
 
                     first.release.countDown();
-                    f.awaitSignInBalances();
+                    f.awaitBackgroundBalances();
                     JSONObject status = f.manager.status();
                     check(status.getBoolean("transientOffline") && status.isNull("creditsBalance"),
                             "the older answer is dropped: " + scenario + " " + status);
@@ -547,7 +584,7 @@ public final class TakuSignInSyncTest {
                 check(failureCode(callers.submit(() -> f.manager.getValidAccessToken(true)))
                         .equals(refreshFails ? "ERR_TRANSIENT_OFFLINE" : ""), "token refresh, fails: " + refreshFails);
                 balance.release.countDown();
-                f.awaitSignInBalances();
+                f.awaitBackgroundBalances();
                 JSONObject status = f.manager.status();
                 check(status.getBoolean("transientOffline") == refreshFails, "the newer outcome shows: " + status);
                 check(status.optDouble("creditsBalance", -1) == ALICE_CREDITS, "the balance is not lost: " + status);
@@ -564,6 +601,8 @@ public final class TakuSignInSyncTest {
             JSONObject status = f.manager.status();
             check("signed_in".equals(status.getString("authState")) && f.store.exists(), "background failures keep the session");
             check(!status.getBoolean("providerRegistered") && status.isNull("creditsBalance"), "and claim nothing");
+            check("ERR_TRANSIENT_OFFLINE".equals(f.awaitBalanceRefresh("failed").getJSONObject("balanceRefresh").getString("error")),
+                    "the failed balance is reported");
             // Both workers survive: the broker is retried by an ordinary read, the balance by a refresh.
             f.broker.failure = null;
             f.accounts.balanceCrash = null;
@@ -575,12 +614,121 @@ public final class TakuSignInSyncTest {
         }
     }
 
+    /** Binder threads never wait for the balance, and repeats while one is held add a single request. */
+    private static void openAccessRefreshReturnsAtOnce() throws Exception {
+        for (String method : List.of("taku_account/refresh", "taku_account_refresh")) {
+            try (Fixture f = new Fixture()) {
+                f.signInAsAliceAndFinish();
+                f.accounts.aliceCredits = 5;
+                Gate balance = new Gate();
+                f.accounts.balanceGates.put(ALICE, balance);
+                JSONObject reply = f.openAccess(method);
+                balance.awaitEntered("the balance is requested: " + method);
+                check("pending".equals(reply.getJSONObject("balanceRefresh").getString("state"))
+                        && reply.getJSONObject("balanceRefresh").isNull("error"), "the reply is pending: " + reply);
+                check("signed_in".equals(reply.getString("authState")) && reply.getDouble("creditsBalance") == ALICE_CREDITS,
+                        "and shows the balance known so far: " + reply);
+                for (int i = 0; i < 20; i++) f.openAccess(method);
+                check("pending".equals(f.openAccess("taku_account/status").getJSONObject("balanceRefresh").getString("state")),
+                        "status shows it running");
+
+                balance.release.countDown();
+                JSONObject status = f.awaitBalanceRefresh("idle");
+                check(status.getDouble("creditsBalance") == 5 && status.getJSONObject("balanceRefresh").isNull("error"),
+                        "status shows the new balance: " + status);
+                f.awaitBackgroundBalances();
+                check(f.accounts.balanceRequests.equals(List.of(ALICE, ALICE, ALICE)),
+                        "the sign-in, the held request and one for all repeats: " + f.accounts.balanceRequests);
+            }
+        }
+    }
+
+    private static void openAccessRefreshReportsHowItEnded() throws Exception {
+        try (Fixture f = new Fixture()) {
+            check("ERR_NOT_SIGNED_IN".equals(openAccessFailure(f)), "nothing to refresh while signed out");
+            f.signInAsAliceAndFinish();
+
+            f.accounts.balanceFailure = new TakuAccountClient.TransientAuthException("ERR_TRANSIENT_OFFLINE");
+            f.openAccess("taku_account/refresh");
+            JSONObject failed = f.awaitBalanceRefresh("failed");
+            check("ERR_TRANSIENT_OFFLINE".equals(failed.getJSONObject("balanceRefresh").getString("error"))
+                    && failed.getBoolean("transientOffline") && failed.getDouble("creditsBalance") == ALICE_CREDITS,
+                    "a failure is reported beside the last balance: " + failed);
+
+            // A rejected token is refreshed once, off the caller's thread as well.
+            f.accounts.refreshFailure = null;
+            f.accounts.aliceCredits = 5;
+            Gate rejected = new Gate();
+            f.accounts.balanceGates.put(ALICE, rejected);
+            f.accounts.balanceFailure = new TakuAccountClient.UnauthorizedException("ERR_UNAUTHORIZED");
+            f.openAccess("taku_account/refresh");
+            rejected.awaitEntered("the balance is requested");
+            f.accounts.balanceFailure = null;
+            rejected.release.countDown();
+            JSONObject recovered = f.awaitBalanceRefresh("idle");
+            check(recovered.getDouble("creditsBalance") == 5 && !recovered.getBoolean("transientOffline")
+                    && f.accounts.refreshes.equals(List.of(ALICE)), "the retry succeeds: " + recovered);
+
+            f.accounts.balanceFailure = new TakuAccountClient.UnauthorizedException("ERR_UNAUTHORIZED");
+            f.accounts.refreshFailure = new TakuAccountClient.PermanentAuthException("ERR_TOKEN_EXPIRED");
+            f.openAccess("taku_account/refresh");
+            JSONObject expired = f.awaitBalanceRefresh("idle");
+            check("expired".equals(expired.getString("authState")) && expired.isNull("creditsBalance"),
+                    "a revoked session shows as expired: " + expired);
+            check("ERR_TOKEN_EXPIRED".equals(openAccessFailure(f)), "and the next refresh says so");
+        }
+    }
+
+    /** Sign-ins behind a held balance leave one request waiting, for the last account, and no old session. */
+    private static void accountSwitchesKeepOnlyTheLatestBalanceRequest() throws Exception {
+        for (boolean signOutLast : new boolean[] {false, true}) {
+            try (Fixture f = new Fixture()) {
+                Gate balance = new Gate();
+                f.accounts.balanceGates.put(ALICE, balance);
+                List<WeakReference<TakuAccountStore.Session>> ended = new ArrayList<>();
+                f.manager.loginWithPassword(ALICE, "pw");
+                balance.awaitEntered("first balance in flight");
+                for (String email : List.of(BOB, ALICE, BOB, ALICE, BOB)) {
+                    ended.add(new WeakReference<>(f.manager.relaySession()));
+                    f.manager.loginWithPassword(email, "pw");
+                }
+                if (signOutLast) {
+                    ended.add(new WeakReference<>(f.manager.relaySession()));
+                    JSONObject signedOut = f.manager.logout();
+                    check("idle".equals(signedOut.getJSONObject("balanceRefresh").getString("state")),
+                            "a sign-out leaves nothing pending: " + signedOut);
+                }
+                check(f.balanceWorker().getQueue().size() == 1, "one lookup waits, however many sign-ins asked");
+                f.awaitPublished("ended sessions are released while the balance is held", () -> {
+                    System.gc();
+                    return ended.stream().allMatch(session -> session.get() == null);
+                });
+
+                balance.release.countDown();
+                f.awaitBackgroundBalances();
+                check(f.accounts.balanceRequests.equals(signOutLast ? List.of(ALICE) : List.of(ALICE, BOB)),
+                        "only the latest request survives: " + f.accounts.balanceRequests);
+                JSONObject status = f.manager.status();
+                check(signOutLast ? status.isNull("creditsBalance") : status.getDouble("creditsBalance") == BOB_CREDITS,
+                        "and only its balance shows: " + status);
+                check(!f.everShowedCredits(ALICE_CREDITS), "the held answer is dropped");
+            }
+        }
+    }
+
+    private static String openAccessFailure(Fixture f) throws Exception {
+        return failureCode(callers.submit(() -> f.openAccess("taku_account/refresh")));
+    }
+
     /** Runs [call] elsewhere: one that waits for a held service fails here instead of hanging. */
     private static <T> T promptly(String what, Callable<T> call) throws Exception {
         try {
             return callers.submit(call).get(3, TimeUnit.SECONDS);
         } catch (TimeoutException blocked) {
             throw new AssertionError(what + " waited for a slow service", blocked);
+        } catch (ExecutionException failure) {
+            if (failure.getCause() instanceof IOException reported) throw reported;
+            throw failure;
         }
     }
 
