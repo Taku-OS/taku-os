@@ -188,6 +188,69 @@ test('a field is scrolled into view when it is focused', () => {
   }
 });
 
+/** Whether the last scroll left [top] to [bottom] of the content inside a [viewport]. */
+const shows = (screen, viewport, top, bottom) => screen.scrolls.at(-1) <= top && bottom <= screen.scrolls.at(-1) + viewport;
+
+test('where the key and a long error do not fit together, a rejection shows the error and tapping the key shows the key', async () => {
+  const screen = mount(secretDialog({onSubmit: async () => { throw new Error('INVALID_CONNECTION'); }}));
+  layOut(screen, {...landscape, viewport: 96});
+  screen.find('SecretField').props.ref.current = {};
+  // The key at 104–152, its error at 160–272.
+  screen.field = {top: 104, height: 48 + 8 + 112};
+  for (const attempt of [1, 2]) {
+    screen.scrolls = [];
+    screen.act(screen.find('Button', props => props.label === 'Save').props.onPress);
+    await new Promise(setImmediate);
+    screen.act(() => {});
+    assert.deepEqual(screen.scrolls, [272 - 96], `attempt ${attempt}`);
+    screen.act(() => scrollTo(screen, 100));
+    screen.act(find(screen.tree, node => node?.props?.onTouchEnd).node.props.onTouchEnd);
+    assert.ok(shows(screen, 96, 104, 152), `attempt ${attempt}`);
+    // The keyboard that the tap opens keeps the key in view, not the error.
+    screen.scrolls = [];
+    screen.act(() => { runtime.keyboardTop -= 10; });
+    assert.ok(shows(screen, 96, 104, 152), `attempt ${attempt}`);
+  }
+});
+
+test('where a scene ID and a long error do not fit together, focusing or correcting the ID shows the ID', () => {
+  runtime.keyboardTop = null;
+  const screen = mount(settings({type: OverlayHost, props: {children: {type: RoutingPage, props: {}}}}));
+  screen.act(screen.find('ListRow', props => props.label === 'addScene').props.onPress);
+  layOut(screen, {...landscape, viewport: 96});
+  const save = () => screen.act(screen.find('Button', props => props.label === 'save').props.onPress);
+  const view = () => find(screen.tree, node => node?.props?.onFocus).node;
+  // The label at 80–96, the ID at 104–152, its error at 160–272.
+  const wrong = {top: 80, height: 16 + 8 + 48 + 8 + 112}, corrected = {top: 80, height: 16 + 8 + 48};
+  screen.field = wrong;
+  save();
+  assert.equal(screen.scrolls.at(-1), 272 - 96);
+  screen.act(() => scrollTo(screen, 100));
+  screen.act(view().props.onFocus);
+  assert.ok(shows(screen, 96, 104, 152));
+
+  // Saved again with the input still focused, then corrected without another tap.
+  save();
+  assert.equal(screen.scrolls.at(-1), 272 - 96);
+  screen.act(() => scrollTo(screen, 272 - 96));
+  screen.field = corrected;
+  screen.scrolls = [];
+  screen.act(() => screen.find('TextField').props.onChangeText('scene'));
+  assert.equal(screen.find('TextField').props.error, undefined);
+  assert.equal(screen.scrolls.length, 1);
+  assert.ok(shows(screen, 96, 104, 152));
+});
+
+test('where the field and its error fit together, a failure and a tap both show all of it', () => {
+  const screen = mount(dialog(field({failure: {message: 'Wrong'}})));
+  screen.field = {top: 300, height: 48 + 8 + 16};
+  layOut(screen, {...roomy, viewport: 200});
+  assert.ok(shows(screen, 200, 300, 372));
+  screen.act(() => scrollTo(screen, 340));
+  screen.act(find(screen.tree, node => node?.props?.onTouchEnd).node.props.onTouchEnd);
+  assert.ok(shows(screen, 200, 300, 372));
+});
+
 test('the focused field stays in view when the whole card starts to scroll in a slightly taller viewport', () => {
   const screen = mount(dialog(field({autoFocus: true})));
   layOut(screen, {...roomy, viewport: 192});

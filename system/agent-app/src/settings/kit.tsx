@@ -24,7 +24,7 @@ import type {AppPermissionsRepository} from '../model/appPermissions';
 import type {AccountText} from '../i18n/accounts';
 import type {Language} from '../i18n';
 import type {SettingsText, SettingsTextKey} from '../i18n/settings';
-import {dialogSpace, pinsDialogActions, revealOffset} from './dialogLayout';
+import {dialogSpace, pinsDialogActions, revealOffset, type RevealAlign} from './dialogLayout';
 import {settingsScrollPosition, type SystemAiState} from './model';
 
 export type PageName = 'home' | 'account' | 'runtime' | 'gemini' | 'agent' | 'model' | 'usage' | 'calls' | 'developer' | 'routing' | 'group' | 'bridge'
@@ -263,20 +263,28 @@ export function SelectSheet({visible, title, note, options, empty, onClose}: {
 
 type DialogView = React.ComponentRef<typeof View>;
 /** Scrolls a field into view and keeps it there when the keyboard or the dialog's layout changes. */
-const ShowDialogField = createContext<(field: DialogView | null) => void>(() => undefined);
+const ShowDialogField = createContext<(field: DialogView | null, align: RevealAlign) => void>(() => undefined);
 
 /** Why a dialog did not save. Every failed attempt makes a new one, even with the same message. */
 export type DialogFailure = {message: string};
 
-/** A dialog's input with its label and error, scrolled into view together: when focused, and on every new [failure]. */
+/**
+ * A dialog's input with its label and error, scrolled into view together. Where they do not fit together, a new
+ * [failure] shows the error, and focusing the input, or editing it so that the error goes, shows the input.
+ */
 export function DialogField({failure, autoFocus = false, children}: {failure?: DialogFailure | null; autoFocus?: boolean; children: ReactNode}) {
   const show = useContext(ShowDialogField);
   const field = useRef<DialogView>(null);
-  useEffect(() => { if (autoFocus) show(field.current); }, [autoFocus, show]);
-  useEffect(() => { if (failure) show(field.current); }, [failure, show]);
-  const focused = () => show(field.current);
+  const focused = useRef(false);
+  const showInput = useCallback(() => show(field.current, 'start'), [show]);
+  useEffect(() => { if (autoFocus) showInput(); }, [autoFocus, showInput]);
+  useEffect(() => {
+    if (failure) show(field.current, 'end');
+    else if (focused.current) showInput();
+  }, [failure, show, showInput]);
   // The native credential field sends no focus event to JavaScript; the tap that focuses it stands in.
-  return <View ref={field} style={{gap: space.small}} onFocus={focused} onTouchEnd={focused}>{children}</View>;
+  return <View ref={field} style={{gap: space.small}} onTouchEnd={showInput}
+    onFocus={() => { focused.current = true; showInput(); }} onBlur={() => { focused.current = false; }}>{children}</View>;
 }
 
 /**
@@ -297,23 +305,23 @@ export function InlineDialog({title, message, children, confirmLabel, cancelLabe
   const [titleHeight, setTitleHeight] = useState(0);
   const [actionsHeight, setActionsHeight] = useState(0);
   const scroller = useRef<React.ComponentRef<typeof ScrollView>>(null);
-  const shown = useRef<DialogView | null>(null);
+  const shown = useRef<{field: DialogView | null; align: RevealAlign}>({field: null, align: 'start'});
   const offset = useRef(0);
   const viewport = useRef(0);
   const reveal = useCallback(() => {
     // After the native layout that made the field move.
     requestAnimationFrame(() => {
-      const field = shown.current, content = scroller.current?.getInnerViewRef();
+      const {field, align} = shown.current, content = scroller.current?.getInnerViewRef();
       // Before the first layout there is no viewport to scroll in; that layout reveals the field.
       if (!field || !content || !viewport.current) return;
       field.measureLayout(content, (_left, top, _width, height) => {
         // Scroll events lag behind the native offset, so an unchanged offset here does not mean it is in place.
         scroller.current?.scrollTo({animated: false,
-          y: revealOffset({offset: offset.current, viewport: viewport.current, top, height, margin: space.small})});
+          y: revealOffset({offset: offset.current, viewport: viewport.current, top, height, margin: space.small, align})});
       });
     });
   }, []);
-  const show = useCallback((field: DialogView | null) => { shown.current = field; reveal(); }, [reveal]);
+  const show = useCallback((field: DialogView | null, align: RevealAlign) => { shown.current = {field, align}; reveal(); }, [reveal]);
 
   const minBody = 2 * size.field.height;
   const {maxHeight, ...padding} = dialogSpace({hostHeight, keyboardTop, insetTop: insets.top, insetBottom: insets.bottom,

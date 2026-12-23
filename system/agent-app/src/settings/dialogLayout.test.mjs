@@ -70,20 +70,26 @@ test('Add scene with forty model groups scrolls to its first and last row within
   const viewport = maxHeight - card.title - card.actions - card.frame;
   const content = 72 + 8 + 16 + 8 + 40 * 56;
   assert.ok(viewport >= card.minBody && viewport < content);
-  const last = revealOffset({offset: 0, viewport, top: content - 56, height: 56, margin: 0});
+  const last = revealOffset({offset: 0, viewport, top: content - 56, height: 56, margin: 0, align: 'start'});
   assert.equal(last, content - viewport);
-  assert.equal(revealOffset({offset: last, viewport, top: 0, height: 72, margin: 8}), 0);
+  assert.equal(revealOffset({offset: last, viewport, top: 0, height: 72, margin: 8, align: 'start'}), 0);
 });
 
 test('a visible field does not move; a hidden one moves just into view', () => {
-  const field = {viewport: 200, height: 48, margin: 8};
-  assert.equal(revealOffset({...field, offset: 100, top: 150}), 100);
-  assert.equal(revealOffset({...field, offset: 0, top: 300}), 300 + 48 + 8 - 200);
-  assert.equal(revealOffset({...field, offset: 400, top: 300}), 300 - 8);
-  assert.equal(revealOffset({...field, offset: 100, top: 0}), 0);
+  for (const align of ['start', 'end']) {
+    const field = {viewport: 200, height: 48, margin: 8, align};
+    assert.equal(revealOffset({...field, offset: 100, top: 150}), 100);
+    assert.equal(revealOffset({...field, offset: 0, top: 300}), 300 + 48 + 8 - 200);
+    assert.equal(revealOffset({...field, offset: 400, top: 300}), 300 - 8);
+    assert.equal(revealOffset({...field, offset: 100, top: 0}), 0);
+  }
 });
 
-test('a field taller than the viewport shows its end', () => {
-  assert.equal(revealOffset({offset: 0, viewport: 64, top: 40, height: 96, margin: 8}), 40 + 96 - 64);
-  assert.equal(revealOffset({offset: 300, viewport: 64, top: 40, height: 96, margin: 8}), 40 + 96 - 64);
+test('a field taller than the viewport shows the end it is aligned to, from wherever it is scrolled', () => {
+  // The input at 104–152 and an error of several lines at 160–272.
+  const field = {viewport: 96, top: 104, height: 48 + 8 + 112, margin: 8};
+  for (const offset of [0, 104, 150, 176, 300]) {
+    assert.equal(revealOffset({...field, offset, align: 'end'}), 272 - 96);
+    assert.equal(revealOffset({...field, offset, align: 'start'}), 104);
+  }
 });

@@ -26,15 +26,20 @@ export function pinsDialogActions({maxHeight, title, actions, frame, minBody}: {
   return maxHeight - title - actions - frame >= minBody;
 }
 
+/** Which end of a field shows when all of it does not fit: the input is at its start, the error at its end. */
+export type RevealAlign = 'start' | 'end';
+
 /**
  * The smallest scroll from [offset] that shows a field, with up to [margin] around it. A field taller
- * than the viewport shows its end: the input and its error rather than its label.
+ * than the viewport shows its [align] end.
  */
-export function revealOffset({offset, viewport, top, height, margin}: {
-  offset: number; viewport: number; top: number; height: number; margin: number;
+export function revealOffset({offset, viewport, top, height, margin, align}: {
+  offset: number; viewport: number; top: number; height: number; margin: number; align: RevealAlign;
 }): number {
   const around = Math.min(margin, Math.max(0, (viewport - height) / 2));
   const showsEnd = top + height + around - viewport;
   const showsStart = top - around;
-  return Math.max(0, showsEnd, Math.min(offset, showsStart));
+  return Math.max(0, align === 'end'
+    ? Math.max(showsEnd, Math.min(offset, showsStart))
+    : Math.min(showsStart, Math.max(offset, showsEnd)));
 }
