@@ -241,17 +241,24 @@ Start with the [Getting Started Guide](docs/getting-started.md) to set up prereq
 
 ### Bounties
 
-Some issues offer a paid bounty. We use them for work that broadens what Taku OS runs on and works with, such as device and app compatibility testing, app integrations built on existing interfaces, and creative features. If your idea involves core functionality, please email our team at [support@taku.ai](mailto:support@taku.ai) to discuss it further.
+We offer rewards for selected contributions that expand what Taku OS can do, such as device and app compatibility testing, app integrations and creative features. If your idea involves core functionality, please email our team at [support@taku.ai](mailto:support@taku.ai) to discuss it further.
 
-A bounty is open only when its issue says so. To take one on:
+Only issues labeled [`bounty-open`](https://github.com/Taku-OS/taku-os/issues?q=is%3Aissue%20is%3Aopen%20label%3Abounty-open) are accepting proposals. `bounty-assigned` means a contributor has already been confirmed.
 
-1. **Propose.** Comment on the issue with the part you want to take and your technical approach.
-2. **Get selected.** We review the proposals and reply in the issue to the contributor we choose, with how to continue on Discord or by email.
-3. **Agree on the terms.** We settle the scope, acceptance criteria and reward with you privately. Reward amounts are not posted in issues.
-4. **Build.** Start once we have confirmed the terms in writing. A comment or price quote does not reserve the work or guarantee payment.
-5. **Submit and get paid.** Deliver the work as agreed. We send the reward after it passes acceptance.
+1. **Submit a proposal.** Comment on the issue and cover the points below. Price-only comments will not be considered.
+   - **Scope:** which part of the issue you will cover and what you will leave out.
+   - **Approach:** the APIs, permissions or app flows you will use, and their known limits.
+   - **User control:** where the user needs to confirm an action or take over.
+   - **Testing:** the device or emulator, the test cases and the evidence you will provide.
+   - **Timeline:** when you expect to deliver.
 
-Contributions outside a bounty issue are always welcome and follow the [contributing guide](CONTRIBUTING.md).
+   For testing-only tasks, describe your device, Taku OS build and test plan instead of an implementation approach.
+2. **Get selected.** Maintainers review proposals and reply to selected contributors on the issue. You can use [Discord](https://discord.gg/NYK47Ngucm) for technical questions.
+3. **Confirm the terms.** We agree on the scope, acceptance criteria, timeline, reward and payment arrangements with you privately by email.
+4. **Start work.** Wait for our written confirmation before you begin. A comment, proposal or unsolicited pull request does not reserve a task or guarantee a reward.
+5. **Submit your work.** Link your pull request, test report or other agreed deliverable to the original issue. Rewards are issued after maintainers accept the work, according to the agreed terms.
+
+Each issue may add its own requirements. Contributions outside the bounty process are always welcome. See the [contributing guide](CONTRIBUTING.md).
 
 ---
 
