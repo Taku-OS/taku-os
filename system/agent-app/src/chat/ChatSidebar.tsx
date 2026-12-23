@@ -6,7 +6,7 @@
  * actions, and slides it in and out.
  */
 import React, {useEffect, useMemo, useRef, useState} from 'react';
-import {ActivityIndicator, BackHandler, FlatList, Keyboard, Pressable, StyleSheet, Text, TextInput, View} from 'react-native';
+import {BackHandler, FlatList, Keyboard, Pressable, StyleSheet, Text, TextInput, View} from 'react-native';
 import {EdgeBlur} from '../native/EdgeBlur';
 import {GlassRim} from './ChatSurfaces';
 import {ChromeIcon, type ChromeIconName} from './ChromeIcon';
@@ -36,12 +36,11 @@ export type ChatSidebarActions = {
 /** The search field: 48 dp, 16 dp above the gesture bar (or the keyboard). */
 const SEARCH_HEIGHT = 48;
 
-export function ChatSidebar({language, threads, threadId, primaryThreadId = '', isMainChat = false, mainState = 'idle', taskStates, historyError = '', creatingTask, taskCreationFailed, insets, imeBottom, actions}: {
+export function ChatSidebar({language, threads, threadId, primaryThreadId = '', isMainChat = false, mainState = 'idle', taskStates, historyError = '', insets, imeBottom, actions}: {
   language: Language; threads: readonly TakuHomeThread[] | null; threadId: string; primaryThreadId?: string; isMainChat?: boolean;
   /** What the main conversation is doing, shown by Taku Bot. */
   mainState?: TakuBotState;
   taskStates?: TaskBoard['states']; historyError?: string;
-  creatingTask: boolean; taskCreationFailed: boolean;
   insets: {top: number; bottom: number}; imeBottom: number; actions: ChatSidebarActions;
 }) {
   const t = chatText(language);
@@ -71,8 +70,8 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
   const header = <View style={styles.listHeader}>
     {!searching && <>
       {actions.openMainChat && <Pressable testID="sidebar-main" accessibilityRole="button" accessibilityLabel={botLabel}
-        disabled={creatingTask} accessibilityState={{selected: isMainChat, disabled: creatingTask}}
-        onPress={actions.openMainChat} style={({pressed}) => [styles.bot, creatingTask && styles.disabledRow, pressed && styles.pressedOpacity]}>
+        accessibilityState={{selected: isMainChat}}
+        onPress={actions.openMainChat} style={({pressed}) => [styles.bot, pressed && styles.pressedOpacity]}>
         <TakuBotAvatar state={mainState}/>
         <Text style={[chatType.bodyLg(language === 'zh'), styles.primary]}>{t('takuBot')}</Text>
       </Pressable>}
@@ -83,18 +82,14 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
       </View>
     </>}
     <View style={styles.sectionHead}>
-      <Text accessibilityRole="header" accessibilityLiveRegion="polite" numberOfLines={1} style={[chatType.bodyMd(language === 'zh'), styles.tertiary]}>
-        {t(creatingTask ? 'creatingTask' : singleChat ? 'tasks' : 'recents')}
+      <Text accessibilityRole="header" numberOfLines={1} style={[chatType.bodyMd(language === 'zh'), styles.tertiary]}>
+        {t(singleChat ? 'tasks' : 'recents')}
       </Text>
-      {!searching && <Pressable testID="sidebar-new-chat" accessibilityRole="button" accessibilityLabel={t(creatingTask ? 'creatingTask' : singleChat ? 'newTask' : 'newChat')}
-        disabled={creatingTask} accessibilityState={{disabled: creatingTask, busy: creatingTask}}
+      {!searching && <Pressable testID="sidebar-new-chat" accessibilityRole="button" accessibilityLabel={t(singleChat ? 'newTask' : 'newChat')}
         onPress={actions.newChat} hitSlop={15} style={({pressed}) => pressed && styles.pressedOpacity}>
-        {creatingTask ? <ActivityIndicator size="small" color={chatColors.icon}/> : <ChromeIcon name="newTask" size={18}/>}
+        <ChromeIcon name="newTask" size={18}/>
       </Pressable>}
     </View>
-    {!searching && taskCreationFailed && <Text accessibilityLiveRegion="polite" style={[chatType.bodyMd(language === 'zh'), styles.createError]}>
-      {t('taskCreationFailed')}
-    </Text>}
   </View>;
   return <View style={styles.root} onLayout={event => setHeight(event.nativeEvent.layout.height)}>
     {/* The list blurs and fades progressively under the title row and the search field. */}
@@ -109,7 +104,7 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
         ListHeaderComponent={header}
         ListEmptyComponent={empty}
         renderItem={({item}) => <TaskRow thread={item} language={language} current={item.id === threadId} now={now}
-          disabled={creatingTask} status={taskStates?.[item.id]?.status} onPress={() => actions.openThread(item.id)}/>}/>
+          status={taskStates?.[item.id]?.status} onPress={() => actions.openThread(item.id)}/>}/>
     </EdgeBlur>
     {!searching && <View style={[styles.header, {paddingTop: insets.top, height: headerBottom}]} pointerEvents="box-none">
       <RoundButton icon="sidebarSettings" iconSize={18} label={t('settings')} testID="sidebar-settings" onPress={actions.openSettings}/>
@@ -143,7 +138,7 @@ function NavRow({icon, label, onPress, testID}: {icon: ChromeIconName; label: st
  * user's latest message, with an orange dot while a reply is unread. A Task that needs the user
  * or is at work shows that status in place of the time.
  */
-function TaskRow({thread, language, current, now, disabled, status, onPress}: {thread: TakuHomeThread; language: Language; current: boolean; now: number; disabled: boolean; status?: TaskStatus; onPress: () => void}) {
+function TaskRow({thread, language, current, now, status, onPress}: {thread: TakuHomeThread; language: Language; current: boolean; now: number; status?: TaskStatus; onPress: () => void}) {
   const t = chatText(language);
   const title = thread.title || thread.preview || t('newTask');
   const request = latestRequest(thread);
@@ -151,8 +146,8 @@ function TaskRow({thread, language, current, now, disabled, status, onPress}: {t
   const time = badge ? '' : listTime(thread.activityAt || thread.updatedAt, now, language);
   const unread = !!thread.unread && !current;
   const label = [title, badge?.text ?? time, request !== title ? request : '', unread ? t('unread') : ''].filter(Boolean).join(', ');
-  return <Pressable accessibilityRole="button" disabled={disabled} accessibilityState={{selected: current, disabled}} accessibilityLabel={label} onPress={onPress}
-    style={({pressed}) => [styles.task, current && styles.current, disabled && styles.disabledRow, pressed && styles.pressed]}>
+  return <Pressable accessibilityRole="button" accessibilityState={{selected: current}} accessibilityLabel={label} onPress={onPress}
+    style={({pressed}) => [styles.task, current && styles.current, pressed && styles.pressed]}>
     <View style={styles.taskLine}>
       <Text numberOfLines={1} style={[chatType.bodyLg(containsChinese(title)), styles.primary, styles.grow]}>{title}</Text>
       {badge ? <Text numberOfLines={1} style={[chatType.bodySm(language === 'zh'), {color: badge.color}]}>{badge.text}</Text>
@@ -179,7 +174,6 @@ const styles = themedStyles(() => StyleSheet.create({
   time: {color: chatColors.placeholder},
   current: {backgroundColor: chatColors.selection},
   empty: {paddingHorizontal: 8, paddingVertical: 8},
-  createError: {paddingHorizontal: 8, color: chatColors.textError},
   header: {position: 'absolute', left: 0, right: 0, top: 0, flexDirection: 'row', alignItems: 'center',
     justifyContent: 'space-between', paddingHorizontal: chatMetrics.side},
   searchBar: {position: 'absolute', left: chatMetrics.side + 8, right: chatMetrics.side + 8, flexDirection: 'row', alignItems: 'center', gap: 12},
@@ -189,7 +183,6 @@ const styles = themedStyles(() => StyleSheet.create({
   searchInput: {flex: 1, paddingVertical: 0},
   pressed: {backgroundColor: chatColors.fillControl},
   pressedOpacity: {opacity: 0.7},
-  disabledRow: {opacity: 0.5},
   primary: {color: chatColors.textPrimary},
   tertiary: {color: chatColors.textTertiary},
   grow: {flex: 1},
