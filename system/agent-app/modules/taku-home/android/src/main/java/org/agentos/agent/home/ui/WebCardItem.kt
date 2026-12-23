@@ -631,7 +631,11 @@ internal class WebCardView(context: Context, val card: FeedCard, private val con
     if (granting) return
     granting = true
     CoroutineScope(Dispatchers.IO).launch {
-      val failed = store.allow(asked) { gateway.call("sources/consent",it) }
+      // Nothing may escape from here: it would end Home. What is not known to be allowed is said not to be.
+      val failed = runCatching { store.allow(asked) { gateway.call("sources/consent",it) } }.getOrElse { error ->
+        asked.mapValues { (_,need) -> JSONObject().put("source",need.opt("source")).put("provider",need.opt("provider"))
+          .put("args",need.opt("args")).put("reason","没有允许成功：${error.message ?: error.javaClass.simpleName}") }
+      }
       // The last notice of these grants arrives after its call has returned.
       delay(300)
       post {

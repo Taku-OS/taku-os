@@ -419,7 +419,9 @@ class SkydiveCommandsTest {
         assertEquals(PanelAsk.Operation("undo", card = "天气"), panel("undo --card=\"天气\""))
         assertEquals(PanelAsk.Operation("done", card = "天气"), panel("done --card=\"天气\""))
         assertEquals(PanelAsk.Write("把字放大", card = "天气"), panel("--card=\"天气\" 把字放大"))
-        assertEquals(PanelAsk.Operation("edit", "显示 --card=x 这几个字"), panel("edit 显示 --card=x 这几个字"))
+        for (misplaced in listOf("edit 把字放大 --card=\"天气\"", "remove 天气 --card=天气", "place feed --card=\"天气\"", "把字放大 --card=\"天气\"", "edit --card \"天气\" 把字放大", "edit --card=\"天气\" --card=\"股票\" 把字放大")) {
+            assertEquals(misplaced, "--card=\"TITLE\" goes right after the verb, once: @taku panel edit --card=\"TITLE\" REQUEST", refusal("@taku panel $misplaced"))
+        }
         assertEquals("--card is for edit, remove, place, action, undo and done", refusal("@taku panel create --card=\"天气\" 番茄钟"))
         assertEquals("--card needs the title of a card", refusal("@taku panel remove --card=\"\""))
         assertEquals("panel operation needs a valid argument", refusal("@taku panel edit --card=\"天气\""))

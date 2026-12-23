@@ -1162,6 +1162,10 @@ class WebCardsTest {
     assertEquals(listOf("b","s1"),failed.keys.toList())
     assertTrue(failed.getValue("b").getString("reason").contains("offline"))
     assertTrue(web.allow(asked - "b" - "s1") {}.isEmpty())
+    // A scope that is missing and a source that is not there are reasons too, never an exception.
+    val odd = web.allow(linkedMapOf("s1" to JSONObject().put("source","s"),"s2" to need("s","{\"n\":2}"),"x" to need("gone"))) {}
+    assertEquals(listOf("s1","x"),odd.keys.toList())
+    assertTrue(odd.values.all { it.getString("reason").isNotEmpty() })
   }
 
   @Test fun theConsentSheetOpensByItselfOnceForEachVersionThatWasAskedFor() = runTest {

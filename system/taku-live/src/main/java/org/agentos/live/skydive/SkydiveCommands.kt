@@ -397,6 +397,10 @@ internal class SkydiveCommands(
             "panel" -> {
                 val named = CARD_NAME.find(rest)
                 val body = if (named == null) rest else (named.groupValues[1] + rest.substring(named.range.last + 1).trim()).trim()
+                // Anywhere else it would be taken for a part of the request, about whichever card is in view.
+                if (body.contains("--card", ignoreCase = true)) {
+                    throw SkydiveRejected("--card=\"TITLE\" goes right after the verb, once: @taku panel edit --card=\"TITLE\" REQUEST")
+                }
                 val ask =
                     when (body.lowercase()) {
                         "undo" -> PanelAsk.Undo

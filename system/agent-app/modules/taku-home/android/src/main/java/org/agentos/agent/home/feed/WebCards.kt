@@ -598,10 +598,14 @@ internal class WebCards(
     val failed = LinkedHashMap<String,JSONObject>()
     for ((source,needs) in asked.entries.groupBy { it.value.getString("source") }) {
       val args = needs.last().value.optJSONObject("args")
-      val refusal = runCatching { consent(JSONObject().put("source",source).put("operation","grant").put("args",args)) }.exceptionOrNull()
+      var scoped = false
+      val refusal = runCatching {
+        scoped = source(source).optBoolean("scoped")
+        consent(JSONObject().put("source",source).put("operation","grant").put("args",args))
+      }.exceptionOrNull()
       for ((name,need) in needs) {
         val reason = if (refusal != null) "没有允许成功：${refusal.message}"
-          else if (source(source).optBoolean("scoped") && need.optJSONObject("args").toString() != args.toString()) "这个来源一次只能允许一个范围"
+          else if (scoped && "${need.optJSONObject("args")}" != "$args") "这个来源一次只能允许一个范围"
           else continue
         failed[name] = JSONObject(need.toString()).put("reason",reason)
       }
