@@ -243,7 +243,7 @@ flowchart TD
 
 ### 赏金任务
 
-我们为部分能够拓展 Taku OS 能力的贡献提供奖励，例如设备与应用兼容性测试、应用接入和创意类功能。如果涉及核心功能，请先发邮件至 [support@taku.ai](mailto:support@taku.ai) 与我们的团队成员联系，进一步讨论。
+我们为部分能够拓展 Taku OS 能力的贡献提供奖励，例如设备与应用兼容性测试、应用接入和创意类功能。如果涉及核心功能，请先发邮件至 [emily@taku.ai](mailto:emily@taku.ai) 与我们的团队成员联系，进一步讨论。
 
 只有带 [`bounty-open`](https://github.com/Taku-OS/taku-os/issues?q=is%3Aissue%20is%3Aopen%20label%3Abounty-open) 标签的 Issue 接受方案。`bounty-assigned` 表示已经确认了贡献者。
 

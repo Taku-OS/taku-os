@@ -243,7 +243,7 @@ flowchart TD
 
 ### バウンティ
 
-端末やアプリの互換性テスト、アプリ連携、クリエイティブな機能など、Taku OS の可能性を広げる一部のコントリビューションに報酬を用意しています。コア機能に関わる内容については、[support@taku.ai](mailto:support@taku.ai) 宛てのメールでチームメンバーにご連絡のうえ、ご相談ください。
+端末やアプリの互換性テスト、アプリ連携、クリエイティブな機能など、Taku OS の可能性を広げる一部のコントリビューションに報酬を用意しています。コア機能に関わる内容については、[emily@taku.ai](mailto:emily@taku.ai) 宛てのメールでチームメンバーにご連絡のうえ、ご相談ください。
 
 提案を受け付けているのは、[`bounty-open`](https://github.com/Taku-OS/taku-os/issues?q=is%3Aissue%20is%3Aopen%20label%3Abounty-open) ラベルの付いた Issue だけです。`bounty-assigned` は、担当者がすでに決まっていることを示します。
 

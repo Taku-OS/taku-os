@@ -241,7 +241,7 @@ Start with the [Getting Started Guide](docs/getting-started.md) to set up prereq
 
 ### Bounties
 
-We offer rewards for selected contributions that expand what Taku OS can do, such as device and app compatibility testing, app integrations and creative features. If your idea involves core functionality, please email our team at [support@taku.ai](mailto:support@taku.ai) to discuss it further.
+We offer rewards for selected contributions that expand what Taku OS can do, such as device and app compatibility testing, app integrations and creative features. If your idea involves core functionality, please email our team at [emily@taku.ai](mailto:emily@taku.ai) to discuss it further.
 
 Only issues labeled [`bounty-open`](https://github.com/Taku-OS/taku-os/issues?q=is%3Aissue%20is%3Aopen%20label%3Abounty-open) are accepting proposals. `bounty-assigned` means a contributor has already been confirmed.
 
