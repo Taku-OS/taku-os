@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.currentCoroutineContext
@@ -24,6 +25,9 @@ internal class WebAuthor(
   private val layouts: () -> List<Pair<String,CardModel>> = { listOf("system" to fast()) },
   /** Asked first when there is one. What it cannot make goes to [layouts]. */
   private val parts: () -> PartsAuthor? = { null },
+  /** Writes a card as one plain page, or null without a key. [pages] says whether new cards are for it. */
+  private val page: () -> PageAuthor? = { null },
+  private val pages: () -> Boolean = { false },
   private val notify: (String,String) -> Unit,
 ) {
   init { web.onReceipt = notify }
@@ -51,7 +55,9 @@ internal class WebAuthor(
     if (exists && old == null) throw FeedException("NOT_FOUND","没有这个卡片")
     val place = destination ?: old?.getString("placement") ?: "feed"
     asked[id] = Asked(prompt,id.takeIf { exists },place)
-    return Work(id,old,place,prompt,origin).run(CardDraft()) { layout() }
+    // A card stays what it is: a page is changed as a page, and every other card by the authors it had.
+    val plain = if (old != null) WebCards.plain(old.getJSONObject("card")) else pages() && page() != null
+    return Work(id,old,place,prompt,origin).run(CardDraft()) { if (plain) page() else layout() }
   }
 
   /** One job on one card, from the request to its receipt. */
@@ -243,6 +249,39 @@ internal class WebAuthor(
         stats.put("stage",stage).put("elapsedMs",android.os.SystemClock.elapsedRealtime()-start)
         synchronized(calls) { calls.put(stats) }
       }
+    }
+
+    /** One answer is the whole card. It is sanitised and shown: nothing judges it and nothing repairs it. */
+    suspend fun page() {
+      val author = this@WebAuthor.page() ?: throw FeedException(UNREACHABLE,"没有可用的模型，请检查模型设置")
+      val before = old?.getJSONObject("card")
+      val document = web.warmPreview().use {
+        var reply: String? = null
+        for (turn in 1..3) {
+          if (reply != null || waits >= WAITS) break
+          if (turn > 1) delay(500)
+          val stats = JSONObject()
+          reply = try {
+            generate("page",stats,author.model) {
+              draft?.restart()
+              author.model.stream(author.instructions(),author.prompt(prompt,before),stats) { draft?.append(it) }
+            }
+          } catch (lost: java.io.IOException) { currentCoroutineContext().ensureActive(); null }
+        }
+        val whole = reply ?: throw unreachable()
+        val read = try { runInterruptible { web.page(whole) } } catch (unread: FeedException) { throw FeedException("NO_CARD","无法打开模型写的卡片，请重试") }
+        PageAuthor.document(read,before,prompt) ?: throw FeedException("NO_CARD","模型没有写出卡片，请重试")
+      }
+      result.put("winner","page").put("layoutMs",elapsed())
+      if (before != null && place == old.getString("placement") && PageAuthor.written(before) == PageAuthor.written(document))
+        throw FeedException("NO_CHANGE","模型交回了同样的内容，卡片没有变化")
+      currentCoroutineContext().ensureActive()
+      val review = JSONObject().put("unmet",document.getJSONArray("unmet")).put("height",draft?.height ?: 0)
+      val applied = web.call("feed/write",mutation(document),create=old==null,author=receipt,origin=origin,admitted=review)
+      published = applied.getString("revision")
+      result.put("publishedMs",elapsed()).put("changed",applied.getJSONArray("changed"))
+      if (old != null && old.getString("placement") != place) web.reveal(id)
+      submitted()
     }
 
     suspend fun layout() {

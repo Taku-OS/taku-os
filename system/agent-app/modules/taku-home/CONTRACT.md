@@ -589,6 +589,11 @@ Review screenshots as well as status and geometry.
 The committed card only moves forward. Work in progress is shown live and is unmistakably
 work in progress (owner's decision of 2026-12-22).
 
+- On `feat/plain-page`, a new card is a plain page (`taku-page-1`) by default: one model call writes `<style>`, `<main>` and one
+  script, the renderer sanitises it, and Home shows it. No parts, gate, repair or picture comparison. `feed/authors {"route":"parts"}`
+  switches new cards to the route below and `{"route":"page"}` back. A stored card is edited in the format it has. The page
+  reaches the phone through `taku.watch/read/open/ask/share`; Home accepts an effect only right after a touch it forwarded to
+  that card. Agents cannot press or fill in such a page yet (`NOT_AVAILABLE`), and `feed/write` does not accept one.
 - On `feat/decision-cards`, prepared parts are tried first: counter, timer, checklist, calculation, and readings and lists of
   the phone. `choice` picks them and `words` fills them in. A request they do not cover goes to the layout author. They have no
   result on unseen requests. `feed/authors` without `choice` and `words` switches them off. See "Cards made of parts" in

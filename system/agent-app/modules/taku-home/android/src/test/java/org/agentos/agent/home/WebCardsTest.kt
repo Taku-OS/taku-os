@@ -5,6 +5,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
 import org.agentos.agent.home.cards.AuthorRoute
 import org.agentos.agent.home.cards.CardModel
+import org.agentos.agent.home.cards.PageAuthor
 import org.agentos.agent.home.cards.PartsAuthor
 import org.agentos.agent.home.cards.WebAuthor
 import org.agentos.agent.home.feed.*
@@ -40,6 +41,7 @@ class WebCardsTest {
     store = FeedStore(context)
     repo = FeedRepository(context,emptyList(),reviewDocument = {
       if (it.has("read")) return@FeedRepository page(it.getString("read"))
+      if (it.has("page")) return@FeedRepository plain(it.getString("page"))
       if (it.optString("script") == "broken") throw FeedException("INVALID_CARD","操作没有连接")
       if (it.optString("html").startsWith("part ")) throw FeedException("INVALID_CARD","组件 a/b："+it.getString("html").split(" ")[1],fault="component")
       if (it.optString("html").startsWith("bad")) throw FeedException("INVALID_CARD","内容超出卡片宽度",fault="width")
@@ -58,6 +60,14 @@ class WebCardsTest {
     fun all(what: String) = JSONArray(Regex(what).findAll(main).map { it.groupValues[1] }.toList())
     return JSONObject().put("ok",true).put("whole","</main>" in reply && "json\">" in reply).put("html",main.substringAfter('>')).put("css",part("<style>","</style>"))
       .put("size",part("data-size=\"","\"")).put("rest",part("json\">","</script>")).put("controls",all("<(button|input)")).put("names",all("name=\"?(\\w+)"))
+  }
+
+  /** The same of a plain page. */
+  private fun plain(reply: String): JSONObject {
+    fun part(open: String, close: String) = reply.substringAfter(open,"").substringBefore(close,"")
+    return JSONObject().put("title",part("<title>","</title>")).put("size",part("data-size=\"","\"")).put("html","<main"+part("<main","</main>")+"</main>")
+      .put("css",part("<style>","</style>")).put("script",part("<script>","</script>")).put("module",false)
+      .put("unmet",JSONArray(listOfNotNull(part("data-unmet>","<").ifEmpty { null }))).put("empty",part("<main","</main>").substringAfter('>').isBlank())
   }
 
   private fun mode(enabled: Boolean) = web.call("feed/webMode",JSONObject().put("enabled",enabled))
@@ -673,7 +683,7 @@ class WebCardsTest {
   private val streamed = "<style>button{height:50px}</style>\n<main data-size=\"medium\"><button name=add>Add</button></main>\n<script type=\"application/json\">"+
     """{"format":"taku-web-1","title":"Count","initial":{"n":0},"actions":{"add":{"label":"Add","capability":"script"}},"needs":{},"unmet":[]}</script>"""
 
-  private class Streaming(val pieces: List<String>, val gate: CompletableDeferred<Unit>, val inputs: MutableList<String> = mutableListOf()) : CardModel {
+  private class Streaming(var pieces: List<String>, val gate: CompletableDeferred<Unit> = CompletableDeferred(Unit), val inputs: MutableList<String> = mutableListOf()) : CardModel {
     override val streams = true
     override suspend fun write(instructions: String, prompt: String) = error("streams")
     override suspend fun stream(instructions: String, prompt: String, stats: JSONObject, piece: (String) -> Unit): String {
@@ -856,6 +866,140 @@ class WebCardsTest {
     web.call("feed/write",JSONObject().put("id",id).put("base",web.get(id)!!.getString("revision")).put("card",start(12,0).put("css","b{}")))
     val state = web.call("feed/state",JSONObject().put("id",id)).getJSONObject("state")
     assertEquals(listOf(12,3),listOf(state.getInt("price"),state.getInt("n")))
+  }
+
+  private val counter = "<title>计数</title>\n<main data-size=\"medium\"><b>0</b><button>+</button></main>\n<script>n()</script>"
+  private var pages = true
+  private fun pageAuthor(model: CardModel, scope: kotlinx.coroutines.CoroutineScope, told: MutableList<String> = mutableListOf()) =
+    WebAuthor(web,{ CardModel { _,_ -> doc } },{ listOf(CardModel { _,_ -> logic }) },scope,page = { PageAuthor(model,emptyList()) { "[$it]" } },pages = { pages }) { _,said -> told += said }
+
+  @Test fun aPageIsOneAnswerAndAnEditKeepsWhatWasEntered() = runTest {
+    val model = Streaming(listOf(counter))
+    val author = pageAuthor(model,backgroundScope)
+    val id = author.request("计数器",null,CardPlacement.FEED).getString("id")
+    testScheduler.runCurrent()
+    val row = web.get(id)!!
+    val first = row.getString("revision")
+    assertEquals(listOf("计数器"),model.inputs)
+    assertEquals(listOf(WebCards.PAGE,"计数","medium","n()"),listOf("format","title","size","script").map { row.getJSONObject("card").getString(it) })
+    assertFalse("nothing waits for behavior",web.unattached(row))
+    web.state(id,first,JSONObject().put("n","3").put("old","x"))
+    web.state(id,first,JSONObject().put("old",JSONObject.NULL))
+    // A source it asked for is known while it is closed, and that is no new version of the card.
+    web.amend(id,first,"needs",JSONObject("{\"device.battery\":{\"source\":\"device.battery\",\"args\":{}}}"))
+    assertEquals(first,web.get(id)!!.getString("revision"))
+    model.pieces = listOf(counter.replace("<b>","<p data-unmet>不能响铃</p><b>"))
+    author.request("加上响铃",id,null)
+    testScheduler.runCurrent()
+    assertEquals("[edit.txt]\nThe page:\n"+counter+"\n\nThe request: 加上响铃",model.inputs[1])
+    val card = web.get(id)!!
+    assertNotEquals(first,card.getString("revision"))
+    assertEquals("""{"n":"3"}""",card.getJSONObject("state").toString())
+    web.record(id,card.getString("revision"),"status",JSONObject().put("phase","ready").put("message","已显示"))
+    val receipt = feed(id).getJSONObject("request")
+    assertEquals("applied",receipt.getString("status"))
+    assertTrue(receipt.getString("reason").endsWith("未能满足：[\"不能响铃\"]"))
+    // Home comes back with it, and with what was entered.
+    val again = FeedRepository(RuntimeEnvironment.getApplication(),emptyList()).web.get(id)!!
+    assertEquals(card.getJSONObject("card").toString(),again.getJSONObject("card").toString())
+    assertEquals("3",again.getJSONObject("state").getString("n"))
+    // The same page again is no change.
+    author.request("再来",id,null)
+    testScheduler.runCurrent()
+    assertEquals("unchanged",feed(id).getJSONObject("request").getString("status"))
+    // An empty page is no card. The one before stays.
+    model.pieces = listOf("<main></main>")
+    author.request("删光",id,null)
+    testScheduler.runCurrent()
+    assertEquals(card.getString("revision"),web.get(id)!!.getString("revision"))
+    assertEquals("模型没有写出卡片，请重试",shown(id)!!.failure)
+  }
+
+  @Test fun aReceiptOfAChangedPageDoesNotSpeakOfItsLooks() = runTest {
+    val model = Streaming(listOf(counter))
+    val author = pageAuthor(model,backgroundScope)
+    val id = author.request("计数器",null,CardPlacement.FEED).getString("id")
+    testScheduler.runCurrent()
+    model.pieces = listOf(counter.replace("+","加一"))
+    author.request("按钮写加一",id,null)
+    testScheduler.runCurrent()
+    web.record(id,web.get(id)!!.getString("revision"),"status",JSONObject().put("phase","ready").put("message","已显示"))
+    val receipt = feed(id).getJSONObject("request")
+    assertEquals("applied",receipt.getString("status"))
+    assertEquals("卡片已改写，外观未比对 · 已显示",receipt.getString("reason"))
+  }
+
+  @Test fun theSwitchIsForNewCardsAndEveryCardStaysWhatItIs() = runTest {
+    val model = Streaming(listOf(counter))
+    val author = pageAuthor(model,backgroundScope)
+    suspend fun make(prompt: String, id: String? = null) = author.request(prompt,id,CardPlacement.FEED).getString("id").also { testScheduler.runCurrent() }
+    fun format(id: String) = web.get(id)!!.getJSONObject("card").getString("format")
+    val page = make("a")
+    pages = false
+    val old = make("b")
+    assertEquals(listOf(WebCards.PAGE,"taku-web-1"),listOf(format(page),format(old)))
+    model.pieces = listOf(counter.replace("0","1"))
+    make("c",page)
+    pages = true
+    make("d",old)
+    assertEquals(listOf(WebCards.PAGE,"taku-web-1"),listOf(format(page),format(old)))
+    assertEquals(2,model.inputs.size)
+  }
+
+  @Test fun aLostAnswerIsAskedForAgainAndThreeAreEnough() = runTest {
+    var asked = 0
+    val author = pageAuthor(CardModel { _,_ -> if (asked++ == 0) throw java.io.IOException("lost") else counter },backgroundScope)
+    val id = author.request("a",null,CardPlacement.FEED).getString("id")
+    testScheduler.advanceTimeBy(1_000)
+    assertNotNull(web.get(id))
+    asked = 0
+    val never = pageAuthor(CardModel { _,_ -> asked++; throw java.io.IOException("lost") },backgroundScope).request("a",null,CardPlacement.FEED).getString("id")
+    testScheduler.advanceTimeBy(5_000)
+    assertEquals(3,asked)
+    assertNull(web.get(never))
+    assertEquals("连不上模型，请检查网络或模型设置",feed(never).getString("failure"))
+  }
+
+  @Test fun anAgentIsToldWhatAPageCannotDoYetAndCannotWriteOne() = runTest {
+    val id = pageAuthor(Streaming(listOf(counter)),backgroundScope).request("a",null,CardPlacement.FEED).getString("id")
+    testScheduler.runCurrent()
+    val card = web.get(id)!!.getJSONObject("card")
+    assertEquals("<main data-size=\"medium\"><b>0</b><button>+</button></main>",feed(id).getJSONObject("card").getString("html"))
+    for ((method,with) in mapOf("feed/action" to "actionId","feed/input" to "values","feed/timer" to "key")) {
+      val refused = assertThrows(FeedException::class.java) { web.call(method,JSONObject().put("id",id).put(with,JSONObject())) }
+      assertEquals("NOT_AVAILABLE",refused.code)
+    }
+    assertEquals("INVALID_CARD",assertThrows(FeedException::class.java) { web.call("feed/write",JSONObject().put("card",card)) }.code)
+  }
+
+  @Test fun aPageOpensOnlyWhatHomeCanCheck() = runTest {
+    val id = pageAuthor(Streaming(listOf(counter)),backgroundScope).request("a",null,CardPlacement.FEED).getString("id")
+    testScheduler.runCurrent()
+    val now = web.get(id)!!.getString("revision")
+    for (what in listOf("http://example.com","javascript://x","https://me:pw@example.com"))
+      assertEquals(what,"UNAVAILABLE",assertThrows(FeedException::class.java) { web.effect(id,now,"open",what) }.code)
+    assertEquals("CONFLICT",assertThrows(FeedException::class.java) { web.effect(id,"another","share","x") }.code)
+    web.effect(id,now,"share","你好")
+    val sheet = org.robolectric.Shadows.shadowOf(RuntimeEnvironment.getApplication()).nextStartedActivity
+    assertEquals(android.content.Intent.ACTION_CHOOSER,sheet.action)
+    assertEquals(1,web.get(id)!!.getJSONArray("completed").length())
+  }
+
+  /** The lines are the ones the prompt was measured with, by rig/directory.py. */
+  @Test fun aSourceIsOneLine() {
+    val battery = JSONObject("{\"id\":\"device.battery\",\"title\":\"电池\",\"examples\":[{\"percent\":72}],\"argsSchema\":{\"properties\":{\"day\":{\"description\":\"which day.\"}},\"required\":[\"day\"]},"+
+      "\"valueSchema\":{\"description\":\"the battery\",\"properties\":{\"percent\":{\"type\":\"number\",\"title\":\"电量\"}}},\"display\":{\"fields\":[{\"path\":\"/percent\",\"unit\":\"%\"}]}}")
+    val query = JSONObject("{\"id\":\"memory.query\",\"title\":\"记忆\",\"examples\":[[]],\"argsSchema\":{\"properties\":{\"kind\":{\"const\":\"day\"}}},"+
+      "\"valueSchema\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"state\":{\"type\":\"integer\",\"oneOf\":[{\"const\":3,\"title\":\"播放中\"}]}}}}}")
+    assertEquals("device.battery (电池: the battery) {\"percent\":72} percent 电量 %. Args day (required): which day.\nmemory.query (记忆) [] Args kind (optional) = \"day\".",
+      PageAuthor.sources(listOf(query,battery)))
+  }
+
+  @Test fun aSavedListWithoutTheAuthorOfPagesHasTheDefaultOne() {
+    val saved = JSONArray(AuthorRoute.defaults.filter { it.role != AuthorRoute.PAGE }.map { it.json() })
+    assertEquals(AuthorRoute.defaults,AuthorRoute.parse(AuthorRoute.withPage(JSONArray(saved.toString()))))
+    val own = AuthorRoute.page.copy(model="a/b")
+    assertEquals(own,AuthorRoute.parse(AuthorRoute.withPage(saved.put(own.json()))).last())
   }
 
   @Test fun oneSettingNamesTheAuthorsOfBothRoles() {

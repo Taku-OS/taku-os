@@ -36,12 +36,14 @@ internal class LiveCards(
   private val webBehaviors: () -> List<CardModel> = logicModels,
   private val webLayouts: () -> List<Pair<String,CardModel>> = { listOf("system" to layoutModel()) },
   private val webParts: () -> PartsAuthor? = { null },
+  private val webPage: () -> PageAuthor? = { null },
+  private val webPages: () -> Boolean = { false },
   private val replay: (String, String, JSONObject, FeedOrigin) -> Unit,
 ) {
   /** What became of a request, in words for whoever asked: the Live model relays them to the user. */
   @Volatile var listener: ((id: String, said: String) -> Unit)? = null
 
-  private val author by lazy { WebAuthor(repo.web,layoutModel,webBehaviors,scope,webLayouts,webParts) { id,text -> listener?.invoke(id,text) } }
+  private val author by lazy { WebAuthor(repo.web,layoutModel,webBehaviors,scope,webLayouts,webParts,webPage,webPages) { id,text -> listener?.invoke(id,text) } }
 
   fun panel(p: JSONObject,origin: FeedOrigin): JSONObject {
     val verb = p.getString("verb")
@@ -490,6 +492,15 @@ internal class LiveCards(
           layoutModel = { org.agentos.agent.home.assistant.SystemTakuLive.draftKey(app)?.let(::OpenRouterCardModel) ?: system },
           webBehaviors = { webAuthors(app,AuthorRoute.BEHAVIOR,system).map { it.second } },
           webParts = { parts(app) },
+          webPage = {
+            org.agentos.agent.home.assistant.SystemTakuLive.draftKey(app)?.let { key ->
+              val route = AuthorRoute.parse(org.agentos.agent.home.assistant.SystemTakuLive.webAuthors(app)).first { it.role == AuthorRoute.PAGE }
+              PageAuthor(OpenRouterCardModel(key,route=route),FeedRepository.get(app).web.described) { name ->
+                synchronized(texts) { texts.getOrPut("page/$name") { app.assets.open("page/$name").bufferedReader().use { it.readText() } } }
+              }
+            }
+          },
+          webPages = { org.agentos.agent.home.assistant.SystemTakuLive.webRoute(app) == AuthorRoute.PAGE },
           webLayouts = { webAuthors(app,AuthorRoute.LAYOUT,system) },
           logicModels = {
             val key = org.agentos.agent.home.assistant.SystemTakuLive.draftKey(app)

@@ -190,6 +190,11 @@ class TakuLiveSettings(
         get() = prefs.getString("web_authors", null)
         set(value) { prefs.edit { putString("web_authors", value) } }
 
+    /** How a new web card is written: "page" or "parts". Null is the default of the build. */
+    var webRoute: String?
+        get() = prefs.getString("web_route", null)
+        set(value) { prefs.edit { putString("web_route", value) } }
+
     fun draftKey(): String? = secrets.read(SECRET_DRAFT_KEY)
 
     /** The ID or an address that contains it. Blank goes back to the shared address. False, with nothing changed, for anything else. */

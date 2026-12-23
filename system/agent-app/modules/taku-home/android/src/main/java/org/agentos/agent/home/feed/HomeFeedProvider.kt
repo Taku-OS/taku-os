@@ -56,7 +56,8 @@ class HomeFeedProvider : ContentProvider() {
             .put("state", state.opt("state")).put("stateRevision", state.opt("stateRevision"))
             .also { o -> repo.live(card.id)?.let { o.put("live", it.describe()) } }
         }
-        "feed/authors" -> JSONObject().put("authors",org.agentos.agent.home.assistant.SystemTakuLive.webAuthors(ctx,p))
+        "feed/authors" -> JSONObject().put("route",org.agentos.agent.home.assistant.SystemTakuLive.webRoute(ctx,p))
+          .put("authors",org.agentos.agent.home.assistant.SystemTakuLive.webAuthors(ctx,p))
           .put("draftKeySaved",org.agentos.agent.home.assistant.SystemTakuLive.draftKey(ctx) != null)
         "feed/clearDraftKey" -> {
           org.agentos.agent.home.assistant.SystemTakuLive.saveDraftKey(ctx,null)

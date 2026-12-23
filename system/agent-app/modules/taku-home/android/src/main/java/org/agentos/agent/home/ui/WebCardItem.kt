@@ -100,7 +100,7 @@ internal fun WebCardItem(card: FeedCard, controller: HomeController, live: LiveS
     val draft = if (preview) controller.repo.web.draft(card.id) else null
     if (draft != null) key(draft) {
       val context = LocalContext.current
-      val view = remember(context) { WebDraftView(context,draft,{ controller.repo.web.sized(card.id,it) },{ drawn = true }) { height = fitting(it) } }
+      val view = remember(context) { WebDraftView(context,draft,{ controller.repo.web.sized(card.id,it) },{ drawn = true }) { draft.height = it; height = fitting(it) } }
       CardContent({ view }, { view.stop() }, Modifier.matchParentSize().layout { measurable, room ->
         val more = inset.roundToPx()*2
         val placed = measurable.measure(androidx.compose.ui.unit.Constraints.fixed(room.maxWidth+more,room.maxHeight+more))
@@ -134,6 +134,11 @@ private fun Absent(id: String, absence: CardAbsence, controller: HomeController)
 private fun fitting(content: Int) = content.coerceIn(40,720)
 
 private const val ASIDE = 10_000
+
+/** How long after a finger was lifted a page may still open something for it, once. */
+private const val PRESS_MS = 2_000L
+/** Sources a plain page can have open at one time. The oldest gives way. */
+private const val SOURCES = 8
 
 /** How long a page may take to connect the behavior a card already has. Measured mounts take under a second. */
 private const val CONNECT_MS = 5_000L
@@ -257,11 +262,15 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
         if (view.isFocused) view.clearFocus()
         view.requestFocus()
       }
+      if (event.actionMasked == android.view.MotionEvent.ACTION_UP) pressedAt = SystemClock.uptimeMillis()
       send(TOUCH, touch = event)
       true
     }
     if (Build.VERSION.SDK_INT >= 34) setSurfaceLifecycle(SurfaceView.SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT)
   }
+  /** When a person last lifted a finger from this card. The page cannot say so by itself. */
+  private var pressedAt = 0L
+  private val plain = WebCards.plain(document)
   private val frame = android.widget.FrameLayout(context)
   private val regions = WebCardRegions(frame,controller,card,canvas,ink)
   private var provenance by mutableStateOf("")
@@ -335,6 +344,58 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
     val next = store.next(card.id,revision) ?: return
     inFlight = next.getString("eventId")
     send(MESSAGE,next)
+  }
+
+  /** What only a plain page says. True when it was one of these. */
+  private fun page(message: JSONObject): Boolean {
+    when (message.getString("event")) {
+      "store" -> writes.launch {
+        runCatching { store.state(card.id,revision,message.getJSONObject("values")) }.onFailure { post { if (visible) fail("内容未保存") } }
+      }
+      "watch" -> {
+        val name = message.getString("name")
+        if (sources.length() >= SOURCES && !sources.has(name)) forget(sources.keys().next())
+        val request = JSONObject().put("source",message.getString("source")).put("args",message.getJSONObject("args"))
+        if (message.optBoolean("once")) request.put("snapshot",true)
+        sources.put(name,request)
+        following.remove(name)?.cancel()
+        following[name] = CoroutineScope(Dispatchers.IO).launch { follow(name,JSONObject(request.toString())) }
+        // All that it asks for as it starts is one change.
+        removeCallbacks(keepSources)
+        postDelayed(keepSources,300)
+      }
+      "unwatch" -> forget(message.getString("name"))
+      "effect" -> {
+        val pressed = SystemClock.uptimeMillis()-pressedAt <= PRESS_MS
+        pressedAt = 0L
+        if (!pressed) status("failed","没有点按卡片，操作未执行")
+        else CoroutineScope(Dispatchers.IO).launch {
+          runCatching { store.effect(card.id,revision,message.getString("kind"),message.getString("what")) }.onFailure { refused -> post {
+            if ((refused as? org.agentos.agent.home.feed.FeedException)?.code == "NEEDS_CONSENT") consent = WebCards.APPS
+            else status("failed",refused.message ?: "操作未执行")
+          } }
+        }
+      }
+      "full" -> writes.launch { runCatching { store.amend(card.id,revision,"size",CardSize.LARGE.wire) } }
+      else -> return false
+    }
+    return true
+  }
+
+  private val following = HashMap<String,Job>()
+  private val keepSources = Runnable {
+    val asked = JSONObject(sources.toString())
+    val known = store.get(card.id)?.getJSONObject("card")?.optJSONObject("needs") ?: JSONObject()
+    // One that it reads only in a press is still known when it starts again.
+    if (!asked.keys().asSequence().all(known::has)) writes.launch { runCatching { store.amend(card.id,revision,"needs",asked) } }
+  }
+  private fun forget(name: String) {
+    following.remove(name)?.cancel()
+    sources.remove(name)
+    awaiting.remove(name)
+    labels.remove(name)
+    ledger.remove(name)
+    if (connection != null) sourceStatus()
   }
 
   private fun ready() {
@@ -442,7 +503,7 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
         }
       },Modifier.fillMaxWidth().padding(vertical=TakuSpacing.xs),ButtonStyle.Primary,enabled=key !in blocked)
     }
-    if (sources.length() > 0 && provenance.isNotEmpty()) {
+    if (provenance.isNotEmpty() && sources.length() > 0) {
       BasicText(provenance,style=TakuTheme.type.bodySm.copy(color=TakuTheme.colors.textTertiary),
         maxLines=if (tile) 1 else Int.MAX_VALUE,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
         modifier=Modifier.fillMaxWidth().then(if (tile) Modifier.height(CardSize.SOURCE_LINE.dp) else Modifier)
@@ -460,7 +521,7 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
             TakuButton(store.source(id).getString("title"),{ consent = alias },Modifier.fillMaxWidth())
           }
         } else {
-          val need = sources.getJSONObject(key)
+          val need = sources.optJSONObject(key) ?: JSONObject().put("source",key)
           val id = need.getString("source")
           val args = need.optJSONObject("args")
           val spec = store.source(id)
@@ -486,12 +547,12 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
     redraws = 0
-    if (sources.length() > 0) context.contentResolver.registerContentObserver(
+    if (plain || sources.length() > 0) context.contentResolver.registerContentObserver(
       android.net.Uri.parse("content://org.agentos.assistant.agent-gateway/sources/grants"),true,grants)
     post(watchVisibility)
   }
   override fun onDetachedFromWindow() {
-    if (sources.length() > 0) context.contentResolver.unregisterContentObserver(grants)
+    if (plain || sources.length() > 0) context.contentResolver.unregisterContentObserver(grants)
     removeCallbacks(watchVisibility)
     stop()
     super.onDetachedFromWindow()
@@ -507,6 +568,8 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
   private fun start() {
     started = SystemClock.elapsedRealtime()
     mountMs = null
+    // A page asks anew each time it starts.
+    if (plain) sources.keys().asSequence().toList().forEach { sources.remove(it) }
     if (nativeOnly) {
       connection = store.mount(card.id,revision) {}
       status("ready","可用 · 系统操作")
@@ -536,6 +599,9 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
     ledger.keys().asSequence().toList().forEach { ledger.remove(it) }
     session?.cancel()
     session = null
+    removeCallbacks(keepSources)
+    following.values.forEach { it.cancel() }
+    following.clear()
     liveLeases.forEach { it.cancel() }
     send(CLOSE)
     incoming = null
@@ -595,7 +661,8 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
       }.onFailure { fail("网页响应无效") }
       true
     })
-    send(MOUNT,JSONObject(document.toString()).put("state",store.get(card.id)?.getJSONObject("state")))
+    send(MOUNT,JSONObject(document.toString()).put("state",store.get(card.id)?.getJSONObject("state"))
+      .apply { if (plain) put("sources",org.json.JSONArray(store.described.map { it.getString("id") })) })
   }
 
   private fun status(phase: String, label: String) {
@@ -616,11 +683,12 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
       }
       return
     }
+    if (plain && page(message)) return
     when (message.getString("event")) {
       "region" -> regions.layout(message)
       "refreshRegions" -> send(MESSAGE,message)
       "size" -> onContentHeight(message.getInt("height"))
-      "ready" -> ready()
+      "ready" -> { broken = message.optBoolean("failed"); ready() }
       "press" -> {
         if (message.getString("name") in localActions) {
           writes.launch {
@@ -665,61 +733,65 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
 
   private fun subscribe() {
     session?.cancel()
+    if (plain) return sourceStatus()
     val needs = document.getJSONObject("needs")
     if (needs.length() == 0 && !needsLogic) status("ready","可用 · 本地卡片")
     session = CoroutineScope(Dispatchers.Main).launch {
       needs.keys().forEach { name ->
-        launch(Dispatchers.IO) {
-          val request = JSONObject(needs.getJSONObject(name).toString())
-
-          val method = "sources/"+store.sourceMode(request)
-          while (isActive) {
-            var lease: String? = null
-            try {
-              val spec = store.source(request.getString("source"))
-              if (method == "sources/stream" && !request.has("hz")) request.put("hz",spec.getInt("defaultHz"))
-              val result = gateway.call(method,request)
-              if (!result.has("streamUri")) {
-                withContext(Dispatchers.Main) { deliver(name,result) }
-                break
-              }
-              lease = result.getString("lease")
-              val uri = android.net.Uri.parse(result.getString("streamUri"))
-              require(uri.scheme == "content" && uri.authority == "org.agentos.assistant.agent-gateway" && uri.path == "/source-events/$lease")
-              val pipe = context.contentResolver.openInputStream(uri)!!
-              val closing = CoroutineScope(Dispatchers.IO).launch(start = CoroutineStart.UNDISPATCHED) {
-                try { awaitCancellation() }
-                finally { runCatching { gateway.call("sources/close",JSONObject().put("lease",lease)) } }
-              }
-              liveLeases.add(closing)
-              try { runInterruptible {
-                pipe.bufferedReader().use { reader ->
-                  while (isActive) {
-                    val line = reader.readLine() ?: break
-                    val o = JSONObject(line).getJSONObject("observation")
-                    post { if (isActive) deliver(name,o) }
-                  }
-                }
-              } } finally { closing.cancel(); liveLeases.remove(closing) }
-            } catch (e: CancellationException) { throw e }
-            catch (error: Exception) {
-              // A card from before arguments were checked asks for something the source does not have. The rest of it works.
-              if ((error as? GatewayException)?.code == "INVALID_ARGUMENT") {
-                val source = JSONObject().put("id",request.getString("source")).put("provider",store.source(request.getString("source")).getString("provider"))
-                withContext(Dispatchers.Main) { deliver(name,JSONObject().put("status","unavailable").put("value",JSONObject.NULL).put("observedAt",JSONObject.NULL).put("source",source)) }
-              } else withContext(Dispatchers.Main) { fail("数据源暂不可用") }
-              break
-            } finally {
-              lease?.let { runCatching { gateway.call("sources/close",JSONObject().put("lease",it)) } }
-            }
-            delay(250)
-          }
-        }
+        launch(Dispatchers.IO) { follow(name,JSONObject(needs.getJSONObject(name).toString())) }
       }
     }
   }
 
-  private val sources = document.getJSONObject("needs")
+  private suspend fun follow(name: String, request: JSONObject) = coroutineScope {
+    val method = "sources/"+store.sourceMode(request)
+    while (isActive) {
+      var lease: String? = null
+      try {
+        val spec = store.source(request.getString("source"))
+        if (method == "sources/stream" && !request.has("hz")) request.put("hz",spec.getInt("defaultHz"))
+        val result = gateway.call(method,request)
+        if (!result.has("streamUri")) {
+          withContext(Dispatchers.Main) { deliver(name,result) }
+          break
+        }
+        lease = result.getString("lease")
+        val uri = android.net.Uri.parse(result.getString("streamUri"))
+        require(uri.scheme == "content" && uri.authority == "org.agentos.assistant.agent-gateway" && uri.path == "/source-events/$lease")
+        val pipe = context.contentResolver.openInputStream(uri)!!
+        val closing = CoroutineScope(Dispatchers.IO).launch(start = CoroutineStart.UNDISPATCHED) {
+          try { awaitCancellation() }
+          finally { runCatching { gateway.call("sources/close",JSONObject().put("lease",lease)) } }
+        }
+        liveLeases.add(closing)
+        try { runInterruptible {
+          pipe.bufferedReader().use { reader ->
+            while (isActive) {
+              val line = reader.readLine() ?: break
+              val o = JSONObject(line).getJSONObject("observation")
+              post { if (isActive) deliver(name,o) }
+            }
+          }
+        } } finally { closing.cancel(); liveLeases.remove(closing) }
+      } catch (e: CancellationException) { throw e }
+      catch (error: Exception) {
+        // A card from before arguments were checked asks for something the source does not have. The rest of it works.
+        if (plain || (error as? GatewayException)?.code == "INVALID_ARGUMENT") {
+          val source = JSONObject().put("id",request.getString("source")).put("provider",store.source(request.getString("source")).getString("provider"))
+          withContext(Dispatchers.Main) { deliver(name,JSONObject().put("status","unavailable").put("value",JSONObject.NULL).put("observedAt",JSONObject.NULL).put("source",source)) }
+        } else withContext(Dispatchers.Main) { fail("数据源暂不可用") }
+        break
+      } finally {
+        lease?.let { runCatching { gateway.call("sources/close",JSONObject().put("lease",it)) } }
+      }
+      delay(250)
+    }
+  }
+
+  /** By name. Of a page those it has asked for since it started. */
+  private val sources = document.getJSONObject("needs").let { if (plain) JSONObject() else it }
+  /** The page's script stopped with an error as it started. */
+  private var broken = false
   private val awaiting = linkedMapOf<String,String>()
   private fun decide(id: String,args: JSONObject?,op: String) {
       CoroutineScope(Dispatchers.IO).launch {
@@ -774,7 +846,7 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
       "reading" -> "正在读取"
       "unavailable" -> "部分数据不可用"
       CONNECTING, WAITING -> "可以先按，连接后执行"
-      else -> "可用"
+      else -> if (!plain) "可用" else if (broken) "已显示，脚本出错" else "已显示"
     }
     status(phase, prefix + " · " + labels.values.joinToString("  ").ifBlank { "本地卡片" })
   }

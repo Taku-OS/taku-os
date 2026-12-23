@@ -103,7 +103,7 @@ internal class FeedStore(context: Context) : SQLiteOpenHelper(
 
   fun readLive(id: String, json: String): LiveCard {
     val row = JSONObject(json)
-    if (row.optJSONObject("card")?.optString("format") != "taku-web-1") return LiveCard.parse(id,json)
+    if (row.optJSONObject("card")?.optString("format") !in setOf("taku-web-1",WebCards.PAGE)) return LiveCard.parse(id,json)
     require(row.getString("id") == id)
     state(id)?.let { (data,version) -> row.put("state",JSONObject(data)).put("stateRevision",version) }
     val runtime = runtime(id)

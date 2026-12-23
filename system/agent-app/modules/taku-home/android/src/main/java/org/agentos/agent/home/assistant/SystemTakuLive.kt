@@ -98,16 +98,26 @@ internal object SystemTakuLive {
 
   fun saveDraftKey(context: Context, key: String?) = settings(context).setDraftKey(key)
 
-  /** The models that write web cards, for layout and for behavior. */
+  /** How a new web card is written, see [org.agentos.agent.home.cards.PageAuthor.ROUTES]. */
+  fun webRoute(context: Context, change: JSONObject? = null): String {
+    val routes = org.agentos.agent.home.cards.PageAuthor.ROUTES
+    val settings = settings(context)
+    if (change != null && change.has("route"))
+      settings.webRoute = if (change.isNull("route")) null else change.getString("route").also { require(it in routes) { "route is one of $routes" } }
+    return settings.webRoute ?: routes.first()
+  }
+
+  /** The models that write web cards. A saved list that does not name the author of plain pages has the default one. */
   fun webAuthors(context: Context, change: JSONObject? = null): JSONArray {
     val settings = settings(context)
     if (change != null && change.has("authors")) {
       settings.webAuthors = if (change.isNull("authors")) null else
         org.agentos.agent.home.cards.AuthorRoute.parse(change.getJSONArray("authors")).let { routes ->
-          JSONArray(routes.map { it.json() }).toString()
+          // Left out while it is the default, so an older build can still read the list.
+          JSONArray(routes.filter { it != org.agentos.agent.home.cards.AuthorRoute.page }.map { it.json() }).toString()
         }
     }
-    return settings.webAuthors?.let { JSONArray(it) }
+    return settings.webAuthors?.let { org.agentos.agent.home.cards.AuthorRoute.withPage(JSONArray(it)) }
       ?: JSONArray(org.agentos.agent.home.cards.AuthorRoute.defaults.map { it.json() })
   }
 

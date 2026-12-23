@@ -209,6 +209,7 @@ class WebAdmissionTest {
               request.url.host != "card.invalid" -> null
               path == "index.html" -> own("page",doc,"n").byteInputStream()
               path == "card.css" -> "".byteInputStream()
+              path == "behavior.js" -> doc.optString("script").byteInputStream()
               else -> runCatching { renderer.assets.open(path) }.getOrNull()
             }
             if (bytes == null) asked += request.url.toString()
@@ -333,6 +334,46 @@ class WebAdmissionTest {
     assertEquals("""["add","h","n","s","t","go"]""",whole.getJSONArray("names").toString())
     assertFalse(read(reply).getBoolean("whole"))
     assertFalse(read(reply.replace("</main>","")+"<script type=\"application/json\">$rest</script>").getBoolean("whole"))
+  }
+
+  @Test fun aPlainPageIsSanitisedByTheParserThatShowsIt() {
+    val reply = "```html\n<title>计数</title><main data-size=medium onclick=x()><img src=https://a.b/c><a href=https://a.b>x</a><iframe></iframe><p data-unmet>不能响铃</p>"+
+      "<button>+</button></main><style>b{}</style><script src=https://a.b/x.js></script><script>const a = '<b>'</script><p>after</p>\n```"
+    RendererPage(JSONObject().put("page",reply)).use { page ->
+      val read = page.hear("review")
+      assertEquals(listOf("计数","medium","b{}","const a = '<b>'"),listOf("title","size","css","script").map(read::getString))
+      assertEquals("[\"不能响铃\"]",read.getJSONArray("unmet").toString())
+      val html = read.getString("html")
+      for (gone in listOf("onclick","a.b","iframe","script")) assertFalse(html,gone in html)
+      assertTrue(html,"after" in html && html.startsWith("<main") && html.endsWith("</main>"))
+      assertFalse(read.getBoolean("empty"))
+    }
+    RendererPage(JSONObject().put("page","<title>x</title><main></main>")).use { assertTrue(it.hear("review").getBoolean("empty")) }
+  }
+
+  @Test fun aPlainPageHasItsStorageAndItsSourcesAndOpensNothingByItself() {
+    val script = "taku.watch('device.battery',o => { seen.textContent = o.status+' '+o.value?.percent }); taku.watch('no.such',o => { none.textContent = o.status }); taku.read('device.time').then(o => { once.textContent = o.value.hour });"+
+      "localStorage.n = Number(localStorage.n)+1; localStorage.removeItem('old'); n.textContent = localStorage.getItem('n')+localStorage.length; try { taku.open('Clock') } catch (e) { open.textContent = e.message };"+
+      "try { localStorage.big = 'x'.repeat(70000) } catch (e) { full.textContent = e.name }; addEventListener('message',e => { stolen.textContent = 'port' })"
+    val ids = listOf("seen","none","once","n","open","full","stolen")
+    val doc = JSONObject().put("format","taku-page-1").put("size","large").put("html","<main>"+ids.joinToString("") { "<p id=$it></p>" }+"</main>").put("script",script)
+      .put("state",JSONObject().put("n","2").put("old","</script><b id=broken>")).put("sources",JSONArray(listOf("device.battery","device.time")))
+    RendererPage(doc).use { page ->
+      val watch = page.hear("watch")
+      assertEquals("device.battery",watch.getString("name"))
+      assertTrue(page.hear("watch").getBoolean("once"))
+      assertEquals("3",page.hear("store").getJSONObject("values").getString("n"))
+      assertFalse(page.hear("ready").getBoolean("failed"))
+      assertEquals("pending undefined unavailable 31 taku.open needs a click QuotaExceededError ",page.eval("[seen,none,n,open,full,stolen].map(e => e.textContent).join(' ')"))
+      assertEquals("null",page.eval("document.getElementById('broken')"))
+      fun observe(name: String, value: String) = page.say(JSONObject().put("event","observation").put("name",name).put("value",JSONObject().put("status","ok").put("value",JSONObject(value)).put("observedAt",1)))
+      observe("device.battery","{\"percent\":72}")
+      observe("device.time once","{\"hour\":9}")
+      assertEquals("device.battery",page.hear("frame").getString("name"))
+      page.hear("frame")
+      assertEquals("ok 72 9",page.eval("seen.textContent+' '+once.textContent"))
+      assertEquals(emptyList<String>(),page.asked.toList())
+    }
   }
 
   @Test fun componentsShowOnlyWhatTheyAreGiven() {

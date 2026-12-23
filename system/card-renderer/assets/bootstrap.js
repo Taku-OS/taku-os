@@ -141,6 +141,24 @@
       names:[...new Set([...main?.querySelectorAll('[name]') ?? []].map(el => el.getAttribute('name')))]
     }
   }
+  /** The parts of a plain page. The parser reads the reply, and what a card may never have is taken out. */
+  function clean(text) {
+    const fence = text.match(/```(?:html)?\s*\n([\s\S]*?)```/); if (fence) text = fence[1]
+    const at = text.search(/<(!doctype|html|head|title|main|style|body)\b/i); if (at > 0) text = text.slice(at)
+    const d = document.implementation.createHTMLDocument(''); d.open(); d.write(text); d.close()
+    const title = d.querySelector('title')?.textContent.trim() ?? '', removed = []
+    const css = [...d.querySelectorAll('style')].map(e => (e.remove(),e.textContent)).join('\n')
+    const scripts = [...d.querySelectorAll('script')].filter(e => { if (e.src) removed.push('script src'); return !e.src && !/json/.test(e.type) })
+    const module = scripts.some(e => e.type === 'module'), script = scripts.map(e => e.textContent).join('\n;\n')
+    d.querySelectorAll('script,iframe,frame,object,embed,base,link,meta,title,audio,video').forEach(e => { if (!/^(script|title|meta)$/i.test(e.localName)) removed.push(e.localName); e.remove() })
+    for (const e of d.querySelectorAll('*')) for (const a of [...e.attributes])
+      if (/^(on|srcdoc|formaction|action$)/i.test(a.name) || a.localName === 'src' && !/^data:image\//i.test(a.value) || a.localName === 'href' && !a.value.startsWith('#')) { removed.push(e.localName+' '+a.name); e.removeAttribute(a.name) }
+    const main = d.querySelector('main') ?? d.body
+    if (main === d.body && !d.querySelector('main')) { const m = d.createElement('main'); m.append(...d.body.childNodes); d.body.append(m) }
+    const m = d.querySelector('main'); [...d.body.children].filter(e => e !== m && !e.contains(m)).forEach(e => m.append(e))
+    return {title,size:m.dataset.size ?? 'large',html:m.outerHTML,css,script,module,removed,unmet:[...m.querySelectorAll('[data-unmet]')].map(e => e.textContent.trim()),
+      empty:!m.textContent.trim() && !m.querySelector('input,button,svg,canvas'),closed:(text.match(/<script/gi)??[]).length <= (text.match(/<\/script/gi)??[]).length}
+  }
   /**
    * Paints what an author is writing as it arrives: the page gets a cleaned copy of the author's <main>, without the
    * places of readings filled in. The data after it is never copied.
@@ -204,6 +222,7 @@
     const doc = parse(event.data)
     if (doc.draft) return draft(port)
     if (doc.read) return send({event:'review',ok:true,...read(doc.read)})
+    if (doc.page) return send({event:'review',ok:true,...clean(doc.page)})
     const data = Object.create(null)
     let stage = '布局'
     const NULLS = 'Before data arrives and when access is denied an observation is {"status":"pending" or "denied","value":null,"observedAt":null}. The module must not throw then: it sets each reading to 暂无数据 and returns.'

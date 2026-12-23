@@ -59,7 +59,8 @@ public final class CardService extends Service {
                 }
                 return true;
             }
-            if ((m.what == MOUNT || m.what == PREVIEW || m.what == LOCAL_ACTION) && page == null && pages.size() < 7) {
+            // A Feed full of cards and a draft take up the seven. What is read or tried out for a moment has room beside them.
+            if ((m.what == MOUNT || m.what == PREVIEW || m.what == LOCAL_ACTION) && page == null && pages.size() < (m.what == MOUNT ? 7 : 9)) {
                 page = new Page(m.replyTo);
                 pages.put(key,page);
                 key.linkToDeath(page,0);
@@ -102,6 +103,9 @@ public final class CardService extends Service {
             "; script-src 'nonce-"+nonce+"' 'strict-dynamic'; img-src data: blob:; font-src 'self'";
     }
 
+    /** One ordinary page as its author wrote it, see host.js. */
+    private static boolean plain(JSONObject doc) { return "taku-page-1".equals(doc.optString("format")); }
+
     static String page(JSONObject doc, String nonce) {
         String size = doc.optString("size");
         // A card saved before sizes keeps the page it was made for: its own stylesheet and the system fonts.
@@ -112,7 +116,14 @@ public final class CardService extends Service {
         boolean component = sized && (draft || doc.optString("html").contains("<taku-component"));
         return "<!doctype html><html data-taku-theme=light"+(sized ? " data-theme=light data-size="+size+(component ? " data-component" : "")+(draft ? " data-draft" : "") : "")+"><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1,user-scalable=no'>"+
             "<link rel=stylesheet href=/tokens.css>"+(sized ? "<link rel=stylesheet href=/fonts.css>"+(component ? "<link rel=stylesheet href=/components.css>" : "")+"<link rel=stylesheet href=/base.css>" : "<link rel=stylesheet href=/base-unsized.css>")+"<link rel=stylesheet href=/card.css>"+
-            "<body><main></main><script nonce='"+nonce+"' src=/bootstrap.js></script>";
+            "<body>"+(plain(doc) ? plainBody(doc,nonce) : "<main></main><script nonce='"+nonce+"' src=/bootstrap.js></script>");
+    }
+
+    private static String plainBody(JSONObject doc, String nonce) {
+        String boot = "{\"store\":"+doc.optJSONObject("state")+",\"sources\":"+doc.optJSONArray("sources")+"}";
+        return doc.optString("html")+"<script nonce='"+nonce+"'>window.__boot="+boot.replace("<","\\u003c")+"</script>"+
+            "<script nonce='"+nonce+"' src=/host.js></script>"+
+            (doc.isNull("script") ? "" : "<script nonce='"+nonce+"'"+(doc.optBoolean("module") ? " type=module" : "")+" src=/behavior.js></script>");
     }
 
     private final class Page implements IBinder.DeathRecipient {
@@ -142,7 +153,9 @@ public final class CardService extends Service {
         }
 
         WebResourceResponse resource(String path, JSONObject doc) {
-            Map<String,String> headers = Map.of("Content-Security-Policy",policy(nonce),"Cache-Control","no-store",
+            // Without allow-forms a page never hears of its own submit. form-action still sends nothing anywhere.
+            String policy = plain(doc) ? policy(nonce).replace("allow-scripts","allow-scripts allow-forms") : policy(nonce);
+            Map<String,String> headers = Map.of("Content-Security-Policy",policy,"Cache-Control","no-store",
                 "X-Content-Type-Options","nosniff","Permissions-Policy",
                 "accelerometer=(), gyroscope=(), magnetometer=(), camera=(), microphone=(), geolocation=(), clipboard-read=(), clipboard-write=(), payment=()");
             try {
@@ -150,7 +163,7 @@ public final class CardService extends Service {
                 if (path.matches("fonts/[a-z_]+\\.ttf")) return new WebResourceResponse(type,null,200,"OK",headers,getAssets().open(path));
                 InputStream bytes = switch (path) {
                     case "index.html" -> text(page(doc,nonce));
-                    case "tokens.css", "fonts.css", "base.css", "base-unsized.css", "bootstrap.js", "components.css", "components.js" -> getAssets().open(path);
+                    case "tokens.css", "fonts.css", "base.css", "base-unsized.css", "bootstrap.js", "host.js", "components.css", "components.js" -> getAssets().open(path);
                     case "card.css" -> text(doc.optString("css"));
                     case "presentation.js" -> text(doc.optString("presentation"));
                     case "behavior.js" -> behavior == null ? null : text(behavior);

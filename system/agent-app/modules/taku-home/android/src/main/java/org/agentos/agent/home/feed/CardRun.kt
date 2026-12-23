@@ -53,6 +53,8 @@ internal class CardDraft {
   @Volatile var revision: String? = null
   /** The size the author gave, as the page read it. */
   @Volatile var size: String? = null
+  /** How tall it was on screen, or 0. */
+  @Volatile var height = 0
 
   fun restart() = written.update { Text(it.round+1,"") }
   /** All of the next round at once, from prepared parts. */

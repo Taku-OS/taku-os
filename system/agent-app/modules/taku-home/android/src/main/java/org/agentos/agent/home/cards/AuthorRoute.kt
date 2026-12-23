@@ -21,6 +21,8 @@ internal data class AuthorRoute(val role: String, val model: String, val provide
     const val BEHAVIOR = "behavior"
     /** Says which prepared parts a card is made of. With [WORDS] it is asked before any layout author, see [PartsAuthor]. */
     const val CHOICE = "choice"
+    /** Writes a plain page, all of a card in one answer, see [PageAuthor]. */
+    const val PAGE = "page"
     /** Fills in the words and numbers of the parts. */
     const val WORDS = "words"
     /** 190 of 199 recorded answers of the fast model took under 4 s. The others stalled for up to 21 s (2026-12-22). */
@@ -30,6 +32,12 @@ internal data class AuthorRoute(val role: String, val model: String, val provide
      * more than 1.8 s, and the answers of the other authors up to 4.4 s (2026-12-22, few of them). On a fast network it is under a second.
      */
     const val PARTS_MS = 5_000L
+
+    /** As it was measured on 2026-12-23. */
+    val page = AuthorRoute(PAGE,"meta/muse-ember-1.1","google-vertex","low","html",10_000L)
+
+    /** [saved] with the default author of plain pages when it names none. */
+    fun withPage(saved: JSONArray) = saved.apply { if ((0 until length()).none { getJSONObject(it).getString("role") == PAGE }) put(page.json()) }
 
     /**
      * In the order they are asked. The first of a role writes and repairs its own files. The second is asked once, when
@@ -42,6 +50,7 @@ internal data class AuthorRoute(val role: String, val model: String, val provide
       AuthorRoute(LAYOUT,OpenRouterCardModel.HELIUM,null,"low","html",null),
       AuthorRoute(BEHAVIOR,OpenRouterCardModel.MODEL,"cerebras","low","json",PATIENCE_MS),
       AuthorRoute(BEHAVIOR,OpenRouterCardModel.HELIUM,null,"low","json",null),
+      page,
     )
 
     fun parse(array: JSONArray): List<AuthorRoute> {
@@ -56,7 +65,7 @@ internal data class AuthorRoute(val role: String, val model: String, val provide
         val components = item.has("components") && item.getBoolean("components")
         val patience = if (item.isNull("patienceMs")) null else item.getLong("patienceMs")
         require(role == LAYOUT && reply in setOf("html","json","schema") || role == BEHAVIOR && reply == "json" ||
-          role == CHOICE && reply == "decision" || role == WORDS && reply == "schema")
+          role == PAGE && reply == "html" || role == CHOICE && reply == "decision" || role == WORDS && reply == "schema")
         require(!item.has("components") || role == LAYOUT)
         require(model.matches(Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.:-]+")) && model.length <= 120)
         require(provider == null || provider.matches(Regex("[A-Za-z0-9_.-]{1,64}")))
@@ -65,6 +74,7 @@ internal data class AuthorRoute(val role: String, val model: String, val provide
         AuthorRoute(role,model,provider,effort,reply,patience,components)
       }
       require(routes.count { it.role == LAYOUT } in 1..2 && routes.count { it.role == BEHAVIOR } in 1..2)
+      require(routes.count { it.role == PAGE } <= 1)
       // Both or neither: without them every card is written as HTML.
       require(routes.count { it.role == CHOICE } == routes.count { it.role == WORDS } && routes.count { it.role == CHOICE } <= 1)
       return routes

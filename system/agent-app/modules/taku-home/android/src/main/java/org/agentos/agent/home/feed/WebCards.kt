@@ -112,7 +112,8 @@ internal class WebCards(
   @Synchronized fun record(id: String, revision: String, field: String, value: JSONObject) {
     val row = (if (field == "ledger" || field == "status") row(id) else runtimeCopy(id)) ?: return
     if (!enabled || row.optBoolean("removed") || row.optString("revision") != revision) return
-    if (field == "status" && value.optString("phase") == "ready") {
+    // A page says on itself what it cannot do, and the receipt repeats it. The rest of it works.
+    if (field == "status" && value.optString("phase") == "ready" && !plain(row.getJSONObject("card"))) {
       val unmet = row.getJSONObject("card").optJSONArray("unmet")
       if (unmet != null && unmet.length() > 0) {
         val reason = unmet.optJSONObject(0)?.optString("reason").orEmpty().ifBlank { unmet.optString(0) }
@@ -160,14 +161,15 @@ internal class WebCards(
     if ((frames > 0 || needs.length() == 0 && phase in setOf(WAITING,CONNECTING,"ready")) && !receipt.has("firstContentMs"))
       receipt.put("firstContentMs",elapsed)
     if (phase == "ready") {
-      if (frames < needs.length()) return
+      // A page may read a source in a press only. Its status waits for what it has asked for.
+      if (frames < needs.length() && !plain(row.getJSONObject("card"))) return
       if (!receipt.has("readyMs")) receipt.put("readyMs",elapsed)
     }
     if (receipt.optString("status") !in setOf("submitted","blocked")) return
     val changed = receipt.optJSONArray("changed")?.strings().orEmpty()
     val result = when (status.optString("phase")) {
-      // Applied is said only of a change that was seen, in the picture or in where the card is.
-      "ready" -> if (receipt.optBoolean("created") || "look" in changed || "placement" in changed) "applied" else "unchanged"
+      // Applied is said only of a change that was seen, in the picture or in where the card is. Of a page that its text is another one.
+      "ready" -> if (receipt.optBoolean("created") || "look" in changed || "page" in changed || "placement" in changed) "applied" else "unchanged"
       "needsConsent","unavailable","blocked" -> "blocked"
       "failed" -> "failed"
       else -> return
@@ -177,6 +179,7 @@ internal class WebCards(
     val detail = when {
       result == "unchanged" -> if (changed.any { it in FUNCTION }) "卡片的功能已更改，外观没有变化 · " else "卡片看起来没有变化 · "
       result != "applied" || receipt.optBoolean("created") -> ""
+      "page" in changed -> "卡片已改写，外观未比对 · "
       "look" !in changed -> "卡片已移动 · "
       "text" in changed -> "预览文字已更改 · "
       else -> "预览外观已更改 · "
@@ -262,6 +265,9 @@ internal class WebCards(
 
   /** The parts of an author's reply, by the parser that will show it: whole, html, css, size, rest, controls and names. */
   fun read(reply: String): JSONObject = reviewDocument(JSONObject().put("read",reply))
+
+  /** The parts of a plain page out of an author's reply, without what a card may never have. */
+  fun page(reply: String): JSONObject = reviewDocument(JSONObject().put("page",reply))
 
   fun warmPreview() = runCatching { WebPreview.warm(context) }.getOrNull()
 
@@ -444,7 +450,8 @@ internal class WebCards(
     val data = JSONObject(row.getJSONObject("state").toString())
     if (values != null) {
       if (version != null && row.optLong("stateRevision") != version) throw FeedException("CONFLICT","数据已更改")
-      values.keys().forEach { data.put(it,values.get(it)) }
+      // Only a page takes a value away, by null.
+      values.keys().forEach { if (plain(row.getJSONObject("card")) && values.isNull(it)) data.remove(it) else data.put(it,values.get(it)) }
       require(data.toString().toByteArray().size <= 65536)
       val next = row.optLong("stateRevision")+1
       val nextRow = JSONObject().also { copy -> row.keys().forEach { copy.put(it,row.get(it)) } }
@@ -516,6 +523,38 @@ internal class WebCards(
       }
     }
   }
+
+  /** What a page turned out to need once it was open: its sources, or the room of a large card. It stays the same revision. */
+  @Synchronized fun amend(id: String, revision: String, field: String, value: Any) {
+    val row = get(id) ?: return
+    val doc = row.getJSONObject("card")
+    if (!enabled || row.optBoolean("removed") || row.optString("revision") != revision || same(doc.opt(field),value)) return
+    doc.put(field,value)
+    repository.commitWeb(row,FeedOperation.FINALIZE,FeedOrigin.GUI)
+  }
+
+  /** What a page asked for in a press that Home saw: checked, done and recorded like the declared actions of other cards. */
+  fun effect(id: String, revision: String, kind: String, what: String) {
+    if (!enabled || row(id)?.optString("revision") != revision) throw FeedException("CONFLICT","卡片已更改")
+    if (what.isBlank()) throw FeedException("INVALID_ARGUMENT","操作没有内容")
+    when (kind) {
+      "open" -> {
+        val url = "://" in what
+        val action = JSONObject().put("capability",if (url) "open-url" else "open-app").put("args",JSONObject().put(if (url) "url" else "label",what))
+        val target = navigation(JSONObject().put("actions",JSONObject().put(kind,action))).getJSONObject(kind)
+        if (target.has("reason")) throw FeedException(if (!url && !appsReadable()) "NEEDS_CONSENT" else "UNAVAILABLE",target.getString("reason"))
+        FeedActions.web(context,action.getString("capability"),target)
+      }
+      "ask" -> FeedActions.web(context,"assistant",JSONObject().put("prompt",what))
+      "share" -> FeedActions.shareSheet(context,what)
+      else -> throw FeedException("UNKNOWN_ACTION","此卡片没有该操作")
+    }
+    synchronized(this) { runtimeCopy(id)?.let { rememberEvent(id,it,UUID.randomUUID().toString()) } }
+  }
+
+  private fun appsReadable() = runCatching {
+    org.agentos.agent.home.assistant.AgentGateway(context.contentResolver).call("sources/read",JSONObject().put("source",APPS)).optJSONObject("value") != null
+  }.getOrDefault(false)
 
   private val launching = mutableSetOf<Pair<String,String>>()
 
@@ -593,6 +632,8 @@ internal class WebCards(
     require(route.startsWith("feed/"))
     val method = if (route == "feed/write" && !p.has("card") && p.has("script")) "attach" else route
     if (!enabled && method != "feed/webMode") throw FeedException("WEB_DISABLED","网页卡片已关闭")
+    if (method in setOf("feed/action","feed/input","feed/timer","feed/region") && row(p.optString("id"))?.let { plain(it.getJSONObject("card")) } == true)
+      throw FeedException("NOT_AVAILABLE","This card is a plain page. Pressing its buttons and filling in its fields by name is not available yet. Read it with feed/get and feed/state, change it with feed/panel.")
     if (method == "feed/region") {
       val id = p.getString("id")
       val row = get(id) ?: missing()
@@ -606,7 +647,8 @@ internal class WebCards(
     val review = when (method) {
       "feed/write","feed/review" -> {
         val doc = p.getJSONObject("card")
-        validate(doc)
+        // Only a page's own author writes one. Nobody checks it, it is sanitised.
+        if (author == null || !plain(doc)) validate(doc)
         val existing = p.optString("id").takeIf { it.isNotEmpty() && !create }?.let { get(it) ?: missing() }
         if (existing != null && existing.getString("revision") != p.optString("base")) throw FeedException("CONFLICT","卡片已更改")
         val report = admitted ?: preview(doc,existing)
@@ -721,7 +763,7 @@ internal class WebCards(
             if (!create && p.has("id") && old == null) missing()
             val doc = JSONObject(p.getJSONObject("card").toString())
             doc.remove(org.agentos.agent.home.cards.PartsAuthor.MADE)
-            validate(doc)
+            if (author == null || !plain(doc)) validate(doc)
             if (old?.optBoolean("removed") == true) throw FeedException("CARD_REMOVED","请先恢复卡片")
             review?.remove("reused")
             review?.remove("behaviorMs")
@@ -759,6 +801,7 @@ internal class WebCards(
           fields.filter { before?.optString(it) != after?.optString(it) }
         val changedFields = difference(original,row,"placement","removed") +
           listOfNotNull("look".takeIf { different == true }) +
+          listOfNotNull("page".takeIf { plain(row.getJSONObject("card")) && difference(original?.optJSONObject("card"),row.optJSONObject("card"),"title","size","html","css","script").isNotEmpty() }) +
           difference(original?.optJSONObject("review"),row.optJSONObject("review"),"text") +
           difference(original?.optJSONObject("card"),row.optJSONObject("card"),*FUNCTION.toTypedArray())
         repository.commitWeb(row,FeedOperation.DRAFT,origin)
@@ -787,9 +830,13 @@ internal class WebCards(
     private val FUNCTION = listOf("needs","actions","presentation","regions","script")
     val RUNTIME = listOf("pending","deadlines","completed","lastEvent","shareDecision")
     private fun missing(): Nothing = throw FeedException("NOT_FOUND","找不到卡片")
-    fun needsLogic(doc: JSONObject) = !doc.isNull("script") && doc.optString("script").isNotBlank() || doc.getJSONObject("actions").let { actions ->
+    /** The format of a plain page: title, size, html, css and script as its author wrote them. What it stored is the state. */
+    const val PAGE = "taku-page-1"
+    const val APPS = "apps.installed"
+    fun plain(doc: JSONObject) = doc.optString("format") == PAGE
+    fun needsLogic(doc: JSONObject) = !plain(doc) && (!doc.isNull("script") && doc.optString("script").isNotBlank() || doc.getJSONObject("actions").let { actions ->
       actions.keys().asSequence().any { actions.getJSONObject(it).getString("capability") == "script" }
-    }
+    })
     /** Actions Home draws and performs itself, below the document. */
     fun hostActions(doc: JSONObject): List<String> = doc.getJSONObject("actions").let { actions ->
       actions.keys().asSequence().filter { actions.getJSONObject(it).getString("capability") != "script" }.toList()

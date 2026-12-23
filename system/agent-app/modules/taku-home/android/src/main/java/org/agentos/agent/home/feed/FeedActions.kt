@@ -113,6 +113,10 @@ object FeedActions {
     return start(context,prompt,"request-confirmation").put("requiresUserConfirmation",true)
   }
 
+  /** The person chooses where [text] goes, and sends it there. */
+  internal fun shareSheet(context: Context, text: String): JSONObject = start(context,
+    AndroidIntent.createChooser(AndroidIntent(AndroidIntent.ACTION_SEND).setType("text/plain").putExtra(AndroidIntent.EXTRA_TEXT,text),null),"share-sheet")
+
   internal fun shareText(context: Context, target: Intent.ShareText): JSONObject {
     val manager = context.packageManager
     try {
