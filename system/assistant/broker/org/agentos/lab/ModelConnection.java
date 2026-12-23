@@ -135,6 +135,8 @@ final class ModelConnection {
         // there can be dedicated screens.
         command.addAll(Arrays.asList("-c", "features.multi_agent_v2.max_concurrent_threads_per_session=11"));
         JSONObject settings = settings();
+        // Codex starts right after this; it must find saved conversations on the provider named below.
+        CodexThreadProviders.prepare(settings.getString("mode").equals("magpie"), WORKER_BASE);
         if (settings.getString("mode").equals("magpie")) {
             if(settings.optString("model").isEmpty())throw new IOException("Configure a routing group for the main assistant scene");
             option(command, "model_provider", "magpie");
