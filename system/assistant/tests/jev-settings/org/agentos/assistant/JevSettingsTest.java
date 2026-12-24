@@ -222,6 +222,14 @@ public final class JevSettingsTest {
         long took = (System.nanoTime() - started) / 1_000_000;
         check(took <= limitMs + 400, code + " after " + took + " ms of " + limitMs);
     }
+    /** An exchange that gave up left no open socket and no thread still working on it. */
+    private static void nothingLeftBehind() {
+        same(0, LocalSocket.openSockets());
+        Thread.getAllStackTraces().forEach((thread, stack) -> {
+            for (StackTraceElement frame : stack)
+                check(!frame.getClassName().equals(NativeClient.class.getName()), thread.getName() + " is still in " + frame);
+        });
+    }
 
     private static void everyStepSharesOneLimit() throws Exception {
         int limit = 600;
@@ -230,10 +238,25 @@ public final class JevSettingsTest {
             phone("group/mine", decision("group/mine"));
             JevSettings.INSTANCE.saveEnabled(context, true);
             LocalSocket.acceptMs = slow[0]; LocalSocket.takeMs = slow[1]; LocalSocket.answerMs = slow[2];
-            givesUp("MAGPIE_UNAVAILABLE", limit, () -> JevSettings.read(context, new Deadline(limit)));
-            givesUp("MAGPIE_UNAVAILABLE", limit, () -> JevSettings.setEnabled(context, true, new Deadline(limit)));
-            givesUp("MAGPIE_UNAVAILABLE", limit, () -> JevSettings.testConnection(context, new Deadline(limit)));
+            for (Call operation : new Call[] {() -> JevSettings.read(context, new Deadline(limit)),
+                    () -> JevSettings.setEnabled(context, true, new Deadline(limit)), () -> JevSettings.testConnection(context, new Deadline(limit))}) {
+                givesUp("MAGPIE_UNAVAILABLE", limit, operation);
+                nothingLeftBehind();
+            }
+            // The first frame of a chat and a notification's snooze share the client and its limit.
+            long started = System.nanoTime();
+            try { NativeClient.state(HostBroker.THREAD, limit); throw new AssertionError("expected a timeout"); }
+            catch (java.net.SocketTimeoutException expected) { check(System.nanoTime() - started <= (limit + 400) * 1_000_000L, "a late timeout"); }
+            nothingLeftBehind();
         }
+        // A long request taken bit by bit: each write is in time, all of them are not.
+        phone("group/mine", decision("group/mine"));
+        LocalSocket.takeMs = 250;
+        try {
+            NativeClient.exchangeWhole(new JSONObject().put("op", "state").put("padding", "x".repeat(200_000)), limit);
+            throw new AssertionError("expected a timeout");
+        } catch (java.net.SocketTimeoutException expected) { check(broker.received.isEmpty(), "a request cut short is not answered"); }
+        nothingLeftBehind();
         // The import, the catalog and the test come out of the same limit.
         phone("group/mine", decision("group/mine"));
         JevSettings.INSTANCE.saveEnabled(context, true);

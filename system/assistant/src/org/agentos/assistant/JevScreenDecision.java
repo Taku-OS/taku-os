@@ -71,7 +71,7 @@ final class JevScreenDecision {
         }
         jev.requireActive();
         long started = android.os.SystemClock.elapsedRealtime();
-        JSONObject response = new JevApiClient().decide(jev.group, state, questions(!request.isEmpty()), true);
+        JSONObject response = new JevApiClient().decide(jev.group, state, questions(!request.isEmpty()), true, jev::requireActive);
         JSONObject answers = response.getJSONObject("answers");
         JSONObject screen = answers.getJSONObject("screen"), next = answers.getJSONObject("next_step");
         String kind = next.getString("choice");

@@ -26,7 +26,8 @@ final class ImageScreenSuggestion {
         if(gate!=null)gate.jev.requireActive();
         long started=android.os.SystemClock.elapsedRealtime();
         JSONObject result=NativeClient.exchange(new JSONObject().put("op","systemAi").put("action","generate")
-            .put("consumer",CONSUMER).put("role","image").put("prompt",PROMPT).put("image",data));
+            .put("consumer",CONSUMER).put("role","image").put("prompt",PROMPT).put("image",data),
+            gate==null?null:gate.jev::requireActive);
         ScreenSuggestionJson parsed=ScreenSuggestionJson.parse(result.getString("text"));
         JSONObject receipt=new JSONObject().put("generated",true).put("userTriggered",gate==null)
             .put("gate",gate==null?"skipped-user-request":"jev").put("model",result.getString("model"))

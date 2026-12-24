@@ -2,6 +2,7 @@ package org.agentos.assistant;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.net.LocalSocket;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
@@ -88,6 +89,21 @@ public final class JevScreenSendTest {
             Bitmap.whileEncodingForModel = () -> { if (++encoded[0] == 2) run(change); };
             check(byJev() == null, "no suggestion");
             same(1, broker.screenshots());
+            // While the connection that would carry the screenshot, to Jev and then to the image model, waits to be accepted.
+            for (String before : new String[] {"", "systemAi/register"}) {
+                phone();
+                LocalSocket.acceptMs = 50;
+                long[] writtenAtChange = {-1};
+                LocalSocket.whileConnecting = () -> {
+                    if (writtenAtChange[0] >= 0 || !before.isEmpty() && broker.count(before) == 0) return;
+                    writtenAtChange[0] = LocalSocket.bytesWritten.get();
+                    run(change);
+                };
+                check(byJev() == null, "no suggestion");
+                same(writtenAtChange[0], LocalSocket.bytesWritten.get());
+                same(before.isEmpty() ? 0 : 1, broker.screenshots());
+                same(0, LocalSocket.openSockets());
+            }
             // While the image model answers: what it suggested is dropped.
             phone();
             broker.during("systemAi/generate", change);
@@ -104,6 +120,9 @@ public final class JevScreenSendTest {
         phone();
         broker.during("systemAi/register", CHANGES[0]);
         check(byUser() != null && broker.screenshots() == 1, "the user's own request");
+        phone();
+        LocalSocket.whileConnecting = () -> run(CHANGES[0]);
+        check(byUser() != null && broker.screenshots() == 1, "the user's own request, with Jev switched off while connecting");
     }
 
     /** Accepts [decision] as the overlay does, and returns the task's state once it was published or refused. */

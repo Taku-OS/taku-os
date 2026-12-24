@@ -12,8 +12,12 @@ final class JevApiClient {
                 .put("action", "importLegacy").put("key", key), deadline);
     }
     JSONObject decide(String model, Object state, JSONObject questions, boolean authorized) throws Exception {
+        return decide(model, state, questions, authorized, null);
+    }
+    /** [beforeWrite] is asked once connected, right before the state is sent. */
+    JSONObject decide(String model, Object state, JSONObject questions, boolean authorized, NativeClient.BeforeWrite beforeWrite) throws Exception {
         if (!authorized) throw new SecurityException("Confirm this page analysis first.");
-        return NativeClient.exchange(decision(model, state, questions));
+        return NativeClient.exchange(decision(model, state, questions), beforeWrite);
     }
     JSONObject testConnection(String model, Deadline deadline) throws Exception {
         JSONObject questions = new JSONObject().put("reachable", new JSONObject().put("type", "noul")

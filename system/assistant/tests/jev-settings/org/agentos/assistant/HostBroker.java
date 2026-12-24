@@ -26,6 +26,7 @@ final class HostBroker implements LocalSocket.Broker {
     HostBroker install() {
         LocalSocket.broker = this;
         LocalSocket.acceptMs = LocalSocket.takeMs = LocalSocket.answerMs = 0;
+        LocalSocket.whileConnecting = () -> {};
         return this;
     }
     void during(String operation, Hook hook) { duringOperation = operation; during = hook; }
