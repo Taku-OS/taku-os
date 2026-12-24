@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {ActivityIndicator, AppState, BackHandler, Platform, View} from 'react-native';
+import {ActivityIndicator, BackHandler, Platform, View} from 'react-native';
 import {StatusBar} from 'expo-status-bar';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {Button, TakuText, TakuThemeProvider, space, useTakuTheme, type ToastTone} from '../design-system';
@@ -11,7 +11,8 @@ import {settingsTextFor} from '../i18n/settings';
 import {useTakuFonts} from '../theme/useTakuFonts';
 import type {DeviceGateway} from '../native/deviceSettings';
 import {OverlayHost, SettingsContext, ToastHost, type Gateway, type PageRef, type SettingsContextValue, type ToastAction} from './kit';
-import {createCreditsRefresh, type SystemAiState} from './model';
+import {useSystemAi} from './hooks';
+import {createCreditsRefresh} from './model';
 import {HomePage} from './pages/HomePage';
 import {AccountPage} from './pages/AccountPage';
 import {RuntimePage} from './pages/RuntimePage';
@@ -38,8 +39,6 @@ const pages = {
   keyboard: KeyboardPage, appAccess: AppAccessPage, appDetail: AppDetailPage, workspaces: WorkspacesPage, workspace: WorkspacePage,
 } as const;
 
-/** How often the shared system state is read while Settings is in front. */
-const pollMs = 3000;
 const toastMs = 3000;
 
 export type SettingsPosition = {stack: PageRef[]; offsets: Map<number, number | 'end'>};
@@ -91,36 +90,15 @@ function SettingsFrame({language, call, device, permissions: givenPermissions, i
   const accountText = useMemo(() => accountTextFor(language), [language]);
   const [stack, setStack] = useState<PageRef[]>(initial.length ? initial : [{name: 'home'}]);
   const [scrollMemory] = useState(() => new Map<number, number | 'end'>(offsets));
-  const [system, setSystem] = useState<SystemAiState | null>(null);
-  const [systemFailed, setSystemFailed] = useState(false);
+  const {system, systemFailed, refreshSystem, retrySystem, showSystem, foreground} = useSystemAi(call);
   const [refreshCredits] = useState(createCreditsRefresh);
   const [loadingCredits, setLoadingCredits] = useState(false);
   const [toastState, setToastState] = useState<{message: string; tone: ToastTone; action?: ToastAction; id: number} | null>(null);
-  const reading = useRef(false);
-  const foreground = useRef(AppState.currentState !== 'background' && AppState.currentState !== 'inactive');
   const mounted = useRef(true);
-
-  const refreshSystem = useCallback(() => {
-    if (!foreground.current || reading.current) return;
-    reading.current = true;
-    void call<SystemAiState>('readSystemAi').then(next => {
-      if (!mounted.current) return;
-      setSystem(next);
-      setSystemFailed(false);
-    }, () => { if (mounted.current) setSystemFailed(true); }).finally(() => { reading.current = false; });
-  }, [call]);
-
   useEffect(() => {
     mounted.current = true;
-    // Polls the native system AI state (external system); state is set only once the read resolves.
-    refreshSystem();
-    const timer = setInterval(refreshSystem, pollMs);
-    const subscription = AppState.addEventListener('change', state => {
-      foreground.current = state === 'active';
-      if (foreground.current) refreshSystem();
-    });
-    return () => { mounted.current = false; clearInterval(timer); subscription.remove(); };
-  }, [refreshSystem]);
+    return () => { mounted.current = false; };
+  }, []);
 
   useEffect(() => {
     if (!toastState) return;
@@ -146,7 +124,7 @@ function SettingsFrame({language, call, device, permissions: givenPermissions, i
         }
       }
     });
-  }, [call, focused, preview, refreshCredits, refreshSystem, system, top.name]);
+  }, [call, focused, foreground, preview, refreshCredits, refreshSystem, system, top.name]);
 
   const back = useCallback(() => {
     if (stack.length > 1) { setStack(stack.slice(0, -1)); return; }
@@ -160,7 +138,7 @@ function SettingsFrame({language, call, device, permissions: givenPermissions, i
   }, [back, focused]);
 
   const value = useMemo<SettingsContextValue>(() => ({
-    language, t, accountText, call, device, permissions, system, systemFailed, refreshSystem, loadingCredits, preview, back,
+    language, t, accountText, call, device, permissions, system, systemFailed, refreshSystem, showSystem, loadingCredits, preview, back,
     route: path => route(path, {stack, offsets: new Map(scrollMemory)}),
     depth: stack.length - 1, scrollMemory,
     push: page => setStack(current => {
@@ -169,7 +147,7 @@ function SettingsFrame({language, call, device, permissions: givenPermissions, i
       return [...current, page];
     }),
     toast: (message, tone = 'success', action) => setToastState({message, tone, action, id: Date.now()}),
-  }), [accountText, back, call, device, language, loadingCredits, permissions, preview, refreshSystem, route, scrollMemory, stack, system, systemFailed, t]);
+  }), [accountText, back, call, device, language, loadingCredits, permissions, preview, refreshSystem, route, scrollMemory, showSystem, stack, system, systemFailed, t]);
 
   const Current = pages[top.name] ?? HomePage;
   const ready = (fonts || fontError) && (system || systemFailed);
@@ -182,7 +160,7 @@ function SettingsFrame({language, call, device, permissions: givenPermissions, i
           : <>
             <TakuText variant="label/16-tall">{t('unavailableTitle')}</TakuText>
             <TakuText variant="body/16-24" color="secondary">{t('unavailableBody')}</TakuText>
-            <Button label={t('retry')} hierarchy="secondary" onPress={() => { setSystemFailed(false); refreshSystem(); }} />
+            <Button label={t('retry')} hierarchy="secondary" onPress={retrySystem} />
             <Button label={t('back')} hierarchy="tertiary" onPress={() => onExit(top)} />
           </>}
       </View>}

@@ -1,8 +1,12 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {AppState} from 'react-native';
 import type {AgentAction} from '../native/agent';
-import {useSettings} from './kit';
+import {useSettings, type Gateway} from './kit';
+import type {SystemAiState} from './model';
 import {createReadQueue, type ReadQueue} from './readQueue';
+
+/** How often the shared system state is read while Settings is in front. */
+const systemPollMs = 3000;
 
 /**
  * A gateway read for one page: read on open, again when the app returns to the front and every
@@ -65,4 +69,36 @@ export function useGatewayRead<T>(action: AgentAction, params: Record<string, un
   const show = useCallback((next: T) => { queue.current?.invalidate(); latest.current = next; setValue(next); setFailure(null); }, []);
   /** [error] is why the last read failed, for `failureText`. */
   return {value, failed: failure !== null, error: failure?.error, read, show};
+}
+
+/** `readSystemAi`, which every Settings page shares: read on open, on return to the front and periodically in between. */
+export function useSystemAi(call: Gateway) {
+  const [system, setSystem] = useState<SystemAiState | null>(null);
+  const [systemFailed, setSystemFailed] = useState(false);
+  const foreground = useRef(AppState.currentState !== 'background' && AppState.currentState !== 'inactive');
+  const queue = useRef<ReadQueue | null>(null);
+  const refreshSystem = useCallback(() => { if (foreground.current) void queue.current?.poll(); }, []);
+  /** [refreshSystem] after a failure the user saw, which goes away until this read has ended too. */
+  const retrySystem = useCallback(() => { setSystemFailed(false); refreshSystem(); }, [refreshSystem]);
+  const showSystem = useCallback((written: Partial<SystemAiState>) => {
+    setSystem(current => current && {...current, ...written});
+    void queue.current?.read();
+  }, []);
+
+  useEffect(() => {
+    const reads = createReadQueue<SystemAiState>(() => call<SystemAiState>('readSystemAi'), outcome => {
+      if ('value' in outcome) setSystem(outcome.value);
+      setSystemFailed(!('value' in outcome));
+    });
+    queue.current = reads;
+    // Polls the native system AI state (external system); state is set only once the read resolves.
+    refreshSystem();
+    const timer = setInterval(refreshSystem, systemPollMs);
+    const subscription = AppState.addEventListener('change', state => {
+      foreground.current = state === 'active';
+      refreshSystem();
+    });
+    return () => { reads.invalidate(); clearInterval(timer); subscription.remove(); };
+  }, [call, refreshSystem]);
+  return {system, systemFailed, refreshSystem, retrySystem, showSystem, foreground};
 }

@@ -52,6 +52,8 @@ export interface SettingsContextValue {
   systemFailed: boolean;
   loadingCredits: boolean;
   refreshSystem(): void;
+  /** Shows what a write replied at once, over any older answer still on its way, and reads the rest again. */
+  showSystem(written: Partial<SystemAiState>): void;
   /** True in the web catalog, where there is no gateway and no native credential field. */
   preview: boolean;
   /** The open page's place in the stack, and each place's last scroll offset: Back returns to where the parent was. */
@@ -95,6 +97,7 @@ const errorKeys: Record<string, SettingsTextKey> = {
   MAGPIE_UNAVAILABLE: 'errorGateway',
   JEV_DISABLED: 'jevDisabled',
   JEV_MODEL_REQUIRED: 'jevModelRequired',
+  JEV_IMAGE_MODEL_REQUIRED: 'jevImageModelRequired',
   JEV_MODEL_UNAVAILABLE: 'jevModelUnavailable',
   JEV_TEST_FAILED: 'testJevFailed',
   KEY_NOT_SAVED: 'errorKeyNotSaved',

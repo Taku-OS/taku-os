@@ -11,7 +11,7 @@ await replaceModules(import.meta.url, [
   ['react', moduleUrl(`
     const slot = create => host.slots[host.index++] ??= create();
     const changed = (last, deps) => !last || deps.some((value, index) => !Object.is(value, last[index]));
-    export const useState = value => { const state = slot(() => ({value})); return [state.value, next => { state.value = next; }]; };
+    export const useState = value => { const state = slot(() => ({value})); return [state.value, next => { state.value = typeof next === 'function' ? next(state.value) : next; }]; };
     export const useRef = current => slot(() => ({current}));
     export const useMemo = (create, deps) => {
       const memo = slot(() => ({}));
@@ -28,20 +28,28 @@ await replaceModules(import.meta.url, [
   ['react-native', moduleUrl("export const AppState = {currentState: 'active', addEventListener: () => ({remove() {}})};")],
   ['./kit', moduleUrl('export const useSettings = () => ({call: host.call});')],
 ]);
-const {useGatewayRead} = await import('./hooks.ts');
+const {useGatewayRead, useSystemAi} = await import('./hooks.ts');
 
+const runEffects = () => { for (const run of host.effects.splice(0)) run(); };
 function useJevRead() {
   host.index = 0;
   const read = useGatewayRead('manageSystemAi', {operation: 'readJev'});
-  for (const run of host.effects.splice(0)) run();
+  runEffects();
   return read;
 }
+function useSystem() {
+  host.index = 0;
+  const shared = useSystemAi(host.call);
+  runEffects();
+  return shared;
+}
+const unmount = () => { for (const slot of host.slots.splice(0)) slot.cleanup?.(); };
 
 test('a failed read keeps its error until an answer comes', async context => {
   const problem = Object.assign(new Error('KEY_NOT_SAVED'), {code: 'KEY_NOT_SAVED'});
   let answer = async () => { throw problem; };
   host.call = () => answer();
-  context.after(() => { for (const slot of host.slots) slot.cleanup?.(); });
+  context.after(unmount);
 
   assert.deepEqual([useJevRead().failed, useJevRead().error], [false, undefined]);
   await new Promise(setImmediate);
@@ -59,4 +67,33 @@ test('a failed read keeps its error until an answer comes', async context => {
   assert.deepEqual([useJevRead().value, useJevRead().error], [{enabled: true}, problem]);
   read.show({enabled: false});
   assert.deepEqual([useJevRead().value, useJevRead().failed], [{enabled: false}, false]);
+});
+
+test('what a write replied outlives an older system answer still on its way', async context => {
+  const answers = [];
+  host.call = () => new Promise((resolve, reject) => { answers.push({resolve, reject}); });
+  context.after(unmount);
+
+  useSystem();
+  answers.shift().resolve({jevEnabled: false, bindings: {}});
+  await new Promise(setImmediate);
+  assert.equal(useSystem().system.jevEnabled, false);
+
+  // A periodic read was answered before Jev was switched on, and arrives after the switch replied.
+  useSystem().refreshSystem();
+  useSystem().showSystem({jevEnabled: true});
+  assert.deepEqual(useSystem().system, {jevEnabled: true, bindings: {}});
+  answers.shift().resolve({jevEnabled: false, bindings: {}});
+  await new Promise(setImmediate);
+  assert.equal(useSystem().system.jevEnabled, true);
+
+  // The read that follows brings the rest; one that fails leaves the reply shown.
+  answers.shift().resolve({jevEnabled: true, bindings: {jev: 'group/route-jev'}});
+  await new Promise(setImmediate);
+  assert.deepEqual(useSystem().system, {jevEnabled: true, bindings: {jev: 'group/route-jev'}});
+  useSystem().showSystem({jevEnabled: false});
+  answers.shift().reject(new Error('RUNTIME_UNAVAILABLE'));
+  await new Promise(setImmediate);
+  assert.deepEqual([useSystem().system.jevEnabled, useSystem().systemFailed], [false, true]);
+  assert.equal(answers.length, 0);
 });
