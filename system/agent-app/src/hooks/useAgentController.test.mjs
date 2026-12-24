@@ -583,6 +583,30 @@ test('a refusal before reservation reports not sent whatever its code and keeps 
   assert.notEqual(runtime.calls[0].requestId, runtime.calls[1].requestId);
 });
 
+for (const [name, second] of [['edited', 'Check the screen again'], ['unchanged', 'Check the screen']]) {
+  test(`a chat whose runtime was installed after a failed start answers the ${name} message and takes the next one`, async t => {
+    reset(t); runtime.target = null;
+    const gateway = runtime.callAgent;
+    let installed = false, failed = null;
+    runtime.receipt = async args => ({...accepted(args), taskId: String(runtime.calls.length)});
+    runtime.callAgent = async (action, params = {}) => {
+      const result = await gateway(action, params);
+      // The gateway accepts the first message; its task then ends without a native turn.
+      if (action === 'composer/submit' && !installed) failed = runtime.completed.pop();
+      return action === 'readSession' && failed && !runtime.completed.length ? {...result, request: {prompt: failed.text},
+        task: {id: '1', state: 'failed', published: true, turnStarted: false, message: 'Not installed.', messageCode: 'RUNTIME_NOT_INSTALLED'}} : result;
+    };
+    const host = mount(); await flush(host);
+    await send(host, 'Check the screen');
+    assert.equal(host.result.session.taskFailure.messageCode, 'RUNTIME_NOT_INSTALLED');
+    installed = true;
+    await send(host, second);
+    await send(host, 'And the next one');
+    assert.deepEqual(runtime.calls.map(call => call.text), ['Check the screen', second, 'And the next one']);
+    assert.equal(host.result.error, '');
+  });
+}
+
 test('a transport failure before reservation stays unconfirmed and retry resubmits the same request', async t => {
   reset(t); runtime.target = null;
   const {AgentGatewayError} = await import('../native/agent');

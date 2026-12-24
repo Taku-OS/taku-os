@@ -1,4 +1,5 @@
 import type {MessageBlock, MessageQuote, SessionView} from './session.ts';
+import {isRuntimeStartFailure} from './taskMessage.ts';
 
 export const FIRST_RESPONSE_TIMEOUT_MS = 60_000;
 export type ResponseErrorKey = 'replyTimeout' | 'replyFailed';
@@ -13,6 +14,7 @@ export interface OptimisticSubmission {
   baselineTurnIds: string[];
   state: 'sending' | 'accepted' | 'failed' | 'timedOut' | 'settled' | 'stopped';
   correlationPending?: boolean;
+  /** Its text never reached a runtime, so no native record or reply can belong to it. */
   nonDeliverable?: boolean;
   taskId?: string;
   turnId?: string;
@@ -49,8 +51,18 @@ export function acceptOptimisticReceipt(request: OptimisticSubmission, receipt: 
     ...(fallback ? {action: 'sendMessage' as const, expectedTurnId: undefined} : {}), error: undefined, errorCode: undefined, errorKey: undefined};
 }
 
+const sameSubmission = (next: OptimisticSubmission, request: OptimisticSubmission) =>
+  Object.keys(next).every(key => next[key as keyof OptimisticSubmission] === request[key as keyof OptimisticSubmission]);
+
 /** Correlate only this request's new native records; receipts remain the delivery authority. */
 export function reconcileOptimisticSubmission(request: OptimisticSubmission, session: SessionView | null, now = Date.now()): OptimisticSubmission {
+  const failure = session?.id === request.threadId && request.taskId && session.taskFailure?.taskId === request.taskId ? session.taskFailure : null;
+  // Before the nonDeliverable check: retrying an unsettled receipt of this task must fail again, not wait for a reply.
+  if (failure && !failure.turnStarted && isRuntimeStartFailure(failure.messageCode)) {
+    const undelivered: OptimisticSubmission = {...request, state: 'failed', nonDeliverable: true,
+      error: failure.message, errorCode: failure.messageCode, errorKey: 'replyFailed'};
+    return sameSubmission(undelivered, request) ? request : undelivered;
+  }
   if (request.nonDeliverable) return (request.state === 'sending' || request.state === 'accepted')
     && now - request.startedAt >= FIRST_RESPONSE_TIMEOUT_MS
     ? {...request, state: 'timedOut', errorKey: 'replyTimeout'} : request;
@@ -92,7 +104,7 @@ export function reconcileOptimisticSubmission(request: OptimisticSubmission, ses
   } else if ((request.state === 'sending' || request.state === 'accepted') && now - request.startedAt >= FIRST_RESPONSE_TIMEOUT_MS) {
     next = {...next, state: 'timedOut', errorKey: 'replyTimeout'};
   }
-  return Object.keys(next).every(key => next[key as keyof OptimisticSubmission] === request[key as keyof OptimisticSubmission]) ? request : next;
+  return sameSubmission(next, request) ? request : next;
 }
 
 /** Reopening an accepted queued task uses the gateway's thread-scoped prompt, never demo data. */
