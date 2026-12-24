@@ -891,22 +891,56 @@ public final class NotebookStore {
         return known != null ? known : catalog.getList(INBOX_ID);
     }
 
+    void startTransfer() {
+        NotebookTransfer.start(context, directory, false);
+    }
+
+    public JSONObject transferStatus(boolean retry) throws JSONException {
+        var state = NotebookTransfer.start(context, directory, retry);
+        return new JSONObject().put("state", state.state()).put("error", state.error());
+    }
+
+    static void validateTransfer(File directory) throws IOException {
+        NotebookCatalog catalog = NotebookCatalog.open(directory, db -> importLegacyEntries(directory, db));
+        try {
+            catalog.requireOriginals(directory);
+        } finally {
+            catalog.close();
+        }
+    }
+
+    // Called by the sole transfer worker before publishing "complete". Expensive
+    // folder recovery must not serialize provider reads behind STORE_LOCK.
+    void openTransferredCatalog() throws IOException {
+        NotebookCatalog opened = openCatalog();
+        synchronized (STORE_LOCK) {
+            sharedCatalog = opened;
+            catalogDirectory = directory;
+        }
+    }
+
+    private NotebookCatalog openCatalog() throws IOException {
+        Files.createDirectories(directory.toPath());
+        NotebookCatalog opened = NotebookCatalog.open(directory, db -> importLegacyEntries(directory, db));
+        try {
+            recoverFolders(opened);
+            return opened;
+        } catch (RuntimeException failure) {
+            opened.close();
+            throw failure;
+        }
+    }
+
     private <T> T withCatalog(CatalogWork<T> work) throws IOException {
+        var state = NotebookTransfer.start(context, directory, false);
+        if (state.state().equals("pending")) throw new IOException("NOTEBOOK_TRANSFER_PENDING");
+        if (state.state().equals("failed")) throw new IOException(state.error());
         synchronized (STORE_LOCK) {
             try {
                 if (!directory.equals(catalogDirectory)) {
-                    NotebookTransfer.prepare(context,directory);
-                    Files.createDirectories(directory.toPath());
-                    NotebookCatalog opened = NotebookCatalog.open(directory, this::importLegacyEntries);
+                    // Standalone legacy fixture only. Memory opens on the worker.
                     if (sharedCatalog != null) sharedCatalog.close();
-                    try {
-                        recoverFolders(opened);
-                        NotebookTransfer.finish(context,directory);
-                    } catch (IOException | RuntimeException failure) {
-                        opened.close();
-                        throw failure;
-                    }
-                    sharedCatalog = opened;
+                    sharedCatalog = openCatalog();
                     catalogDirectory = directory;
                 }
                 return work.run(sharedCatalog);
@@ -916,7 +950,7 @@ public final class NotebookStore {
         }
     }
 
-    private void importLegacyEntries(NotebookCatalog catalog) throws IOException {
+    private static void importLegacyEntries(File directory, NotebookCatalog catalog) throws IOException {
         File[] folders = directory.listFiles(file -> file.isDirectory() && validId(file.getName()));
         if (folders == null) throw new IOException("NOTEBOOK_UNAVAILABLE");
         Arrays.sort(folders, Comparator.comparing(File::getName));

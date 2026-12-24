@@ -70,6 +70,7 @@
     "SYSTEM_EXT/etc/default-permissions/taku-assistant.xml",
     "SYSTEM_EXT/app/TakuClock/TakuClock.apk",
     "SYSTEM_EXT/app/TakuMusic/TakuMusic.apk",
+    "SYSTEM_EXT/app/TakuNotebook/TakuNotebook.apk",
     "SYSTEM_EXT/priv-app/TakuMemory/TakuMemory.apk",
     "SYSTEM_EXT/etc/default-permissions/taku-memory.xml"
   ],
@@ -133,6 +134,7 @@
     "TakuGodMode",
     "TakuAudioEngine",
     "TakuMemory",
+    "TakuNotebook",
     "TakuSurfaces",
     "TakuArrival",
     "TakuClock",

@@ -66,6 +66,20 @@ final class NotebookCatalog {
         }
     }
 
+    void requireOriginals(File directory) throws IOException {
+        try (Cursor rows = database.rawQuery(
+                "SELECT id,size_bytes FROM entries WHERE mime_type LIKE 'image/%' OR kind='screenshot'", null)) {
+            while (rows.moveToNext()) {
+                String id = rows.getString(0);
+                long bytes = rows.getLong(1);
+                if (!NotebookStore.validId(id)) throw new IOException("NOTEBOOK_INVALID_IMAGE_ID");
+                File original = new File(new File(directory, id), "original");
+                if (!original.isFile() || bytes <= 0 || original.length() != bytes)
+                    throw new IOException("NOTEBOOK_ORIGINAL_INCOMPLETE");
+            }
+        }
+    }
+
     private void initialize(Importer importer) throws IOException {
         int version = database.getVersion();
         if (version == VERSION) return;
