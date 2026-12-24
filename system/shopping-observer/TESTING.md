@@ -2,7 +2,7 @@
 
 Run `bash system/shopping-observer/test-host.sh` and `bash system/shopping-observer/build.sh` from the repository root. Scripts produce only ignored build/test artifacts and perform no device installation or model call. The production `main` SDK sources are the compile input; no older generated SDK JAR is used.
 
-The LIVE suite, Pixel compatibility suite, and `bash system/proactivity/test-prompts.sh` are manual checks, not CI jobs.
+The LIVE and Pixel host suites run in the assistant-proactive-events CI job. Device checks below remain separate.
 
 Runtime checks must name an isolated emulator/device with `adb -s`. Installation, granting notification permission, enabling accessibility, and cloud generation are separate operations. A source build or a host fixture is not proof of a real TikTok/Lucy round trip.
 
@@ -14,8 +14,17 @@ Runtime checks must name an isolated emulator/device with `adb -s`. Installation
 4. Ordinary app calls must receive permission denied even after explicit `taku.control` and `taku.root` approval. Shell/self/platform-signed callers remain direct. Global LIVE state has no per-UID ownership model.
 5. Invalid `redeem` calls, including from shell, must return only `invalid_admission` without revealing reference/prompt/ticket.
 
-6. With all three switches on, upgrade a signed 39 or 40 installation in place to 41 with Proactivity 11. Confirm the new registration awaits approval and the old approval cannot publish. Before and after approval, check that the GUI and `status` both show `enabled` and `classification` on and `vision` off. With a simulated image model, verify that a visible card without a readable title causes no image request until an explicit opt-in. Repeat step 2. Grant and revoke each app's notifications separately in the isolated environment. Compare the setup page, `progressNotifications` and Proactivity `inspect`. Outside a room, `reminderState=not_connected` is normal.
+6. Upgrade the observer with a matching platform-signed Assistant and Taku Agent. Remove the standalone Proactivity APK from the test image. Confirm legacy approval does not grant the `live_tryon` source. Open Allow try-on reminders and verify `taku-agent://proactive-events?source=live_tryon`, bilingual disclosure and explicit grant. Compare the switch with `events/list` and `events/status.liveTryOn`; toggle through each surface and confirm the other reflects it. Test quiet hours, disable, delete, revoke/regrant while a card is visible, stale/replayed accept, 60-second expiry and restart cooldown. App or invitation-channel disabled must prevent classification and publication. Confirm Try on / Not now / swipe callbacks and that no TaskBroker model job is created. Check observation/classification/vision remain unchanged, and no image classification occurs without its separate consent. Outside a room, `reminderState=not_connected` is normal.
 7. On an isolated Android guest use a signed observer fixture with no capture handler to emit a synthetic garment event. Check that only Try on produces `accepted/choice/accept`. After the cooldown, Not now must produce `dismissed/choice/cancel`. A stock emulator tests Android callbacks only.
+
+## UI-only device checks without a paid session
+
+Use a separate test application with a local image and no capture, model client, camera, or handoff implementation. Publish the normal production choice and progress components through SystemUI. Put the local image in a separate foreground activity belonging to a different package so that SystemUI does not suppress the publisher's island. Never issue an actual `tryOn` or `retry` command for this review.
+
+1. Compare the settings page before and after a same-signer update. Check DayNight, the three independent switches and the five setup rows. Use an isolated settings instance to check both disclosures without changing existing approvals. Decline, reopen, and verify no permission was enabled.
+2. Check the actual compact label, expand, and tap the card body. The sample should remain visible. Only explicit buttons dispatch actions. Inspect `adb -s <device> shell cmd statusbar island state` for the available actions, primary action, and deadline.
+3. Inject unclear and timed-out results. From Select outfit, press a point inside the image, cancel a dragged gesture, then release a valid tap and inspect the selected-top progress. During cleanup and during room verification check that no retry runs automatically. Retry should update the same notification. Verify Cancel and swiping the Close-only notification both remove the current state.
+4. Report which screens used local callbacks and which ran in the installed app. Exclude unrelated notifications from shared evidence. A simulated result cannot establish real room continuity, ticket redemption, or a decoded camera frame.
 
 ## Named real LIVE integration (explicit cloud authorization required)
 

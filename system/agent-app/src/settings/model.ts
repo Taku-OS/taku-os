@@ -1,0 +1,489 @@
+/**
+ * Settings data as the system gateway reports it, and the pure rules the pages show it by. No
+ * React here, so `model.test.mjs` covers them on the host.
+ */
+import type {SettingsText} from '../i18n/settings';
+import {hasSettingsText} from '../i18n/settings';
+import type {PageRef} from './kit';
+
+export type SystemAiModel = {id: string; name: string; kind?: string; textInput?: boolean; imageInput?: boolean};
+export type ModelGroup = {id: string; name?: string; members: string[]};
+export type UsageRecord = {consumer: string; model: string; at: number; elapsedMs: number; status: string; code?: string};
+export type TakuAccountSummary = {
+  authState: string;
+  email?: string | null;
+  providerRegistered?: boolean;
+  transientOffline?: boolean;
+  creditsBalance?: number | null;
+  creditsUpdatedAt?: number;
+  relayGeneration?: string | null;
+};
+
+/** Match OnboardingRules.isNameSet: Memory uses 我 for an unset name. */
+export function preferredName(userName?: string | null): string {
+  const name = userName?.trim() ?? '';
+  return name === '我' ? '' : name;
+}
+
+/** The native balance is memory-only. Don't turn the three-second Settings poll into a network poll. */
+export function createCreditsRefresh() {
+  let last: {session: string; at: number} | undefined;
+  let pending = false;
+  return (account: TakuAccountSummary | undefined, now: number, refresh: () => Promise<void>) => {
+    if (pending || account?.authState !== 'signed_in') return;
+    const updated = account.creditsUpdatedAt ?? 0;
+    if (typeof account.creditsBalance === 'number' && updated > 0 && now >= updated && now - updated < 300_000) return;
+    const session = account.relayGeneration ?? account.email ?? '';
+    if (last?.session === session && now >= last.at && now - last.at < 60_000) return;
+    last = {session, at: now};
+    pending = true;
+    return refresh().finally(() => { pending = false; });
+  };
+}
+
+/** An account read may predate an automatic refresh. Never borrow a balance from another session. */
+export function latestCredits(account: TakuAccountSummary, shared?: TakuAccountSummary): TakuAccountSummary {
+  if (shared?.authState === 'signed_in' && account.authState === 'signed_in'
+    && shared.relayGeneration === account.relayGeneration && shared.email === account.email
+    && (shared.relayGeneration || shared.email) && (shared.creditsUpdatedAt ?? 0) > (account.creditsUpdatedAt ?? 0)) return shared;
+  return account;
+}
+
+/** `readSystemAi`. */
+export type SystemAiState = {
+  enabled: boolean;
+  assistScreenshotsEnabled: boolean;
+  assistantMode: string;
+  jevEnabled: boolean;
+  models: SystemAiModel[];
+  groups: ModelGroup[];
+  bindings: Record<string, string>;
+  assistantModel: string;
+  connected: boolean;
+  apps: {id: string; name: string; enabled: boolean}[];
+  usage: UsageRecord[];
+  audioAvailable: boolean;
+  providers: {name: string; configured: boolean}[];
+  takuAccount?: TakuAccountSummary;
+};
+
+/** `manageSystemAi readConnection`: the main assistant's model service while Codex runs it. */
+export type Connection = {mode: string; model: string; models: SystemAiModel[]; running: boolean; message: string; version: string; defaultModel?: string};
+
+/** composer/options/read for a new conversation, including the runtime's resolved fallback. */
+export type AssistantCatalog = {
+  /** The saved choices; `model` is the one `setAssistantModel` saved, null when following the default. */
+  options?: {model?: string | null};
+  effective: {model: string | null};
+  models: {model: string; displayName?: string; isDefault?: boolean}[];
+};
+
+export function chatGptChoices(catalog: AssistantCatalog | null) {
+  if (!catalog) return [];
+  const saved = !!catalog.options?.model;
+  return catalog.models.map(item => {
+    const selected = item.model === catalog.effective.model;
+    return {
+      key: item.model,
+      label: item.displayName || item.model,
+      selected,
+      // Selecting the default model again restores automatic selection.
+      override: item.isDefault ? '' : item.model,
+      // The default is checked while a saved choice still pins it (the saved model became the default,
+      // or a stale one fell back to it): a tap on it clears that choice.
+      reselect: selected && !!item.isDefault && saved,
+    };
+  });
+}
+
+/** Whether a tap on a model row does anything: an unselected model, a sign-in, or clearing a pinned default. */
+export function choicePressable(choice: {selected: boolean; signIn?: boolean; reselect?: boolean}) {
+  return !!choice.signIn || !choice.selected || !!choice.reselect;
+}
+
+/**
+ * The active runtime, once `runtime/list` has been read and lists it; null while loading, after a
+ * failed read, or when the list names an active runtime it does not contain. Model choices are
+ * written for this runtime, so none are offered without it.
+ */
+export function activeRuntime(list: RuntimeList | null) {
+  return list?.runtimes.find(runtime => runtime.id === list.active) ?? null;
+}
+
+/** `runtime/list`, one runtime. */
+export type RuntimeAccount = {
+  id?: string;
+  provider?: string;
+  connectionMode?: string;
+  authMode?: string;
+  authKind?: string;
+  configured?: boolean;
+  magpieModel?: string;
+  magpieOnly?: boolean;
+  keyMasked?: string;
+  baseUrl?: string;
+  supportsSubscription?: boolean;
+  subscriptionLabel?: string;
+  subscription?: {supported?: boolean; connected?: boolean; phase?: string; plan?: string; code?: string; url?: string};
+};
+export type AgentRuntime = {
+  id: string;
+  name: string;
+  transport?: string;
+  command?: string;
+  endpoint?: string;
+  useMagpie?: boolean;
+  builtIn?: boolean;
+  installed?: boolean;
+  running?: boolean;
+  ready?: boolean;
+  version?: string;
+  hasToken?: boolean;
+  capabilities?: Record<string, boolean>;
+  account?: RuntimeAccount;
+  download?: {
+    state: string;
+    totalBytes: number;
+    downloadedBytes: number;
+    remainingBytes: number;
+    costConfirmed?: boolean;
+    error?: string;
+    busy: boolean;
+  };
+};
+export type RuntimeList = {active: string; runtimes: AgentRuntime[]};
+
+export const CODEX = 'codex';
+
+// Older system images include the acronym in the built-in runtime's display name.
+export function runtimeName({id, name}: {id: string; name?: string}): string {
+  if (id === 'dsh' && (!name || name === 'DeepSeek Harness (DSH)')) return 'DeepSeek Harness';
+  if (id === CODEX && !name) return 'Codex';
+  return name || id;
+}
+
+/** Only offer a transfer once the broker has checked shared files and quoted its cost. */
+export function runtimeDownload(runtime: AgentRuntime, active: boolean, t: SettingsText) {
+  const d = runtime.download;
+  if (!d || runtime.id === CODEX) return null;
+  const size = (bytes: number) => Math.ceil(bytes / 1_000_000) + ' MB';
+  const remaining = size(d.remainingBytes);
+  const cost = d.remainingBytes ? t('rtCost', {size: remaining}) : t('rtCached');
+  const checking = d.state === 'checking' || (d.state !== 'unavailable' && d.state !== 'installed' &&
+    (d.costConfirmed !== true || !Number.isSafeInteger(d.remainingBytes) || d.remainingBytes < 0));
+  const transferring = d.state === 'downloading';
+  const pending = checking || transferring || d.busy || d.state === 'pausing' || d.state === 'removing';
+  const idle = !pending && ['available', 'paused', 'failed'].includes(d.state);
+  const summary = () => {
+    switch (d.state) {
+      case 'downloading': return d.remainingBytes === 0 ? t('rtVerifying')
+        : t('rtProgress', {done: size(d.downloadedBytes), total: size(d.totalBytes)});
+      case 'pausing': return t('rtPausing');
+      case 'removing': return t('rtRemoving');
+      case 'unavailable': return t(d.error === 'RUNTIME_UNAVAILABLE' ? 'rtOffline' : 'rtUnavailable');
+      case 'installed': return '';
+      default:
+        if (checking) return t('rtChecking');
+        if (d.busy) return t('rtBusy');
+        if (d.state === 'paused') return t('rtPaused', {size: remaining});
+        return cost;
+    }
+  };
+  return {
+    summary: summary(), cost, poll: pending && d.state !== 'unavailable',
+    pause: transferring && !checking && d.remainingBytes > 0,
+    install: idle && !runtime.installed ? t(d.state === 'paused' ? 'rtResume' : d.state === 'failed'
+      ? 'retry' : d.remainingBytes ? 'rtDownload' : 'rtInstall') : null,
+    remove: (idle || (!pending && d.state === 'installed')) && !active && (runtime.installed || d.state === 'paused' || d.state === 'failed'),
+    fallback: active && !runtime.installed && !pending,
+  };
+}
+
+// A confirmation belongs to the quoted transfer. Re-read before submitting it.
+export function acceptsRuntimeQuote(quoted: AgentRuntime, current: AgentRuntime, t: SettingsText): boolean {
+  return current.id === quoted.id && !!current.download && !!quoted.download &&
+    !!runtimeDownload(current, false, t)?.install && !!runtimeDownload(quoted, false, t)?.install &&
+    current.download.remainingBytes <= quoted.download.remainingBytes;
+}
+
+export const chatGptAccountPage: PageRef = {name: 'runtime', params: {id: CODEX}};
+
+/** The model-group features the Models page lists. The main assistant and Jev have their own rows. */
+export const featureScenes = ['ime.vision', 'screen', 'memory.text', 'org.agentos.assistant.text'] as const;
+export const builtInScenes = ['assistant', 'ime.vision', 'screen', 'memory.text', 'jev', 'org.agentos.assistant.text'];
+
+export function sceneName(scene: string, t: SettingsText): string | undefined {
+  const key = `scene.${scene}`;
+  return hasSettingsText(key) ? t(key) : undefined;
+}
+
+/** A group's name for people: built-in names, else its own unless it is an ID or a migrated route. */
+export function groupName(group: ModelGroup, t: SettingsText): string {
+  const key = `group.${group.id}`;
+  if (hasSettingsText(key)) return t(key);
+  const name = group.name?.trim();
+  if (!name || name === group.id || name.includes('/') || name.startsWith('原有路由') || name.startsWith('Legacy route') || /^route[-/]/.test(name))
+    return t('customGroup');
+  return name;
+}
+
+/** A model's name for people: the catalog's, else the last path part of its ID, capitalized. */
+export function modelName(id: string, models: SystemAiModel[], t: SettingsText): string {
+  const name = models.find(model => model.id === id)?.name;
+  if (name && name !== id && !name.includes('/')) return name;
+  const last = id.split('/').pop() || '';
+  if (!last || /^(local|model)$/i.test(last)) return t('unnamedModel');
+  return last.replace(/[-_]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase()).replace(/\bGpt\b/g, 'GPT');
+}
+
+export function boundGroup(state: Pick<SystemAiState, 'bindings' | 'groups'>, scene: string): ModelGroup | undefined {
+  const id = state.bindings[scene]?.replace(/^group\//, '');
+  return state.groups.find(group => group.id === id);
+}
+
+/** Whether [group] can serve [scene], by the capabilities its catalog entry reports. */
+export function compatible(scene: string, group: ModelGroup, models: SystemAiModel[]): boolean {
+  const model = models.find(item => item.id === `group/${group.id}`);
+  if (!model) return false;
+  const decision = model.kind === 'decision';
+  if (scene === 'jev') return decision && !!model.textInput;
+  if (scene === 'memory.text') return !!model.textInput;
+  if (decision) return false;
+  return !!(scene === 'ime.vision' || scene === 'screen' ? model.imageInput : model.textInput);
+}
+
+export type BindingView = {value: string; unavailable: boolean};
+
+export function bindingView(state: Pick<SystemAiState, 'bindings' | 'groups'>, scene: string, t: SettingsText): BindingView {
+  if (!state.bindings[scene]) return {value: t('noModelGroup'), unavailable: false};
+  const group = boundGroup(state, scene);
+  return group ? {value: groupName(group, t), unavailable: false} : {value: t('groupUnavailable'), unavailable: true};
+}
+
+/** A group's members in order, by name, for a select row's note. */
+export function membersLine(group: ModelGroup, models: SystemAiModel[], t: SettingsText): string {
+  return group.members?.length ? group.members.map(id => modelName(id, models, t)).join(' → ') : t('noModels');
+}
+
+export type RuntimeStatus = {label: string; tone: 'active' | 'idle' | 'error'; signingIn: boolean; connected: boolean};
+
+const signingInPhases = ['starting', 'pending', 'verifying'];
+
+/** The bundled adapter accepts automatic routing and a restricted model ID alphabet. */
+export function runtimeMagpieModels(account: RuntimeAccount, models: SystemAiModel[], t: SettingsText) {
+  if (!account.magpieOnly) return models;
+  const valid = (id: string) => /^[A-Za-z0-9._/-]{1,160}$/.test(id);
+  const choices = models.filter(model => valid(model.id));
+  const saved = account.magpieModel;
+  if (account.configured && saved && valid(saved) && !choices.some(model => model.id === saved)) {
+    choices.unshift({id: saved, name: saved});
+  }
+  return [{id: '', name: t('rtMagpieAuto')}, ...choices];
+}
+
+export function magpieAccountParams(account: RuntimeAccount, id: string, magpieModel: string) {
+  return {id, connectionMode: 'magpie', authKind: 'none', magpieModel, baseUrl: account.magpieOnly ? '' : account.baseUrl ?? ''};
+}
+
+/** How a runtime is connected, for its row in Account. */
+export function runtimeStatus(runtime: AgentRuntime, t: SettingsText): RuntimeStatus {
+  const account = runtime.account ?? {};
+  const subscription = account.subscription ?? {};
+  const signingIn = !account.magpieOnly && signingInPhases.includes(subscription.phase ?? '');
+  if (signingIn) return {label: t('runtimeSigningIn'), tone: 'idle', signingIn, connected: false};
+  if (!runtime.installed && runtime.id !== CODEX) return {label: t('runtimeNotInstalled'), tone: 'idle', signingIn, connected: false};
+  if (account.magpieOnly && !account.configured) return {label: t('rtSetupMagpie'), tone: 'error', signingIn, connected: false};
+  if (account.connectionMode === 'magpie') return {label: t('runtimeViaMagpie'), tone: 'active', signingIn, connected: true};
+  if (subscription.connected) {
+    const plan = planName(subscription.plan ?? '');
+    return {label: plan ? t('runtimeSignedInPlan', {plan}) : t('runtimeSignedIn'), tone: 'active', signingIn, connected: true};
+  }
+  if (account.authKind === 'api_key' && account.configured) return {label: t('runtimeApiKey'), tone: 'active', signingIn, connected: true};
+  return {label: t('runtimeNotConnected'), tone: 'idle', signingIn, connected: false};
+}
+
+/**
+ * Account and the runtime picker share one decision. Opening a missing runtime must never
+ * activate it. Custom bridges keep their own endpoint setup, independent of provider logins.
+ */
+export function runtimeEntry(runtime: AgentRuntime, active: boolean, t: SettingsText) {
+  const status = runtimeStatus(runtime, t);
+  const files = runtimeDownload(runtime, active, t);
+  const missing = runtime.id !== CODEX && !runtime.installed;
+  const bridge = runtime.builtIn === false && !runtime.account?.magpieOnly;
+  const setup = runtime.id !== CODEX && !bridge && !status.connected;
+  const state = runtime.download?.state;
+  const unavailable = missing && (!files || state === 'unavailable' || state === 'installed');
+  const target: 'bridge' | 'runtime' | 'select' = missing && bridge ? 'bridge' : missing || setup ? 'runtime' : 'select';
+  const download = !!files?.install && !unavailable;
+  let label = status.label;
+  if (missing) {
+    if (bridge) label = t('runtimeNotInstalled');
+    else if (unavailable) label = t('rtUnavailableShort');
+    else if (files?.install) label = files.install;
+    else if (runtime.download?.state === 'downloading' && files?.pause) {
+      const {totalBytes, downloadedBytes} = runtime.download;
+      label = totalBytes > 0 ? Math.floor(downloadedBytes * 100 / totalBytes) + '%' : t('rtDownload');
+    } else label = t('rtPending');
+  }
+  const note = missing ? (bridge || unavailable ? label : files?.install ? files.install + ' · ' + files.cost : files?.summary)
+    : setup ? (status.signingIn || runtime.account?.magpieOnly ? status.label : t('rtSetup')) : undefined;
+  const tone: RuntimeStatus['tone'] = missing ? (state === 'failed' ? 'error' : 'idle') : status.tone;
+  return {target, note, download, poll: !!files?.poll || (!missing && status.signingIn), status: {label, tone}};
+}
+
+export const planName = (plan: string) => plan ? plan.charAt(0).toUpperCase() + plan.slice(1) : '';
+
+/** The direct option of a runtime other than Codex: which credential it would use, if any. */
+export function directCredential(runtime: AgentRuntime): 'subscription' | 'api_key' | null {
+  const account = runtime.account ?? {};
+  if (account.magpieOnly) return null;
+  if (account.keyMasked && (account.authKind === 'api_key' || !account.subscription?.connected)) return 'api_key';
+  if (account.subscription?.connected) return 'subscription';
+  if (account.keyMasked) return 'api_key';
+  return null;
+}
+
+/** Only the trusted sign-in hosts open from Settings; anything else is shown as unavailable. */
+export function officialPage(url: string | undefined, hosts: string[]): string | null {
+  if (!url) return null;
+  const match = /^https:\/\/([^/?#@]+)(?:[/?#]|$)/.exec(url);
+  return match && hosts.includes(match[1].toLowerCase()) ? url : null;
+}
+
+export type Metric = {key: string; label: string; value: string | number | boolean};
+export type Limits = {limits?: Metric[]; usage?: Metric[]; limitsError?: string; usageError?: string};
+export type LimitWindow = {id: string; minutes: number | null; usedPercent: number | null; resetsAt: number | null; name: string};
+
+/**
+ * The rate-limit windows in `readLimits`: metrics share a path such as `rateLimits.primary`, with
+ * `usedPercent`, `windowDurationMins` and `resetsAt` beside each other. Windows are named by their
+ * length, never by `primary` / `secondary`, which do not say how long they are.
+ */
+export function limitWindows(limits: Metric[] | undefined): LimitWindow[] {
+  const windows = new Map<string, LimitWindow>();
+  for (const metric of limits ?? []) {
+    if (!['usedPercent', 'windowDurationMins', 'resetsAt', 'limitName'].includes(metric.key)) continue;
+    const dot = metric.label.lastIndexOf('.');
+    const id = dot < 0 ? '' : metric.label.slice(0, dot);
+    const window = windows.get(id) ?? {id, minutes: null, usedPercent: null, resetsAt: null, name: ''};
+    if (metric.key === 'usedPercent' && typeof metric.value === 'number') window.usedPercent = metric.value;
+    if (metric.key === 'windowDurationMins' && typeof metric.value === 'number') window.minutes = metric.value;
+    if (metric.key === 'resetsAt' && typeof metric.value === 'number') window.resetsAt = metric.value;
+    if (metric.key === 'limitName' && typeof metric.value === 'string') window.name = metric.value;
+    windows.set(id, window);
+  }
+  return [...windows.values()].filter(window => window.usedPercent !== null)
+    .sort((a, b) => (a.minutes ?? Infinity) - (b.minutes ?? Infinity));
+}
+
+export function windowLabel(window: LimitWindow, t: SettingsText): string {
+  const minutes = window.minutes;
+  if (minutes === null) return window.name || t('groupLimits');
+  if (minutes === 7 * 24 * 60) return t('weeklyLimit');
+  if (minutes === 24 * 60) return t('dailyLimit');
+  const duration = minutes % (24 * 60) === 0 ? t('days', {n: minutes / (24 * 60)})
+    : minutes % 60 === 0 ? t('hours', {n: minutes / 60}) : t('minutes', {n: minutes});
+  return t('windowLimit', {duration});
+}
+
+/** Token and cost figures, labelled without the gateway's field paths. */
+export function tokenRows(usage: Metric[] | undefined): {label: string; value: string}[] {
+  const names: Record<string, string> = {
+    totalTokens: 'Total tokens', inputTokens: 'Input tokens', cachedInputTokens: 'Cached input tokens', outputTokens: 'Output tokens',
+    reasoningOutputTokens: 'Reasoning tokens', totalCost: 'Cost', estimatedCostUsd: 'Estimated cost (USD)', costUsd: 'Cost (USD)',
+    requestCount: 'Requests', count: 'Count', balance: 'Balance',
+  };
+  return (usage ?? []).filter(metric => names[metric.key]).map(metric => {
+    const scope = metric.label.split('.').slice(0, -1).filter(part => !/^(usage|data|totals?)$/i.test(part)).join(' · ');
+    const label = scope ? `${names[metric.key]} · ${scope}` : names[metric.key];
+    const value = typeof metric.value === 'number' ? metric.value.toLocaleString() : String(metric.value);
+    return {label, value};
+  });
+}
+
+export function consumerName(consumer: string, t: SettingsText): string {
+  const key = `consumer.${consumer}`;
+  return hasSettingsText(key) ? t(key) : consumer;
+}
+
+export function callStatus(record: UsageRecord, t: SettingsText): string {
+  return record.status === 'completed' ? t('callCompleted') : record.status === 'canceled' ? t('callCanceled') : t('callIncomplete');
+}
+
+/** Why a call did not complete, or null when it did. */
+export function callReason(record: UsageRecord, t: SettingsText): string | null {
+  if (record.status === 'completed' && !record.code) return null;
+  const key = `reason.${record.code ?? ''}`;
+  if (hasSettingsText(key)) return t(key);
+  return record.status === 'canceled' ? null : t('reason.other');
+}
+
+/** Calls newest first, split into today and earlier by the phone's day. */
+export function callSections(usage: UsageRecord[], now: number): {today: UsageRecord[]; earlier: UsageRecord[]} {
+  const start = new Date(now);
+  start.setHours(0, 0, 0, 0);
+  const sorted = [...usage].sort((a, b) => b.at - a.at);
+  return {today: sorted.filter(record => record.at >= start.getTime()), earlier: sorted.filter(record => record.at < start.getTime())};
+}
+
+const groupIdPattern = /^[A-Za-z0-9_-]{1,64}$/;
+const sceneIdPattern = /^[A-Za-z0-9_.-]{1,128}$/;
+const bridgeIdPattern = /^acp:[a-z0-9][a-z0-9-]{0,62}$/;
+
+export const validGroupId = (id: string) => groupIdPattern.test(id);
+export const validSceneId = (id: string) => sceneIdPattern.test(id);
+export const validBridgeId = (id: string) => bridgeIdPattern.test(id);
+
+/** Moves the item at [index] by [delta] places; out-of-range moves return the list unchanged. */
+export function move<T>(items: T[], index: number, delta: number): T[] {
+  const target = index + delta;
+  if (index < 0 || index >= items.length || target < 0 || target >= items.length) return items;
+  const next = [...items];
+  const [item] = next.splice(index, 1);
+  next.splice(target, 0, item);
+  return next;
+}
+
+/** One or two letters for the account avatar. */
+export function initials(name: string): string {
+  const letters = name.replace(/@.*/, '').split(/[\s._-]+/).filter(Boolean).map(part => part[0]);
+  return (letters.slice(0, 2).join('') || 'T').toUpperCase();
+}
+
+/** Remember the bottom edge independently of row heights while rows are still loading. */
+export function settingsScrollPosition(y: number, height: number, viewport: number): number | 'end' {
+  return y > 0 && height > viewport && y + viewport >= height - 1 ? 'end' : Math.max(0, y);
+}
+
+/** Deep-link sections (`/system-ai?section=…`, kept for native callers) and the page each opens. */
+const sectionPages: Record<string, PageRef> = {
+  taku: {name: 'account'}, account: {name: 'account'}, connection: {name: 'agent'}, usage: {name: 'usage'}, jev: {name: 'developer'},
+  routing: {name: 'routing'}, voice: {name: 'voice'}, 'voice-input': {name: 'voiceInput'}, reading: {name: 'reading'},
+  'video-translation': {name: 'translation', params: {page: 'video'}}, 'call-translation': {name: 'translation', params: {page: 'call'}},
+  'audio-status': {name: 'audioStatus'}, keyboard: {name: 'keyboard'}, 'app-access': {name: 'appAccess'}, workspaces: {name: 'workspaces'},
+};
+
+/** The pages a link opens: Home, then the section's page (Voice pages over Settings › Voice, so Back goes there first). */
+export function settingsStack(section: unknown, from: unknown): PageRef[] {
+  const page = typeof section === 'string' && Object.hasOwn(sectionPages, section) ? sectionPages[section] : undefined;
+  if (!page) return [{name: 'home'}];
+  if (page.name === 'account' && from === 'connectors') return [{name: 'account', params: {from: 'connectors'}}];
+  if (['voiceInput', 'reading', 'translation', 'audioStatus'].includes(page.name)) return [{name: 'home'}, {name: 'voice'}, page];
+  return [{name: 'home'}, page];
+}
+
+/**
+ * The voice and speed each reading language uses: the saved choice, else the engine's own default
+ * (the language's first on-phone voice at 1×, as Taku Audio reads when nothing is saved).
+ */
+export function readingLanguages(snapshot: {reading: Record<string, {voiceId: string; speed: number}>; localVoices?: {id: string; language: string}[]}):
+  {language: string; voiceId: string; speed: number; saved: boolean}[] {
+  const voices = snapshot.localVoices ?? [];
+  const languages = [...new Set([...voices.map(voice => voice.language), ...Object.keys(snapshot.reading)])].sort();
+  return languages.map(language => {
+    const saved = snapshot.reading[language];
+    return saved ? {language, voiceId: saved.voiceId, speed: saved.speed, saved: true}
+      : {language, voiceId: voices.find(voice => voice.language === language)?.id ?? '', speed: 1, saved: false};
+  });
+}

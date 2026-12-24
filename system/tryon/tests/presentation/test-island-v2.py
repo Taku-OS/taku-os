@@ -12,6 +12,13 @@ COMMON = ROOT / 'system/tryon/common/org/taku/tryon/common'
 ISLAND = ROOT / 'system/island'
 JDK = Path(os.environ['JAVA_HOME']) / 'bin' if os.environ.get('JAVA_HOME') else Path()
 
+# SystemUI renders the small icon as an alpha mask. Keep all three publishers on the
+# same monochrome glyph. A missing resource used to pass the publisher's fallback.
+mark = Path('res/drawable/tryon_island_mark.xml')
+for module in ('proactivity', 'shopping-observer'):
+    if (ROOT / 'system' / module / mark).read_bytes() != (ROOT / 'system/tryon/app' / mark).read_bytes():
+        raise AssertionError(f'{module} uses a different LIVE notification mark')
+
 STUBS = {
     'android/R.java': '''package android;
 public class R { public static class drawable { public static int ic_menu_camera = 1; } }''',
@@ -30,7 +37,9 @@ public class Context {
     public <T> T getSystemService(Class<T> type) { return type.cast(manager); }
     public String getPackageName() { return "org.agentos.shopping"; }
     public Context getResources() { return this; }
-    public int getIdentifier(String name, String kind, String pkg) { return 0; }
+    public int getIdentifier(String name, String kind, String pkg) {
+        return "tryon_island_mark".equals(name) && "drawable".equals(kind) && getPackageName().equals(pkg) ? 19 : 0;
+    }
     public Context getApplicationInfo() { return this; }
     public int uid = 10200;
 }''',
@@ -61,8 +70,9 @@ public class Notification {
     public static final int VISIBILITY_PRIVATE = 0;
     public boolean ongoing;
     public long timeout;
+    public int icon;
     public Bundle extras = new Bundle();
-    public PendingIntent open;
+    public PendingIntent open, delete;
     public final List<Action> actions = new ArrayList<>();
     public record Action(String label, PendingIntent intent) {
         public record Builder(android.graphics.drawable.Icon icon, String label, PendingIntent intent) {
@@ -73,7 +83,7 @@ public class Notification {
     public static class Builder {
         private final Notification n = new Notification();
         public Builder(android.content.Context context, String channel) {}
-        public Builder setSmallIcon(int value) { return this; }
+        public Builder setSmallIcon(int value) { n.icon = value; return this; }
         public Builder setContentTitle(String value) { return this; }
         public Builder setContentText(String value) { return this; }
         public Builder setStyle(BigTextStyle style) { return this; }
@@ -81,6 +91,7 @@ public class Notification {
         public Builder setTimeoutAfter(long value) { n.timeout = value; return this; }
         public Builder setOnlyAlertOnce(boolean value) { return this; }
         public Builder setVisibility(int value) { return this; }
+        public Builder setDeleteIntent(PendingIntent value) { n.delete = value; return this; }
         public Builder setContentIntent(PendingIntent value) { n.open = value; return this; }
         public Builder addAction(Action value) { n.actions.add(value); return this; }
         public Builder addExtras(Bundle value) { n.extras = value; return this; }

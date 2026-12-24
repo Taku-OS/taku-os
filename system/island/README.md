@@ -11,6 +11,13 @@ see the current review receipt for the new verification scope.
 
 ## Native implementation
 
+- The expanded Live Talk card places the Bot, waveform and three call controls on one row.
+  The collapsed capsule and lock screen retain the timer. `IslandLiveWaveform` follows the
+  [designer's waveform](../agent-app/modules/taku-home/voice-effects/effects/voice-waveform/waveform.ts)
+  using audio levels from the call payload. The host test checks the idle pose and the spread of a speech burst.
+- The Live Talk hang-up controls in `IslandLiveCallCard.kt` and the Agent app's `LiveCallIcons.tsx`
+  use the [Lucide phone](https://github.com/lucide-icons/lucide/blob/c55aab36b553a7de50a0050e7042fd7b2d64664e/icons/phone.svg)
+  rotated 135° with a 2.5-unit outline. See the [Lucide license](../agent-app/modules/taku-home/android/src/main/assets/launcher/menu/LICENSE).
 - `src/` is installed into `frameworks/base/packages/SystemUI/src/` by an exact-version patch.
   Five upstream hooks register the Dagger startable/provider, attach to the real status bar, and
   reserve compact width. SystemUI already has `STATUS_BAR_SERVICE`; the launcher UID is unchanged.

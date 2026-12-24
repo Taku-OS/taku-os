@@ -8,17 +8,23 @@ signed with those keys is trusted as a platform component; this step replaces th
 
 The tool:
 1. reads META/apkcerts.txt, META/apexkeys.txt and META/misc_info.txt and checks that the key
-   directory covers every APK key, every APEX payload/container key and the AVB key;
+   directory covers every APK key, every APEX payload/container key and the AVB key; a target
+   that declares extra OTA or recovery trust keys is refused (only releasekey may be trusted);
 2. re-signs TakuAgent, which the build imports presigned with the development platform key, with
    the release platform key (its trust is a signature match with the platform);
 3. runs AOSP sign_target_files_apks, ota_from_target_files and img_from_target_files;
-4. verifies the result (release-keys fingerprint, no development keys left, OTA certificates) and
+4. verifies the result (release-keys fingerprint, no development keys left, every otacerts.zip,
+   including the copies inside the signed boot/vendor_boot/recovery image ramdisks; an image the
+   device contract or either target-files package calls for must be present) and
    writes public-only evidence. Private key material is never read beyond passing paths to the
    AOSP tools, and never printed or copied.
 """
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
+import datetime
 import hashlib
 import importlib.util
 import io
@@ -26,7 +32,6 @@ import json
 import os
 import re
 import shutil
-import ssl
 import stat
 import struct
 import subprocess
@@ -45,16 +50,42 @@ CORE = json.loads((ROOT / "image/core/core-artifacts.json").read_text())
 INDEPENDENT_PRESIGNED = {module + ".apk": key for module, key in CORE["independentPresignedModules"].items()}
 AVB_KEY = "avb.pem"
 AVB_ALGORITHM = "SHA256_RSA4096"
+# AOSP host tools from `m otatools`, all resolved from out/host/linux-x86/bin. scripts/nightly_pipeline.py
+# REQUIRED_OTA_HOST_TOOLS lists the same tools (plus avbtool and aapt2, which a plan may need).
+SIGNING_TOOLS = ("sign_target_files_apks", "ota_from_target_files", "img_from_target_files")
+VERIFICATION_TOOLS = ("apksigner", "check_ota_package_signature", "unpack_bootimg", "lz4")
+# sign_target_files_apks maps each extra key onto releasekey and writes both into otacerts.zip;
+# recovery's libziparchive rejects the duplicate entry (kDuplicateEntry) and cannot load keys.
+EXTRA_TRUST_KEY_FIELDS = ("extra_recovery_keys", "extra_ota_keys")
+SYSTEM_OTACERTS = "SYSTEM/etc/security/otacerts.zip"
+RAMDISK_OTACERTS = "system/etc/security/otacerts.zip"
+# Images whose ramdisk recovery loads its OTA trust store from, with their target-files tree.
+RECOVERY_IMAGE_TREES = {"vendor_boot.img": "VENDOR_BOOT", "boot.img": "BOOT", "recovery.img": "RECOVERY"}
+PEM_CERTIFICATE_BEGIN = "-----BEGIN CERTIFICATE-----"
+PEM_CERTIFICATE_END = "-----END CERTIFICATE-----"
+DER_INTEGER, DER_BIT_STRING, DER_SEQUENCE = 0x02, 0x03, 0x30
+TBS_VERSION = 0xA0
+# Optional tbsCertificate fields after subjectPublicKeyInfo, in their required order (RFC 5280 section 4.1):
+# issuerUniqueID, subjectUniqueID, extensions.
+TBS_OPTIONAL_TRAILING_FIELDS = (0x81, 0x82, 0xA3)
+# Lineage's reusable system partition calls itself generic; product and vendor name the device.
+DEVICE_PROPERTY_FILES = ("SYSTEM/build.prop", "PRODUCT/etc/build.prop", "VENDOR/build.prop")
+DEVICE_PROPERTY = re.compile(r"ro\.product\.(?:[a-z_]+\.)?device")
 
 
-def _load_ime_signer():
-    spec = importlib.util.spec_from_file_location("ime_signer", Path(__file__).with_name("ime_signer.py"))
+def _load_image_module(name: str, relative: str):
+    # make-release-keys.py loads this file by path, so the modules it needs are loaded by path too.
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).parent / relative)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-IME_SIGNER = _load_ime_signer()
+IME_SIGNER = _load_image_module("ime_signer", "ime_signer.py")
+BOOT_RAMDISK = _load_image_module("boot_ramdisk", "boot_ramdisk.py")
+TOKAY_GATE = _load_image_module("tokay_device_gate", "devices/tokay/verify-device-artifacts.py")
+# Recovery-bearing images a device always ships, whatever its target-files package happens to hold.
+DEVICE_RECOVERY_IMAGES = {TOKAY_GATE.DEVICE: tuple(f"{name}.img" for name in TOKAY_GATE.RECOVERY_TRUST_IMAGES)}
 DEVELOPMENT_IME_CERT_SHA256 = IME_SIGNER.DEVELOPMENT_IME_CERT_SHA256
 
 
@@ -142,9 +173,13 @@ def required_keys(apkcerts: list[dict[str, str]], apexkeys: list[dict[str, str]]
     if misc_info.get("avb_enable") == "true":
         avb_partitions = sorted(match.group(1) for key in misc_info
                                 if (match := re.fullmatch(r"avb_([a-z0-9_]+)_key_path", key)))
-    extra_recovery_keys = sorted(misc_info.get("extra_recovery_keys", "").split())
+    for field in EXTRA_TRUST_KEY_FIELDS:
+        extra = misc_info.get(field, "").split()
+        if extra:
+            problems.append(f"META/misc_info.txt {field} declares {' '.join(extra)}; release signing "
+                            "trusts only releasekey, so the build must not add OTA/recovery trust keys")
     return {"keys": sorted(names), "apex": sorted(apex), "avbPartitions": avb_partitions,
-            "extraRecoveryKeys": extra_recovery_keys, "presigned": sorted(presigned),
+            "presigned": sorted(presigned),
             "independentPresigned": dict(sorted(independent_presigned.items())), "problems": problems}
 
 
@@ -178,8 +213,84 @@ def check_key_directory(keys: Path, forbidden_roots: list[Path], plan: dict[str,
                     f"Private key {name} must not be readable by group or others (chmod 600)")
 
 
+def der_element(data: bytes, offset: int, end: int) -> tuple[int, int, int]:
+    """(tag, content start, content end) of the DER element at offset, which must end by end."""
+    require(offset + 2 <= end, "truncated DER element")
+    tag, length, start = data[offset], data[offset + 1], offset + 2
+    require(tag & 0x1F != 0x1F, "multi-byte DER tags do not occur in X.509")
+    if length & 0x80:
+        count = length & 0x7F
+        require(1 <= count <= 4 and start + count <= end, "indefinite or oversized DER length")
+        length = int.from_bytes(data[start:start + count], "big")
+        require(data[start] != 0 and length >= 0x80, "non-minimal DER length")
+        start += count
+    require(start + length <= end, "DER element overruns its container")
+    return tag, start, start + length
+
+
+def der_children(data: bytes, start: int, end: int) -> list[tuple[int, int, int]]:
+    children = []
+    while start < end:
+        children.append(der_element(data, start, end))
+        start = children[-1][2]
+    return children
+
+
+def check_x509_structure(der: bytes) -> None:
+    """Certificate ::= SEQUENCE { tbsCertificate, signatureAlgorithm, signatureValue BIT STRING }, nothing after."""
+    tag, start, end = der_element(der, 0, len(der))
+    require(tag == DER_SEQUENCE and end == len(der), "not a single DER SEQUENCE")
+    fields = der_children(der, start, end)
+    require([field[0] for field in fields] == [DER_SEQUENCE, DER_SEQUENCE, DER_BIT_STRING],
+            "not tbsCertificate, signatureAlgorithm and signatureValue")
+    tbs, algorithm, signature = fields
+    require(signature[2] > signature[1] and der[signature[1]] == 0, "signatureValue is not a whole-byte BIT STRING")
+    tbs_fields = der_children(der, tbs[1], tbs[2])
+    if tbs_fields and tbs_fields[0][0] == TBS_VERSION:
+        tbs_fields = tbs_fields[1:]
+    tags = [field[0] for field in tbs_fields]
+    # serialNumber, signature, issuer, validity, subject, subjectPublicKeyInfo
+    require(tags[:6] == [DER_INTEGER] + [DER_SEQUENCE] * 5, "tbsCertificate lacks its required fields")
+    trailing = tags[6:]
+    require(set(trailing) <= set(TBS_OPTIONAL_TRAILING_FIELDS) and trailing == sorted(set(trailing)),
+            "tbsCertificate has unexpected trailing fields")
+    tbs_algorithm = tbs_fields[1]
+    require(der[tbs_algorithm[1]:tbs_algorithm[2]] == der[algorithm[1]:algorithm[2]],
+            "tbsCertificate signature algorithm differs from signatureAlgorithm")
+
+
+def certificate_der(pem: str) -> bytes:
+    """DER of a PEM text that is exactly one X.509 certificate.
+
+    Recovery loads otacerts.zip with BoringSSL PEM_read_bio_X509, which refuses malformed Base64
+    and non-certificate DER. ssl.PEM_cert_to_DER_cert skips invalid Base64 characters and never
+    parses the DER, so a store recovery cannot load would still yield a matching digest.
+    """
+    # OpenSSL and BoringSSL only recognise a marker that starts its line, so no line may be stripped of blanks.
+    lines = [line.removesuffix("\r") for line in pem.split("\n")]
+    require(lines.count(PEM_CERTIFICATE_BEGIN) == 1 and lines.count(PEM_CERTIFICATE_END) == 1,
+            "PEM must be exactly one CERTIFICATE block with each marker alone on its line")
+    begin, end = lines.index(PEM_CERTIFICATE_BEGIN), lines.index(PEM_CERTIFICATE_END)
+    require(not any(lines[:begin] + lines[end + 1:]),
+            "PEM must be exactly one CERTIFICATE block with only empty lines around it")
+    body = lines[begin + 1:end]
+    require(body and all(body), "PEM certificate body is empty or has an empty line")
+    encoded = "".join(body)
+    try:
+        der = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError) as error:
+        raise SigningError(f"PEM certificate body is not strict Base64: {error}") from error
+    # validate=True accepts non-zero trailing bits, and on Python 3.9 also excess padding.
+    require(base64.b64encode(der).decode("ascii") == encoded, "PEM certificate body is not strict Base64: not canonical")
+    try:
+        check_x509_structure(der)
+    except SigningError as error:
+        raise SigningError(f"PEM certificate is not an X.509 certificate: {error}") from error
+    return der
+
+
 def certificate_sha256(pem: str) -> str:
-    return hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+    return hashlib.sha256(certificate_der(pem)).hexdigest()
 
 
 def check_not_development_keys(keys: Path, source_root: Path, plan: dict[str, object]) -> dict[str, str]:
@@ -220,8 +331,6 @@ def stage_keys_for_aosp(keys: Path, staging: Path, plan: dict[str, object]) -> N
 
 def sign_arguments(keys: Path, plan: dict[str, object]) -> list[str]:
     arguments = ["-o", "-d", str(keys)]
-    for key_path in plan.get("extraRecoveryKeys", ()):
-        arguments += ["-k", f"{key_path}={keys}/releasekey"]
     for name in PLATFORM_PRESIGNED:
         arguments += ["--extra_apks", f"{name}={keys}/platform"]
     for name, key_name in sorted(plan.get("independentPresigned", {}).items()):
@@ -260,6 +369,121 @@ def development_certificates(source_root: Path) -> set[str]:
     return certs
 
 
+def otacerts_digests(data: bytes, label: str) -> list[str]:
+    """Certificate DER SHA-256s of an otacerts.zip in entry order, refusing what recovery would."""
+    with zipfile.ZipFile(io.BytesIO(data)) as otacerts:
+        entries = otacerts.infolist()
+        names = [entry.filename for entry in entries]
+        duplicates = sorted({name for name in names if names.count(name) > 1})
+        require(not duplicates, f"{label} has duplicate entries {duplicates}; recovery rejects it (kDuplicateEntry)")
+        require(entries, f"{label} holds no certificates")
+        digests = []
+        for entry in entries:
+            require(not entry.is_dir() and entry.filename.endswith(".x509.pem"),
+                    f"{label} holds a non-certificate entry: {entry.filename}")
+            try:
+                digests.append(certificate_sha256(otacerts.read(entry).decode("ascii")))
+            except (UnicodeDecodeError, SigningError) as error:
+                raise SigningError(f"{label} holds an invalid PEM certificate {entry.filename}: {error}") from error
+    return digests
+
+
+def require_release_only(digests: list[str], release: str, label: str) -> None:
+    # A list, not a set: the same certificate under two names is a duplicate trust entry too.
+    require(digests == [release], f"{label} must trust exactly the release key once; trusts {digests}")
+
+
+def tree_stores(names: list[str], image: str) -> list[str]:
+    """The otacerts.zip entries in the target-files tree that image is built from."""
+    return sorted(name for name in names
+                  if name.startswith(RECOVERY_IMAGE_TREES[image] + "/") and name.endswith("/otacerts.zip"))
+
+
+def required_recovery_images(archive: zipfile.ZipFile) -> list[str]:
+    """Images whose ramdisk trust store must be verified, by device contract and package contents.
+
+    The AOSP build puts an otacerts.zip into a recovery tree only when it builds that tree's image,
+    so a store without its image is a broken package. Any vendor_boot must carry a store.
+    """
+    names = archive.namelist()
+    devices = {value for path in DEVICE_PROPERTY_FILES if path in names
+               for key, value in parse_properties(zip_text(archive, path)).items() if DEVICE_PROPERTY.fullmatch(key)}
+    required = {image for device in devices for image in DEVICE_RECOVERY_IMAGES.get(device, ())}
+    required.update(image for image in RECOVERY_IMAGE_TREES if tree_stores(names, image))
+    if "IMAGES/vendor_boot.img" in names or any(name.startswith("VENDOR_BOOT/") for name in names):
+        required.add("vendor_boot.img")
+    return sorted(required)
+
+
+def verify_otacerts_stores(archive: zipfile.ZipFile, names: list[str], release: str) -> dict[str, list[str]]:
+    """Every otacerts.zip in a signed target-files package (system and each recovery ramdisk tree)."""
+    stores = sorted(name for name in names if name.endswith("/otacerts.zip"))
+    require(SYSTEM_OTACERTS in stores, "Missing OTA certificates")
+    for image in required_recovery_images(archive):
+        require(tree_stores(names, image),
+                f"{image.removesuffix('.img')} carries no otacerts.zip; recovery could not load OTA keys")
+    evidence = {}
+    for store in stores:
+        digests = otacerts_digests(archive.read(store), store)
+        require_release_only(digests, release, store)
+        evidence[store] = digests
+    return evidence
+
+
+def ramdisk_store(tree: str, fragment: str | None) -> str:
+    """The target-files otacerts.zip a ramdisk is built from (named vendor_boot v4 fragments have their own tree)."""
+    root = f"{tree}/RAMDISK" if fragment is None else f"{tree}/RAMDISK_FRAGMENTS/{fragment}/RAMDISK"
+    return f"{root}/{RAMDISK_OTACERTS}"
+
+
+def verify_recovery_ramdisks(signed_target_files: Path, unsigned_recovery_images: list[str], release: str,
+                             unpack_bootimg: Path, lz4: Path, work_root: Path,
+                             env: dict[str, str]) -> dict[str, object]:
+    """Unpack the signed recovery-bearing images and check the trust stores recovery really loads.
+
+    Every image required_recovery_images finds for the unsigned input or the signed package must be
+    present. Each ramdisk copy must equal its target-files entry byte-for-byte. Images are
+    unpacked in a new directory under work_root, so nothing already there is touched.
+    """
+    with tempfile.TemporaryDirectory(prefix="taku-ramdisk-verify-", dir=work_root) as scratch_dir:
+        scratch = Path(scratch_dir)
+        with zipfile.ZipFile(signed_target_files) as archive:
+            names = set(archive.namelist())
+            stores = {name: archive.read(name) for name in names if name.endswith("/otacerts.zip")}
+            images = sorted({*unsigned_recovery_images, *required_recovery_images(archive)},
+                            key=list(RECOVERY_IMAGE_TREES).index)
+            missing = [f"IMAGES/{image}" for image in images if f"IMAGES/{image}" not in names]
+            require(not missing, f"Signed target-files lacks {', '.join(missing)}; "
+                                 "the recovery trust store it must carry cannot be verified")
+            for image in images:
+                with archive.open(f"IMAGES/{image}") as src, (scratch / image).open("wb") as dst:
+                    shutil.copyfileobj(src, dst, 8 * 1024 * 1024)
+        evidence = []
+        for image in images:
+            tree = RECOVERY_IMAGE_TREES[image]
+            expected = tree_stores(list(stores), image)
+            found: dict[str, dict[str, object]] = {}
+            for ramdisk, fragment, path in BOOT_RAMDISK.unpack_ramdisks(
+                    scratch / image, scratch / f"{image}.unpacked", unpack_bootimg, env):
+                label = f"IMAGES/{image} {ramdisk}"
+                entries = BOOT_RAMDISK.parse_cpio(BOOT_RAMDISK.decompress(path, lz4, env), label)
+                data = BOOT_RAMDISK.regular_file(entries, RAMDISK_OTACERTS, label)
+                if data is None:
+                    continue
+                store = ramdisk_store(tree, fragment)
+                require(store in stores and store not in found,
+                        f"{label} trust store has no single target-files counterpart ({store})")
+                require(data == stores[store], f"{label} {RAMDISK_OTACERTS} differs from {store}")
+                require_release_only(otacerts_digests(data, label), release, label)
+                found[store] = {"ramdisk": ramdisk, "fragment": fragment, "sha256": hashlib.sha256(data).hexdigest()}
+            require(found, f"IMAGES/{image} ramdisks carry no {RAMDISK_OTACERTS}; recovery could not load OTA keys")
+            require(sorted(found) == expected,
+                    f"IMAGES/{image} ramdisks lack target-files trust stores: {sorted(set(expected) - set(found))}")
+            evidence.append(file_record(scratch / image) | {"otacerts": [found[store] | {"targetFiles": store}
+                                                                          for store in expected]})
+        return {"images": evidence}
+
+
 def verify_signed_target_files(path: Path, certificates: dict[str, str], development: set[str],
                                apksigner: Path, scratch: Path, env: dict[str, str],
                                presigned: set[str] | None = None,
@@ -276,14 +500,7 @@ def verify_signed_target_files(path: Path, certificates: dict[str, str], develop
         require(len(names) == len(set(names)), "Duplicate target-files entries")
         build = parse_properties(zip_text(archive, "SYSTEM/build.prop"))
         require(build.get("ro.build.tags") == "release-keys", "Signed system does not report release-keys")
-        require("SYSTEM/etc/security/otacerts.zip" in names, "Missing OTA certificates")
-        with zipfile.ZipFile(io.BytesIO(archive.read("SYSTEM/etc/security/otacerts.zip"))) as otacerts:
-            trusted = sorted({
-                certificate_sha256(otacerts.read(n).decode("ascii"))
-                for n in otacerts.namelist()
-                if not n.endswith("/")
-            })
-        require(trusted == [certificates["releasekey"]], "Signed system trusts OTA certificates other than the release key")
+        ota_stores = verify_otacerts_stores(archive, names, certificates["releasekey"])
         platform_apks = {name: None for name in ("framework-res.apk", *PLATFORM_PRESIGNED)}
         independent_apks = {name: None for name in independent_map}
         assistant_ime_signers: list[str] | None = None
@@ -339,7 +556,8 @@ def verify_signed_target_files(path: Path, certificates: dict[str, str], develop
                     "TakuAssistant.apk ime_reply_signers does not match the release ime signing key; rebuild with TAKU_IME_SIGNER_SHA256")
     return {
         "buildTags": "release-keys",
-        "trustedOtaCertificates": trusted,
+        "trustedOtaCertificates": ota_stores[SYSTEM_OTACERTS],
+        "otaCertificateStores": ota_stores,
         "apksChecked": checked,
         "presignedV2Stripped": v2_stripped_presigned,
         "independentPresigned": independent_map,
@@ -587,9 +805,155 @@ def read_plan(target_files: Path) -> dict[str, object]:
             for name in names
             if name.endswith(".apk") and name.split("/", 1)[0].isupper()
         }
-        return required_keys(parse_records(zip_text(archive, "META/apkcerts.txt")), parse_records(apexkeys),
+        plan = required_keys(parse_records(zip_text(archive, "META/apkcerts.txt")), parse_records(apexkeys),
                              parse_properties(zip_text(archive, "META/misc_info.txt")),
                              installed_apks or None)
+        return plan | {"recoveryImages": required_recovery_images(archive)}
+
+
+def parse_security_patch(value: object, label: str) -> str:
+    require(isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) is not None,
+            f"Missing or invalid {label}: {value!r}")
+    try:
+        datetime.date.fromisoformat(value)
+    except ValueError as error:
+        raise SigningError(f"Invalid calendar date for {label}: {value!r}") from error
+    return value
+
+
+def extract_bootloader_version(android_info: str | None, misc_info: dict[str, str],
+                               vendor_props: dict[str, str]) -> str | None:
+    if android_info:
+        for line in android_info.splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            match = re.fullmatch(r"(?:require\s+)?version-bootloader\s*=\s*(.+)", stripped)
+            if match:
+                value = match.group(1).strip()
+                if value:
+                    return value
+    for candidate in (
+        misc_info.get("bootloader_version"),
+        vendor_props.get("ro.build.expect.bootloader"),
+        vendor_props.get("ro.bootloader"),
+    ):
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip()
+    return None
+
+
+def extract_build_metadata(signed_target_files: Path, images_zip: Path | None = None) -> dict[str, str | None]:
+    with zipfile.ZipFile(signed_target_files) as archive:
+        names = set(archive.namelist())
+        system_props = parse_properties(zip_text(archive, "SYSTEM/build.prop")) if "SYSTEM/build.prop" in names else {}
+        vendor_props = parse_properties(zip_text(archive, "VENDOR/build.prop")) if "VENDOR/build.prop" in names else {}
+        misc_info = parse_properties(zip_text(archive, "META/misc_info.txt")) if "META/misc_info.txt" in names else {}
+        android_info = zip_text(archive, "OTA/android-info.txt") if "OTA/android-info.txt" in names else None
+    if android_info is None and images_zip is not None and images_zip.is_file():
+        with zipfile.ZipFile(images_zip) as img_archive:
+            if "android-info.txt" in img_archive.namelist():
+                android_info = img_archive.read("android-info.txt").decode("utf-8", errors="replace")
+
+    def _clean(value: str | None) -> str | None:
+        return value.strip() if isinstance(value, str) and value.strip() else None
+
+    return {
+        "platformSecurityPatch": _clean(system_props.get("ro.build.version.security_patch")),
+        "vendorSecurityPatch": _clean(vendor_props.get("ro.vendor.build.security_patch")),
+        "bootloaderVersion": extract_bootloader_version(android_info, misc_info, vendor_props),
+    }
+
+
+def extract_avb_rollback_indices(avb_evidence: dict[str, object] | None) -> dict[str, int]:
+    if not isinstance(avb_evidence, dict):
+        return {}
+    nodes = avb_evidence.get("nodes")
+    if not isinstance(nodes, list):
+        return {}
+    indices: dict[str, int] = {}
+    for node in nodes:
+        require(isinstance(node, dict), "Malformed AVB node entry")
+        name = node.get("partition")
+        rollback = node.get("rollbackIndex")
+        require(isinstance(name, str) and bool(name), f"Invalid AVB partition name: {name!r}")
+        require(type(rollback) is int and rollback >= 0,
+                f"Missing or invalid AVB rollbackIndex for {name}: {rollback!r}")
+        require(name not in indices, f"Duplicate AVB rollbackIndex entry: {name}")
+        indices[name] = rollback
+    return dict(sorted(indices.items()))
+
+
+def _read_rollback_map(record: dict[str, object], label: str) -> dict[str, int]:
+    nodes_map: dict[str, int] | None = None
+    explicit_map: dict[str, int] | None = None
+    if "avb" in record and record["avb"] is not None:
+        avb = record["avb"]
+        require(isinstance(avb, dict) and isinstance(avb.get("nodes"), list) and len(avb["nodes"]) > 0,
+                f"{label} is missing avb.nodes for ARB check")
+        nodes_map = extract_avb_rollback_indices(avb)
+        require(bool(nodes_map), f"{label} has empty avb.nodes for ARB check")
+    if "avbRollbackIndices" in record and record["avbRollbackIndices"] is not None:
+        raw_map = record["avbRollbackIndices"]
+        require(isinstance(raw_map, dict) and len(raw_map) > 0,
+                f"{label} has invalid or empty avbRollbackIndices for ARB check")
+        explicit_map = {}
+        for name, rollback in raw_map.items():
+            require(isinstance(name, str) and bool(name), f"{label} has invalid AVB partition name: {name!r}")
+            require(type(rollback) is int and rollback >= 0,
+                    f"{label} has invalid avbRollbackIndices[{name}]: {rollback!r}")
+            explicit_map[name] = rollback
+        explicit_map = dict(sorted(explicit_map.items()))
+    if nodes_map is not None and explicit_map is not None:
+        require(nodes_map == explicit_map, f"{label} avbRollbackIndices disagrees with avb.nodes")
+    result = nodes_map if nodes_map is not None else explicit_map
+    require(bool(result), f"{label} is missing AVB rollback indices for ARB check")
+    assert result is not None
+    return result
+
+
+def verify_arb_monotonicity(previous_path: Path, current: dict[str, object]) -> dict[str, object]:
+    """Fail-closed anti-rollback verification against a previous release-signing.json."""
+    require(previous_path.is_file(), f"Previous release-signing.json not found: {previous_path}")
+    previous_bytes = previous_path.read_bytes()
+    try:
+        previous = json.loads(previous_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise SigningError(f"Invalid previous release-signing.json: {error}") from error
+    require(isinstance(previous, dict), "Previous release-signing.json must be a JSON object")
+
+    prev_spl = parse_security_patch(previous.get("platformSecurityPatch"), "previous platformSecurityPatch")
+    curr_spl = parse_security_patch(current.get("platformSecurityPatch"), "current platformSecurityPatch")
+    require(curr_spl >= prev_spl,
+            f"ARB violation: platformSecurityPatch regressed ({prev_spl} -> {curr_spl})")
+
+    prev_vspl = parse_security_patch(previous.get("vendorSecurityPatch"), "previous vendorSecurityPatch")
+    curr_vspl = parse_security_patch(current.get("vendorSecurityPatch"), "current vendorSecurityPatch")
+    require(curr_vspl >= prev_vspl,
+            f"ARB violation: vendorSecurityPatch regressed ({prev_vspl} -> {curr_vspl})")
+
+    prev_rb = _read_rollback_map(previous, "previous release-signing.json")
+    curr_rb = _read_rollback_map(current, "current release-signing.json")
+    missing_parts = sorted(set(prev_rb) - set(curr_rb))
+    require(not missing_parts,
+            f"ARB violation: current build dropped AVB partitions: {', '.join(missing_parts)}")
+    for name in sorted(prev_rb):
+        require(curr_rb[name] >= prev_rb[name],
+                f"ARB violation: AVB rollbackIndex decreased for {name} ({prev_rb[name]} -> {curr_rb[name]})")
+
+    return {
+        "previousReleaseSigningPath": str(previous_path),
+        "previousReleaseSigningSha256": hashlib.sha256(previous_bytes).hexdigest(),
+        "previousPlatformSecurityPatch": prev_spl,
+        "platformSecurityPatch": curr_spl,
+        "previousVendorSecurityPatch": prev_vspl,
+        "vendorSecurityPatch": curr_vspl,
+        "previousBootloaderVersion": previous.get("bootloaderVersion"),
+        "bootloaderVersion": current.get("bootloaderVersion"),
+        "avbPartitionsChecked": sorted(prev_rb),
+        "addedAvbPartitions": sorted(set(curr_rb) - set(prev_rb)),
+        "monotonic": True,
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -601,6 +965,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--check", action="store_true", help="Only check key coverage; sign nothing")
     parser.add_argument("--verify-only", action="store_true",
                         help="Verify already-signed outputs in --output and write release-signing.json without re-signing")
+    parser.add_argument("--previous-release-signing", type=Path,
+                        help="Previous release-signing.json for fail-closed ARB monotonicity verification")
     args = parser.parse_args(argv)
     try:
         require(args.target_files.is_file(), f"Target files not found: {args.target_files}")
@@ -612,10 +978,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"ok": True, "plan": plan, "certificates": certificates}, indent=2))
             return 0
         host = args.source_root / "out/host/linux-x86"
-        needed = ["apksigner", "check_ota_package_signature"] if args.verify_only else [
-            "sign_target_files_apks", "ota_from_target_files", "img_from_target_files",
-            "apksigner", "check_ota_package_signature",
-        ]
+        needed = [*VERIFICATION_TOOLS] if args.verify_only else [*SIGNING_TOOLS, *VERIFICATION_TOOLS]
         if plan["avbPartitions"]:
             needed.append("avbtool")
         if "TakuInputMethod.apk" in plan.get("independentPresigned", {}):
@@ -646,6 +1009,9 @@ def main(argv: list[str] | None = None) -> int:
                 subprocess.run([str(tools["ota_from_target_files"]), "-p", str(host), "-k", str(staging / "releasekey"),
                                 str(signed), str(ota)], env=env, check=True)
             subprocess.run([str(tools["img_from_target_files"]), str(signed), str(images)], env=env, check=True)
+        # Before AVB: avbtool fails on a missing image too, but without naming the cause.
+        recovery_evidence = verify_recovery_ramdisks(signed, plan["recoveryImages"], certificates["releasekey"],
+                                                     tools["unpack_bootimg"], tools["lz4"], args.output, env)
         avb_evidence = (
             verify_avb(signed, args.keys / AVB_KEY, tools["avbtool"], args.output / "avb-scratch", env)
             if plan["avbPartitions"]
@@ -656,11 +1022,17 @@ def main(argv: list[str] | None = None) -> int:
             if avb_evidence
             else set()
         )
+        build_metadata = extract_build_metadata(signed, images)
+        avb_rollback_indices = extract_avb_rollback_indices(avb_evidence)
         evidence = {
             "schema": "taku.release-signing/1",
             "verifyOnly": args.verify_only,
             "input": file_record(args.target_files),
             "outputs": [file_record(path) for path in (signed, ota, images)],
+            "platformSecurityPatch": build_metadata["platformSecurityPatch"],
+            "vendorSecurityPatch": build_metadata["vendorSecurityPatch"],
+            "bootloaderVersion": build_metadata["bootloaderVersion"],
+            "avbRollbackIndices": avb_rollback_indices,
             "releaseCertificates": certificates,
             "presigned": plan["presigned"],
             "independentPresigned": plan.get("independentPresigned", {}),
@@ -672,12 +1044,15 @@ def main(argv: list[str] | None = None) -> int:
                                                       presigned=set(plan["presigned"]),
                                                       independent_presigned=plan.get("independentPresigned", {}),
                                                       aapt2=tools.get("aapt2")),
+            "recoveryRamdisks": recovery_evidence,
             "ota": verify_ota(ota, certificates, args.keys / "releasekey.x509.pem",
                               tools["check_ota_package_signature"], env),
             "avb": avb_evidence,
             "images": verify_signed_images(signed, images, expected_images=expected_avb_images),
             "physicalDeviceVerified": False,
         }
+        if args.previous_release_signing is not None:
+            evidence["arbVerification"] = verify_arb_monotonicity(args.previous_release_signing, evidence)
         (args.output / "release-signing.json").write_text(json.dumps(evidence, indent=2) + "\n")
         print(json.dumps({"ok": True, "evidence": str(args.output / "release-signing.json")}))
         return 0

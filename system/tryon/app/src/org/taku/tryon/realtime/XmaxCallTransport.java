@@ -4,8 +4,6 @@ package org.taku.tryon.realtime;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.Matrix;
-import java.io.ByteArrayOutputStream;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -297,26 +295,21 @@ final class XmaxCallTransport implements RealtimeCallTransport {
         }
     };
     private void receive(VideoFrame frame) {
-        VideoFrame.I420Buffer i420 = null; Bitmap bitmap = null, rotated = null;
+        VideoFrame.I420Buffer i420 = null;
         try {
             int width = frame.getBuffer().getWidth(), height = frame.getBuffer().getHeight();
             if (width < 1 || height < 1 || width > 2048 || height > 2048 || (long) width * height > 2_100_000) throw new IllegalArgumentException("return_frame_failed");
             i420 = frame.getBuffer().toI420();
-            int[] argb = RtcPixelConversion.i420ToArgb(width, height, i420.getDataY(), i420.getStrideY(), i420.getDataU(), i420.getStrideU(), i420.getDataV(), i420.getStrideV());
-            bitmap = Bitmap.createBitmap(argb, width, height, Bitmap.Config.ARGB_8888); rotated = bitmap;
-            if (frame.getRotation() != 0) { Matrix matrix = new Matrix(); matrix.postRotate(frame.getRotation()); rotated = Bitmap.createBitmap(bitmap, 0, 0, width, height, matrix, true); }
-            int[] size = FalSignalPolicy.containRemote(rotated.getWidth(), rotated.getHeight(), 0);
-            Bitmap scaled = Bitmap.createScaledBitmap(rotated, size[0], size[1], true);
-            byte[] jpeg = null;
-            try { for (int quality : new int[]{94, 88, 76, 60}) { ByteArrayOutputStream out = new ByteArrayOutputStream(); scaled.compress(Bitmap.CompressFormat.JPEG, quality, out); if (out.size() <= FalSignalPolicy.MAX_JPEG) { jpeg = out.toByteArray(); break; } } }
-            finally { if (scaled != bitmap && scaled != rotated) scaled.recycle(); }
-            if (jpeg == null) throw new IllegalArgumentException("return_frame_failed");
+            var encoded = XmaxReturnEncoder.encode(width, height, frame.getRotation(),
+                    i420.getDataY(), i420.getStrideY(), i420.getDataU(), i420.getStrideU(),
+                    i420.getDataV(), i420.getStrideV());
             if (stopped.get() || !startupDeadlines.acceptFrame()) return;
-            diagnostics.remoteFrame(); diagnostics.jpegFrame();
+            diagnostics.remoteFrame(width, height, frame.getRotation());
+            diagnostics.jpegFrame(encoded.width(), encoded.height(), encoded.jpeg().length, encoded.quality());
             if (firstFrame.compareAndSet(false, true)) { diagnostics.stage("video_live"); publish(); state("live"); }
-            if (!stopped.get()) listener.onRemoteFrame(jpeg, size[0], size[1]);
+            if (!stopped.get()) listener.onRemoteFrame(encoded.jpeg(), encoded.width(), encoded.height());
         } catch (Throwable ignored) { fail("return_frame_failed"); }
-        finally { if (i420 != null) i420.release(); if (rotated != null && rotated != bitmap) rotated.recycle(); if (bitmap != null) bitmap.recycle(); }
+        finally { if (i420 != null) i420.release(); }
     }
     @Override public boolean update(String prompt, String reference, CallTryOnRtc.UpdateListener completion) { return false; }
     @Override public String updateAvailability() { return "unsupported"; }

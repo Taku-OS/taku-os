@@ -33,7 +33,9 @@ object MultiRuntimeHostTest {
         testRuntimeDownloads()
         testPromptAndRegistry()
         testMcpBridgeAuthAndTools()
-        testAcpRuntimeWithMcpCallback()
+        testMcpBridgeAndMagpieRelayShareBroker()
+        testAcpRuntimeWithMcpCallback("acp:mock")
+        testAcpRuntimeWithMcpCallback("acp:opencode")
         testHandshakeCleanup()
         testOpenCodeThreadSwitch()
         testFirstProgress("acp:opencode", true)
@@ -668,7 +670,7 @@ object MultiRuntimeHostTest {
         )
         bridge.ensureStarted()
         try {
-            TakuMcpBridge().use { other ->
+            TakuMcpBridge(listenPort = 0).use { other ->
                 other.ensureStarted()
                 check(bridge.port > 0 && other.port > 0 && other.port != bridge.port)
             }
@@ -820,7 +822,42 @@ object MultiRuntimeHostTest {
         }
     }
 
-    private fun testAcpRuntimeWithMcpCallback() {
+    /**
+     * One broker process keeps both listeners for its whole life once a user has switched between
+     * Codex via Magpie and an ACP runtime, so both must serve on their real ports in either order.
+     */
+    private fun testMcpBridgeAndMagpieRelayShareBroker() {
+        check(TakuMcpBridge.DEFAULT_PORT != MagpieWorkerRelay.DEFAULT_PORT)
+        for (relayFirst in listOf(true, false)) {
+            val bridge = TakuMcpBridge()
+            var relay: MagpieWorkerRelay? = null
+            try {
+                if (relayFirst) {
+                    relay = MagpieWorkerRelay.shared()
+                    bridge.ensureStarted()
+                } else {
+                    bridge.ensureStarted()
+                    relay = MagpieWorkerRelay.shared()
+                }
+                val worker = relay!!.issueWorkerToken("worker")
+                // 403 is the relay's answer to a known worker on a closed route; no gateway needed.
+                val refused = postJson(URL("${MagpieWorkerRelay.BASE_URL}/providers"), "Bearer $worker", JSONObject())
+                check(refused.first == 403) { "relayFirst=$relayFirst: relay answered ${refused.first}" }
+
+                val token = bridge.mintToken("thread-1", "turn-1", "dsh")
+                val url = URL(bridge.serverDescriptor(token).getString("url"))
+                check(url.port == TakuMcpBridge.DEFAULT_PORT)
+                val pong = postJson(url, "Bearer $token",
+                    JSONObject().put("jsonrpc", "2.0").put("id", 1).put("method", "ping"))
+                check(pong.first == 200) { "relayFirst=$relayFirst: bridge answered ${pong.first}" }
+            } finally {
+                relay?.stopServer()
+                bridge.close()
+            }
+        }
+    }
+
+    private fun testAcpRuntimeWithMcpCallback(runtimeId: String) {
         val callbackTurns = java.util.concurrent.ConcurrentLinkedQueue<String>()
         val queued = java.util.concurrent.ConcurrentLinkedQueue<() -> Unit>()
         val bridge = TakuMcpBridge(
@@ -842,6 +879,7 @@ object MultiRuntimeHostTest {
                 val reader = BufferedReader(InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8))
                 val writer = BufferedWriter(OutputStreamWriter(client.getOutputStream(), StandardCharsets.UTF_8))
                 var delayedId: Any? = null
+                var checks = 0
                 var mcpUrl = ""
                 var mcpAuth = ""
                 fun send(obj: JSONObject) {
@@ -892,6 +930,42 @@ object MultiRuntimeHostTest {
                                 send(JSONObject().put("id",id).put("result",JSONObject().put("stopReason",text)))
                                 continue
                             }
+                            fun update(body: JSONObject) = send(JSONObject().put("jsonrpc", "2.0").put("method", "session/update")
+                                .put("params", JSONObject().put("sessionId", sid).put("update", body)))
+                            fun tool(kind: String, toolCallId: String, status: String) =
+                                update(JSONObject().put("sessionUpdate", kind).put("toolCallId", toolCallId).put("title", "device_info").put("status", status))
+                            if (text == "late-a") {
+                                // Task A starts a tool and settles (cancelled) before the tool reports back.
+                                tool("tool_call", "tc-late", "in_progress")
+                                send(JSONObject().put("id", id).put("result", JSONObject().put("stopReason", "cancelled")))
+                                continue
+                            }
+                            if (text.startsWith("flood:")) {
+                                // Many later tool calls, each with its own id, started and finished in their own turn.
+                                val (_, tag, count) = text.split(":")
+                                for (i in 0 until count.toInt()) {
+                                    tool("tool_call", "fl-$tag-$i", "in_progress")
+                                    tool("tool_call_update", "fl-$tag-$i", "completed")
+                                }
+                                send(JSONObject().put("id", id).put("result", JSONObject().put("stopReason", "end_turn")))
+                                continue
+                            }
+                            if (text == "late-b") {
+                                // Task B, same session: A's tool update and permission request arrive first, with no turn id.
+                                tool("tool_call_update", "tc-late", "completed")
+                                val opts = JSONArray().put(JSONObject().put("kind", "allow_once").put("optionId", "once"))
+                                send(JSONObject().put("method", "session/request_permission").put("id", 901).put("params", JSONObject()
+                                    .put("sessionId", sid).put("toolCall", JSONObject().put("toolCallId", "tc-late")).put("options", opts)))
+                                val late = JSONObject(reader.readLine()).getJSONObject("result").getJSONObject("outcome")
+                                tool("tool_call", "tc-b", "in_progress")
+                                send(JSONObject().put("method", "session/request_permission").put("id", 902).put("params", JSONObject()
+                                    .put("sessionId", sid).put("toolCall", JSONObject().put("toolCallId", "tc-b")).put("options", opts)))
+                                val own = JSONObject(reader.readLine()).getJSONObject("result").getJSONObject("outcome")
+                                tool("tool_call_update", "tc-b", "completed")
+                                send(JSONObject().put("id", id).put("result", JSONObject().put("stopReason", "end_turn")
+                                    .put("text", late.getString("outcome") + "/" + own.optString("optionId", own.getString("outcome")))))
+                                continue
+                            }
                             if (text.startsWith("mode-")) {
                                 val opts = JSONArray().put(JSONObject().put("kind","allow_always").put("optionId","persist"))
                                     .put(JSONObject().put("kind","allow_once").put("optionId","once"))
@@ -913,14 +987,14 @@ object MultiRuntimeHostTest {
                                 ),
                             )
                             textUpdate(sid, "Checking.")
-                            // Correlate each completion with its own prompt, even when reusing the session.
-                            val toolId = "tc-$id"
+                            // Emit tool call & invoke TakuMcpBridge over HTTP. Tool call ids are unique within the session.
+                            val callId = "tc-check-${++checks}"
                             send(
                                 JSONObject().put("jsonrpc", "2.0").put("method", "session/update").put(
                                     "params",
                                     JSONObject().put("sessionId", sid).put(
                                         "update",
-                                        JSONObject().put("sessionUpdate", "tool_call").put("toolCallId", toolId).put("title", "device_info").put("status", "in_progress"),
+                                        JSONObject().put("sessionUpdate", "tool_call").put("toolCallId", callId).put("title", "device_info").put("status", "in_progress"),
                                     ),
                                 ),
                             )
@@ -936,7 +1010,7 @@ object MultiRuntimeHostTest {
                                     "params",
                                     JSONObject().put("sessionId", sid).put(
                                         "update",
-                                        JSONObject().put("sessionUpdate", "tool_call_update").put("toolCallId", toolId).put("status", "completed"),
+                                        JSONObject().put("sessionUpdate", "tool_call_update").put("toolCallId", callId).put("status", "completed"),
                                     ),
                                 ),
                             )
@@ -975,7 +1049,7 @@ object MultiRuntimeHostTest {
 
         val events = Collections.synchronizedList(ArrayList<JSONObject>())
         val profile = RuntimeProfile(
-            id = "acp:mock",
+            id = runtimeId,
             name = "Mock ACP",
             transport = RuntimeProfile.TRANSPORT_ACP_TCP,
             endpoint = "127.0.0.1:${mockServer.localPort}",
@@ -996,7 +1070,11 @@ object MultiRuntimeHostTest {
             val sessionId = first.session
             val text = ComposerInput.text("Check device")
             check(runtime.runPrompt("thread-acp", sessionId, "first", AcpPrompt(text, text, emptyList()), "full").outcome == TurnOutcome.DONE)
-            bridge.revokeToken(first.binding)
+            // This TCP peer cannot restore a session. Each prompt must retire its
+            // tool lease without closing the only connection that holds the chat.
+            check(!runtime.canLoad)
+            RuntimeManager.releaseAttachment(runtime, bridge, first.binding)
+            check(runtime.isReady)
             check(callbackTurns.remove() == "first")
             check(runCatching {
                 RuntimeManager.attach(runtime, bridge, "cold", "turn", saved) { error("must not replace history") }
@@ -1014,6 +1092,13 @@ object MultiRuntimeHostTest {
             check(reply.outcome == TurnOutcome.DONE && reply.text == "Checking.\n\nPhone says: android-17-ok") { "unexpected reply: $reply" }
 
             check(callbackTurns.remove() == "turn-acp")
+            // Each tool event, as (method, turnId).
+            fun toolEvents(toolCallId: String) = events.filter { it.getJSONObject("params").optJSONObject("item")?.optString("id") == toolCallId }
+                .map { it.getString("method") to it.getJSONObject("params").getString("turnId") }
+            fun lifecycle(turnId: String) = listOf("item/started" to turnId, "item/completed" to turnId)
+            // Both normal prompts keep their own tool call: started and completed under their own turn.
+            check(toolEvents("tc-check-1") == lifecycle("first")) { "first prompt's tool: ${toolEvents("tc-check-1")}" }
+            check(toolEvents("tc-check-2") == lifecycle("turn-acp")) { "second prompt's tool: ${toolEvents("tc-check-2")}" }
             val methods = events.map { it.getString("method") }
             check("turn/started" in methods)
             check("item/reasoning/summaryTextDelta" in methods)
@@ -1038,6 +1123,24 @@ object MultiRuntimeHostTest {
                 check(result.outcome.task == if (reason == "cancelled") "cancelled" else "failed")
                 check(events.last().getJSONObject("params").getJSONObject("turn").getString("status") == result.outcome.event)
             }
+            // Cancel task A, start task B in the same session: A's late tool update and permission request stay out of B.
+            val lateA = ComposerInput.text("late-a")
+            check(runtime.runPrompt("thread-acp", sessionId, "turn-a", AcpPrompt(lateA, lateA, emptyList()), "full").outcome == TurnOutcome.STOPPED)
+            // Well over 1,024 later tool calls settle in between: A's ownership of its tool call does not age out.
+            for (tag in 1..3) {
+                val flood = ComposerInput.text("flood:$tag:400")
+                check(runtime.runPrompt("thread-acp", sessionId, "turn-flood-$tag", AcpPrompt(flood, flood, emptyList()), "full").outcome == TurnOutcome.DONE)
+            }
+            for (tag in 1..3) for (i in listOf(0, 399)) {
+                check(toolEvents("fl-$tag-$i") == lifecycle("turn-flood-$tag")) { "flood tool: ${toolEvents("fl-$tag-$i")}" }
+            }
+            val lateB = ComposerInput.text("late-b")
+            val replyB = runtime.runPrompt("thread-acp", sessionId, "turn-b", AcpPrompt(lateB, lateB, emptyList()), "full")
+            check(replyB.text == "cancelled/once") { "A's permission request is refused, B's own is answered: ${replyB.text}" }
+            // OpenCode also emits a terminal interruption at cancellation.
+            val expectedA = if (runtimeId == "acp:opencode") lifecycle("turn-a") else listOf("item/started" to "turn-a")
+            check(toolEvents("tc-late") == expectedA) { "late update attributed: ${toolEvents("tc-late")}" }
+            check(toolEvents("tc-b") == lifecycle("turn-b")) { "B's tool: ${toolEvents("tc-b")}" }
             check(run("mode-full").text == "once")
             check(run("mode-read","readOnly").text == "denied")
             check(run("mode-ask","ask").text == "once")
@@ -1173,6 +1276,18 @@ object MultiRuntimeHostTest {
     }
 
     private fun testOpenCodeThreadSwitch() {
+        // A bundled launch retires the entire attachment, even on the same thread.
+        val local = RuntimeProfile("acp:opencode", "OpenCode", RuntimeProfile.TRANSPORT_ACP_STDIO,
+            command = "/data/local/agentos/bin/opencode", args = listOf("acp"), useMagpie = true)
+        val bundled = AcpAgentRuntime(local, "", RuntimeEvents { })
+        TakuMcpBridge(listenPort = 0).use { bridge ->
+            val binding = bridge.mintToken("a", "turn", local.id)
+            bundled.attached["a"] = AcpAgentRuntime.Attachment("session-a", binding)
+            RuntimeManager.releaseAttachment(bundled, bridge, binding)
+            check(bundled.attached.isEmpty())
+        }
+
+        // Exercise the new transport and session/load protocol with a loopback peer.
         ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
             server.soTimeout = 3000
             val profile = RuntimeProfile("acp:opencode", "OpenCode", RuntimeProfile.TRANSPORT_ACP_TCP,
@@ -1225,6 +1340,7 @@ object MultiRuntimeHostTest {
                             for (old in retired) check(postJson(url, old, ping).first == 401)
                             check(postJson(url, auth, ping).first == 200)
                             RuntimeManager.releaseAttachment(runtime, bridge, session.binding)
+                            runtime.close() // simulate a disconnected transport before the next turn
                             check(!runtime.isReady && reader.readLine() == null)
                             check(retired.add(auth))
                             for (old in retired) check(postJson(url, old, ping).first == 401)

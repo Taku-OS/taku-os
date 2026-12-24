@@ -21,7 +21,7 @@ internal object ComposerDelivery {
         val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
         if (!loaded.optBoolean("freshEmpty") || native.optString("activeTurnId").isNotEmpty() || TaskPointers.shown(prefs, target).isNotEmpty())
             throw IOException("DRAFT_TARGET_OCCUPIED")
-        return ComposerState.move(prefs, input.getString("revision"), target)
+        return ComposerState.move(prefs, input.getString("revision"), target, input.getString("threadId"))
     }
 
     /**
@@ -117,6 +117,7 @@ internal object ComposerDelivery {
                 throw failure
             }
             if (!created) return runtime.panels.composerReceipt(request)
+            if (userWords) SongAttachment.remember(context, thread, id, request.getJSONObject("options").optJSONArray("attachments"))
             val services = runtime.services
             val receipt = when (request.getString("action")) {
                 "continue" -> runtime.panels.continueComposer(request)
@@ -160,7 +161,7 @@ internal object ComposerDelivery {
             val input = ComposerInput.text(text)
             ComposerInput.appendQuote(input, options.optJSONObject("quote"))
             ComposerInput.appendPlugins(input, options.optJSONArray("plugins"))
-            val attachmentsRoot = if (File(TaskRuntime.ROOT, "composer-attachments").isDirectory) TaskRuntime.ROOT else context.filesDir
+            val attachmentsRoot = SongAttachment.root(context)
             return ComposerInput.turnParams(attachmentsRoot, thread, text, input, options.getJSONArray("attachments"))
                 .put("expectedTurnId", turn)
         }
@@ -172,8 +173,14 @@ internal object ComposerDelivery {
         }, {
             // Only the Agent UI's own submissions carry the mark (see call); an open-access steer is not the user's words.
             val options = request.getJSONObject("options")
-            if (options.optBoolean("userWords")) NativeClient.rpcSyncUserWords("turn/steer", params, options.getJSONArray("attachments"))
-            else NativeClient.rpcSync("turn/steer", params)
+            if (options.optBoolean("userWords")) {
+                val attachments = options.getJSONArray("attachments")
+                val songFiles = org.json.JSONArray()
+                for (i in 0 until attachments.length()) {
+                    songFiles.put(ComposerState.attachmentId(attachments.getJSONObject(i)))
+                }
+                NativeClient.rpcSyncUserWords("turn/steer", params, attachments, request.getString("requestId"), songFiles)
+            } else NativeClient.rpcSync("turn/steer", params)
         }, object : AgentGatewaySubmissions.Fallback {
             override fun check() {
                 turnParams()

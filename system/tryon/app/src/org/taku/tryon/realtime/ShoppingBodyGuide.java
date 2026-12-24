@@ -3,12 +3,16 @@ package org.taku.tryon.realtime;
 
 import android.content.Context;
 import android.graphics.Canvas;
-import android.graphics.Color;
+import android.util.TypedValue;
 import android.graphics.DashPathEffect;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
 import android.view.View;
+
+import org.agentos.design.TakuColors;
+import org.agentos.design.TakuText;
+import org.agentos.design.TakuTheme;
 
 /** Local positioning guide only. It performs no body detection or image processing. */
 final class ShoppingBodyGuide extends View {
@@ -17,24 +21,28 @@ final class ShoppingBodyGuide extends View {
     private final Paint caption = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint captionBackground = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final float density;
+    private final RectF head = new RectF();
+    private final Path body = new Path();
 
     ShoppingBodyGuide(Context context) {
         super(context);
         density = getResources().getDisplayMetrics().density;
-        outline.setColor(Color.argb(220, 255, 255, 255));
+        TakuColors colors = TakuColors.DARK;
+        outline.setColor(colors.labelsPrimary);
         outline.setStyle(Paint.Style.STROKE);
         outline.setStrokeWidth(1.5f * density);
         outline.setStrokeCap(Paint.Cap.ROUND);
         outline.setPathEffect(new DashPathEffect(new float[]{6 * density, 5 * density}, 0));
         shadow.set(outline);
-        shadow.setColor(Color.argb(90, 0, 0, 0));
+        shadow.setColor(colors.overlaysScrim);
         shadow.setStrokeWidth(3.5f * density);
-        caption.setColor(Color.WHITE);
-        caption.setTypeface(ShoppingIslandStyle.font(context));
-        caption.setTextSize(11 * getResources().getDisplayMetrics().scaledDensity);
+        caption.setColor(colors.labelsPrimary);
+        caption.setTypeface(TakuTheme.typeface(context, TakuText.LABEL_12));
+        caption.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,
+                TakuText.LABEL_12.sizeSp, getResources().getDisplayMetrics()));
         caption.setTextAlign(Paint.Align.CENTER);
-        captionBackground.setColor(Color.argb(130, 13, 13, 13));
-        setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        captionBackground.setColor(colors.backgroundsTranslucentPrimary);
+        setContentDescription("Align your head and shoulders with the outline.");
         setClickable(false);
         setFocusable(false);
     }
@@ -44,19 +52,21 @@ final class ShoppingBodyGuide extends View {
         float width = getWidth(), height = getHeight();
         if (width < 1 || height < 1) return;
         // Keep the head beneath the draggable status strip and the caption above controls.
-        float top = Math.max(42 * density, height * .15f);
-        float available = Math.max(1, height - top - 35 * density);
+        float top = Math.max(56 * density, height * .15f);
+        float captionHeight = caption.descent() - caption.ascent() + 10 * density;
+        float available = height - top - captionHeight - 16 * density;
+        if (available < 36 * density) return;
         float center = width * .5f;
         float headWidth = Math.min(width * .25f, available * .35f);
         float headHeight = headWidth * 1.24f;
-        RectF head = new RectF(center - headWidth / 2, top, center + headWidth / 2, top + headHeight);
+        head.set(center - headWidth / 2, top, center + headWidth / 2, top + headHeight);
         canvas.drawOval(head, shadow);
         canvas.drawOval(head, outline);
 
         float neck = top + headHeight;
         float shoulder = neck + available * .09f;
         float waist = top + available * .96f;
-        Path body = new Path();
+        body.rewind();
         body.moveTo(center - headWidth * .24f, neck + 3 * density);
         body.lineTo(center - headWidth * .24f, shoulder - available * .04f);
         body.cubicTo(center - width * .20f, shoulder, center - width * .33f, shoulder,
@@ -75,10 +85,12 @@ final class ShoppingBodyGuide extends View {
         canvas.drawPath(body, outline);
 
         String text = "Align head & shoulders";
-        float baseline = height - 11 * density;
-        float half = caption.measureText(text) / 2 + 9 * density;
-        canvas.drawRoundRect(center - half, baseline - 15 * density,
-            center + half, baseline + 6 * density, 10 * density, 10 * density, captionBackground);
-        canvas.drawText(text, center, baseline, caption);
+        if (caption.measureText(text) > width - 32 * density) text = "Align here";
+        float half = caption.measureText(text) / 2 + 8 * density;
+        if (half > center - 4 * density) return;
+        float bottom = height - 8 * density;
+        canvas.drawRoundRect(center - half, bottom - captionHeight, center + half, bottom,
+                captionHeight / 2, captionHeight / 2, captionBackground);
+        canvas.drawText(text, center, bottom - 5 * density - caption.descent(), caption);
     }
 }

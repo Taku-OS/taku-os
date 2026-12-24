@@ -1,14 +1,14 @@
 package org.agentos.agent.home.assistant
 
-import android.app.KeyguardManager
 import android.content.Context
-import android.os.PowerManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import org.agentos.agent.home.DeviceSetup
+import org.agentos.agent.home.ScreenState
 import org.agentos.audio.AudioReader
 
 internal data class ChatDictation(val owner: String, val threadId: String, val voice: VoiceState)
@@ -72,6 +72,11 @@ internal class ChatVoiceSession private constructor(private val context: Context
     publish(run, VoiceState(operationId = run.operationId, target = VoiceTarget.Dictation, phase = VoicePhase.Preparing))
     afterSpeech {
       if (recording === run) {
+        // Stopping an earlier reply can be asynchronous. Recheck before acquiring the mic.
+        if (!DeviceSetup.isReady(context) || !ScreenState.usable(context)) {
+          cancel(run.operationId)
+          return@afterSpeech
+        }
         engine.start(VoiceTarget.Dictation)
         val started = engine.state.value
         run.engineId = started.operationId
@@ -118,6 +123,10 @@ internal class ChatVoiceSession private constructor(private val context: Context
     afterSpeech(prepare = { pendingSpeech = request; speechFlow.value = request }) {
       if (pendingSpeech === request && focus?.threadId == threadId) {
         pendingSpeech = null
+        if (!DeviceSetup.isReady(context) || !ScreenState.usable(context)) {
+          speechFlow.value = null
+          return@afterSpeech
+        }
         val language = if (text.codePoints().anyMatch { Character.UnicodeScript.of(it) == Character.UnicodeScript.HAN }) "zh-CN" else "en-US"
         lateinit var next: AudioReader
         next = AudioReader(context, object : AudioReader.Listener {
@@ -167,8 +176,9 @@ internal class ChatVoiceSession private constructor(private val context: Context
   private fun requireVisible(threadId: String): Focus {
     val visible = focus?.takeIf { it.threadId == threadId }
       ?: throw AssistantException("CHAT_NOT_VISIBLE", "Open the target conversation first")
-    if (context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true ||
-      context.getSystemService(PowerManager::class.java)?.isInteractive == false)
+    if (!DeviceSetup.isReady(context))
+      throw AssistantException("PHONE_NOT_READY", "Complete phone setup and unlock the user first")
+    if (!ScreenState.usable(context))
       throw AssistantException("DEVICE_LOCKED", "Wake and unlock the device before starting audio")
     return visible
   }

@@ -15,8 +15,12 @@ import zipfile
 
 DEVICE = 'tokay'
 CORE = pathlib.Path(__file__).resolve().parents[3] / 'image/core/verify-core-artifacts.py'
-REQUIRED_IMAGES = ('boot', 'init_boot', 'vendor_boot', 'vendor_kernel_boot', 'dtbo', 'system', 'system_ext',
-                   'product', 'vendor', 'vendor_dlkm', 'system_dlkm', 'vbmeta')
+REQUIRED_IMAGES = ('boot', 'init_boot', 'vendor_boot', 'vendor_kernel_boot', 'dtbo', 'pvmfw',
+                   'system', 'system_ext', 'product', 'vendor', 'vendor_dlkm', 'system_dlkm', 'vbmeta')
+# Tokay has no recovery partition: recovery, with its OTA trust store, boots from the vendor_boot ramdisk.
+RECOVERY_TRUST_IMAGES = ('vendor_boot',)
+# image/devices/tokay/board_config.py clears these; release signing trusts only releasekey.
+EXTRA_TRUST_KEY_FIELDS = ('extra_recovery_keys', 'extra_ota_keys')
 # Device-only Taku prebuilts (TAKU_PREINSTALL_PERSONAL_PROXY in image/devices/tokay/product.mk).
 DEVICE_PREBUILT_PATTERNS = (
     'SYSTEM_EXT/app/TakuPersonalProxy/*',
@@ -45,6 +49,15 @@ def verify_ota_metadata(metadata):
         raise SystemExit('Wrong OTA device')
 
 
+def verify_recovery_trust(misc_info):
+    declared = {field: misc_info.get(field, '').split() for field in EXTRA_TRUST_KEY_FIELDS}
+    extra = {field: keys for field, keys in declared.items() if keys}
+    if extra:
+        raise SystemExit('Target-files declares extra OTA/recovery trust keys: '
+                         + '; '.join(f'{field}={" ".join(keys)}' for field, keys in sorted(extra.items())))
+    return {'extraRecoveryKeys': [], 'extraOtaKeys': []}
+
+
 def verify_device_prebuilts(archive, names):
     import fnmatch
     core = runpy.run_path(str(CORE), run_name='tokay_device_core')
@@ -64,11 +77,12 @@ def verify_archive(archive):
     verify_identity(properties('SYSTEM/build.prop'), properties('PRODUCT/etc/build.prop'),
                     properties('VENDOR/build.prop'))
     verify_images(names)
+    recovery_trust = verify_recovery_trust(properties('META/misc_info.txt'))
     # image/apply-vendor-exclusions.py: Pixel's Quick Share extension crash-loops without certified Play services.
     excluded_vendor_apps = sorted(n for n in names if n.startswith('SYSTEM_EXT/priv-app/MoseyApp/'))
     if excluded_vendor_apps:
         raise SystemExit('Excluded vendor app is still installed: ' + str(excluded_vendor_apps))
-    return {'schema': 'taku.device-verification/1', 'device': DEVICE,
+    return {'schema': 'taku.device-verification/1', 'device': DEVICE, 'recoveryTrust': recovery_trust,
             'devicePrebuilts': verify_device_prebuilts(archive, names)}
 
 

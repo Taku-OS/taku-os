@@ -45,6 +45,6 @@ export const onComposerAttachment = (listener: (threadId: string) => void): {rem
 // Card image URIs live with the one reader of card image references.
 export {appIconUri, cardMediaUri, sentImageUri} from '../model/cardImage';
 
-/** A small JPEG of an image attachment in [threadId]'s draft, served by the system gateway. */
-export const attachmentPreviewUri = (threadId: string, attachmentId: string): string =>
-  `content://org.agentos.assistant.agent-gateway/attachment/${encodeURIComponent(attachmentId)}?threadId=${encodeURIComponent(threadId)}`;
+/** A small JPEG of an image attachment in the selected draft, served by the system gateway. */
+export const attachmentPreviewUri = ({draftSessionId}: {draftSessionId: string}, attachmentId: string): string =>
+  `content://org.agentos.assistant.agent-gateway/attachment/${encodeURIComponent(attachmentId)}?threadId=${encodeURIComponent(draftSessionId)}`;

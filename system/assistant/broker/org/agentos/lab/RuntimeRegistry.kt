@@ -620,7 +620,7 @@ internal class RuntimeRegistry(
         private fun builtInName(id: String): String = when (id) {
             CODEX_ID -> "Codex"
             CLAUDE_ID -> "Claude Code"
-            DSH_ID -> "DeepSeek Harness (DSH)"
+            DSH_ID -> "DeepSeek Harness"
             else -> id
         }
 
@@ -651,7 +651,7 @@ internal class RuntimeRegistry(
             ),
             RuntimeProfile(
                 id = DSH_ID,
-                name = "DeepSeek Harness (DSH)",
+                name = "DeepSeek Harness",
                 transport = RuntimeProfile.TRANSPORT_ACP_STDIO,
                 command = resolveBuiltInBinary("dsh-acp"),
                 args = emptyList(),

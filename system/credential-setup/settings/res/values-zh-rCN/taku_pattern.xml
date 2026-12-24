@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="taku_pattern_size">选择图案尺寸</string>
+    <string name="taku_pattern_size_hint">选择网格，绘制图案时至少连接四个点。</string>
+    <string name="taku_pattern_choose">设置解锁图案</string>
+    <string name="taku_pattern_grid_hint">在 %1$d × %1$d 网格中至少连接四个点。</string>
+    <string name="taku_pattern_drawing">继续绘制图案</string>
+    <string name="taku_pattern_draw_hint">至少连接四个不同的点。</string>
+    <string name="taku_pattern_short">请绘制更长的图案</string>
+    <string name="taku_pattern_short_hint">至少连接四个点。请抬起手指，重新绘制。</string>
+    <string name="taku_pattern_recorded">已记录图案</string>
+    <string name="taku_pattern_recorded_hint">请记住此图案，解锁手机时会用到。</string>
+    <string name="taku_pattern_confirm_title">确认解锁图案</string>
+    <string name="taku_pattern_confirm_hint">请再次绘制相同的图案。</string>
+    <string name="taku_pattern_mismatch">图案不一致</string>
+    <string name="taku_pattern_mismatch_hint">请重新绘制解锁图案。</string>
+    <string name="taku_pattern_retry">重试</string>
+    <string name="taku_pattern_continue">继续</string>
+    <string name="taku_pattern_confirm">确认</string>
+</resources>

@@ -44,14 +44,14 @@ an old snapshot to Core/device packs.
 
 ## Pixel coupling audit
 
-The [pinned caimito product](https://github.com/LineageOS/android_device_google_caimito/blob/030b8ea15f58ffbeb28504eb490dbca674d26e3f/lineage_tokay.mk)
+The [pinned caimito product](https://github.com/LineageOS/android_device_google_caimito/blob/6f3c91809f4467c16e706b7e1744fca2fea9f856/lineage_tokay.mk)
 selects `vendor/google/tokay/tokay-vendor.mk`. That vendor definition owns
 `vendor.google.whitechapel.audio.audioext@4.0`,
 `vendor.google.whitechapel.audio.extension-V8-ndk`, the parser service and its
 `system_ext` init file, plus device framework compatibility matrix modules.
 These remain Pixel device/vendor dependencies; their ABI/partition placement is
 not rewritten into generic Core. The pinned
-[device-tokay.mk](https://github.com/LineageOS/android_device_google_caimito/blob/030b8ea15f58ffbeb28504eb490dbca674d26e3f/device-tokay.mk)
+[device-tokay.mk](https://github.com/LineageOS/android_device_google_caimito/blob/6f3c91809f4467c16e706b7e1744fca2fea9f856/device-tokay.mk)
 also owns `DEVICE_PRODUCT_COMPATIBILITY_MATRIX_FILE`. Neither Core nor the emulator inherits the Pixel product,
 vendor namespaces, Whitechapel packages or its VINTF matrix. Hardware services
 are not removed from Pixel images to make the shared fragment look generic.

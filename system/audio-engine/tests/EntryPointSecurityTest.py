@@ -39,6 +39,25 @@ class EntryPointSecurityTest(unittest.TestCase):
                 requested = {p.get(ANDROID + 'name') for p in manifest(path).findall('uses-permission')}
                 self.assertIn(PERMISSION, requested)
 
+    def test_settings_pages_forward_to_taku_agent_and_there_is_no_launcher(self):
+        # Settings › Voice in Taku Agent holds these settings (TAKU-581); the old pages only forward.
+        categories = {c.get(ANDROID + 'name') for c in self.engine.iter('category')}
+        self.assertNotIn('android.intent.category.LAUNCHER', categories)
+        link = (ROOT / 'system/audio-engine/src/org/agentos/audio/TakuSettingsLink.kt').read_text()
+        for name in ('AudioHomeActivity', 'DictationSettingsActivity', 'AudioSettingsActivity', 'AudioStatusActivity', 'MediaTranslationActivity'):
+            self.assertIn(f'class {name} : SettingsRedirectActivity()', link)
+            self.assertEqual(self.component('activity', '.' + name).get(ANDROID + 'theme'), '@android:style/Theme.NoDisplay')
+        self.assertIn('"org.agentos.action.AI_SETTINGS"', link)
+        self.assertIn('setPackage("org.agentos.agent")', link)
+        # The permission prompt Settings asks for runs only for signature callers.
+        prompt = self.component('activity', '.AudioPermissionActivity')
+        self.assertEqual(prompt.get(ANDROID + 'permission'), PERMISSION)
+        # requestPermissions needs the activity alive for its result (no noHistory); it stays out of
+        # Recents and finishes itself once the result is recorded.
+        self.assertIsNone(prompt.get(ANDROID + 'noHistory'))
+        self.assertEqual(prompt.get(ANDROID + 'excludeFromRecents'), 'true')
+        self.assertIn('edit.apply()\n        finish()', link)
+
     def test_shell_keeps_its_separate_protected_bootstrap(self):
         receiver = self.component('receiver', '.AudioBridgeReceiver')
         self.assertEqual(receiver.get(ANDROID + 'exported'), 'true')
@@ -74,6 +93,20 @@ class EntryPointSecurityTest(unittest.TestCase):
         self.assertNotIn('REARM', wake + source)
         self.assertNotIn('allow-in-power-save', (ROOT / 'system/audio-engine/Android.bp').read_text() + ''.join(
             path.read_text() for path in (ROOT / 'system/audio-engine/permissions').glob('*.xml')))
+
+    def test_wake_rechecks_setup_at_async_boundaries(self):
+        # WakePolicyTest covers the state matrix. Keep each Android entry point wired to it,
+        # including the two workers that can run after the controller has made its decision.
+        src = ROOT / 'system/audio-engine/src/org/agentos/audio'
+        service = (src / 'AudioEngineService.kt').read_text().split('private fun ensureWake()', 1)[1]
+        self.assertLess(service.index('WakePolicy.arm(WakeRuntime.initialConditions('), service.index('WakeController('))
+        listener = (src / 'WakeListener.kt').read_text().split('ready.await(', 1)[1]
+        self.assertLess(listener.index('!WakeRuntime.setupReady(context)'), listener.index('record.startRecording()'))
+        runtime = (src / 'WakeRuntime.kt').read_text()
+        hit = runtime.split('private fun hit(', 1)[1]
+        self.assertLess(hit.index('!WakePolicy.capture(c)'), hit.index('StartCue.play('))
+        dispatch = hit.split('Thread({', 1)[1]
+        self.assertLess(dispatch.index('!WakeRuntime.setupReady(context)'), dispatch.index('contentResolver.call('))
 
     def test_engine_has_no_camera_entry(self):
         # Live video is screen sharing only.

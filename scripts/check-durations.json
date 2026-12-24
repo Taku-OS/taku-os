@@ -14,6 +14,7 @@
  "node tests/go2-sound-page.test.cjs": 1.5,
  "python3 -B -m unittest discover -s tooling/emulator-runtime -p 'test_*.py'": 0.5,
  "python3 -B image/test_mixed_build.py": 0.1,
+ "python3 -B scripts/check_soong_deps.py": 1.8,
  "python3 -B tests/emulator-default-apps.test.py": 0.1,
  "python3 -B tests/go2-amap-mcp.test.py": 0.3,
  "python3 -B tests/go2-amap.test.py": 0.8,
@@ -47,6 +48,7 @@
  "python3 -B tests/go2-recording.test.py": 0.3,
  "python3 -B tests/go2-simulator.test.py": 3.5,
  "python3 -B tests/lineage-emulator.test.py": 0.2,
+ "python3 -B tests/soong-deps.test.py": 2.8,
  "python3 scripts/check_structure.py": 0.7,
  "python3 scripts/validate_capability_inventory.py": 0.1,
  "python3 tests/agent-ui-rom.test.py": 0.1,
@@ -97,5 +99,6 @@
  "python3 tests/system-uid-cli-patch.test.py": 0.1,
  "python3 tests/taku-core.test.py": 2.7,
  "python3 tests/taku-netguard.test.py": 1.8,
+ "python3 tests/trust-onboarding.test.py": 0.1,
  "python3 tests/vendor-exclusions.test.py": 0.5
 }

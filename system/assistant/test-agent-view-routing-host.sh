@@ -21,6 +21,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/ComposerInput.java \
  system/assistant/broker/org/agentos/lab/GeneratedFiles.java \
  system/assistant/broker/org/agentos/lab/TurnMedia.java \
+ system/assistant/broker/org/agentos/lab/SongAccess.java \
  system/assistant/broker/org/agentos/lab/NativeBridge.java \
  system/assistant/broker/org/agentos/lab/NotebookNoteTool.java \
  system/ai/client/org/agentos/ai/NotebookSocialSource.java \
@@ -53,6 +54,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/OneTimeCodeFilter.java \
  system/assistant/broker/org/agentos/lab/SensitiveAppPolicy.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventStore.java \
+ system/assistant/broker/org/agentos/lab/ProactiveDecisionCoordinator.java \
  system/assistant/broker/org/agentos/lab/ProactiveEvents.java \
  system/assistant/broker/org/agentos/lab/SessionRemovals.java \
  system/assistant/broker/org/agentos/lab/CleanupWork.java \

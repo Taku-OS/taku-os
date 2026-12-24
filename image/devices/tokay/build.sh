@@ -112,6 +112,8 @@ personal='TAKU_PREINSTALL_PERSONAL_PROXY := true'
 if personal not in s:s=s.replace(line,personal+'\n'+line)
 if p.read_text()!=s:p.write_text(s)
 PY
+    # BoardConfig reservation and lineage_tokay.mk recovery trust: both variants, since the
+    # Nightly userdebug dev build (TAKU_RELEASE_HARDENED=false) is release-signed too.
     python3 /taku/image/devices/tokay/board_config.py apply --source-root /src
     updater_integrator=/taku/image/apply-updater-patches.py
     if [ -f /taku/image/product-branding.json ]; then
@@ -164,7 +166,8 @@ python3 /taku/image/prepare-reference-cache.py --source-root /src --reference-ro
 timing sync
 phase source-sync
 # Let all in-flight checkouts finish on an error; fail-fast can leave Git locks.
-repo sync --detach -c -j4 --optimized-fetch --no-clone-bundle
+# --force-sync allows pinned manifest updates to switch upstream remotes (e.g. AOSP to LineageOS forks).
+repo sync --detach --force-sync -c -j4 --optimized-fetch --no-clone-bundle
 repo manifest -r -o /results/resolved-manifest.xml
 
 timing kernel
@@ -272,7 +275,8 @@ python3 /taku/image/release_variant.py check-build-vars --hardened "$TAKU_RELEAS
 board_vars=()
 for name in WITHOUT_RESERVED_SIZE BOARD_PRODUCTIMAGE_PARTITION_RESERVED_SIZE \
         BOARD_SYSTEMIMAGE_PARTITION_RESERVED_SIZE BOARD_SYSTEM_EXTIMAGE_PARTITION_RESERVED_SIZE \
-        BOARD_SUPER_PARTITION_SIZE BOARD_SUPER_PARTITION_ERROR_LIMIT; do
+        BOARD_SUPER_PARTITION_SIZE BOARD_SUPER_PARTITION_ERROR_LIMIT \
+        PRODUCT_EXTRA_RECOVERY_KEYS PRODUCT_EXTRA_OTA_KEYS; do
     val=$(get_build_var "$name") || { echo "get_build_var $name failed" >&2; exit 1; }
     board_vars+=(--var "$name=$val")
 done
@@ -309,6 +313,7 @@ if [ -f /src/vendor/taku/pixel-camera-runtime/product.mk ]; then
     m -j"$jobs" system_ext_sepolicy.cil
     phase compile
 fi
+python3 /taku/image/bootanimation/invalidate.py --source-root /src
 m -j"$jobs" target-files-package bacon
 set -u
 

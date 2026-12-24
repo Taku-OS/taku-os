@@ -125,7 +125,8 @@ final class FigurineAppHost implements FigurineApp.Host {
         extras.putString(DiningFollowupIsland.EXTRA, payload.toString());
         extras.putBundle("taku.island.actions", actions);
         Notification.Builder builder = new Notification.Builder(context, CHANNEL)
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setSmallIcon(R.drawable.ic_stat_taku)
+                .setColor(context.getColor(R.color.taku_brand))
                 .setContentTitle(notice.title()).setContentText(notice.body())
                 .setCategory(Notification.CATEGORY_SERVICE)
                 .setOngoing(true).setOnlyAlertOnce(true).setTimeoutAfter(payload.getLong("timeoutS") * 1000);

@@ -6,7 +6,8 @@
  <queries>
   <provider android:authorities="org.agentos.assistant.permissions"/>
   <provider android:authorities="com.android.systemui.island"/>
-  <package android:name="org.agentos.proactivity"/>
+  <provider android:authorities="org.agentos.assistant.event-sources"/>
+  <intent><action android:name="android.intent.action.VIEW"/><data android:scheme="taku-agent"/></intent>
   <package android:name="org.agentos.surfaces"/>
   <package android:name="org.agentos.assistant"/>
   <package android:name="org.taku.tryon"/>
@@ -14,10 +15,9 @@
   <package android:name="com.ss.android.ugc.trill"/>
   <provider android:authorities="org.agentos.ai"/>
  </queries>
- <application android:label="Live Try-On Suggestions" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:supportsRtl="true" android:usesCleartextTraffic="false">
+ <application android:label="Live Try-On Suggestions" android:theme="@style/ShoppingTheme" android:allowBackup="false" android:supportsRtl="true" android:usesCleartextTraffic="false">
   <activity android:name=".MainActivity" android:exported="true">
    <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
-   <intent-filter><action android:name="org.agentos.proactivity.OBSERVER_PLUGIN"/><category android:name="android.intent.category.DEFAULT"/></intent-filter>
   </activity>
   <receiver android:name=".ObserverActions" android:exported="false"/>
   <provider android:name=".ObserverProvider" android:authorities="org.agentos.shopping.api" android:exported="true"/>

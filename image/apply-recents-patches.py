@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 import subprocess
 
-UPSTREAM = '818f72b74e6f914cbca2b465776d6d20f960ee87'
+UPSTREAM = 'e8af433fa8f0dcfeb01d304e827dd3f5d990d5d1'
 REPOSITORY = 'packages/apps/Launcher3'
 ROOT = Path(__file__).resolve().parent / 'recents'
 

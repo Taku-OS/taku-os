@@ -89,6 +89,7 @@ The event bus routes events to conversations through bindings (`source` × `matc
 
 ```sh
 taku_call "$D" events/status '{}'
+taku_call "$D" events/shadow '{}'
 taku_call "$D" events/list '{"threadId":"THREAD_UUID"}'
 taku_call "$D" events/set '{"threadId":"THREAD_UUID","source":"mail","matchKey":"inbox","cadence":"batch","batchWindowMs":300000,"quietWindowMs":60000,"doNotDisturb":{"start":"22:00","end":"07:30","timeZone":"Asia/Shanghai"},"label":"Inbox digest","instructions":"Summarize new mail.","permissionMode":"readOnly"}'
 taku_call "$D" events/set '{"threadId":"THREAD_UUID","cron":{"expr":"0 8 * * 1-5","timeZone":"Europe/Berlin"},"label":"Weekday plan"}'
@@ -115,6 +116,7 @@ taku_call "$D" events/purge '{"threadId":"THREAD_UUID"}'
 | Action | Arguments and behavior |
 |---|---|
 | `status` | `firstPartySources` (each P0 source with its only allowed `producers` and `bindableBy`), counts and the real limits (`limits`): 32 bindings per conversation, 256 total, payload 8192 bytes, 50 events per wake, 200 buffered per conversation, 120 events per source per minute, 30 emits per conversation per hour, 24 wait wakes per conversation per day. |
+| `shadow` | No parameters. Read the current hypothetical decisions for the selected Memory invitation app. This diagnostic does not create a binding or run a task. |
 | `list` | Optional `threadId`. Bindings with `pending` and `buffered` counts. |
 | `set` | Create (requires `threadId`, `source`, `matchKey` or `cron {expr,timeZone}`) or update by `id` (optional `expectedRevision`; a mismatch returns `EVENT_BINDING_STALE_REVISION`). `cadence`: `immediate` (optional `debounceMs` ≤ 10000; at most 30 s after the first event), `batch` (`batchWindowMs` 10000–21600000, `quietWindowMs` 5000–3600000, default 60000 window) or `silent_buffer`. `doNotDisturb` uses `HH:mm`. `authorization`: `preauthorized` (default for user bindings) or `proposal`. `permissionMode`: `readOnly` (default) or `ask`; `full` is rejected. Reserved sources `cron`/`timer` need the `cron` form. Disabling drops pending deliveries. |
 | `set` selectors | Bindings on `notification`, `sms` and `missed_call` take optional `allowSenders`, `allowPatterns`, `denySenders`, `denyPatterns` (arrays of ≤ 32 strings, 1–120 characters). Senders match the whole field case-insensitively (spaces, dashes and parentheses ignored); patterns are globs (`*`, `?`). Compared fields: notification `title` and `conversation`; sms `sender` and `contactName`; missed_call `number` and `contactName`. Deny wins; with an allow list an event must match it. On update an omitted list is kept and `[]` or `null` clears it. `EVENT_SELECTOR_INVALID`, `EVENT_SELECTOR_UNSUPPORTED` (other sources). |
@@ -149,6 +151,15 @@ For user-authorized creative detection, use the user surface to bind `album_phot
 `notification`, `location_arrival`, `calendar`, `memory_nudge`, `album_photo`, `screenshot`, `file_download`, `sms`, `device_context` and `missed_call` can be bound only through `events/set` (the user surface); the Agent's `subscribe` and `wait` return `EVENT_SOURCE_USER_GRANT_REQUIRED`. The Agent may subscribe to `subagent`.
 
 Errors are stable codes in `message`: `EVENT_SOURCE_USER_GRANT_REQUIRED`, `EVENT_PRODUCER_NOT_AUTHORIZED`, `EVENT_BINDING_NOT_FOUND`, `EVENT_BINDING_CAPACITY`, `EVENT_SOURCE_INVALID`, `EVENT_SOURCE_RESERVED`, `EVENT_MATCH_KEY_INVALID`, `EVENT_PAYLOAD_TOO_LARGE`, `EVENT_PAYLOAD_TOO_DEEP`, `EVENT_RATE_LIMITED`, `EVENT_CRON_INVALID`, `EVENT_CRON_NEVER_FIRES`, `EVENT_TIMEZONE_INVALID`, `EVENT_DND_INVALID`, `EVENT_FIELD_OUT_OF_RANGE`, `EVENT_PERMISSION_MODE_INVALID`, `EVENT_STORE_FULL`, `EVENT_BUS_UNAVAILABLE`.
+
+**Reading shadow diagnostics.** Use the trusted `events/shadow` call only for inspection. The conversation's events tool cannot call it. No action or execution parameters are accepted. The output has `mode=shadow`. If `state=unavailable`, the source could not be verified. Do not infer that the list is empty. With `state=ready`, inspect `decisions` and `truncated` (up to 32 current occurrences).
+
+- `occurrenceId` and `sourceRevision` identify the live input and version. `decisionId` and `decisionRevision` identify its evaluation in this Broker. They convey no authority. `receiptMs` measures the original wait for admission in Memory, excluding subsequent model work. Optional `queueMs`, `setupMs` and `resultMs` measure the comparison from queueing to preparation, from preparation to input claim and from claim to result. Missing durations mean that stage was not observed.
+- `outcome` is `pending`, `silent`, `would_keep_reminder` or `would_suggest_conflict`. Inspect `reason` for the comparison state and `matchCount` for the number of current overlaps. Pending replacement receipts temporarily mask the old result.
+- `ordinaryReminder` means Memory produced an ordinary reminder whose capture is still authorized. `wouldMerge` marks an overlap with the structured conflict. `sharedTarget` indicates both sources have wake deliveries to at least one common conversation in the retained bus data. Neither flag proves the user saw a reminder.
+- `overlappingPaths` counts visible occurrences with either flag. `transitions` counts new or changed decisions. `withdrawals` counts tracked occurrences missing from a complete snapshot. These counters reset when the Broker restarts.
+- When `truncated` is true, up to 32 omitted decisions retain their identity in order of recent visibility. Omission alone does not count as withdrawal. `continuityEvictions` counts identities dropped beyond that limit. An evicted occurrence receives a new decision ID if it reappears.
+- If a match expires during a read, the Broker refreshes the overlap set once. A second stale read or a two-second timeout gives `state=unavailable`. An unavailable result cannot establish that all conflicts have ended.
 
 The user sees and changes the same bindings in Taku Agent under **Settings → Proactivity**; open it with `am start -a android.intent.action.VIEW -d 'taku-agent://proactive-events' org.agentos.agent` (add `?source=calendar` to open one source). Its switches are these calls: a source's switch is `events/set` (`enabled`, or a new binding on the user's main conversation with `matchKey:"*"`; the four private sources start with `authorization:"proposal"`), "Ask me / Run by itself" and "Only read / Act after asking" are `events/authorize`, delivery is `cadence`, Quiet hours is `doNotDisturb` on every standing binding (`"doNotDisturb":null` removes it), a schedule is the `cron` form. Read `events/list` after a change to check what the page shows. An open proposal is a card in its conversation with Confirm (`events/confirm`), Dismiss (`events/decline`) and Later; Later only folds the card on that device and changes nothing on the bus, so `events/proposals` still lists it until it is answered or expires.
 
@@ -263,3 +274,21 @@ location and Allow all the time in Android Settings. `LOCATION_UNAVAILABLE` mean
 image has no GPS provider. `INVALID_ARGUMENT` covers malformed input, a radius outside
 100–5000 m, a past expiry or one more than 24 hours away. Monitoring resumes after the
 first unlock following reboot.
+
+#### LIVE try-on invitations
+
+`live_tryon` is the private source for `org.agentos.shopping`, verified by installed UID and platform signer at the event-source provider. Its grant is the same binding shown by Settings → Proactivity → LIVE try-on (`taku-agent://proactive-events?source=live_tryon`). Legacy standalone Proactivity approvals do not transfer. The user must explicitly allow this source; the conversation-scoped `events` tool cannot subscribe or wait for it (`EVENT_SOURCE_USER_GRANT_REQUIRED`).
+
+```sh
+taku_call "$D" events/status '{}'
+taku_call "$D" events/set '{"threadId":"THREAD_UUID","source":"live_tryon","matchKey":"*","cadence":"immediate","authorization":"proposal","permissionMode":"readOnly"}'
+taku_call "$D" events/set '{"id":"BINDING_ID","enabled":false,"expectedRevision":1}'
+taku_call "$D" events/set '{"id":"BINDING_ID","doNotDisturb":{"start":"22:00","end":"07:00","timeZone":"Asia/Shanghai"}}'
+taku_call "$D" events/delete '{"id":"BINDING_ID"}'
+```
+
+`events/status.liveTryOn` contains `allowed`, `eligible`, `bindingId`, `revision`, `code`, `cooldownMs:60000` and `ttlMs:60000`. `allowed` reflects the enabled user grant and current quiet hours; `eligible` also applies the durable global cooldown. Android notification availability and the current LIVE room are separate observer runtime checks, available through `content://org.agentos.shopping.api` `status` (`reminderState`); the bus does not claim that a card was seen. Quiet-hour invitations are skipped, not delayed.
+
+One global binding is supported, with the exact delivery/authorization fields above. Invitations are local Try on / Not now Island v2 cards owned by the observer, with 60-second expiry and swipe-to-cancel. They never create a model task. The bus logs only invitation ID and page revision; it receives no screenshot, video or room text. The observer reads authoritative state once per second and checks the bus again on each choice. A token can be accepted once and only while its binding ID/revision, enable state, quiet hours and original expiry still match. Generic `events/publish` cannot forge this first-party source. Neither granting the source nor a card appearing authorizes paid Try-On work. The separate `vision` opt-in still governs automatic image classification before a tap.
+
+Additional errors: `EVENT_LIVE_INVITATION_POLICY` rejects alternate cadences, automatic authorization, permissions, timers or match keys; `EVENT_LIVE_INVITATION_EXISTS` rejects a second binding. Producer errors include `EVENT_LIVE_INVITATION_BLOCKED`, `EVENT_LIVE_INVITATION_DUPLICATE`, `EVENT_LIVE_INVITATION_EXPIRED` and `EVENT_PRODUCER_NOT_AUTHORIZED`. Existing binding stale-revision and access errors remain unchanged.

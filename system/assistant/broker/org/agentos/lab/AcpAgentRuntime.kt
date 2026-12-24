@@ -44,6 +44,7 @@ internal class AcpAgentRuntime(
 ) : AgentRuntime {
 
     override val runtimeId: String = profile.id
+    val closeAfterTurn = profile.isLocalOpenCode
     private val openCodeStdio = runtimeId == "acp:opencode" && profile.transport == RuntimeProfile.TRANSPORT_ACP_STDIO
     @Volatile override var runtimeVersion: String = "acp"
         private set
@@ -90,9 +91,30 @@ internal class AcpAgentRuntime(
         var messageStarted: Boolean = false,
         var reasoningStarted: Boolean = false,
         val textBuffer: StringBuilder = StringBuilder(),
+        /** Identity of this turn in [toolCallOwners]; a turn id alone may repeat within a thread. */
+        val owner: Any = Any(),
     )
 
     private val activeTurns = ConcurrentHashMap<String, ActiveTurnContext>()
+
+    /**
+     * Owner of every tool call this connection has seen, per ACP session.
+     * ACP updates and permission requests name their session but not their prompt. One prompt per
+     * session and the settle barrier (the next prompt waits for the reply, or the transport is
+     * closed) keep text in order. Tool calls carry an id that ACP requires to be unique within the
+     * session, so the turn that first names an id owns it for good, and an id first named while no
+     * turn is active belongs to none. Entries are never evicted while this transport can still
+     * deliver events: an earlier turn's id can never look new again and be adopted by a later turn.
+     * [initialize] clears them only with a new transport, since a closed one delivers nothing more.
+     */
+    private val toolCallOwners = ConcurrentHashMap<String, ConcurrentHashMap<String, Any>>()
+
+    /** Records the owner of [toolCallId] if it is new; true only when that owner is [ctx]. */
+    private fun claim(session: String, ctx: ActiveTurnContext?, toolCallId: String): Boolean {
+        val owner = ctx?.owner ?: NO_TURN
+        val first = toolCallOwners.computeIfAbsent(session) { ConcurrentHashMap() }.putIfAbsent(toolCallId, owner) ?: owner
+        return ctx != null && first === owner
+    }
 
     @Synchronized
     @Throws(Exception::class)
@@ -100,6 +122,7 @@ internal class AcpAgentRuntime(
         if (ready && isTransportAlive()) return
         if (process != null || socket != null) close()
         attached.clear()
+        toolCallOwners.clear()
         closed = false
         try {
             connectTransport()
@@ -301,6 +324,7 @@ internal class AcpAgentRuntime(
     @Synchronized
     override fun close() {
         closed = true
+        attached.clear()
         ready = false
         for (future in pending.values) {
             future.completeExceptionally(IOException("RUNTIME_CLOSED"))
@@ -491,10 +515,15 @@ internal class AcpAgentRuntime(
 
     private fun handleSessionUpdate(params: JSONObject) {
         val sessionId = params.optString("sessionId")
+        val update = params.optJSONObject("update") ?: return
+        val kind = update.optString("sessionUpdate")
+        if (kind == "tool_call" || kind == "tool_call_update") {
+            handleToolUpdate(sessionId, activeTurns[sessionId], update)
+            return
+        }
         val ctx = activeTurns[sessionId] ?: return
         if (ctx.stopping || ctx.promptReply.isDone) return
-        val update = params.optJSONObject("update") ?: return
-        when (update.optString("sessionUpdate")) {
+        when (kind) {
             "agent_message_chunk" -> {
                 val chunk = extractChunkText(update)
                 if (chunk.isEmpty()) return
@@ -560,27 +589,6 @@ internal class AcpAgentRuntime(
                         .put("delta", delta),
                 )
             }
-            "tool_call", "tool_call_update" -> {
-                val toolCallId = update.optString("toolCallId", "tool-${UUID.randomUUID()}")
-                val title = update.optString("title", update.optString("kind", "tool"))
-                val status = update.optString("status", "in_progress")
-                if (runtimeId == "acp:opencode") {
-                    // A terminal tool update is final for this prompt. Ignore retransmits
-                    // and regressions, but allow a new prompt to reuse the ID.
-                    if (toolCallId in ctx.finishedTools) return
-                    if (status == "completed" || status == "failed") ctx.finishedTools += toolCallId
-                }
-                // Only an accepted tool event counts as progress. Updates may omit the original title.
-                ctx.progressed = true
-                val displayTitle = if (update.has("title") && title.isNotBlank()) title
-                    else ctx.toolTitles[toolCallId] ?: update.optString("kind", "tool")
-                ctx.toolTitles[toolCallId] = displayTitle
-                ctx.pendingParagraph = true
-                emitTool(ctx, toolCallId, displayTitle, when (status) {
-                    "completed", "failed" -> status
-                    else -> "inProgress"
-                })
-            }
         }
     }
 
@@ -603,10 +611,38 @@ internal class AcpAgentRuntime(
         }
     }
 
+    private fun handleToolUpdate(sessionId: String, ctx: ActiveTurnContext?, update: JSONObject) {
+        val toolCallId = update.optString("toolCallId").ifEmpty { "tool-${UUID.randomUUID()}" }
+        // An update for an earlier turn's tool call (a cancelled task's tool finishing late), or one
+        // arriving after this turn's reply, is not this turn's.
+        if (!claim(sessionId, ctx, toolCallId) || ctx == null || ctx.stopping || ctx.promptReply.isDone) return
+        val title = update.optString("title", update.optString("kind", "tool"))
+        val status = update.optString("status", "in_progress")
+        if (runtimeId == "acp:opencode") {
+            // A terminal tool update is final for this prompt. Ignore retransmits
+            // and regressions after checking session ownership.
+            if (toolCallId in ctx.finishedTools) return
+            if (status == "completed" || status == "failed") ctx.finishedTools += toolCallId
+        }
+        // Only an accepted tool event counts as progress. Updates may omit the original title.
+        ctx.progressed = true
+        val displayTitle = if (update.has("title") && title.isNotBlank()) title
+            else ctx.toolTitles[toolCallId] ?: update.optString("kind", "tool")
+        ctx.toolTitles[toolCallId] = displayTitle
+        ctx.pendingParagraph = true
+        emitTool(ctx, toolCallId, displayTitle, when (status) {
+            "completed", "failed" -> status
+            else -> "inProgress"
+        })
+    }
+
     private fun handleServerRequest(id: Any, method: String, params: JSONObject) {
         if (method == "session/request_permission") {
             val sessionId = params.optString("sessionId")
-            val ctx = activeTurns[sessionId]
+            val toolCallId = params.optJSONObject("toolCall")?.optString("toolCallId").orEmpty()
+            // A request for an earlier turn's tool call is refused, never shown or approved under the current turn.
+            val turn = activeTurns[sessionId]
+            val ctx = if (toolCallId.isEmpty() || claim(sessionId, turn, toolCallId)) turn else null
             val options = params.optJSONArray("options") ?: JSONArray()
             val once = (0 until options.length()).mapNotNull { options.optJSONObject(it) }
                 .firstOrNull { it.optString("kind") == "allow_once" }?.optString("optionId").orEmpty()
@@ -792,5 +828,7 @@ internal class AcpAgentRuntime(
         private const val PROMPT_TIMEOUT_MS = 15 * 60 * 1000L
         private val FIRST_PROGRESS_NANOS = TimeUnit.SECONDS.toNanos(60)
         private const val MAX_LINE_CHARS = 8 * 1024 * 1024
+        /** Owner of tool calls first named while no turn of their session was active. */
+        private val NO_TURN = Any()
     }
 }

@@ -46,6 +46,11 @@ internal object NativeClient {
     @Throws(Exception::class)
     fun exchange(request: JSONObject, timeoutMs: Int): JSONObject = exchange(request, timeoutMs, whole = false)
 
+    /** [timeoutMs] bounds the entire answer through EOF ([NativeAnswer.read]). */
+    @JvmStatic
+    @Throws(Exception::class)
+    fun exchangeWhole(request: JSONObject, timeoutMs: Int): JSONObject = exchange(request, timeoutMs, whole = true)
+
     /** With [whole], [timeoutMs] bounds the entire answer instead ([NativeAnswer.read]). */
     private fun exchange(request: JSONObject, timeoutMs: Int, whole: Boolean): JSONObject = LocalSocket().use { socket ->
         socket.connect(LocalSocketAddress(SOCKET_NAME))
@@ -114,10 +119,11 @@ internal object NativeClient {
     @JvmStatic
     @JvmOverloads
     @Throws(Exception::class)
-    fun rpcSyncUserWords(method: String?, params: JSONObject?, attachments: JSONArray? = null): JSONObject {
+    fun rpcSyncUserWords(method: String?, params: JSONObject?, attachments: JSONArray? = null,
+                         songMessage: String? = null, songFiles: JSONArray? = null): JSONObject {
         val request = rpcRequest(method, params).put("userWords", true)
         if (attachments != null && attachments.length() > 0) request.put("attachments", attachments)
-        return exchange(request)
+        return exchange(request.put("songMessage", songMessage).put("songFiles", songFiles))
     }
 
     @JvmStatic

@@ -6,7 +6,7 @@ import {useLocales} from 'expo-localization';
 import {useRouter} from 'expo-router';
 import {StatusBar} from 'expo-status-bar';
 import Svg, {Defs, LinearGradient, Rect, Stop} from 'react-native-svg';
-import {AssistantBubble, ComposerGlassRim, GlassRim, QuickStarts} from '../chat/ChatSurfaces';
+import {AssistantBubble, ComposerGlassRim, QuickStarts} from '../chat/ChatSurfaces';
 import {useLiveTalk} from '../chat/useLiveTalk';
 import {liveToastForError, liveVideoErrorToast, type LiveToastInfo} from '../chat/liveVideo';
 import {LiveCallScreen} from '../chat/LiveCallScreen';
@@ -41,12 +41,13 @@ import {ChatIcon} from '../chat/ChatIcon';
 import {chatBlur, chatColors, getChatAppearance, homeColors, chatMetrics, chatTitle, chatType, themedStyles} from '../chat/chatTheme';
 import {chatText} from '../chat/chatText';
 import {TakuThemeProvider} from '../design-system';
+import {RoundButton} from '../chat/ChatOverlays';
 import {LocalAppCard} from '../chat/LocalAppCard';
 import {WebAppCard} from '../chat/WebAppCard';
 import {useDictation, type DictationFailure} from '../chat/useDictation';
-import {failureOf, insertDictation, type DraftSelection} from '../chat/dictationText';
+import {dictationFailureText, failureOf, insertDictation, type DraftSelection} from '../chat/dictationText';
 import {useReplySpeechState, useVoiceChatFocus} from '../chat/useVoiceChatFocus';
-import {openAudioSettings, openVoiceSettings, stopReplySpeech} from '../native/voice';
+import {stopReplySpeech} from '../native/voice';
 import {openAiSetup} from '../native/aiSetup';
 import {DictationBar} from './DictationBar';
 import {ChatSidebar} from '../chat/ChatSidebar';
@@ -60,7 +61,7 @@ import {stepText} from '../chat/taskStep';
 import {TaskCard, TaskDoneCard} from '../chat/TaskCard';
 import {ProposalCard} from '../chat/ProposalCard';
 import {EventWakeMarker} from '../chat/EventWakeMarker';
-import {isMainConversation, partitionThreads} from '../model/singleChat';
+import {isMainConversation, partitionThreads, threadOf, type SettleTaskThread} from '../model/singleChat';
 import {DRAWER_TASKS, STRIP_TASKS, pinnedTasks, taskCards, taskQuote, type TaskState} from '../model/taskStatus';
 import {useTaskStatuses} from '../hooks/useTaskStatuses';
 import {useProactiveProposals} from '../hooks/useProactiveProposals';
@@ -132,15 +133,18 @@ export interface AgentChatScreenProps {
   onDictationDraftChange: (value: string, expected: {threadId: string; revision: string; text: string}) => Promise<boolean>;
   onSend: () => void;
   onStop: () => void;
-  onSelectThread: (id: string) => void;
+  onSelectThread: (id: string, page?: string) => void;
   primaryThreadId?: string;
   isMainChat?: boolean;
   onSelectMainChat?: () => void;
   /** TAKU carries on in a new conversation, taking the given unsent request along as a draft. */
   onStartMainAfresh?: (carry?: string, taskId?: string) => void;
-  creatingTask: boolean;
-  taskCreationFailed: boolean;
-  onCreateTaskThread: (onCreated: () => void) => void;
+  /** Opens the New task page at once; its thread is created with its first message. */
+  onNewTask: () => void;
+  /** Follow a newly bound call only while the chat still owns the route. */
+  onLiveThread: (id: string, isLatestCall: () => boolean) => void;
+  /** Awaited before a Live call starts on the New task page, whose thread the call creates; told how the start ended. */
+  onBeforeTaskCall: () => Promise<SettleTaskThread>;
   onRefresh: () => void;
   /** Resolves true once the runtime took the answer. */
   onAnswer: (key: string, response: Json) => Promise<boolean>;
@@ -554,7 +558,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // Requests the cards cannot answer in place are handled on the pending-requests page.
   const openRequests = (requestKey?: string) => router.push({pathname: '/assistant-management',
     params: {section: 'requests', ...(sessionId ? {threadId: sessionId} : {}), ...(requestKey ? {requestKey} : {})}});
-  const live = useLiveTalk(props.draftSessionId, props.loading, props.onSelectThread);
+  const live = useLiveTalk(props.draftSessionId, props.loading, props.onSelectThread, props.onBeforeTaskCall,
+    props.conversationKey, props.onLiveThread);
   const pendingSubmission = props.pendingSubmission?.threadId === props.draftSessionId ? props.pendingSubmission : null;
   const viewKey = `${props.conversationKey ?? sessionId}/chat`;
   // Entering Panel editing follows the latest turn, so Taku's question and its suggestions show above
@@ -617,8 +622,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     setPreviousError(error);
     setErrorExpanded(false);
   }
-  // No thread is open: a fresh device, or TAKU started afresh. Its first message creates the thread.
-  const newConversation = props.session?.knownEmpty || (!props.session && !props.loading && !error && !props.draftSessionId);
+  // No thread is open: a new task, a fresh device, or TAKU started afresh. Its first message creates the thread.
+  const newConversation = props.session?.knownEmpty || (!props.session && !props.loading && !error && !threadOf(props.draftSessionId));
   // The 2-1 greeting opens the conversation, unless it is still loading or its history is unknown.
   // Issue #32 C2: the greeting is the empty state of a new conversation, not a line above messages.
   const greeting = visibleBlocks.length === 0 && !!newConversation && !props.panelTarget;
@@ -827,10 +832,11 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   useEffect(() => { draftNow.current = {threadId: draftSessionId, revision: draftRevision, text: draft}; }, [draftSessionId, draftRevision, draft]);
   const onVoiceFailure = (reason: DictationFailure) => {
     if (reason === 'falKeyMissing') { promptFalKey(ct, 'voiceFalKeyMissing'); return; }
-    const key = {disabled: 'voiceDisabled', busy: 'voiceBusy', unavailable: 'voiceUnavailable', draftChanged: 'dictationDraftChanged', draftFull: 'dictationDraftFull'} as const;
-    if (Platform.OS === 'android') ToastAndroid.show(ct(key[reason]), ToastAndroid.SHORT);
+    if (Platform.OS === 'android') ToastAndroid.show(ct(dictationFailureText[reason]), ToastAndroid.SHORT);
   };
-  const dictation = useDictation(props.draftSessionId, voiceOwner, () => {
+  // Native voice knows conversations by thread: one without a thread is ''.
+  const voiceThread = threadOf(props.draftSessionId);
+  const dictation = useDictation(voiceThread, voiceOwner, () => {
     const {threadId, revision, text} = draftNow.current;
     if (!voiceEnabled || props.busy || live.active || revision === null) return null;
     const range = selection.current?.threadId === threadId ? selection.current.range : {start: text.length, end: text.length};
@@ -849,7 +855,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   }, onVoiceFailure);
   const dictating = dictation.phase !== 'idle';
   const {cancel: cancelDictation} = dictation;
-  useVoiceChatFocus(props.draftSessionId, !layer, setVoiceOwner, cancelDictation);
+  useVoiceChatFocus(voiceThread, !layer, setVoiceOwner, cancelDictation);
   const speech = useReplySpeechState();
   const speaking = speech?.threadId === props.draftSessionId && speech.phase !== 'failed' ? speech : null;
   useEffect(() => {
@@ -868,7 +874,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     switch (info.action) {
       case 'fal': return {actionLabel: tChat('addFalKey'), onAction: () => { openAiSetup('fal'); }};
       case 'audioSettings': return {actionLabel: tChat('liveOpenAudioSettings'),
-        onAction: () => { void openAudioSettings().catch(() => onVoiceFailure('unavailable')); }};
+        onAction: () => router.push('/system-ai?section=voice')};
       case 'screenshotSettings': return {actionLabel: tChat('liveOpenScreenshotSettings'), onAction: () => router.push('/system-ai')};
       default: return {};
     }
@@ -1056,7 +1062,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       onPress={stopReading} style={({pressed}) => [styles.composerAction, styles.stop, pressed && styles.stopPressed]}><View style={styles.stopGlyph}/></Pressable>}
     <Pressable testID="voice-input" accessibilityRole="button" accessibilityLabel={ct('voice')} accessibilityHint={ct('voiceSettingsHint')}
       accessibilityState={{disabled: sendHeld || props.draftRevision === null || !voiceEnabled}} disabled={sendHeld || props.draftRevision === null || !voiceEnabled}
-      onLongPress={() => { void openVoiceSettings().catch(() => onVoiceFailure('unavailable')); }}
+      onLongPress={() => router.push('/system-ai?section=voice-input')}
       onPress={dictation.start} style={({pressed}) => [styles.composerAction, pressed && styles.pressed]}><ChromeIcon name="mic" size={18}/></Pressable>
     {hasDraft && <Pressable testID="send-message" accessibilityRole="button" accessibilityLabel={t('send')} accessibilityState={{busy: props.busy, disabled: sendBlocked}}
       onPress={() => { if (!sendBlocked) sendAndFollow(); }} style={({pressed}) => [styles.composerAction, styles.send, pressed && {opacity: 0.8}]}>
@@ -1085,7 +1091,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       bottomSharp={composerTop} bottomFull={hostHeight - space.bottom}
       sigma={chatBlur.chromeSigma} fade uniformSigma={replyMenu || expanded ? chatBlur.menuSigma : 0}
       glass={live.fullscreen ? null : [attachOpen && attachFrame ? {...attachFrame, radius: ATTACH_MENU_RADIUS, sigma: chatBlur.glassSigma}
-        : composerGlass, live.floating && voice ? floatingCardGlass(floatingCardTop, dimensions.width, chatBlur.glassSigma) : null]
+        : composerGlass, live.floating && voice ? floatingCardGlass(floatingCardTop, dimensions.width, chatBlur.menuSigma) : null]
         .filter(card => card !== null)}>
     <FlatList key={viewKey} ref={scroll} data={visibleBlocks} keyExtractor={block => block.id} style={styles.flex}
       contentContainerStyle={[styles.messages,
@@ -1216,14 +1222,12 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
           <TakuBotAvatar state={mainBotState === 'working' ? 'working' : 'idle'} size={40} badge={false}/>
         </View>
         : <Text testID="chat-title" accessibilityRole="header" numberOfLines={1} style={[chatType.bodyXlMedium(containsChinese(pageTitle)), styles.title]}>{pageTitle}</Text>}
-      <Pressable testID={backToTaku ? 'return-main-chat' : 'open-history'} accessibilityRole="button"
-        accessibilityLabel={ct(backToTaku ? 'backToTaku' : 'openMenu')} accessibilityState={backToTaku ? undefined : {expanded: sidebarOpen}}
-        onPress={backToTaku ? () => { setOpenedFromTaku(null); selectMainChat(); } : openSidebar} hitSlop={4}
-        style={({pressed}) => [styles.headerButton, pressed && styles.headerButtonPressed]}>
-        <GlassRim radius={20}/><ChromeIcon name={backToTaku ? 'chevron' : 'burgerTitle'} size={18}/>
-      </Pressable>
-      <Pressable testID="collapse-chat" accessibilityRole="button" accessibilityLabel={ct('collapseToIsland')} onPress={collapseChat} hitSlop={4}
-        style={({pressed}) => [styles.headerButton, pressed && styles.headerButtonPressed]}><GlassRim radius={20}/><ChromeIcon name="collapse" size={18}/></Pressable>
+      <RoundButton testID={backToTaku ? 'return-main-chat' : 'open-history'} backdropBlurred
+        icon={backToTaku ? 'chevron' : 'burgerTitle'} iconSize={18} label={ct(backToTaku ? 'backToTaku' : 'openMenu')}
+        expanded={backToTaku ? undefined : sidebarOpen}
+        onPress={backToTaku ? () => { setOpenedFromTaku(null); selectMainChat(); } : openSidebar}/>
+      <RoundButton testID="collapse-chat" backdropBlurred icon="collapse" iconSize={18}
+        label={ct('collapseToIsland')} onPress={collapseChat}/>
     </View>
     {stripShown && !expanded && <TaskStrip language={language} top={headerBottom}
       onOpen={id => setExpandedTask({id, run: pinned.find(item => item.thread.id === id)?.state.runId ?? ''})}
@@ -1289,7 +1293,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     {!dictating && props.attachments.length > 0 && <ScrollView horizontal style={styles.attachmentStrip} keyboardShouldPersistTaps="handled">
       {props.attachments.map(item => <Pressable key={item.id} accessibilityRole="button" disabled={composerHeld}
         accessibilityLabel={`${language === 'zh' ? '移除附件' : 'Remove attachment'} ${item.name}`} onPress={() => props.onRemoveAttachment(item.id)} style={styles.attachmentChip}>
-        {item.mime.startsWith('image/') && <Image source={{uri: attachmentPreviewUri(sessionId, item.id)}} resizeMode="cover" style={styles.attachmentThumb}/>}
+        {item.mime.startsWith('image/') && <Image source={{uri: attachmentPreviewUri(props, item.id)}} resizeMode="cover" style={styles.attachmentThumb}/>}
         <Label role="meta" numberOfLines={1} style={styles.attachmentLabel}>{item.name}</Label><Icon name="close" size={16} color={chatColors.icon}/>
       </Pressable>)}
     </ScrollView>}
@@ -1331,13 +1335,13 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       style={[StyleSheet.absoluteFill, {transform: [{translateX: drawer.interpolate({inputRange: [0, 1], outputRange: [-dimensions.width, 0]})}]}]}>
       <ChatSidebar language={language} threads={props.threads} threadId={sessionId} primaryThreadId={resolvedPrimaryId} isMainChat={isMainChat}
         mainState={mainBotState} taskStates={tasks.board.states} historyError={props.historyError} insets={insets}
-        creatingTask={props.creatingTask} taskCreationFailed={props.taskCreationFailed}
         imeBottom={keyboardVisible ? space.bottom : insets.bottom}
         actions={{
           // The chosen conversation starts loading at once and slides in with the sidebar's exit.
-          openThread: id => { if (props.creatingTask) return; selectTaskThread(id); closeSidebar(); },
-          openMainChat: () => { if (props.creatingTask) return; setOpenedFromTaku(null); if (!isMainChat) selectMainChat(); closeSidebar(); },
-          newChat: () => props.onCreateTaskThread(closeSidebar),
+          openThread: id => { selectTaskThread(id); closeSidebar(); },
+          // A running action may have another conversation waiting to open: choosing TAKU replaces it.
+          openMainChat: () => { setOpenedFromTaku(null); if (!isMainChat || props.busy) selectMainChat(); closeSidebar(); },
+          newChat: () => { setOpenedFromTaku(null); props.onNewTask(); closeSidebar(); },
           openSettings: () => { setLayer(null); router.push('/system-ai'); },
           openPanels: () => { setLayer(null); router.push('/panels'); },
           openPlugins: () => { setLayer(null); router.push('/plugin-market'); },
@@ -1354,9 +1358,7 @@ const styles = themedStyles(() => StyleSheet.create({
   root: {flex: 1, backgroundColor: colors.page}, flex: {flex: 1}, center: {textAlign: 'center'}, secondary: {color: colors.secondary},
   // Figma 2-1: 64 dp title row (16 dp padding around 32 dp buttons), title centred.
   header: {position: 'absolute', left: 0, right: 0, height: chatMetrics.header, paddingHorizontal: chatMetrics.side, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'},
-  // Single Chat Flow 1-0 / side task: 40 dp glass circles around 18 dp icons; Body/Medium/xl title centred in Surface/900.
-  headerButton: {width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: chatColors.glass},
-  headerButtonPressed: {opacity: 0.7}, pressed: {backgroundColor: chatColors.fillControl},
+  pressed: {backgroundColor: chatColors.fillControl},
   title: {position: 'absolute', left: 64, right: 64, textAlign: 'center', color: chatColors.textPrimary},
   // Two 7.5 × 15 dp Main/Surface/Default pills, 5 dp apart, centred in the row.
   titleAvatar: {position: 'absolute', left: 0, right: 0, alignItems: 'center'},

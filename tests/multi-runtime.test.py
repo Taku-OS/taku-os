@@ -34,6 +34,7 @@ class MultiRuntimeContractTest(unittest.TestCase):
             self.assertIn(f'"runtime/{action}"', bridge)
         self.assertIn('method.startsWith("runtime/")', provider)
         self.assertIn('method.startsWith("runtime/")', open_access)
+        self.assertIn("RuntimeUiBridge.execute(method, request, extras)", provider)
         self.assertIn("RuntimeUiBridge.execute(method, input, extras)", open_access)
         self.assertIn("RuntimeUiBridge.redactChallenges", open_access)
         # The open-access provider now delegates the trusted-only gate to the shared policy.
@@ -61,15 +62,27 @@ class MultiRuntimeContractTest(unittest.TestCase):
         self.assertIn("SPKI_PIN", registry)
         self.assertIn(".meta.json", registry)
 
-    def test_taku_ai_ui_and_skill_docs_cover_runtimes(self):
-        activity = (ROOT / "system/taku-ai/src/org/taku/ai/TakuAiActivity.kt").read_text(encoding="utf-8")
-        sheets = (ROOT / "system/taku-ai/src/org/taku/ai/TakuAiSheets.kt").read_text(encoding="utf-8")
+    def test_settings_ui_and_skill_docs_cover_runtimes(self):
+        pages = ROOT / "system/agent-app/src/settings/pages"
+        agent = (pages / "AgentPage.tsx").read_text(encoding="utf-8")
+        model = (pages / "ModelPage.tsx").read_text(encoding="utf-8")
+        runtime = (pages / "RuntimePage.tsx").read_text(encoding="utf-8")
+        bridge = (pages / "BridgePage.tsx").read_text(encoding="utf-8")
         skill = (ROOT / "system/assistant/assets/skills/taku-open-access/references/assistant.md").read_text(encoding="utf-8")
-        self.assertIn("AGENT RUNTIMES", activity)
-        self.assertIn("Magpie gateway", activity)
-        self.assertIn("openRuntimeSheet", sheets)
-        self.assertIn("openRuntimeAccountSheet", sheets)
-        self.assertIn("ACCESSIBILITY_DATA_SENSITIVE_YES", sheets)
+        # Agent picks the runtime and its model service; Account signs each one in; Developer edits bridges.
+        self.assertIn("'runtime/select'", agent)
+        self.assertIn("'runtime/account/save'", model)
+        self.assertIn("runtimeEntry(", agent)
+        for action in ("runtime/install", "runtime/install/cancel", "runtime/uninstall", "runtime/read"):
+            self.assertIn(f"'{action}'", runtime)
+            self.assertIn(action, skill)
+        for action in ("'runtime/account/login'", "'runtime/account/cancel'", "'runtime/account/clear'", "'runtime/account/auth'"):
+            self.assertIn(action, runtime)
+        for action in ("'runtime/configure'", "'runtime/test'", "'runtime/remove'"):
+            self.assertIn(action, bridge)
+        # Keys, tokens and codes go from the native field to the gateway and keep screenshots out.
+        self.assertIn("holdSecureScreen", runtime)
+        self.assertIn("holdSecureScreen", bridge)
         for cmd in (
             "runtime/list",
             "runtime/read",

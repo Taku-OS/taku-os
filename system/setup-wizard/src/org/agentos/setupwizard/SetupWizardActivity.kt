@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.agentos.setupwizard
+
+import android.animation.ValueAnimator
+import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.provider.Settings
+import android.util.Log
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.Toast
+import android.window.OnBackInvokedDispatcher
+
+class SetupWizardActivity : Activity() {
+    private var ui: WizardUi? = null
+    private var leaving = false
+    private var verifying = false
+    private var result: ((Int) -> Unit)? = null
+
+    private var resumed = false
+    private var waitingForUnlock = false
+    private val unlockReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            // HOME can stay resumed under the keyguard. Recheck the real user state.
+            if (intent.action == Intent.ACTION_USER_UNLOCKED && waitingForUnlock && resumed) advance(false)
+        }
+    }
+    private var restored = false
+    private var retainedOpening: Long? = null
+    private val scaleListener = ValueAnimator.DurationScaleChangeListener { scale ->
+        runOnUiThread { ui?.setMotionEnabled(scale > 0f && ValueAnimator.areAnimatorsEnabled()) }
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean =
+        ui?.finishGesture?.touch(event) == true || super.dispatchTouchEvent(event)
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean =
+        ui?.finishGesture?.motion(event) == true || super.dispatchGenericMotionEvent(event)
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        ui?.finishGesture?.key(event) == true || super.dispatchKeyEvent(event)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        restored = savedInstanceState != null
+        // Android releases non-configuration instances before our first onResume.
+        retainedOpening = lastNonConfigurationInstance as? Long
+        // Register before the first read in onResume to avoid losing a concurrent unlock.
+        registerReceiver(unlockReceiver, IntentFilter(Intent.ACTION_USER_UNLOCKED), RECEIVER_NOT_EXPORTED)
+        ValueAnimator.registerDurationScaleChangeListener(scaleListener)
+        onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) {
+            ui?.back()
+        }
+    }
+
+    // The first boot can refresh resource overlays after HOME gains focus. Carry only
+    // the in-flight frame across that Activity replacement, never across a reboot.
+    override fun onRetainNonConfigurationInstance(): Any? = ui?.welcome?.openingTime
+
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+        advance(false)
+        ui?.setMotionEnabled(ValueAnimator.areAnimatorsEnabled())
+        ui?.visible(hasWindowFocus())
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        ui?.visible(resumed && hasFocus)
+    }
+
+    override fun onPause() {
+        resumed = false
+        ui?.visible(false)
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        unregisterReceiver(unlockReceiver)
+        ValueAnimator.unregisterDurationScaleChangeListener(scaleListener)
+        ui?.dispose()
+        ui = null
+        result = null
+        super.onDestroy()
+    }
+
+    internal fun complete(): Boolean {
+        if (ui?.page == Page.READY) advance(true)
+        return leaving
+    }
+
+    private fun advance(confirmed: Boolean) {
+        if (leaving) return
+        try {
+            val system = AndroidSetup(this)
+            val step = system.advance(confirmed)
+            waitingForUnlock = step == SetupStep.WAIT_UNLOCK
+            when (step) {
+                SetupStep.WAIT_UNLOCK -> return
+                SetupStep.FINISH -> {
+                    verifying = false
+                    if (ui == null) {
+                        val saved = Settings.Secure.getString(contentResolver, PROGRESS)
+                        val openingTime = when {
+                            saved == Page.WELCOME.id -> retainedOpening
+                            saved == null && !restored -> 0L
+                            else -> null
+                        }
+                        retainedOpening = null
+                        show(Page.restore(saved, ::available), openingTime)
+                    }
+                }
+                SetupStep.VERIFY -> {
+                    // Never accept a result code as proof or loop automatically on cancellation.
+                    fallback(R.string.verification_required)
+                    if (!verifying) {
+                        verifying = true
+                        system.openVerifier()
+                    }
+                }
+                SetupStep.HOME -> {
+                    leaving = true
+                    runCatching { Settings.Secure.putString(contentResolver, PROGRESS, null) }
+                    // Before unlock only the system FallbackHome may be visible to this process.
+                    finishAndRemoveTask()
+                }
+                SetupStep.RETRY -> Toast.makeText(this, R.string.setup_retry, Toast.LENGTH_LONG).show()
+            }
+        } catch (failure: RuntimeException) {
+            Log.e(TAG, "Could not advance setup", failure)
+            leaving = false
+            fallback(R.string.setup_unavailable)
+        }
+    }
+
+    // A broken layout or temporary service failure must not put the HOME process in a crash loop.
+    private fun fallback(reason: Int) {
+        ui?.dispose()
+        ui = null
+        setContentView(FrameLayout(this).apply {
+            addView(Button(context).apply {
+                text = getString(reason) + "\n" + getString(R.string.setup_retry_button)
+                filterTouchesWhenObscured = true
+                setOnClickListener { verifying = false; advance(false) }
+            }, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        })
+    }
+
+    private fun available(page: Page) = when (page) {
+        Page.SIM -> shouldShowSim(this)
+        Page.DEVICE_SETTINGS -> deviceSetupIntent() != null
+        Page.RECOVERY_UPDATES -> supportsRecoveryUpdates()
+        Page.NO_BIOMETRIC -> shouldConfirmLock(this)
+        Page.BIOMETRIC -> shouldShowBiometrics(this)
+        else -> true
+    }
+
+    internal fun move(forward: Boolean) {
+        val page = ui?.page ?: return
+        val target = page.move(forward, ::available)
+        if (page != target) show(target)
+    }
+
+    internal fun show(page: Page, openingTime: Long? = null) {
+        if (leaving || verifying) return
+        try {
+            val old = ui
+            old?.dispose()
+            val screen = WizardUi(this, page, old?.page, openingTime)
+            ui = screen
+            with(screen) {
+                when (page) {
+                    Page.WELCOME -> welcomePage()
+                    Page.INFO -> infoPage()
+                    Page.ACCESS -> accessPage()
+                    Page.LANGUAGE -> languagePage()
+                    Page.WIFI -> wifiPage()
+                    Page.SIM -> simPage()
+                    Page.TIME -> timePage()
+                    Page.RESTORE -> restorePage()
+                    Page.LOCATION -> locationPage()
+                    Page.DIAGNOSTICS -> diagnosticsPage()
+                    Page.DEVICE_SETTINGS -> deviceSettingsPage()
+                    Page.RECOVERY_UPDATES -> recoveryUpdatesPage()
+                    Page.LOCK -> lockPage()
+                    Page.NO_BIOMETRIC -> lockConfirmationPage()
+                    Page.BIOMETRIC -> biometricPage()
+                    Page.THEME -> themePage()
+                    Page.NAVIGATION -> navigationPage()
+                    Page.READY -> readyPage()
+                }
+            }
+            screen.prepareMotion(old)
+            setContentView(screen.root)
+            screen.visible(resumed && hasWindowFocus())
+            if (Settings.Secure.getString(contentResolver, PROGRESS) != page.id &&
+                !Settings.Secure.putString(contentResolver, PROGRESS, page.id)) {
+                screen.message(getString(R.string.setup_save_failed))
+            }
+        } catch (failure: RuntimeException) {
+            Log.e(TAG, "Cannot render " + page.name, failure)
+            fallback(R.string.setup_unavailable)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    internal fun openSystem(intent: Intent, callback: (Int) -> Unit): Boolean {
+        if (result != null || leaving) return false
+        val flags = PackageManager.MATCH_SYSTEM_ONLY or PackageManager.MATCH_DEFAULT_ONLY
+        return try {
+            val info = packageManager.resolveActivity(intent, PackageManager.ResolveInfoFlags.of(flags.toLong()))
+                ?.activityInfo ?: return false
+            if (!info.exported || info.packageName == "android") return false
+            val explicit = Intent(intent).setComponent(ComponentName(info.packageName, info.name))
+            result = callback
+            startActivityForResult(explicit, REQUEST)
+            true
+        } catch (failure: RuntimeException) {
+            result = null
+            Log.w(TAG, "System screen unavailable: " + failure.javaClass.simpleName)
+            false
+        }
+    }
+
+    @Deprecated("Activity result for a platform activity")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode != REQUEST) return
+        val callback = result
+        result = null
+        callback?.invoke(resultCode)
+    }
+
+    private companion object {
+        const val TAG = "TakuSetupWizard"
+        const val PROGRESS = "taku_setup_step"
+        const val REQUEST = 591
+    }
+}

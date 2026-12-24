@@ -388,6 +388,12 @@ final class SystemAiUiBridge {
           throw new IOException("INVALID_CONNECTION");
         return ComposerOptions.switchConnection(c, mode, model);
       }
+      case "setAssistantModel": {
+        // The ChatGPT model new conversations use; "" follows the runtime default.
+        fields(input, "model");
+        String model = string(input, "model");
+        return ComposerOptions.setDefaultModel(c, model.isEmpty() ? null : model);
+      }
       case "readAccount": {
         fields(input);
         JSONObject source = NativeClient.rpcSync("account/read", new JSONObject().put("refreshToken", false));
@@ -408,7 +414,7 @@ final class SystemAiUiBridge {
             metrics(source, "", values);
             result.put(kind, values);
           } catch (Exception unavailable) {
-            result.put(kind + "Error", "The account service did not provide " + kind + ". Refresh to retry.");
+            result.put(kind + "Error", "The account service did not provide " + kind + ". Read again to retry.");
           }
         }
         return result;
@@ -455,7 +461,11 @@ final class SystemAiUiBridge {
         fields(input, "feature");
         Intent intent;
         switch (string(input, "feature")) {
-          case "audio": intent = AudioEngine.homeIntent(); break;
+          // Voice and keyboard settings are pages of Settings in Taku Agent (TAKU-581).
+          case "audio":
+            if (!AgentFrontendLauncher.openSystemAi(c, "voice")) throw new IOException("FEATURE_UNAVAILABLE");
+            return new JSONObject();
+          // The keyboard's own reply-suggestion entry; from its settings-provider release on it forwards to Settings › Keyboard.
           case "ime": intent = new Intent().setClassName("org.agentos.inputmethod",
               "org.fcitx.fcitx5.android.input.ai.AiRepliesSettingsActivity"); break;
           case "memory": intent = new Intent().setClassName("org.agentos.memory",

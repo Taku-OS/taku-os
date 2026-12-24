@@ -67,8 +67,8 @@ def verify(read, names, lock, aapt2=None):
             text = subprocess.check_output([str(aapt2), 'dump', 'badging', str(apk)], text=True)
             if f"package: name='{lock['package']}' versionCode='{lock['versionCode']}'" not in text:
                 raise ValueError('Installed audio package/version mismatch')
-            if "launchable-activity: name='org.agentos.audio.AudioHomeActivity'" not in text:
-                raise ValueError('Installed Taku Audio launcher entry is missing')
+            if "launchable-activity:" in text:
+                raise ValueError('Installed Taku Audio must not have a launcher entry')
     return {'schema': 'taku.audio-rom-verification/1', 'passed': True, 'assets': len(lock['assets']),
             'modelBytes': sum(i['bytes'] for i in lock['assets'] if '/models/' in i['path']),
             'apkSha256': hashlib.sha256(read(APK)).hexdigest(), 'deviceBootVerified': False}

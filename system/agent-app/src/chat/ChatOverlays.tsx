@@ -7,6 +7,7 @@ import {useGlassBackdropFrame} from './GlassBackdrop';
 import {ActivityIndicator, KeyboardAvoidingView, Modal, Pressable, StyleSheet, Text, TextInput, View, type StyleProp, type ViewStyle} from 'react-native';
 import {ChromeIcon, type ChromeIconName} from './ChromeIcon';
 import {GlassRim} from './ChatSurfaces';
+import {FloatingControlGlass, TakuThemeProvider} from '../design-system';
 import {StatusBar} from 'expo-status-bar';
 import {chatColors, chatType, getChatAppearance, themedStyles} from './chatTheme';
 import {chatText} from './chatText';
@@ -41,10 +42,15 @@ export function GlassMenu({items, style, testID}: {items: readonly MenuItem[]; s
 }
 
 /** A 40 dp glass circle around a 24 dp icon (title rows, sidebar). */
-export function RoundButton({icon, label, onPress, size = 40, iconSize = 24, testID, disabled}: {icon: ChromeIconName; label: string; onPress: () => void; size?: number; iconSize?: number; testID?: string; disabled?: boolean}) {
-  return <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{disabled: !!disabled}} disabled={disabled}
+export function RoundButton({icon, label, onPress, size = 40, iconSize = 24, testID, disabled, expanded, backdropBlurred}: {
+  icon: ChromeIconName; label: string; onPress: () => void; size?: number; iconSize?: number;
+  testID?: string; disabled?: boolean; expanded?: boolean; backdropBlurred?: boolean;
+}) {
+  return <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{disabled: !!disabled, expanded}} disabled={disabled}
     onPress={onPress} hitSlop={4} style={({pressed}) => [styles.round, {width: size, height: size, borderRadius: size / 2}, pressed && styles.pillPressed, disabled && styles.disabled]}>
-    <GlassRim radius={size / 2}/>
+    <TakuThemeProvider appearance={getChatAppearance()}>
+      <FloatingControlGlass diameter={size} backdropBlurred={backdropBlurred}/>
+    </TakuThemeProvider>
     <ChromeIcon name={icon} size={iconSize}/>
   </Pressable>;
 }
@@ -140,7 +146,7 @@ export function DeleteDialog({title, name, body, language, busy, error, confirmL
 }
 
 const styles = themedStyles(() => StyleSheet.create({
-  round: {alignItems: 'center', justifyContent: 'center', backgroundColor: chatColors.glass},
+  round: {alignItems: 'center', justifyContent: 'center', zIndex: 0},
   header: {position: 'absolute', left: 0, right: 0, top: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16},
   headerTitle: {position: 'absolute', left: 72, right: 72, textAlign: 'center'},
   headerSpacer: {width: 40, height: 40},

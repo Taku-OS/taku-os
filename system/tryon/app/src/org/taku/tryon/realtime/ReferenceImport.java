@@ -15,6 +15,9 @@ public final class ReferenceImport {
     private ReferenceImport(){}
     public static boolean begin(){if(CallTryOnService.busy()||!WRITING.compareAndSet(false,true))return false;state="writing";code="none";return true;}
     public static boolean writing(){return WRITING.get();}
+    static long generation(){return revision;}
+    // Called under the controller lock after the new bytes replace the previous file.
+    static void committed(){revision++;}
     public static void abort(){state="failed";code="reference_import_failed";WRITING.set(false);}
     public static void write(Context context,InputStream input){
         write(context,input,0);
@@ -29,7 +32,7 @@ public final class ReferenceImport {
             ByteArrayOutputStream output=new ByteArrayOutputStream();
             if(!image.preview.compress(android.graphics.Bitmap.CompressFormat.JPEG,90,output))throw new IOException("decode_failed");
             Bundle result=TryOnController.importedReference(context,output.toByteArray(),referenceExpires);
-            code=result.getString("code","import_failed");state=result.getBoolean("ok")?"ready":"failed";if(result.getBoolean("ok"))revision++;
+            code=result.getString("code","import_failed");state=result.getBoolean("ok")?"ready":"failed";
             return result;
         }catch(Exception|OutOfMemoryError invalid){state="failed";code="invalid_reference";return TryOnController.result(false,code);}
         finally {if(image!=null)image.close();WRITING.set(false);}

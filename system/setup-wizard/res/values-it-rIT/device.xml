@@ -1,0 +1,16 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="device_title">Impostazioni dispositivo</string>
+    <string name="device_hint">Controlla le opzioni disponibili sul telefono. Potrai modificarle più tardi nelle Impostazioni.</string>
+    <string name="device_preferences">Preferenze dispositivo</string>
+    <string name="device_defaults">Mantieni le impostazioni predefinite attuali</string>
+    <string name="recovery_title">Aggiornamenti di Recovery</string>
+    <string name="recovery_hint">Scegli se aggiornare Lineage Recovery insieme al sistema operativo.</string>
+    <string name="recovery_name">Lineage Recovery</string>
+    <string name="recovery_devices">Solo sui dispositivi supportati</string>
+    <string name="recovery_enable">Aggiorna insieme al sistema</string>
+    <string name="recovery_keep">Mantieni la versione attuale</string>
+    <string name="recovery_error">Impossibile verificare la modifica. Torna indietro per riprovare o continua e controlla più tardi.</string>
+    <string name="lock_confirmed">Blocco schermo impostato</string>
+    <string name="lock_without_biometrics">Lo sblocco biometrico non è disponibile sul dispositivo. Puoi comunque sbloccarlo con il blocco schermo.</string>
+</resources>

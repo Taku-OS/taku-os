@@ -82,6 +82,12 @@
   --taku-glass-surface: #FFFFFF26;
   --taku-glass-rim: #FFFFFF66;
   --taku-glass-highlight: #FFFFFFA3;
+  --taku-glass-floating-control-surface: #FFFFFF26;
+  --taku-glass-floating-control-tint-start: #0000000D;
+  --taku-glass-floating-control-tint-end: #00000003;
+  --taku-glass-floating-control-rim-start: #FFFFFF;
+  --taku-glass-floating-control-rim-end: #FFFFFFE6;
+  --taku-glass-floating-control-inner-edge: #0000000F;
   --taku-palette-neutral-0: #FFFFFF;
   --taku-palette-neutral-25: #FDFDFD;
   --taku-palette-neutral-50: #F1F1F3;
@@ -239,6 +245,8 @@
   --taku-glass-rim-width: 1px;
   --taku-glass-light-intensity: 0.8;
   --taku-glass-light-angle: -45;
+  --taku-glass-floating-control-rim-width: 0.6px;
+  --taku-glass-floating-control-rim-fade: 0.28;
   --taku-opacity-pressed: 0.8;
   --taku-opacity-disabled: 0.4;
   --taku-opacity-toggle-disabled: 0.36;
@@ -410,6 +418,12 @@
     --taku-glass-surface: #00000026;
     --taku-glass-rim: #FFFFFF29;
     --taku-glass-highlight: #FFFFFF3D;
+    --taku-glass-floating-control-surface: #2020207A;
+    --taku-glass-floating-control-tint-start: #FFFFFF03;
+    --taku-glass-floating-control-tint-end: #FFFFFF0E;
+    --taku-glass-floating-control-rim-start: #FFFFFF52;
+    --taku-glass-floating-control-rim-end: #FFFFFF36;
+    --taku-glass-floating-control-inner-edge: #00000000;
   }
 }
 :root[data-taku-theme="dark"] {
@@ -494,6 +508,12 @@
   --taku-glass-surface: #00000026;
   --taku-glass-rim: #FFFFFF29;
   --taku-glass-highlight: #FFFFFF3D;
+  --taku-glass-floating-control-surface: #2020207A;
+  --taku-glass-floating-control-tint-start: #FFFFFF03;
+  --taku-glass-floating-control-tint-end: #FFFFFF0E;
+  --taku-glass-floating-control-rim-start: #FFFFFF52;
+  --taku-glass-floating-control-rim-end: #FFFFFF36;
+  --taku-glass-floating-control-inner-edge: #00000000;
 }
 :root[data-taku-theme="light"] {
   --taku-labels-solid: #1B1B1B;
@@ -577,4 +597,10 @@
   --taku-glass-surface: #FFFFFF26;
   --taku-glass-rim: #FFFFFF66;
   --taku-glass-highlight: #FFFFFFA3;
+  --taku-glass-floating-control-surface: #FFFFFF26;
+  --taku-glass-floating-control-tint-start: #0000000D;
+  --taku-glass-floating-control-tint-end: #00000003;
+  --taku-glass-floating-control-rim-start: #FFFFFF;
+  --taku-glass-floating-control-rim-end: #FFFFFFE6;
+  --taku-glass-floating-control-inner-edge: #0000000F;
 }

@@ -193,7 +193,11 @@ internal class AudioSessionBridge private constructor(private val context: Conte
     }
 
     @Throws(Exception::class)
-    fun capabilities(): JSONObject = call("audio.capabilities", JSONObject()).put("fileInput", false)
+    /** The engine's capabilities; [query] may name a `purpose` and `language` (Settings › Voice › Audio status). */
+    fun capabilities(query: JSONObject = JSONObject()): JSONObject = call("audio.capabilities", JSONObject().apply {
+            query.optString("purpose").takeIf { it in CAPABILITY_PURPOSES }?.let { put("purpose", it) }
+            query.optString("language").takeIf { it in CAPABILITY_LANGUAGES }?.let { put("language", it) }
+        }).put("fileInput", false)
         .put("engineRecordingExport", false).put("sessionPauseMode", "finish-and-reopen")
         .put("savedRecording", "assistant-microphone-capture")
 
@@ -340,6 +344,9 @@ internal class AudioSessionBridge private constructor(private val context: Conte
             while (cause.cause != null && (cause is ExecutionException || cause is CompletionException)) cause = cause.cause!!
             val uncertain = cause is TimeoutException || cause is android.os.RemoteException
             synchronized(this) {
+                // No host was acquired and the engine was never contacted. Leave the saved
+                // meeting intact so the user can retry resume once song recognition finishes.
+                if (cause is SongMicrophoneBusy && session.data.optString("status") == "paused") throw cause
                 if (uncertain) disconnectOwner()
                 session.data.put("status", if (uncertain) "interrupted" else "failed").put("error", cause.message ?: cause.javaClass.simpleName)
                 try { stopRecording(session) } catch (_: Exception) { session.data.put("recordingError", "RECORDING_FINALIZE_FAILED") }
@@ -448,12 +455,31 @@ internal class AudioSessionBridge private constructor(private val context: Conte
         }
     }
 
+    // Include the time spent waiting for the meeting FGS, before AudioManager sees its recorder.
+    private var openingMicrophones = 0
+
+    private class SongMicrophoneBusy : IOException("RESOURCE_BUSY")
+
+    @Synchronized
+    fun microphoneBusy(): Boolean = openingMicrophones != 0 ||
+        sessions.values.any { it.captureHost != null || it.recorder != null }
+
     /** The visible microphone foreground service, held while any session captures. */
     private fun acquireMicrophone(session: Session) {
-        if (session.captureHost != null) return
-        // Its own code: a slow start must not read as an uncertain engine call (which disconnects).
-        session.captureHost = try { AudioCaptureService.acquire(context) }
-            catch (failure: Exception) { throw IOException("CAPTURE_HOST_UNAVAILABLE", failure) }
+        synchronized(this) {
+            if (session.captureHost != null) return
+            if (SongMicCaptureService.isActive()) throw SongMicrophoneBusy()
+            openingMicrophones++
+        }
+        // Never hold the bridge lock while the main thread starts the service.
+        try {
+            val host = AudioCaptureService.acquire(context)
+            synchronized(this) { session.captureHost = host }
+        } catch (failure: Exception) {
+            throw IOException("CAPTURE_HOST_UNAVAILABLE", failure)
+        } finally {
+            synchronized(this) { openingMicrophones-- }
+        }
     }
 
     @Synchronized
@@ -648,7 +674,21 @@ internal class AudioSessionBridge private constructor(private val context: Conte
     }
 
     companion object {
+        private val CAPABILITY_PURPOSES = setOf("DICTATION", "SPEAK", "MEDIA_TRANSLATE", "CALL_TRANSLATE")
+        private val CAPABILITY_LANGUAGES = setOf("zh-CN", "en-US", "ja-JP", "ko-KR")
         private var instance: AudioSessionBridge? = null
+
+        /** Only the engine's own idle wake listener will yield. Other dictation uses the same source. */
+        @JvmStatic
+        fun isWakeListener(context: Context, config: AudioRecordingConfiguration): Boolean = try {
+            val uid = config.javaClass.getMethod("getClientUid").invoke(config) as Int
+            uid == context.packageManager.getPackageUid("org.agentos.audio", 0) && run {
+                val state = context.contentResolver.call(Uri.parse(LiveGateway.AUDIO_SETTINGS), "settings",
+                    """{"action":"read"}""", null)?.getString("result")
+                state != null && JSONObject(state).optJSONObject("result")?.optJSONObject("wake")
+                    ?.optString("state") == "listening"
+            }
+        } catch (_: Exception) { false }
 
         @JvmStatic
         fun get(context: Context): AudioSessionBridge = synchronized(AudioSessionBridge::class.java) {

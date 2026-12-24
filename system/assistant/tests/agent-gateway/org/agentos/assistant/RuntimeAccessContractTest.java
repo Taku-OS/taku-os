@@ -10,8 +10,8 @@ import org.json.JSONObject;
  * Who may start, pause or remove a runtime download, through the public entry points.
  *
  * Open access (AgentOpenAccessProvider) applies {@link AgentOpenAccessPolicy#denial} and then
- * sends {@link RuntimeUiBridge#brokerRequest} to the Broker; the UI gateway (Taku Agent, Taku AI)
- * admits {@link AgentGatewayProtocol#TAKU_AI_ACTIONS} and sends the same request. An ordinary
+ * sends {@link RuntimeUiBridge#brokerRequest} to the Broker; the Taku Agent UI gateway
+ * admits {@link AgentGatewayProtocol#ACTIONS} and sends the same request. An ordinary
  * app is refused before any Broker request, whatever its grants, so its call cannot start,
  * pause or remove a transfer. The host itself answers only the system server
  * (RuntimeHostAccess, MultiRuntimeHostTest).
@@ -35,7 +35,6 @@ public final class RuntimeAccessContractTest {
             String method = entry.getKey();
             check(AgentOpenAccessPolicy.CREDENTIAL_METHODS.contains(method), method + " is trusted-only");
             check(AgentGatewayProtocol.ACTIONS.contains(method), method + " is a gateway action");
-            check(AgentGatewayProtocol.TAKU_AI_ACTIONS.contains(method), method + " is a Taku AI action");
             check(RuntimeUiBridge.ACTIONS.contains(method), method + " is a runtime bridge action");
             String arg = "{\"id\":\"dsh\"}";
             JSONObject ownerSent = null;

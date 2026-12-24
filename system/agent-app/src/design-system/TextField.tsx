@@ -1,4 +1,4 @@
-import {useState} from 'react';
+import {useState, type ComponentRef, type Ref} from 'react';
 import {Pressable, TextInput, View, type StyleProp, type TextInputProps, type ViewStyle} from 'react-native';
 import {GlassSurface} from './Glass';
 import {TakuIcon} from './Icon';
@@ -15,6 +15,8 @@ export interface TextFieldProps extends InputProps {
   /** A password field: masked, with an eye button that reveals it. A disabled field's eye button is disabled too. */
   secure?: boolean;
   style?: StyleProp<ViewStyle>;
+  /** The input itself, to focus it. */
+  ref?: Ref<ComponentRef<typeof TextInput>>;
 }
 
 /** A borderless pill field with an optional caption label and error text (Figma Mobile / Text Field). */

@@ -108,7 +108,12 @@ time of its latest activity (clock today, weekday this week, then the date) or i
 user's latest message, and an orange dot while a reply is unread. The search field along the
 bottom filters Tasks by title, first and latest message. Titles, latest messages and read marks
 come from the broker (`listThreads`, `markThreadRead`; agents use `manageAssistant threads/list`
-and `thread/markRead`). If tapped during a send, New task opens after that action finishes.
+and `thread/markRead`). New task closes the sidebar and shows an empty page at once; its first message
+creates the thread, so leaving without sending adds nothing to Tasks. That thread is never TAKU's, even
+while TAKU has none. A conversation chosen during a send opens when the send ends, the latest choice
+winning; a Panel or conversation opened from outside after that choice opens instead. The page keeps
+its unsent message, attachments included, in a native draft of its own (`ComposerPreferences.NEW_TASK`),
+which TAKU's empty conversation and Home never show or send.
 Panels opens Taku Home (2-5) over the chat on the same blurred window: tabs
 All / Panels / Tasks ("See all" opens the section's tab), search, the real Panels directory, the
 Tasks and the settings and tools (new task, chat/task view, settings, plugin market,
@@ -144,7 +149,8 @@ off in Taku AI, a toast says so and nothing records.
 Settings → **Proactivity** ([route](src/app/proactive-events.tsx), `taku-agent://proactive-events`, optional
 `?source=<source>`) is the user's page over the task service's
 [proactive event bus](../../docs/proactive-event-bus.md): what can wake Taku without a message, and
-what is waiting for the user's word. The app keeps none of these settings. It reads and writes the
+what is waiting for the user's word. It is laid out as a Settings page (the same frame, Back and
+design-system rows), and each source opens a page of its own. The app keeps none of these settings. It reads and writes the
 bus through the gateway's `events {operation, args}` action, the same `proactiveEvents` control an
 Agent reaches as `events/<operation>`; the mapping of each control is in
 [the bus document](../../docs/proactive-event-bus.md#user-surface-in-taku-agent).
@@ -389,7 +395,8 @@ Use the installed CLI's `install --fix` to align the dependencies and commit bot
   exist, and that `@expo/fingerprint` gives the same hash before and after.
   ESLint's own minimatch 3 is not affected and is not overridden. Remove the
   overrides once upstream depends on the fixed majors.
-- **SVG selector parser.** `react-native-svg` keeps its SDK-aligned native version; only its `css-select` dependency's `css-what` is overridden to 8.1.0 for GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942 and GHSA-9j36-46c5-8qff. The host regressions cover the selector engine's CommonJS interop, SVG matching, escaped rule delimiters and deeply nested parse/stringify. Remove this scoped override once upstream requests a fixed version.
+- **SVG selector parser.** Keep the SDK-aligned native version of `react-native-svg`. Its scoped `css-select` override uses 7.0.0 with `domutils` 4.1.2 ([GHSA-42h4-gpjh-8xhf](https://github.com/advisories/GHSA-42h4-gpjh-8xhf), [GHSA-67qx-9g9r-35qr](https://github.com/advisories/GHSA-67qx-9g9r-35qr)) and `css-what` 8.1.0 (GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942 and GHSA-9j36-46c5-8qff). Overriding only `domutils` breaks the default adapter in `css-select` 5. The host regressions cover CommonJS interop, SVG matching, escaped rule delimiters and deeply nested parse/stringify. Remove the override once upstream resolves compatible patched versions.
+- **Expo plist parser.** Only `simple-plist`'s `plist` dependency is overridden to 5.0.1 for [GHSA-rwwr-mcmf-whxp](https://github.com/advisories/GHSA-rwwr-mcmf-whxp). On the CI Node version, the CommonJS wrapper can load the updated parser and round-trip XML. Remove the override once upstream requests a fixed version.
 - **Navigation peers.** `react-native-reanimated`, `react-native-worklets` and
   `react-native-gesture-handler` are declared at the SDK-aligned versions,
   because `expo-router`'s drawer requires them as peers. Left undeclared, npm

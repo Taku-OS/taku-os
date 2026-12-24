@@ -1,0 +1,31 @@
+<resources>
+    <string name="song_title">Identify a song</string>
+    <string name="song_ambient">Listen to %1$d seconds of nearby audio?</string>
+    <string name="song_file_prompt">Choose an audio file on this device.</string>
+    <string name="song_file">Only the first %1$d seconds or less will be sent. For non-seekable files, Taku may temporarily read the entire file on this device.</string>
+    <string name="song_attachment_prompt">Identify the audio attached to this message?</string>
+    <string name="song_attachment">Taku temporarily reads the full file on this device to verify it. Only the first %1$d seconds or less will be sent.</string>
+    <string name="song_attachment_info">%1$s · Up to %2$d s · 3 credits</string>
+    <string name="song_disclosure">Taku sends this audio clip, which may include conversations, to Shazam Core through RapidAPI. Each lookup costs 3 credits, even if there is no match.</string>
+    <string name="song_clip">%1$d s clip</string>
+    <string name="song_limit">Up to %1$d s</string>
+    <string name="song_cost">3 credits per lookup</string>
+    <string name="song_provider" translatable="false">Shazam Core</string>
+    <string name="song_listen">Start listening</string>
+    <string name="song_pick">Choose file</string>
+    <string name="song_match">Identify</string>
+    <string name="song_checking">Checking Taku sign-in…</string>
+    <string name="song_listening">Listening for %1$d seconds, then identifying the song…</string>
+    <string name="song_preparing">Preparing the microphone…</string>
+    <string name="song_recording">Listening…</string>
+    <string name="song_hold">Hold your phone near the music</string>
+    <string name="song_remaining">Hold near the music · %1$d s remaining</string>
+    <string name="song_reading">Reading audio…</string>
+    <string name="song_extracting">Preparing up to %1$d seconds of audio on this device…</string>
+    <string name="song_identifying">Identifying the song…</string>
+    <string name="song_matching">Matching the clip with Shazam Core…</string>
+    <string name="song_step_check">Sign-in</string>
+    <string name="song_step_listen">Listen</string>
+    <string name="song_step_read">Read</string>
+    <string name="song_step_match">Match</string>
+</resources>

@@ -2,6 +2,7 @@ package org.agentos.agent.home.assistant
 
 import android.content.ContentProvider
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.database.Cursor
 import android.net.Uri
@@ -12,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import org.agentos.agent.home.DeviceSetup
 import org.agentos.agent.home.TakuCallerAccess
 import org.agentos.agent.home.snapshot
 
@@ -51,23 +53,27 @@ class HomeAssistantProvider : ContentProvider() {
     val identity = Binder.clearCallingIdentity()
     try {
       val ctx = context ?: throw AssistantException("UNAVAILABLE", "provider not attached")
+      if (HomeAssistantAccess.requiresReadyPhone(method, parsed)) requireReadyPhone(ctx)
       val p = parsed ?: JSONObject(arg)
       val onUiThread = Looper.myLooper() == Looper.getMainLooper()
       val writesDraft = method == "assistant/draft" || method == "assistant/release"
       // live-text waits for Taku Audio to accept the text, so the caller never sees a false success.
-      val awaitsEngine = method == "assistant/live-text"
+      val awaitsLive = method == "assistant/live-text" || method == "assistant/live-open"
       val characterRequest = method == "assistant/character-request"
       val result = if (method == LiveWake.METHOD) {
         // Checked on the Binder thread; the call starts on the main thread, which owns the session.
         // A queue timeout means it never started, so the engine may drop its capture.
         val request = LiveWake.parse(parsed, extras?.isEmpty != false)
         val started = try {
-          org.agentos.agent.home.MainThread.mutate { AssistantSession.get(ctx).wakeLiveTalk(request) }
+          org.agentos.agent.home.MainThread.mutate {
+            requireReadyPhone(ctx)
+            AssistantSession.get(ctx).wakeLiveTalk(request)
+          }
         } catch (_: org.agentos.agent.home.feed.FeedException) {
           throw AssistantException("TIMEOUT", "home did not respond")
         }
         JSONObject().put("sessionId", started.sessionId).put("lockScreenMode", started.lockScreenMode)
-      } else if (writesDraft || awaitsEngine || characterRequest || (method == "assistant/get" && !onUiThread)) {
+      } else if (writesDraft || awaitsLive || characterRequest || (method == "assistant/get" && !onUiThread)) {
         if (onUiThread) throw AssistantException("BUSY", "This command must be called off the UI thread")
         runBlocking {
           withContext(Dispatchers.Main.immediate) {
@@ -87,6 +93,7 @@ class HomeAssistantProvider : ContentProvider() {
               when (method) {
                 "assistant/draft" -> session.commitDraft(p.requiredString("text"))
                 "assistant/release" -> session.releaseSubmission()
+                "assistant/live-open" -> session.openLiveConversation(p.requiredString("sessionId"))
                 "assistant/live-text" -> session.sendLiveText(p.requiredString("sessionId"), p.requiredString("text"))
                 else -> try { session.readDraftProjection() } catch (_: GatewayException) { }
               }
@@ -236,6 +243,10 @@ class HomeAssistantProvider : ContentProvider() {
     is Long -> value
     is Int -> value.toLong()
     else -> throw AssistantException("INVALID_ARGUMENT", "operationId must be an integer")
+  }
+
+  private fun requireReadyPhone(ctx: Context) {
+    if (!DeviceSetup.isReady(ctx)) throw AssistantException("PHONE_NOT_READY", "Complete phone setup and unlock the user first")
   }
 
   /** Session and voice state are main-thread owned, as in the GUI. */

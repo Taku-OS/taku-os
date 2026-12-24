@@ -5,9 +5,44 @@ description: Inspect and update Taku AI model routing and Taku Audio voice setti
 
 # Taku AI model settings
 
-The Expo `/system-ai` page and Android content calls use the same backend settings owners.
-Direct sections are `/system-ai?section=connection`, `account`, `usage`, `jev`, and `routing` (hand-edited model groups and scene bindings).
-The background workspace entry opens `/workspaces`.
+Settings in Taku Agent (`/system-ai`, the sidebar gear; the only settings screen) and Android content
+calls use the same backend settings owners. Settings home has the Taku account card, then **Taku**
+(`setSystemAi` master switch), **Intelligence** (Agent: the runtime that runs the assistant, its model and the feature models; Voice and Keyboard are Settings pages over Taku
+Audio's and the keyboard's own settings owners, see `voice.md`; Memory opens the Memory app), **Access** (App access `/app-permissions`, assistant screenshots
+`setAssistScreenshots`, Proactivity), **Activity** (Usage = `readLimits` and
+`readAccount`, Workspaces `/workspaces`, Recent calls = `readSystemAi.usage`), **Appearance** (Theme =
+`taku_chat_appearance`, which Settings itself follows) and **Developer** (Magpie
+providers, gateway status, model groups and scenes, Jev, runtime bridges, Codex plugins, MCP, skills).
+Open Connector and Plugins directly from the Taku Agent sidebar.
+Turning Taku off greys the rows that depend on it; their values are kept.
+Direct sections are `/system-ai?section=connection` (Agent), `account`, `usage`, `jev` (Developer),
+`routing` (hand-edited model groups and scene bindings), `voice`, `voice-input`, `reading`,
+`video-translation`, `call-translation`, `audio-status`, `keyboard`, `app-access` and `workspaces`. A link
+to a Settings that is already open replaces its pages with the link's. Agent › AI access lists `apps`
+(`setApp`), with Photos in cards under Interactive cards (`settings --user 0 get|put secure
+taku_card_image_fetch`, `0` off, `1` or unset on).
+
+Agent › Runtime picks the runtime (`runtime/select`). Agent › Model groups models by connection.
+With Codex, switch to ChatGPT if needed (`selectConnection` with `mode:"openai"` and `model:""`).
+While ChatGPT is active, `composer/options/read` with `{"threadId":""}` returns the catalog and
+`effective.model`, the checked model for new conversations. Match it to `models[].model` for the display name.
+Selecting the row marked `isDefault` sends `setAssistantModel` with `model:""` to follow the runtime.
+That row stays tappable while checked if `options.model` is non-null (a saved choice that equals the
+default or fell back to it), so the saved choice can be cleared. Other rows send their model ID.
+Agent › Model offers no choices until `runtime/list` returns and lists its `active` runtime. For Gemini use `accounts/agyUse` with `{"model":"<id>"}`.
+For a Magpie model use `selectConnection` with `mode:"magpie"`.
+Other runtimes use their own account or a Magpie model (`runtime/account/save`).
+Account › Agent runtimes and Agent › Runtime open the same setup page for missing runtimes.
+If `installed:false` and `download` is absent for a built-in runtime, this image cannot install
+it. Explain that a compatible system image is required. A missing custom bridge opens its editor.
+For installed built-ins without a connection, configure credentials or a Magpie model first.
+Only switch on explicit selection with `runtime/select` and `{"id":"dsh"}` (or another installed ID).
+Installation and account setup keep the current selection. For on-demand installs, check
+`runtime/list` first. Wait for `download.costConfirmed`, show `remainingBytes` and recommend
+Wi-Fi before using `runtime/install` (also resume or retry). Pause with `runtime/install/cancel`
+and remove inactive downloads with `runtime/uninstall`. Only pass `id` (`dsh` or `claude`).
+If `RUNTIME_COST_CHANGED` occurs, confirm the new size first. See the runtime section in
+`taku-open-access/references/assistant.md` for states and errors.
 
 ```sh
 content call --uri content://org.agentos.assistant.open-access --method readSystemAi --arg '{}'
@@ -38,8 +73,9 @@ every voice model is ready.
 | `bindScene` | `scene` (`[A-Za-z0-9_.-]{1,128}`), `group` id | Binds any scene id to an existing group. A built-in scene behaves exactly like `bindSystemAi` and returns its undo receipt; any other scene returns `{scene,binding}` without a compatibility check. |
 | `unbindScene` | `scene` | `{scene}`. Removes an added scene's binding. A built-in scene returns `INVALID_SCENE` and an unbound one `SCENE_NOT_FOUND`. |
 | `setApp` | `app` from `readSystemAi.apps[].id`, boolean `enabled` | `{app,enabled}`. Uses the system AI broker's existing app policy. |
-| `readConnection` | None. | `{mode,model,models,running,message,version}` from the current broker. Reconciles composer options with the selected connection. |
+| `readConnection` | None. | `{mode,model,models,running,message,version,defaultModel}` from the current broker. `defaultModel` is the model new conversations use (`""` follows the runtime default). Reconciles composer options with the selected connection. |
 | `selectConnection` | `mode`, `model` | The selected connection. `openai` requires an empty model. `magpie` requires an ID from `readConnection.models`. The broker rejects switching while tasks run or remain queued. |
+| `setAssistantModel` | `model`: a ChatGPT catalog id, or `""` for the runtime default | The connection with its new `defaultModel`. New conversations use this model unless they pick their own in the composer. Requires ChatGPT as the connection (`INVALID_CONNECTION` otherwise); an id the catalog does not list returns `MODEL_UNAVAILABLE`. |
 | `readAccount` | None. | `{connected,type,planType,requiresOpenaiAuth}`. A service failure returns an error, not a disconnected account. |
 | `readLimits` | None. | `limits` and `usage` arrays of `{key,label,value}`. Each array projects supported limit or usage fields. An unavailable request has `limitsError` or `usageError` instead. |
 | `readJev` | None. | The existing Jev catalog with `models`, `selected`, and `enabled`. Runs the existing legacy credential and model migration before reading. |
@@ -94,8 +130,8 @@ The Settings provider does not offer compare-and-swap.
 
 ## Chat appearance
 
-Taku AI settings → **Chat appearance** chooses the chat assistant's background: **Dark** (the
-default, Figma 300:661: 92 % black over a moderate blur of what lies behind the chat) or **Light**
+Settings → Appearance → **Theme** chooses the chat assistant's background and the appearance of
+Settings itself: **Dark** (the default, Figma 300:661: 92 % black over a moderate blur of what lies behind the chat) or **Light**
 (a 24 % white tint over a stronger blur, dark text). It applies to the chat, its Taku Home page and
 the window behind them, at once and for the current Android user. The GUI and Agents share one
 value, `Settings.Secure` `taku_chat_appearance`:
@@ -122,11 +158,12 @@ Non-secret account status is mirrored in `Settings.Global` (updated by the same 
 settings get global taku_account_state
 ```
 
-`taku_account_state` contains sanitized JSON only (`authState`, `userUnlocked`, `providerId`, `providerRegistered`, `transientOffline`, `priorityHint`, `email`, `creditsBalance`, `creditsUpdatedAt`). Access tokens, refresh tokens, passwords, Keystore keys, and local relay tokens never enter Settings, command logs, or responses.
+`taku_account_state` contains sanitized JSON only (`authState`, `userUnlocked`, `providerId`, `providerRegistered`, `transientOffline`, `priorityHint`, `relayGeneration`, `email`, `creditsBalance`, `creditsUpdatedAt`). Access tokens, refresh tokens, passwords, Keystore keys, and local relay tokens never enter Settings, command logs, or responses.
 
-The Taku AI page is the only GUI for this account: its first row (**Sign in to Taku**, or the signed-in
-email) opens the **Taku account** page (`/system-ai?section=taku`), which Connectors' **Sign in** also
-opens directly (`&from=connectors` returns there once signed in). The page signs in with Google, an
+Settings is the only GUI for this account: the account card at the top of Settings home (the email
+and balance, or **Not signed in**) opens **Account** (`/system-ai?section=taku` or `account`), whose
+first group is the Taku account; Connectors' **Sign in** opens it directly (`&from=connectors`
+returns there once signed in). The page signs in with Google, an
 emailed code or a password, shows the balance, refreshes and signs out through the same native
 `TakuAuthManager` authority as the methods below.
 
@@ -148,29 +185,38 @@ Underscore aliases (`taku_account_status`, `taku_account_login_password`, `taku_
 
 | Method | Parameters | Response (`Bundle.result` `ok:true`) | Error codes |
 | --- | --- | --- | --- |
-| `taku_account/status` | None | Sanitized `TakuAccountState` JSON | `PERMISSION_DENIED`, `ERR_USER_LOCKED` |
-| `taku_account/login_password` | `email`, `password` (or `passwordFile` for root/shell) | Verified `TakuAccountState` JSON (`signed_in`) | `PERMISSION_DENIED`, `ERR_USER_LOCKED`, `ERR_INVALID_ARGUMENT`, `ERR_INVALID_CREDENTIALS`, `ERR_TRANSIENT_OFFLINE` |
+| `taku_account/status` | None | Sanitized `TakuAccountState` JSON, with `relayGeneration`, `balanceRefresh:{state, error}` and `emailCode` | `PERMISSION_DENIED` |
+| `taku_account/login_password` | `email`, `password` (or `passwordFile` for root/shell) | Verified `TakuAccountState` JSON (`signed_in`), returned once the session is saved: `providerRegistered` is `false` and `creditsBalance` `null` until each lands in the background; poll `status` | `PERMISSION_DENIED`, `ERR_USER_LOCKED`, `ERR_INVALID_ARGUMENT`, `ERR_INVALID_CREDENTIALS`, `ERR_TRANSIENT_OFFLINE` |
 | `taku_account/send_email_code` | `email` | Returns at once: `TakuAccountState` with `emailCode:{email, state:"sending", error:null, resendAt}`. The account service emails a one-time code (6 to 10 digits) to an existing account and never creates one. Poll `status` until `emailCode.state` is `sent` or `failed` (with `error`). A repeat for the same address while it is `sending`, `verifying` or before `resendAt` (epoch ms, one minute after a sent or rate-limited code) sends nothing and returns the current state | `PERMISSION_DENIED`, `ERR_USER_LOCKED`, `ERR_INVALID_ARGUMENT`, `ERR_BUSY`; in `emailCode.error`: `ERR_ACCOUNT_NOT_FOUND`, `ERR_RATE_LIMITED`, `ERR_TRANSIENT_OFFLINE` |
 | `taku_account/login_email_code` | `email`, `code` (spaces ignored) | Returns at once with `emailCode.state:"verifying"`. Poll `status`: success is `authState:"signed_in"` with `emailCode:null`; a failure leaves `signed_out` with `emailCode.state:"failed"` and `error`, keeping `resendAt`. A repeat while a check runs starts no second one | `PERMISSION_DENIED`, `ERR_USER_LOCKED`, `ERR_INVALID_ARGUMENT`, `ERR_BUSY` (a check for another address is running); in `emailCode.error`: `ERR_EMAIL_CODE_INVALID` (wrong or expired), `ERR_RATE_LIMITED`, `ERR_TRANSIENT_OFFLINE` |
 | `taku_account/login_oauth_start` | Optional `redirectUri` (`redirect_uri`), optional boolean `launchBrowser` | `{authState:"oauth_pending", authorizeUrl, redirectUri, browserLaunched?}` | `PERMISSION_DENIED`, `ERR_USER_LOCKED`, `ERR_ALREADY_SIGNED_IN`, `ERR_INVALID_REDIRECT_URI`, `ERR_INVALID_ARGUMENT` |
 | `taku_account/cancel_oauth` | None | `TakuAccountState`; a pending Google sign-in returns to `signed_out`, any other state is unchanged | `PERMISSION_DENIED`, `ERR_USER_LOCKED` |
-| `taku_account/refresh` | None | Refreshed `TakuAccountState` with `creditsBalance` | `PERMISSION_DENIED`, `ERR_USER_LOCKED`, `ERR_NOT_SIGNED_IN`, `ERR_TRANSIENT_OFFLINE`, `ERR_TOKEN_EXPIRED` |
+| `taku_account/refresh` | None | Returns at once: `TakuAccountState` with `balanceRefresh:{state:"pending", error:null}` and the balance known so far. Keep its `relayGeneration` and poll `status` while that value is unchanged, until `balanceRefresh.state` is `idle` (done: `creditsBalance` and `creditsUpdatedAt` are new) or `failed` (with `error`; the last balance stays). Stop as soon as the session changes (see below). Repeats while one runs share a single follow-up request | `PERMISSION_DENIED`, `ERR_USER_LOCKED`, `ERR_NOT_SIGNED_IN`, `ERR_TOKEN_EXPIRED`; in `balanceRefresh.error`: `ERR_TRANSIENT_OFFLINE` |
 | `taku_account/logout` | None | Cleared `TakuAccountState` (`signed_out`, `providerRegistered:false`) | `PERMISSION_DENIED`, `ERR_USER_LOCKED` |
 | `taku_account/clear_expired` | None | `TakuAccountState`; `expired` returns to `signed_out` so a new sign-in can start, any other state is unchanged | `PERMISSION_DENIED`, `ERR_USER_LOCKED` |
 
-`providerRegistered` reports whether the broker has confirmed the `taku-credits` provider for the current session. Right after a sign-in it can briefly be `false` while the broker or Magpie is starting; the assistant retries the registration on the next unlock and each time the broker starts its observer service (about once a minute). A sign-out takes effect immediately even if the broker is down, and the provider is removed on the same retry. A stored session that can no longer be decrypted (for example after a Keystore reset) is deleted and reported as `expired`.
+Every method above can also return `USER_UNAVAILABLE` (the caller or the assistant is not running as the primary Android user) or `USER_LOCKED` (that user is not unlocked). The provider checks both after permissions and before the account code runs, so neither has the `ERR_` prefix; `ERR_USER_LOCKED` comes from the account code itself, when the saved session cannot be loaded yet. `status` reports that case as `authState:"locked_boot"` instead.
+
+`relayGeneration` identifies the sign-in session: each sign-in gets a new value, even for the same account, a token refresh keeps it, and it is `null` without a session. While polling after `taku_account/refresh`, compare it on every `status` with the value the refresh returned, before reading `balanceRefresh`. If it differs, or `authState` is `signed_out` or `expired`, stop waiting: that refresh was discarded, and the `idle` and balance now shown belong to the new state, not to the account you refreshed.
+
+`providerRegistered` reports whether the broker has confirmed the `taku-credits` provider for the current session. Every sign-in (Google, emailed code or password) returns before that, so it is `false` right after one, and stays so while the broker or Magpie is starting; the assistant retries the registration on the next `status` or token request, on unlock and each time the broker starts its observer service (about once a minute). The first `creditsBalance` is fetched separately at the same time, in the same background queue as `taku_account/refresh`, so `balanceRefresh` reports it too; if it fails, `creditsBalance` stays `null` until a refresh succeeds. `balanceRefresh` describes the current session only: when that session ends while a refresh is pending, the state returns to `idle` and `relayGeneration`, `authState` and `email` show what replaced it (`expired` when the account service revoked the session). A registration or balance still on its way when the user signs out or changes account never applies to the new state. A sign-out takes effect immediately even if the broker is down, and the provider is removed on the same retry. A stored session that can no longer be decrypted (for example after a Keystore reset) is deleted and reported as `expired`.
 
 Limitations and upstream boundary:
-- Google OAuth (`taku_account/login_oauth_start`) generates the PKCE authorization URL and optionally opens the system browser; completing third-party Google sign-in and consent remains interactive in the browser and redirects back to `taku://auth/callback`, which opens the Taku account page. That address is the only one auth.taku.ai returns to (any other, or this one with a query, lands on `https://taku.ai`), so it carries only `code`; PKCE ties the code to this sign-in. A return carrying `error` (the user backed out) is reported as `ERR_OAUTH_CANCELLED` but leaves the sign-in `oauth_pending`, since any page can open that link; `cancel_oauth` ends it. `send_email_code` needs no browser, but reading the code needs the user's mailbox. Code sends and checks run on one account worker, never on the caller's thread, so a slow account service delays only `emailCode`, not other calls. `emailCode` appears only in `status` and these replies, never in the world-readable `taku_account_state` setting. A Google return that completes after `cancel_oauth`, or after a newer `login_oauth_start`, is discarded with `ERR_OAUTH_STATE_INVALID` and changes nothing. All other operations (`status`, `login_password`, `cancel_oauth`, `refresh`, `logout`, `clear_expired`) execute end-to-end without GUI interaction.
+- Google OAuth (`taku_account/login_oauth_start`) generates the PKCE authorization URL and optionally opens the system browser; completing third-party Google sign-in and consent remains interactive in the browser and redirects back to `taku://auth/callback`, which opens the Taku account page. That address is the only one auth.taku.ai returns to (any other, or this one with a query, lands on `https://taku.ai`), so it carries only `code`; PKCE ties the code to this sign-in. A return carrying `error` (the user backed out) is reported as `ERR_OAUTH_CANCELLED` but leaves the sign-in `oauth_pending`, since any page can open that link; `cancel_oauth` ends it. `send_email_code` needs no browser, but reading the code needs the user's mailbox. Code sends and checks run on one account worker, never on the caller's thread, so a slow account service delays only `emailCode`, not other calls. `emailCode` and `balanceRefresh` appear only in `status` and the replies above, never in the world-readable `taku_account_state` setting. A Google return that completes after `cancel_oauth`, or after a newer `login_oauth_start`, is discarded with `ERR_OAUTH_STATE_INVALID` and changes nothing. All other operations (`status`, `login_password`, `cancel_oauth`, `refresh`, `logout`, `clear_expired`) execute end-to-end without GUI interaction.
 - On-device UI and Agent APIs are login-only (no signup or password reset flows); use an existing `taku.ai` account.
 
 ## Taku Audio settings
 
-Open `org.agentos.audio/.AudioHomeActivity` for the Taku Audio app. It owns the
-voice switch, Live Talk provider and keys, "Hey Taku", default fal translation model,
-local reading preferences, and links to video translation, call translation,
-and audio status. Opening it starts no recording or inference. OpenRouter
-keys and global AI remain in Taku AI.
+Taku Audio's settings are pages of Settings in Taku Agent (TAKU-581); Taku Audio has no launcher
+entry or settings screen of its own. **Settings › Voice** (`/system-ai?section=voice`) holds the
+voice switch, the microphone, the Live Talk provider and locked reads, "Hey Taku" (with Pause,
+Resume and Stop), the default fal translation model and links to **Voice input** (`voice-input`),
+**Video translation** (`video-translation`), **Call translation** (`call-translation`), **Local
+reading** (`reading`) and **Audio status** (`audio-status`). The fal, Gemini API (Gemini Live) and
+MOSS keys are in **Settings › Account › Voice**. Opening a page starts no recording or inference.
+`org.agentos.audio/.AudioHomeActivity` and the old page activities still open: they forward to the
+matching Settings page. `org.agentos.audio/.AudioPermissionActivity` (signature only) asks for Taku
+Audio's microphone and notification permissions over Settings.
 
 Use the same root settings owner as the Audio GUI through standard device-local
 content calls. No assistant permission or private socket access is needed.
@@ -205,6 +251,56 @@ content call --uri content://org.agentos.audio.open-access --method settings --a
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"removeMossKey"}'
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"removeFalKey"}'
 ```
+
+Video and call translation (Settings › Voice › Video / Call translation) use the same `settings`
+method. `readTranslation` returns `video` and `call` (`target`, `language`, `targetLanguage`,
+`profileId`, `voiceId`, the video page's `speech` and `replace`, the call page's
+`outgoingProfileId` and `outgoingVoiceId`, and the `voices` each can use), `languages`,
+`profiles`, the launchable `apps`, `overlay {enabled, permitted}` and `session {active, status, page}`.
+`configureTranslation` takes `page` (`video` or `call`) and any of that page's fields; a voice that
+no longer fits its model and language returns to the default, Whisper turns speech off, and changes
+are refused while a session runs (`SESSION_ACTIVE`). `startTranslation {page}` starts the session
+with the saved page (errors `APP_NOT_SET`, `SAME_LANGUAGES`, `UNSUPPORTED_LANGUAGE` for on-phone
+translation outside Chinese and English, `OVERLAY_PERMISSION_REQUIRED`, `TRANSLATION_NOT_STARTED`);
+`stopTranslation {}` stops it; `setTranslationOverlay {enabled}` shows or hides the floating entry,
+whose tap opens Settings › Voice › Video translation. Translation has one shared session and every
+reply carries it with the saved pages, so all five actions are for trusted callers only (root, system,
+shell, platform-signed); an ordinary app gets `PERMISSION_DENIED` for them even with a `taku.control` grant.
+
+```sh
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"readTranslation"}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"configureTranslation","page":"video","target":"com.google.android.youtube","language":"en-US","targetLanguage":"zh-CN","profileId":"fal-grok"}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"startTranslation","page":"video"}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"stopTranslation"}'
+```
+
+The read also returns `localVoices` (`id`, `language`, `label`), the on-phone reading voices.
+The gateway's `audioCapabilities` takes an optional `purpose` (`DICTATION`, `SPEAK`,
+`MEDIA_TRANSLATE`, `CALL_TRANSLATE`) and `language`, as Settings › Voice › Audio status asks.
+
+## Keyboard reply suggestions
+
+Settings › Keyboard (`/system-ai?section=keyboard`) shows the Taku keyboard's AI reply suggestions
+once the keyboard has its settings provider (the release after 0.4.0 code 10062; on an older
+keyboard Settings says it needs an update and `manageSystemAi openFeature ime` opens the keyboard's
+own page). The provider answers `content://org.agentos.inputmethod.ai-replies` `settings` for root,
+system, shell and platform-signed callers (others get `PERMISSION_DENIED`):
+
+```sh
+content call --uri content://org.agentos.inputmethod.ai-replies --method settings --arg '{"action":"read"}'
+content call --uri content://org.agentos.inputmethod.ai-replies --method settings --arg '{"action":"configure","enabled":true,"apps":["com.whatsapp"]}'
+content call --uri content://org.agentos.inputmethod.ai-replies --method settings --arg '{"action":"configure","model":""}'
+content call --uri content://org.agentos.inputmethod.ai-replies --method settings --arg '{"action":"setApp","package":"com.whatsapp","allowed":false}'
+```
+
+`read` returns `enabled`, `model` (`""` follows Agent › Feature models › Keyboard replies, the `ime.vision` scene),
+`apps` (allowed packages; none by default), `candidates` (launchable apps), `models` (image models
+from Taku's reply service) and `sceneGroup`. `configure` takes any of `enabled`, `model` and `apps`
+(installed packages only, `APP_NOT_FOUND` otherwise; `apps` replaces the whole list) and replies with a
+read. `setApp` takes `package` and `allowed` and turns that one app on or off against the latest saved
+list, so it never undoes another caller's change to other apps; Settings uses it for each app switch.
+Settings turns on the keyboard's AI access (`manageSystemAi setApp ime`) when suggestions are turned on
+there, and turns suggestions back off if that fails.
 
 Each `arg` is a JSON object with exactly the fields for its action.
 
@@ -274,8 +370,11 @@ microphone permissions. `saveFalKey`, `saveLiveKey` and `saveMossKey` work throu
 can stay in shell history, `adb` logs or terminal scrollback: on a shared or
 recorded machine, run the command from an `adb shell` session with history turned
 off (for example `unset HISTFILE`), clear the history afterwards, or enter the key
-in Taku Audio settings (`org.agentos.audio/.AudioHomeActivity`). The reply only
-ever shows the masked key.
+in Settings › Account › Voice. The reply only
+ever shows the masked key. In Settings › Account the user can tap a saved voice or OpenRouter
+key and use the eye in the delete dialog to inspect it on the protected device screen.
+Hiding it, leaving the dialog or losing window focus clears the display. No agent command,
+settings response or accessibility label returns the full key. Never request it in chat.
 
 You can select any provider before saving its key. The selection applies to
 the next Live Talk open, including reconnect. Live Talk has no automatic provider
@@ -291,6 +390,10 @@ model; there is no wake-word choice) and sends nothing before it hears one. Whil
 it listens, the Audio Engine runs a microphone foreground service with a
 notification offering Pause/Resume and Stop. Anyone nearby can wake it, also when
 locked if allowed; what a locked call may read follows `live.allowLockedReads`.
+
+While Taku Audio is in the foreground, the wake switches and status refresh automatically
+after `configureWake`, `wakeControl` and listener state changes. Read settings again to see
+the resulting state after microphone startup.
 
 `wake` in the snapshot is `{enabled, allowWhenLocked, state, blockedReason}`.
 `enabled` ("Listen for 'Hey Taku'", default `false`) and `allowWhenLocked` ("Also when

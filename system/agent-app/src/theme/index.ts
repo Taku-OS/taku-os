@@ -1,5 +1,6 @@
 import type {TextStyle} from 'react-native';
 import {colors as design, palette} from '../../../design-system/generated/tokens';
+import {getChatAppearance, themed} from '../chat/chatTheme';
 
 // App roles read from the shared design system (system/design-system), light appearance. Each
 // role keeps the value it had under the previous handoff; dark appearance and the move to the
@@ -34,3 +35,27 @@ export function typography(role: TypeRole = 'body', chinese = false): TextStyle 
   }
 }
 export const containsChinese = (text: string): boolean => /[\u3400-\u9fff]/.test(text);
+
+/**
+ * [colors]' roles in the app's appearance (Settings › Appearance › Theme, the chat's), for screens
+ * opened from Settings that keep their own layout: the same names, design-system values in light
+ * and dark. Read it at render time or through `themed(...)` style sheets.
+ */
+export const appColors: Record<keyof typeof colors, string> = themed<Record<keyof typeof colors, string>>(() => {
+  if (getChatAppearance() === 'light') return colors;
+  const dark = design.dark;
+  return {
+    ...colors,
+    page: dark.backgrounds.primary, surface: dark.backgrounds.secondary, ink: dark.labels.solid,
+    secondary: dark.labels.tertiary, muted: dark.labels.quaternary, border: dark.separators.default,
+    subtle: dark.fills.tagBackground, control: dark.fills.controlBackground, overlay: dark.overlays.scrim,
+    sage: 'rgba(196,223,203,.24)', peach: 'rgba(243,206,185,.24)', lavender: 'rgba(216,213,241,.24)', mist: 'rgba(197,220,239,.2)',
+    rose: 'rgba(240,201,207,.24)', sand: 'rgba(236,229,207,.2)', error: dark.accents.red, errorSurface: 'rgba(241,78,66,.14)',
+    switchOff: palette.white.a16,
+  };
+});
+
+/** [typography] with the text color of [appColors]. */
+export function appTypography(role: TypeRole = 'body', chinese = false): TextStyle {
+  return {...typography(role, chinese), color: appColors.ink};
+}

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="taku_pattern_size">Rastergröße</string>
+    <string name="taku_pattern_size_hint">Wähle ein Raster. Verbinde mindestens vier Punkte.</string>
+    <string name="taku_pattern_choose">Muster wählen</string>
+    <string name="taku_pattern_grid_hint">Verbinde mindestens vier Punkte im Raster mit %1$d × %1$d Punkten.</string>
+    <string name="taku_pattern_drawing">Weiterzeichnen</string>
+    <string name="taku_pattern_draw_hint">Verbinde mindestens vier verschiedene Punkte.</string>
+    <string name="taku_pattern_short">Längeres Muster zeichnen</string>
+    <string name="taku_pattern_short_hint">Verbinde mindestens vier Punkte. Hebe den Finger und versuche es erneut.</string>
+    <string name="taku_pattern_recorded">Muster erfasst</string>
+    <string name="taku_pattern_recorded_hint">Merke dir das Muster. Du brauchst es zum Entsperren deines Smartphones.</string>
+    <string name="taku_pattern_confirm_title">Muster bestätigen</string>
+    <string name="taku_pattern_confirm_hint">Zeichne dasselbe Muster erneut.</string>
+    <string name="taku_pattern_mismatch">Muster stimmen nicht überein</string>
+    <string name="taku_pattern_mismatch_hint">Zeichne dein Muster erneut.</string>
+    <string name="taku_pattern_retry">Erneut versuchen</string>
+    <string name="taku_pattern_continue">Weiter</string>
+    <string name="taku_pattern_confirm">Bestätigen</string>
+</resources>

@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """Package contract tests, not simulated phone acceptance."""
-import hashlib,io,json,pathlib,struct,subprocess,sys,tempfile,unittest,zipfile
+import hashlib,io,json,pathlib,runpy,struct,subprocess,sys,tempfile,unittest,warnings,zipfile
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tests'))
 import apk_signing_fixture
 BUILD_NUMBER='20261020010000'
 BUILD_TIMESTAMP='1792458000'
+PLATFORM_APKS = ('TakuAssistant', 'TakuSetupWizard', 'TakuNotebook', 'TakuClock', 'TakuMusic', 'TakuGestureOverlay')
+WIZARD_APK = 'SYSTEM_EXT/priv-app/TakuSetupWizard/TakuSetupWizard.apk'
+WIZARD_POLICY = 'SYSTEM_EXT/etc/permissions/TakuSetupWizard.xml'
+BOOT_ANIMATION = 'PRODUCT/media/bootanimation.zip'
+BOOT_SOURCE = 'image/bootanimation/bootanimation.zip'
 # Pixel products retain a stock fingerprint independently of our build number.
 BUILD_FINGERPRINT='google/tokay/tokay:17/CP2A.260805.005/stock-id:user/release-keys'
 # Public AOSP test certificate, not a private key. Its DER fingerprint is fixed.
@@ -39,7 +44,7 @@ sBbmg2OAUNLEMO6nwmocSdN2ClirfxqCzJOLSDE4QyS9BAH6EhY6UFcOaE0=
 -----END CERTIFICATE-----
 '''
 class ArtifactBoundary(unittest.TestCase):
-    def fixture(self,device='tokay',omit=None,google=False,system_device=None,vendor_device=None,variant='user',stale_agent=False,release='17',sdk='37',ota_sdk='37',build_incremental=BUILD_NUMBER,omit_identity=None,ota_changes=None,run_input=True,product_incremental=None,certificate=None,vbmeta_flags=0,debuggable=None,adb_secure=None,extra_entries=None,init_rc_text=None,assistant_manifest=b'<manifest/>',signers=None):
+    def fixture(self,device='tokay',omit=None,google=False,system_device=None,vendor_device=None,variant='user',stale_agent=False,release='17',sdk='37',ota_sdk='37',build_incremental=BUILD_NUMBER,omit_identity=None,ota_changes=None,run_input=True,product_incremental=None,certificate=None,vbmeta_flags=0,vbmeta_rollback=0,debuggable=None,adb_secure=None,extra_entries=None,init_rc_text=None,assistant_manifest=b'<manifest/>',signers=None,misc_info_extra='',vendor_props_extra='',android_info=None):
         temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
         base=pathlib.Path(temp.name);product=base/'product';results=base/'results';results.mkdir()
         if run_input:
@@ -60,18 +65,20 @@ class ArtifactBoundary(unittest.TestCase):
             z.writestr('PRODUCT/etc/build.prop',product_props)
             for overlay in ['PRODUCT/overlay/NavigationBarModeGestural/NavigationBarModeGesturalOverlay.apk','SYSTEM_EXT/overlay/TakuGestureOverlay/TakuGestureOverlay.apk']:
                 if omit!=overlay.rsplit('/',1)[1]:z.writestr(overlay,b'overlay fixture')
-            z.writestr('VENDOR/build.prop','ro.product.vendor.device='+(vendor_device or device)+'\n')
-            z.writestr('META/misc_info.txt','ab_update=true\ndefault_system_dev_certificate=build/make/target/product/security/testkey\navb_enable=true\navb_vbmeta_algorithm=SHA256_RSA4096\n')
+            z.writestr('VENDOR/build.prop','ro.product.vendor.device='+(vendor_device or device)+'\n'+vendor_props_extra)
+            if android_info is not None:
+                z.writestr('OTA/android-info.txt', android_info)
+            z.writestr('META/misc_info.txt','ab_update=true\ndefault_system_dev_certificate=build/make/target/product/security/testkey\navb_enable=true\navb_vbmeta_algorithm=SHA256_RSA4096\n'+misc_info_extra)
             z.writestr('META/ab_partitions.txt','boot\nsystem\nsystem_ext\nproduct\nvendor\n')
-            z.writestr('META/apkcerts.txt',''.join('name="'+m+'.apk" certificate="platform.x509.pem"\n' for m in ('TakuAssistant','TakuNotebook','TakuClock','TakuMusic','TakuGestureOverlay')))
+            z.writestr('META/apkcerts.txt',''.join('name="'+m+'.apk" certificate="platform.x509.pem"\n' for m in PLATFORM_APKS))
             if certificate is not None:
                 memory=io.BytesIO()
                 with zipfile.ZipFile(memory,'w') as nested:nested.writestr('testkey.x509.pem',certificate)
                 z.writestr('SYSTEM/etc/security/otacerts.zip',memory.getvalue())
-            for name in ['boot','init_boot','vendor_boot','vendor_kernel_boot','dtbo','system','system_ext','product','vendor','vendor_dlkm','system_dlkm','vbmeta']:
+            for name in ['boot','init_boot','vendor_boot','vendor_kernel_boot','dtbo','pvmfw','system','system_ext','product','vendor','vendor_dlkm','system_dlkm','vbmeta']:
                 content=b'contract fixture only'
                 if name=='vbmeta':
-                    content=bytearray(256);content[:4]=b'AVB0';struct.pack_into('>I',content,120,vbmeta_flags)
+                    content=bytearray(256);content[:4]=b'AVB0';struct.pack_into('>Q',content,112,vbmeta_rollback);struct.pack_into('>I',content,120,vbmeta_flags)
                 if name!=omit:z.writestr('IMAGES/'+name+'.img',content)
             for name in ['priv-app/TakuAssistant/TakuAssistant.apk','framework/agentos-task-broker.jar','framework/agentos-virtual-display.jar','framework/agentos-resolver-bridge.jar','bin/phone-display','bin/taku-ui-inspect','bin/taku-display-host','bin/taku-display-lock','bin/taku-display-migrate','bin/taku-device','bin/device-probe.sh','bin/taku-runtime-start','bin/taku-web-input','bin/taku-netguard','bin/taku-data-owner','bin/codex-aarch64-unknown-linux-musl','bin/codex-code-mode-host','bin/magpie','bin/taku-magpie-gate','bin/magpie-runtime','etc/init/taku-magpie.rc','etc/magpie-LICENSE']:
                 if omit=='SYSTEM_EXT/'+name:continue
@@ -107,6 +114,12 @@ class ArtifactBoundary(unittest.TestCase):
                 z.writestr('SYSTEM_EXT/'+name, b'2'*64 if name == 'etc/taku-acp/modules.sha256' else b'contract fixture only')
             for entry_path,entry_data in (extra_entries or {}).items():
                 z.writestr(entry_path,entry_data)
+            if omit != WIZARD_APK:
+                z.writestr(WIZARD_APK, b'wizard fixture')
+            if omit != WIZARD_POLICY:
+                z.writestr(WIZARD_POLICY, b'<permissions/>')
+            if omit != BOOT_ANIMATION:
+                z.writestr(BOOT_ANIMATION, (ROOT / BOOT_SOURCE).read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
             assistant_permissions='SYSTEM_EXT/etc/default-permissions/taku-assistant.xml'
             if omit!=assistant_permissions:
                 z.writestr(assistant_permissions,(ROOT/'system/assistant/default-permissions.xml').read_bytes())
@@ -120,7 +133,7 @@ class ArtifactBoundary(unittest.TestCase):
                 z.writestr('SYSTEM_EXT/etc/resolv.conf','nameserver 127.0.0.1\n')
             if google:z.writestr('PRODUCT/priv-app/NexusLauncher/NexusLauncher.apk',b'forbidden package fixture')
         # Core platform modules share the image platform key (image/core/core-artifacts.json).
-        platform_signers={name:AOSP_TEST_CERTIFICATE for name in ('TakuAssistant','TakuNotebook','TakuClock','TakuMusic','TakuGestureOverlay')}
+        platform_signers={name:AOSP_TEST_CERTIFICATE for name in PLATFORM_APKS}
         platform_signers.update(signers or {})
         apk_signing_fixture.sign_archive_apks(folder/'target.zip',platform_signers)
         with zipfile.ZipFile(product/'test-ota.zip','w') as z:
@@ -249,6 +262,62 @@ class ArtifactBoundary(unittest.TestCase):
                 self.assertIn('Missing Taku integration: '+entry,result.stderr)
                 self.assertFalse((results/'baseline-receipt.json').exists())
 
+    def test_boot_animation_must_match_the_build_input(self):
+        raw = (ROOT / BOOT_SOURCE).read_bytes()
+        for entries, message in [
+            ({'PRODUCT/media/bootanimation-dark.zip': raw}, 'Missing Taku integration: '),
+            ({BOOT_ANIMATION: raw[:-1] + bytes([raw[-1] ^ 1])}, 'Boot animation differs from build input: '),
+        ]:
+            with self.subTest(message=message):
+                result, results = self.invoke(omit=BOOT_ANIMATION, extra_entries=entries)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message + BOOT_ANIMATION, result.stderr)
+                self.assertFalse((results / 'baseline-receipt.json').exists())
+
+    def test_boot_animation_uses_the_frozen_snapshot_and_product_layout(self):
+        core = runpy.run_path(str(ROOT / 'image/core/verify-core-artifacts.py'))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            manifest = root / 'input-manifest.json'
+            manifest.write_text(json.dumps({'files': []}))
+            tree = core['ProductTree'](root)
+            core['verify_bootanimation'](tree, set(tree.namelist()), root)
+            payload = b'previous snapshot animation'
+            manifest.write_text(json.dumps({'files': [
+                {'path': BOOT_SOURCE, 'sha256': hashlib.sha256(payload).hexdigest()}]}))
+            for layout in ('product', 'system/product'):
+                with self.subTest(layout=layout):
+                    product = root / layout.replace('/', '-')
+                    animation = product / layout / 'media/bootanimation.zip'
+                    animation.parent.mkdir(parents=True)
+                    animation.write_bytes(payload)
+                    tree = core['ProductTree'](product, merged_system=layout.startswith('system/'))
+                    core['verify_bootanimation'](tree, set(tree.namelist()), root)
+                    animation.write_bytes(b'stale')
+                    with self.assertRaisesRegex(core['CoreViolation'], 'Boot animation differs'):
+                        core['verify_bootanimation'](tree, set(tree.namelist()), root)
+
+    def test_setup_wizard_requires_platform_signature_and_policy(self):
+        for entry in (WIZARD_APK, WIZARD_POLICY):
+            with self.subTest(entry=entry):
+                result, _ = self.invoke(omit=entry)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Missing Taku integration: ' + entry, result.stderr)
+        result, _ = self.invoke(signers={'TakuSetupWizard': apk_signing_fixture.OTHER_CERTIFICATE})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Core platform modules are signed by different keys', result.stderr)
+
+    def test_setup_wizard_replaces_lineage_and_provision_but_allows_google_frp(self):
+        for entry in ('SYSTEM_EXT/priv-app/LineageSetupWizard/LineageSetupWizard.apk',
+                      'SYSTEM_EXT/priv-app/SdkSetup/SdkSetup.apk',
+                      'SYSTEM/priv-app/Provision/Provision.apk'):
+            with self.subTest(entry=entry):
+                result, _ = self.invoke(extra_entries={entry: b'old wizard'})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Overridden APK still installed: ' + entry.rsplit('/', 1)[-1], result.stderr)
+        result, _ = self.invoke(extra_entries={'SYSTEM_EXT/priv-app/SetupWizard/SetupWizard.apk': b'google'})
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_declared_new_home_cannot_be_omitted_from_the_rom(self):
         product,results=self.fixture()
         path=results/'run-input.json'
@@ -371,7 +440,78 @@ class ArtifactBoundary(unittest.TestCase):
                 self.assertNotEqual(p.returncode,0);self.assertIn('Wrong OTA Android platform',p.stderr)
                 self.assertFalse((r/'status.json').exists())
     def test_missing_boot_stack_is_rejected(self):
-        p,r=self.invoke(omit='vendor_kernel_boot');self.assertNotEqual(p.returncode,0);self.assertIn('Missing images',p.stderr)
+        for omitted in ('vendor_kernel_boot', 'pvmfw'):
+            with self.subTest(omit=omitted):
+                p,r=self.invoke(omit=omitted);self.assertNotEqual(p.returncode,0);self.assertIn('Missing images',p.stderr)
+
+    def test_arb_metadata_and_previous_release_signing_gate(self):
+        def avb_footer_image(rollback):
+            hdr = bytearray(256)
+            hdr[:4] = b'AVB0'
+            struct.pack_into('>Q', hdr, 112, rollback)
+            prefix = b'BOOT' * 32
+            footer = struct.pack('>4sIIQQQ28s', b'AVBf', 1, 0, len(prefix), len(prefix), len(hdr), b'\0' * 28)
+            return prefix + bytes(hdr) + footer
+
+        extra_boot = {'IMAGES/pvmfw.img': avb_footer_image(42)}
+        product, results = self.fixture(
+            omit='pvmfw',
+            vbmeta_rollback=12345,
+            vendor_props_extra='ro.vendor.build.security_patch=2026-10-05\n',
+            android_info='require board=tokay\nrequire version-bootloader=ripcurrent-15.4-12345678\n',
+            extra_entries=extra_boot,
+        )
+
+        prev = results / 'prev-release-signing.json'
+        def run_with_prev(data):
+            prev.write_text(json.dumps(data))
+            return subprocess.run(
+                [sys.executable, str(ROOT / 'image/verify-artifacts.py'), str(product), str(results),
+                 '--previous-release-signing', str(prev)],
+                capture_output=True, text=True,
+            )
+
+        base_prev = {
+            'platformSecurityPatch': '2026-10-01',
+            'vendorSecurityPatch': '2026-08-05',
+            'bootloaderVersion': 'ripcurrent-15.3-11111111',
+            'avbRollbackIndices': {'pvmfw': 40, 'vbmeta': 12345},
+        }
+        ok = run_with_prev(base_prev)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        receipt = json.loads((results / 'baseline-receipt.json').read_text())
+        self.assertEqual(receipt['buildIdentity']['vendorSecurityPatch'], '2026-10-05')
+        self.assertEqual(receipt['buildIdentity']['bootloaderVersion'], 'ripcurrent-15.4-12345678')
+        self.assertEqual(receipt['signingEvidence']['avbRollbackIndices'], {'pvmfw': 42, 'vbmeta': 12345})
+        self.assertTrue(receipt['arbVerification']['monotonic'])
+
+        # Negative fail-closed cases.
+        for label, bad_prev, needle in (
+            ('spl-regression', {**base_prev, 'platformSecurityPatch': '2026-11-01'}, 'platformSecurityPatch regressed'),
+            ('vspl-regression', {**base_prev, 'vendorSecurityPatch': '2026-11-05'}, 'vendorSecurityPatch regressed'),
+            ('rb-regression', {**base_prev, 'avbRollbackIndices': {'pvmfw': 43, 'vbmeta': 12345}}, 'rollbackIndex decreased'),
+            ('dropped-part', {**base_prev, 'avbRollbackIndices': {'vbmeta': 12345, 'boot': 1}}, 'dropped AVB partitions'),
+            ('missing-vspl', {k: v for k, v in base_prev.items() if k != 'vendorSecurityPatch'}, 'vendorSecurityPatch'),
+            ('missing-avb', {k: v for k, v in base_prev.items() if k != 'avbRollbackIndices'}, 'AVB rollback indices'),
+        ):
+            with self.subTest(case=label):
+                (results / 'baseline-receipt.json').unlink(missing_ok=True)
+                res = run_with_prev(bad_prev)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn(needle, res.stderr)
+                self.assertFalse((results / 'baseline-receipt.json').exists())
+
+        # Missing vendorSecurityPatch in current target-files fails closed too.
+        p2, r2 = self.fixture(vbmeta_rollback=12345)
+        prev2 = r2 / 'prev.json'
+        prev2.write_text(json.dumps(base_prev))
+        res_missing_curr = subprocess.run(
+            [sys.executable, str(ROOT / 'image/verify-artifacts.py'), str(p2), str(r2),
+             '--previous-release-signing', str(prev2)],
+            capture_output=True, text=True,
+        )
+        self.assertNotEqual(res_missing_curr.returncode, 0)
+        self.assertIn('vendorSecurityPatch', res_missing_curr.stderr)
     def test_google_launcher_is_rejected(self):
         p,r=self.invoke(google=True);self.assertNotEqual(p.returncode,0);self.assertIn('Unexpected Google',p.stderr)
     def test_old_agent_package_is_rejected(self):
@@ -407,6 +547,42 @@ class ArtifactBoundary(unittest.TestCase):
     def test_malformed_certificate_evidence_is_rejected(self):
         p,r=self.invoke(certificate='not a PEM certificate')
         self.assertNotEqual(p.returncode,0);self.assertIn('certificate evidence',p.stderr)
+    def test_duplicate_trust_store_entries_are_rejected(self):
+        # The vendor_boot recovery store that recovery refused with kDuplicateEntry.
+        memory=io.BytesIO()
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore',UserWarning)
+            with zipfile.ZipFile(memory,'w') as nested:
+                nested.writestr('releasekey.x509.pem',AOSP_TEST_CERTIFICATE);nested.writestr('releasekey.x509.pem',AOSP_TEST_CERTIFICATE)
+        store='VENDOR_BOOT/RAMDISK/system/etc/security/otacerts.zip'
+        p,r=self.invoke(certificate=AOSP_TEST_CERTIFICATE,extra_entries={store:memory.getvalue()})
+        self.assertNotEqual(p.returncode,0);self.assertIn('Duplicate OTA certificate entries in '+store,p.stderr)
+        self.assertFalse((r/'baseline-receipt.json').exists())
+    def test_repeated_trust_store_paths_are_rejected(self):
+        # A reader by name sees only the last copy; the first, broken one could still reach the image.
+        def store(*names):
+            memory=io.BytesIO()
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore',UserWarning)
+                with zipfile.ZipFile(memory,'w') as nested:
+                    for name in names:nested.writestr(name,AOSP_TEST_CERTIFICATE)
+            return memory.getvalue()
+        path='VENDOR_BOOT/RAMDISK/system/etc/security/otacerts.zip'
+        product,results=self.fixture(certificate=AOSP_TEST_CERTIFICATE,
+                                     extra_entries={path:store('releasekey.x509.pem','releasekey.x509.pem')})
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore',UserWarning)
+            with zipfile.ZipFile(product/'obj/PACKAGING/target_files_intermediates/target.zip','a') as target:
+                target.writestr(path,store('releasekey.x509.pem'))
+        p=subprocess.run([sys.executable,str(ROOT/'image/verify-artifacts.py'),str(product),str(results)],capture_output=True,text=True)
+        self.assertNotEqual(p.returncode,0);self.assertIn('Duplicate OTA certificate stores in target-files: '+path,p.stderr)
+        self.assertFalse((results/'baseline-receipt.json').exists())
+    def test_declared_extra_trust_keys_are_rejected(self):
+        for field in ('extra_recovery_keys','extra_ota_keys'):
+            with self.subTest(field=field):
+                p,r=self.invoke(misc_info_extra=field+'=vendor/lineage/build/target/product/security/lineage\n')
+                self.assertNotEqual(p.returncode,0);self.assertIn('extra OTA/recovery trust keys: '+field,p.stderr)
+                self.assertFalse((r/'baseline-receipt.json').exists())
     def test_receipt_fingerprints_only_the_certificate_actually_in_the_image(self):
         p,r=self.invoke(certificate=AOSP_TEST_CERTIFICATE);self.assertEqual(p.returncode,0,p.stderr)
         signing=json.loads((r/'baseline-receipt.json').read_text())['signingEvidence']

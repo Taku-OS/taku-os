@@ -26,6 +26,12 @@
 
 在初始权限模式为拒绝、测试应用未授权的隔离模拟器上，安装 Memory、Assistant 和测试 APK，启动 Broker 后运行 `python3 system/memory/tests/test-invitation-access.py --serial emulator-5594`（替换为实际序列号）。脚本临时选用模拟器短信应用，验证普通应用即使获得记忆读写权限也无法调用四个邀请接口，并恢复测试设置。
 
+### 通知触发的普通提醒
+
+普通提醒跟踪每条 Android 通知的版本，未参与日程比对的应用也能在通知移除或替换后取消排队任务。同一版本重发时，原任务等回执确认后继续一次。没有可比对的日程、比对模型变更或短期防重放记录到期，都不会单独取消普通提醒。撤销来源权限会使原任务永久失效，重新授权仅对新采集生效。系统提示、Android 通知和首页卡片在发布前复核资格，发现发布期间失效时请求撤回。
+
+在没有安装完整 Home 的隔离模拟器上，先运行 `bash system/memory/build.sh` 和 `bash system/memory/build-tests.sh`，安装本次构建的 Memory 后再运行 `bash system/memory/tests/notification-delivery/run.sh emulator-5594`。脚本安装占用 Home 同一地址的测试 Provider，在固定布局和生成式卡片写入前后分别撤回来源，核对实际投递与回撤。
+
 ### 当前事实、历史查询和跨来源遗忘
 
 普通检索默认使用 `view=current`。模型需要查以前的值、取消记录或变更经过时，可给 `memory_search` 传 `view=history`。日期仍按采集时间筛选，不改变访问权限。完整的调用示例见[预装使用说明](../assistant/assets/skills/taku-open-access/references/assistant.md)。

@@ -1,0 +1,17 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="appearance_theme_title">Design auswählen</string>
+    <string name="appearance_theme_subtitle">Hier siehst du eine Vorschau deines Smartphones.</string>
+    <string name="appearance_dark">Dunkel</string>
+    <string name="appearance_light">Hell</string>
+    <string name="appearance_black">Tiefschwarzer Hintergrund</string>
+    <string name="appearance_sunny">Sonnig in %1$s</string>
+    <string name="appearance_nav_title">Navigation auswählen</string>
+    <string name="appearance_gestures">Gesten</string>
+    <string name="appearance_buttons">3 Tasten</string>
+    <string name="appearance_hide_hint">Gestenleiste ausblenden</string>
+    <string name="appearance_swipe">Wische nach oben zum Startbildschirm. Wische vom linken oder rechten Rand nach innen, um zurückzugehen.</string>
+    <string name="appearance_tap">Unten findest du die Tasten „Zurück“, „Startseite“ und „Letzte Apps“.</string>
+    <string name="appearance_error">Nicht alle Änderungen wurden übernommen</string>
+    <string name="appearance_error_detail">Versuche es erneut oder überspringe diesen Schritt und prüfe deine Auswahl später in den Einstellungen.</string>
+</resources>

@@ -76,7 +76,7 @@ internal object RuntimeManager {
                 reservedRuntime = null
                 // Early exits (bad attachment, pre-cancel, failed restore) may have
                 // started OpenCode without ever receiving a tool binding to release.
-                if (refreshAfterTurn || id == "acp:opencode") {
+                if (refreshAfterTurn || acpInstances[id]?.closeAfterTurn == true) {
                     refreshAfterTurn = false
                     closeInstance(id)
                 }
@@ -466,11 +466,11 @@ internal object RuntimeManager {
 
     internal fun releaseAttachment(runtime: AcpAgentRuntime, bridge: TakuMcpBridge, binding: String) {
         bridge.revokeToken(binding)
-        // OpenCode shares one named MCP server across sessions. Its ACP updates carry
+        // Bundled OpenCode shares one named MCP server across sessions. Its ACP updates carry
         // a session ID but no turn ID. A new connection per turn keeps late events
         // and prior tool grants out of the next prompt, even in the same chat.
         // acquireAcp replaces the closed instance and attach restores the saved session.
-        if (runtime.runtimeId == "acp:opencode") runtime.close()
+        if (runtime.closeAfterTurn) runtime.close()
     }
 
     @Synchronized

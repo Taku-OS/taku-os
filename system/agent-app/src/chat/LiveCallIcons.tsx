@@ -59,13 +59,17 @@ export function LiveMicOffIcon({color = '#111214', size = 20}: IconProps) {
   );
 }
 
-/** Phone hangup icon (white glyph on #F14E42 red pill). */
+/** Lucide phone, rotated to hang up. The wider viewport centres the horizontal receiver. */
 export function LiveHangupIcon({color = '#FFFFFF', size = 22}: IconProps) {
   return (
-    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Svg width={size} height={size} viewBox="-3 -4 30 30" fill="none">
       <Path
-        d="M21.2 15.1C19.6 13.8 17.3 12.9 14.8 12.6C13.9 12.5 12.9 12.4 12 12.4C11.1 12.4 10.1 12.5 9.2 12.6C6.7 12.9 4.4 13.8 2.8 15.1C2.3 15.5 2.1 16.2 2.4 16.8L3.7 18.9C4 19.4 4.7 19.6 5.3 19.3L8.2 17.8C8.7 17.5 9 17 9 16.4V14.9C10 14.7 11 14.6 12 14.6C13 14.6 14 14.7 15 14.9V16.4C15 17 15.3 17.5 15.8 17.8L18.7 19.3C19.3 19.6 20 19.4 20.3 18.9L21.6 16.8C21.9 16.2 21.7 15.5 21.2 15.1Z"
-        fill={color}
+        d="M13.832 16.568a1 1 0 0 0 1.213-.303l.355-.465A2 2 0 0 1 17 15h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2A18 18 0 0 1 2 4a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v3a2 2 0 0 1-.8 1.6l-.468.351a1 1 0 0 0-.292 1.233 14 14 0 0 0 6.392 6.384"
+        transform="rotate(135 12 12)"
+        stroke={color}
+        strokeWidth={2.5}
+        strokeLinecap="round"
+        strokeLinejoin="round"
       />
     </Svg>
   );

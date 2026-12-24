@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.agentos.setupwizard
+
+import android.app.Activity
+import android.hardware.biometrics.BiometricManager
+import java.time.DayOfWeek
+import java.time.YearMonth
+import java.util.Calendar
+import java.util.GregorianCalendar
+
+private class FakeSystem(
+    var provisioned: Boolean = false,
+    var complete: Boolean = false,
+    var protected: Boolean = false,
+    var unlocked: Boolean = true
+) : SetupSystem {
+    val calls = mutableListOf<String>()
+    var writeDevice = true
+    var writeUser = true
+    var persistUser = true
+    var restricted = false
+    var failRestore = false
+    var failHandoff = false
+    override fun verificationRequired() = protected
+    override fun deviceProvisioned() = provisioned
+    override fun userComplete() = complete
+    override fun userUnlocked() = unlocked
+    override fun provisionDevice(): Boolean {
+        calls += "device"
+        provisioned = writeDevice
+        return writeDevice
+    }
+    override fun completeUser(): Boolean {
+        calls += "user"
+        complete = writeUser && persistUser
+        return writeUser
+    }
+    override fun restrictNavigation(restricted: Boolean) {
+        if (!restricted) {
+            check(provisioned && complete && !protected)
+            check(!failRestore)
+        }
+        this.restricted = restricted
+    }
+    override fun releaseHome() {
+        check(provisioned && complete && !protected && !restricted)
+        check(!failHandoff)
+        calls += "home"
+    }
+}
+
+fun main() {
+    checkPages()
+    checkSettings()
+    testFinishGesture()
+    testSetupTiming()
+    testWifiJoinRules()
+    testSimRules()
+    checkNavigationHandoff()
+    val fresh = FakeSystem()
+    repeat(3) { check(fresh.advance(false) == SetupStep.FINISH && fresh.calls.isEmpty()) }
+    check(fresh.advance(true) == SetupStep.HOME)
+    check(fresh.calls == listOf("device", "user", "home"))
+
+    // A locked reboot with incomplete setup must not run routing or partial writes.
+    for (flags in listOf(false to false, true to false, false to true)) {
+        val reboot = FakeSystem(flags.first, flags.second, unlocked = false)
+        check(reboot.advance(false) == SetupStep.WAIT_UNLOCK && reboot.restricted)
+        check(reboot.advance(true) == SetupStep.WAIT_UNLOCK && reboot.calls.isEmpty())
+        reboot.unlocked = true
+        check(reboot.advance(false) == SetupStep.FINISH && reboot.calls.isEmpty())
+        check(reboot.advance(true) == SetupStep.HOME)
+        check(reboot.calls.count { it == "home" } == 1)
+    }
+
+    // A provisioned OTA must still retire this HOME for Android's FallbackHome.
+    val upgraded = FakeSystem(provisioned = true, complete = true, unlocked = false)
+    check(upgraded.advance(false) == SetupStep.HOME && upgraded.calls == listOf("home"))
+
+    val lockedFrp = FakeSystem(protected = true, unlocked = false)
+    check(lockedFrp.advance(true) == SetupStep.VERIFY && lockedFrp.calls.isEmpty() && lockedFrp.restricted)
+    val frp = FakeSystem()
+    check(frp.advance(false) == SetupStep.FINISH)
+    frp.protected = true
+    check(frp.advance(true) == SetupStep.VERIFY)
+    check(frp.advance(false) == SetupStep.VERIFY && frp.calls.isEmpty())
+    frp.protected = false
+    check(frp.advance(false) == SetupStep.FINISH && frp.calls.isEmpty())
+
+    val partial = FakeSystem()
+    partial.writeDevice = false
+    check(partial.advance(true) == SetupStep.RETRY && partial.calls == listOf("device") && partial.restricted)
+    partial.writeDevice = true
+    partial.writeUser = false
+    check(partial.advance(true) == SetupStep.RETRY)
+    check(partial.advance(false) == SetupStep.FINISH)
+    partial.writeUser = true
+    partial.persistUser = false
+    check(partial.advance(true) == SetupStep.RETRY)
+    partial.persistUser = true
+    check(partial.advance(true) == SetupStep.HOME)
+    check(partial.calls == listOf("device", "device", "user", "user", "user", "home"))
+    println("Setup flow: routing, optional pages, home gestures, fresh, resume, locked reboot, upgrade, FRP, interrupted write and failed readback passed")
+}
+
+private fun checkNavigationHandoff() {
+    val setup = FakeSystem()
+    // Includes resuming after a credential screen and recreating the temporary HOME.
+    repeat(2) { check(setup.advance(false) == SetupStep.FINISH && setup.restricted) }
+    setup.failRestore = true
+    check(runCatching { setup.advance(true) }.exceptionOrNull() is IllegalStateException)
+    check(setup.restricted && setup.calls == listOf("device", "user"))
+    setup.failRestore = false
+    setup.failHandoff = true
+    check(runCatching { setup.advance(false) }.exceptionOrNull() is IllegalStateException)
+    check(setup.restricted && setup.calls == listOf("device", "user"))
+    setup.failHandoff = false
+    check(setup.advance(false) == SetupStep.HOME && !setup.restricted)
+    check(setup.calls == listOf("device", "user", "home"))
+}
+
+private fun checkPages() {
+    val optional = setOf(Page.DEVICE_SETTINGS, Page.RECOVERY_UPDATES, Page.NO_BIOMETRIC)
+    val noExtras: (Page) -> Boolean = { it !in optional && it != Page.SIM && it != Page.BIOMETRIC }
+    check(Page.entries.distinctBy { it.id }.size == Page.entries.size)
+    for (device in listOf(false, true)) for (recovery in listOf(false, true)) {
+        // An unlocked device, a real lock with biometrics, and a lock without biometrics.
+        for (afterLock in listOf(null, Page.BIOMETRIC, Page.NO_BIOMETRIC)) {
+            val available: (Page) -> Boolean = {
+                when (it) {
+                    Page.DEVICE_SETTINGS -> device
+                    Page.RECOVERY_UPDATES -> recovery
+                    Page.BIOMETRIC, Page.NO_BIOMETRIC -> it == afterLock
+                    else -> true
+                }
+            }
+            val flow = Page.entries.filter { available(it) && it != Page.INFO && it != Page.ACCESS }
+            flow.forEachIndexed { i, page ->
+                check(Page.restore(page.id, available) == page)
+                check(page.move(true, available) == (flow.getOrNull(i + 1) ?: page))
+                val back = if (page in optional) Page.LOCK
+                    else flow.take(i).lastOrNull { it !in optional } ?: page
+                check(page.move(false, available) == back)
+            }
+            check(Page.restore("D.1", available) == when {
+                device -> Page.DEVICE_SETTINGS
+                recovery -> Page.RECOVERY_UPDATES
+                else -> Page.LOCK
+            })
+            check(Page.restore("D.2", available) == if (recovery) Page.RECOVERY_UPDATES else Page.LOCK)
+            check(Page.restore("D.3", available) == if (afterLock == Page.NO_BIOMETRIC) afterLock else Page.LOCK)
+        }
+    }
+    check(Page.INFO.move(false, noExtras) == Page.WELCOME)
+    check(Page.ACCESS.move(false, noExtras) == Page.WELCOME)
+    check(Page.restore(null, noExtras) == Page.WELCOME)
+    check(Page.restore("unknown", noExtras) == Page.WELCOME)
+    check(Page.restore("04", noExtras) == Page.TIME)
+    check(Page.restore("11", noExtras) == Page.THEME)
+    check(Page.DIAGNOSTICS.move(true, noExtras) == Page.LOCK)
+    check(Page.LOCK.move(true, noExtras) == Page.THEME)
+
+    check(saveRecoveryPreference(false, true, { error("unexpected write") }, { error("unexpected read") })
+        == RecoveryChoice.UNSUPPORTED)
+    for (enabled in listOf(true, false)) {
+        var saved = ""
+        check(saveRecoveryPreference(true, enabled, { saved = it }, { saved }) == RecoveryChoice.SAVED)
+        check(saved == enabled.toString())
+        check(saveRecoveryPreference(true, enabled, {}, { (!enabled).toString() }) == RecoveryChoice.FAILED)
+        check(saveRecoveryPreference(true, enabled, { throw SecurityException() }, { saved }) == RecoveryChoice.FAILED)
+        check(saveRecoveryPreference(true, enabled, {}, { throw ReflectiveOperationException() }) == RecoveryChoice.FAILED)
+    }
+    check(!isHomeSwipe(0f, 88f, 2f))
+    check(!isHomeSwipe(-100f, 95f, 2f))
+    check(!isHomeSwipe(0f, -180f, 2f))
+    check(isHomeSwipe(30f, 89f, 2f))
+}
+
+private fun checkSettings() {
+    val december = YearMonth.of(2026, 12)
+    val cells = monthCells(december, DayOfWeek.SUNDAY)
+    check(cells[0] == null && cells[2] == december.atDay(1))
+    check(cells[19] == december.atDay(18) && cells[20] == december.atDay(19))
+    check(cells[32] == december.atEndOfMonth() && cells[33] == null)
+    check(monthCells(december, DayOfWeek.MONDAY)[1] == december.atDay(1))
+    check(monthCells(YearMonth.of(2024, 2), DayOfWeek.SUNDAY).filterNotNull().size == 29)
+    check(monthCells(YearMonth.of(2100, 2), DayOfWeek.MONDAY).filterNotNull().size == 28)
+    check(monthCells(YearMonth.of(2026, 8), DayOfWeek.SUNDAY)[36]?.dayOfMonth == 31)
+
+    val zones = setupTimeZones("UTC", arrayOf("Asia/Tokyo", "Asia/Kathmandu", "UTC", "America/St_Johns",
+        "Africa/Asmara", "Africa/Asmera", "US/Pacific")) { id ->
+        when (id) {
+            "Africa/Asmera" -> "Africa/Asmara"
+            "US/Pacific" -> "America/Los_Angeles"
+            else -> id
+        }
+    }
+    check(zones.take(7) == listOf("Asia/Tokyo", "Asia/Seoul", "Asia/Shanghai", "Asia/Singapore",
+        "Europe/London", "America/Los_Angeles", "America/New_York"))
+    check(zones.distinct() == zones && zones.containsAll(listOf("UTC", "Asia/Kathmandu", "America/St_Johns")))
+    check("Africa/Asmara" in zones && "Africa/Asmera" !in zones && "US/Pacific" !in zones)
+    fun offset(id: String, month: Int = Calendar.DECEMBER) = zoneOffsetLabel(java.util.TimeZone.getTimeZone(id),
+        GregorianCalendar(2026, month, 18, 12, 0).timeInMillis)
+    check(offset("Asia/Tokyo") == "GMT+9" && offset("Asia/Shanghai") == "GMT+8")
+    check(offset("Europe/London") == "GMT+0" && offset("Europe/London", Calendar.JULY) == "GMT+1")
+    check(offset("America/Los_Angeles") == "GMT-8" && offset("America/Los_Angeles", Calendar.JULY) == "GMT-7")
+    check(offset("Asia/Kathmandu") == "GMT+5:45" && offset("America/St_Johns") == "GMT-3:30")
+
+    // Confirm a date after waiting in the dialog, then a time just after midnight.
+    val confirmed = GregorianCalendar(2026, Calendar.JUNE, 22, 15, 7, 42)
+    check(manualTimeTarget(false, confirmed) { set(2026, Calendar.JUNE, 26) } ==
+        GregorianCalendar(2026, Calendar.JUNE, 26, 15, 7, 42).timeInMillis)
+    val midnight = GregorianCalendar(2026, Calendar.JUNE, 23, 0, 0)
+    check(manualTimeTarget(false, midnight) { set(Calendar.HOUR_OF_DAY, 9) } ==
+        GregorianCalendar(2026, Calendar.JUNE, 23, 9, 0).timeInMillis)
+    check(manualTimeTarget(true, midnight) { error("Automatic time must not be edited") } == null)
+    val years = 2024..2037
+    check(manualTimeTarget(false, confirmed, years) { set(2024, Calendar.FEBRUARY, 29) } != null)
+    check(manualTimeTarget(false, confirmed, years) { set(2025, Calendar.FEBRUARY, 29) } == null)
+    check(manualTimeTarget(false, confirmed, years) { set(2023, Calendar.DECEMBER, 31) } == null)
+    check(manualTimeTarget(false, confirmed, years) { set(2037, Calendar.DECEMBER, 31) } != null)
+    check(manualTimeTarget(false, confirmed, years) { set(2038, Calendar.JANUARY, 1) } == null)
+    check(confirmed[Calendar.DAY_OF_MONTH] == 22)
+    val spring = GregorianCalendar(java.util.TimeZone.getTimeZone("America/Los_Angeles")).apply {
+        set(2026, Calendar.MARCH, 8, 1, 30)
+    }
+    check(manualTimeTarget(false, spring) { set(Calendar.HOUR_OF_DAY, 2) } == null)
+    check(manualTimeTarget(false, spring) { set(Calendar.HOUR_OF_DAY, 3) } != null)
+
+    for (status in listOf(null, BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE)) {
+        val pending = biometricStep(true, false, status)
+        check(Page.restore("11") { it != Page.BIOMETRIC || pending != null } == Page.BIOMETRIC)
+        check(pending == Biometrics.Unavailable)
+    }
+    check(biometricStep(false, false, null) == null)
+    check(biometricStep(true, false, BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE) == null)
+    check(biometricStep(true, false, BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED) ==
+        Biometrics.Sensors(true, false, false))
+    check(biometricStep(false, true, BiometricManager.BIOMETRIC_SUCCESS) ==
+        Biometrics.Sensors(false, true, true))
+    val finished = Activity.RESULT_FIRST_USER
+    val enrolled = Biometrics.Sensors(true, true, true)
+    check(canLeaveFingerprintSetup(finished, enrolled, true))
+    check(canLeaveFingerprintSetup(finished + 1, Biometrics.Unavailable, false)) // explicit skip
+    check(!canLeaveFingerprintSetup(finished, enrolled, false))
+    check(!canLeaveFingerprintSetup(finished, enrolled.copy(fingerprint = false), true))
+    check(!canLeaveFingerprintSetup(finished, enrolled.copy(ready = false), true))
+    check(!canLeaveFingerprintSetup(finished, Biometrics.Unavailable, true))
+    check(!canLeaveFingerprintSetup(finished + 2, enrolled, true)) // timeout
+    check(!canLeaveFingerprintSetup(Activity.RESULT_CANCELED, enrolled, true))
+}

@@ -54,7 +54,7 @@ internal object WakeRuntime {
     @Volatile var stopped = false
     @Volatile var paused = false
     fun status(context: Context, setting: WakeSetting): WakeStatus =
-        WakePolicy.status(WakeConditions(setting.enabled, setting.allowWhenLocked, stopped, paused, voiceEnabled = setting.voiceEnabled, armed = true))
+        WakePolicy.status(WakeConditions(setting.enabled, setting.allowWhenLocked, stopped, paused, voiceEnabled = setting.voiceEnabled, armed = true, setupReady = true))
     fun control(context: Context, mode: String) {
         controls.add(mode)
         when (mode) { "pause" -> paused = true; "resume" -> paused = false; "stop" -> { stopped = true; paused = false } }

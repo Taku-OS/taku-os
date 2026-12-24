@@ -9,10 +9,10 @@ private fun check(condition: Boolean, label: String) { if(!condition) throw Asse
 private fun conditions(vararg overrides: Pair<String, Boolean>): WakeConditions {
     val v = mapOf("enabled" to true, "allowWhenLocked" to true, "stopped" to false, "paused" to false, "permission" to true,
         "models" to true, "voiceEnabled" to true, "armed" to true, "session" to false, "call" to false, "recording" to false,
-        "locked" to false) + overrides
+        "locked" to false, "setupReady" to true) + overrides
     return WakeConditions(v.getValue("enabled"), v.getValue("allowWhenLocked"), v.getValue("stopped"), v.getValue("paused"),
         v.getValue("permission"), v.getValue("models"), v.getValue("voiceEnabled"), v.getValue("armed"), v.getValue("session"),
-        v.getValue("call"), v.getValue("recording"), v.getValue("locked"))
+        v.getValue("call"), v.getValue("recording"), v.getValue("locked"), setupReady = v.getValue("setupReady"))
 }
 
 fun main() {
@@ -166,6 +166,16 @@ fun main() {
     check(status("locked" to true) == WakeStatus("listening", null), "locked and allowed")
     for(s in listOf(status(), status("call" to true), status("enabled" to false))) check(s.state in WakeStatus.STATES && (s.blockedReason == null || s.blockedReason in WakeStatus.REASONS), "contract values")
     // ENSURE_WAKE arms only when there is something to listen for; an armed service keeps its notification through Pause and yields.
+    // Exercise both interrupted writes, missing or invalid settings, and Direct Boot.
+    for (device in listOf(-1, 0, 1, 2)) for (user in listOf(-1, 0, 1, 2)) for (unlocked in listOf(false, true)) {
+        val ready = WakePolicy.setupReady(device, user, unlocked)
+        val expected = device == 1 && user == 1 && unlocked
+        val c = conditions("setupReady" to ready, "locked" to true, "allowWhenLocked" to true)
+        check(WakePolicy.arm(c.copy(armed = false)) == expected, "arm only after setup and first unlock")
+        check(WakePolicy.keep(c) == expected, "drop an active listener when no longer ready")
+        check(WakePolicy.capture(c) == expected, "reject a late hit even if lock-screen wake is enabled")
+        if (!expected) check(WakePolicy.status(c) == WakeStatus("off", null) && c.enabled, "preference preserved while off")
+    }
     check(WakePolicy.arm(conditions("armed" to false)), "ensure arms")
     for(o in listOf("enabled" to false, "stopped" to true, "paused" to true, "permission" to false, "models" to false, "voiceEnabled" to false))
         check(!WakePolicy.arm(conditions(o)), "ensure stops at once: $o")

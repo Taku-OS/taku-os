@@ -885,6 +885,61 @@ public final class NativeBridgeRoutingTest {
         PhoneNativeTools.executions.set(before);
     }
 
+    private static void songPermissions(CodexAppServer server) throws Exception {
+        String thread = "song-thread", turn = "song-turn", tool = "taku_phone__identify_song";
+        int id = 19600, before = PhoneNativeTools.executions.get();
+        start(thread, turn);
+        NativeBridge.setPhonePermission(thread, "readOnly");
+        NativeBridge.request(server, call(id, thread, turn, tool, new JSONObject().put("action", "capabilities")));
+        awaitReply(server, id);
+        awaitCleanup();
+        check(server.replies.get(id++).getBoolean("success") && !NativeBridge.hasPhoneQuestion(thread),
+                "Song capabilities are local");
+        JSONObject identify = new JSONObject().put("action", "identify").put("source", "ambient");
+        NativeBridge.request(server, call(id, thread, turn, tool, identify));
+        check(!server.replies.get(id++).getBoolean("success") && !NativeBridge.hasPhoneQuestion(thread)
+                && PhoneNativeTools.executions.get() == before + 1, "Read-only blocks audio access");
+
+        NativeBridge.setPhonePermission(thread, "ask");
+        NativeBridge.request(server, call(id, thread, turn, tool, new JSONObject(identify.toString()).put("confirmed", true)));
+        check(!server.replies.get(id++).getBoolean("success") && !NativeBridge.hasPhoneQuestion(thread),
+                "Model cannot grant its own consent");
+        String attachment = "731dcda3-3480-4552-aebc-845da3341147";
+        JSONObject input = new JSONObject().put("action", "identify").put("source", "audio_file").put("attachmentId", attachment);
+        NativeBridge.request(server, call(id, thread, turn, "taku_phone.identify_song", input));
+        input.put("source", "ambient").put("duration_seconds", 5);
+        JSONObject card = NativeBridge.requests.get(key(thread));
+        JSONObject visible = card.getJSONObject("params");
+        check(!server.replies.containsKey(id) && card.getString("method").equals("phone/action/requestApproval")
+                && visible.getString("reason").contains("audio clip") && visible.getString("reason").contains("Shazam Core")
+                && visible.getString("reason").contains("RapidAPI") && visible.getString("reason").contains("3 credits")
+                && visible.getJSONArray("approvalDetails").toList().containsAll(List.of(
+                    "source: audio_file", "attachmentId: " + attachment, "duration_seconds: 8"))
+                && visible.getJSONObject("arguments").getString("source").equals("audio_file"),
+                "Ask mode freezes the exact attachment, duration, provider and billing disclosure");
+        NativeBridge.respond(key(thread), new JSONObject().put("decision", "decline"));
+        check(!server.replies.get(id++).getBoolean("success") && PhoneNativeTools.executions.get() == before + 1,
+                "Declined card does not open the system confirmation");
+
+        NativeBridge.request(server, call(id, thread, turn, tool, identify));
+        NativeBridge.setPhonePermission(thread, "readOnly");
+        NativeBridge.respond(key(thread), new JSONObject().put("decision", "accept"));
+        check(!server.replies.get(id++).getBoolean("success") && PhoneNativeTools.executions.get() == before + 1,
+                "A downgrade invalidates pending song approval");
+        for (String mode : List.of("ask", "full")) {
+            NativeBridge.setPhonePermission(thread, mode);
+            NativeBridge.request(server, call(id, thread, turn, tool, identify));
+            if (mode.equals("ask")) NativeBridge.respond(key(thread), new JSONObject().put("decision", "accept"));
+            awaitReply(server, id);
+            awaitCleanup();
+            check(server.replies.get(id++).getBoolean("success") && !NativeBridge.hasPhoneQuestion(thread),
+                    "Dispatch to the system confirmation in " + mode);
+        }
+        check(PhoneNativeTools.executions.get() == before + 3, "Exactly one dispatch per accepted identification");
+        complete(thread, turn);
+        PhoneNativeTools.executions.set(before);
+    }
+
     private static void slackPhonePermissions(CodexAppServer server) throws Exception {
         String thread = "slack-routing", turn = "slack-turn";
         start(thread, turn);
@@ -1877,6 +1932,7 @@ public final class NativeBridgeRoutingTest {
             contentBudgetPermissions(server);
             notebookPhonePermissions(server);
             offDevicePermissions(server);
+            songPermissions(server);
             slackPhonePermissions(server);
             localPaymentDoesNotWaitForUi(server);
             redditPhonePermissions(server);

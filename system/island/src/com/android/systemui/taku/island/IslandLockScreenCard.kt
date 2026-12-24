@@ -12,9 +12,8 @@ import org.json.JSONObject
 /**
  * The island's expanded card as an ordinary view, for the lock screen's card column. It draws the
  * same native cards as [IslandCardWindow] ([IslandAssistantCard], [IslandProgressCard],
- * [IslandTemplateCard]) with the same fill and corners (a Live call instead looks like the lock
- * screen's notification cards, [IslandLiveCallCard]), but it is part of the page: no window, no
- * backdrop blur, never over the camera, and no remote surface from the publisher (an app's live
+ * [IslandTemplateCard], [IslandLiveCallCard]) over the keyguard backdrop. It is part of the page:
+ * no separate window, never over the camera, and no remote surface from the publisher (an app's live
  * surface stays off the keyguard, so the native template always shows).
  *
  * [command] is the island operation a control asks for (`open`, `action`), as (method, key, extra);
@@ -96,12 +95,13 @@ class IslandLockScreenCard(context: Context, private val command: (String, Strin
             }
             addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         }
-        // A Live call sits among the lock screen's notifications and is drawn as one of them (Figma
-        // 979:835): white at 64 % with 24 dp corners, instead of the island's black card.
-        corner = (if (next.nativeLiveCall) IslandLiveCallCard.LOCK_CORNER_DP else IslandStyle.CORNER_DP) * density
+        // The keyguard already blurs static wallpaper by 24 dp. Keep the controls sharp above it.
+        val live = next.nativeLiveCall
+        corner = (if (live) IslandLiveCallCard.LOCK_CORNER_DP else IslandStyle.CORNER_DP) * density
         fill.cornerRadius = corner
         invalidateOutline()
-        fill.setColor(if (next.nativeLiveCall) IslandLiveCallCard.LOCK_FILL else IslandStyle.cardFill(next))
+        fill.setColor(if (live) IslandLiveCallCard.LOCK_FILL else IslandStyle.cardFill(next))
+        fill.setStroke(if (live) density.toInt().coerceAtLeast(1) else 0, IslandLiveCallCard.LOCK_RIM)
         assistant?.update(next)
         liveCall?.update(next)
         progress?.update(next)

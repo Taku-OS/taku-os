@@ -20,7 +20,7 @@ FIELDS = (
     'PRODUCT_PACKAGES', 'PRODUCT_PACKAGES_DEBUG', 'PRODUCT_COPY_FILES',
     'PRODUCT_SYSTEM_EXT_PROPERTIES', 'PRODUCT_PRODUCT_PROPERTIES',
     'PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST',
-    'PRODUCT_PACKAGE_OVERLAYS', 'DEVICE_PACKAGE_OVERLAYS',
+    'PRODUCT_PACKAGE_OVERLAYS', 'PRODUCT_ENFORCE_RRO_EXCLUDED_OVERLAYS', 'DEVICE_PACKAGE_OVERLAYS',
     'SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS', 'INHERITED_PRODUCTS',
 )
 PROFILES = tuple(product(('user', 'userdebug', 'eng'), ('', 'false', 'true'),
@@ -98,6 +98,7 @@ class TakuCoreTest(unittest.TestCase):
         copies = {f'vendor/taku/tooling/app-kit/{name}:system_ext/etc/taku/app-kit/{name}'
                   for name in runtime_files}
         required_packages = {
+            'TakuSetupWizard',
             'TakuSurfaces', 'TakuArrival', 'TakuNotebook', 'TakuSurf', 'TakuSurfBrowserOverlay',
             'TakuWebPreview', 'taku-web', 'TakuMemory', 'TakuInputMethod', 'TakuAssistant', 'TakuAgent', 'TakuClock',
             'TakuWeather', 'TakuMusic', 'TakuAudioEngine', 'taku-netguard', 'taku-data-owner', 'taku-codex-runtime',
@@ -120,6 +121,8 @@ class TakuCoreTest(unittest.TestCase):
             self.assertIn('taku-acp-runtimes', packages)
             self.assertNotIn('taku-acp-on-demand', packages)
             self.assertTrue(required_packages.issubset(packages), (profile, required_packages - packages))
+            for field in ('PRODUCT_PACKAGE_OVERLAYS', 'PRODUCT_ENFORCE_RRO_EXCLUDED_OVERLAYS'):
+                self.assertIn('vendor/taku/image/launcher/overlay', config[field].split())
             sepolicy_dirs = set(config['SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS'].split())
             self.assertIn('vendor/taku/image/home/sepolicy', sepolicy_dirs)
             self.assertIn('vendor/taku/image/sepolicy', sepolicy_dirs)

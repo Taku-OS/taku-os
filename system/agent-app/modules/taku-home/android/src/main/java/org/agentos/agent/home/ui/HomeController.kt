@@ -86,18 +86,6 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
   /** First-run onboarding; while it shows, Home renders only the onboarding layer. */
   val onboarding = org.agentos.agent.home.onboarding.OnboardingRepository.get(context)
 
-  /**
-   * A tap on a Feed card during "You’re all set" is the same as "I’ll explore": onboarding
-   * completes and the card leaves. The tap itself still reaches the card.
-   */
-  fun feedCardTapped() {
-    if (onboarding.state.value.step != org.agentos.agent.home.onboarding.OnboardingStep.ALL_SET) return
-    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-      // WRONG_STEP: the card's own button or an Agent got there first. Never take Home down.
-      try { onboarding.perform(org.agentos.agent.home.onboarding.OnboardingAction.EXPLORE) }
-      catch (e: Exception) { Log.w(TAG, "explore from Feed failed", e) }
-    }
-  }
   var screenHeight = 0f
   var screenWidth = 0f
   private val workspaceGateway = AgentGateway(context.contentResolver)
@@ -610,19 +598,6 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
   fun ungroup(id: String) { drag.menu = null; guard { layout.ungroup(id, ORIGIN) } }
   fun appInfo(key: String) { drag.menu = null; catalog.openAppInfo(key) }
   fun uninstall(key: String) { drag.menu = null; catalog.app(key)?.let { catalog.uninstall(it.packageName) } }
-
-  /** The feed avatar: standalone Taku AI app, else legacy AI settings, else system settings. */
-  fun openProfile() {
-    val standalone = android.content.Intent("org.agentos.action.AI_SETTINGS").setPackage("org.taku.ai")
-    val ai = if (standalone.resolveActivity(context.packageManager) != null) standalone
-      else android.content.Intent("org.agentos.action.AI_SETTINGS")
-    if (ai.resolveActivity(context.packageManager) != null) startSafely(ai, "Settings could not be opened")
-    else startSafely(android.content.Intent(android.provider.Settings.ACTION_SETTINGS), "Settings could not be opened")
-  }
-
-  private fun startSafely(intent: android.content.Intent, failure: String) {
-    try { context.startActivity(intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (e: RuntimeException) { Log.w(TAG, "no activity for $intent"); notice(failure) }
-  }
 
   private fun notice(text: String) = android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
 

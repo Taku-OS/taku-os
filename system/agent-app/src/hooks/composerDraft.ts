@@ -102,15 +102,23 @@ function parsePlugins(items: unknown[]): ComposerPlugin[] {
   });
 }
 
+const sameIds = (a: readonly {id: string}[], b: readonly {id: string}[]) => a.length === b.length && a.every((item, index) => item.id === b[index].id);
+export const isEmptyDraft = ({text, attachments, plugins, quote}: ComposerSnapshot) =>
+  !text && !attachments.length && !plugins.length && !quote;
+/** Whether a message sent from [a] and one sent from [b] would be the same. */
+const sameMessage = (a: ComposerSnapshot, b: ComposerSnapshot) =>
+  a.text === b.text && sameIds(a.attachments, b.attachments) && sameIds(a.plugins, b.plugins) && a.quote?.id === b.quote?.id;
+
 export class ComposerDraft {
   private saved?: ComposerSnapshot;
   private edit?: Edit;
-  private importedLegacy = false;
+  private importedLegacy: boolean;
   private operations = Promise.resolve();
   private saving?: Promise<ComposerSnapshot>;
 
   private readonly threadId: string;
-  constructor(threadId: string) { this.threadId = threadId; }
+  /** [brandNew]: no earlier version of the app can have left a draft here, so none is looked for among all stored keys. */
+  constructor(threadId: string, brandNew = false) { this.threadId = threadId; this.importedLegacy = brandNew; }
 
   get text() { return this.edit?.text ?? this.saved?.text ?? ''; }
   get snapshot() { return this.saved; }
@@ -238,6 +246,20 @@ export class ComposerDraft {
     return this.enqueue(async () => {
       const target = await composerCall('composer/move', {threadId: this.threadId, revision, targetThreadId});
       this.saved = undefined;
+      return target;
+    });
+  }
+
+  /**
+   * The draft a [move] left in [targetThreadId] although its answer never came, or null when that
+   * thread does not hold it. Only asked before anything else reads or changes this draft.
+   */
+  movedInto(targetThreadId: string, revision: string): Promise<ComposerSnapshot | null> {
+    return this.enqueue(async () => {
+      // A failed reply is not proof of a move. The source must also have been emptied
+      // at a different revision. After a restart only the two native slots remain.
+      const [source, target] = await Promise.all([this.read(), composerCall('composer/read', {threadId: targetThreadId})]);
+      if (source.revision === revision || !isEmptyDraft(source) || !target.revision || isEmptyDraft(target) || (this.saved && !sameMessage(target, this.saved))) return null;
       return target;
     });
   }

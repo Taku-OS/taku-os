@@ -1,5 +1,6 @@
+import type {ReactNode} from 'react';
 import {Pressable, View, type StyleProp, type ViewStyle} from 'react-native';
-import {FrostedSurface, GlassSurface} from './Glass';
+import {FloatingControlGlass, FrostedSurface, smoothShapeHost} from './Glass';
 import {TakuIcon, type IconName} from './Icon';
 import {TakuText} from './Text';
 import {colors as schemes, opacity, radius, size, space, useTakuTheme, type TakuColors} from './theme';
@@ -41,6 +42,8 @@ export interface ButtonProps {
   size?: ButtonSize;
   icon?: IconName;
   iconPosition?: 'left' | 'right';
+  /** A mark of its own before the label instead of [icon], such as a sign-in provider's logo. */
+  leading?: ReactNode;
   disabled?: boolean;
   /** Stretch to the parent's width (dialog and sheet buttons); otherwise the button hugs its label. */
   fill?: boolean;
@@ -49,7 +52,7 @@ export interface ButtonProps {
 }
 
 /** A pill text button: Attention, Primary, Secondary or Tertiary at 32, 40 or 48. */
-export function Button({label, onPress, hierarchy = 'primary', size: buttonSize = 'default', icon, iconPosition = 'left',
+export function Button({label, onPress, hierarchy = 'primary', size: buttonSize = 'default', icon, iconPosition = 'left', leading,
   disabled = false, fill = false, accessibilityLabel, style}: ButtonProps) {
   const {colors} = useTakuTheme();
   const paint = buttonPaint(colors, hierarchy, disabled);
@@ -65,7 +68,7 @@ export function Button({label, onPress, hierarchy = 'primary', size: buttonSize 
         // A busy destructive confirmation keeps its red at 0.4 (Dialog, State=Busy); other hierarchies change color.
         opacity: disabled && hierarchy === 'destructive' ? opacity.disabled : pressed ? opacity.pressed : 1,
       }, style]}>
-      {iconPosition === 'left' ? glyph : null}
+      {leading ?? (iconPosition === 'left' ? glyph : null)}
       <TakuText variant={buttonSize === 'compact' ? 'label/14' : 'label/16-tall'} color={paint.label} numberOfLines={1}>{label}</TakuText>
       {iconPosition === 'right' ? glyph : null}
     </Pressable>
@@ -124,8 +127,10 @@ export function FloatingControl({icon, accessibilityLabel, onPress, variant = 'g
     <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={accessibilityLabel} hitSlop={hitSlopFor(extent)}
       style={({pressed}) => [{width: extent, height: extent, opacity: pressed ? opacity.pressed : 1}, style]}>
       {variant === 'glass' ? (
-        <GlassSurface preset="soft" surface={colors.fills.controlBackground} radius={extent / 2}
-          style={{flex: 1, alignItems: 'center', justifyContent: 'center'}}><View>{glyph}</View></GlassSurface>
+        <View style={[smoothShapeHost, {flex: 1, alignItems: 'center', justifyContent: 'center'}]}>
+          <FloatingControlGlass diameter={extent} />
+          {glyph}
+        </View>
       ) : (
         <FrostedSurface blur={blur.lg} fill={solid.backgrounds.translucent.primary} radius={extent / 2}
           style={{flex: 1, alignItems: 'center', justifyContent: 'center'}}><View>{glyph}</View></FrostedSurface>

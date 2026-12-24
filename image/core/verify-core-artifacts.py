@@ -381,6 +381,31 @@ def image_sizes(archive, names):
     return {'images': sizes, 'totalBytes': sum(sizes.values())}
 
 
+def verify_bootanimation(archive, names, root):
+    # Lineage copies this prebuilt verbatim. An incremental build can retain the
+    # previous ZIP even when the source path in TARGET_BOOTANIMATION is unchanged.
+    source = 'image/bootanimation/bootanimation.zip'
+    manifest = root / 'input-manifest.json'
+    if manifest.is_file():
+        inputs = json.loads(manifest.read_text())['files']
+        record = next((item for item in inputs if item['path'] == source), None)
+        if record is None:
+            return  # A verifier repair may run on a snapshot predating the prebuilt.
+        expected = record.get('sha256')
+    else:
+        if not (root / source).is_file():
+            raise CoreViolation('Missing boot animation source: ' + source)
+        expected = hashlib.sha256((root / source).read_bytes()).hexdigest()
+
+    # ProductTree normalizes merged system/product to PRODUCT. The dark variant
+    # is a symlink, so compare only the regular file after outer ZIP extraction.
+    entry = 'PRODUCT/media/bootanimation.zip'
+    if entry not in names:
+        raise CoreViolation('Missing Taku integration: ' + entry)
+    if hashlib.sha256(archive.read(entry)).hexdigest() != expected:
+        raise CoreViolation('Boot animation differs from build input: ' + entry)
+
+
 def _active_nameservers(raw_bytes):
     servers = []
     for line in raw_bytes.decode('utf-8', errors='strict').splitlines():
@@ -398,6 +423,10 @@ def verify_archive(archive, config=None, expected_platform_sha256=None, root=ROO
     config = config or load_config()
     names = set(archive.namelist())
     installed_names = {n for n in names if n.split('/', 1)[0] in config['corePartitions']}
+    # Match exact APK names. Google's SetupWizard.apk must remain available for FRP.
+    for apk in config.get('overriddenApks', ()):
+        if any(n.endswith('/' + apk) for n in installed_names):
+            raise CoreViolation('Overridden APK still installed: ' + apk)
     for suffix in config['requiredSuffixes']:
         if not any(n.endswith(suffix) for n in installed_names):
             raise CoreViolation('Missing Taku integration: ' + suffix)
@@ -421,6 +450,7 @@ def verify_archive(archive, config=None, expected_platform_sha256=None, root=ROO
     for entry in config['requiredEntries'] + config[acp]:
         if entry not in names:
             raise CoreViolation('Missing Taku integration: ' + entry)
+    verify_bootanimation(archive, names, root)
     if tryon_preinstall:
         tryon_entry = 'SYSTEM_EXT/app/TakuTryOn/TakuTryOn.apk'
         if tryon_entry not in names or not archive.getinfo(tryon_entry).file_size:
