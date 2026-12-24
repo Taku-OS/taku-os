@@ -12,7 +12,11 @@ import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.util.Collections
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -23,12 +27,26 @@ import org.json.JSONObject
 object MultiRuntimeHostTest {
     @JvmStatic
     fun main(args: Array<String>) {
+        if ("--stdio-peer" in args) return stdioPeer()
         if ("--mock-only" !in args) testRuntimeRegistry()
         testSelectionSurvivesMissingDownload()
+        testHostedOpenCode()
+        testOpenCodeAccounts()
+        testHostedModelRoutes()
+        testAcpTaskOwnership()
         testRuntimeDownloads()
         testPromptAndRegistry()
         testMcpBridgeAuthAndTools()
-        testAcpRuntimeWithMcpCallback()
+        testMcpBridgeAndMagpieRelayShareBroker()
+        testAcpRuntimeWithMcpCallback("acp:mock")
+        testAcpRuntimeWithMcpCallback("acp:opencode")
+        testAcpRuntimeWithMcpCallback("opencode")
+        testHandshakeCleanup()
+        testOpenCodeThreadSwitch()
+        testFirstProgress("opencode", true)
+        testFirstProgress("acp:opencode", true)
+        testFirstProgress("acp:opencode", false)
+        testFirstProgress("acp:other", true)
         println("MultiRuntimeHostTest passed: prompt, history, permissions, control, outcomes, MCP / ACP loopback")
     }
 
@@ -63,7 +81,7 @@ object MultiRuntimeHostTest {
 
     /** Pins for [contents] (name to bytes); every URL names its hash so a fake server can answer by it. */
     private fun writePins(pins: File, contents: Map<String, String>) {
-        pins.writeText(listOf("node", "modules.tar.gz", "claude").joinToString("\n") {
+        pins.writeText(listOf("node", "modules.tar.gz", "claude", "opencode").filter { it in contents }.joinToString("\n") {
             val body = contents.getValue(it)
             val url = if (it == "claude") "https://downloads.claude.ai/fixture/${sha(body)}/claude"
                 else "https://nightly.taku.ai/runtimes/sha256/${sha(body)}/$it"
@@ -107,13 +125,201 @@ object MultiRuntimeHostTest {
         }
     }
 
+    private fun testHostedOpenCode() {
+        val root = Files.createTempDirectory("hosted-oc").toFile()
+        try {
+            val secrets = File(root, "keys")
+            check(RuntimeRegistry(root, secrets, hosted = false, hasOpenCodeLauncher = true).profile("opencode") == null)
+            check(RuntimeRegistry(root, secrets, hosted = true, hasOpenCodeLauncher = false).profile("opencode") == null)
+            File(root, "agent-runtime.json").writeText(JSONObject().put("active", "opencode").toString())
+            val stranded = RuntimeRegistry(root, secrets, hosted = true, hasOpenCodeLauncher = false)
+            check(stranded.activeRuntimeId() == "opencode")
+            // The kept choice is listed (not installed) so Settings can show it and offer a switch.
+            check(stranded.profiles().any { it.id == "opencode" } && !stranded.isInstalled(stranded.profile("opencode")!!))
+            val registry = RuntimeRegistry(root, secrets, hosted = true, hasOpenCodeLauncher = true,
+                managed = { it.id == "opencode" }, hostInstalled = { false })
+            val profile = registry.profile("opencode")!!
+            check(profile.builtIn && profile.command == "/system_ext/bin/opencode-acp" && profile.args.isEmpty())
+            check(profile.useMagpie && registry.accountStatus("opencode").getBoolean("supportsSubscription"))
+            check(runCatching { registry.setActive("opencode") }.exceptionOrNull()?.message == "RUNTIME_NOT_INSTALLED")
+            check(runCatching { registry.remove("opencode") }.isFailure)
+            val tcp = JSONObject().put("id", "acp:opencode").put("transport", "acp_tcp").put("endpoint", "127.0.0.1:3435")
+            registry.configure(tcp, null)
+            check(registry.profile("acp:opencode")!!.endpoint == "127.0.0.1:3435")
+            check(registry.profile("opencode")!!.command == profile.command)
+            check(runCatching { registry.configure(JSONObject().put("id", "acp:alias")
+                .put("transport", "acp_stdio").put("command", profile.command), null) }.isFailure)
+        } finally { root.deleteRecursively() }
+    }
+
+    private fun testHostedModelRoutes() {
+        val root = Files.createTempDirectory("hosted-routes").toFile()
+        val relay = MagpieWorkerRelay(0, 0, { error("no upstream") }, true)
+        try {
+            val registry = RuntimeRegistry(root, File(root, "secrets"), hosted = true,
+                managed = { true }, hostInstalled = { true }, hasOpenCodeLauncher = true)
+            for ((id, vendor) in mapOf("claude" to "ANTHROPIC", "dsh" to "DEEPSEEK")) {
+                val profile = registry.profile(id)!!
+                registry.saveAccount(id, "direct", "api_key", "", "https://example.org", "fixture-key")
+                val direct = RuntimeManager.buildAccountEnv(profile, registry)
+                check(direct[vendor + "_API_KEY"] == "fixture-key" && direct[vendor + "_BASE_URL"] == "https://example.org")
+                check(AcpAgentRuntime.MESSAGES_MODEL !in direct)
+                registry.saveAccount(id, "magpie", "none", "", "", null)
+                check(RuntimeManager.buildAccountEnv(profile, registry) ==
+                    mapOf(AcpAgentRuntime.MESSAGES_MODEL to "group/route-assistant"))
+                registry.saveAccount(id, "magpie", "none", "fixture/model", "", null)
+                val route = RuntimeManager.buildAccountEnv(profile, registry)
+                check(route == mapOf(AcpAgentRuntime.MESSAGES_MODEL to "fixture/model"))
+                val env = AcpAgentRuntime.relayEnvironment(id, relay, id, route[AcpAgentRuntime.MESSAGES_MODEL])
+                check(env.keys == setOf(vendor + "_BASE_URL", vendor + "_API_KEY"))
+                check(env[vendor + "_BASE_URL"] == "http://127.0.0.1:3431")
+                check(env.getValue(vendor + "_API_KEY").startsWith("taku-worker-"))
+            }
+            registry.updateSubscriptionState("claude", "connected")
+            check(RuntimeManager.buildAccountEnv(registry.profile("claude")!!, registry).isEmpty())
+            val oc = AcpAgentRuntime.relayEnvironment("opencode", relay, "oc", null)
+            check(oc["OPENAI_BASE_URL"] == "http://127.0.0.1:3431/v1")
+            check(runCatching { AcpAgentRuntime.relayEnvironment("acp:other", relay, "test", null) }.isFailure)
+        } finally { relay.stopServer(); root.deleteRecursively() }
+    }
+
+    private fun testOpenCodeAccounts() {
+        val root = Files.createTempDirectory("oc-accounts").toFile()
+        try {
+            val registry = RuntimeRegistry(root, File(root, "keys"), hosted = true, hasOpenCodeLauncher = true)
+            val oc = "opencode"
+            val profile = registry.profile(oc)!!
+            check(registry.accountStatus(oc).getJSONObject("subscription").getString("phase") == "idle")
+            val base = "https://example.org/v1"
+            val direct = JSONObject().put("connectionMode", "direct").put("authKind", "api_key")
+                .put("directModel", "my/model").put("baseUrl", base)
+            val saved = registry.saveAccount(oc, JSONObject(direct.toString()).put("apiKey", "fixture"))
+            check(saved.getString("directModel") == "my/model" && !saved.toString().contains("fixture"))
+            check(runCatching { registry.saveAccount(oc, "direct", "api_key", "", "https://other.org", null) }.isFailure)
+            val pending = OpenCodeAccount(registry) { _, _, _ -> ProcessBuilder("sleep", "5").start() }
+            pending.login(profile)
+            check(pending.busy(oc))
+            pending.cancel(oc)
+            check(!pending.busy(oc) && pending.status(oc).getString("authKind") == "api_key")
+            val challenge = OpenCodeAccount.Challenge()
+            check(!challenge.accept("● Enter code: ABCD-1234"))
+            check(!challenge.accept("https://opencode.ai.evil.test/"))
+            check(challenge.accept("● https://opencode.ai/device?user_code=ABCD-1234"))
+            val auth = OpenCodeAccount(registry) { _, method, _ ->
+                val text = when (method) {
+                    "login" -> "● Enter code: ABCD-1234\n● https://opencode.ai/device?user_code=ABCD-1234\n"
+                    "models" -> "other/free\nopencode-go/other\nopencode-go/kimi-k3\n"
+                    else -> error(method)
+                }
+                ProcessBuilder("printf", "%s", text).start()
+            }
+            auth.login(profile)
+            val deadline = System.nanoTime() + 5_000_000_000L
+            while (auth.busy(oc) && System.nanoTime() < deadline) Thread.sleep(10)
+            val go = auth.status(oc)
+            check(go.getJSONArray("goModels").length() == 2 && !go.toString().contains("ABCD-1234"))
+            check(go.getString("goModel") == "kimi-k3" && go.getString("authKind") == "subscription")
+            // Signing in again while connected refreshes the Go catalog and keeps the selected route.
+            check(registry.saveAccount(oc, JSONObject(direct.toString()).put("apiKey", "fixture"))
+                .getString("authKind") == "api_key")
+            val refresh = OpenCodeAccount(registry) { _, method, _ ->
+                check(method == "models")
+                ProcessBuilder("printf", "%s", "opencode-go/other\nopencode-go/kimi-k3\nopencode-go/new-model\n").start()
+            }
+            refresh.login(profile)
+            val refreshDeadline = System.nanoTime() + 5_000_000_000L
+            while (refresh.busy(oc) && System.nanoTime() < refreshDeadline) Thread.sleep(10)
+            val refreshed = registry.accountStatus(oc)
+            check(refreshed.getJSONArray("goModels").toString().contains("new-model"))
+            check(refreshed.getString("authKind") == "api_key" && refreshed.getString("goModel") == "kimi-k3")
+            val magpie = registry.saveAccount(oc, "magpie", "none", "group/route-assistant", "", null)
+            check(magpie.getString("connectionMode") == "magpie" && magpie.getJSONObject("subscription").getBoolean("connected"))
+            check(magpie.getString("baseUrl") == base && magpie.getString("keyMasked").isNotEmpty())
+            check(registry.saveAccount(oc, direct).getString("authKind") == "api_key")
+            val selectGo = JSONObject().put("connectionMode", "direct").put("authKind", "subscription")
+            check(runCatching { registry.saveAccount(oc, selectGo.put("goModel", "unknown")) }.isFailure)
+            check(registry.saveAccount(oc, selectGo.put("goModel", "other")).getString("goModel") == "other")
+            check(registry.readApiKey(oc) == "fixture")
+            val actions = mutableListOf<String>()
+            val login = OpenCodeAccount(registry) { _, method, credential ->
+                actions.add(method)
+                if (method == "logout") check(credential == "cred_one")
+                val text = if (method == "status") """[{"id":"opencode","connections":[{"method":"oauth","id":"cred_one"}]}]""" else ""
+                ProcessBuilder("printf", "%s", text).start()
+            }
+            login.logout(profile)
+            // The CLI sign-out runs in the background and blocks a new sign-in until it ends.
+            val logoutDeadline = System.nanoTime() + 5_000_000_000L
+            while (login.busy(oc) && System.nanoTime() < logoutDeadline) Thread.sleep(10)
+            check(actions == listOf("status", "logout"))
+            registry.clearAccount(oc)
+            check(registry.readApiKey(oc).isEmpty() && runCatching { registry.saveAccount(oc, selectGo) }.isFailure)
+            // Reset must clear the stored key even when the CLI can't start or prints garbage.
+            registry.saveAccount(oc, JSONObject(direct.toString()).put("apiKey", "fixture2"))
+            val broken = OpenCodeAccount(registry) { _, _, _ -> throw java.io.IOException("RUNTIME_NOT_INSTALLED") }
+            broken.logout(profile)
+            registry.clearAccount(oc)
+            check(registry.readApiKey(oc).isEmpty())
+            val garbage = OpenCodeAccount(registry) { _, _, _ -> ProcessBuilder("printf", "%s", "not json").start() }
+            garbage.logout(profile)
+            val garbageDeadline = System.nanoTime() + 5_000_000_000L
+            while (garbage.busy(oc) && System.nanoTime() < garbageDeadline) Thread.sleep(10)
+            check(!garbage.busy(oc))
+            // Local listeners are refused in every form a URL parser accepts.
+            for (host in listOf("127.0.0.1", "0.0.0.0", "0.1", "0x7f.1", "017700000001", "169.254.1.1",
+                    "a.localhost", "localhost.")) {
+                check(RuntimeRegistry.localHost(host)) { host }
+            }
+            check(RuntimeRegistry.localHost("2130706433") && RuntimeRegistry.looseIpv4("0x7f.1") == 0x7f000001L)
+            for (host in listOf("example.org", "10.0.0.2", "192.168.1.5", "api.openai.com", "1.2.3.4")) {
+                check(!RuntimeRegistry.localHost(host)) { host }
+            }
+            check(!RuntimeRegistry.validDirectUrl("https://0.0.0.0:3425/v1"))
+            check(!RuntimeRegistry.validDirectUrl("https://0x7f.0.0.1/v1"))
+            check(RuntimeRegistry.validDirectUrl("https://example.org/v1"))
+        } finally { root.deleteRecursively() }
+    }
+
+    private fun testAcpTaskOwnership() {
+        val root = Files.createTempDirectory("acp-task").toFile()
+        try {
+            for (id in listOf("claude", "dsh", "opencode", "acp:opencode")) {
+                val first = File(root, "$id/1001").apply { mkdirs() }
+                val next = File(first.parentFile, "1002").apply { mkdirs() }
+                fun turn(dir: File) = RuntimeManager.ActiveAcpTurn(dir, id, "thread", "remote", "turn-" + dir.name)
+                fun request(dir: File) = JSONObject().put("id", dir.name).put("conversationId", "thread")
+                val old = turn(first)
+                check(runCatching { old.bind(request(next), "1") }.isFailure)
+                check(runCatching { old.bind(request(first).put("conversationId", "other"), "1") }.isFailure)
+                old.bind(request(first), "1")
+                check(runCatching { turn(first).bind(request(first), "2") }.isFailure)
+                val current = turn(next)
+                current.bind(request(next), "1")
+                for (dir in listOf(first, next)) {
+                    val info = JSONObject(File(dir, "runtime-info.json").readText())
+                    check(info.getString("runtimeId") == id && info.getString("taskId") == dir.name)
+                    check(info.getString("threadId") == "thread" && info.getString("turnId") == "turn-" + dir.name)
+                    check(!info.toString().contains("remote"))
+                }
+                File(first, "cancel").createNewFile()
+                current.pollCancellation { _, _ -> error("stale stop") }
+                var calls = 0
+                repeat(2) { old.pollCancellation { thread, value ->
+                    check(thread == "thread" && value == "turn-1001")
+                    calls++
+                } }
+                check(calls == 1)
+            }
+        } finally { root.deleteRecursively() }
+    }
+
     private fun testRuntimeDownloads() {
         val root = Files.createTempDirectory("runtime-downloads").toFile()
         try {
             val pins = File(root, "pins")
             val cache = File(root, "cache")
-            val names = listOf("node", "modules.tar.gz", "claude")
-            writePins(pins, names.associateWith { it })
+            val names = listOf("node", "modules.tar.gz", "claude", "opencode")
+            writePins(pins, names.dropLast(1).associateWith { it })
             val server = FakeServer(names)
             val requests = server.requests
             fun downloads() = org.taku.acphost.RuntimeDownloads(pins, cache, transport = server)
@@ -137,6 +343,18 @@ object MultiRuntimeHostTest {
                 expect(state, id)
             }
             expect("available")
+            expect("unavailable", "opencode")
+            check(runCatching { manager.change("opencode", "install") }.isFailure)
+            writePins(pins, names.associateWith { it })
+            manager = downloads()
+            check(settled("opencode").getLong("remainingBytes") == 8L && requests.isEmpty())
+            install("corrupt", "failed", "opencode")
+            check(manager.status("opencode").getString("error") == "RUNTIME_INTEGRITY_FAILED")
+            install("short", "failed", "opencode")
+            manager = downloads()
+            expect("paused", "opencode")
+            install("normal", "installed", "opencode")
+            check(requests.last() == "opencode:2" && requests.all { it.startsWith("opencode:") })
             check(runCatching { manager.change("codex", "install") }.isFailure)
             server.mode = "pause"
             manager.change("dsh", "install")
@@ -166,7 +384,9 @@ object MultiRuntimeHostTest {
             Files.createSymbolicLink(File(cache, "modules").toPath(), outside.toPath())
             manager.change("claude", "uninstall")
             expect("available", "claude")
-            check(marker.isFile && cache.listFiles()!!.isEmpty())
+            check(marker.isFile && manager.installed("opencode"))
+            manager.change("opencode", "uninstall")
+            check(cache.listFiles()!!.isEmpty())
             install("short", "failed")
             // The server ignores Range: the whole file is more than the quoted rest, so the install pauses first.
             install("full", "paused")
@@ -206,8 +426,8 @@ object MultiRuntimeHostTest {
         try {
             val pins = File(root, "pins")
             val cache = File(root, "cache").apply { mkdirs() }
-            val names = listOf("node", "modules.tar.gz", "claude")
-            writePins(pins, names.associateWith { it })
+            val names = listOf("node", "modules.tar.gz", "claude", "opencode")
+            writePins(pins, names.dropLast(1).associateWith { it })
             val server = FakeServer(names)
             val manager = org.taku.acphost.RuntimeDownloads(pins, cache, transport = server)
             fun settled(): JSONObject {
@@ -548,6 +768,82 @@ object MultiRuntimeHostTest {
             check(savedDsh.getString("magpieModel") == "deepseek/deepseek-reasoner")
             check(!savedDsh.getBoolean("supportsSubscription"))
 
+            val oc = "acp:opencode"
+            val local = JSONObject().put("id", oc).put("transport", "acp_stdio")
+                .put("command", "/data/local/agentos/bin/opencode").put("args", JSONArray().put("acp"))
+                .put("useMagpie", true)
+            for (path in listOf("bin/opencode", "bin//opencode", "bin/./opencode")) {
+                val alias = JSONObject(local.toString()).put("id", "acp:different")
+                    .put("command", "/data/local/agentos/$path")
+                check(runCatching { registry.configure(alias, null) }.exceptionOrNull()?.message == "INVALID_RUNTIME_CONFIG")
+                check(registry.profile("acp:different") == null)
+            }
+            registry.configure(local, null)
+            // Registration leaves the account untouched. The launcher supplies the default model.
+            val metadata = File(secrets, "acp_opencode.account.json")
+            val initial = registry.accountStatus(oc)
+            check(initial.getBoolean("configured") && initial.getBoolean("openCode"))
+            check(initial.getString("magpieModel").isEmpty() && !metadata.exists())
+            val route = "group/route-assistant"
+            val saved = registry.saveAccount(oc, "magpie", "none", route, "", null)
+            val before = metadata.readText()
+            fun reject(code: String, attempt: () -> Unit) {
+                check(runCatching(attempt).exceptionOrNull()?.message == code)
+                check(metadata.readText() == before && registry.readApiKey(oc).isEmpty())
+            }
+            reject("INVALID_CREDENTIAL") { registry.saveAccount(oc, "direct", "subscription", "", "", null) }
+            for (bad in listOf("http://127.0.0.1:3425/v1", "https://user@host.example", "https://host.example/a?key=x")) {
+                reject("INVALID_ARGUMENT") { registry.saveAccount(oc, "direct", "api_key", "", bad, "fixture") }
+            }
+            reject("INVALID_ARGUMENT") { registry.saveAccount(oc, "direct", "api_key", "", "", "fixture", "bad model") }
+            reject("UNSUPPORTED_RUNTIME_CAPABILITY") { registry.saveAccount(oc, "magpie", "", "fixture") }
+            fun legacyMagpie() = JSONObject().put("authMode", "magpie")
+            reject("UNSUPPORTED_RUNTIME_CAPABILITY") {
+                registry.saveAccount(oc, legacyMagpie().put("apiKey", "fixture"))
+            }
+            reject("UNSUPPORTED_RUNTIME_CAPABILITY") {
+                registry.saveAccount(oc, legacyMagpie().put("authKind", "subscription"))
+            }
+            reject("UNSUPPORTED_RUNTIME_CAPABILITY") {
+                registry.saveAccount(oc, JSONObject().put("connectionMode", "magpie").put("authMode", "api_key"))
+            }
+            reject("INVALID_ARGUMENT") {
+                registry.saveAccount(oc, legacyMagpie().put("magpieModel", "bad:model"))
+            }
+            reject("UNSUPPORTED_RUNTIME_CAPABILITY") { registry.saveAccount(oc, "magpie", "none", "", "", "fixture") }
+            reject("UNSUPPORTED_RUNTIME_CAPABILITY") {
+                registry.saveAccount(oc, "magpie", "none", "", "https://example.org", null)
+            }
+            for (invalid in listOf("bad:model", "bad model", "bad\"model", "x".repeat(161))) {
+                reject("INVALID_ARGUMENT") { registry.saveAccount(oc, "magpie", "none", invalid, "", null) }
+            }
+            check(saved.getBoolean("openCode") && saved.getString("magpieModel") == route)
+            val tcp = JSONObject().put("id", oc).put("transport", "acp_tcp").put("endpoint", "127.0.0.1:31992")
+            reject("INVALID_RUNTIME_CONFIG") { registry.configure(tcp, null) }
+            check(registry.profile(oc)?.transport == RuntimeProfile.TRANSPORT_ACP_STDIO)
+            check(registry.saveAccount(oc, legacyMagpie()).getString("magpieModel").isEmpty())
+            check(registry.saveAccount(oc, legacyMagpie().put("magpieModel", route)).getString("magpieModel") == route)
+            check(registry.saveAccount(oc, JSONObject().put("connectionMode", "magpie")
+                .put("magpieModel", route)).getString("magpieModel") == route)
+            // Do not silently reroute legacy Direct requests or launch a broken model.
+            File(secrets, "acp_opencode.apikey").writeText("fixture")
+            for (legacy in listOf(
+                JSONObject(before).put("connectionMode", "direct").put("authKind", "api_key"),
+                JSONObject(before).put("magpieModel", "bad:model"),
+            )) {
+                metadata.writeText(legacy.toString())
+                check(!registry.accountStatus(oc).getBoolean("configured"))
+                check(registry.readApiKey(oc) == "fixture" && metadata.readText() == legacy.toString())
+                check(registry.saveAccount(oc, "magpie", "none", "", "", null).getBoolean("configured"))
+            }
+            check(registry.clearAccount(oc).getString("connectionMode") == "magpie")
+            check(registry.readApiKey(oc).isEmpty())
+            registry.remove(oc)
+            registry.configure(tcp, null)
+            val custom = registry.saveAccount(oc, "api_key", "", "fixture")
+            check(custom.getBoolean("configured"))
+            check(registry.saveAccount(oc, legacyMagpie().put("magpieModel", "ignored")).getString("magpieModel").isEmpty())
+
             val clearedClaude = registry.clearAccount("claude")
             check(!clearedClaude.getBoolean("configured"))
             check(clearedClaude.getString("authMode") == "none")
@@ -561,25 +857,22 @@ object MultiRuntimeHostTest {
     private fun testMcpBridgeAuthAndTools() {
         val toolCalls = CopyOnWriteArrayList<JSONObject>()
         val bridge = TakuMcpBridge(
-            listenPort = 0,
             toolDefinitionsProvider = {
-                // The phone's tools come as one namespace, as PhoneNativeTools.definitions() returns them.
-                JSONArray().put(
-                    JSONObject().put("type", "namespace").put("name", "taku_phone").put("description", "phone").put(
-                        "tools",
-                        JSONArray().put(
-                            JSONObject()
-                                .put("name", "device_info")
-                                .put("description", "Read device model")
-                                .put("inputSchema", JSONObject().put("type", "object").put("properties", JSONObject())),
-                        ).put(
-                            JSONObject()
-                                .put("name", "feed")
-                                .put("description", "Automatic reminders")
-                                .put("inputSchema", JSONObject().put("type", "object").put("properties", JSONObject().put("action", JSONObject().put("type", "string")))),
-                        ),
-                    ),
+                val phone = JSONArray().put(
+                    JSONObject().put("name", "device_info").put("description", "Read device model")
+                        .put("inputSchema", JSONObject().put("type", "object").put("properties", JSONObject())),
+                ).put(
+                    JSONObject().put("name", "apps")
+                        .put("parameters", JSONObject().put("type", "object")
+                            .put("properties", JSONObject().put("query", JSONObject().put("type", "string")))),
+                ).put(
+                    JSONObject().put("name", "feed").put("description", "Automatic reminders")
+                        .put("inputSchema", JSONObject().put("type", "object")
+                            .put("properties", JSONObject().put("action", JSONObject().put("type", "string")))),
                 )
+                JSONArray().put(
+                    JSONObject().put("type", "namespace").put("name", "taku_phone").put("tools", phone),
+                ).put(JSONObject().put("name", "flat_tool"))
             },
             toolExecutor = { call ->
                 toolCalls.add(call)
@@ -593,8 +886,17 @@ object MultiRuntimeHostTest {
         )
         bridge.ensureStarted()
         try {
-            val url = URL("http://127.0.0.1:${bridge.port}/mcp")
+            TakuMcpBridge(listenPort = 0).use { other ->
+                other.ensureStarted()
+                check(bridge.port > 0 && other.port > 0 && other.port != bridge.port)
+            }
             val token = bridge.mintToken("thread-1", "turn-1", "acp:test")
+            val descriptor = bridge.serverDescriptor(token)
+            check(descriptor.getString("type") == "http")
+            val url = URL(descriptor.getString("url"))
+            check(url.host == "127.0.0.1" && url.port == bridge.port && url.path == "/mcp")
+            val header = descriptor.getJSONArray("headers").getJSONObject(0)
+            check(header.getString("name") == "Authorization" && header.getString("value") == "Bearer $token")
 
             // 1. Missing token -> 401
             val unauth = postJson(url, null, JSONObject().put("jsonrpc", "2.0").put("id", 1).put("method", "tools/list"))
@@ -604,13 +906,43 @@ object MultiRuntimeHostTest {
             val wrong = postJson(url, "Bearer wrong", JSONObject().put("jsonrpc", "2.0").put("id", 1).put("method", "tools/list"))
             check(wrong.first == 401) { "expected 401 with wrong token, got ${wrong.first}" }
 
+            val init = postJson(url, "Bearer $token", JSONObject().put("jsonrpc", "2.0").put("id", "init")
+                .put("method", "initialize").put("params", JSONObject().put("protocolVersion", "2025-06-18")))
+            check(init.first == 200)
+            val handshake = JSONObject(init.second)
+            check(handshake.getString("id") == "init")
+            check(handshake.getJSONObject("result").getString("protocolVersion") == "2025-06-18")
+            check(handshake.getJSONObject("result").getJSONObject("capabilities").has("tools"))
+            val initialized = postJson(url, "Bearer $token",
+                JSONObject().put("jsonrpc", "2.0").put("method", "notifications/initialized"))
+            check(initialized.first == 202 && initialized.second.isEmpty())
+
             // 3. Valid token -> tools/list
             val listed = postJson(url, "Bearer $token", JSONObject().put("jsonrpc", "2.0").put("id", 2).put("method", "tools/list"))
             check(listed.first == 200) { "expected 200, got ${listed.first}" }
             val tools = JSONObject(listed.second).getJSONObject("result").getJSONArray("tools")
-            // Each tool of the namespace by its own name and schema, not the namespace as one tool.
-            check(tools.length() == 2 && tools.getJSONObject(0).getString("name") == "device_info" && tools.getJSONObject(1).getString("name") == "feed"
-                && tools.getJSONObject(1).getJSONObject("inputSchema").getJSONObject("properties").has("action")) { "namespace tools are listed one by one: $tools" }
+            check((0 until tools.length()).map { tools.getJSONObject(it).getString("name") } ==
+                listOf("device_info", "apps", "feed", "flat_tool"))
+            check(tools.getJSONObject(2).getJSONObject("inputSchema").getJSONObject("properties").has("action"))
+            check(tools.getJSONObject(0).getString("description") == "Read device model")
+            check(tools.getJSONObject(1).getJSONObject("inputSchema").getJSONObject("properties")
+                .getJSONObject("query").getString("type") == "string")
+            check(toolCalls.isEmpty())
+
+            val openCode = bridge.mintToken("thread-oc", "turn-oc", "acp:opencode")
+            val ocList = postJson(url, "Bearer $openCode", JSONObject().put("jsonrpc", "2.0")
+                .put("id", 10).put("method", "tools/list"))
+            val ocTools = JSONObject(ocList.second).getJSONObject("result").getJSONArray("tools")
+            check((0 until ocTools.length()).map { ocTools.getJSONObject(it).getString("name") } ==
+                listOf("device_info", "apps"))
+            for ((binding, tool) in listOf(openCode to "flat_tool", openCode to "feed", token to "unknown_tool")) {
+                val denied = postJson(url, "Bearer $binding", JSONObject().put("jsonrpc", "2.0")
+                    .put("id", 11).put("method", "tools/call")
+                    .put("params", JSONObject().put("name", tool).put("arguments", JSONObject())))
+                check(JSONObject(denied.second).getJSONObject("error").getString("message") == "INVALID_TOOL_NAME")
+            }
+            check(toolCalls.isEmpty())
+            bridge.revokeToken(openCode)
 
             // 4. Valid token -> tools/call binds threadId & turnId
             val called = postJson(
@@ -624,6 +956,7 @@ object MultiRuntimeHostTest {
             )
             check(called.first == 200)
             check(toolCalls.size == 1)
+            check(toolCalls[0].getString("tool") == "device_info")
             check(toolCalls[0].getString("threadId") == "thread-1")
             check(toolCalls[0].getString("turnId") == "turn-1")
             val text = JSONObject(called.second).getJSONObject("result").getJSONArray("content").getJSONObject(0).getString("text")
@@ -636,14 +969,117 @@ object MultiRuntimeHostTest {
         } finally {
             bridge.close()
         }
+        testOpenCodeMcpTurnBoundary()
     }
 
-    private fun testAcpRuntimeWithMcpCallback() {
+    private fun testOpenCodeMcpTurnBoundary() {
+        val allowed = listOf("apps", "request_apps", "device_info", "release_apps")
+        val blocked = listOf("open_app", "tap", "run_shortcut", "shell")
+        val calls = CopyOnWriteArrayList<JSONObject>()
+        val started = CompletableFuture<Unit>()
+        val finish = CompletableFuture<Unit>()
+        val bridge = TakuMcpBridge(
+            toolDefinitionsProvider = {
+                val tools = JSONArray()
+                for (name in allowed + blocked) {
+                    val properties = JSONObject()
+                    if (name == "apps") properties.put("query", JSONObject().put("type", "string"))
+                    tools.put(JSONObject().put("name", name).put("inputSchema", JSONObject()
+                        .put("type", "object").put("properties", properties).put("additionalProperties", false)))
+                }
+                tools
+            },
+            toolExecutor = { call ->
+                calls.add(call)
+                if (call.getString("turnId") == "old") {
+                    started.complete(Unit)
+                    finish.get(5, TimeUnit.SECONDS)
+                }
+                JSONObject().put("success", true).put("value", "private-result")
+            },
+        )
+        bridge.use {
+            bridge.ensureStarted()
+            val old = bridge.mintToken("chat", "old", "acp:opencode")
+            val url = URL(bridge.serverDescriptor(old).getString("url"))
+            fun call(token: String, tool: String, args: Any = JSONObject()) = postJson(
+                url, "Bearer $token", JSONObject().put("jsonrpc", "2.0").put("id", 1).put("method", "tools/call")
+                    .put("params", JSONObject().put("name", tool).put("arguments", args)
+                        .put("threadId", "other").put("turnId", "spoofed").put("approved", true)),
+            )
+            val listed = postJson(url, "Bearer $old", JSONObject().put("jsonrpc", "2.0").put("id", 0).put("method", "tools/list"))
+            val tools = JSONObject(listed.second).getJSONObject("result").getJSONArray("tools")
+            check((0 until tools.length()).map { tools.getJSONObject(it).getString("name") } == allowed)
+            for (tool in blocked) check(JSONObject(call(old, tool).second).getJSONObject("error")
+                .getString("message") == "INVALID_TOOL_NAME")
+            check(calls.isEmpty())
+
+            // An already dispatched call can finish after Stop or a new prompt in the same chat.
+            val late = CompletableFuture.supplyAsync { call(old, "apps", JSONObject().put("query", "calculator")) }
+            started.get(3, TimeUnit.SECONDS)
+            bridge.revokeToken(old)
+            val current = bridge.mintToken("chat", "new", "acp:opencode")
+            finish.complete(Unit)
+            val response = late.get(3, TimeUnit.SECONDS)
+            check(!response.second.contains("private-result") &&
+                JSONObject(response.second).getJSONObject("error").getString("message") == "TURN_CHANGED") {
+                "An old OpenCode request returned phone data after revocation"
+            }
+            check(call(old, "request_apps").first == 401)
+            for (bad in listOf(JSONObject.NULL, "calculator", JSONArray(), JSONObject().put("q", "calculator"))) {
+                check(JSONObject(call(current, "apps", bad).second).getJSONObject("error")
+                    .getString("message") == "INVALID_TOOL_ARGUMENTS") {
+                    "Malformed arguments must not become an unfiltered app query"
+                }
+            }
+            check(call(current, "device_info").second.contains("private-result"))
+            check(calls.map { it.getString("turnId") } == listOf("old", "new"))
+            check(calls.first().getJSONObject("arguments").getString("query") == "calculator")
+            check(calls.all { it.getString("threadId") == "chat" && !it.has("approved") })
+        }
+    }
+
+    /**
+     * One broker process keeps both listeners for its whole life once a user has switched between
+     * Codex via Magpie and an ACP runtime, so both must serve on their real ports in either order.
+     */
+    private fun testMcpBridgeAndMagpieRelayShareBroker() {
+        check(TakuMcpBridge.DEFAULT_PORT != MagpieWorkerRelay.DEFAULT_PORT)
+        for (relayFirst in listOf(true, false)) {
+            val bridge = TakuMcpBridge()
+            var relay: MagpieWorkerRelay? = null
+            try {
+                if (relayFirst) {
+                    relay = MagpieWorkerRelay.shared()
+                    bridge.ensureStarted()
+                } else {
+                    bridge.ensureStarted()
+                    relay = MagpieWorkerRelay.shared()
+                }
+                val worker = relay!!.issueWorkerToken("worker")
+                // 403 is the relay's answer to a known worker on a closed route; no gateway needed.
+                val refused = postJson(URL("${MagpieWorkerRelay.BASE_URL}/providers"), "Bearer $worker", JSONObject())
+                check(refused.first == 403) { "relayFirst=$relayFirst: relay answered ${refused.first}" }
+
+                val token = bridge.mintToken("thread-1", "turn-1", "dsh")
+                val url = URL(bridge.serverDescriptor(token).getString("url"))
+                check(url.port == TakuMcpBridge.DEFAULT_PORT)
+                val pong = postJson(url, "Bearer $token",
+                    JSONObject().put("jsonrpc", "2.0").put("id", 1).put("method", "ping"))
+                check(pong.first == 200) { "relayFirst=$relayFirst: bridge answered ${pong.first}" }
+            } finally {
+                relay?.stopServer()
+                bridge.close()
+            }
+        }
+    }
+
+    private fun testAcpRuntimeWithMcpCallback(runtimeId: String) {
         val callbackTurns = java.util.concurrent.ConcurrentLinkedQueue<String>()
         val queued = java.util.concurrent.ConcurrentLinkedQueue<() -> Unit>()
         val bridge = TakuMcpBridge(
             listenPort = 0,
-            toolDefinitionsProvider = { JSONArray() },
+            toolDefinitionsProvider = { JSONArray().put(JSONObject().put("name", "device_info")) },
             toolExecutor = { call ->
                 callbackTurns.add(call.getString("turnId"))
                 JSONObject()
@@ -667,6 +1103,12 @@ object MultiRuntimeHostTest {
                     writer.write(obj.toString())
                     writer.write("\n")
                     writer.flush()
+                }
+                fun textUpdate(sid: String, text: String) {
+                    send(JSONObject().put("jsonrpc", "2.0").put("method", "session/update")
+                        .put("params", JSONObject().put("sessionId", sid).put("update", JSONObject()
+                            .put("sessionUpdate", "agent_message_chunk")
+                            .put("content", JSONObject().put("type", "text").put("text", text)))))
                 }
                 while (true) {
                     val line = reader.readLine() ?: break
@@ -761,6 +1203,7 @@ object MultiRuntimeHostTest {
                                     ),
                                 ),
                             )
+                            textUpdate(sid, "Checking.")
                             // Emit tool call & invoke TakuMcpBridge over HTTP. Tool call ids are unique within the session.
                             val callId = "tc-check-${++checks}"
                             send(
@@ -784,7 +1227,7 @@ object MultiRuntimeHostTest {
                                     "params",
                                     JSONObject().put("sessionId", sid).put(
                                         "update",
-                                        JSONObject().put("sessionUpdate", "tool_call_update").put("toolCallId", callId).put("title", "device_info").put("status", "completed"),
+                                        JSONObject().put("sessionUpdate", "tool_call_update").put("toolCallId", callId).put("status", "completed"),
                                     ),
                                 ),
                             )
@@ -809,8 +1252,11 @@ object MultiRuntimeHostTest {
                             )
                             send(JSONObject().put("jsonrpc", "2.0").put("id", id).put("result", JSONObject().put("stopReason", "end_turn")))
                         }
-                        "session/cancel" -> send(JSONObject().put("id",delayedId)
-                            .put("result",JSONObject().put("stopReason","cancelled")))
+                        "session/cancel" -> {
+                            textUpdate("acp-sess-1", "late text")
+                            send(JSONObject().put("id", delayedId).put("result", JSONObject()
+                                .put("stopReason", "end_turn").put("text", "late reply")))
+                        }
                         "session/steer" -> send(JSONObject().put("jsonrpc", "2.0").put("id", id).put("result", JSONObject().put("accepted", true)))
                         "authenticate" -> send(JSONObject().put("jsonrpc", "2.0").put("id", id).put("result", JSONObject().put("authenticated", true)))
                     }
@@ -820,7 +1266,7 @@ object MultiRuntimeHostTest {
 
         val events = Collections.synchronizedList(ArrayList<JSONObject>())
         val profile = RuntimeProfile(
-            id = "acp:mock",
+            id = runtimeId,
             name = "Mock ACP",
             transport = RuntimeProfile.TRANSPORT_ACP_TCP,
             endpoint = "127.0.0.1:${mockServer.localPort}",
@@ -841,7 +1287,11 @@ object MultiRuntimeHostTest {
             val sessionId = first.session
             val text = ComposerInput.text("Check device")
             check(runtime.runPrompt("thread-acp", sessionId, "first", AcpPrompt(text, text, emptyList()), "full").outcome == TurnOutcome.DONE)
-            bridge.revokeToken(first.binding)
+            // This TCP peer cannot restore a session. Each prompt must retire its
+            // tool lease without closing the only connection that holds the chat.
+            check(!runtime.canLoad)
+            RuntimeManager.releaseAttachment(runtime, bridge, first.binding)
+            check(runtime.isReady)
             check(callbackTurns.remove() == "first")
             check(runCatching {
                 RuntimeManager.attach(runtime, bridge, "cold", "turn", saved) { error("must not replace history") }
@@ -856,7 +1306,7 @@ object MultiRuntimeHostTest {
                 return runtime.runPrompt("thread-acp", sessionId, "turn-acp", AcpPrompt(input, input, emptyList()), mode)
             }
             val reply = run("Check device")
-            check(reply.outcome == TurnOutcome.DONE && reply.text == "Phone says: android-17-ok") { "unexpected reply: $reply" }
+            check(reply.outcome == TurnOutcome.DONE && reply.text == "Checking.\n\nPhone says: android-17-ok") { "unexpected reply: $reply" }
 
             check(callbackTurns.remove() == "turn-acp")
             // Each tool event, as (method, turnId).
@@ -872,6 +1322,18 @@ object MultiRuntimeHostTest {
             check("item/agentMessage/delta" in methods)
             check("item/completed" in methods)
             check("turn/completed" in methods)
+            val toolIds = mutableSetOf<String>()
+            for (turn in listOf("first", "turn-acp")) {
+                val tools = events.filter {
+                    val params = it.getJSONObject("params")
+                    params.optString("turnId") == turn && params.optJSONObject("item")?.optString("type") == "dynamicToolCall"
+                }
+                check(tools.map { it.getString("method") } == listOf("item/started", "item/completed"))
+                val items = tools.map { it.getJSONObject("params").getJSONObject("item") }
+                check(items.map { it.getString("status") } == listOf("inProgress", "completed"))
+                check(items.all { it.getString("tool") == "device_info" })
+                check(toolIds.add(items.map { it.getString("id") }.distinct().single()))
+            }
 
             for (reason in listOf("cancelled","failed","error","max_tokens")) {
                 val result = run(reason)
@@ -892,7 +1354,10 @@ object MultiRuntimeHostTest {
             val lateB = ComposerInput.text("late-b")
             val replyB = runtime.runPrompt("thread-acp", sessionId, "turn-b", AcpPrompt(lateB, lateB, emptyList()), "full")
             check(replyB.text == "cancelled/once") { "A's permission request is refused, B's own is answered: ${replyB.text}" }
-            check(toolEvents("tc-late") == listOf("item/started" to "turn-a")) { "late update attributed: ${toolEvents("tc-late")}" }
+            // Every runtime closes A's open tool with a terminal interruption at cancellation; the late
+            // update itself is never attributed to A or B.
+            val expectedA = lifecycle("turn-a")
+            check(toolEvents("tc-late") == expectedA) { "late update attributed: ${toolEvents("tc-late")}" }
             check(toolEvents("tc-b") == lifecycle("turn-b")) { "B's tool: ${toolEvents("tc-b")}" }
             check(run("mode-full").text == "once")
             check(run("mode-read","readOnly").text == "denied")
@@ -920,8 +1385,19 @@ object MultiRuntimeHostTest {
             val extra = ComposerInput.text("extra instruction")
             check(runCatching { runtime.steer("thread-acp", sessionId, "old-turn", extra) }.isFailure)
             check(runtime.steer("thread-acp", sessionId, "turn-acp", extra).optBoolean("accepted"))
-            runtime.cancel("thread-acp",sessionId,"turn-acp")
-            check(waiting.get(3, java.util.concurrent.TimeUnit.SECONDS).outcome == TurnOutcome.STOPPED)
+            if (runtimeId == "opencode") {
+                val directory = Files.createTempDirectory("acp-late-cancel").toFile()
+                try {
+                    val active = RuntimeManager.ActiveAcpTurn(directory, runtimeId, "thread-acp", sessionId, "turn-acp")
+                    active.bind(JSONObject().put("id", directory.name), "1")
+                    File(directory, "cancel").createNewFile()
+                    queued.add { active.pollCancellation { thread, turn -> runtime.cancel(thread, sessionId, turn) } }
+                    waiting.get(3, java.util.concurrent.TimeUnit.SECONDS)
+                } finally { directory.deleteRecursively() }
+            } else runtime.cancel("thread-acp", sessionId, "turn-acp")
+            val stopped = waiting.get(3, java.util.concurrent.TimeUnit.SECONDS)
+            check(stopped.outcome == TurnOutcome.STOPPED && stopped.text.isEmpty())
+            check(events.none { "late text" in it.toString() })
             check(runtime.authMethods().length() == 1)
             val authRes = runtime.authenticate("oauth")
             check(authRes.optBoolean("authenticated"))
@@ -934,11 +1410,294 @@ object MultiRuntimeHostTest {
         }
     }
 
+    // Reject the first handshake but stay alive until the broker closes the transport.
+    private fun stdioPeer() {
+        val pid = File(System.getenv("HOME"), "peer.pid")
+        val reject = !pid.exists()
+        pid.writeText(ProcessHandle.current().pid().toString())
+        var promptId = 0
+        var action = ""
+        for (line in System.`in`.bufferedReader().lineSequence()) {
+            val msg = JSONObject(line)
+            when (msg.optString("method")) {
+                "initialize" -> {
+                    check(!msg.getJSONObject("params").has("_meta"))
+                    val reply = JSONObject().put("id", msg.getInt("id"))
+                    if (reject) reply.put("error", JSONObject().put("message", "INIT_REJECTED"))
+                    else reply.put("result", JSONObject())
+                    println(reply)
+                }
+                "session/prompt" -> {
+                    promptId = msg.getInt("id")
+                    action = msg.getJSONObject("params").getJSONArray("prompt").getJSONObject(0).getString("text")
+                    if (action == "permission") {
+                        val params = JSONObject().put("sessionId", "sid")
+                            .put("toolCall", JSONObject().put("toolCallId", "tc-$promptId").put("title", "Local action"))
+                            .put("options", JSONArray().put(JSONObject().put("kind", "allow_once").put("optionId", "once")))
+                        println(JSONObject().put("id", 900).put("method", "session/request_permission").put("params", params))
+                    }
+                    if (action == "disconnect") return
+                }
+                "" -> {
+                    val outcome = msg.getJSONObject("result").getJSONObject("outcome").getString("outcome")
+                    println(JSONObject().put("id", promptId).put("result", JSONObject()
+                        .put("stopReason", "end_turn").put("text", outcome)))
+                }
+                "session/cancel" -> when (action) {
+                    "drop-stop" -> return
+                    "ignore-stop" -> Unit
+                    else -> println(JSONObject().put("id", promptId).put("result", JSONObject().put("stopReason", "cancelled")))
+                }
+            }
+        }
+    }
+
+    private fun testHandshakeCleanup() {
+        val home = Files.createTempDirectory("acp-handshake").toFile()
+        val profile = RuntimeProfile("acp:opencode", "OpenCode", RuntimeProfile.TRANSPORT_ACP_STDIO,
+            command = File(System.getProperty("java.home"), "bin/java").path,
+            args = listOf("-cp", System.getProperty("java.class.path"), MultiRuntimeHostTest::class.java.name, "--stdio-peer"))
+        val controls = ConcurrentLinkedQueue<() -> Unit>()
+        val events = CopyOnWriteArrayList<JSONObject>()
+        var cards = 0
+        val runtime = AcpAgentRuntime(profile, "legacy-bridge-fixture", RuntimeEvents { events.add(it) }, runtimeHome = home,
+            serviceControls = { controls.poll()?.invoke() },
+            permissionHandler = { _, _, _, _ -> cards++; CompletableFuture.completedFuture(true) })
+        fun childAlive() = ProcessHandle.of(File(home, "peer.pid").readText().toLong()).orElse(null)?.isAlive == true
+        try {
+            val failure = runCatching { runtime.initialize() }.exceptionOrNull()
+            check(failure?.message == "INIT_REJECTED" && !runtime.isReady)
+            check(!childAlive()) { "ACP child survived failed handshake" }
+            runtime.initialize()
+            check(runtime.isReady && childAlive())
+            fun prompt(action: String, mode: String = "ask"): CompletableFuture<RuntimeReply> {
+                val input = ComposerInput.text(action)
+                return CompletableFuture.supplyAsync {
+                    runtime.runPrompt("thread", "sid", action, AcpPrompt(input, input, emptyList()), mode)
+                }
+            }
+            // The local launcher has no native actions. Only the phone bridge can authorize tools.
+            for (mode in listOf("readOnly", "ask", "full")) {
+                check(prompt("permission", mode).get(3, TimeUnit.SECONDS).text == "cancelled") { "unexpected grant in $mode" }
+            }
+            check(cards == 0)
+            for (action in listOf("wait", "drop-stop", "ignore-stop")) {
+                if (!runtime.isReady) runtime.initialize()
+                events.clear()
+                controls.add { runtime.cancel("thread", "sid", action) }
+                val result = prompt(action).get(9, TimeUnit.SECONDS)
+                check(result.outcome == TurnOutcome.STOPPED)
+                val end = events.single { it.getString("method") == "turn/completed" }
+                check(end.getJSONObject("params").getJSONObject("turn").getString("status") == "interrupted")
+                if (action != "wait") check(!runtime.isReady && !childAlive())
+            }
+            runtime.initialize()
+            check(runCatching { prompt("disconnect").get(3, TimeUnit.SECONDS) }.exceptionOrNull()?.cause is java.io.IOException)
+            check(events.last().getJSONObject("params").getJSONObject("turn").getString("status") == "failed")
+            runtime.close()
+            check(!childAlive()) { "ACP child survived close after retry" }
+        } finally {
+            runtime.close()
+            home.deleteRecursively()
+        }
+    }
+
+    private fun testOpenCodeThreadSwitch() {
+        // A bundled launch retires the entire attachment, even on the same thread.
+        val local = RuntimeProfile("acp:opencode", "OpenCode", RuntimeProfile.TRANSPORT_ACP_STDIO,
+            command = "/data/local/agentos/bin/opencode", args = listOf("acp"), useMagpie = true)
+        val bundled = AcpAgentRuntime(local, "", RuntimeEvents { })
+        TakuMcpBridge(listenPort = 0).use { bridge ->
+            val binding = bridge.mintToken("a", "turn", local.id)
+            bundled.attached["a"] = AcpAgentRuntime.Attachment("session-a", binding)
+            RuntimeManager.releaseAttachment(bundled, bridge, binding)
+            check(bundled.attached.isEmpty())
+        }
+
+        // Exercise the new transport and session/load protocol with a loopback peer.
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 3000
+            val profile = RuntimeProfile("acp:opencode", "OpenCode", RuntimeProfile.TRANSPORT_ACP_TCP,
+                endpoint = "127.0.0.1:${server.localPort}", useMagpie = true)
+            val bridge = TakuMcpBridge()
+            try {
+                bridge.ensureStarted()
+                val saved = mutableMapOf<String, String>()
+                val retired = mutableSetOf<String>()
+                val ping = JSONObject().put("jsonrpc", "2.0").put("id", 1).put("method", "ping")
+                for ((index, thread) in listOf("a", "b", "a", "a").withIndex()) {
+                    val runtime = AcpAgentRuntime(profile, "", RuntimeEvents { })
+                    try {
+                        val init = CompletableFuture.runAsync { runtime.initialize() }
+                        server.accept().use { socket ->
+                            socket.soTimeout = 3000
+                            val reader = socket.getInputStream().bufferedReader()
+                            val writer = socket.getOutputStream().bufferedWriter()
+                            fun reply(request: JSONObject, result: JSONObject) {
+                                writer.write(JSONObject().put("id", request.getInt("id")).put("result", result).toString())
+                                writer.newLine()
+                                writer.flush()
+                            }
+                            val handshake = JSONObject(reader.readLine())
+                            check(handshake.getString("method") == "initialize")
+                            reply(handshake, JSONObject().put("agentCapabilities", JSONObject().put("loadSession", true)))
+                            init.get(3, TimeUnit.SECONDS)
+                            val existing = saved[thread].orEmpty()
+                            val attached = CompletableFuture.supplyAsync {
+                                RuntimeManager.attach(runtime, bridge, thread, "turn-$index", existing) {
+                                    check(existing.isEmpty())
+                                    saved[thread] = it
+                                }
+                            }
+                            val request = JSONObject(reader.readLine())
+                            val params = request.getJSONObject("params")
+                            if (index < 2) {
+                                check(request.getString("method") == "session/new")
+                                reply(request, JSONObject().put("sessionId", "session-$thread"))
+                            } else {
+                                check(request.getString("method") == "session/load")
+                                check(params.getString("sessionId") == saved.getValue("a"))
+                                reply(request, JSONObject())
+                            }
+                            val session = attached.get(3, TimeUnit.SECONDS)
+                            val serverInfo = params.getJSONArray("mcpServers").getJSONObject(0)
+                            val auth = serverInfo.getJSONArray("headers").getJSONObject(0).getString("value")
+                            check(auth == "Bearer ${session.binding}" && session.session == "session-$thread")
+                            val url = URL(serverInfo.getString("url"))
+                            for (old in retired) check(postJson(url, old, ping).first == 401)
+                            check(postJson(url, auth, ping).first == 200)
+                            RuntimeManager.releaseAttachment(runtime, bridge, session.binding)
+                            runtime.close() // simulate a disconnected transport before the next turn
+                            check(!runtime.isReady && reader.readLine() == null)
+                            check(retired.add(auth))
+                            for (old in retired) check(postJson(url, old, ping).first == 401)
+                        }
+                    } finally {
+                        runtime.close()
+                    }
+                }
+                check(saved == mapOf("a" to "session-a", "b" to "session-b"))
+            } finally {
+                bridge.close()
+            }
+        }
+    }
+
+    // Advance the broker's clock between control polls. No real network outage or minute-long wait.
+    private fun testFirstProgress(id: String, magpie: Boolean) {
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 3000
+            val profile = RuntimeProfile(id, "Mock ACP", RuntimeProfile.TRANSPORT_ACP_TCP,
+                endpoint = "127.0.0.1:${server.localPort}", useMagpie = magpie)
+            val controls = ConcurrentLinkedQueue<() -> Unit>()
+            val approval = CompletableFuture<Boolean>()
+            val events = CopyOnWriteArrayList<JSONObject>()
+            var clock = 0L // Only accessed on the prompt thread.
+            val runtime = AcpAgentRuntime(profile, "", RuntimeEvents { events.add(it) },
+                serviceControls = { controls.poll()?.invoke() }, promptClockNanos = { clock },
+                permissionHandler = { _, _, _, _ -> approval })
+            try {
+                val init = CompletableFuture.runAsync { runtime.initialize() }
+                server.accept().use { socket ->
+                    socket.soTimeout = 3000
+                    val reader = socket.getInputStream().bufferedReader()
+                    val writer = socket.getOutputStream().bufferedWriter()
+                    fun read() = JSONObject(reader.readLine())
+                    fun send(msg: JSONObject) {
+                        writer.write(msg.toString() + "\n")
+                        writer.flush()
+                    }
+                    fun reply(request: JSONObject) = send(JSONObject().put("id", request.getInt("id"))
+                        .put("result", JSONObject().put("stopReason", "end_turn")))
+                    reply(read())
+                    init.get(3, TimeUnit.SECONDS)
+                    val guarded = RuntimeRegistry.isOpenCode(id) && magpie
+                    // Stop must close an open tool for every runtime, not only OpenCode.
+                    val cases = if (guarded) listOf("text", "thought", "tool", "approve", "cancel", "silent") else listOf("cancel", "silent")
+                    for (case in cases) {
+                        val input = ComposerInput.text(case)
+                        val result = CompletableFuture.supplyAsync {
+                            runtime.runPrompt("thread", "sid", case, AcpPrompt(input, input, emptyList()), "ask")
+                        }
+                        val request = read()
+                        val params = JSONObject().put("sessionId", "sid")
+                        when (case) {
+                            "approve" -> send(JSONObject().put("id", 80).put("method", "session/request_permission")
+                                .put("params", params.put("options", JSONArray().put(JSONObject()
+                                    .put("kind", "allow_once").put("optionId", "once")))))
+                            "cancel" -> {
+                                val pending = JSONObject().put("sessionUpdate", "tool_call").put("toolCallId", "waiting")
+                                    .put("title", "request_apps")
+                                send(JSONObject().put("method", "session/update").put("params", params.put("update", pending)))
+                                send(JSONObject().put("id", 78).put("method", "test/barrier"))
+                                check(read().getInt("id") == 78)
+                                runtime.cancel("thread", "sid", case)
+                                check(read().getString("method") == "session/cancel")
+                            }
+                            else -> {
+                                val update = when (case) {
+                                    "text" -> JSONObject().put("sessionUpdate", "agent_message_chunk").put("text", "Hello")
+                                    "thought" -> JSONObject().put("sessionUpdate", "agent_thought_chunk").put("text", "Thinking")
+                                    "tool" -> JSONObject().put("sessionUpdate", "tool_call").put("toolCallId", "tool1")
+                                    else -> JSONObject().put("sessionUpdate", "agent_message_chunk").put("text", "")
+                                }
+                                send(JSONObject().put("method", "session/update").put("params", params.put("update", update)))
+                            }
+                        }
+                        if (case == "tool") {
+                            val tool = JSONObject().put("sessionUpdate", "tool_call_update")
+                                .put("toolCallId", "tool1").put("status", "completed")
+                            repeat(2) {
+                                send(JSONObject().put("method", "session/update").put("params", params.put("update", tool)))
+                            }
+                            val late = JSONObject().put("sessionId", "sid").put("toolCall", tool)
+                                .put("options", JSONArray().put(JSONObject().put("kind", "allow_once").put("optionId", "once")))
+                            send(JSONObject().put("id", 79).put("method", "session/request_permission").put("params", late))
+                            check(read().getJSONObject("result").getJSONObject("outcome").getString("outcome") == "cancelled")
+                            check(events.count { it.getString("method") == "item/completed" &&
+                                it.getJSONObject("params").getJSONObject("item").getString("id") == "tool1" } == 1)
+                        }
+                        // A reply to this unsupported request proves the reader processed all preceding frames.
+                        send(JSONObject().put("id", 81).put("method", "test/barrier"))
+                        check(read().getInt("id") == 81)
+                        val polled = CompletableFuture<Unit>()
+                        controls.add { clock += TimeUnit.SECONDS.toNanos(60) }
+                        controls.add { polled.complete(Unit) }
+                        if (guarded && case == "silent") {
+                            val error = runCatching { result.get(3, TimeUnit.SECONDS) }.exceptionOrNull()
+                            check(error?.cause?.cause is TimeoutException && !runtime.isReady)
+                            check(events.last().getJSONObject("params").getJSONObject("turn").getString("status") == "failed")
+                            break
+                        }
+                        polled.get(3, TimeUnit.SECONDS)
+                        check(!result.isDone)
+                        if (case == "approve") {
+                            approval.complete(true)
+                            check(read().getJSONObject("result").getJSONObject("outcome").getString("optionId") == "once")
+                        }
+                        reply(request)
+                        val outcome = result.get(3, TimeUnit.SECONDS).outcome
+                        check(outcome == if (case == "cancel") TurnOutcome.STOPPED else TurnOutcome.DONE)
+                        if (case == "cancel") {
+                            val stopped = events.filter { it.getString("method") == "item/completed" }
+                                .map { it.getJSONObject("params").getJSONObject("item") }.single { it.getString("id") == "waiting" }
+                            check(stopped.getString("tool") == "request_apps" && stopped.getString("status") == "interrupted")
+                            check(events.last().getString("method") == "turn/completed")
+                        }
+                    }
+                }
+            } finally {
+                runtime.close()
+            }
+        }
+    }
+
     private fun postJson(url: URL, auth: String?, body: JSONObject): Pair<Int, String> {
         val conn = url.openConnection() as HttpURLConnection
         conn.requestMethod = "POST"
         conn.doOutput = true
         conn.setRequestProperty("Content-Type", "application/json")
+        conn.setRequestProperty("Accept", "application/json, text/event-stream")
         if (auth != null) conn.setRequestProperty("Authorization", auth)
         conn.outputStream.use { it.write(body.toString().toByteArray(StandardCharsets.UTF_8)) }
         val code = conn.responseCode

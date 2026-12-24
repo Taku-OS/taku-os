@@ -1,0 +1,31 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="taku_fp_touch_title">Touchez le capteur</string>
+    <string name="taku_fp_touch_body">Posez votre doigt sur le capteur.</string>
+    <string name="taku_fp_begin">Touchez pour commencer</string>
+    <string name="taku_fp_lift_title">Levez le doigt et reposez-le</string>
+    <string name="taku_fp_lift_body">Touchez à nouveau le capteur avec une autre partie du doigt.</string>
+    <string name="taku_fp_adjust_title">C’est presque fini</string>
+    <string name="taku_fp_adjust_body">Déplacez légèrement le doigt pour enregistrer les bords de l’empreinte.</string>
+    <string name="taku_fp_count">%1$d sur %2$d</string>
+
+    <string name="taku_fp_added_title">Empreinte ajoutée</string>
+    <string name="taku_fp_added_body">Vous pouvez maintenant déverrouiller votre téléphone avec votre empreinte digitale.</string>
+    <string name="taku_fp_ready_body">Votre empreinte est prête.</string>
+
+    <string name="taku_fp_find_title">Repérez le capteur</string>
+    <string name="taku_fp_find_rear">Repérez le capteur d’empreintes au dos de votre téléphone.</string>
+    <string name="taku_fp_find_display">Le capteur d’empreintes se trouve sous l’écran du téléphone.</string>
+    <string name="taku_fp_find_side">Repérez le capteur d’empreintes sur le côté de votre téléphone.</string>
+
+    <string name="taku_fp_help_title">Touchez à nouveau le capteur</string>
+    <string name="taku_fp_help_body">Ne bougez pas le doigt tant que le téléphone n’a pas fini de lire votre empreinte.</string>
+    <string name="taku_fp_error_title">Capteur indisponible</string>
+    <string name="taku_fp_error_body">Utilisez le verrouillage de l’écran pour le moment. Vous pourrez réessayer d’ajouter une empreinte dans les paramètres.</string>
+
+    <string name="taku_fp_continue">Continuer</string>
+    <string name="taku_fp_later">Plus tard</string>
+    <string name="taku_fp_another">En ajouter une autre</string>
+    <string name="taku_fp_retry">Réessayer</string>
+    <string name="taku_fp_back">Retour</string>
+</resources>

@@ -45,6 +45,8 @@ internal class PanelLaunch(
 
   fun path(): LaunchRoute.Path? = route.path()
 
+  fun generation(): Long = route.generation()
+
   /** True while [pending] is still the route whose answer may be published. */
   fun current(pending: Resolution): Boolean = route.current(pending.generation)
 
@@ -54,6 +56,25 @@ internal class PanelLaunch(
     route.clear()
     resolution?.answer?.complete(LaunchAnswer.Superseded)
     resolution = null
+  }
+
+  /**
+   * Leaves the route of generation [since] for [next], the conversation chosen in the chat (null while it
+   * has no thread), and spends the Panel launch left behind. Returns the new generation, or null, with the
+   * route untouched, when an intent arrived after [since]: that newer route is the one to open.
+   */
+  fun leave(since: Long, next: LaunchRoute.Path?): Long? {
+    val launchId = synchronized(lock) {
+      if (route.generation() != since) return null
+      route.path()?.takeIf { it.panelId != null }?.launchId
+    }
+    // Saved outside the lock: the main thread takes it to record each new intent.
+    launchId?.let(persistConsumption)
+    return synchronized(lock) {
+      if (route.generation() != since) return null
+      if (next == null) clear() else install(next, null, refresh = true)
+      route.generation()
+    }
   }
 
   /** Persist before releasing the pending receipt, including when a newer route is already open. */

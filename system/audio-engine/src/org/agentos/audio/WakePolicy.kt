@@ -306,6 +306,7 @@ internal data class WakeStatus(val state: String, val blockedReason: String?) {
  * [stopped]/[paused] the user's Stop (until reboot or re-enable) and Pause; [permission] microphone
  * and notification permission; [models] the VAD and keyword models; [voiceEnabled] System AI and the
  * Taku Audio voice switch; [armed] the engine runs as the listening foreground service in this boot.
+ * [setupReady] requires provisioning and the user's first unlock in this boot, independently of the keyguard.
  * The rest are yields: an engine session, a phone or VoIP call, another app recording, the keyguard.
  */
 internal data class WakeConditions(
@@ -314,11 +315,15 @@ internal data class WakeConditions(
     val permission: Boolean = true, val models: Boolean = true, val voiceEnabled: Boolean = true,
     val armed: Boolean = false,
     val session: Boolean = false, val call: Boolean = false, val recording: Boolean = false, val locked: Boolean = false,
+    val setupReady: Boolean,
 )
 
 internal object WakePolicy {
+    fun setupReady(provisioned: Int, userComplete: Int, unlocked: Boolean): Boolean =
+        provisioned == 1 && userComplete == 1 && unlocked
+
     fun status(c: WakeConditions): WakeStatus = when {
-        !c.enabled -> WakeStatus(WakeStatus.OFF, null)
+        !c.enabled || !c.setupReady -> WakeStatus(WakeStatus.OFF, null)
         c.stopped -> WakeStatus(WakeStatus.STOPPED, null)
         c.paused -> WakeStatus(WakeStatus.PAUSED, null)
         !c.permission -> WakeStatus(WakeStatus.BLOCKED, "permission")
@@ -335,10 +340,10 @@ internal object WakePolicy {
     }
 
     /** `ENSURE_WAKE`: become the listening foreground service. Anything else stops at once. */
-    fun arm(c: WakeConditions): Boolean = c.enabled && !c.stopped && !c.paused && c.permission && c.models && c.voiceEnabled
+    fun arm(c: WakeConditions): Boolean = c.setupReady && c.enabled && !c.stopped && !c.paused && c.permission && c.models && c.voiceEnabled
 
     /** An armed service keeps running (its notification offers Resume) unless one of these ended it. */
-    fun keep(c: WakeConditions): Boolean = c.enabled && !c.stopped && c.permission && c.models
+    fun keep(c: WakeConditions): Boolean = c.setupReady && c.enabled && !c.stopped && c.permission && c.models
 
     /** The microphone is open for keyword spotting only in this state. */
     fun capture(c: WakeConditions): Boolean = c.armed && status(c).state == WakeStatus.LISTENING

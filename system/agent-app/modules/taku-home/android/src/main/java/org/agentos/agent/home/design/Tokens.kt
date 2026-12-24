@@ -125,7 +125,7 @@ data class TakuColors(
   val islandActionText: Color,
   /** Island brand action: Main/Brand fill, Main/Foreground label (onboarding "Set up Taku"). */
   val islandBrand: Color,
-  /** Disabled island action: Surface/50 fill, Surface/400 label. */
+  /** Disabled island action: Surface/50 fill, Surface/500 label. */
   val islandActionDisabled: Color,
   val islandActionDisabledText: Color,
   /** Island read-only well: the onboarding link, code and key rows (Surface/50). */
@@ -137,6 +137,14 @@ data class TakuColors(
   /** Screen-edge "Taku is working" glows: bottom, left, right, top. */
   val workingGlow: List<Color>,
 ) {
+  /** Setup v0.6 panel over 24 dp blurred Feed content in either theme. */
+  val onboardingPanel = TakuPalette.content900
+  val onboardingAction = TakuPalette.canvas
+  val connectingPanel = Color(0xFF101114)
+  val connectingEyes = Color(0xFFFCF9EE)
+  val connectingTrack = Color(0xFF3F4044)
+  val connectingIndicator = Color(0xFFFF602A)
+  val onboardingHint = if (isDark) textSecondary else Color(0xFF353940)
   val accentDestructive: Color get() = if (isDark) TakuPalette.destructiveDark else TakuPalette.destructive
 
   companion object {
@@ -157,7 +165,7 @@ data class TakuColors(
         islandInk = surfaceDefault, islandChip = surface200, islandChipText = surface900,
         islandTextStrong = surface900, islandField = surface200, islandPlaceholder = surface500,
         islandAction = surfaceDefault, islandActionText = foreground, islandBrand = brand,
-        islandActionDisabled = surface50, islandActionDisabledText = surface400,
+        islandActionDisabled = surface50, islandActionDisabledText = surface500,
         islandWell = surface50, islandProgress = surfaceSecondary,
         voiceAurora = listOf(auroraYellow, auroraBlue, auroraRed, auroraGreen),
         workingGlow = listOf(glowGreen, glowSky, glowOrange, glowIndigo),
@@ -181,7 +189,7 @@ data class TakuColors(
         islandInk = surfaceDefault, islandChip = surface200, islandChipText = surface900,
         islandTextStrong = surface900, islandField = surface200, islandPlaceholder = surface500,
         islandAction = surfaceDefault, islandActionText = foreground, islandBrand = brand,
-        islandActionDisabled = surface50, islandActionDisabledText = surface400,
+        islandActionDisabled = surface50, islandActionDisabledText = surface500,
         islandWell = surface50, islandProgress = surfaceSecondary,
         voiceAurora = listOf(auroraYellow, auroraBlue, auroraRed, auroraGreen),
         workingGlow = listOf(glowGreen, glowSky, glowOrange, glowIndigo),

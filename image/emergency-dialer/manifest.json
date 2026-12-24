@@ -1,0 +1,21 @@
+{
+  "schema": "taku.emergency-dialer/1",
+  "repository": "packages/services/Telephony",
+  "revision": "ba9e999ccc7b9d710ec8e887d201688e99521684",
+  "patchSha256": "b55bf1d4d7f200b44b0ac255c42c0ece40dc967c20cc7f28ee461240d72f5d6e",
+  "files": [
+    {
+      "path": "src/com/android/phone/EmergencyDialer.java",
+      "beforeSha256": "0622a4321b46f73f4b538e328dc17b181e5d521cc4803414f5845ff3b4c8312c",
+      "afterSha256": "29bd13c5bc195f3f16f786d97178ecf769745f6d69f686c69969ab84b1e16b24"
+    }
+  ],
+  "additions": {
+    "res/drawable-nodpi/taku_emergency_sky.png": "14975f2f9aa44841c4766850bf22f4140436c25a22b7e31dcea2cb18e8ad617d",
+    "res/drawable/taku_emergency_back.xml": "c774a56b151fa48d1566a44bfdc31441e9b20c8f35c05b169cccc175b10eb64e",
+    "res/font/taku_emergency_medium.ttf": "bb9e176e81d3e1e38c0de464f523c4c42aae15b48b5437437ffd514bb0b03ea4",
+    "res/font/taku_emergency_regular.ttf": "0a4cb26adfce0ba2d7a9fb9f1458f03bddef3e4dc915e7c5b7982a9c879cb095",
+    "res/font/taku_emergency_space.ttf": "3da1d59fcfe5b66b0c6b41c437c564b6cdd110abdff5471e85e487aee336975a",
+    "src/com/android/phone/TakuEmergencyStyle.java": "2b7dd6e81f9abfda8de6fe41b5f69cbb8b82325ffdbacd634979f5fe09c8374f"
+  }
+}

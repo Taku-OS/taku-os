@@ -1,66 +1,56 @@
 package org.agentos.shopping;
-
 import android.content.Context;
-import org.agentos.proactivity.api.*;
+import android.os.Handler;
 import org.json.JSONObject;
 
 public final class ReminderAcceptanceTest {
-    private static int checks;
-    private static void check(boolean value,String reason){checks++;if(!value)throw new AssertionError(reason);}
-    public static void main(String[] args)throws Exception{
-        int[] revoked = {0}, errors = {0}, rejected = {0};
-        ReminderConnection connection=new ReminderConnection(new Context(),true,new ReminderConnection.Listener(){
-            public void state(boolean allowed,String status){}
-            public void authorizationRevoked(){revoked[0]++;}
+    static int checks;
+    static void check(boolean value,String reason){checks++;if(!value)throw new AssertionError(reason);}
+    public static void main(String[] args)throws Exception {
+        Context context=new Context();
+        boolean[] granted={false},eligible={true},providerAvailable={true}; long[] revision={1}; int[] accepted={0},rejected={0},revoked={0},published={0};
+        context.resolver.answer=fields->{
+            if(!providerAvailable[0])throw new IllegalStateException("provider disconnected");
+            if("status".equals(fields.optString("operation")))return new JSONObject().put("allowed",granted[0]).put("eligible",eligible[0])
+                .put("bindingId","bnd_1").put("revision",revision[0]).put("code","not_authorized");
+            if(!granted[0])throw new IllegalStateException("revoked");
+            if("choice".equals(fields.optString("operation")))return new JSONObject().put("promptType","choice").put("actionId",fields.getString("actionId"));
+            return new JSONObject(fields.toString()).put("token","server-token");
+        };
+        ReminderConnection c=new ReminderConnection(context,true,new ReminderConnection.Listener(){
+            public void state(boolean a,String s){}
             public void eventRejected(){rejected[0]++;}
-            public void event(String type,JSONObject result){if(type.equals("error"))errors[0]++;}
+            public void authorizationRevoked(){revoked[0]++;}
+            public void event(String type,JSONObject receipt){if(type.equals("accepted"))accepted[0]++;if(type.equals("published"))published[0]++;}
         });
-        connection.connect();
-        ProactivityClient serviceClient=ProactivityClient.latest;
-        ObserverSpec spec=serviceClient.registered;
-        check(serviceClient.subscribed,"service owns reminder callbacks");
-        ReminderConnection setup=new ReminderConnection(new Context(),false,(allowed,status)->{});
-        setup.connect();
-        check(!ProactivityClient.latest.subscribed,"settings register without taking ownership of reminder callbacks");
-        setup.close();
-        serviceClient.receive(new JSONObject().put("ok",true).put("type","register").put("requestId","request").put("result",
-            new JSONObject().put("approved",true).put("enabled",true).put("activeRevision",1).put("pendingRevision",0)));
-        check(connection.allowed && !connection.notificationProgress && "ready".equals(connection.stateCode),"old hosts keep their optional transport");
-        serviceClient.receive(new JSONObject().put("ok",true).put("type","inspect").put("result",
-            new JSONObject().put("approved",true).put("enabled",true).put("activeRevision",1).put("pendingRevision",0).put("presentation","island_v2")));
-        check(connection.allowed && connection.notificationProgress,"the v2 flow needs observer progress notifications");
-        for(String error:new String[]{"notifications_disabled","channel_disabled"}){
-            serviceClient.receive(new JSONObject().put("ok",true).put("type","policy_changed").put("result",
-                new JSONObject().put("approved",true).put("enabled",true).put("activeRevision",1).put("pendingRevision",0).put("presentationError",error)));
-            check(!connection.allowed && connection.displayBlocked() && error.equals(connection.stateCode) && revoked[0]==0,"block automatic classification without revoking approval");
-        }
-        serviceClient.receive(new JSONObject().put("ok",true).put("type","inspect").put("result",
-            new JSONObject().put("approved",true).put("enabled",true).put("activeRevision",1).put("pendingRevision",0)));
-        check(connection.allowed && !connection.displayBlocked() && "ready".equals(connection.stateCode),"fresh policy allows a new visit");
-        connection.emit("sample", 1);
-        serviceClient.receive(new JSONObject().put("ok",false).put("code","rate_limited"));
-        check(connection.allowed && rejected[0]==1 && revoked[0]==0,"rate limit rejects the event but preserves approval");
-        connection.emit("sample", 1);
-        serviceClient.receive(new JSONObject().put("ok",false).put("type","event").put("requestId","event").put("code","invalid_or_unavailable"));
-        check(connection.allowed && rejected[0]==2 && revoked[0]==0,"event rejection clears the request without revoking approval");
-        serviceClient.receive(new JSONObject().put("ok",false).put("type","error").put("result",
-            new JSONObject().put("observerId",ReminderConnection.ID)));
-        check(connection.allowed && errors[0]==1 && revoked[0]==0,"display error reaches the listener without revoking approval");
-        serviceClient.receive(new JSONObject().put("ok",false).put("type","event").put("code","not_authorized"));
-        check(!connection.allowed && revoked[0]==1,"an explicit authorization failure revokes approval");
-        check(spec!=null && spec.prompt().equals(new PromptSpec("Try on","Not now")),"registration declares the actual two-button choice");
-        check(spec.summary().equals(ReminderConnection.CONSENT_SUMMARY) && spec.summary().contains("camera video"),"original billed video consent remains in the prompt");
-        check(ProactivityWire.spec(spec).getJSONObject("prompt").getString("acceptLabel").equals("Try on"),"main wire uses public PromptSpec");
-        check(ReminderConnection.isTryOnAcceptance(new JSONObject().put("promptType","choice").put("actionId","accept")),"only the choice accept marker authorizes direct preparation");
-        check(!ReminderConnection.isTryOnAcceptance(null),"missing receipt does not authorize");
-        check(!ReminderConnection.isTryOnAcceptance(new JSONObject().put("actionId","accept")),"legacy Viewed receipt needs a new confirmation tap");
-        check(!ReminderConnection.isTryOnAcceptance(new JSONObject().put("promptType","hint").put("actionId","accept")),"modern Viewed hint needs a new confirmation tap");
-        check(!ReminderConnection.isTryOnAcceptance(new JSONObject().put("promptType","choice").put("actionId","cancel")),"Not now cannot authorize");
-        check(!ReminderConnection.isTryOnAcceptance(new JSONObject().put("promptType","choice")),"choice publication alone cannot authorize");
-        check(!ReminderConnection.isTryOnAcceptance(new JSONObject().put("promptType",true).put("actionId","accept")),"prompt type is not coerced");
-        check(!ReminderConnection.isTryOnAcceptance(new JSONObject().put("promptType","choice").put("actionId",1)),"action ID is not coerced");
-        check(!ReminderConnection.isTryOnAcceptance(new JSONObject().put("promptType","choice").put("actionId","try_on")),"legacy action requires the isolated verified adapter");
-        connection.close();
-        System.out.println(checks+" reminder explicit-choice assertions passed (offline; no capture/model/device work)");
+        c.connect();Handler.next();check(!c.allowed,"no local authorization before bus grant");
+        granted[0]=true;refresh(c);check(c.allowed,"bus grant projected");
+        c.emit("shopping-test",7);Handler.next();check(published[0]==1 && LiveChoiceIsland.latest.visible,"owned invitation publication");
+        granted[0]=false;LiveChoiceIsland.latest.choose("accept");Handler.next();
+        check(accepted[0]==0&&rejected[0]==1,"choice rechecks authoritative bus even before next poll");
+        refresh(c);check(!c.allowed && revoked[0]==1,"revocation clears grant");
+        granted[0]=true;refresh(c);c.emit("shopping-next",8);Handler.next();
+        LiveChoiceIsland.latest.choose("accept");Handler.next();check(accepted[0]==1,"explicit accept callback");
+        eligible[0]=false;refresh(c);check(c.allowed&&revoked[0]==1,"accepted connection keeps polling during cooldown");
+        revision[0]++;refresh(c);check(revoked[0]==2,"grant revision changes invalidate retained sessions");
+        eligible[0]=true;refresh(c);c.emit("shopping-revoke",9);Handler.next();
+        LiveChoiceIsland.latest.choose("accept");Handler.next();check(accepted[0]==2,"accepted invitation stays connected");
+        granted[0]=false;refresh(c);check(!c.allowed&&revoked[0]==3,"accepted connection reports grant revoked during preparation");
+        granted[0]=true;refresh(c);c.emit("shopping-provider-loss",10);Handler.next();
+        LiveChoiceIsland.latest.choose("accept");Handler.next();check(accepted[0]==3,"accepted before provider loss");
+        providerAvailable[0]=false;refresh(c);check(!c.connected&&!c.allowed&&revoked[0]==4,"accepted connection reports provider loss");
+        providerAvailable[0]=true;refresh(c);
+        LiveChoiceIsland.block="channel_disabled";refresh(c);check(!c.allowed&&c.displayBlocked(),"channel off gates classification");
+        c.close();check(!LiveChoiceIsland.latest.visible,"close withdraws card");
+        check(ReminderConnection.CONSENT_SUMMARY.contains("camera video")&&ReminderConnection.CONSENT_SUMMARY.contains("Billed"),"billed video consent retained");
+        check(ReminderConnection.isTryOnAcceptance(new JSONObject().put("promptType","choice").put("actionId","accept")),"only explicit choice accepted");
+        for(JSONObject receipt:new JSONObject[]{null,new JSONObject().put("actionId","accept"),new JSONObject().put("promptType","hint").put("actionId","accept"),
+            new JSONObject().put("promptType","choice").put("actionId","cancel"),new JSONObject().put("promptType","choice"),
+            new JSONObject().put("promptType",true).put("actionId","accept"),new JSONObject().put("promptType","choice").put("actionId",1),
+            new JSONObject().put("promptType","choice").put("actionId","try_on")})check(!ReminderConnection.isTryOnAcceptance(receipt),"invalid or legacy choice refused");
+        System.out.println(checks+" mainline reminder assertions passed");
+    }
+    static void refresh(ReminderConnection c)throws Exception {
+        var method=ReminderConnection.class.getDeclaredMethod("refresh");method.setAccessible(true);method.invoke(c);Handler.next();
     }
 }

@@ -11,5 +11,5 @@ tests=system/assistant/tests/dining-ride/org/agentos/assistant
 "$JDK/bin/javac" --release 17 -cp "$task_json" -d "$task_out/classes" \
   "$main"/DiningFeedDispatch.java "$main"/DiningBookingCalendarPolicy.java "$main"/DiningPollReceiptTarget.java "$main"/DiningBookingRidePolicy.java \
   "$main"/DiningPollBookingFlow.java "$main"/DiningPollBookingCodec.java "$main"/DiningRestaurantIdentity.java \
-  "$main"/DiningRideInputState.java "$main"/DiningRidePlan.java "$main"/DiningRidePreparationHistory.java "$tests"/DiningRidePolicyTest.java
+  "$main"/DiningRideInputForm.java "$main"/DiningRideInputState.java "$main"/DiningRidePlan.java "$main"/DiningRidePreparationHistory.java "$tests"/DiningRidePolicyTest.java
 "$JDK/bin/java" -cp "$task_out/classes:$task_json" org.agentos.assistant.DiningRidePolicyTest

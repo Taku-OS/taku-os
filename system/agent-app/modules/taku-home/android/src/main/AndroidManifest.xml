@@ -18,6 +18,7 @@
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
   <permission android:name="org.agentos.permission.BIND_ISLAND_CONTENT" android:protectionLevel="signature" />
   <queries>
+    <package android:name="com.google.android.gms" />
     <provider android:authorities="org.taku.musicwidgets.control" />
     <package android:name="com.whatsapp" />
     <package android:name="org.lineageos.aperture" />
@@ -60,7 +61,7 @@
     <service android:name="org.agentos.agent.home.island.IslandPublisherService"
       android:exported="true" android:permission="org.agentos.permission.BIND_ISLAND_CONTENT" />
     <activity android:name="org.agentos.agent.home.island.LiveOpenActivity" android:exported="false"
-      android:theme="@android:style/Theme.Translucent.NoTitleBar"
+      android:theme="@style/Theme.TakuAssistantOverlay"
       android:excludeFromRecents="true" android:taskAffinity="org.agentos.agent.liveopen" />
     <receiver android:name="org.agentos.agent.home.island.IslandActionReceiver" android:exported="false" />
     <service android:name="org.agentos.agent.home.assistant.SystemAssistantService"

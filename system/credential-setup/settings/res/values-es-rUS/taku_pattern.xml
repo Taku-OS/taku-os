@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="taku_pattern_size">Tamaño del patrón</string>
+    <string name="taku_pattern_size_hint">Elige una cuadrícula. Usa al menos cuatro puntos para el patrón.</string>
+    <string name="taku_pattern_choose">Elige un patrón</string>
+    <string name="taku_pattern_grid_hint">Une al menos cuatro puntos en la cuadrícula de %1$d × %1$d.</string>
+    <string name="taku_pattern_drawing">Sigue dibujando</string>
+    <string name="taku_pattern_draw_hint">Une al menos cuatro puntos diferentes.</string>
+    <string name="taku_pattern_short">Prueba un patrón más largo</string>
+    <string name="taku_pattern_short_hint">Usa al menos cuatro puntos. Levanta el dedo y vuelve a intentarlo.</string>
+    <string name="taku_pattern_recorded">Patrón registrado</string>
+    <string name="taku_pattern_recorded_hint">Recuerda este patrón. Lo necesitarás para desbloquear el teléfono.</string>
+    <string name="taku_pattern_confirm_title">Confirma el patrón</string>
+    <string name="taku_pattern_confirm_hint">Vuelve a dibujar el mismo patrón.</string>
+    <string name="taku_pattern_mismatch">Los patrones no coinciden</string>
+    <string name="taku_pattern_mismatch_hint">Intenta dibujar el patrón otra vez.</string>
+    <string name="taku_pattern_retry">Reintentar</string>
+    <string name="taku_pattern_continue">Continuar</string>
+    <string name="taku_pattern_confirm">Confirmar</string>
+</resources>

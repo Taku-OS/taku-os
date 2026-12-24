@@ -1,0 +1,44 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="security_data">App e dati</string>
+    <string name="security_restore_hint">Ripristina un backup di Seedvault o configura il telefono come nuovo.</string>
+    <string name="security_restore">Ripristina un backup</string>
+    <string name="security_new">Configura come nuovo</string>
+    <string name="security_restore_unavailable">Il ripristino con Seedvault non è disponibile su questo telefono. Puoi configurarlo come nuovo.</string>
+    <string name="security_restore_return">Hai chiuso Seedvault. Riprova o continua senza ripristinare il backup.</string>
+
+    <string name="security_protect">Proteggi il telefono</string>
+    <string name="security_lock_hint">Scegli un blocco schermo. Android ti chiederà di inserirlo e confermarlo.</string>
+    <string name="security_pin">PIN</string>
+    <string name="security_pin_hint">Almeno quattro cifre</string>
+    <string name="security_pattern">Sequenza</string>
+    <string name="security_pattern_hint">Collega almeno quattro punti</string>
+    <string name="security_password">Password</string>
+    <string name="security_password_hint">Lettere e numeri</string>
+    <string name="security_later">Configura più tardi</string>
+    <string name="security_skip_lock">Saltare il blocco schermo?</string>
+    <string name="security_skip_warning">Chiunque potrà accedere al telefono. Per sbloccarlo con l’impronta o il volto serve un blocco schermo.</string>
+    <string name="security_lock_unavailable">Impossibile aprire le impostazioni di blocco schermo. Riprova più tardi.</string>
+    <string name="security_lock_incomplete">Blocco schermo non impostato. Scegline uno per riprovare.</string>
+    <string name="security_locked">Blocco schermo impostato</string>
+    <string name="security_locked_hint">Usa il blocco schermo attuale per sbloccare questo telefono.</string>
+    <string name="security_lock_required">L’amministratore richiede un blocco schermo.</string>
+    <string name="security_no_biometrics">Blocco schermo impostato. Lo sblocco biometrico non è disponibile.</string>
+
+    <string name="security_fingerprint">Sblocco con impronta</string>
+    <string name="security_face">Sblocco con il volto</string>
+    <string name="security_biometric">Sblocco biometrico</string>
+    <string name="security_enrollment_hint">Conferma il blocco schermo, poi segui le istruzioni nelle impostazioni di Android.</string>
+    <string name="security_fingerprint_local">L’impronta rimane sul dispositivo.</string>
+    <string name="security_fingerprint_privacy">Chi ha un’impronta corrispondente potrebbe sbloccare il telefono. Puoi eliminare le impronte nelle impostazioni.</string>
+    <string name="security_biometric_privacy">I dati biometrici rimangono sul dispositivo. Qualcuno con tratti simili potrebbe sbloccarlo. Puoi eliminare questi dati nelle impostazioni.</string>
+    <string name="security_agree">Accetto</string>
+    <string name="security_no_thanks">No, grazie</string>
+    <string name="security_fingerprint_added">Impronta aggiunta</string>
+    <string name="security_face_added">Volto aggiunto</string>
+    <string name="security_biometric_ready">Sblocco biometrico pronto</string>
+    <string name="security_ready_hint">Puoi cambiare le opzioni di sblocco nelle impostazioni.</string>
+    <string name="security_another">Aggiungi un’altra impronta</string>
+    <string name="security_enrollment_unavailable">Configurazione biometrica non disponibile. Riprova in seguito nelle impostazioni.</string>
+    <string name="security_enrollment_incomplete">Impossibile confermare la registrazione. Riprova o usa il blocco schermo.</string>
+</resources>

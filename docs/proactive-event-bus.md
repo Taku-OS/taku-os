@@ -2,7 +2,7 @@
 
 The proactive event bus lets something that happens outside a conversation start or inform an agent turn in that conversation. It runs inside the task service (TaskBroker process), next to the single task queue and the Harness context it feeds, with its own one-second timer thread (the TaskBroker loop is blocked while a task runs). Source: [`system/assistant/broker/org/agentos/lab`](../system/assistant/broker/org/agentos/lab/ProactiveEventBus.java), first-party sources: [`ProactiveEventSources.java`](../system/assistant/broker/org/agentos/lab/ProactiveEventSources.java) (device transition debounce: [`DeviceContextGate.java`](../system/assistant/broker/org/agentos/lab/DeviceContextGate.java), one-time code rule: [`OneTimeCodeFilter.java`](../system/assistant/broker/org/agentos/lab/OneTimeCodeFilter.java)), tests: [`test-proactive-events-host.sh`](../system/assistant/test-proactive-events-host.sh).
 
-It complements the standalone [Proactivity app](../system/proactivity/README.md): Proactivity decides when a *screen hint* is useful and publishes it through Surfaces; the event bus decides when an *agent conversation* should hear about an event. Both keep execution behind the existing task queue and its confirmation gates.
+The standalone [Proactivity app](../system/proactivity/README.md) remains a legacy optional community-plugin host: Proactivity decides when a *screen hint* is useful and publishes it through Surfaces; the event bus decides when an *agent conversation* should hear about an event. Both keep execution behind the existing task queue and its confirmation gates.
 
 ## Rule one: the input side is mechanical
 
@@ -362,8 +362,8 @@ Taku Agent (`system/agent-app`) reaches the bus through the Assistant gateway's 
 
 | In the app | On the bus |
 | --- | --- |
-| **Settings → Proactivity** (`taku-agent://proactive-events`, optional `?source=calendar`): the five first-party sources and schedules, each on, paused or off, with its last event | `status`, `list`, `proposals`, `log {payloads:true}` |
-| A source's switch, first time | `set {threadId: TAKU's conversation, source, matchKey:"*"}`; the four private sources ask for an explicit grant first and are created with `authorization:"proposal"`, `permissionMode:"readOnly"`; `notification` as a `batch` of 5 minutes or 1 minute of silence |
+| **Settings → Proactivity** (`taku-agent://proactive-events`, optional `?source=calendar`): the first-party source rows (including LIVE try-on) and schedules, each on, paused or off, with its last event | `status`, `list`, `proposals`, `log {payloads:true}` |
+| A source's switch, first time | `set {threadId: TAKU's conversation, source, matchKey:"*"}`; private sources ask for an explicit grant first and are created with `authorization:"proposal"`, `permissionMode:"readOnly"`; `notification` as a `batch` of 5 minutes or 1 minute of silence |
 | A source's or a subscription's switch afterwards | `set {id, enabled, expectedRevision}` for each of its bindings (off drops their pending deliveries, as the bus defines) |
 | Before a wake: **Ask me** / **Run by itself**; in a wake: **Only read** / **Act after asking** | `authorize {id, authorization, permissionMode, expectedRevision}` |
 | Delivery: **Right away** / **Digest** / **Silent** | `set {id, cadence}`; going to a digest sends its two timers again, because the bus clears them when a binding leaves `batch` |
@@ -393,3 +393,29 @@ The task-service side of this is unchanged. What still needs an isolated emulato
 `album_photo` has its own persistent `album_photos` watermark, independent of the existing screenshot watermark. The first scan initializes to the current maximum ID without replaying history. Finished rows publish once; IS_PENDING holds the watermark for up to ten minutes, after which abandoned rows are skipped. Screenshot paths never also publish as album photos. The same USER_GRANT, producer identity, SensitiveAppPolicy, field clipping and seven-day dedupe rules apply. No image bytes or creative interpretation enter the bus.
 
 A user-authorized creative subscription uses `authorization:proposal`, `permissionMode:ask`. The owner supplies an estimated-credit label from an agreed template quote (or explicitly “estimate unavailable, analysis only”) and instructions to review relevance and invoke `taku-higgsfield` after confirmation. `ProactiveEventJobs` shows that label in the task's confirmation message and notification; it never extracts prices or intent from event payloads. Confirmation releases the normal task queue. The agent obtains a fresh quote and requires approval if cost/scope changes before any upload/purchase, then uses `save_video` for gallery delivery. This keeps Rule One intact: all relevance, creative decisions and pricing remain outside the bus.
+
+
+## LIVE try-on invitations
+
+`live_tryon` is a first-party, user-grant-only source, owned by `org.agentos.shopping`. `EventSourceProvider` derives that package from the calling UID, refuses ambiguous/shared UIDs and checks the platform/Assistant signature exactly as for Memory and Arrival. Payloads cannot choose their producer. Generic system publication and agent subscriptions/waits cannot bypass the source boundary.
+
+Settings → Proactivity → LIVE try-on (`taku-agent://proactive-events?source=live_tryon`) creates one global standing binding using `matchKey:"*"`, `cadence:"immediate"`, `authorization:"proposal"`, `permissionMode:"readOnly"`. The bus rejects automatic execution, batch/silent delivery, debounce timers and additional LIVE bindings. Enable/disable, deletion, revision checks and quiet hours are ordinary bus operations. Quiet-hour invitations are skipped rather than delayed. `events/status.liveTryOn` reports `allowed`, `eligible`, `bindingId`, `revision`, `code`, `cooldownMs` and `ttlMs` from the same store; `eligible` additionally checks the durable 60-second global cooldown.
+
+Unlike conversation proposals, this source delivers a short-lived local choice and never creates a TaskBroker job. The verified observer calls the event-source provider's `publish` method with `{source:"live_tryon",fields:{eventId:"shopping-<UUID>",pageRevision:7}}`. The bus stores only these two metadata fields in `events/log`, records a settled `surfaced` delivery, and returns a one-use invitation token bound to the grant ID/revision and a 60-second expiry. No image, room text, garment classification or camera data enters the bus. Duplicate IDs are rejected within the normal retention window. Publication consumes the cooldown even if Android subsequently refuses presentation.
+
+The observer owns the notification on `live_outfit_choices`: Try on / Not now, swipe-to-cancel, immutable one-shot callbacks, a secret lockscreen visibility and 60-second TTL. It checks app and channel availability before classification, publication and acceptance. Status is read asynchronously once per second with `fields:{operation:"status"}`; no local authorization preferences exist. On a tap it submits `fields:{operation:"choice",token:"…",actionId:"accept"|"cancel"}`. The bus revalidates the current grant, quiet hours, revision and expiry and atomically consumes the token. Only its explicit accept receipt enters the existing fresh-window, capture, admission and reference handoff checks. Turning off the grant or losing the provider cancels unfinished preparation; a changed revision invalidates retained sessions. Automatic image recognition remains subject to its separate `vision` consent and cooldown; enabling this source never authorizes billing by itself.
+
+Agent parity examples (unlocked owner profile, trusted open-access caller):
+
+```sh
+content call --uri content://org.agentos.assistant.open-access --method events/status
+content call --uri content://org.agentos.assistant.open-access --method events/set --arg '{"threadId":"<conversation UUID>","source":"live_tryon","matchKey":"*","cadence":"immediate","authorization":"proposal","permissionMode":"readOnly"}'
+content call --uri content://org.agentos.assistant.open-access --method events/set --arg '{"id":"<binding ID>","enabled":false,"expectedRevision":1}'
+content call --uri content://org.agentos.assistant.open-access --method events/set --arg '{"id":"<binding ID>","doNotDisturb":{"start":"22:00","end":"07:00","timeZone":"Asia/Shanghai"}}'
+```
+
+In addition to ordinary binding errors, this path returns `EVENT_LIVE_INVITATION_POLICY` (unsupported delivery/authorization), `EVENT_LIVE_INVITATION_EXISTS` (second binding), `EVENT_LIVE_INVITATION_BLOCKED` (no eligible grant or cooldown), `EVENT_LIVE_INVITATION_DUPLICATE` and `EVENT_LIVE_INVITATION_EXPIRED` (stale, consumed, revoked or expired choice). The producer still receives `EVENT_PRODUCER_NOT_AUTHORIZED` for the wrong source identity.
+
+### Legacy cleanup scope
+
+LIVE try-on no longer builds against `taku-proactivity-client`, registers an observer plugin, generates Pixel legacy clients or preinstalls `TakuProactivity` with `TAKU_PREINSTALL_LIVE_TRYON`. Both APK variants require the mainline Assistant and Taku Agent and a fresh explicit grant; there is no legacy fallback. `system/proactivity/` remains for unrelated community observers, its example SDK, standalone build/test commands and accepted-hint `memory_nudge` compatibility. Consequently `ProactiveEventSources.PROACTIVITY_APP`, that legacy normalizer, `check:proactivity`, `build:proactivity` and the aggregate Android development build remain intentionally available. Removing that host entirely is a separate community-plugin migration. It is not a LIVE try-on runtime or shipping dependency.

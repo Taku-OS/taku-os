@@ -268,7 +268,8 @@ final class DiningBookingRecovery {
                     tag,
                     NOTIFICATION_ID,
                     new Notification.Builder(context, CHANNEL)
-                            .setSmallIcon(android.R.drawable.ic_dialog_info)
+                            .setSmallIcon(R.drawable.ic_stat_taku)
+                            .setColor(context.getColor(R.color.taku_brand))
                             .setContentTitle(context.getString(title))
                             .setContentText(context.getString(message))
                             .setStyle(new Notification.BigTextStyle().bigText(context.getString(message)))

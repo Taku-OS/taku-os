@@ -55,7 +55,7 @@
     "system/audio-engine/res/values/strings_wake.xml": "abb8a86ca9d9ee439ce326200591ed9adc6f0c420c96052e98c59ab028105fde",
     "system/audio-engine/src/org/agentos/audio/AudioBridgeReceiver.kt": "9d0284d8543d05e43b990a7ce41531789d0093b28cb960a04b58c8cc4f6d7975",
     "system/audio-engine/src/org/agentos/audio/AudioCapabilities.kt": "ab3f7093dbc8a7cd108223e2639d6c7ea6cface45299885900b84cf1483880c7",
-    "system/audio-engine/src/org/agentos/audio/AudioEngineService.kt": "58befd633be4040ab13a1f780aedd405209ba37517151e9d4ab7c9bccbc9d55d",
+    "system/audio-engine/src/org/agentos/audio/AudioEngineService.kt": "0e5ae866366ba135836a0d3cafd4c71c1734112295d14899fa804f6f82ed9b7f",
     "system/audio-engine/src/org/agentos/audio/AudioHostActivity.kt": "66a0055b78c0186f739e290473b2032d281fdee0ba6cccb1df0f045fe33b2c93",
     "system/audio-engine/src/org/agentos/audio/AudioJson.kt": "9d0ce124dbb11bdad5d771257a2c6cd3c55d2b23207a7fb470b5b73d4763369b",
     "system/audio-engine/src/org/agentos/audio/AudioOpenAccessProvider.kt": "462b337981df2f173b1a270cea82f5236799d2b0d4936fac8e5e083f639a2966",
@@ -117,9 +117,9 @@
     "system/audio-engine/src/org/agentos/audio/TranslationSettings.kt": "b8dfaf9e1af3aefc9bfd0df699f99d72e063ee360efef5b3f75ca64e307bc6fb",
     "system/audio-engine/src/org/agentos/audio/Uninterruptible.kt": "3ba34977f2456dced91e3d71598ea4cc95b4f6dcf67750eeb48bc69d8772b794",
     "system/audio-engine/src/org/agentos/audio/WakeKeywordSpotter.kt": "43edfb74ffdfb65b6be93118708d058e4eb22820ac562df28ec13ee22c5c1b4f",
-    "system/audio-engine/src/org/agentos/audio/WakeListener.kt": "0a587bb1aa4d5a359470b07806df0f12496da8b05f978baee618de10132c6ae3",
-    "system/audio-engine/src/org/agentos/audio/WakePolicy.kt": "92cf360f855b5f4debd0cc856078a29f17b34a092ea54af4e5497fdb556ce534",
-    "system/audio-engine/src/org/agentos/audio/WakeRuntime.kt": "9d8686655dd13c05e6f80c92401811e7fde210b6017218df7f8daae636085814",
+    "system/audio-engine/src/org/agentos/audio/WakeListener.kt": "1d4ed25a1cf6f018e6109496fcba741e927b1d1788a41ecb4c3003214d3235cd",
+    "system/audio-engine/src/org/agentos/audio/WakePolicy.kt": "ccd6edc37b614ed4dd7ffb73b6b6274fd2f48ee8db47e2ba8576ede8b0ca9fd3",
+    "system/audio-engine/src/org/agentos/audio/WakeRuntime.kt": "230954caed85b44489ea1aa9c50ec58d3b7a4a6d35e555cf8c5843fbd0040cfa",
     "system/audio-engine/src/org/agentos/audio/WhisperCaptionSession.kt": "02d24ef51d1eec9e814a91b6fdbdc2c8e5c283171e899f2484a0c58896eadb49",
     "system/audio-engine/src/org/agentos/audio/WhisperDictationDriver.kt": "c4d1a3f341eb669fa11d2e57b67fab8eb0d8889bc84faf71f55e33b8979e6842",
     "system/audio-engine/src/org/agentos/audio/WhisperPcmRanges.kt": "44a7e60b32223663e3acf336c88044fe52b9d8d8289e90bda7b0dab94aa0a3b7",
@@ -131,13 +131,13 @@
   "assets": [
     {
       "path": "system/audio-engine/prebuilt/TakuAudioEngine.apk",
-      "sha256": "03df454785fc837b959f14933b7e4273f5d50409dddecdb64fe34a37f8dc33ae",
-      "bytes": 34945082
+      "sha256": "4256e9f3d2a3bd83de53be2a4b640e71b653bdd7e5638483099447f219632130",
+      "bytes": 34879546
     },
     {
       "path": "system/audio-engine/prebuilt/audio-bridge.jar",
-      "sha256": "82f88a956a7de7c1ac59d06facab699dded620e9ac6598b1680880119792efde",
-      "bytes": 1868579
+      "sha256": "d4c9e926304c1570673bc244d23163c772b42147985935f531469033c3e131a2",
+      "bytes": 1812264
     },
     {
       "path": "system/audio-engine/prebuilt/models/asr/README.md",
@@ -2125,7 +2125,7 @@
     "assets/licenses/onnxruntime-ThirdPartyNotices.txt": "0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2",
     "assets/licenses/sherpa-onnx-LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "assets/licenses/silero-vad-LICENSE": "2e63e9a38b6e8fc0c7bc37ce174caca1862870856c6daf5697cfb785e925520b",
-    "classes.dex": "749ee45936ff44296863e01b0f02e35187c8f274a75567014a16665d45b6f7f6",
+    "classes.dex": "7d99d53f4496b59956903147f18b579d083dcc39aa0e9e3fde29597968b22bd1",
     "lib/arm64-v8a/libonnxruntime.so": "33847ad43bffe204699fd4a27f7f3603452a8cdaf2f9a44983a0bc31ffcf2da1",
     "lib/arm64-v8a/libsherpa-onnx-c-api.so": "c85e2382e2ca12b0513826be926eaccfea896b4cbf568182e287671ba526f80d",
     "lib/arm64-v8a/libsherpa-onnx-cxx-api.so": "5eabb2bcf5a8af66aeab37431c09fab4a9c65cdebf02bd7e50f8c589044bd70e",

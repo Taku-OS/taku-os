@@ -1,0 +1,833 @@
+diff --git a/app/src/main/java/com/stevesoltys/seedvault/backend/webdav/WebDavHandler.kt b/app/src/main/java/com/stevesoltys/seedvault/backend/webdav/WebDavHandler.kt
+--- a/app/src/main/java/com/stevesoltys/seedvault/backend/webdav/WebDavHandler.kt
++++ b/app/src/main/java/com/stevesoltys/seedvault/backend/webdav/WebDavHandler.kt
+@@ -54,17 +54,22 @@
+ 
+     suspend fun onConfigReceived(config: WebDavConfig) {
+         mConfigState.value = WebDavConfigState.Checking
+-        val backend = backendFactory.createWebDavBackend(config)
+-        try {
++        mConfigState.value = checkConfig(config)
++    }
++
++    suspend fun checkConfig(config: WebDavConfig): WebDavConfigState {
++        return try {
++            val backend = backendFactory.createWebDavBackend(config)
+             if (backend.test()) {
+                 val properties = createWebDavProperties(context, config)
+-                mConfigState.value = WebDavConfigState.Success(properties, backend)
++                WebDavConfigState.Success(properties, backend)
+             } else {
+-                mConfigState.value = WebDavConfigState.Error(null)
++                WebDavConfigState.Error(null)
+             }
+         } catch (e: Exception) {
+-            Log.e(TAG, "Error testing WebDAV config at ${config.url}", e)
+-            mConfigState.value = WebDavConfigState.Error(e)
++            if (e is kotlinx.coroutines.CancellationException) throw e
++            Log.e(TAG, "WebDAV test failed: ${e.javaClass.simpleName}")
++            WebDavConfigState.Error(e)
+         }
+     }
+ 
+diff --git a/app/src/main/java/com/stevesoltys/seedvault/restore/AppDataRestoreManager.kt b/app/src/main/java/com/stevesoltys/seedvault/restore/AppDataRestoreManager.kt
+--- a/app/src/main/java/com/stevesoltys/seedvault/restore/AppDataRestoreManager.kt
++++ b/app/src/main/java/com/stevesoltys/seedvault/restore/AppDataRestoreManager.kt
+@@ -58,66 +58,76 @@
+     private val backendManager: BackendManager,
+ ) {
+ 
++    // An attempt owns its callbacks and result. A retry uses a new manager.
++    private var started = false
++    private var finished = false
+     private var session: IRestoreSession? = null
++    private var serviceStarted = false
+     private val monitor = BackupMonitor()
+     private val foregroundServiceIntent = Intent(context, RestoreService::class.java)
+ 
+-    private val mRestoreProgress = MutableLiveData(
+-        LinkedList<AppRestoreResult>().apply {
+-            add(
+-                AppRestoreResult(
+-                    packageName = MAGIC_PACKAGE_MANAGER,
+-                    name = getAppName(context, MAGIC_PACKAGE_MANAGER).toString(),
+-                    state = IN_PROGRESS,
+-                )
++    private val results = LinkedList<AppRestoreResult>().apply {
++        add(
++            AppRestoreResult(
++                packageName = MAGIC_PACKAGE_MANAGER,
++                name = getAppName(context, MAGIC_PACKAGE_MANAGER).toString(),
++                state = IN_PROGRESS,
+             )
+-        }
+-    )
++        )
++    }
++    // Binder callbacks must not mutate a list already handed to UI observers.
++    private val mRestoreProgress = MutableLiveData(LinkedList(results))
+     val restoreProgress: LiveData<LinkedList<AppRestoreResult>> get() = mRestoreProgress
++    private val mProgressPercent = MutableLiveData(0)
++    val progressPercent: LiveData<Int> get() = mProgressPercent
+     private val mRestoreBackupResult = MutableLiveData<RestoreBackupResult>()
+     val restoreBackupResult: LiveData<RestoreBackupResult> get() = mRestoreBackupResult
+ 
+     @WorkerThread
++    @Synchronized
+     fun startRestore(restorableBackup: RestorableBackup) {
+-        val token = restorableBackup.token
+-
+-        Log.d(TAG, "Starting new restore session to restore backup $token")
+-
+-        // start a new restore session
+-        val session = try {
+-            getOrStartSession()
++        if (started) return
++        started = true
++        try {
++            val active = getOrStartSession()
++            val providerPackageName = backendManager.backend.providerPackageName
++            // Exclude the active provider so it doesn't get killed during restore.
++            val packages = restorableBackup.packageMetadataMap.packagesSortedByNameDescending
++                .filter { it != providerPackageName }
++            if (packages.isEmpty()) {
++                failRestore()
++                return
++            }
++            val observer = RestoreObserver(
++                restoreCoordinator, restorableBackup, active, packages, monitor
++            )
++            // Start before requesting callbacks: even an immediate failure must stop it.
++            serviceStarted = context.startService(foregroundServiceIntent) != null
++            // The system must cache the available sets before restorePackages().
++            if (active.getAvailableRestoreSets(observer, monitor) != 0) {
++                Log.e(TAG, "getAvailableRestoreSets() returned non-zero value")
++                failRestore()
++            }
+         } catch (e: RemoteException) {
+             Log.e(TAG, "Error starting new session", e)
+-            mRestoreBackupResult.postValue(
+-                RestoreBackupResult(context.getString(R.string.restore_set_error))
+-            )
+-            return
+-        }
+-
+-        val providerPackageName = backendManager.backend.providerPackageName
+-        val observer = RestoreObserver(
+-            restoreCoordinator = restoreCoordinator,
+-            restorableBackup = restorableBackup,
+-            session = session,
+-            // sort packages (reverse) alphabetically, since we move from bottom to top
+-            packages = restorableBackup.packageMetadataMap.packagesSortedByNameDescending.filter {
+-                // filter out current plugin package name, so it doesn't kill our restore
+-                it != providerPackageName
+-            },
+-            monitor = monitor,
+-        )
+-
+-        // We need to retrieve the restore sets before starting the restore.
+-        // Otherwise, restorePackages() won't work as they need the restore sets cached internally.
+-        if (session.getAvailableRestoreSets(observer, monitor) != 0) {
+-            Log.e(TAG, "getAvailableRestoreSets() returned non-zero value")
+-
+-            mRestoreBackupResult.postValue(
+-                RestoreBackupResult(context.getString(R.string.restore_set_error))
+-            )
+-        } else {
+-            // don't use startForeground(), because we may stop it sooner than the system likes
+-            context.startService(foregroundServiceIntent)
++            failRestore()
++        } catch (e: RuntimeException) {
++            Log.e(TAG, "Cannot start restore", e)
++            failRestore()
++        }
++    }
++
++    @Synchronized
++    private fun handleCallback(block: () -> Unit) {
++        if (session == null) return
++        try {
++            block()
++        } catch (e: RemoteException) {
++            Log.e(TAG, "Restore session lost", e)
++            failRestore()
++        } catch (e: RuntimeException) {
++            Log.e(TAG, "Restore could not proceed", e)
++            failRestore()
+         }
+     }
+ 
+@@ -135,7 +145,7 @@
+     // this should be called one package at a time and never concurrently for different packages
+     private fun onRestoreStarted(packageName: String, backup: RestorableBackup) {
+         // list is never null and always has at least one package
+-        val list = mRestoreProgress.value!!
++        val list = results
+ 
+         // check previous package first and change status
+         updateLatestPackage(list, backup)
+@@ -147,7 +157,7 @@
+             fallback = backup.packageMetadataMap[packageName]?.name?.toString() ?: packageName,
+         )
+         list.addFirst(AppRestoreResult(packageName, name.toString(), IN_PROGRESS))
+-        mRestoreProgress.postValue(list)
++        mRestoreProgress.postValue(LinkedList(list))
+     }
+ 
+     @WorkerThread
+@@ -178,7 +188,7 @@
+     @WorkerThread
+     private fun onRestoreComplete(result: RestoreBackupResult, backup: RestorableBackup) {
+         // update status of latest package
+-        val list = mRestoreProgress.value!!
++        val list = results
+         updateLatestPackage(list, backup)
+ 
+         // add missing packages as failed
+@@ -203,16 +213,37 @@
+                 list.addFirst(appResult)
+             }
+         }
+-        mRestoreProgress.postValue(list)
+-
++        mRestoreProgress.postValue(LinkedList(list))
++        finishAttempt(result)
++    }
++
++    private fun failRestore() {
++        finishAttempt(RestoreBackupResult(context.getString(R.string.restore_set_error)))
++    }
++
++    // Called under the manager lock. Release the session before exposing retry actions.
++    private fun finishAttempt(result: RestoreBackupResult) {
++        if (finished) return
++        finished = true
++        val active = session
++        session = null
++        try {
++            active?.endRestoreSession()
++        } catch (e: RemoteException) {
++            Log.w(TAG, "Restore session unavailable at cleanup", e)
++        } catch (e: RuntimeException) {
++            Log.w(TAG, "Restore session already closed", e)
++        }
++        if (serviceStarted) {
++            serviceStarted = false
++            try {
++                context.stopService(foregroundServiceIntent)
++            } catch (e: RuntimeException) {
++                Log.w(TAG, "Could not stop restore service", e)
++            }
++        }
++        if (!result.hasError()) mProgressPercent.postValue(100)
+         mRestoreBackupResult.postValue(result)
+-
+-        context.stopService(foregroundServiceIntent)
+-    }
+-
+-    private fun closeSession() {
+-        session?.endRestoreSession()
+-        session = null
+     }
+ 
+     @WorkerThread
+@@ -230,6 +261,14 @@
+          * Used for splitting the packages into chunks.
+          */
+         private var packageIndex: Int = 0
++        private val progress = RestoreProgressCounter(packages, MAGIC_PACKAGE_MANAGER)
++        private var current: String? = null
++
++        private fun markProcessed() {
++            val previous = current ?: return
++            current = null
++            progress.processed(previous)?.let { mProgressPercent.postValue(it) }
++        }
+ 
+         /**
+          * Map of results for each chunk.
+@@ -247,11 +286,16 @@
+          *   describing all of the available datasets that are candidates for restoring to
+          *   the current device. If no applicable datasets exist, restoreSets will be null.
+          */
+-        override fun restoreSetsAvailable(restoreSets: Array<out RestoreSet>?) {
+-            // this gets executed after we got the restore sets
+-            // now we can start the restore of all available packages
+-            restoreNextPackages()
+-        }
++        override fun restoreSetsAvailable(restoreSets: Array<out RestoreSet>?) =
++            handleCallback {
++                if (packageIndex != 0) return@handleCallback
++                // A removed source can disappear between choosing a backup and starting.
++                if (restoreSets?.any { it.token == restorableBackup.token } != true) {
++                    failRestore()
++                } else {
++                    restoreNextPackages()
++                }
++            }
+ 
+         /**
+          * Restore the next chunk of packages.
+@@ -275,6 +319,7 @@
+             @Suppress("UNRESOLVED_REFERENCE") // BackupManager.SUCCESS
+             if (result != BackupManager.SUCCESS) {
+                 Log.e(TAG, "restorePackages() returned non-zero value: $result")
++                failRestore()
+             }
+         }
+ 
+@@ -297,10 +342,15 @@
+          *   to the [restoreStarting] callback, of the package now being restored.
+          * @param currentPackage The name of the package now being restored.
+          */
+-        override fun onUpdate(nowBeingRestored: Int, currentPackage: String) {
+-            // nowBeingRestored reporting is buggy, so don't use it
+-            onRestoreStarted(currentPackage, restorableBackup)
+-        }
++        override fun onUpdate(nowBeingRestored: Int, currentPackage: String) =
++            handleCallback {
++                // nowBeingRestored is unreliable. Count a package only when the system
++                // moves past it. The prepopulated package-manager row is not progress.
++                if (currentPackage == current) return@handleCallback
++                markProcessed()
++                current = currentPackage
++                onRestoreStarted(currentPackage, restorableBackup)
++            }
+ 
+         /**
+          * The restore operation has completed.
+@@ -308,21 +358,21 @@
+          * @param result Zero on success; a nonzero error code if the restore operation
+          *   as a whole failed.
+          */
+-        override fun restoreFinished(result: Int) {
+-            val chunkIndex = packageIndex / PACKAGES_PER_CHUNK
++        override fun restoreFinished(result: Int) = handleCallback {
++            val chunkIndex = (packageIndex - 1) / PACKAGES_PER_CHUNK
+             Log.d(TAG, "restoreFinished($result) with chunkIndex=$chunkIndex")
+             chunkResults[chunkIndex] = result
+ 
+-            // Restore next chunk if successful and there are more packages to restore.
++            // A partial last chunk must not overwrite a previous chunk's error.
+             if (packageIndex < packages.size) {
++                if (result == BackupManager.SUCCESS) markProcessed() else current = null
+                 restoreNextPackages()
+-                return
++                return@handleCallback
+             }
+ 
+             Log.d(TAG, "onRestoreComplete()")
+             // Restore finished, time to get the result.
+             onRestoreComplete(getRestoreResult(), restorableBackup)
+-            closeSession()
+         }
+ 
+         private fun getRestoreResult(): RestoreBackupResult {
+diff --git a/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreActivity.kt b/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreActivity.kt
+--- a/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreActivity.kt
++++ b/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreActivity.kt
+@@ -31,11 +31,15 @@
+ 
+         setContentView(R.layout.activity_fragment_container)
+ 
++        viewModel.isSetupWizard = isSetupWizard
+         viewModel.displayFragment.observeEvent(this) { fragment ->
+             when (fragment) {
++                DisplayFragment.SELECT_BACKUP -> showFragment(SetupBackupFragment())
+                 SELECT_APPS -> showFragment(AppSelectionFragment())
+                 RESTORE_APPS -> showFragment(InstallProgressFragment())
+-                RESTORE_BACKUP -> showFragment(RestoreProgressFragment())
++                RESTORE_BACKUP -> showFragment(
++                    if (isSetupWizard) SetupProgressFragment() else RestoreProgressFragment()
++                )
+                 RECYCLE_BACKUP -> showFragment(RecycleBackupFragment())
+                 RESTORE_FILES -> showFragment(RestoreFilesFragment())
+                 RESTORE_SELECT_FILES -> showFragment(FilesSelectionFragment(), true)
+@@ -48,10 +52,16 @@
+             }
+         }
+ 
++        val current = supportFragmentManager.findFragmentById(R.id.fragment)
+         if (savedInstanceState == null) {
+-            showFragment(RestoreSetFragment())
++            showFragment(if (isSetupWizard) SetupBackupFragment() else RestoreSetFragment())
++        } else if (isSetupWizard && viewModel.chosenRestorableBackup.value == null &&
++            (current is SetupProgressFragment || current is AppSelectionFragment ||
++                current is InstallProgressFragment || current is RestoreProgressFragment)
++        ) {
++            // Process death lost the choice. Never infer success or replay an install.
++            showFragment(SetupBackupFragment())
+         }
+-        viewModel.isSetupWizard = isSetupWizard
+     }
+ 
+     @CallSuper
+@@ -66,6 +76,7 @@
+         if (!viewModel.validLocationIsSet()) {
+             showStorageActivity()
+         } else if (!viewModel.recoveryCodeIsSet()) {
++            viewModel.requestedNewCode = true
+             showRecoveryCodeActivity()
+         }
+     }
+diff --git a/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreFilesFragment.kt b/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreFilesFragment.kt
+--- a/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreFilesFragment.kt
++++ b/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreFilesFragment.kt
+@@ -16,6 +16,7 @@
+ import androidx.fragment.app.Fragment
+ import com.stevesoltys.seedvault.R
+ import org.calyxos.backup.storage.api.SnapshotItem
++import org.calyxos.backup.storage.api.SnapshotResult
+ import org.calyxos.backup.storage.ui.restore.SnapshotFragment
+ import org.koin.androidx.viewmodel.ext.android.activityViewModel
+ 
+@@ -41,6 +42,16 @@
+             requireActivity().apply {
+                 setResult(RESULT_OK)
+                 finishAfterTransition()
++            }
++        }
++        // Preserve Seedvault's file choices and errors. Only bypass an empty file picker.
++        if (viewModel.isSetupWizard && viewModel.restoreBackupResult.value?.hasError() == false) {
++            var first = true
++            viewModel.snapshots.observe(viewLifecycleOwner) { result ->
++                if (first && result is SnapshotResult.Success && result.snapshots.isEmpty()) {
++                    skipView.performClick()
++                }
++                first = false
+             }
+         }
+         return v
+diff --git a/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreSetFragment.kt b/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreSetFragment.kt
+--- a/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreSetFragment.kt
++++ b/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreSetFragment.kt
+@@ -79,7 +79,8 @@
+         if (results.hasError()) {
+             errorView.visibility = VISIBLE
+             tryAgainButton.visibility = VISIBLE
+-            if (viewModel.isSetupWizard) restartButton.visibility = VISIBLE
++            // A restart removes a key. Never offer it for a pre-existing configuration.
++            if (viewModel.isSetupWizard && viewModel.requestedNewCode) restartButton.visibility = VISIBLE
+             listView.visibility = INVISIBLE
+             progressBar.visibility = INVISIBLE
+ 
+diff --git a/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreViewModel.kt b/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreViewModel.kt
+--- a/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreViewModel.kt
++++ b/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreViewModel.kt
+@@ -47,6 +47,8 @@
+ import kotlinx.coroutines.DelicateCoroutinesApi
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.GlobalScope
++import kotlinx.coroutines.Job
++import kotlinx.coroutines.isActive
+ import kotlinx.coroutines.launch
+ import kotlinx.coroutines.withContext
+ import org.calyxos.backup.storage.api.SnapshotItem
+@@ -80,26 +82,32 @@
+ 
+     override val isRestoreOperation = true
+     var isSetupWizard = false
++    var requestedNewCode = false
+ 
+     private val appSelectionManager =
+         AppSelectionManager(app, backendManager, iconManager, viewModelScope)
+-    private val appDataRestoreManager = AppDataRestoreManager(
+-        app, backupManager, restoreCoordinator, backendManager
+-    )
++    private val newRestoreManager = {
++        AppDataRestoreManager(app, backupManager, restoreCoordinator, backendManager)
++    }
++    private var appDataRestoreManager = newRestoreManager()
++    private var restoreStarted = false
++    private var loading: Job? = null
++    internal val progressPercent get() = appDataRestoreManager.progressPercent
+ 
+     private val mDisplayFragment = MutableLiveEvent<DisplayFragment>()
+     internal val displayFragment: LiveEvent<DisplayFragment> = mDisplayFragment
+ 
+-    private val mRestoreSetResults = MutableLiveData<RestoreSetResult>()
++    private var mRestoreSetResults = MutableLiveData<RestoreSetResult>()
+     internal val restoreSetResults: LiveData<RestoreSetResult> get() = mRestoreSetResults
+ 
+-    private val mChosenRestorableBackup = MutableLiveData<RestorableBackup>()
++    private var mChosenRestorableBackup = MutableLiveData<RestorableBackup>()
+     internal val chosenRestorableBackup: LiveData<RestorableBackup> get() = mChosenRestorableBackup
+ 
+     internal val selectedApps: LiveData<SelectedAppsState> =
+         appSelectionManager.selectedAppsLiveData
+ 
+-    internal val installResult: LiveData<InstallResult> = apkRestore.installResult.asLiveData()
++    internal var installResult: LiveData<InstallResult> = apkRestore.installResult.asLiveData()
++        private set
+ 
+     internal val installIntentCreator by lazy { InstallIntentCreator(app.packageManager) }
+ 
+@@ -112,7 +120,26 @@
+     override val snapshots = storageBackup.getBackupSnapshots().asLiveData(ioDispatcher)
+     private var storedSnapshot: StoredSnapshot? = null
+ 
+-    internal fun loadRestoreSets() = viewModelScope.launch(ioDispatcher) {
++    override fun onBackendPropertiesChanged() {
++        if (!isSetupWizard) return
++        loading?.cancel()
++        if (restoreStarted) appDataRestoreManager = newRestoreManager()
++        restoreStarted = false
++        mChosenRestorableBackup = MutableLiveData()
++        mRestoreSetResults = MutableLiveData()
++        mDisplayFragment.setEvent(DisplayFragment.SELECT_BACKUP)
++    }
++
++    internal fun loadRestoreSets(): Job {
++        val destination = mRestoreSetResults
++        loading?.cancel()
++        return viewModelScope.launch(ioDispatcher) {
++            val result = readRestoreSets()
++            if (isActive) destination.postValue(result)
++        }.also { loading = it }
++    }
++
++    private suspend fun readRestoreSets(): RestoreSetResult {
+         val result = when (val backups = restoreCoordinator.getAvailableBackups()) {
+             is ErrorResult -> {
+                 val msg = if (backups.e == null) {
+@@ -126,7 +153,7 @@
+             }
+             is SuccessResult -> RestoreSetResult(backups.backups)
+         }
+-        mRestoreSetResults.postValue(result)
++        return result
+     }
+ 
+     override fun onRestorableBackupClicked(restorableBackup: RestorableBackup) {
+@@ -159,6 +186,10 @@
+         // replace original chosen backup with unselected packages removed
+         val filteredBackup = appSelectionManager.onAppSelectionFinished(backup)
+         mChosenRestorableBackup.value = filteredBackup
++        if (isSetupWizard) {
++            apkRestore.resetInstallResult()
++            installResult = apkRestore.installResult.asLiveData()
++        }
+         viewModelScope.launch(ioDispatcher) {
+             apkRestore.restore(filteredBackup)
+         }
+@@ -169,12 +200,19 @@
+     fun reCheckFailedPackage(packageName: String) = apkRestore.reCheckFailedPackage(packageName)
+ 
+     internal fun onNextClickedAfterInstallingApps() {
+-        mDisplayFragment.postEvent(RESTORE_BACKUP)
+-
+-        viewModelScope.launch(ioDispatcher) {
+-            val backup = chosenRestorableBackup.value ?: error("No Backup chosen")
+-            appDataRestoreManager.startRestore(backup)
+-        }
++        if (restoreStarted) return
++        val backup = chosenRestorableBackup.value ?: return
++        restoreStarted = true
++        val attempt = appDataRestoreManager
++        mDisplayFragment.setEvent(RESTORE_BACKUP)
++        viewModelScope.launch(ioDispatcher) { attempt.startRestore(backup) }
++    }
++
++    internal fun retrySetupRestore() {
++        if (!isSetupWizard || restoreBackupResult.value?.hasError() != true) return
++        appDataRestoreManager = newRestoreManager()
++        restoreStarted = false
++        onNextClickedAfterInstallingApps()
+     }
+ 
+     override fun onCleared() {
+@@ -250,6 +288,7 @@
+ }
+ 
+ internal enum class DisplayFragment {
++    SELECT_BACKUP,
+     SELECT_APPS,
+     RESTORE_APPS,
+     RESTORE_BACKUP,
+diff --git a/app/src/main/java/com/stevesoltys/seedvault/restore/install/ApkRestore.kt b/app/src/main/java/com/stevesoltys/seedvault/restore/install/ApkRestore.kt
+--- a/app/src/main/java/com/stevesoltys/seedvault/restore/install/ApkRestore.kt
++++ b/app/src/main/java/com/stevesoltys/seedvault/restore/install/ApkRestore.kt
+@@ -69,6 +69,10 @@
+     private val mInstallResult = MutableStateFlow(InstallResult())
+     val installResult = mInstallResult.asStateFlow()
+ 
++    internal fun resetInstallResult() {
++        mInstallResult.value = InstallResult()
++    }
++
+     suspend fun restore(backup: RestorableBackup) {
+         val isAllowedToInstallApks = installRestriction.isAllowedToInstallApks()
+         // assemble all apps in a list and sort it by name, than transform it back to a (sorted) map
+diff --git a/app/src/main/java/com/stevesoltys/seedvault/ui/RequireProvisioningActivity.kt b/app/src/main/java/com/stevesoltys/seedvault/ui/RequireProvisioningActivity.kt
+--- a/app/src/main/java/com/stevesoltys/seedvault/ui/RequireProvisioningActivity.kt
++++ b/app/src/main/java/com/stevesoltys/seedvault/ui/RequireProvisioningActivity.kt
+@@ -28,7 +28,7 @@
+ 
+     private val recoveryCodeRequest =
+         registerForActivityResult(StartActivityForResult()) { result ->
+-            setResult(result.resultCode)
++            setResult(if (isSetupWizard && getViewModel().isRestoreOperation) RESULT_CANCELED else result.resultCode)
+             if (result.resultCode != RESULT_OK) {
+                 Log.w(TAG, "Error in activity result for requesting recovery code")
+                 if (!getViewModel().recoveryCodeIsSet()) {
+@@ -38,7 +38,13 @@
+         }
+     private val requestLocation =
+         registerForActivityResult(StartActivityForResult()) { result ->
+-            setResult(result.resultCode)
++            if (isSetupWizard && getViewModel().isRestoreOperation && result.resultCode == RESULT_FIRST_USER) {
++                // Explicit "Set up as new". Do not treat it as a configured backend.
++                setResult(RESULT_OK)
++                finishAfterTransition()
++                return@registerForActivityResult
++            }
++            setResult(if (isSetupWizard && getViewModel().isRestoreOperation) RESULT_CANCELED else result.resultCode)
+             if (result.resultCode != RESULT_OK) {
+                 Log.w(TAG, "Error in activity result for requesting location")
+                 if (!getViewModel().validLocationIsSet()) {
+diff --git a/app/src/main/java/com/stevesoltys/seedvault/ui/storage/RestoreStorageViewModel.kt b/app/src/main/java/com/stevesoltys/seedvault/ui/storage/RestoreStorageViewModel.kt
+--- a/app/src/main/java/com/stevesoltys/seedvault/ui/storage/RestoreStorageViewModel.kt
++++ b/app/src/main/java/com/stevesoltys/seedvault/ui/storage/RestoreStorageViewModel.kt
+@@ -14,6 +14,9 @@
+ import com.stevesoltys.seedvault.backend.webdav.WebDavHandler
+ import com.stevesoltys.seedvault.settings.SettingsManager
+ import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.Job
++import kotlinx.coroutines.ensureActive
++import kotlinx.coroutines.withContext
+ import kotlinx.coroutines.launch
+ import org.calyxos.seedvault.core.backends.Backend
+ import org.calyxos.seedvault.core.backends.Constants.DIRECTORY_ROOT
+@@ -31,28 +34,49 @@
+ ) : StorageViewModel(app, safHandler, webDavHandler, settingsManager, backendManager) {
+ 
+     override val isRestoreOperation = true
++    val checking = androidx.lifecycle.MutableLiveData(false)
++
++    private var storageCheck: Job? = null
++    private var saving = false
++
++    // Main thread. A back press may cancel a scan, never split the storage commit.
++    fun cancelScan(): Boolean {
++        if (saving) return false
++        storageCheck?.cancel()
++        return true
++    }
+ 
+     override fun onSafUriSet(safProperties: SafProperties) {
+-        viewModelScope.launch(Dispatchers.IO) {
++        storageCheck = viewModelScope.launch(Dispatchers.IO) {
+             val hasBackup = try {
+                 safHandler.hasBackup(safProperties)
+             } catch (e: Exception) {
+-                Log.e(TAG, "Error reading URI: ${safProperties.uri}", e)
+-                val errorMsg = app.getString(R.string.restore_set_error) + "\n\n$e"
++                ensureActive()
++                Log.e(TAG, "Storage check failed: ${e.javaClass.simpleName}")
++                val errorMsg = app.getString(R.string.restore_set_error)
+                 mLocationChecked.postEvent(LocationResult(errorMsg))
+                 return@launch
+             }
++            ensureActive()
+             if (hasBackup) {
+-                safHandler.save(safProperties)
+-                safHandler.setPlugin(safProperties)
+-                mLocationChecked.postEvent(LocationResult())
++                if (isSetupWizard) withContext(Dispatchers.Main.immediate) { saving = true }
++                try {
++                    safHandler.save(safProperties)
++                    safHandler.setPlugin(safProperties)
++                    mLocationChecked.postEvent(LocationResult())
++                } catch (e: Exception) {
++                    ensureActive()
++                    mLocationChecked.postEvent(LocationResult(app.getString(R.string.restore_set_error)))
++                } finally {
++                    if (isSetupWizard) withContext(Dispatchers.Main.immediate) { saving = false }
++                }
+             } else {
+                 Log.w(TAG, "Location was rejected: ${safProperties.uri}")
+ 
+                 // notify the UI that the location was invalid
+                 val errorMsg =
+                     app.getString(R.string.restore_invalid_location_message, DIRECTORY_ROOT)
+-                mLocationChecked.postEvent(LocationResult(errorMsg))
++                mLocationChecked.postEvent(LocationResult(errorMsg, noBackup = true))
+             }
+         }
+     }
+@@ -62,22 +86,24 @@
+             val hasBackup = try {
+                 webdavHandler.hasBackup(backend)
+             } catch (e: Exception) {
+-                Log.e(TAG, "Error reading: ${properties.config.url}", e)
+-                val errorMsg = app.getString(R.string.restore_set_error) + "\n\n$e"
++                ensureActive()
++                Log.e(TAG, "WebDAV read failed: ${e.javaClass.simpleName}")
++                val errorMsg = app.getString(R.string.restore_set_error)
+                 mLocationChecked.postEvent(LocationResult(errorMsg))
+                 return@launch
+             }
++            ensureActive()
+             if (hasBackup) {
+                 webdavHandler.save(properties)
+                 webdavHandler.setPlugin(properties, backend)
+                 mLocationChecked.postEvent(LocationResult())
+             } else {
+-                Log.w(TAG, "Location was rejected: ${properties.config.url}")
++                Log.w(TAG, "No backup in configured WebDAV location")
+ 
+                 // notify the UI that the location was invalid
+                 val errorMsg =
+                     app.getString(R.string.restore_invalid_location_message, DIRECTORY_ROOT)
+-                mLocationChecked.postEvent(LocationResult(errorMsg))
++                mLocationChecked.postEvent(LocationResult(errorMsg, noBackup = true))
+             }
+         }
+     }
+diff --git a/app/src/main/java/com/stevesoltys/seedvault/ui/storage/StorageActivity.kt b/app/src/main/java/com/stevesoltys/seedvault/ui/storage/StorageActivity.kt
+--- a/app/src/main/java/com/stevesoltys/seedvault/ui/storage/StorageActivity.kt
++++ b/app/src/main/java/com/stevesoltys/seedvault/ui/storage/StorageActivity.kt
+@@ -62,11 +62,26 @@
+         }
+         viewModel.isSetupWizard = isSetupWizard()
+ 
++        val setup = (viewModel as? RestoreStorageViewModel)?.takeIf { isSetupWizard() }
+         viewModel.locationSet.observeEvent(this) {
++            if (setup != null && supportFragmentManager.findFragmentById(R.id.fragment) is SetupSourcesFragment) {
++                setup.checking.value = true
++                return@observeEvent
++            }
+             showFragment(StorageCheckFragment.newInstance(getCheckFragmentTitle()), true)
+         }
+ 
+         viewModel.locationChecked.observeEvent(this) { result ->
++            setup?.checking?.value = false
++            if (setup != null && result.noBackup && supportFragmentManager.backStackEntryCount > 0) {
++                // A configured WebDAV folder can be empty, just like a local folder.
++                supportFragmentManager.popBackStackImmediate(null, androidx.fragment.app.FragmentManager.POP_BACK_STACK_INCLUSIVE)
++            }
++            val sources = supportFragmentManager.findFragmentById(R.id.fragment) as? SetupSourcesFragment
++            if (sources != null && result.noBackup) {
++                sources.empty()
++                return@observeEvent
++            }
+             val errorMsg = result.errorMsg
+             if (errorMsg == null) {
+                 setResult(RESULT_OK)
+@@ -78,7 +93,8 @@
+ 
+         if (savedInstanceState == null) {
+             if (canUseStorageRootsFragment()) {
+-                showFragment(StorageOptionsFragment.newInstance(isRestore()))
++                showFragment(if (setup != null) SetupSourcesFragment()
++                    else StorageOptionsFragment.newInstance(isRestore()))
+             } else {
+                 openDocumentTree.launch(null)
+             }
+diff --git a/app/src/main/java/com/stevesoltys/seedvault/ui/storage/StorageOptionsFragment.kt b/app/src/main/java/com/stevesoltys/seedvault/ui/storage/StorageOptionsFragment.kt
+--- a/app/src/main/java/com/stevesoltys/seedvault/ui/storage/StorageOptionsFragment.kt
++++ b/app/src/main/java/com/stevesoltys/seedvault/ui/storage/StorageOptionsFragment.kt
+@@ -132,7 +132,7 @@
+     fun onClick(storageOption: StorageOption)
+ }
+ 
+-private class OpenSeedvaultTree : OpenDocumentTree() {
++internal class OpenSeedvaultTree : OpenDocumentTree() {
+     @SuppressLint("MissingSuperCall") // we are intentionally creating our own intent
+     override fun createIntent(context: Context, input: Uri?): Intent {
+         return Intent(context, PermissionGrantActivity::class.java).apply {
+diff --git a/app/src/main/java/com/stevesoltys/seedvault/ui/storage/StorageViewModel.kt b/app/src/main/java/com/stevesoltys/seedvault/ui/storage/StorageViewModel.kt
+--- a/app/src/main/java/com/stevesoltys/seedvault/ui/storage/StorageViewModel.kt
++++ b/app/src/main/java/com/stevesoltys/seedvault/ui/storage/StorageViewModel.kt
+@@ -16,13 +16,17 @@
+ import com.stevesoltys.seedvault.R
+ import com.stevesoltys.seedvault.backend.BackendManager
+ import com.stevesoltys.seedvault.backend.saf.SafHandler
++import com.stevesoltys.seedvault.backend.webdav.WebDavConfigState
+ import com.stevesoltys.seedvault.backend.webdav.WebDavHandler
+ import com.stevesoltys.seedvault.settings.SettingsManager
+ import com.stevesoltys.seedvault.ui.LiveEvent
+ import com.stevesoltys.seedvault.ui.MutableLiveEvent
+ import com.stevesoltys.seedvault.ui.storage.StorageOption.SafOption
+ import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.Job
++import kotlinx.coroutines.flow.MutableStateFlow
+ import kotlinx.coroutines.launch
++import kotlinx.coroutines.withContext
+ import org.calyxos.seedvault.core.backends.Backend
+ import org.calyxos.seedvault.core.backends.saf.SafProperties
+ import org.calyxos.seedvault.core.backends.webdav.WebDavConfig
+@@ -97,22 +101,37 @@
+         storageOptionFetcher.setRemovableStorageListener(null)
+         super.onCleared()
+     }
+-    val webdavConfigState get() = webdavHandler.configState
++    private var webdavJob: Job? = null
++    private val setupConfig = MutableStateFlow<WebDavConfigState>(WebDavConfigState.Empty)
++    private val setupRestore get() = isSetupWizard && isRestoreOperation
++    val webdavConfigState get() = if (setupRestore) setupConfig else webdavHandler.configState
+ 
+     fun onWebDavConfigReceived(url: String, user: String, pass: String) {
+         val config = WebDavConfig(url = url, username = user, password = pass)
+-        viewModelScope.launch(Dispatchers.IO) {
++        if (setupRestore) {
++            webdavJob?.cancel()
++            webdavJob = viewModelScope.launch {
++                setupConfig.value = WebDavConfigState.Checking
++                setupConfig.value = withContext(Dispatchers.IO) { webdavHandler.checkConfig(config) }
++            }
++        } else viewModelScope.launch(Dispatchers.IO) {
+             webdavHandler.onConfigReceived(config)
+         }
+     }
+ 
+-    fun resetWebDavConfig() = webdavHandler.resetConfigState()
++    fun resetWebDavConfig() {
++        if (setupRestore) {
++            webdavJob?.cancel()
++            setupConfig.value = WebDavConfigState.Empty
++        } else webdavHandler.resetConfigState()
++    }
+ 
+     @UiThread
+     fun onWebDavConfigSuccess(properties: WebDavProperties, backend: Backend) {
+         mLocationSet.setEvent(true)
++        if (setupRestore) resetWebDavConfig()
+         onWebDavConfigSet(properties, backend)
+     }
+ }
+ 
+-class LocationResult(val errorMsg: String? = null)
++class LocationResult(val errorMsg: String? = null, val noBackup: Boolean = false)
+diff --git a/app/src/main/java/com/stevesoltys/seedvault/ui/storage/WebDavConfigFragment.kt b/app/src/main/java/com/stevesoltys/seedvault/ui/storage/WebDavConfigFragment.kt
+--- a/app/src/main/java/com/stevesoltys/seedvault/ui/storage/WebDavConfigFragment.kt
++++ b/app/src/main/java/com/stevesoltys/seedvault/ui/storage/WebDavConfigFragment.kt
+@@ -70,8 +70,8 @@
+         } else {
+             getActivityViewModel<BackupStorageViewModel>()
+         }
+-        lifecycleScope.launch {
+-            viewModel.webdavConfigState.flowWithLifecycle(lifecycle, STARTED).collect {
++        viewLifecycleOwner.lifecycleScope.launch {
++            viewModel.webdavConfigState.flowWithLifecycle(viewLifecycleOwner.lifecycle, STARTED).collect {
+                 onConfigStateChanged(it)
+             }
+         }
+@@ -101,6 +101,8 @@
+     private fun onConfigStateChanged(state: WebDavConfigState) {
+         when (state) {
+             WebDavConfigState.Empty -> {
++                progressBar.visibility = INVISIBLE
++                button.visibility = VISIBLE
+             }
+ 
+             WebDavConfigState.Checking -> {
+@@ -114,7 +116,7 @@
+             }
+ 
+             is WebDavConfigState.Error -> {
+-                val s = if (state.e == null) {
++                val s = if (state.e == null || (viewModel.isSetupWizard && viewModel.isRestoreOperation)) {
+                     getString(R.string.storage_check_fragment_backup_error)
+                 } else {
+                     getString(R.string.storage_check_fragment_backup_error) +

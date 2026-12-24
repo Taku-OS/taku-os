@@ -94,6 +94,20 @@ class EntryPointSecurityTest(unittest.TestCase):
         self.assertNotIn('allow-in-power-save', (ROOT / 'system/audio-engine/Android.bp').read_text() + ''.join(
             path.read_text() for path in (ROOT / 'system/audio-engine/permissions').glob('*.xml')))
 
+    def test_wake_rechecks_setup_at_async_boundaries(self):
+        # WakePolicyTest covers the state matrix. Keep each Android entry point wired to it,
+        # including the two workers that can run after the controller has made its decision.
+        src = ROOT / 'system/audio-engine/src/org/agentos/audio'
+        service = (src / 'AudioEngineService.kt').read_text().split('private fun ensureWake()', 1)[1]
+        self.assertLess(service.index('WakePolicy.arm(WakeRuntime.initialConditions('), service.index('WakeController('))
+        listener = (src / 'WakeListener.kt').read_text().split('ready.await(', 1)[1]
+        self.assertLess(listener.index('!WakeRuntime.setupReady(context)'), listener.index('record.startRecording()'))
+        runtime = (src / 'WakeRuntime.kt').read_text()
+        hit = runtime.split('private fun hit(', 1)[1]
+        self.assertLess(hit.index('!WakePolicy.capture(c)'), hit.index('StartCue.play('))
+        dispatch = hit.split('Thread({', 1)[1]
+        self.assertLess(dispatch.index('!WakeRuntime.setupReady(context)'), dispatch.index('contentResolver.call('))
+
     def test_engine_has_no_camera_entry(self):
         # Live video is screen sharing only.
         requested = {p.get(ANDROID + 'name') for p in self.engine.findall('uses-permission')}

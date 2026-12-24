@@ -181,7 +181,8 @@ internal class AgentGatewayProtocol private constructor() {
             }
             if (action == COMPOSER_MOVE) {
                 val target = input.opt("targetThreadId") as? String ?: throw IOException("INVALID_ARGUMENT")
-                if (thread.isNotEmpty() || !UUID_PATTERN.matcher(target).matches()) throw IOException("INVALID_ARGUMENT")
+                if (!ComposerPreferences.isUnsent(thread) || ComposerPreferences.isUnsent(target) || !UUID_PATTERN.matcher(target).matches())
+                    throw IOException("INVALID_ARGUMENT")
             }
             return input
         }

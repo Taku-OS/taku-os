@@ -81,6 +81,7 @@ cp="$out:$JSON_JAR:$OUTPUT/classes:$ANDROID_JAR"
     system/island/tests/host-shims/android/util/*.java \
     system/assistant/src/org/agentos/assistant/{ClawDocument,ClawHandoff}.java \
     system/assistant/src/org/agentos/assistant/ClawIsland.java \
+    system/assistant/tests/song-mic/org/agentos/assistant/R.java \
     system/assistant/tests/org/agentos/assistant/ClawIslandTest.java \
     system/assistant/tests/org/agentos/lab/ClawCountersTest.java
 "$JDK/bin/java" -ea -cp "$cp" org.agentos.assistant.ClawIslandTest

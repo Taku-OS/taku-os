@@ -12,6 +12,12 @@ The eight privileges are exactly those in `permissions/org.agentos.audio.xml`
 `SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE` as privileged. Its allowlist entry lets Live
 Talk mask the shared screen when the keyguard appears.
 
+The wake listener requires both `device_provisioned=1` and the current user's
+`user_setup_complete=1`, plus `UserManager.isUserUnlocked`. Missing or unreadable
+setup state keeps listening off without changing saved preferences. A reset of
+either flag stops an active listener. After first unlock, the existing
+"Also when locked" setting still governs keyguard behavior.
+
 "Hey Taku" adds no privileged permission, no pre-granted runtime permission
 (`RECORD_AUDIO` and `POST_NOTIFICATIONS` keep the installer and runtime-prompt
 path) and no Doze allowlist. The listener reads the platform's recording

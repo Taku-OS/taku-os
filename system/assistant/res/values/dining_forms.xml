@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Booking details sheet -->
+    <string name="dining_booking_eyebrow">OpenTable · Booking details</string>
+    <string name="dining_booking_title">Booking details</string>
+    <string name="dining_booking_loading">Loading booking details…</string>
+    <string name="dining_booking_expired">This booking prompt has expired.</string>
+    <string name="dining_booking_party_chip">Party of %1$d</string>
+    <string name="dining_booking_field_date">Date</string>
+    <string name="dining_booking_field_time">Restaurant local time</string>
+    <string name="dining_booking_field_zone">Restaurant time zone</string>
+    <string name="dining_booking_field_people">Party size</string>
+    <string name="dining_booking_choose_date">Choose date</string>
+    <string name="dining_booking_choose_time">Choose local time</string>
+    <string name="dining_booking_zone_hint">Search for a city or time zone</string>
+    <string name="dining_booking_people_hint">Number of guests (1–99)</string>
+    <string name="dining_booking_cancel">Cancel</string>
+    <string name="dining_booking_confirm">Confirm booking</string>
+    <string name="dining_booking_err_date">Choose a date.</string>
+    <string name="dining_booking_err_time">Choose a local time.</string>
+    <string name="dining_booking_err_zone">Select the restaurant’s time zone.</string>
+    <string name="dining_booking_err_people">Enter a party size from 1 to 99.</string>
+    <string name="dining_booking_err_ambiguous">Choose a time that occurs once in the restaurant’s time zone.</string>
+    <string name="dining_booking_err_past">Choose a booking time in the future.</string>
+    <string name="dining_booking_err_fields">Check the missing booking details and try again.</string>
+    <string name="dining_booking_err_generic">Booking could not start. Check the latest poll prompt.</string>
+
+    <!-- Ride preparation form -->
+    <string name="dining_ride_title">Prepare ride</string>
+    <string name="dining_ride_destination_label">Destination</string>
+    <string name="dining_ride_loading">Loading your saved reservation…</string>
+    <string name="dining_ride_zone_note">Departure uses %1$s</string>
+    <string name="dining_ride_details_label">Ride details</string>
+    <string name="dining_ride_pickup_label">Pickup address</string>
+    <string name="dining_ride_pickup_hint">Street address or landmark</string>
+    <string name="dining_ride_departure_label">Departure time</string>
+    <string name="dining_ride_departure_hint">YYYY-MM-DDTHH:mm</string>
+    <string name="dining_ride_choose_time">Pick date &amp; time</string>
+    <string name="dining_ride_disclaimer">Your reservation and calendar event stay saved. This only prepares a ride; place the order yourself in Uber.</string>
+    <string name="dining_ride_saving">Saving your plan…</string>
+    <string name="dining_ride_submit">Prepare ride</string>
+    <string name="dining_ride_cancel">Cancel</string>
+    <string name="dining_ride_back">Back</string>
+    <string name="dining_ride_not_started">Preparation has not started. Your plan is saved.</string>
+    <string name="dining_ride_err_pickup">Enter a pickup address.</string>
+    <string name="dining_ride_err_time">Choose an unambiguous restaurant-local departure at least 30 minutes from now and before dinner.</string>
+    <string name="dining_ride_err_busy">Another task is active. Your plan is saved; continue when it is idle.</string>
+    <string name="dining_ride_err_expired">This form has expired. Reopen the current dinner plan.</string>
+    <string name="dining_ride_err_generic">Ride preparation could not continue. Reopen the dinner plan to check its status.</string>
+</resources>

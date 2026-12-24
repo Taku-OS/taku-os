@@ -275,3 +275,21 @@ location and Allow all the time in Android Settings. `LOCATION_UNAVAILABLE` mean
 image has no GPS provider. `INVALID_ARGUMENT` covers malformed input, a radius outside
 100–5000 m, a past expiry or one more than 24 hours away. Monitoring resumes after the
 first unlock following reboot.
+
+#### LIVE try-on invitations
+
+`live_tryon` is the private source for `org.agentos.shopping`, verified by installed UID and platform signer at the event-source provider. Its grant is the same binding shown by Settings → Proactivity → LIVE try-on (`taku-agent://proactive-events?source=live_tryon`). Legacy standalone Proactivity approvals do not transfer. The user must explicitly allow this source; the conversation-scoped `events` tool cannot subscribe or wait for it (`EVENT_SOURCE_USER_GRANT_REQUIRED`).
+
+```sh
+taku_call "$D" events/status '{}'
+taku_call "$D" events/set '{"threadId":"THREAD_UUID","source":"live_tryon","matchKey":"*","cadence":"immediate","authorization":"proposal","permissionMode":"readOnly"}'
+taku_call "$D" events/set '{"id":"BINDING_ID","enabled":false,"expectedRevision":1}'
+taku_call "$D" events/set '{"id":"BINDING_ID","doNotDisturb":{"start":"22:00","end":"07:00","timeZone":"Asia/Shanghai"}}'
+taku_call "$D" events/delete '{"id":"BINDING_ID"}'
+```
+
+`events/status.liveTryOn` contains `allowed`, `eligible`, `bindingId`, `revision`, `code`, `cooldownMs:60000` and `ttlMs:60000`. `allowed` reflects the enabled user grant and current quiet hours; `eligible` also applies the durable global cooldown. Android notification availability and the current LIVE room are separate observer runtime checks, available through `content://org.agentos.shopping.api` `status` (`reminderState`); the bus does not claim that a card was seen. Quiet-hour invitations are skipped, not delayed.
+
+One global binding is supported, with the exact delivery/authorization fields above. Invitations are local Try on / Not now Island v2 cards owned by the observer, with 60-second expiry and swipe-to-cancel. They never create a model task. The bus logs only invitation ID and page revision; it receives no screenshot, video or room text. The observer reads authoritative state once per second and checks the bus again on each choice. A token can be accepted once and only while its binding ID/revision, enable state, quiet hours and original expiry still match. Generic `events/publish` cannot forge this first-party source. Neither granting the source nor a card appearing authorizes paid Try-On work. The separate `vision` opt-in still governs automatic image classification before a tap.
+
+Additional errors: `EVENT_LIVE_INVITATION_POLICY` rejects alternate cadences, automatic authorization, permissions, timers or match keys; `EVENT_LIVE_INVITATION_EXISTS` rejects a second binding. Producer errors include `EVENT_LIVE_INVITATION_BLOCKED`, `EVENT_LIVE_INVITATION_DUPLICATE`, `EVENT_LIVE_INVITATION_EXPIRED` and `EVENT_PRODUCER_NOT_AUTHORIZED`. Existing binding stale-revision and access errors remain unchanged.

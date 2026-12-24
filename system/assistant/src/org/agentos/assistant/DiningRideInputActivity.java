@@ -3,37 +3,59 @@ package org.agentos.assistant;
 import android.app.Activity;
 import android.app.DatePickerDialog;
 import android.app.TimePickerDialog;
-import android.content.res.Configuration;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
+import android.view.Gravity;
 import android.view.View;
-import android.widget.Button;
+import android.view.ViewGroup.LayoutParams;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import org.agentos.design.TakuButton;
+import org.agentos.design.TakuButtonHierarchy;
+import org.agentos.design.TakuButtonSize;
+import org.agentos.design.TakuColors;
+import org.agentos.design.TakuIcon;
+import org.agentos.design.TakuIconButton;
+import org.agentos.design.TakuIcons;
+import org.agentos.design.TakuRadius;
+import org.agentos.design.TakuShapes;
+import org.agentos.design.TakuSize;
+import org.agentos.design.TakuSpace;
+import org.agentos.design.TakuText;
+import org.agentos.design.TakuTextField;
+import org.agentos.design.TakuTheme;
 import org.json.JSONObject;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.Set;
 
 /** Actual local input: no model turn or SDK question exists while the user fills this screen. */
 public final class DiningRideInputActivity extends Activity {
     private static volatile DiningRideInputActivity visibleForm;
+    private static final DateTimeFormatter LOCAL_ISO =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm");
     private final Handler main = new Handler(Looper.getMainLooper());
     private String watchId, key;
-    private EditText pickup, departure;
-    private TextView status;
-    private Button submit, cancel, choose;
+    private ZoneId restaurantZone;
+    private TakuTextField pickupField, departureField;
+    private TextView destinationView, zoneView, status;
+    private TakuButton submit, cancel, choose;
     private boolean loading = true, busy, finished, inputCommitted;
     private Runnable pendingSave;
-    private DrawerTheme theme;
+    private TakuColors colors;
 
     static boolean isShowing() {
         return visibleForm != null;
@@ -57,61 +79,163 @@ public final class DiningRideInputActivity extends Activity {
         super.onCreate(state);
         watchId = getIntent().getStringExtra("watchId");
         key = getIntent().getStringExtra("inputKey");
-        theme =
-                new DrawerTheme(
-                        this,
-                        (getResources().getConfiguration().uiMode
-                                        & Configuration.UI_MODE_NIGHT_MASK)
-                                == Configuration.UI_MODE_NIGHT_YES);
+        colors = TakuTheme.colors(this);
+
+        getWindow().setDecorFitsSystemWindows(false);
+        getWindow().setStatusBarContrastEnforced(false);
+        getWindow().setNavigationBarContrastEnforced(false);
+
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(colors.backgroundsSecondary);
+
+        int sidePad = dp(TakuSpace.STANDARD);
+
+        // Top app bar
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(sidePad, dp(TakuSpace.REGULAR), sidePad, dp(TakuSpace.REGULAR));
+
+        TakuIconButton backButton = new TakuIconButton(this);
+        backButton.setHierarchy(TakuButtonHierarchy.SECONDARY);
+        backButton.setSize(TakuButtonSize.DEFAULT);
+        backButton.setIcon(TakuIcon.ARROW_LEFT);
+        backButton.setContentDescription(getString(R.string.dining_ride_back));
+        backButton.setOnClickListener(
+                v -> handleExit(DiningRideInputForm.ExitTrigger.HEADER_BACK));
+        header.addView(backButton);
+
+        TextView heading = label(getString(R.string.dining_ride_title), TakuText.TITLE_20, colors.labelsPrimary);
+        LinearLayout.LayoutParams headingLp = new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
+        headingLp.setMarginStart(dp(TakuSpace.REGULAR));
+        header.addView(heading, headingLp);
+        page.addView(header, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        // Scrollable form cards
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
-        scroll.setBackgroundColor(theme.surface);
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        int pad = theme.dp(this, 24);
-        body.setPadding(pad, pad, pad, pad);
-        scroll.addView(body);
-        scroll.setOnApplyWindowInsetsListener(
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(sidePad, dp(TakuSpace.SMALL), sidePad, dp(TakuSpace.SECTION));
+        scroll.addView(content, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        page.addView(scroll, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // Destination summary card
+        LinearLayout destinationCard = card();
+        destinationCard.addView(
+                label(getString(R.string.dining_ride_destination_label), TakuText.CAPTION_12_COMPACT, colors.labelsTertiary));
+        destinationView = label(getString(R.string.dining_ride_loading), TakuText.LABEL_16, colors.labelsPrimary);
+        LinearLayout.LayoutParams destLp = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        destLp.topMargin = dp(TakuSpace.COMPACT);
+        destinationCard.addView(destinationView, destLp);
+
+        LinearLayout zoneRow = new LinearLayout(this);
+        zoneRow.setOrientation(LinearLayout.HORIZONTAL);
+        zoneRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams zoneRowLp = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        zoneRowLp.topMargin = dp(TakuSpace.SMALL);
+        ImageView zoneIcon = new ImageView(this);
+        TakuIcons.apply(zoneIcon, TakuIcon.CLOCK, colors.iconsTertiary, TakuSize.BUTTON_ICON_COMPACT);
+        zoneRow.addView(zoneIcon);
+        zoneView = label("", TakuText.BODY_14, colors.labelsSecondary);
+        LinearLayout.LayoutParams zoneTxtLp = new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
+        zoneTxtLp.setMarginStart(dp(TakuSpace.COMPACT));
+        zoneRow.addView(zoneView, zoneTxtLp);
+        zoneRow.setVisibility(View.GONE);
+        destinationCard.addView(zoneRow, zoneRowLp);
+        content.addView(destinationCard, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        // Ride details form card
+        LinearLayout formCard = card();
+        LinearLayout.LayoutParams formCardLp = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        formCardLp.topMargin = dp(TakuSpace.REGULAR);
+
+        formCard.addView(
+                label(getString(R.string.dining_ride_details_label), TakuText.CAPTION_12_COMPACT, colors.labelsTertiary));
+
+        pickupField = new TakuTextField(this);
+        pickupField.setLabel(getString(R.string.dining_ride_pickup_label));
+        pickupField.editText.setId(View.generateViewId());
+        pickupField.editText.setHint(getString(R.string.dining_ride_pickup_hint));
+        pickupField.editText.setContentDescription(getString(R.string.dining_ride_pickup_label));
+        pickupField.editText.setSingleLine(true);
+        pickupField.editText.setInputType(
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_POSTAL_ADDRESS);
+        LinearLayout.LayoutParams pickupLp = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        pickupLp.topMargin = dp(TakuSpace.REGULAR);
+        formCard.addView(pickupField, pickupLp);
+
+        departureField = new TakuTextField(this);
+        departureField.setLabel(getString(R.string.dining_ride_departure_label));
+        departureField.editText.setId(View.generateViewId());
+        departureField.editText.setHint(getString(R.string.dining_ride_departure_hint));
+        departureField.editText.setContentDescription(getString(R.string.dining_ride_departure_label));
+        departureField.editText.setSingleLine(true);
+        departureField.editText.setInputType(
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        LinearLayout.LayoutParams depLp = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        depLp.topMargin = dp(TakuSpace.STANDARD);
+        formCard.addView(departureField, depLp);
+
+        choose = new TakuButton(this);
+        choose.setHierarchy(TakuButtonHierarchy.SECONDARY);
+        choose.setSize(TakuButtonSize.DEFAULT);
+        choose.setIcon(TakuIcon.CLOCK);
+        choose.setText(getString(R.string.dining_ride_choose_time));
+        choose.setOnClickListener(v -> chooseTime());
+        LinearLayout.LayoutParams chooseLp = new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        chooseLp.topMargin = dp(TakuSpace.REGULAR);
+        formCard.addView(choose, chooseLp);
+
+        content.addView(formCard, formCardLp);
+
+        // Disclaimer / status note
+        status = label(getString(R.string.dining_ride_disclaimer), TakuText.BODY_14, colors.labelsSecondary);
+        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        statusLp.topMargin = dp(TakuSpace.STANDARD);
+        statusLp.setMarginStart(dp(TakuSpace.TIGHT));
+        statusLp.setMarginEnd(dp(TakuSpace.TIGHT));
+        content.addView(status, statusLp);
+
+        // Pinned bottom action bar
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+        footer.setGravity(Gravity.CENTER_VERTICAL);
+        footer.setPadding(sidePad, dp(TakuSpace.REGULAR), sidePad, dp(TakuSpace.STANDARD));
+        footer.setBackgroundColor(colors.backgroundsSecondary);
+
+        cancel = new TakuButton(this);
+        cancel.setHierarchy(TakuButtonHierarchy.SECONDARY);
+        cancel.setSize(TakuButtonSize.COMFORTABLE);
+        cancel.setText(getString(R.string.dining_ride_cancel));
+        cancel.setOnClickListener(v -> handleExit(DiningRideInputForm.ExitTrigger.CANCEL_BUTTON));
+        LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
+        cancelLp.setMarginEnd(dp(TakuSpace.INTERMEDIATE));
+        footer.addView(cancel, cancelLp);
+
+        submit = new TakuButton(this);
+        submit.setHierarchy(TakuButtonHierarchy.PRIMARY);
+        submit.setSize(TakuButtonSize.COMFORTABLE);
+        submit.setText(getString(R.string.dining_ride_submit));
+        submit.setOnClickListener(v -> submit());
+        footer.addView(submit, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1.4f));
+        page.addView(footer, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        page.setOnApplyWindowInsetsListener(
                 (view, insets) -> {
-                    android.graphics.Insets bars =
-                            insets.getInsets(android.view.WindowInsets.Type.systemBars());
-                    body.setPadding(pad, pad + bars.top, pad, pad + bars.bottom);
+                    var bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                    var ime = insets.getInsets(WindowInsets.Type.ime());
+                    header.setPadding(sidePad, bars.top + dp(TakuSpace.REGULAR), sidePad, dp(TakuSpace.REGULAR));
+                    footer.setPadding(sidePad, dp(TakuSpace.REGULAR), sidePad, Math.max(bars.bottom, ime.bottom) + dp(TakuSpace.STANDARD));
                     return insets;
                 });
-        body.addView(text("Prepare a ride to dinner", ChatDesign.Role.HEADING));
-        TextView context = text("Loading your saved reservation…", ChatDesign.Role.BODY);
-        body.addView(context);
-        body.addView(text("Pickup address", ChatDesign.Role.LABEL));
-        pickup =
-                field(
-                        "Pickup address",
-                        InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_POSTAL_ADDRESS);
-        body.addView(pickup);
-        body.addView(text("Departure time", ChatDesign.Role.LABEL));
-        departure =
-                field(
-                        "YYYY-MM-DDTHH:mm",
-                        InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        body.addView(departure);
-        choose = new Button(this);
-        choose.setText("Choose departure time");
-        choose.setOnClickListener(v -> chooseTime());
-        body.addView(choose);
-        status =
-                text(
-                        "Your reservation and calendar event stay saved. This only prepares a ride;"
-                            + " place the order yourself in Uber.",
-                        ChatDesign.Role.META);
-        body.addView(status);
-        submit = new Button(this);
-        submit.setText("Prepare ride");
-        submit.setOnClickListener(v -> submit());
-        body.addView(submit);
-        cancel = new Button(this);
-        cancel.setText("Cancel");
-        cancel.setOnClickListener(v -> cancel());
-        body.addView(cancel);
-        setContentView(scroll);
+
+        page.setFocusableInTouchMode(true);
+        page.requestFocus();
+        setContentView(page);
+        applySystemBarAppearance();
+
         setBusy(true);
         DiningBookingRide.IO.execute(
                 () -> {
@@ -120,42 +244,84 @@ public final class DiningRideInputActivity extends Activity {
                         main.post(
                                 () -> {
                                     if (isFinishing()) return;
-                                    context.setText(
-                                            form.optString("restaurant")
-                                                    + "\nDeparture uses "
-                                                    + form.optString("zone")
-                                                    + ".");
-                                    ChatDesign.text(context, ChatDesign.Role.BODY);
-                                    pickup.setText(form.optString("pickup"));
-                                    departure.setText(form.optString("departureLocal"));
+                                    destinationView.setText(form.optString("restaurant"));
+                                    TakuTheme.text(destinationView, TakuText.LABEL_16, colors.labelsPrimary);
+                                    String zoneText = form.optString("zone");
+                                    restaurantZone = DiningRideInputForm.parseZone(zoneText);
+                                    if (!zoneText.isBlank()) {
+                                        zoneView.setText(getString(R.string.dining_ride_zone_note, zoneText));
+                                        TakuTheme.text(zoneView, TakuText.BODY_14, colors.labelsSecondary);
+                                        zoneRow.setVisibility(View.VISIBLE);
+                                    }
+                                    pickupField.editText.setText(form.optString("pickup"));
+                                    departureField.editText.setText(form.optString("departureLocal"));
                                     inputCommitted = "submitted".equals(form.optString("status"));
                                     if (!inputCommitted
                                             && state != null
+                                            && key != null
                                             && key.equals(state.getString("inputKey"))) {
-                                        pickup.setText(
+                                        pickupField.editText.setText(
                                                 state.getString(
-                                                        "pickup", pickup.getText().toString()));
-                                        departure.setText(
+                                                        "pickup", pickupField.editText.getText().toString()));
+                                        departureField.editText.setText(
                                                 state.getString(
                                                         "departureLocal",
-                                                        departure.getText().toString()));
+                                                        departureField.editText.getText().toString()));
                                     }
-                                    cancel.setText(inputCommitted ? "Back" : "Cancel");
+                                    cancel.setText(
+                                            getString(
+                                                    inputCommitted
+                                                            ? R.string.dining_ride_back
+                                                            : R.string.dining_ride_cancel));
                                     loading = false;
                                     setBusy(false);
-                                    watchDraft(pickup);
-                                    watchDraft(departure);
+                                    watchDraft(pickupField.editText);
+                                    watchDraft(departureField.editText);
                                 });
                     } catch (Exception failure) {
                         main.post(
                                 () -> {
-                                    status.setText(message(failure));
+                                    setStatus(message(failure), true);
                                     finished = true;
                                     submit.setEnabled(false);
                                     cancel.setEnabled(true);
                                 });
                     }
                 });
+    }
+
+    private void applySystemBarAppearance() {
+        WindowInsetsController controller = getWindow().getInsetsController();
+        if (controller == null) return;
+        int lightMask =
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+        controller.setSystemBarsAppearance(TakuTheme.isDark(this) ? 0 : lightMask, lightMask);
+    }
+
+    private LinearLayout card() {
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(TakuSpace.STANDARD);
+        container.setPadding(pad, pad, pad, pad);
+        container.setBackground(TakuShapes.fill(this, colors.backgroundsPrimary, TakuRadius.CARDS_AND_MENUS));
+        return container;
+    }
+
+    private int dp(float value) {
+        return TakuTheme.dpInt(this, value);
+    }
+
+    private TextView label(String value, org.agentos.design.TakuTextStyle style, int color) {
+        TextView view = new TextView(this);
+        view.setText(value);
+        TakuTheme.text(view, style, color);
+        return view;
+    }
+
+    private void setStatus(String text, boolean isError) {
+        status.setText(text);
+        TakuTheme.text(status, TakuText.BODY_14, isError ? colors.labelsDestructive : colors.labelsSecondary);
     }
 
     @Override
@@ -165,28 +331,6 @@ public final class DiningRideInputActivity extends Activity {
             setIntent(intent);
             recreate();
         }
-    }
-
-    private TextView text(String value, ChatDesign.Role role) {
-        TextView view = new TextView(this);
-        view.setText(value);
-        view.setTextColor(theme.ink);
-        ChatDesign.text(view, role);
-        view.setPadding(0, theme.dp(this, 10), 0, theme.dp(this, 10));
-        return view;
-    }
-
-    private EditText field(String hint, int type) {
-        EditText view = new EditText(this);
-        view.setId(View.generateViewId());
-        view.setHint(hint);
-        view.setContentDescription(hint);
-        view.setSingleLine(true);
-        view.setInputType(type);
-        view.setTextColor(theme.ink);
-        view.setHintTextColor(theme.muted);
-        ChatDesign.text(view, ChatDesign.Role.BODY);
-        return view;
     }
 
     private void watchDraft(EditText field) {
@@ -208,8 +352,8 @@ public final class DiningRideInputActivity extends Activity {
 
     private JSONObject values() throws Exception {
         return new JSONObject()
-                .put("pickup", pickup.getText().toString())
-                .put("departureLocal", departure.getText().toString());
+                .put("pickup", pickupField.editText.getText().toString())
+                .put("departureLocal", departureField.editText.getText().toString());
     }
 
     private JSONObject call(String action, JSONObject values) throws Exception {
@@ -236,8 +380,8 @@ public final class DiningRideInputActivity extends Activity {
 
     private void setBusy(boolean value) {
         busy = value;
-        pickup.setEnabled(!value && !inputCommitted);
-        departure.setEnabled(!value && !inputCommitted);
+        pickupField.setEnabled(!value && !inputCommitted);
+        departureField.setEnabled(!value && !inputCommitted);
         choose.setEnabled(!value && !inputCommitted);
         submit.setEnabled(!value);
         cancel.setEnabled(!value);
@@ -246,10 +390,12 @@ public final class DiningRideInputActivity extends Activity {
     private void submit() {
         if (busy || finished || loading) return;
         if (pendingSave != null) main.removeCallbacks(pendingSave);
+        pickupField.setError(null);
+        departureField.setError(null);
         try {
             JSONObject values = values();
             setBusy(true);
-            status.setText("Saving your plan…");
+            setStatus(getString(R.string.dining_ride_saving), false);
             DiningBookingRide.IO.execute(
                     () -> {
                         try {
@@ -258,18 +404,18 @@ public final class DiningRideInputActivity extends Activity {
                             main.post(
                                     () -> {
                                         inputCommitted = true;
-                                        cancel.setText("Back");
+                                        cancel.setText(getString(R.string.dining_ride_back));
                                         if (Set.of("queued", "running", "awaiting_review", "ended")
                                                 .contains(phase)) {
                                             finished = true;
                                             finish();
                                         } else {
                                             setBusy(false);
-                                            status.setText(
+                                            setStatus(
                                                     result.optString(
                                                             "error",
-                                                            "Preparation has not started. Your plan"
-                                                                + " is saved."));
+                                                            getString(R.string.dining_ride_not_started)),
+                                                    true);
                                         }
                                     });
                         } catch (Exception failure) {
@@ -286,15 +432,19 @@ public final class DiningRideInputActivity extends Activity {
                             main.post(
                                     () -> {
                                         inputCommitted = saved;
-                                        cancel.setText(saved ? "Back" : "Cancel");
+                                        cancel.setText(
+                                                getString(
+                                                        saved
+                                                                ? R.string.dining_ride_back
+                                                                : R.string.dining_ride_cancel));
                                         setBusy(false);
-                                        status.setText(message(failure));
+                                        setStatus(message(failure), true);
                                     });
                         }
                     });
         } catch (Exception failure) {
             setBusy(false);
-            status.setText(message(failure));
+            setStatus(message(failure), true);
         }
     }
 
@@ -322,21 +472,32 @@ public final class DiningRideInputActivity extends Activity {
                             main.post(
                                     () -> {
                                         setBusy(false);
-                                        status.setText(message(failure));
+                                        setStatus(message(failure), true);
                                     });
                         }
                     });
         } catch (Exception failure) {
-            status.setText(message(failure));
+            setStatus(message(failure), true);
+        }
+    }
+
+    private void handleExit(DiningRideInputForm.ExitTrigger trigger) {
+        switch (DiningRideInputForm.exitAction(trigger, busy, finished, inputCommitted)) {
+            case IGNORE -> {}
+            case FINISH -> finish();
+            case SAVE_AND_FINISH -> {
+                if (pendingSave != null) main.removeCallbacks(pendingSave);
+                saveDraft();
+                finished = true;
+                finish();
+            }
+            case SAVE_AND_CANCEL -> cancel();
         }
     }
 
     @Override
     public void onBackPressed() {
-        if (!busy) {
-            saveDraft();
-            finish();
-        }
+        handleExit(DiningRideInputForm.ExitTrigger.SYSTEM_BACK);
     }
 
     @Override
@@ -355,36 +516,41 @@ public final class DiningRideInputActivity extends Activity {
     public void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         out.putString("inputKey", key);
-        out.putString("pickup", pickup.getText().toString());
-        out.putString("departureLocal", departure.getText().toString());
+        out.putString("pickup", pickupField.editText.getText().toString());
+        out.putString("departureLocal", departureField.editText.getText().toString());
+    }
+
+    private int pickerTheme() {
+        return TakuTheme.isDark(this)
+                ? android.R.style.Theme_DeviceDefault_Dialog_Alert
+                : android.R.style.Theme_DeviceDefault_Light_Dialog_Alert;
     }
 
     private void chooseTime() {
-        LocalDateTime value;
-        try {
-            value = LocalDateTime.parse(departure.getText().toString());
-        } catch (Exception invalid) {
-            status.setText("Enter a departure in YYYY-MM-DDTHH:mm first.");
-            return;
-        }
+        LocalDateTime value =
+                DiningRideInputForm.pickerSeed(
+                        departureField.editText.getText().toString(),
+                        restaurantZone,
+                        Instant.now());
         final int hour = value.getHour(), minute = value.getMinute();
         new DatePickerDialog(
                         this,
+                        pickerTheme(),
                         (picker, year, month, day) ->
                                 new TimePickerDialog(
                                                 this,
-                                                (clock, h, m) ->
-                                                        departure.setText(
-                                                                LocalDateTime.of(
-                                                                                year, month + 1,
-                                                                                day, h, m)
-                                                                        .format(
-                                                                                DateTimeFormatter
-                                                                                        .ofPattern(
-                                                                                                "yyyy-MM-dd'T'HH:mm"))),
+                                                pickerTheme(),
+                                                (clock, h, m) -> {
+                                                    departureField.setError(null);
+                                                    departureField.editText.setText(
+                                                            LocalDateTime.of(
+                                                                            year, month + 1, day, h,
+                                                                            m)
+                                                                    .format(LOCAL_ISO));
+                                                },
                                                 hour,
                                                 minute,
-                                                true)
+                                                android.text.format.DateFormat.is24HourFormat(this))
                                         .show(),
                         value.getYear(),
                         value.getMonthValue() - 1,
@@ -394,17 +560,14 @@ public final class DiningRideInputActivity extends Activity {
 
     private String message(Exception error) {
         return switch (String.valueOf(error.getMessage())) {
-            case "DINING_RIDE_PICKUP_REQUIRED" -> "Enter a pickup address.";
+            case "DINING_RIDE_PICKUP_REQUIRED" -> getString(R.string.dining_ride_err_pickup);
             case "DINING_RIDE_TIME_INVALID", "DINING_RIDE_TIME_AMBIGUOUS" ->
-                    "Choose an unambiguous restaurant-local departure at least 30 minutes from now"
-                        + " and before dinner.";
+                    getString(R.string.dining_ride_err_time);
             case "DINING_PHONE_BUSY", "THREAD_BUSY", "THREAD_QUEUED" ->
-                    "Another task is active. Your plan is saved; continue when it is idle.";
+                    getString(R.string.dining_ride_err_busy);
             case "REQUEST_EXPIRED", "DINING_CALENDAR_EVENT_CHANGED" ->
-                    "This form has expired. Reopen the current dinner plan.";
-            default ->
-                    "Ride preparation could not continue. Reopen the dinner plan to check its"
-                        + " status.";
+                    getString(R.string.dining_ride_err_expired);
+            default -> getString(R.string.dining_ride_err_generic);
         };
     }
 }

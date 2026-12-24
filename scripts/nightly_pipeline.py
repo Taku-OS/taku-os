@@ -12,8 +12,9 @@ import argparse
 import codecs
 import collections
 import collections.abc
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import datetime
+import errno
 import fcntl
 import hashlib
 import hmac
@@ -67,6 +68,11 @@ WORKER_LOCK_PATH = Path("/mnt/taku-build/worker.lock")
 
 VALID_TARGETS = ("tokay", "emu64a", "emu64x", "gsi_arm64")
 KEEP_BUILDS = 7
+DEFAULT_MIN_FREE_GIB = 30.0
+SIGN_TMPFS_SIZE_GIB = 48
+SIGN_TMPFS_MIN_AVAIL_RAM_GIB = 64.0
+SIGN_NVME_MIN_FREE_GIB = 28.0
+SIGN_TMPFS_NVME_MIN_FREE_GIB = 8.0
 MULTIPART_THRESHOLD_BYTES = 64 * 1024 * 1024
 MULTIPART_PART_BYTES = 64 * 1024 * 1024
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -100,6 +106,19 @@ PATCHED_AOSP_REPOS_COMMON = (
     "vendor/google/tokay",
 )
 PATCHED_AOSP_REPOS_WITH_AV = (*PATCHED_AOSP_REPOS_COMMON, "frameworks/av")
+BUILD_WORKAROUND_REPOS = ("build/soong", "build/blueprint")
+LOCAL_DEVICE_REPOS = (
+    "device/google/zumapro",
+    "device/google/caimito-kernels",
+    "device/google/tokay",
+    "device/google/caimito",
+    "vendor/google/tokay",
+)
+PRE_SYNC_RESET_REPOS = tuple(dict.fromkeys((
+    *PATCHED_AOSP_REPOS_WITH_AV,
+    *BUILD_WORKAROUND_REPOS,
+    *LOCAL_DEVICE_REPOS,
+)))
 
 
 class NightlyError(RuntimeError):
@@ -1600,6 +1619,160 @@ def overlay_mount(base_dir: Path, name: str):
                 subprocess.run(["umount", "-l", str(merged)], check=False)
 
 
+def _read_mem_available_gib() -> float | None:
+    """Return Linux MemAvailable in GiB, or None when unavailable."""
+    meminfo = Path("/proc/meminfo")
+    try:
+        for line in meminfo.read_text(encoding="utf-8").splitlines():
+            if line.startswith("MemAvailable:"):
+                parts = line.split()
+                if len(parts) >= 2:
+                    return int(parts[1]) / (1024.0 * 1024.0)
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def _resolve_min_free_gib() -> float:
+    raw = os.environ.get("TAKU_NIGHTLY_MIN_FREE_GIB", "").strip()
+    if not raw:
+        return DEFAULT_MIN_FREE_GIB
+    try:
+        val = float(raw)
+    except ValueError as exc:
+        raise NightlyError(f"Invalid TAKU_NIGHTLY_MIN_FREE_GIB: {raw!r}") from exc
+    require(val >= 0.0, f"Invalid negative TAKU_NIGHTLY_MIN_FREE_GIB: {raw!r}")
+    return val
+
+
+def _check_disk_headroom(path: Path, *, min_free_gib: float, stage: str) -> float:
+    """Log filesystem free space and fail fast if below min_free_gib."""
+    usage = shutil.disk_usage(path)
+    gib = float(1024 ** 3)
+    free_gib = usage.free / gib
+    total_gib = usage.total / gib
+    print(
+        f"[nightly] Disk {path} ({stage}): {free_gib:.1f} GiB free / {total_gib:.1f} GiB total",
+        flush=True,
+    )
+    if min_free_gib > 0.0 and free_gib < min_free_gib:
+        local_msg = (
+            f"Insufficient disk space on {path} before {stage}: "
+            f"{free_gib:.1f} GiB free < {min_free_gib:.1f} GiB required"
+        )
+        public_msg = (
+            f"Insufficient disk space before {stage}: "
+            f"{free_gib:.1f} GiB free < {min_free_gib:.1f} GiB required"
+        )
+        raise NightlyError(local_msg, public_message=public_msg)
+    return free_gib
+
+
+def _private_stage_log_path(base_dir: Path, build_number: str, stage: str) -> Path:
+    """Return a root-only 0600 log path under base_dir/private-logs outside work_dir."""
+    require(KEY_SEGMENT_RE.fullmatch(stage) is not None, f"Invalid sensitive stage name: {stage!r}")
+    private_dir = base_dir / "private-logs"
+    private_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(private_dir, 0o700)
+    return private_dir / f"{build_number}-{stage}.log"
+
+
+def _prune_private_logs(base_dir: Path, *, keep_count: int = KEEP_BUILDS * 4) -> None:
+    """Retain only the newest private-logs entries so local sensitive logs stay bounded."""
+    private_dir = base_dir / "private-logs"
+    if not private_dir.is_dir():
+        return
+    entries = sorted(
+        (p for p in private_dir.glob("*.log") if p.is_file() and not p.is_symlink()),
+        key=lambda p: (p.name, p.stat().st_mtime),
+        reverse=True,
+    )
+    for stale in entries[keep_count:]:
+        stale.unlink(missing_ok=True)
+
+
+def _move_file_atomic(src: Path, dst: Path) -> None:
+    """Atomically move src to dst, falling back to stream copy + rename across filesystems (EXDEV)."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        src.replace(dst)
+        return
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+    tmp_dst = dst.with_name(f".{dst.name}.{os.getpid()}.tmp")
+    try:
+        with src.open("rb") as reader, tmp_dst.open("wb") as writer:
+            shutil.copyfileobj(reader, writer, 8 * 1024 * 1024)
+            writer.flush()
+            os.fsync(writer.fileno())
+        os.replace(tmp_dst, dst)
+    except Exception:
+        tmp_dst.unlink(missing_ok=True)
+        raise
+    src.unlink(missing_ok=True)
+
+
+def _prepare_exclusive_private_dir(path: Path) -> Path:
+    """Create a fresh, non-symlink 0700 directory exclusively, rejecting symlink traversal."""
+    require(not path.is_symlink(), f"Refusing symlink directory: {path}")
+    if path.exists():
+        require(path.is_dir() and not path.is_symlink(), f"Expected directory path: {path}")
+        shutil.rmtree(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.mkdir(mode=0o700, exist_ok=False)
+    os.chmod(path, 0o700)
+    return path
+
+
+@contextmanager
+def tmpfs_mount(mount_path: Path, *, fallback_dir: Path, size_gib: int = SIGN_TMPFS_SIZE_GIB):
+    """Mount a private RAM tmpfs for transient signing outputs, with safe NVMe fallback."""
+    mem_avail = _read_mem_available_gib()
+    min_ram = max(float(size_gib) + 16.0, SIGN_TMPFS_MIN_AVAIL_RAM_GIB)
+    if os.geteuid() != 0 or mem_avail is None or mem_avail < min_ram:
+        yield _prepare_exclusive_private_dir(fallback_dir), False
+        return
+
+    require(not mount_path.is_symlink(), f"Refusing symlink mount path: {mount_path}")
+    mount_path.mkdir(parents=True, exist_ok=True)
+    if subprocess.run(["mountpoint", "-q", str(mount_path)], stderr=subprocess.DEVNULL).returncode == 0:
+        unmount_stale = subprocess.run(["umount", str(mount_path)], capture_output=True, text=True)
+        if unmount_stale.returncode != 0:
+            err = (unmount_stale.stderr or unmount_stale.stdout or f"exit {unmount_stale.returncode}").strip()
+            print(
+                f"[nightly] Warning: stale tmpfs mount busy ({err[:160]}); falling back to NVMe signing dir",
+                flush=True,
+            )
+            yield _prepare_exclusive_private_dir(fallback_dir), False
+            return
+
+    res = subprocess.run(
+        ["mount", "-t", "tmpfs", "-o", f"size={size_gib}G,mode=0700", "tmpfs", str(mount_path)],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        err = (res.stderr or res.stdout or f"exit {res.returncode}").strip()
+        print(f"[nightly] Warning: tmpfs mount unavailable ({err[:160]}); falling back to NVMe signing dir", flush=True)
+        if not mount_path.is_symlink():
+            shutil.rmtree(mount_path, ignore_errors=True)
+        yield _prepare_exclusive_private_dir(fallback_dir), False
+        return
+
+    try:
+        yield mount_path, True
+    finally:
+        if subprocess.run(["mountpoint", "-q", str(mount_path)], stderr=subprocess.DEVNULL).returncode == 0:
+            if subprocess.run(["umount", str(mount_path)]).returncode != 0:
+                subprocess.run(["umount", "-l", str(mount_path)], check=False)
+        if (
+            not mount_path.is_symlink()
+            and subprocess.run(["mountpoint", "-q", str(mount_path)], stderr=subprocess.DEVNULL).returncode != 0
+        ):
+            shutil.rmtree(mount_path, ignore_errors=True)
+
+
 def _inspect_tokay_super_capacity(target_files_zip: Path, repo: Path) -> dict[str, object]:
     """Read 7-partition VAB super capacity metrics from a tokay target-files ZIP."""
     mb_path = repo / "image/mixed_build.py"
@@ -1675,16 +1848,26 @@ def docker_run_checked(
     log_start_offset = log_sig_before[2] if log_sig_before is not None else 0
     err_sig_before = _regular_file_signature(aosp_error_log) if (aosp_error_log and not sensitive_stage) else None
     try:
-        with log_path.open("ab") as log_file:
-            proc = subprocess.run(docker_cmd, stdout=log_file, stderr=subprocess.STDOUT)
+        if sensitive_stage:
+            fd = os.open(str(log_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            os.chmod(log_path, 0o600)
+            with os.fdopen(fd, "ab") as log_file:
+                proc = subprocess.run(docker_cmd, stdout=log_file, stderr=subprocess.STDOUT)
+        else:
+            with log_path.open("ab") as log_file:
+                proc = subprocess.run(docker_cmd, stdout=log_file, stderr=subprocess.STDOUT)
         if proc.returncode != 0:
             if sensitive_stage:
                 safe_msg = (
                     f"Sensitive stage {sensitive_stage} ({container_name}) failed "
-                    f"(exit {proc.returncode}); inspect local VM log"
+                    f"(exit {proc.returncode}); inspect local VM log ({log_path.name})"
+                )
+                local_msg = (
+                    f"Sensitive stage {sensitive_stage} ({container_name}) failed "
+                    f"(exit {proc.returncode}); see {log_path}"
                 )
                 print(f"[nightly] {safe_msg}", file=sys.stderr)
-                raise NightlyError(safe_msg, public_message=safe_msg)
+                raise NightlyError(local_msg, public_message=safe_msg)
 
             aosp_err_text: str | None = None
             failed_ctx = ""
@@ -1777,6 +1960,182 @@ def _reset_patched_aosp_repos(
         memory_gib=16,
         swap_gib=16,
     )
+
+
+def _load_platform_manifest_pins(repo: Path) -> tuple[str, dict[str, str]]:
+    """Read and validate the pinned LineageOS platform manifest commit and project revisions."""
+    lock_path = repo / "image/source-lock.json"
+    manifest_path = repo / "image/manifests/platform.xml"
+    require(lock_path.is_file() and not lock_path.is_symlink(), f"Missing source lock: {lock_path}")
+    require(manifest_path.is_file() and not manifest_path.is_symlink(), f"Missing platform manifest: {manifest_path}")
+    lock = json.loads(lock_path.read_text(encoding="utf-8"))
+    manifest_commit = str(lock.get("manifestCommit", ""))
+    require(COMMIT_RE.fullmatch(manifest_commit) is not None,
+            f"Invalid manifestCommit in source-lock.json: {manifest_commit!r}")
+    expected_sha = str(lock.get("platformManifestSha256", ""))
+    require(SHA256_RE.fullmatch(expected_sha) is not None,
+            f"Invalid platformManifestSha256 in source-lock.json: {expected_sha!r}")
+    require(sha256_file(manifest_path) == expected_sha,
+            "image/manifests/platform.xml does not match image/source-lock.json")
+    projects: dict[str, str] = {}
+    for elem in ET.parse(manifest_path).getroot().findall("project"):
+        raw_path = elem.attrib.get("path") or elem.attrib.get("name") or ""
+        rel = PurePosixPath(raw_path)
+        require(bool(raw_path) and not rel.is_absolute() and ".." not in rel.parts,
+                f"Unsafe project path in platform.xml: {raw_path!r}")
+        rev = elem.attrib.get("revision", "")
+        require(COMMIT_RE.fullmatch(rev) is not None,
+                f"Unpinned revision for {raw_path!r} in platform.xml: {rev!r}")
+        projects[rel.as_posix()] = rev
+    require(bool(projects), "image/manifests/platform.xml contains no projects")
+    return manifest_commit, projects
+
+
+def _read_repo_project_head(source_root: Path, rel_path: str) -> str | None:
+    """Read a repo project's detached HEAD commit SHA strictly inside source_root."""
+    root = source_root.resolve()
+    repo_dir = root / rel_path
+    try:
+        resolved_repo = repo_dir.resolve()
+    except OSError:
+        return None
+    if not resolved_repo.is_relative_to(root):
+        return None
+    git_entry = resolved_repo / ".git"
+    try:
+        if git_entry.is_dir():
+            gitdir = git_entry.resolve()
+        elif git_entry.is_file():
+            if not git_entry.resolve().is_relative_to(root):
+                return None
+            first_line = git_entry.read_text(encoding="utf-8", errors="replace").splitlines()
+            if not first_line or not first_line[0].startswith("gitdir:"):
+                return None
+            raw_gitdir = first_line[0].split(":", 1)[1].strip()
+            gitdir = (resolved_repo / raw_gitdir).resolve()
+        else:
+            return None
+        if not gitdir.is_relative_to(root):
+            return None
+        head_file = gitdir / "HEAD"
+        if head_file.is_symlink() or not head_file.is_file():
+            return None
+        if not head_file.resolve().is_relative_to(root):
+            return None
+        head = head_file.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return None
+    return head if COMMIT_RE.fullmatch(head) else None
+
+
+def _find_platform_manifest_drift(source_root: Path, projects: dict[str, str]) -> list[tuple[str, str | None, str]]:
+    """Return [(path, actual_head, expected_rev)] for every platform.xml project not at its pin."""
+    drift: list[tuple[str, str | None, str]] = []
+    for rel_path, expected_rev in sorted(projects.items()):
+        actual = _read_repo_project_head(source_root, rel_path)
+        if actual != expected_rev:
+            drift.append((rel_path, actual, expected_rev))
+    return drift
+
+
+def _sync_platform_source_if_needed(
+    *,
+    target: str,
+    repo: Path,
+    merged: Path,
+    input_dir: Path,
+    base_dir: Path,
+    results_dir: Path,
+    build_number: str,
+    builder_image: str,
+    status_cb,
+) -> bool:
+    """Sync a non-tokay OverlayFS checkout to the pinned platform.xml whenever its HEADs drift."""
+    manifest_commit, projects = _load_platform_manifest_pins(repo)
+    drift = _find_platform_manifest_drift(merged, projects)
+    if not drift:
+        print(f"[nightly] {target} platform source matches pinned manifest ({len(projects)} projects)", flush=True)
+        return False
+
+    sample = ", ".join(
+        f"{p} ({(actual or 'missing')[:12]}!={expected[:12]})"
+        for p, actual, expected in drift[:3]
+    )
+    print(
+        f"[nightly] {target} platform source drifted ({len(drift)}/{len(projects)} projects: {sample}); "
+        f"syncing to {manifest_commit[:12]}...",
+        flush=True,
+    )
+    status_cb(f"syncing:{target}")
+    empty_ref = base_dir / "empty-ref"
+    empty_ref.mkdir(parents=True, exist_ok=True)
+    sync_script = (
+        "set -euo pipefail\n"
+        "cd /src\n"
+        "export GIT_TERMINAL_PROMPT=0\n"
+        "git config --global --add safe.directory '*'\n"
+        "git config --global user.name 'Taku Image Builder'\n"
+        "git config --global user.email 'taku-image@example.invalid'\n"
+        "git config --global credential.helper ''\n"
+        "git config --global http.version HTTP/1.1\n"
+        "git config --global http.lowSpeedLimit 1024\n"
+        "git config --global http.lowSpeedTime 60\n"
+        "for sub in \"$@\"; do\n"
+        "  if [ -e \"$sub/.git\" ]; then\n"
+        "    echo \"[nightly] pre-sync reset $sub\"\n"
+        "    git -C \"$sub\" reset --hard HEAD\n"
+        "    git -C \"$sub\" clean -fdx\n"
+        "  fi\n"
+        "done\n"
+        "rm -f .repo/local_manifests/taku-devices.xml\n"
+        "manifest_commit=$(python3 - <<'PY'\n"
+        "import hashlib, json, pathlib, re\n"
+        "root = pathlib.Path('/taku/image')\n"
+        "lock = json.loads((root / 'source-lock.json').read_text())\n"
+        "if not re.fullmatch('[0-9a-f]{40}', lock['manifestCommit']):\n"
+        "    raise SystemExit('Manifest commit must be pinned')\n"
+        "if hashlib.sha256((root / 'manifests/platform.xml').read_bytes()).hexdigest() != lock['platformManifestSha256']:\n"
+        "    raise SystemExit('Platform manifest does not match source lock')\n"
+        "print(lock['manifestCommit'])\n"
+        "PY\n"
+        ")\n"
+        "python3 /taku/image/init-source-manifest.py --source-root /src \\\n"
+        "    --url https://github.com/LineageOS/android.git --commit \"$manifest_commit\" \\\n"
+        "    --manifest /taku/image/manifests/platform.xml\n"
+        "python3 /taku/image/prepare-reference-cache.py --source-root /src \\\n"
+        "    --reference-root /previous --empty-reference-parent /previous\n"
+        "repo sync --detach --force-sync -c -j4 --optimized-fetch --no-clone-bundle\n"
+        "repo manifest -r -o /results/resolved-manifest.xml\n"
+    )
+    docker_run_checked(
+        container_name=f"taku-nightly-{target}-sync-{build_number}",
+        image=builder_image,
+        mounts=[
+            (merged, "/src", False),
+            (input_dir, "/taku", True),
+            (results_dir, "/results", False),
+            (empty_ref, "/previous", True),
+        ],
+        env={},
+        cmd=["bash", "-c", sync_script, "sync-platform", *PRE_SYNC_RESET_REPOS],
+        log_path=results_dir / "sync.log",
+        network="bridge",
+        cpus=16,
+        memory_gib=32,
+        swap_gib=32,
+    )
+    post_drift = _find_platform_manifest_drift(merged, projects)
+    if post_drift:
+        post_sample = ", ".join(
+            f"{p} ({(actual or 'missing')[:12]}!={expected[:12]})"
+            for p, actual, expected in post_drift[:5]
+        )
+        raise NightlyError(
+            f"{target} platform source still drifted after repo sync "
+            f"({len(post_drift)}/{len(projects)} projects: {post_sample})"
+        )
+    print(f"[nightly] {target} platform source synced and verified ({len(projects)} projects)", flush=True)
+    return True
 
 
 def resolve_google_services_mount(repo: Path, asset_cache: Path, sub_env: dict[str, str]) -> tuple[Path, dict[str, object]]:
@@ -1880,8 +2239,12 @@ def _prepare_x86_64_agent_build(repo: Path, work_dir: Path, base_dir: Path,
 def publish_acp_downloads(r2: R2Client, stage: Path) -> None:
     """Publish the exact sealed inputs before exposing any image that pins them."""
     pins = (stage / "downloads.txt").read_text().splitlines()
-    require(len(pins) == 3, "Missing ACP download pins")
-    for name, row in zip(("node", "modules.tar.gz"), pins):
+    names = [row.partition(" ")[0] for row in pins]
+    legacy = ["node", "modules.tar.gz", "claude"]
+    require(names in (legacy, legacy + ["opencode"]), "Missing ACP download pins")
+    for name, row in zip(names, pins):
+        if name == "claude":  # Vendor-hosted. Never mirror the Claude binary.
+            continue
         path = stage / name
         digest = sha256_file(path)
         size = path.stat().st_size
@@ -2027,243 +2390,281 @@ def build_tokay_target(
     kernel_cache.mkdir(parents=True, exist_ok=True)
 
     unsigned_capacity: dict[str, object] | None = None
-    with overlay_mount(base_dir, "tokay") as merged:
-        incremental = False
-        if all((checkpoint_dir / name).is_file() for name in checkpoint_files):
-            for name in checkpoint_files:
-                shutil.copy2(checkpoint_dir / name, results_dir / name)
-            try:
+    signed_capacity: dict[str, object] | None = None
+    sign_check_log = _private_stage_log_path(base_dir, build_number, "sign-check")
+    keys_add_log = _private_stage_log_path(base_dir, build_number, "keys-add-missing")
+    sign_recheck_log = _private_stage_log_path(base_dir, build_number, "sign-recheck")
+    sign_log = _private_stage_log_path(base_dir, build_number, "sign-release")
+
+    with ExitStack() as sign_stack:
+        with overlay_mount(base_dir, "tokay") as merged:
+            incremental = False
+            if all((checkpoint_dir / name).is_file() for name in checkpoint_files):
+                for name in checkpoint_files:
+                    shutil.copy2(checkpoint_dir / name, results_dir / name)
+                try:
+                    docker_run_checked(
+                        container_name=f"taku-nightly-tokay-chk-{build_number}",
+                        image=builder_image,
+                        mounts=[(merged, "/src", True), (snapshot_dir, "/taku", True), (results_dir, "/results", False)],
+                        env={},
+                        cmd=["python3", "/taku/image/check-incremental.py"],
+                        log_path=results_dir / "incremental-preflight.log",
+                        network="none",
+                        cpus=8,
+                        memory_gib=16,
+                        swap_gib=16,
+                    )
+                    incremental = True
+                except NightlyError as exc:
+                    print(f"[nightly] tokay incremental preflight fell back to full sync: {exc}")
+                    for name in (*checkpoint_files, "incremental-check.json"):
+                        (results_dir / name).unlink(missing_ok=True)
+
+            run_input["incrementalIntegration"] = incremental
+            atomic_write_json(results_dir / "run-input.json", run_input)
+
+            _reset_patched_aosp_repos(
+                merged=merged,
+                builder_image=builder_image,
+                container_name=f"taku-nightly-tokay-reset-{build_number}",
+                results_dir=results_dir,
+                repos=(
+                    PATCHED_AOSP_REPOS_COMMON
+                    if incremental
+                    else (*PATCHED_AOSP_REPOS_WITH_AV, *BUILD_WORKAROUND_REPOS)
+                ),
+            )
+
+            status_cb(f"building:tokay({'incremental' if incremental else 'full-sync'})")
+            build_mounts = [
+                (merged, "/src", False),
+                (snapshot_dir, "/taku", True),
+                (results_dir, "/results", False),
+                (gms_path, "/src/vendor/gapps", True),
+            ]
+            build_env = {
+                "TAKU_BUILD_VARIANT": "userdebug",
+                "TAKU_RELEASE_HARDENED": "false",
+                "TAKU_IME_SIGNER_SHA256": ime_sha,
+            }
+            if incremental:
+                build_cmd = ["bash", "/taku/image/build.sh", "--incremental"]
+                net_mode = "none"
+            else:
+                build_mounts.extend([
+                    (empty_ref, "/reference", True),
+                    (empty_ref, "/previous", True),
+                    (kernel_cache, "/kernel-cache", False),
+                ])
+                build_env["TAKU_KERNEL_CACHE_DIR"] = "/kernel-cache"
+                build_env["TAKU_KERNEL_BUILDER_IMAGE_ID"] = builder_image
+                build_cmd = ["bash", "/taku/image/build.sh", "--kernel-cache-dir", "/kernel-cache"]
+                net_mode = "bridge"
+
+            docker_run_checked(
+                container_name=f"taku-nightly-tokay-{build_number}",
+                image=builder_image,
+                mounts=build_mounts,
+                env=build_env,
+                cmd=build_cmd,
+                log_path=results_dir / "build.log",
+                network=net_mode,
+                aosp_error_log=merged / "out/error.log",
+            )
+
+            # Save resolved manifests/kernel proof as checkpoint for future incremental runs.
+            if all((results_dir / name).is_file() for name in checkpoint_files):
+                checkpoint_dir.mkdir(parents=True, exist_ok=True)
+                for name in checkpoint_files:
+                    shutil.copy2(results_dir / name, checkpoint_dir / name)
+
+            # Locate produced target-files package and collect unsigned super capacity before overlay unmount.
+            tf_dir = merged / "out/target/product/tokay/obj/PACKAGING/target_files_intermediates"
+            tf_zips = sorted(p for p in tf_dir.glob("*.zip") if p.is_file())
+            require(len(tf_zips) == 1, f"Expected 1 tokay target-files ZIP in {tf_dir}, found {len(tf_zips)}")
+            unsigned_capacity = _inspect_tokay_super_capacity(tf_zips[0], repo)
+            print(_format_super_capacity_line("unsigned", unsigned_capacity), flush=True)
+            container_tf = f"/src/out/target/product/tokay/obj/PACKAGING/target_files_intermediates/{tf_zips[0].name}"
+
+            # Ensure otatools are present in /src/out/host/linux-x86/bin before signing.
+            host_bin = merged / "out/host/linux-x86/bin"
+            if any(not os.access(host_bin / tool, os.X_OK) for tool in REQUIRED_OTA_HOST_TOOLS):
+                status_cb("building:tokay(otatools)")
+                otatools_script = (
+                    "set -eo pipefail; cd /src; export SOONG_NINJA=ninja GOMEMLIMIT=64GiB GOMAXPROCS=24 GODEBUG=asyncpreemptoff=1; "
+                    "unset SOONG_UI_NINJA_ARGS; "
+                    "source build/envsetup.sh; source vendor/lineage/vars/aosp_target_release; "
+                    "lunch \"lineage_tokay-${aosp_target_release}-userdebug\"; m -j48 otatools"
+                )
                 docker_run_checked(
-                    container_name=f"taku-nightly-tokay-chk-{build_number}",
+                    container_name=f"taku-nightly-tokay-ota-{build_number}",
                     image=builder_image,
-                    mounts=[(merged, "/src", True), (snapshot_dir, "/taku", True), (results_dir, "/results", False)],
+                    mounts=[(merged, "/src", False), (gms_path, "/src/vendor/gapps", True)],
                     env={},
-                    cmd=["python3", "/taku/image/check-incremental.py"],
-                    log_path=results_dir / "incremental-preflight.log",
+                    cmd=["bash", "-c", otatools_script],
+                    log_path=results_dir / "otatools.log",
+                    network="none",
+                    aosp_error_log=merged / "out/error.log",
+                )
+                still_missing = [tool for tool in REQUIRED_OTA_HOST_TOOLS if not os.access(host_bin / tool, os.X_OK)]
+                require(not still_missing, "m otatools did not provide host tools: " + ", ".join(still_missing))
+
+            # Ensure nightly-keys covers any newly introduced APEX modules without leaking key diagnostics.
+            check_cmd = [
+                "docker", "run", "--rm", "--platform", "linux/amd64", "--network=none",
+                "--mount", f"type=bind,source={keys_dir},target=/keys,readonly",
+                "--mount", f"type=bind,source={merged},target=/src,readonly",
+                "--mount", f"type=bind,source={snapshot_dir},target=/taku,readonly",
+                "--mount", f"type=bind,source={results_dir},target=/results",
+                builder_image,
+                "python3", "/taku/image/sign-release.py", "--check",
+                "--keys", "/keys", "--source-root", "/src",
+                "--target-files", container_tf, "--output", "/results/signed",
+            ]
+            check_res = subprocess.run(check_cmd, capture_output=True, text=True)
+            if check_res.returncode != 0:
+                check_out = (check_res.stderr or "") + ("\n" + check_res.stdout if check_res.stdout else "")
+                atomic_write_bytes(sign_check_log, check_out.encode("utf-8", errors="replace"), mode=0o600)
+                require(
+                    "Missing release keys:" in (check_res.stderr or ""),
+                    f"sign-release --check failed ({check_res.returncode}); see {sign_check_log}",
+                    public_message=(
+                        f"Sensitive stage sign-release-check failed (exit {check_res.returncode}); "
+                        f"inspect local VM log ({sign_check_log.name})"
+                    ),
+                )
+                docker_run_checked(
+                    container_name=f"taku-nightly-tokay-keys-{build_number}",
+                    image=builder_image,
+                    mounts=[
+                        (keys_dir, "/keys", False),
+                        (merged, "/src", True),
+                        (repo, "/repo", True),
+                    ],
+                    env={},
+                    cmd=[
+                        "python3", "/repo/scripts/make-release-keys.py", "/keys", "--add-missing",
+                        "--target-files", container_tf,
+                        "--subject", "/C=US/O=Taku OS/OU=Nightly/CN=Taku OS Nightly",
+                    ],
+                    log_path=keys_add_log,
                     network="none",
                     cpus=8,
                     memory_gib=16,
                     swap_gib=16,
+                    sensitive_stage="keys-add-missing",
                 )
-                incremental = True
-            except NightlyError as exc:
-                print(f"[nightly] tokay incremental preflight fell back to full sync: {exc}")
-                for name in (*checkpoint_files, "incremental-check.json"):
-                    (results_dir / name).unlink(missing_ok=True)
+                recheck = subprocess.run(check_cmd, capture_output=True, text=True)
+                if recheck.returncode != 0:
+                    recheck_out = (recheck.stderr or "") + ("\n" + recheck.stdout if recheck.stdout else "")
+                    atomic_write_bytes(
+                        sign_recheck_log,
+                        recheck_out.encode("utf-8", errors="replace"),
+                        mode=0o600,
+                    )
+                require(
+                    recheck.returncode == 0,
+                    f"sign-release --check failed after adding missing keys ({recheck.returncode}); see {sign_recheck_log}",
+                    public_message=(
+                        f"Sensitive stage sign-release-recheck failed (exit {recheck.returncode}); "
+                        f"inspect local VM log ({sign_recheck_log.name})"
+                    ),
+                )
 
-        run_input["incrementalIntegration"] = incremental
-        atomic_write_json(results_dir / "run-input.json", run_input)
-
-        _reset_patched_aosp_repos(
-            merged=merged,
-            builder_image=builder_image,
-            container_name=f"taku-nightly-tokay-reset-{build_number}",
-            results_dir=results_dir,
-            repos=PATCHED_AOSP_REPOS_COMMON if incremental else PATCHED_AOSP_REPOS_WITH_AV,
-        )
-
-        status_cb(f"building:tokay({'incremental' if incremental else 'full-sync'})")
-        build_mounts = [
-            (merged, "/src", False),
-            (snapshot_dir, "/taku", True),
-            (results_dir, "/results", False),
-            (gms_path, "/src/vendor/gapps", True),
-        ]
-        build_env = {
-            "TAKU_BUILD_VARIANT": "userdebug",
-            "TAKU_RELEASE_HARDENED": "false",
-            "TAKU_IME_SIGNER_SHA256": ime_sha,
-        }
-        if incremental:
-            build_cmd = ["bash", "/taku/image/build.sh", "--incremental"]
-            net_mode = "none"
-        else:
-            build_mounts.extend([
-                (empty_ref, "/reference", True),
-                (empty_ref, "/previous", True),
-                (kernel_cache, "/kernel-cache", False),
-            ])
-            build_env["TAKU_KERNEL_CACHE_DIR"] = "/kernel-cache"
-            build_env["TAKU_KERNEL_BUILDER_IMAGE_ID"] = builder_image
-            build_cmd = ["bash", "/taku/image/build.sh", "--kernel-cache-dir", "/kernel-cache"]
-            net_mode = "bridge"
-
-        docker_run_checked(
-            container_name=f"taku-nightly-tokay-{build_number}",
-            image=builder_image,
-            mounts=build_mounts,
-            env=build_env,
-            cmd=build_cmd,
-            log_path=results_dir / "build.log",
-            network=net_mode,
-            aosp_error_log=merged / "out/error.log",
-        )
-
-        # Save resolved manifests/kernel proof as checkpoint for future incremental runs.
-        if all((results_dir / name).is_file() for name in checkpoint_files):
-            checkpoint_dir.mkdir(parents=True, exist_ok=True)
-            for name in checkpoint_files:
-                shutil.copy2(results_dir / name, checkpoint_dir / name)
-
-        # Locate produced target-files package and collect unsigned super capacity before overlay unmount.
-        tf_dir = merged / "out/target/product/tokay/obj/PACKAGING/target_files_intermediates"
-        tf_zips = sorted(p for p in tf_dir.glob("*.zip") if p.is_file())
-        require(len(tf_zips) == 1, f"Expected 1 tokay target-files ZIP in {tf_dir}, found {len(tf_zips)}")
-        unsigned_capacity = _inspect_tokay_super_capacity(tf_zips[0], repo)
-        print(_format_super_capacity_line("unsigned", unsigned_capacity), flush=True)
-        container_tf = f"/src/out/target/product/tokay/obj/PACKAGING/target_files_intermediates/{tf_zips[0].name}"
-
-        # Ensure otatools are present in /src/out/host/linux-x86/bin before signing.
-        host_bin = merged / "out/host/linux-x86/bin"
-        if any(not os.access(host_bin / tool, os.X_OK) for tool in REQUIRED_OTA_HOST_TOOLS):
-            status_cb("building:tokay(otatools)")
-            otatools_script = (
-                "set -eo pipefail; cd /src; export SOONG_NINJA=ninja GOMEMLIMIT=64GiB GOMAXPROCS=24 GODEBUG=asyncpreemptoff=1; "
-                "unset SOONG_UI_NINJA_ARGS; "
-                "source build/envsetup.sh; source vendor/lineage/vars/aosp_target_release; "
-                "lunch \"lineage_tokay-${aosp_target_release}-userdebug\"; m -j48 otatools"
+            status_cb("signing:tokay")
+            signed_dir, signed_on_tmpfs = sign_stack.enter_context(
+                tmpfs_mount(
+                    target_work / "signed-tmpfs",
+                    fallback_dir=target_work / "signed-nvme",
+                    size_gib=SIGN_TMPFS_SIZE_GIB,
+                )
             )
+            require(not signed_dir.is_symlink() and signed_dir.is_dir(), f"Invalid signing output dir: {signed_dir}")
+            min_free = _resolve_min_free_gib()
+            sign_min_free = (
+                (min(min_free, SIGN_TMPFS_NVME_MIN_FREE_GIB) if signed_on_tmpfs else max(min_free, SIGN_NVME_MIN_FREE_GIB))
+                if min_free > 0.0
+                else 0.0
+            )
+            _check_disk_headroom(base_dir, min_free_gib=sign_min_free, stage="signing:tokay")
+            print(
+                f"[nightly] Signing tokay output dir: {'RAM tmpfs' if signed_on_tmpfs else 'NVMe fallback'}",
+                flush=True,
+            )
+            for child in list(signed_dir.iterdir()):
+                if child.is_dir() and not child.is_symlink():
+                    shutil.rmtree(child)
+                else:
+                    child.unlink(missing_ok=True)
             docker_run_checked(
-                container_name=f"taku-nightly-tokay-ota-{build_number}",
-                image=builder_image,
-                mounts=[(merged, "/src", False), (gms_path, "/src/vendor/gapps", True)],
-                env={},
-                cmd=["bash", "-c", otatools_script],
-                log_path=results_dir / "otatools.log",
-                network="none",
-                aosp_error_log=merged / "out/error.log",
-            )
-            still_missing = [tool for tool in REQUIRED_OTA_HOST_TOOLS if not os.access(host_bin / tool, os.X_OK)]
-            require(not still_missing, "m otatools did not provide host tools: " + ", ".join(still_missing))
-
-        # Ensure nightly-keys covers any newly introduced APEX modules without leaking key diagnostics.
-        check_cmd = [
-            "docker", "run", "--rm", "--platform", "linux/amd64", "--network=none",
-            "--mount", f"type=bind,source={keys_dir},target=/keys,readonly",
-            "--mount", f"type=bind,source={merged},target=/src,readonly",
-            "--mount", f"type=bind,source={snapshot_dir},target=/taku,readonly",
-            "--mount", f"type=bind,source={results_dir},target=/results",
-            builder_image,
-            "python3", "/taku/image/sign-release.py", "--check",
-            "--keys", "/keys", "--source-root", "/src",
-            "--target-files", container_tf, "--output", "/results/signed",
-        ]
-        check_res = subprocess.run(check_cmd, capture_output=True, text=True)
-        if check_res.returncode != 0:
-            check_out = (check_res.stderr or "") + ("\n" + check_res.stdout if check_res.stdout else "")
-            atomic_write_bytes(results_dir / "sign-check.log", check_out.encode("utf-8", errors="replace"), mode=0o600)
-            require(
-                "Missing release keys:" in (check_res.stderr or ""),
-                f"sign-release --check failed ({check_res.returncode}); see {results_dir / 'sign-check.log'}",
-                public_message=f"Sensitive stage sign-release-check failed (exit {check_res.returncode}); inspect local VM log",
-            )
-            docker_run_checked(
-                container_name=f"taku-nightly-tokay-keys-{build_number}",
+                container_name=f"taku-nightly-tokay-sign-{build_number}",
                 image=builder_image,
                 mounts=[
-                    (keys_dir, "/keys", False),
-                    (merged, "/src", True),
-                    (repo, "/repo", True),
+                    (keys_dir, "/keys", True),
+                    (merged, "/src", False),
+                    (snapshot_dir, "/taku", True),
+                    (signed_dir, "/sign-out", False),
                 ],
                 env={},
                 cmd=[
-                    "python3", "/repo/scripts/make-release-keys.py", "/keys", "--add-missing",
-                    "--target-files", container_tf,
-                    "--subject", "/C=US/O=Taku OS/OU=Nightly/CN=Taku OS Nightly",
+                    "python3", "/taku/image/sign-release.py",
+                    "--keys", "/keys", "--source-root", "/src",
+                    "--target-files", container_tf, "--output", "/sign-out",
                 ],
-                log_path=results_dir / "keys-add-missing.log",
+                log_path=sign_log,
                 network="none",
-                cpus=8,
-                memory_gib=16,
-                swap_gib=16,
-                sensitive_stage="keys-add-missing",
-            )
-            recheck = subprocess.run(check_cmd, capture_output=True, text=True)
-            if recheck.returncode != 0:
-                recheck_out = (recheck.stderr or "") + ("\n" + recheck.stdout if recheck.stdout else "")
-                atomic_write_bytes(
-                    results_dir / "sign-recheck.log",
-                    recheck_out.encode("utf-8", errors="replace"),
-                    mode=0o600,
-                )
-            require(
-                recheck.returncode == 0,
-                f"sign-release --check failed after adding missing keys ({recheck.returncode}); see {results_dir / 'sign-recheck.log'}",
-                public_message=f"Sensitive stage sign-release-recheck failed (exit {recheck.returncode}); inspect local VM log",
+                sensitive_stage="sign-release",
             )
 
-        status_cb("signing:tokay")
-        signed_dir = results_dir / "signed"
-        shutil.rmtree(signed_dir, ignore_errors=True)
-        docker_run_checked(
-            container_name=f"taku-nightly-tokay-sign-{build_number}",
-            image=builder_image,
-            mounts=[
-                (keys_dir, "/keys", True),
-                (merged, "/src", False),
-                (snapshot_dir, "/taku", True),
-                (results_dir, "/results", False),
-            ],
-            env={},
-            cmd=[
-                "python3", "/taku/image/sign-release.py",
-                "--keys", "/keys", "--source-root", "/src",
-                "--target-files", container_tf, "--output", "/results/signed",
-            ],
-            log_path=results_dir / "sign.log",
-            network="none",
-            sensitive_stage="sign-release",
+        signed_ota = signed_dir / "signed-full-ota.zip"
+        require(signed_ota.is_file(), f"Missing signed OTA: {signed_ota}")
+
+        branding = json.loads((repo / "image/product-branding.json").read_text(encoding="utf-8"))
+        version = str(branding.get("productVersion", "1.4.4"))
+        full_filename = f"TakuOS-nightly-tokay-{build_number}-full.zip"
+        recovery_filename = f"TakuOS-nightly-tokay-{build_number}-recovery.zip"
+
+        # Extract & cryptographically verify recovery boot stack from signed-full-ota.zip.
+        pub_spec = importlib.util.spec_from_file_location("publish_rom_release", repo / "scripts/publish-rom-release.py")
+        assert pub_spec and pub_spec.loader
+        pub = importlib.util.module_from_spec(pub_spec)
+        pub_spec.loader.exec_module(pub)
+
+        full_bytes = signed_ota.stat().st_size
+        full_sha256 = sha256_file(signed_ota)
+        packaged = pub.package_release(
+            full_url=f"https://worker.taku.ai/os-update/v1/download/taku-os/android/tokay/releases/{build_number}-{snap_digest[:16]}/{sha256_bytes(b'')}/full.zip",
+            full_bytes=full_bytes,
+            full_sha256=full_sha256,
+            version=version,
+            output_dir=target_work / "packaged",
+            repo="Taku-OS/taku-os",
+            local_full_zip=signed_ota,
+            verify_full_sha256=True,
+            include_full_ota=False,
         )
+        verify_delivered_recovery_images(packaged["manifest"]["recoveryImages"],  # type: ignore[index]
+                                         signed_dir / "release-signing.json")
+        src_recovery = Path(packaged["recoveryZipPath"])  # type: ignore[arg-type]
+        recovery_out = target_work / recovery_filename
+        src_recovery.replace(recovery_out)
 
-    signed_ota = signed_dir / "signed-full-ota.zip"
-    require(signed_ota.is_file(), f"Missing signed OTA: {signed_ota}")
+        with zipfile.ZipFile(signed_ota) as zf:
+            meta = pub.parse_ota_metadata(zf.read("META-INF/com/android/metadata").decode("utf-8"))
+        require(meta.get("post-build", "").endswith("/release-keys"), "Signed tokay OTA is not release-keys")
+        post_timestamp = int(meta["post-timestamp"])
 
-    branding = json.loads((repo / "image/product-branding.json").read_text(encoding="utf-8"))
-    version = str(branding.get("productVersion", "1.4.4"))
-    full_filename = f"TakuOS-nightly-tokay-{build_number}-full.zip"
-    recovery_filename = f"TakuOS-nightly-tokay-{build_number}-recovery.zip"
+        signed_tf = signed_dir / "signed-target_files.zip"
+        if signed_tf.is_file():
+            signed_capacity = _inspect_tokay_super_capacity(signed_tf, repo)
+            print(_format_super_capacity_line("signed", signed_capacity), flush=True)
 
-    # Extract & cryptographically verify recovery boot stack from signed-full-ota.zip.
-    pub_spec = importlib.util.spec_from_file_location("publish_rom_release", repo / "scripts/publish-rom-release.py")
-    assert pub_spec and pub_spec.loader
-    pub = importlib.util.module_from_spec(pub_spec)
-    pub_spec.loader.exec_module(pub)
-
-    full_bytes = signed_ota.stat().st_size
-    full_sha256 = sha256_file(signed_ota)
-    packaged = pub.package_release(
-        full_url=f"https://worker.taku.ai/os-update/v1/download/taku-os/android/tokay/releases/{build_number}-{snap_digest[:16]}/{sha256_bytes(b'')}/full.zip",
-        full_bytes=full_bytes,
-        full_sha256=full_sha256,
-        version=version,
-        output_dir=target_work / "packaged",
-        repo="Taku-OS/taku-os",
-        local_full_zip=signed_ota,
-        verify_full_sha256=True,
-        include_full_ota=False,
-    )
-    verify_delivered_recovery_images(packaged["manifest"]["recoveryImages"],  # type: ignore[index]
-                                     signed_dir / "release-signing.json")
-    src_recovery = Path(packaged["recoveryZipPath"])  # type: ignore[arg-type]
-    recovery_out = target_work / recovery_filename
-    src_recovery.replace(recovery_out)
-
-    with zipfile.ZipFile(signed_ota) as zf:
-        meta = pub.parse_ota_metadata(zf.read("META-INF/com/android/metadata").decode("utf-8"))
-    require(meta.get("post-build", "").endswith("/release-keys"), "Signed tokay OTA is not release-keys")
-    post_timestamp = int(meta["post-timestamp"])
-
-    signed_capacity: dict[str, object] | None = None
-    signed_tf = signed_dir / "signed-target_files.zip"
-    if signed_tf.is_file():
-        signed_capacity = _inspect_tokay_super_capacity(signed_tf, repo)
-        print(_format_super_capacity_line("signed", signed_capacity), flush=True)
-
-    # Move signed OTA to final name and remove giant intermediate target_files/img zips immediately.
-    full_out = target_work / full_filename
-    signed_ota.replace(full_out)
-    for extra in ("signed-target_files.zip", "signed-img.zip"):
-        (signed_dir / extra).unlink(missing_ok=True)
+        # Move signed OTA out of RAM tmpfs/signing dir and release giant intermediate zips immediately.
+        full_out = target_work / full_filename
+        _move_file_atomic(signed_ota, full_out)
+        for extra in ("signed-target_files.zip", "signed-img.zip"):
+            (signed_dir / extra).unlink(missing_ok=True)
 
     partition_capacity: dict[str, object] = {}
     if unsigned_capacity is not None:
@@ -2382,8 +2783,19 @@ def build_emulator_target(
     results_dir = work_dir / target / "results"
     results_dir.mkdir(parents=True, exist_ok=True)
 
-    status_cb(f"building:{target}")
     with overlay_mount(base_dir, target) as merged:
+        _sync_platform_source_if_needed(
+            target=target,
+            repo=repo,
+            merged=merged,
+            input_dir=input_dir,
+            base_dir=base_dir,
+            results_dir=results_dir,
+            build_number=build_number,
+            builder_image=builder_image,
+            status_cb=status_cb,
+        )
+        status_cb(f"building:{target}")
         _reset_patched_aosp_repos(
             merged=merged,
             builder_image=builder_image,
@@ -2462,9 +2874,20 @@ def build_gsi_target(
     results_dir = work_dir / "gsi_arm64/results"
     results_dir.mkdir(parents=True, exist_ok=True)
 
-    status_cb("building:gsi_arm64")
     try:
         with overlay_mount(base_dir, "gsi_arm64") as merged:
+            _sync_platform_source_if_needed(
+                target="gsi_arm64",
+                repo=repo,
+                merged=merged,
+                input_dir=input_dir,
+                base_dir=base_dir,
+                results_dir=results_dir,
+                build_number=build_number,
+                builder_image=builder_image,
+                status_cb=status_cb,
+            )
+            status_cb("building:gsi_arm64")
             _reset_patched_aosp_repos(
                 merged=merged,
                 builder_image=builder_image,
@@ -2799,12 +3222,8 @@ def run_build_job(*, job_file: Path) -> int:
         try:
             with python310_subprocess_env() as sub_env:
                 status_cb("preparing")
-                usage = shutil.disk_usage(base_dir)
-                gib = 1024 ** 3
-                print(
-                    f"[nightly] Disk {base_dir}: {usage.free / gib:.1f} GiB free / {usage.total / gib:.1f} GiB total",
-                    flush=True,
-                )
+                _prune_private_logs(base_dir)
+                _check_disk_headroom(base_dir, min_free_gib=_resolve_min_free_gib(), stage="preparing")
                 prep = prepare_repo_workspace(repo, base_dir, commit, sub_env)
                 asset_cache = Path(str(prep["assetCache"]))
                 appkit_archive = str(prep["appKitArchive"])

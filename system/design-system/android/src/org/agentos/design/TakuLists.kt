@@ -66,6 +66,10 @@ class TakuListGroup @JvmOverloads constructor(context: Context, attrs: Attribute
     private val title = TextView(context)
     private val card = LinearLayout(context)
 
+    /** Overrides the card's single fill layer. Null follows the current theme. */
+    var cardFillColor: Int? = null
+        set(value) { field = value; refresh() }
+
     init {
         orientation = VERTICAL
         card.orientation = VERTICAL
@@ -95,7 +99,7 @@ class TakuListGroup @JvmOverloads constructor(context: Context, attrs: Attribute
     fun refresh() {
         val colors = TakuTheme.colors(this)
         TakuTheme.text(title, TakuText.LABEL_16, colors.labelsPrimary)
-        card.background = TakuShapes.fill(context, colors.fillsTagBackground, TakuRadius.CARDS_AND_MENUS)
+        card.background = TakuShapes.fill(context, cardFillColor ?: colors.fillsTagBackground, TakuRadius.CARDS_AND_MENUS)
         val side = TakuTheme.dpInt(context, TakuSpace.REGULAR)
         card.setPadding(side, 0, side, 0)
     }
@@ -121,6 +125,15 @@ class TakuListRow @JvmOverloads constructor(context: Context, attrs: AttributeSe
     private val value = TextView(context)
     private val icon = ImageView(context)
     @JvmField val toggle = TakuToggle(context)
+
+    /** Optional minimum for rows that have supporting text. Long translations still expand. */
+    var detailedMinimumHeightDp = TakuSize.LIST_ROW_MIN_HEIGHT
+        set(value) { field = value; updateMinimumHeight() }
+
+    private fun updateMinimumHeight() {
+        val minimum = if (note.visibility == VISIBLE) detailedMinimumHeightDp else TakuSize.LIST_ROW_MIN_HEIGHT
+        minimumHeight = TakuTheme.dpInt(context, maxOf(TakuSize.LIST_ROW_MIN_HEIGHT, minimum))
+    }
 
     var type = TakuListRowType.NAV
         set(value) {
@@ -163,10 +176,14 @@ class TakuListRow @JvmOverloads constructor(context: Context, attrs: AttributeSe
 
     fun setLabel(text: CharSequence) { label.text = text; refresh() }
 
+    /** Changes only the trailing glyph, preserving the row's checked state and label. */
+    fun setTrailingIconAlpha(alpha: Float) { icon.alpha = alpha }
+
     /** Supporting text under the label; it wraps and grows the row. */
     fun setNote(text: CharSequence?) {
         note.text = text
         note.visibility = if (text.isNullOrEmpty()) GONE else VISIBLE
+        updateMinimumHeight()
     }
 
     /** The trailing value (nav, info, secret). Mask a secret before passing it. */
@@ -176,7 +193,7 @@ class TakuListRow @JvmOverloads constructor(context: Context, attrs: AttributeSe
         val colors = TakuTheme.colors(this)
         val vertical = TakuTheme.dpInt(context, TakuSpace.STANDARD)
         setPadding(0, vertical, 0, vertical)
-        minimumHeight = TakuTheme.dpInt(context, TakuSize.LIST_ROW_MIN_HEIGHT)
+        updateMinimumHeight()
         TakuTheme.text(label, TakuText.BODY_16_24, if (type == TakuListRowType.DESTRUCTIVE) colors.labelsDestructive else colors.labelsPrimary)
         TakuTheme.text(note, TakuText.CAPTION_12_COMPACT, colors.labelsSecondary)
         (note.layoutParams as LayoutParams?)?.topMargin = TakuTheme.dpInt(context, TakuSpace.TIGHT)

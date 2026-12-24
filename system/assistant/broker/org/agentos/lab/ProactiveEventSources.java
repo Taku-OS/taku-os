@@ -27,22 +27,24 @@ import org.json.JSONObject;
  */
 final class ProactiveEventSources {
     static final String NOTIFICATION = "notification", LOCATION_ARRIVAL = "location_arrival", CALENDAR = "calendar",
-            SUBAGENT = "subagent", MEMORY_NUDGE = "memory_nudge";
+            SUBAGENT = "subagent", MEMORY_NUDGE = "memory_nudge", LIVE_TRYON = "live_tryon";
     /** Android device sources, observed by the Assistant app (system UID) and published in process order. */
     static final String ALBUM_PHOTO = "album_photo", SCREENSHOT = "screenshot", FILE_DOWNLOAD = "file_download", SMS = "sms", DEVICE_CONTEXT = "device_context",
             MISSED_CALL = "missed_call";
     /** What an app the user connected on the Connector page reported (a new email, a direct message), read by the task service from the account's queue. */
     static final String CONNECTOR = "connector";
     /** Every first-party source, in the order `events/status` lists them. */
-    static final String[] SOURCES = {NOTIFICATION, LOCATION_ARRIVAL, CALENDAR, SUBAGENT, MEMORY_NUDGE,
+    static final String[] SOURCES = {NOTIFICATION, LOCATION_ARRIVAL, CALENDAR, SUBAGENT, MEMORY_NUDGE, LIVE_TRYON,
             ALBUM_PHOTO, SCREENSHOT, FILE_DOWNLOAD, SMS, DEVICE_CONTEXT, MISSED_CALL, CONNECTOR};
     /** The task service itself. Only in-process code may use it; the native socket refuses it. */
     static final String BROKER = "broker";
+    // PROACTIVITY_APP is retained only for legacy community-hint memory_nudge compatibility.
     static final String MEMORY_APP = "org.agentos.memory", ARRIVAL_APP = "org.agentos.environment.arrival",
-            ASSISTANT_APP = "org.agentos.assistant", PROACTIVITY_APP = "org.agentos.proactivity";
+            SHOPPING_APP = "org.agentos.shopping", ASSISTANT_APP = "org.agentos.assistant", PROACTIVITY_APP = "org.agentos.proactivity";
 
     /** Source -> the only producer identities allowed to publish it. Identity comes from the integration layer. */
     static final Map<String, Set<String>> PRODUCERS = Map.ofEntries(
+            Map.entry(LIVE_TRYON, Set.of(SHOPPING_APP)),
             Map.entry(NOTIFICATION, Set.of(MEMORY_APP)),
             Map.entry(LOCATION_ARRIVAL, Set.of(ARRIVAL_APP)),
             Map.entry(CALENDAR, Set.of(ASSISTANT_APP)),
@@ -61,7 +63,7 @@ final class ProactiveEventSources {
      * user surface may bind them (silent buffers included): an agent cannot grant itself a feed of the
      * user's notifications. `subagent` reports the assistant's own tasks and stays open to agents.
      */
-    static final Set<String> USER_GRANT = Set.of(NOTIFICATION, LOCATION_ARRIVAL, CALENDAR, MEMORY_NUDGE,
+    static final Set<String> USER_GRANT = Set.of(NOTIFICATION, LOCATION_ARRIVAL, CALENDAR, MEMORY_NUDGE, LIVE_TRYON,
             ALBUM_PHOTO, SCREENSHOT, FILE_DOWNLOAD, SMS, DEVICE_CONTEXT, MISSED_CALL, CONNECTOR);
 
     /**
@@ -153,6 +155,7 @@ final class ProactiveEventSources {
         JSONObject in = fields == null ? new JSONObject() : fields;
         Normalized event;
         switch (source) {
+            case LIVE_TRYON: return bus.publishLiveInvitation(producer, in);
             case NOTIFICATION: event = notification(in); break;
             case LOCATION_ARRIVAL: event = arrival(in); break;
             case CALENDAR: event = calendar(in, now); break;
