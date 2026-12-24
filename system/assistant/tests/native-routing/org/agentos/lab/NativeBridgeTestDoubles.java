@@ -24,6 +24,13 @@ final class PhoneNativeTools {
     static void clearActionReceipts() {}
     static JSONObject rejected(JSONObject call,String reason) throws Exception {return failure(reason);}
     static Dispatch bindForDispatch(JSONObject call,boolean approved,JSONObject spotifyHandoff,JSONObject smsConfirmation) {
+        if (NativeBridge.matchesTool(call.optString("tool"), "notifications")) {
+            String frozen = call.getJSONObject("arguments").toString();
+            return () -> {
+                executions.incrementAndGet();
+                return text(NotificationsBridge.control(new JSONObject(frozen)).toString());
+            };
+        }
         if (NativeBridge.matchesTool(call.optString("tool"), "sms")) return () -> {
             executions.incrementAndGet();
             return text(SmsBridge.control(call.getJSONObject("arguments"), smsConfirmation).toString());
@@ -174,9 +181,23 @@ final class TakuChatMemory { static String typed(JSONArray input) {return null;}
 final class MemoryBridge {
     static JSONObject provider(String method, JSONObject params) { throw new AssertionError(method); }
     static JSONObject lastSmsRequest;
+    static JSONObject lastNotificationsRequest;
+    static String lastNotificationsMethod;
+    static int notificationWrites;
     static String locationOutput;
     static Exception locationFailure;
     static String command(String... args) throws Exception {
+        if (args.length == 10 && args[5].equals("content://org.agentos.assistant.notifications")) {
+            JSONObject input = new JSONObject(args[9]);
+            if (args[7].equals("resolve_action")) return new JSONObject().put("ok", true).put("result", new JSONObject()
+                    .put("key", input.getString("key")).put("packageName", "org.chat").put("appName", "Chat")
+                    .put("title", "Lunch plan").put("otpRedacted", false).put("clearable", true)
+                    .put("actionIndex", input.optInt("actionIndex", -1)).put("actionTitle", "reply".equals(input.optString("action")) ? "Send reply" : "Mark read")
+                    .put("hasReply", "reply".equals(input.optString("action"))).put("isAiAction", false)).toString();
+            lastNotificationsRequest = input; lastNotificationsMethod = args[7];
+            if (java.util.Set.of("dismiss", "act", "reply").contains(args[7])) notificationWrites++;
+            return new JSONObject().put("ok", true).put("result", new JSONObject().put("key", input.optString("key"))).toString();
+        }
         if (args.length == 10 && args[5].equals("content://org.agentos.assistant.sms")) {
             JSONObject input = new JSONObject(args[9]);
             if (args[7].equals("resolve_recipient")) return new JSONObject().put("ok", true).put("result", new JSONObject()

@@ -6,6 +6,7 @@
  "bash system/assistant/test-content-wellbeing-host.sh": 3.0,
  "bash system/assistant/test-device-settings-host.sh": 4.2,
  "bash system/assistant/test-files-host.sh": 3.8,
+ "bash system/assistant/test-notifications-host.sh": 2.9,
  "bash system/assistant/test-photos-host.sh": 3.3,
  "bash system/assistant/test-sms-host.sh": 2.6,
  "bash system/island/test.sh": 10.6,

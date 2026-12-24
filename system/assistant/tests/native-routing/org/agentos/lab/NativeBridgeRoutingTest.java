@@ -1036,6 +1036,77 @@ public final class NativeBridgeRoutingTest {
         complete(thread,turn);
     }
 
+    private static JSONObject notificationArgs(String action) {
+        JSONObject args = new JSONObject().put("action", action);
+        if (!action.equals("status") && !action.equals("list")) args.put("key", "notification-key");
+        if (action.equals("act") || action.equals("reply")) args.put("actionIndex", 2);
+        if (action.equals("reply")) args.put("text", "  Hello Alice\n😀  ");
+        return args;
+    }
+
+    private static void notificationsPhonePermissions(CodexAppServer server) throws Exception {
+        String thread="notifications-thread", turn="notifications-turn"; start(thread,turn);
+        int id=24000, writes=MemoryBridge.notificationWrites;
+        for (String mode : new String[]{"readOnly", "ask", "full"}) {
+            NativeBridge.setPhonePermission(thread,mode);
+            for (String action : new String[]{"status", "list", "get"}) {
+                for (String alias : new String[]{"notifications", "taku_phone.notifications", "taku_phone/notifications", "taku_phone__notifications"}) {
+                    int request=id++;
+                    NativeBridge.request(server,call(request,thread,turn,alias,notificationArgs(action)));
+                    awaitReply(server,request);
+                    check(server.replies.get(request).getBoolean("success")&&!NativeBridge.hasPhoneQuestion(thread),"Notification read routes without approval in "+mode);
+                }
+            }
+        }
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        for (String action : new String[]{"dismiss", "act", "reply", "unknown"}) {
+            int request=id++;
+            NativeBridge.request(server,call(request,thread,turn,"taku_phone.notifications",notificationArgs(action)));
+            awaitReply(server,request);
+            check(!server.replies.get(request).getBoolean("success")&&!NativeBridge.hasPhoneQuestion(thread),"Read-only blocks notification mutation "+action);
+        }
+        for (String mode : new String[]{"full", "ask"}) {
+            NativeBridge.setPhonePermission(thread,mode);
+            for (String action : new String[]{"dismiss", "act", "reply"}) {
+                JSONObject args=notificationArgs(action);
+                int request=id++;
+                NativeBridge.request(server,call(request,thread,turn,"taku_phone__notifications",args));
+                check(!server.replies.containsKey(request)&&NativeBridge.hasPhoneQuestion(thread),"Every notification write asks in "+mode+": "+action);
+                JSONObject pending=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
+                String details=pending.getJSONArray("approvalDetails").toString();
+                check(details.contains("Chat")&&details.contains("Lunch plan"),"Approval shows authoritative app/title");
+                if (!action.equals("dismiss")) check(details.contains(action.equals("reply")?"Send reply":"Mark read"),"Approval shows exact button");
+                if (action.equals("reply")) check(pending.getJSONArray("approvalDetails").getString(3).equals("Full reply text:\n"+args.getString("text")),"Approval shows full reply");
+                NativeBridge.respond(key(thread),new JSONObject().put("decision","cancel"));
+                check(!server.replies.get(request).getBoolean("success")&&MemoryBridge.notificationWrites==writes,"Cancellation never executes");
+                request=id++;
+                NativeBridge.request(server,call(request,thread,turn,"taku_phone/notifications",args));
+                args.put("action","reply").put("key","changed").put("actionIndex",99).put("text","changed after approval shown");
+                NativeBridge.respond(key(thread),new JSONObject().put("decision","accept")
+                        .put("arguments",new JSONObject().put("key","injected")));
+                awaitReply(server,request); writes++;
+                check(server.replies.get(request).getBoolean("success")&&MemoryBridge.notificationWrites==writes,"Only accepted write executes");
+                check(MemoryBridge.lastNotificationsMethod.equals(action)&&MemoryBridge.lastNotificationsRequest.getString("key").equals("notification-key"),"Approval freezes operation/key");
+                if (!action.equals("dismiss")) check(MemoryBridge.lastNotificationsRequest.getInt("actionIndex")==2,"Approval freezes index");
+                if (action.equals("reply")) check(MemoryBridge.lastNotificationsRequest.getString("text").equals("  Hello Alice\n😀  "),"Approval freezes full reply");
+                int direct=id++;
+                NativeBridge.executePhone(server,direct,call(direct,thread,turn,"notifications",notificationArgs(action)).getJSONObject("params"));
+                awaitReply(server,direct);
+                check(!server.replies.get(direct).getBoolean("success")&&MemoryBridge.notificationWrites==writes,"Direct dispatch cannot bypass approval in "+mode);
+            }
+        }
+        for (String action : new String[]{"dismiss", "act", "reply"}) {
+            NativeBridge.setPhonePermission(thread,"full");
+            int request=id++;
+            NativeBridge.request(server,call(request,thread,turn,"notifications",notificationArgs(action)));
+            NativeBridge.setPhonePermission(thread,"readOnly");
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+            awaitReply(server,request);
+            check(!server.replies.get(request).getBoolean("success")&&MemoryBridge.notificationWrites==writes,"Read-only transition blocks pending "+action);
+        }
+        awaitCleanup(); complete(thread,turn);
+    }
+
     private static void smsPhonePermissions(CodexAppServer server) throws Exception {
         String thread="sms-thread",turn="sms-turn";start(thread,turn);
         int id=20100;
@@ -2457,6 +2528,7 @@ public final class NativeBridgeRoutingTest {
             deviceSettingsPhonePermissions(server);
             contactsPhonePermissions(server);
             smsPhonePermissions(server);
+            notificationsPhonePermissions(server);
             System.out.println("NativeBridgeRoutingTest: "+checks+" checks passed (test doubles; no device actions)");
         } finally { NativeBridge.closed(); }
     }

@@ -2,6 +2,106 @@
 
 Use the [shell helpers and access rules](../SKILL.md) for these commands.
 
+## Native notifications access
+
+Use `taku_phone.notifications` for active Android notifications and notification buttons, or the
+trusted on-device provider `content://org.agentos.assistant.notifications`. Read this interface
+instead of scrolling or screenshotting the notification shade. Both read the framework's live
+`StatusBarNotification` objects through `NotificationAccessService`; there is no notification
+history database. This does not change lock-screen policy or the Notification AI actions below.
+
+Tool actions and provider `call` methods are `status`, `list`, `get`, `dismiss`, `act`, `reply`.
+The tool uses an `action` field; the CLI uses `--method` and omits `action` from its JSON.
+
+```sh
+N=content://org.agentos.assistant.notifications
+content call --user 0 --uri "$N" --method status
+content call --user 0 --uri "$N" --method list --arg '{"limit":20,"offset":0}'
+content call --user 0 --uri "$N" --method list --arg '{"packageName":"com.example.chat","query":"Alice","includeOngoing":true,"includeGroupSummary":false,"clearableOnly":false}'
+content call --user 0 --uri "$N" --method get --arg '{"key":"KEY_FROM_LIST"}'
+# Mutations: use the native tool approval in agent conversations; these commands are the
+# trusted system/shell interface, not a route around conversation permissions or approval.
+content call --user 0 --uri "$N" --method dismiss --arg '{"key":"KEY_FROM_LIST"}'
+content call --user 0 --uri "$N" --method act --arg '{"key":"KEY_FROM_LIST","actionIndex":0}'
+content call --user 0 --uri "$N" --method reply --arg '{"key":"KEY_FROM_LIST","actionIndex":1,"text":"I will be there at noon."}'
+```
+
+Check `Bundle.result`: success is `{ok:true,result:{...}}`; errors are
+`{ok:false,code,message}`. Use the current Android user in place of `0` where applicable.
+Every provider entry (including query/getType/insert/update/delete) checks the caller first:
+root/system/shell UIDs 0/1000/2000 and platform-signed components only. Ordinary apps receive
+`SecurityException: NOTIFICATIONS_PERMISSION_DENIED`, even with App Permission Center grants.
+Only `call` performs operations; no URI grants are supported.
+
+`status` returns `{listenerGranted,listenerConnected,activeCount}`. `activeCount` is **null**
+when the source is unavailable, never a fabricated zero. A granted-but-disconnected listener
+requests a rebind; retry the read after connection. The image's `broker-setup` authorizes
+`org.agentos.assistant/.NotificationAccessService` for user 0 on boot/OTA with
+`cmd notification allow_listener org.agentos.assistant/.NotificationAccessService 0`.
+Reads and writes fail with `NOTIFICATION_ACCESS_DISABLED` if permission is off, or
+`NOTIFICATION_LISTENER_DISCONNECTED` if it has not bound. Neither error means no notifications.
+
+`list` accepts optional exact `packageName`, case-insensitive `query` (at most 256 characters),
+`includeOngoing` (default true), `includeGroupSummary` (default false), `clearableOnly`
+(default false), `limit` (1..50, default 20), and `offset` (nonnegative, default 0).
+It returns `{items,total,nextOffset}` for the filtered set, newest `postTimeMs` first with
+`key` as the tie-break; `nextOffset:null` ends paging. Notifications can change between pages.
+`get` requires the exact opaque `key` from a read and returns the item directly.
+An expired/dismissed key is `NOTIFICATION_NOT_FOUND`; never guess another key.
+
+Items contain `key`, `packageName`, `appName`, `id`, `tag`, `postTimeMs`, `category`, `channelId`,
+`groupKey`, `ongoing`, `clearable`, `groupSummary`, `title`, `text`, `subText`, `conversationTitle`,
+`messages`, `otpRedacted`, and `actions`. `text` prefers expanded big text when available.
+Messages are `{sender,text,timeMs}` from the active notification's messaging-style snapshot,
+including embedded historic messages. Actions are `{index,title,hasReply,replyLabel,isAiAction}`;
+use their explicit `index`, not a guessed position. Multiple input labels are joined with newlines.
+Custom RemoteViews, attachments, delivery receipts and removed notifications are unavailable.
+The listener reflects what Android exposes, not hidden upstream app data.
+
+OTP, credential-like and `Notification.VISIBILITY_SECRET` notifications have `otpRedacted:true`.
+The record constructor discards **all** content before filtering/searching/serialization:
+`title`, `text`, `subText`, `conversationTitle` are empty and `messages`/`actions` are empty lists.
+The shared `OneTimeCodeFilter` checks title, text, big text, subtext, conversation title, ticker,
+every messaging sender/text, action titles and every RemoteInput label. Expanded/inbox text,
+reply history and input choices are checked too, including code words and tokens split across fields. A redacted notification can match `query`
+**only** by `packageName` or `appName`: no text, action, tag or key search oracle. Do not try
+other shell/UI paths to recover that content. A redacted notification can still be dismissed
+if clearable; its approval card shows a redacted notice.
+
+Every tool `dismiss`, `act` and `reply` requires native approval in **both full and ask modes**,
+and is blocked in read-only conversations. Do not call `confirm_action` separately. Before
+showing the card, the bridge calls the provider's internal `resolve_action` with
+`{action,key,actionIndex?,text?}`. It validates the current notification and returns authoritative
+`key,packageName,appName,title,otpRedacted,clearable,actionIndex,actionTitle,hasReply,isAiAction`.
+The card shows the app, notification title (or redacted notice), exact button label and, for
+reply, the full reply text. The exact operation/key/index/text are copied before resolution and
+frozen for acceptance; changing the model's arguments cannot change the approved operation.
+The provider re-reads and validates current state at execution, so a notification that disappears
+or becomes sensitive may still fail after approval.
+
+`dismiss` requires a clearable notification, calls `cancelNotification(key)`, and checks removal
+for at most about 1.5 seconds. `{key,dismissed:true,verified:false}` means the cancellation was
+requested but removal was not confirmed; re-read rather than claiming success or retrying blindly.
+`act` requires an action with a PendingIntent and no RemoteInput, returning
+`{key,actionIndex,actionTitle,invoked:true}`. `reply` requires a RemoteInput action and nonblank
+`text` of at most 1000 UTF-16 characters, without NUL, format controls or unpaired surrogates;
+it preserves the entire supplied text, adds RemoteInput results and sends the PendingIntent.
+It returns `{key,actionIndex,actionTitle,replied:true}`. These receipts confirm invocation only,
+not app/server delivery. Never automatically repeat an action or reply after an uncertain result.
+`isAiAction:true` identifies `org.agentos.taku.AGENT_PROMPT` actions: use the existing
+[Notification AI actions](#notification-ai-actions) interface; both act and reply reject them.
+
+Errors: `NOTIFICATION_NOT_FOUND`, `NOTIFICATION_NOT_CLEARABLE`, `NOTIFICATION_OTP_REDACTED`,
+`INVALID_ACTION_INDEX`, `ACTION_IS_AI_ACTION`, `ACTION_REQUIRES_REPLY` (use reply),
+`ACTION_NOT_REPLYABLE` (also for attachment-only inputs), `ACTION_NOT_INVOCABLE` (no PendingIntent), `ACTION_CANCELED`,
+`INVALID_KEY`, `INVALID_REPLY_TEXT`, `INVALID_LIMIT`, `INVALID_OFFSET`, `INVALID_ARGUMENT`,
+`INVALID_JSON`, `REQUEST_TOO_LARGE`, `RESULT_TOO_LARGE_NARROW_QUERY`,
+`NOTIFICATIONS_ACTION_UNSUPPORTED`, `NOTIFICATIONS_PERMISSION_DENIED`,
+`NOTIFICATIONS_PROVIDER_ERROR`, `NOTIFICATIONS_PROVIDER_UNAVAILABLE`,
+`NOTIFICATIONS_CONFIRMATION_REQUIRED`, and `TOO_LARGE_TO_CONFIRM` (the complete card content
+cannot fit; nothing executed), plus the two listener access errors above. Read the current
+state after a stale-key or canceled-action error; do not infer that the requested action ran.
+
 ## Lock screen
 
 The lock screen is SystemUI's keyguard with Taku's layout. It reads the same stock Android settings

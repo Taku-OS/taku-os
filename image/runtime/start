@@ -62,6 +62,7 @@ case "${1:-}" in
         settings put global power_button_long_press_duration_ms 500
         # Backend notifications still belong to their native runtime owner.
         pm grant org.agentos.assistant android.permission.POST_NOTIFICATIONS || true
+        cmd notification allow_listener org.agentos.assistant/.NotificationAccessService 0 || true
         # The system-UID web-input helper attributes its bounded clipboard borrow
         # to the assistant. Updated system APKs need this new signature/role grant.
         pm grant org.agentos.assistant android.permission.READ_CLIPBOARD_IN_BACKGROUND || true

@@ -248,6 +248,7 @@ final class PhoneNativeTools {
 
   tools.put(FilesBridge.definition());
   tools.put(SmsBridge.definition());
+  tools.put(NotificationsBridge.definition());
   tools.put(LocationBridge.definition());
   tools.put(TravelPlanBridge.definition());
   tools.put(PhoneSurf.definition());
@@ -337,6 +338,16 @@ final class PhoneNativeTools {
   return bindForDispatch(call,approved,spotifyHandoff,null);
  }
  static Dispatch bindForDispatch(JSONObject call,boolean approved,JSONObject spotifyHandoff,JSONObject smsConfirmation) {
+  if(toolName(call).equals("notifications")) {
+   String snapshot=call.optJSONObject("arguments")==null?"{}":call.optJSONObject("arguments").toString();
+   return () -> {
+    if(!NativeBridge.phoneTurnActive(call))throw new IOException("TURN_NOT_ACTIVE");
+    JSONObject args=new JSONObject(snapshot);
+    if(!NotificationsBridge.observation(args)&&(!approved||"readOnly".equals(NativeBridge.phonePermission(call.optString("threadId")))))
+     throw new IOException("NOTIFICATIONS_CONFIRMATION_REQUIRED");
+    return text(NotificationsBridge.control(args).toString());
+   };
+  }
   if(toolName(call).equals("sms")) {
    String snapshot=call.optJSONObject("arguments")==null?"{}":call.optJSONObject("arguments").toString();
    return () -> {
@@ -449,6 +460,10 @@ final class PhoneNativeTools {
 
   if(name.equals("files"))return text(FilesBridge.control(args).toString());
   if(name.equals("sms"))return text(SmsBridge.control(args).toString());
+  if(name.equals("notifications")){
+   if(!NotificationsBridge.observation(args))throw new IOException("NOTIFICATIONS_CONFIRMATION_REQUIRED");
+   return text(NotificationsBridge.control(args).toString());
+  }
   if(name.equals("location"))return LocationBridge.tool(p.optString("threadId"),args);
   if(name.equals("travel_plan"))return text(TravelPlanBridge.control(p.optString("threadId"),args).toString());
   if(name.equals("save_video"))return text(MediaDeliveryBridge.save(p.getString("threadId"),args).toString());
