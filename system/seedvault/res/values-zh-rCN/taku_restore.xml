@@ -36,4 +36,9 @@
     <string name="taku_restore_read_error">无法读取此备份</string>
     <string name="taku_restore_check_source">请检查备份位置，或选择其他来源。</string>
     <string name="taku_restore_checking">正在查找备份…</string>
+    <string name="taku_restore_cancel">取消</string>
+    <string name="taku_restore_stop">要停止恢复吗？</string>
+    <string name="taku_restore_stop_message">已恢复的应用会保留其数据。你可以重试，或将手机设为新设备。</string>
+    <string name="taku_restore_keep">继续恢复</string>
+    <string name="taku_restore_stop_action">停止</string>
 </resources>

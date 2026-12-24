@@ -29,8 +29,11 @@ internal class RestorePrompt : DialogFragment() {
     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
         val args = requireArguments()
         val negative = args.getInt("negative")
-        isCancelable = args.getBoolean("dismissible")
+        val dismissible = args.getBoolean("dismissible")
+        // A result prompt ignores outside taps but still answers Back.
+        isCancelable = dismissible || args.getBoolean("backable")
         return TakuDialog(requireContext().setupContext(), TakuPalette.WHITE_A92).apply {
+            setCanceledOnTouchOutside(dismissible)
             window?.setWindowAnimations(0)
             // Keep a single primary action on completion, without hiding package warnings.
             val details = negative == R.string.taku_restore_details
@@ -56,19 +59,19 @@ internal class RestorePrompt : DialogFragment() {
         }
     }
 
-    private fun answer(yes: Boolean) {
+    private fun answer(yes: Boolean, back: Boolean = false) {
         if (answered || !isAdded || parentFragmentManager.isStateSaved) return
         answered = true
         val manager = parentFragmentManager
         dismiss()
         manager.setFragmentResult(KEY, bundleOf(
             "kind" to requireArguments().getInt("title"), "yes" to yes,
-            "token" to requireArguments().getLong("token"),
+            "token" to requireArguments().getLong("token"), "back" to back,
         ))
     }
 
     override fun onCancel(dialog: DialogInterface) {
-        answer(false)
+        answer(false, back = true)
     }
 
     override fun onStart() {
@@ -111,19 +114,34 @@ internal class RestorePrompt : DialogFragment() {
     companion object {
         private const val KEY = "taku.restore.prompt"
 
-        fun listen(manager: FragmentManager, owner: LifecycleOwner, reply: (Int, Boolean, Long) -> Unit) {
+        /** Back or an outside tap answers no, unless [back] handles Back for that prompt. */
+        fun listen(manager: FragmentManager, owner: LifecycleOwner,
+            back: ((Int) -> Unit)? = null, reply: (Int, Boolean, Long) -> Unit) {
             manager.setFragmentResultListener(KEY, owner) { _, result ->
-                reply(result.getInt("kind"), result.getBoolean("yes"), result.getLong("token"))
+                val kind = result.getInt("kind")
+                if (back != null && result.getBoolean("back")) back(kind)
+                else reply(kind, result.getBoolean("yes"), result.getLong("token"))
             }
         }
 
+        /** [backable] lets Back answer a prompt that ignores outside taps. */
         fun open(manager: FragmentManager, title: Int, body: String, negative: Int, positive: Int,
-            dismissible: Boolean = true, token: Long = 0) {
+            dismissible: Boolean = true, token: Long = 0, backable: Boolean = false) {
             if (manager.isStateSaved || manager.findFragmentByTag(KEY) != null) return
             RestorePrompt().apply {
                 arguments = bundleOf("title" to title, "body" to body, "negative" to negative,
-                    "positive" to positive, "dismissible" to dismissible, "token" to token)
+                    "positive" to positive, "dismissible" to dismissible, "token" to token,
+                    "backable" to backable)
             }.show(manager, KEY)
+        }
+
+        /** Close an open [title] prompt without an answer, for example when a result replaces it. */
+        fun close(manager: FragmentManager, title: Int) {
+            val prompt = manager.findFragmentByTag(KEY) as? RestorePrompt ?: return
+            if (!manager.isStateSaved && prompt.arguments?.getInt("title") == title) {
+                prompt.answered = true
+                prompt.dismissNow()
+            }
         }
     }
 }

@@ -5,6 +5,7 @@ import com.stevesoltys.seedvault.ui.storage.testSetupRestoreSources
 
 fun main() {
     testSetupRestoreSources()
+    testRestoreAttempt()
     val pm = "@pm@"
     val count = RestoreProgressCounter(listOf(pm, "first", "second", "third", "first"), pm)
     check(count.processed(pm) == null)

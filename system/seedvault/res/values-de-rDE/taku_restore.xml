@@ -36,4 +36,9 @@
     <string name="taku_restore_read_error">Backup nicht lesbar</string>
     <string name="taku_restore_check_source">Prüfe den Speicherort des Backups oder wähle eine andere Quelle.</string>
     <string name="taku_restore_checking">Backups werden gesucht…</string>
+    <string name="taku_restore_cancel">Abbrechen</string>
+    <string name="taku_restore_stop">Wiederherstellung beenden?</string>
+    <string name="taku_restore_stop_message">Bereits wiederhergestellte Apps behalten ihre Daten. Du kannst es erneut versuchen oder neu einrichten.</string>
+    <string name="taku_restore_keep">Weiter wiederherstellen</string>
+    <string name="taku_restore_stop_action">Beenden</string>
 </resources>

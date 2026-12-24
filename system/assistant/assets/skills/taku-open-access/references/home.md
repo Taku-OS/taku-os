@@ -56,6 +56,10 @@ from an empty source to choose another. The owner verifies the code and confirms
 and apps. Processed package counts drive the percentage. After interruption use Sources or
 reconnect and choose Try again. Check View details for skipped packages. Reaching 07 alone
 does not establish restore success because Set up as new also advances to 07.
+While restoring, Cancel or Back opens Stop restoring?. Stop returns to 06 with the message about
+returning from Seedvault. Android finishes the app in progress; apps restored so far keep their data.
+Back on a failed result also returns to 06; on a completed result it continues. With no apps
+selected the restore completes without data.
 
 Run `uiautomator dump /data/local/tmp/setup-ui.xml && cat /data/local/tmp/setup-ui.xml` after each non-sensitive
 transition. Use `input tap X Y` at the center of the visible enabled row, toggle or button bounds

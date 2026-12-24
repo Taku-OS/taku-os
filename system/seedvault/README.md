@@ -7,6 +7,48 @@ recovery code verification, backup and app selection, the Android restore sessio
 and optional file restoration. The wizard can advance on `RESULT_OK`, which can
 also mean the user chose to set up as new.
 
+## Cancel, Back and results
+
+The progress page (06.6) has a Cancel button. Cancel, Back and the page's back
+arrow open **Stop restoring?**. **Keep restoring**, Back or an outside tap
+close the prompt. **Stop** finishes Seedvault with `RESULT_CANCELED`, without
+waiting for Android. The wizard stays on 06, shows its return message, and
+offers Restore again or Set up as new.
+
+Stopping does three things in the background:
+
+- It ends the attempt. Late Android callbacks can't publish a result.
+- It ends the `IRestoreSession` and stops the restore notification service.
+- It sets a stop flag in `RestoreCoordinator`. Ending the session doesn't
+  cancel a restore Android has already queued, so the transport returns
+  `NO_MORE_PACKAGES` at the next package boundary.
+
+Android finishes the app in progress. Apps restored before it keep their data,
+and later apps get none, as after an upstream restore that stops early. App
+installs already made by the previous step stay. Nothing is left half applied:
+Android's restore queue ends normally and the session slot is released.
+
+If a source stalls inside a transport read, Android continues only when that
+read returns or fails. Setup doesn't wait for it. If you choose Restore again
+before Android releases the old session, the new attempt reports **Restore
+interrupted**, and Try again works once the old session ends. The stop flag
+applies only to the restore prepared by the cancelled attempt. A new attempt,
+or a restore for another token such as auto restore, clears it.
+
+After a result, Back follows the result. A failure returns to the wizard with
+`RESULT_CANCELED`. A success does the same as **Continue**. The result prompts
+ignore outside taps.
+
+If every app was deselected, the restore completes as a successful no-op
+without opening a session. If Android doesn't list the chosen restore set yet,
+Seedvault asks once more. Then `restorePackages()` decides, as upstream: it
+rejects a token missing from the session's cached sets, which shows **Restore
+interrupted** with Try again.
+
+The pages use design-system tokens (`TakuColors.LIGHT`, `TakuPalette`). The
+progress track uses `backgroundsTaskProgressInset`, the fill `accentsBrand`
+and the percentage `labelsSolid`.
+
 ## Native ROM integration
 
 The Core integration step applies `image/apply-seedvault-setup.py` to the pinned
@@ -79,7 +121,9 @@ permission XMLs stay unchanged.
 
 Run `bash system/seedvault/test.sh` with a JDK, Python 3 and `kotlinc` on PATH
 (or set `TAKU_KOTLINC` to its executable). The test checks duplicate package
-callbacks, retry isolation, progress limits, and localized string placeholders.
+callbacks, retry isolation, progress limits, the attempt states (cancel, late
+results, nothing selected, one restore-set retry), the Back decisions, and
+localized string names and placeholders.
 
 ## Build and verify the APK
 
@@ -146,6 +190,7 @@ Keep recovery codes and WebDAV credentials out of logs and screenshots.
 | 06.6 | Select apps and start a real restore. Check package-driven progress and rotate without starting a second session. |
 | 06.7 | Check the completed result, any per-app warnings and the remaining file step when applicable. |
 | 06.8 | Interrupt access to the disposable source during restore. After a reported failure, test reconnect and retry, then repeat to check switching sources. |
+| Cancel | During 06.6, tap Cancel, then Keep restoring; press Back, then Stop. Check the return to 06, `dumpsys backup`, the restore notification and a second restore. Repeat with a stalled WebDAV server. |
 
 The percentage and completion result come from the active restore session.
 An available transport or a screenshot of the wizard advancing cannot establish

@@ -36,4 +36,9 @@
     <string name="taku_restore_read_error">No se pudo leer esta copia</string>
     <string name="taku_restore_check_source">Revisa la ubicación de la copia o elige otra fuente.</string>
     <string name="taku_restore_checking">Buscando copias de seguridad…</string>
+    <string name="taku_restore_cancel">Cancelar</string>
+    <string name="taku_restore_stop">¿Detener la restauración?</string>
+    <string name="taku_restore_stop_message">Las apps ya restauradas conservan sus datos. Puedes reintentar o configurar el teléfono como nuevo.</string>
+    <string name="taku_restore_keep">Seguir restaurando</string>
+    <string name="taku_restore_stop_action">Detener</string>
 </resources>

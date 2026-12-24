@@ -2,13 +2,14 @@
   "schema": "taku.seedvault-setup/1",
   "repository": "packages/apps/Seedvault",
   "revision": "cd6ab3fa1631d8c230b16a66239faca1e370b27e",
-  "patchSha256": "8816967090366c7001793ac8f392a94348b5354a9271a07bccb8ed783186c80b",
+  "patchSha256": "180acc226437f7175ce10397eff94f08d6baf196112036d2dc290f427b2bff2d",
   "additions": {
+    "app/src/main/java/com/stevesoltys/seedvault/restore/RestoreAttempt.kt": "cdc0cea01915d2a6cac652b14a3c723c7fc272b4dce909de2400510670d766cb",
     "app/src/main/java/com/stevesoltys/seedvault/restore/RestoreProgressCounter.kt": "526da97c89bf8462d1dcf9c922f4cbb3ac70abfa09405275ee3a2f3e4c47e2ba",
     "app/src/main/java/com/stevesoltys/seedvault/restore/SetupBackupFragment.kt": "926a7192faeb062c05272559c5f0791c1f4f7b80a0c5e3e8e2bb5dc761c235da",
-    "app/src/main/java/com/stevesoltys/seedvault/restore/SetupProgressFragment.kt": "10ef40a755b765eb9e654cd56f50858d7041093309c9ce818be0f845b45c4a01",
-    "app/src/main/java/com/stevesoltys/seedvault/ui/RestorePage.kt": "bf842f97dddef9546dfdb234fae532531fd9bd8158cda30b4e8cbfafda776896",
-    "app/src/main/java/com/stevesoltys/seedvault/ui/RestorePrompt.kt": "4cbac68c547fdadb2f176f655425d57cdfb4b4094aa08d127145f1f50f214db2",
+    "app/src/main/java/com/stevesoltys/seedvault/restore/SetupProgressFragment.kt": "f088fcd4606cc46fe26045854065b45c7d669b0f199c9ed9266fe45c1c032ba0",
+    "app/src/main/java/com/stevesoltys/seedvault/ui/RestorePage.kt": "de2b4b105727531b14c9811a83114293dacafcec221d08e30dec39e2d6f29eda",
+    "app/src/main/java/com/stevesoltys/seedvault/ui/RestorePrompt.kt": "1782095e48d70acd0509269d3cab8e437a0be0fde6452f4e87bbaccf0d881cc0",
     "app/src/main/java/com/stevesoltys/seedvault/ui/storage/SetupRestoreSources.kt": "6a12c184f409216005bd4a5f3c53d46ca689a10945709df21c90bcee244c7efd",
     "app/src/main/java/com/stevesoltys/seedvault/ui/storage/SetupSourcesFragment.kt": "0e67b20b20e314d81c1e851a68b8776eb76243975baaaa38048bdfa863652c60",
     "app/src/main/java/org/agentos/design/FloatingControlFinish.kt": "5782a6dba1e766edb99263102e7b385768503b356ff8ba20b5e286facf754a2c",
@@ -91,17 +92,17 @@
     "app/src/main/res/font/noto_sans_sc_medium.ttf": "413adac6aafb16c983c9697f5f55b1e81a46c97f149854e74d86ea36a2985bef",
     "app/src/main/res/font/noto_sans_sc_regular.ttf": "2844852e90180d1b79c826542aaf6d2345c335a2fdee292dd084563d440eacb0",
     "app/src/main/res/font/space_grotesk_regular.ttf": "3da1d59fcfe5b66b0c6b41c437c564b6cdd110abdff5471e85e487aee336975a",
-    "app/src/main/res/values-de-rDE/taku_restore.xml": "e88ff0cadf4cceface6a10788f3b9a48755f25650254594efb83abb0cae7f876",
-    "app/src/main/res/values-es-rUS/taku_restore.xml": "ef6b44811d616ceacee170938a36d3fbfa1a1281e3523eb560f5e258efb16906",
-    "app/src/main/res/values-fr-rFR/taku_restore.xml": "90646b3722794f11a5094c11b7c72f3018ae54c06c6dbb82e3f6ab1a91f2e173",
-    "app/src/main/res/values-it-rIT/taku_restore.xml": "cda69081c9dbc8ebf9c5b5baa9a70ae175602092ece972d57583c06ecbc2a829",
+    "app/src/main/res/values-de-rDE/taku_restore.xml": "71966d433174a56c895fc9e67459100ccda250a8f3dd1889d6f704ea53f9ac6c",
+    "app/src/main/res/values-es-rUS/taku_restore.xml": "c19548e84660a15a8c5a3b76254a12356077a664b16352d7223858669cd3568f",
+    "app/src/main/res/values-fr-rFR/taku_restore.xml": "abcd6ead0bbe677afc6841ee15270a994ff54be4ffeddd52830dd08b8d35d525",
+    "app/src/main/res/values-it-rIT/taku_restore.xml": "49a583c2fc6ee355a7fad21f28a6cc0c14b25bef1bf3656f8eb8c6b3322dca51",
     "app/src/main/res/values-night/taku_ds_colors.xml": "95ee713fb9c13fc4aef5ffb4d2306bf09d65e3841570d215548e9021f159a963",
-    "app/src/main/res/values-pt-rBR/taku_restore.xml": "6516a46f7e72d4b6c6fc5c363f1078fa4d18c54d239b98b9547837c4cf781b18",
-    "app/src/main/res/values-zh-rCN/taku_restore.xml": "28d455dab5523f6f0c16a64ef82bc37e9b5d0b7550871c78e4842c6c3d834a69",
+    "app/src/main/res/values-pt-rBR/taku_restore.xml": "a360e770c66971b81f214fdbbc5619ff45da5e5d9422fc02a26380c0b11cddc1",
+    "app/src/main/res/values-zh-rCN/taku_restore.xml": "12ce1853a4b2f7ccf9d6ce1c6b6e72e5a217d8ef28e9d2168968dbd37ff98548",
     "app/src/main/res/values/taku_ds_colors.xml": "7e973020ab54c4294a2de851b23983eed50e7612aed18c659aeafb177d09785d",
     "app/src/main/res/values/taku_ds_dimens.xml": "04730e795c9746ed591f8141649896c0c7494c88e957634d4111d90e8941aa1f",
     "app/src/main/res/values/taku_ds_text.xml": "a5b4a13d1a232151d392478203001b72cd9f2bfd5090ab67d4171d611ea81e82",
-    "app/src/main/res/values/taku_restore.xml": "34456721369a2274c01f8c8ba64d38ae19256aa0049a5dd464f0f77d7006d213"
+    "app/src/main/res/values/taku_restore.xml": "5bd4c1d4cfd768cfa06cc0e46eedaae1834cbf501cdfd6ebab6861a9e2c24d17"
   },
   "files": [
     {
@@ -112,7 +113,7 @@
     {
       "path": "app/src/main/java/com/stevesoltys/seedvault/restore/AppDataRestoreManager.kt",
       "beforeSha256": "d2c346accc684d910a865bbdc06bbe554f8b13a38980bf2b0fdbfeb0c6d89820",
-      "afterSha256": "03fc3dd630e0ce91473b03c408191defaeec9a5ddbdafe420710bd5154443eea"
+      "afterSha256": "7f40087064fc3f5f5bde8b72b71a34b02c7738e2be851ee652c6a428854f842f"
     },
     {
       "path": "app/src/main/java/com/stevesoltys/seedvault/restore/RestoreActivity.kt",
@@ -132,12 +133,17 @@
     {
       "path": "app/src/main/java/com/stevesoltys/seedvault/restore/RestoreViewModel.kt",
       "beforeSha256": "58c2fdc6cf375ca5d73951b68737115493b04597350070eb61f2736fb6ed5ff6",
-      "afterSha256": "86010dc7742020faa5257522f05c82b9777defe044778158ce227795436d5916"
+      "afterSha256": "619e5c998f79890df873c9f750872b96e7b1776a3e12b8fb13469cd8becfe600"
     },
     {
       "path": "app/src/main/java/com/stevesoltys/seedvault/restore/install/ApkRestore.kt",
       "beforeSha256": "094d22df7896a901689677f60f6054ba2df6fcc1681194ac68e1a4de34360d26",
       "afterSha256": "ee4c1826ec8d77ce007e29ccbc30433a8bcd8d1f58c3419798fb2fc719aa51ff"
+    },
+    {
+      "path": "app/src/main/java/com/stevesoltys/seedvault/transport/restore/RestoreCoordinator.kt",
+      "beforeSha256": "f6161b7e575ad83453278251728dd83e53558013c452761de73279edb72dc8e3",
+      "afterSha256": "30e60c6d74ef1548ca6759863953d9ba6de7c868d884f604b920de88663f969a"
     },
     {
       "path": "app/src/main/java/com/stevesoltys/seedvault/ui/RequireProvisioningActivity.kt",

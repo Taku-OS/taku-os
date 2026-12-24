@@ -36,4 +36,9 @@
     <string name="taku_restore_read_error">Não foi possível ler o backup</string>
     <string name="taku_restore_check_source">Confira o local do backup ou escolha outra origem.</string>
     <string name="taku_restore_checking">Procurando backups…</string>
+    <string name="taku_restore_cancel">Cancelar</string>
+    <string name="taku_restore_stop">Parar a restauração?</string>
+    <string name="taku_restore_stop_message">Os apps já restaurados mantêm os dados. Você pode tentar de novo ou configurar o smartphone como novo.</string>
+    <string name="taku_restore_keep">Continuar restaurando</string>
+    <string name="taku_restore_stop_action">Parar</string>
 </resources>

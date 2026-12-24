@@ -36,4 +36,9 @@
     <string name="taku_restore_read_error">Impossibile leggere il backup</string>
     <string name="taku_restore_check_source">Controlla la posizione del backup o scegli un’altra origine.</string>
     <string name="taku_restore_checking">Ricerca di backup…</string>
+    <string name="taku_restore_cancel">Annulla</string>
+    <string name="taku_restore_stop">Interrompere il ripristino?</string>
+    <string name="taku_restore_stop_message">Le app già ripristinate mantengono i propri dati. Puoi riprovare o configurare il telefono come nuovo.</string>
+    <string name="taku_restore_keep">Continua il ripristino</string>
+    <string name="taku_restore_stop_action">Interrompi</string>
 </resources>

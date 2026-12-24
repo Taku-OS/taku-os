@@ -3,7 +3,6 @@ package com.stevesoltys.seedvault.ui
 
 import android.content.Context
 import android.content.res.Configuration
-import android.graphics.Color
 import android.graphics.drawable.InsetDrawable
 import android.view.ContextThemeWrapper
 import android.view.Gravity
@@ -61,7 +60,7 @@ internal class RestorePage(
             scaleType = ImageView.ScaleType.CENTER_CROP
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         }, MATCH_PARENT, MATCH_PARENT)
-        addView(View(context).apply { setBackgroundColor(Color.WHITE); alpha = .43f }, MATCH_PARENT, MATCH_PARENT)
+        addView(View(context).apply { setBackgroundColor(colors.backgroundsPrimary); alpha = .43f }, MATCH_PARENT, MATCH_PARENT)
         val content = column()
         addView(content, MATCH_PARENT, MATCH_PARENT)
         content.setOnApplyWindowInsetsListener { v, insets ->
@@ -108,12 +107,16 @@ internal class RestorePage(
                 topMargin = dp(12) - lead
             })
         }, MATCH_PARENT, WRAP_CONTENT)
-        if (!running) {
+        if (running) {
+            // A restore that never finishes must not trap the user (06.6 has no other action).
+            action.hierarchy = TakuButtonHierarchy.SECONDARY
+            action.setText(R.string.taku_restore_cancel)
+        } else {
             addBody(group, 16)
-            content.addView(action, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
-                setMargins(dp(24), dp(8), dp(24), 0)
-            })
         }
+        content.addView(action, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+            setMargins(dp(24), dp(8), dp(24), 0)
+        })
     }
 
     override fun onAttachedToWindow() {

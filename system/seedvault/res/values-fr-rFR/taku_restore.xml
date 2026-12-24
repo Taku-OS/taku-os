@@ -36,4 +36,9 @@
     <string name="taku_restore_read_error">Lecture de la sauvegarde impossible</string>
     <string name="taku_restore_check_source">Vérifiez l’emplacement de la sauvegarde ou choisissez une autre source.</string>
     <string name="taku_restore_checking">Recherche de sauvegardes…</string>
+    <string name="taku_restore_cancel">Annuler</string>
+    <string name="taku_restore_stop">Arrêter la restauration ?</string>
+    <string name="taku_restore_stop_message">Les applis déjà restaurées conservent leurs données. Vous pouvez réessayer ou configurer le téléphone comme neuf.</string>
+    <string name="taku_restore_keep">Continuer la restauration</string>
+    <string name="taku_restore_stop_action">Arrêter</string>
 </resources>

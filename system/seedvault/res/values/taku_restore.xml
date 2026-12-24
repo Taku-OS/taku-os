@@ -36,4 +36,9 @@
     <string name="taku_restore_read_error">Couldn’t read this backup</string>
     <string name="taku_restore_check_source">Check the backup location or choose a different source.</string>
     <string name="taku_restore_checking">Checking for backups…</string>
+    <string name="taku_restore_cancel">Cancel</string>
+    <string name="taku_restore_stop">Stop restoring?</string>
+    <string name="taku_restore_stop_message">Apps restored so far keep their data. You can try again or set up as new.</string>
+    <string name="taku_restore_keep">Keep restoring</string>
+    <string name="taku_restore_stop_action">Stop</string>
 </resources>
