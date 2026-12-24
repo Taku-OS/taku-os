@@ -96,7 +96,17 @@ final class MagpieSettings {
   boolean changed=!before.equals(out.toString())||!source.exists();String expected=changed?hashBytes(out.toString().getBytes(StandardCharsets.UTF_8)):fileHash;
   if(changed)save(source,out);writeHash(source,expected);audit("settings -> magpie",before,out.toString());SystemAi.catalogUntil=0;
  }
- static synchronized String importLegacy(String key)throws Exception{return addProvider("openrouter",key,"taku-jev-import","Taku Jev import");}
+ /** The assistant's pre-Magpie Jev key: `{provider,imported}`. The assistant changes groups and scenes in the same
+  * Settings value while this runs, and Settings has no compare-and-set, so this never writes that value: it stores the
+  * key and answers `imported:false` with the provider to `add`. The assistant adds it in turn with its own changes and
+  * asks again, which projects it to Magpie. */
+ static synchronized JSONObject importLegacy(String key)throws Exception{return importLegacy(SystemAi.SETTINGS,FILE,SECRETS,key);}
+ static JSONObject importLegacy(SystemAiSettings.Store store,File source,File secretFile,String key)throws Exception{
+  migrate(store,source,secretFile);JSONArray providers=new JSONArray(store.get(PROVIDERS));String id=holding(providers,secretFile,"openrouter",key);
+  if(!id.isEmpty()){sync(store,source,secretFile);return new JSONObject().put("provider",id).put("imported",true);}
+  JSONObject provider=newProvider(providers,secretFile,"openrouter",key,"taku-jev-import","Taku Jev import");
+  return new JSONObject().put("provider",provider.getString("id")).put("imported",false).put("add",provider);
+ }
  /** A Jev key from onboarding: OpenRouter (`sk-or-v1-…`) or TypeSafe's own Jev API (`apikey_…`, Magpie preset `typesafe`). */
  static synchronized String addDecisionProvider(String preset,String key)throws Exception{
   if("typesafe".equals(preset))return addProvider(preset,key,"taku-jev-typesafe","TypeSafe Jev");
@@ -105,20 +115,34 @@ final class MagpieSettings {
  }
  /** Reuses a provider of [preset] that already holds [key]; otherwise adds one through Settings and its credential store. */
  private static String addProvider(String preset,String key,String baseId,String name)throws Exception{
-  migrate();JSONArray providers=new JSONArray(SystemAi.SETTINGS.get(PROVIDERS));JSONObject secrets=file(SECRETS);
+  migrate();JSONArray providers=new JSONArray(SystemAi.SETTINGS.get(PROVIDERS));String held=holding(providers,SECRETS,preset,key);
+  if(!held.isEmpty()){sync();return held;}
+  JSONObject provider=newProvider(providers,SECRETS,preset,key,baseId,name);String id=provider.getString("id");
+  SystemAi.SETTINGS.put(PROVIDERS,providers.put(provider).toString());sync();
+  JSONArray confirmed=new JSONArray(SystemAi.SETTINGS.get(PROVIDERS));for(int i=0;i<confirmed.length();i++){JSONObject p=confirmed.getJSONObject(i);if(id.equals(p.optString("id"))&&id.equals(p.optString("credentialRef")))return id;}
+  throw new IOException("Magpie settings changed; credentials were preserved");
+ }
+ /** The provider of [preset] that already holds [key], or "". */
+ private static String holding(JSONArray providers,File secretFile,String preset,String key)throws Exception{
+  JSONObject secrets=file(secretFile);
   for(int i=0;i<providers.length();i++){JSONObject p=providers.getJSONObject(i),secret=secrets.optJSONObject(p.optString("credentialRef"));if(!preset.equals(p.optString("preset"))||secret==null)continue;
-   if(key.equals(secret.optString("key"))){sync();return p.getString("id");}JSONArray keys=secret.optJSONArray("keys");if(keys!=null)for(int n=0;n<keys.length();n++)if(key.equals(keys.getJSONObject(n).optString("key"))){sync();return p.getString("id");}
+   if(key.equals(secret.optString("key")))return p.getString("id");JSONArray keys=secret.optJSONArray("keys");if(keys!=null)for(int n=0;n<keys.length();n++)if(key.equals(keys.getJSONObject(n).optString("key")))return p.getString("id");
   }
-  String id=baseId;int suffix=2;boolean used;do{used=secrets.has(id);for(int i=0;i<providers.length();i++)used|=id.equals(providers.getJSONObject(i).optString("id"));if(used)id=baseId+"-"+suffix++;}while(used);
-  secrets.put(id,new JSONObject().put("key",key));save(SECRETS,secrets);
+  return "";
+ }
+ /** Stores [key] and returns the public provider that refers to it, for Settings. A key stored by an attempt that never reached Settings is used again. */
+ private static JSONObject newProvider(JSONArray providers,File secretFile,String preset,String key,String baseId,String name)throws Exception{
+  JSONObject secrets=file(secretFile);String id=baseId;int suffix=2;
+  for(;;){JSONObject stored=secrets.optJSONObject(id);boolean used=secrets.has(id)&&(stored==null||!key.equals(stored.optString("key")));
+   for(int i=0;i<providers.length();i++)used|=id.equals(providers.getJSONObject(i).optString("id"));
+   if(!used)break;id=baseId+"-"+suffix++;
+  }
+  secrets.put(id,new JSONObject().put("key",key));save(secretFile,secrets);
   JSONObject provider=new JSONObject().put("id",id).put("name",name).put("preset",preset);
   // A preset name alone does not expand endpoints when Magpie reads providers.json.
   completeDecisionEndpoint(provider);
   if("openrouter".equals(preset))provider.put("chat","https://openrouter.ai/api/v1").put("anthropic","https://openrouter.ai/api").put("decide","https://openrouter.ai/api/v1").put("catalog","openrouter");
-  providers.put(provider.put("credentialRef",id));
-  SystemAi.SETTINGS.put(PROVIDERS,providers.toString());sync();
-  JSONArray confirmed=new JSONArray(SystemAi.SETTINGS.get(PROVIDERS));for(int i=0;i<confirmed.length();i++){JSONObject p=confirmed.getJSONObject(i);if(id.equals(p.optString("id"))&&id.equals(p.optString("credentialRef")))return id;}
-  throw new IOException("Magpie settings changed; credentials were preserved");
+  return provider.put("credentialRef",id);
  }
  static synchronized String bindModel(String scene,String model,boolean overwrite)throws Exception{
   migrate();String snapshot=SystemAi.SETTINGS.get(SystemAiSettings.CONFIG);JSONObject config=new JSONObject(snapshot);JSONArray groups=config.getJSONArray("groups");JSONObject bindings=config.getJSONObject("scenes");

@@ -502,8 +502,8 @@ taku_call "$D" account/login/cancel '{}'
 # jev/enable switches Jev on with a Jev model Magpie already serves, within 10 s, exactly as the Jev settings' switch
 # (manageSystemAi setJev): a chosen model is kept and a new group waited for, or JEV_MODEL_UNAVAILABLE; only with none
 # chosen it takes a Jev that accepts text and images. Codes: NO_DECISION_MODEL (none chosen, no Jev listed),
-# JEV_IMAGE_MODEL_REQUIRED (none chosen, no listed Jev accepts images), SETTINGS_CHANGED (another model chosen or Jev
-# switched off meanwhile; kept), MAGPIE_UNAVAILABLE, KEY_NOT_SAVED, SETTINGS_WRITE_FAILED.
+# JEV_IMAGE_MODEL_REQUIRED (none chosen, no listed Jev accepts images), SETTINGS_CHANGED (another model chosen, Jev
+# switched off, or the group taken by default deleted or changed meanwhile; kept), MAGPIE_UNAVAILABLE, KEY_NOT_SAVED, SETTINGS_WRITE_FAILED.
 # TypeSafe providers include decide=https://api.typesafe.ai/v1. Broker startup/config sync repairs
 # older preset-only entries in the shared Settings store without replacing keys or explicit endpoints.
 # After updating the Broker, retry jev/enable; an already saved key does not need to be entered again.

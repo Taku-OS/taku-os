@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import org.agentos.lab.HostMagpie;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -17,10 +18,14 @@ final class HostBroker implements LocalSocket.Broker {
     boolean catalogReachable = true, decisionsAnswer = true;
     /** What the next reads of the decision catalog find, before [catalog]; null fails that read. */
     final LinkedList<JSONArray> nextCatalogs = new LinkedList<>();
-    /** Every operation received, as `op/action`, and what happens while the broker handles [duringOperation]. */
+    /** Every operation received, as `op/action`, and what happens while the broker handles [duringOperation];
+     * for an import that is also right before it writes the configuration. */
     final List<String> received = new CopyOnWriteArrayList<>();
     volatile String duringOperation = "";
     volatile Hook during = () -> {};
+    private final HostMagpie magpie;
+
+    HostBroker() throws Exception { magpie = new HostMagpie(); }
 
     /** Makes [this] the broker the app reaches, which accepts and answers at once. */
     HostBroker install() {
@@ -34,13 +39,15 @@ final class HostBroker implements LocalSocket.Broker {
     /** Requests that carry the screenshot to a model. */
     int screenshots() { return (int) received.stream().filter(name -> name.endsWith("+image")).count(); }
 
-    @Override public synchronized String answer(String text) {
+    @Override public String answer(String text) {
         try {
             JSONObject request = new JSONObject(text);
             String operation = request.getString("op") + "/" + request.optString("action", request.optString("method"));
             received.add(operation);
             if (text.contains("data:image")) received.add(operation + "+image");
-            JSONObject result = result(operation);
+            JSONObject result = operation.equals("decision/importLegacy")
+                    ? magpie.importLegacy(request.getString("key"), () -> { if (operation.equals(duringOperation)) during.run(); })
+                    : result(operation);
             if (operation.equals(duringOperation)) during.run();
             return new JSONObject().put("ok", true).put("result", result).toString();
         } catch (Exception failure) {
@@ -48,14 +55,12 @@ final class HostBroker implements LocalSocket.Broker {
         }
     }
 
-    private JSONObject result(String operation) throws Exception {
+    private synchronized JSONObject result(String operation) throws Exception {
         switch (operation) {
             case "decision/models":
                 JSONArray found = !nextCatalogs.isEmpty() ? nextCatalogs.poll() : catalogReachable ? catalog : null;
                 if (found == null) throw new IOException("Local Magpie request failed (HTTP 502). Check the service, model, and quota.");
                 return new JSONObject().put("models", found);
-            case "decision/importLegacy":
-                return new JSONObject().put("imported", true).put("provider", "taku-jev-import");
             case "decision/decide":
                 if (!decisionsAnswer) throw new IOException("Local Magpie decision request timed out. Please retry later.");
                 return new JSONObject().put("answers", new JSONObject()

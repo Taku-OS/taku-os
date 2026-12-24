@@ -79,16 +79,31 @@ internal object JevSettings {
         if (enabled) {
             val jev = current(context)
             migrateLegacyKey(context, deadline)
+            val groups = SceneRoutes.groups(context)
             val models = models(deadline)
             val default = if (jev.group.isEmpty()) preferredModel(models) else null
             if (default == null) awaitListed(context, jev.group, models, deadline, jev::requireUndisturbed)
             exclusively {
                 jev.requireUndisturbed()
-                if (default == null) saveEnabled(context, true) else switchOn(context, default)
+                if (default == null) saveEnabled(context, true) else {
+                    requireSameMembers(context, default, groups)
+                    switchOn(context, default)
+                }
             }
         } else saveEnabled(context, false)
         return JSONObject().put("enabled", enabled)
     }
+
+    /** For taking [model] unasked: a group must still have the members it had in [before], when the catalog was asked about it. */
+    private fun requireSameMembers(context: Context, model: String, before: JSONArray) {
+        if (!model.startsWith("group/")) return
+        val members = members(SceneRoutes.groups(context), model)
+        if (members == null || members.toString() != members(before, model)?.toString()) throw IOException("SETTINGS_CHANGED")
+    }
+
+    /** The members of the group [binding] names, or null when [groups] does not have it. */
+    private fun members(groups: JSONArray, binding: String): JSONArray? =
+        entries(groups).firstOrNull { "group/" + it.optString("id") == binding }?.optJSONArray("members")
 
     /** Binds Jev to [model] and switches it on, as one change. */
     fun switchOn(context: Context, model: String) = exclusively {
@@ -139,8 +154,7 @@ internal object JevSettings {
 
     /** Whether Settings has the group [binding] names and [models] lists all its members, so Magpie will list it too. */
     private fun awaitsSync(context: Context, binding: String, models: JSONArray): Boolean {
-        val group = entries(SceneRoutes.groups(context)).firstOrNull { "group/" + it.optString("id") == binding }
-        val members = group?.optJSONArray("members") ?: return false
+        val members = members(SceneRoutes.groups(context), binding) ?: return false
         val listed = entries(models).map { it.getString("id") }
         return members.length() > 0 && (0 until members.length()).all { members.getString(it) in listed }
     }
@@ -188,9 +202,19 @@ internal object JevSettings {
     private fun awaitsImport(context: Context, credentials: JevCredentialStore): Boolean =
         credentials.configured() && !preferences(context).getBoolean("jevLegacyMigrated", false)
 
+    /**
+     * The broker stores the key but leaves the provider's record to this process, which adds it in turn with its
+     * other changes to the configuration, so neither overwrites the other. Asked again, the broker has Magpie load it.
+     */
     private fun importLegacyKey(context: Context, credentials: JevCredentialStore, deadline: Deadline) {
         val receipt = try {
-            JevApiClient().importLegacy(credentials.read(), deadline)
+            val key = credentials.read()
+            val first = JevApiClient().importLegacy(key, deadline)
+            val provider = first.optJSONObject("add")
+            if (provider == null) first else {
+                SceneRoutes.addProvider(context, provider)
+                JevApiClient().importLegacy(key, deadline)
+            }
         } catch (e: Exception) {
             throw IOException("KEY_NOT_SAVED", e)
         }

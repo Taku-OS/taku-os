@@ -27,9 +27,7 @@ final class SceneRoutes {
   String rawConfig=Settings.Global.getString(context.getContentResolver(),"taku_system_ai_config");
   if(rawConfig!=null){
    JSONObject config=new JSONObject(rawConfig);String result=bindUnified(config,scene,model,overwrite);
-   if(!rawConfig.equals(Settings.Global.getString(context.getContentResolver(),"taku_system_ai_config")))throw new IllegalStateException("SETTINGS_CHANGED");
-   config.put("updated_at",System.currentTimeMillis()).put("updated_by","taku");
-   if(!Settings.Global.putString(context.getContentResolver(),"taku_system_ai_config",config.toString()))throw new IllegalStateException("SETTINGS_WRITE_FAILED");
+   save(context,rawConfig,config);
    return result;
   }
   String raw=Settings.Global.getString(context.getContentResolver(),"taku_magpie_scene_bindings");
@@ -49,6 +47,20 @@ final class SceneRoutes {
   raw=Settings.Global.getString(context.getContentResolver(),"taku_magpie_scene_bindings");bindings=new JSONObject(raw==null?"{}":raw);
   if(overwrite||!bindings.has(scene)){bindings.put(scene,target);if(!Settings.Global.putString(context.getContentResolver(),"taku_magpie_scene_bindings",bindings.toString()))throw new IllegalStateException("SETTINGS_WRITE_FAILED");}
   return bindings.getString(scene);
+ }
+ /** Adds the public record of a provider whose key the Broker holds, unless its id is already there. */
+ static synchronized void addProvider(Context context,JSONObject provider)throws Exception{
+  String raw=Settings.Global.getString(context.getContentResolver(),"taku_system_ai_config");
+  if(raw==null)throw new IllegalStateException("CONFIG_NOT_READY");
+  JSONObject config=new JSONObject(raw);JSONArray providers=config.getJSONArray("providers");
+  for(int i=0;i<providers.length();i++)if(provider.getString("id").equals(providers.getJSONObject(i).optString("id")))return;
+  providers.put(provider);save(context,raw,config);
+ }
+ /** Writes [config], which was made from [before]; a change by another process since then is reported, not overwritten. */
+ private static void save(Context context,String before,JSONObject config)throws Exception{
+  if(!before.equals(Settings.Global.getString(context.getContentResolver(),"taku_system_ai_config")))throw new IllegalStateException("SETTINGS_CHANGED");
+  config.put("updated_at",System.currentTimeMillis()).put("updated_by","taku");
+  if(!Settings.Global.putString(context.getContentResolver(),"taku_system_ai_config",config.toString()))throw new IllegalStateException("SETTINGS_WRITE_FAILED");
  }
  static String bindUnified(JSONObject config,String scene,String model,boolean overwrite)throws Exception{
   JSONObject bindings=config.getJSONObject("scenes");JSONArray groups=config.getJSONArray("groups");

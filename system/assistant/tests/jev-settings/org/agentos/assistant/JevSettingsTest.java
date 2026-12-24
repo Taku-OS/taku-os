@@ -31,7 +31,7 @@ public final class JevSettingsTest {
         JevCredentialStore.key = null;
         JSONObject scenes = new JSONObject().put("memory.text", "group/text");
         if (!binding.isEmpty()) scenes.put("jev", binding);
-        Settings.Global.values.put(CONFIG, new JSONObject().put("scenes", scenes).put("groups", new JSONArray()
+        Settings.Global.values.put(CONFIG, new JSONObject().put("providers", new JSONArray()).put("models", new JSONObject()).put("scenes", scenes).put("groups", new JSONArray()
                 .put(new JSONObject().put("id", "text").put("members", new JSONArray().put("chat/model")))
                 .put(new JSONObject().put("id", "mine").put("members", new JSONArray().put("byok/jev-1").put(CREDITS)))).toString());
     }
@@ -42,15 +42,20 @@ public final class JevSettingsTest {
     private static JSONObject call(String action, JSONObject input) throws Exception { return SystemAiUiBridge.execute(context, action, input); }
 
     private interface Call { Object run() throws Exception; }
-    /** [call] fails with [code], which the gateway passes on, and changes no setting. */
+    /** The groups and scenes, which only the user changes; importing a key adds its provider beside them. */
+    private static String choices() throws Exception {
+        JSONObject config = new JSONObject(Settings.Global.values.get(CONFIG));
+        return config.getJSONArray("groups") + " " + config.getJSONObject("scenes");
+    }
+    /** [call] fails with [code], which the gateway passes on, and changes no choice and not the switch. */
     private static void fails(String code, Call call) throws Exception {
-        String config = Settings.Global.values.get(CONFIG);
+        String before = choices();
         boolean enabled = enabled();
         try { call.run(); }
         catch (Exception failure) {
             same(code, failure.getMessage());
             check(code.matches("[A-Z][A-Z_]{2,80}"), code + " would reach the app as RUNTIME_UNAVAILABLE");
-            same(config, Settings.Global.values.get(CONFIG));
+            same(before, choices());
             same(enabled, enabled());
             return;
         }
@@ -158,9 +163,11 @@ public final class JevSettingsTest {
         changesDuringAnOperation();
         aStalledModelGatewayHoldsUpNothingElse();
         changesAtTheSameTimeAreAllKept();
+        changesDuringAKeyImportAreKept();
+        aGroupTakenByDefaultIsStillTheOneChecked();
         everyStepSharesOneLimit();
         entryPointsGiveUpAfterTenSeconds();
-        System.out.println("PASS JevSettingsTest: default and explicit models, a group Magpie has yet to list, onboarding, image capability, choosing while off, undo, changes meanwhile, a stalled gateway, time limits, error codes");
+        System.out.println("PASS JevSettingsTest: default and explicit models, a group Magpie has yet to list, onboarding, image capability, choosing while off, undo, changes meanwhile and during a key import, a default group changed or deleted, a stalled gateway, time limits, error codes");
         System.exit(0); // The client's idle threads outlive the test.
     }
 
@@ -287,13 +294,14 @@ public final class JevSettingsTest {
             throw new AssertionError("expected a timeout");
         } catch (java.net.SocketTimeoutException expected) { check(broker.received.isEmpty(), "a request cut short is not answered"); }
         nothingLeftBehind();
-        // The import, the catalog and the test come out of the same limit.
+        // The import, which takes two requests, the catalog and the test come out of the same limit.
+        int longer = 900;
         phone("group/mine", decision("group/mine"));
         JevSettings.INSTANCE.saveEnabled(context, true);
         JevCredentialStore.key = "legacy";
         LocalSocket.answerMs = 250;
-        givesUp("JEV_TEST_FAILED", limit, () -> JevSettings.testConnection(context, new Deadline(limit)));
-        same(List.of("decision/importLegacy", "decision/models", "decision/decide"), List.copyOf(broker.received));
+        givesUp("JEV_TEST_FAILED", longer, () -> JevSettings.testConnection(context, new Deadline(longer)));
+        same(List.of("decision/importLegacy", "decision/importLegacy", "decision/models", "decision/decide"), List.copyOf(broker.received));
         JevCredentialStore.key = "legacy";
         context = new Context();
         givesUp("KEY_NOT_SAVED", 100, () -> JevSettings.read(context, new Deadline(100)));
@@ -358,6 +366,81 @@ public final class JevSettingsTest {
             same("[\"" + CREDITS + "\"]", members(binding()));
             check(enabled(), "Jev is on");
         }
+    }
+
+    /** A group saved and bound while the pre-Magpie key is on its way to Magpie; Jev can be switched off all along. */
+    private static void changesDuringAKeyImportAreKept() throws Exception {
+        for (boolean enabling : new boolean[] {false, true}) {
+            phone("group/mine", decision("group/mine"), new JSONObject().put("id", "group/fresh").put("textInput", true));
+            JevSettings.INSTANCE.saveEnabled(context, true);
+            JevCredentialStore.key = "legacy";
+            java.util.concurrent.CountDownLatch stalled = new java.util.concurrent.CountDownLatch(1), changed = new java.util.concurrent.CountDownLatch(1);
+            broker.during("decision/importLegacy", () -> {
+                stalled.countDown();
+                check(changed.await(5, java.util.concurrent.TimeUnit.SECONDS), "the changes waited for the import");
+            });
+            CompletableFuture<Void> importing = start(enabling ? () -> setJev(true) : () -> manage("readJev"));
+            check(stalled.await(5, java.util.concurrent.TimeUnit.SECONDS), "the import never reached the broker");
+            long started = System.nanoTime();
+            setJev(false);
+            check(!enabled(), "Jev is off");
+            long took = (System.nanoTime() - started) / 1_000_000;
+            check(took < 500 && !importing.isDone(), "switched off after " + took + " ms of an import");
+            call("manageSystemAi", new JSONObject().put("operation", "saveGroup").put("id", "fresh").put("name", "Fresh")
+                    .put("members", new JSONArray().put("chat/model")).put("create", true));
+            call("bindSystemAi", new JSONObject().put("scene", "memory.text").put("group", "fresh"));
+            changed.countDown();
+            try { importing.join(); check(!enabling, "enabled after it was switched off"); }
+            catch (java.util.concurrent.CompletionException failure) {
+                same("SETTINGS_CHANGED", failure.getCause().getMessage());
+                check(enabling, "reading failed");
+            }
+            check(!enabled(), "Jev stays off");
+            same("[\"chat/model\"]", members("group/fresh"));
+            same("group/fresh", SceneRoutes.get(context, "memory.text"));
+            same("group/mine", binding());
+            // The key arrived too, once, and without being published.
+            JSONArray providers = new JSONObject(Settings.Global.values.get(CONFIG)).getJSONArray("providers");
+            same(1, providers.length());
+            same("taku-jev-import", providers.getJSONObject(0).getString("credentialRef"));
+            check(!providers.toString().contains("legacy"), "the key is in Settings");
+            check(JevCredentialStore.key == null, "the private copy is removed");
+        }
+    }
+
+    /** A group taken because none was chosen, changed or deleted while the catalog was read, is not switched on. */
+    private static void aGroupTakenByDefaultIsStillTheOneChecked() throws Exception {
+        for (Call enable : new Call[] {() -> setJev(true), JevSettingsTest::onboard}) {
+            Map<String, Call> changes = Map.of(
+                    "deleted", () -> call("deleteSystemAiGroup", new JSONObject().put("group", "jev-seeing")),
+                    "another model", () -> saveMembers("jev-seeing", "chat/model"),
+                    "one more model", () -> saveMembers("jev-seeing", "byok/jev-1", "chat/model"));
+            for (Map.Entry<String, Call> change : changes.entrySet()) {
+                aPhoneWithAJevGroup();
+                broker.during("decision/models", () -> change.getValue().run());
+                try { enable.run(); throw new AssertionError("enabled with a group that was changed: " + change.getKey()); }
+                catch (java.io.IOException failure) { same("SETTINGS_CHANGED", failure.getMessage()); }
+                check(!enabled(), "Jev stays off");
+                same("", binding());
+                same(false, AiConnections.jevStatus(context).getBoolean("ready"));
+            }
+            // Changes to anything else do not matter.
+            aPhoneWithAJevGroup();
+            broker.during("decision/models", () -> saveMembers("mine", "chat/model"));
+            enable.run();
+            check(enabled(), "Jev is on");
+            same("group/jev-seeing", binding());
+        }
+    }
+    /** Nothing chosen, and the only Jev Magpie lists is a group. */
+    private static void aPhoneWithAJevGroup() throws Exception {
+        phone("", decision("group/jev-seeing"));
+        call("manageSystemAi", new JSONObject().put("operation", "saveGroup").put("id", "jev-seeing").put("name", "Jev")
+                .put("members", new JSONArray().put("byok/jev-1")).put("create", true));
+    }
+    private static JSONObject saveMembers(String id, String... members) throws Exception {
+        return call("manageSystemAi", new JSONObject().put("operation", "saveGroup").put("id", id).put("name", "Changed")
+                .put("members", new JSONArray(members)).put("create", false));
     }
 
     /** The limit the operations themselves set, all at once, with a broker that accepts no connection. */
