@@ -28,19 +28,21 @@ final class PhotosSource implements Closeable {
         Path path;
         try { path = Path.of(source == null ? "" : source); }
         catch (InvalidPathException invalid) { throw new IOException("PHOTO_INVALID_SOURCE"); }
-        if (!path.isAbsolute() || !path.normalize().equals(path)
-                || roots.stream().noneMatch(root -> !path.equals(root) && path.startsWith(root)))
+        Path matchedRoot = roots.stream().filter(root -> !path.equals(root) && path.startsWith(root)).findFirst().orElse(null);
+        if (!path.isAbsolute() || !path.normalize().equals(path) || matchedRoot == null)
             throw new IOException("PHOTO_INVALID_SOURCE");
-        // Start at / so even an ancestor of the allowed root cannot be replaced with a symlink.
-        // Public android.jar has no openat or O_DIRECTORY. O_NOFOLLOW + fstat verifies each
-        // directory; O_NONBLOCK prevents a malicious FIFO from blocking before type validation.
-        ParcelFileDescriptor parent = openPinned("/", true);
+        Path relative = matchedRoot.relativize(path);
+        // Pin the matched allowed root directly (/data/local/agentos/work or /data/local/agentos/tmp,
+        // both 0700 system:system taku_data_file); ancestors like /data/local are 0751 root:shell
+        // (search-only) and unreadable under Linux DAC + SELinux. Public android.jar has no openat
+        // or O_DIRECTORY; O_NOFOLLOW + fstat verifies each step, and O_NONBLOCK avoids FIFO stalls.
+        ParcelFileDescriptor parent = openPinned(matchedRoot.toString(), true);
         try {
-            for (int i = 0; i < path.getNameCount() - 1; i++) {
-                ParcelFileDescriptor next = openPinned(child(parent, path.getName(i).toString()), true);
+            for (int i = 0; i < relative.getNameCount() - 1; i++) {
+                ParcelFileDescriptor next = openPinned(child(parent, relative.getName(i).toString()), true);
                 ParcelFileDescriptor previous = parent; parent = next; previous.close();
             }
-            ParcelFileDescriptor file = openPinned(child(parent, path.getFileName().toString()), false);
+            ParcelFileDescriptor file = openPinned(child(parent, relative.getFileName().toString()), false);
             ParcelFileDescriptor.AutoCloseInputStream input = new ParcelFileDescriptor.AutoCloseInputStream(file);
             try {
                 StructStat stat = Os.fstat(file.getFileDescriptor());
