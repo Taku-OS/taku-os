@@ -90,6 +90,15 @@ function reset(t) {
       runtime.drafts.set(threadId, next);
       return next;
     }
+    if (action === 'composer/handoff') {
+      assert.ok(params.text.trim(), 'as native: a handoff has text');
+      const current = snapshot(), {recovery = [], ...displaced} = current;
+      const kept = displaced.text.trim() || displaced.attachments.length || displaced.plugins?.length || displaced.quote;
+      const next = {threadId, text: params.text, attachments: [], plugins: [], quote: null, revision: `draft-${++runtime.sequence}`,
+        recovery: kept ? [...recovery, {id: `displaced-${runtime.sequence}`, text: displaced.text, status: 'saved-draft', attachments: displaced.attachments}] : recovery};
+      runtime.drafts.set(threadId, next);
+      return next;
+    }
     if (action === 'panels' && params.operation === 'get') {
       const panel = {panelId: params.args.panelId, originThreadId: 'thread-a', matterId: 'thread-a/card', sourceVersion: runtime.panelVersion ?? 3,
         metadataRevision: 1, title: 'Plan', position: 0};
@@ -811,7 +820,7 @@ test('a further Panel edit waits for the previous update and refuses while it is
   t.after(() => { globalThis.setTimeout = realTimeout; });
   await send(host, 'Now set Count to 3');
   assert.equal(runtime.calls.length, 1);
-  assert.equal(host.result.draft, 'Now set Count to 3');
+  assert.equal(host.result.draft, '');
   // The send is still waiting on the update here. Let it reach its refusal inside this test: left
   // running, it would record an unconfirmed message in the next test's state.
   const refused = () => host.result.optimisticSubmissions.find(request => request.state === 'failed');
@@ -2663,3 +2672,189 @@ for (const [name, supersede, opened, native] of [
     if (name.startsWith('a Panel')) assert.deepEqual([host.result.draftSessionId, host.result.panelTarget], ['thread-b', outside]);
   });
 }
+
+/** Holds every [action] until the returned gate opens, then answers with [answer] or as the gateway does. */
+function hold(action, answer) {
+  const gate = deferred(), gateway = runtime.callAgent;
+  runtime.callAgent = async (called, params) => {
+    if (called !== action) return gateway(called, params);
+    await gate.promise;
+    return answer ? answer(params) : gateway(called, params);
+  };
+  return gate;
+}
+const refuse = () => { throw new AgentGatewayError('Runtime busy', 'BUSY'); };
+const composerOf = host => [host.result.draft, host.result.attachments.map(item => item.id), host.result.plugins.map(item => item.id), host.result.quote?.id ?? null];
+const savedDrafts = id => (runtime.drafts.get(id)?.recovery ?? []).map(entry => [entry.text, entry.attachments.map(item => item.id)]);
+
+test('Send empties the composer in the render that shows the message, and what it carried is sent', async t => {
+  newTaskGateway(t);
+  runtime.drafts.set('thread-a', {threadId: 'thread-a', revision: 'draft-a', text: 'Plan the trip', attachments: [photo('photo-a')],
+    plugins: [{id: 'maps', name: 'Maps'}], quote: {id: 'reply-1', kind: 'reply', text: 'Where to?'}});
+  const host = mount(); await flush(host);
+  assert.deepEqual(composerOf(host), ['Plan the trip', ['photo-a'], ['maps'], 'reply-1']);
+  const saving = hold('composer/submit');
+  host.result.onSend(); host.Render();
+  assert.deepEqual(composerOf(host), ['', [], [], null], 'before any gateway answer');
+  assert.deepEqual(host.result.optimisticSubmissions.map(request => [request.text, request.state, request.quote?.id]), [['Plan the trip', 'sending', 'reply-1']]);
+  assert.equal(host.result.composingNext, true);
+  await flush(host);
+  assert.deepEqual(composerOf(host), ['', [], [], null]);
+  assert.equal(words('thread-a'), 'Plan the trip', 'the saved draft holds the message until it is delivered');
+  saving.resolve(); await flush(host);
+  assert.deepEqual(runtime.calls.map(call => [call.text, call.attachmentIds, call.pluginIds, call.quoteId]), [['Plan the trip', ['photo-a'], ['maps'], 'reply-1']]);
+  assert.equal(host.result.draft, '');
+  assert.deepEqual([host.result.composingNext, host.result.busy, host.result.error], [false, false, '']);
+});
+
+test('a keystroke still being saved when Send is tapped is sent whole and does not come back', async t => {
+  newTaskGateway(t);
+  const host = mount(); await flush(host);
+  const saving = hold('composer/write');
+  assert.equal(host.result.onDraftChange('Plan the trip'), true); host.Render();
+  host.result.onSend(); host.Render();
+  assert.equal(host.result.draft, '');
+  saving.resolve(); await flush(host);
+  assert.deepEqual(runtime.calls.map(call => call.text), ['Plan the trip']);
+  assert.equal(host.result.draft, '');
+});
+
+for (const step of ['composer/submit', 'composer/settle']) {
+  test(`text typed while ${step} is pending outlives the delivery and is the next message`, async t => {
+    newTaskGateway(t);
+    const host = mount(); await flush(host);
+    const gate = hold(step);
+    await send(host, 'First');
+    await type(host, 'Sec');
+    await type(host, 'Second');
+    assert.equal(host.result.draft, 'Second');
+    gate.resolve(); await flush(host);
+    assert.equal(host.result.draft, 'Second');
+    assert.equal(words('thread-a'), 'Second', 'and it is saved');
+    assert.deepEqual([savedDrafts('thread-a'), host.result.error], [[], '']);
+    host.result.onRefresh(); await flush(host);
+    host.result.onSend(); await flush(host);
+    assert.deepEqual(runtime.calls.map(call => call.text), ['First', 'Second']);
+    assert.equal(host.result.draft, '');
+  });
+}
+
+test('a send that fails with nothing typed since gives the message back, attachments included', async t => {
+  newTaskGateway(t);
+  const host = mount(); await flush(host);
+  await host.result.onPickAttachment('image'); await flush(host);
+  const gate = hold('composer/submit', refuse);
+  await send(host, 'Plan the trip');
+  assert.deepEqual(composerOf(host), ['', [], [], null]);
+  await type(host, 'Never mind'); await type(host, '');
+  gate.resolve(); await flush(host);
+  assert.deepEqual(composerOf(host), ['Plan the trip', ['photo-1'], [], null]);
+  assert.deepEqual(savedDrafts('thread-a'), []);
+  assert.ok(host.result.error);
+});
+
+for (const [name, answer] of [['refused', refuse], ['unconfirmed', () => { throw new AgentGatewayError('No answer'); }]]) {
+  test(`a send that ends ${name} leaves newer text alone and keeps its message with the saved drafts`, async t => {
+    newTaskGateway(t);
+    const host = mount(); await flush(host);
+    await host.result.onPickAttachment('image'); await flush(host);
+    const gate = hold('composer/submit', answer);
+    await send(host, 'Plan the trip');
+    await type(host, 'Something else');
+    gate.resolve(); await flush(host);
+    assert.deepEqual(composerOf(host), ['Something else', [], [], null], 'the photo stays with the message it was sent with');
+    assert.equal(words('thread-a'), 'Something else');
+    assert.deepEqual(savedDrafts('thread-a'), [['Plan the trip', ['photo-1']]]);
+    assert.deepEqual(host.result.recovery.map(entry => entry.text), ['Plan the trip']);
+    assert.equal(host.result.optimisticSubmissions[0].state, 'failed');
+  });
+}
+
+test('newer text whose save fails after a failed send stays on screen and is saved by the next edit', async t => {
+  newTaskGateway(t);
+  const host = mount(); await flush(host);
+  const gate = hold('composer/submit', refuse), gateway = runtime.callAgent;
+  await send(host, 'Plan the trip');
+  await type(host, 'Something');
+  runtime.callAgent = (action, params) => action === 'composer/handoff' ? busy() : gateway(action, params);
+  gate.resolve(); await flush(host);
+  assert.equal(host.result.draft, 'Something');
+  runtime.callAgent = gateway;
+  await type(host, 'Something else');
+  assert.deepEqual([host.result.draft, words('thread-a')], ['Something else', 'Something else']);
+  assert.deepEqual(savedDrafts('thread-a'), [['Plan the trip', []]]);
+});
+
+test('a send that fails after the user chose another conversation returns to its own only', async t => {
+  newTaskGateway(t);
+  const host = mount(); await flush(host);
+  host.result.onSelectThread('thread-b'); await flush(host);
+  await type(host, 'For B');
+  host.result.onSelectThread('thread-a'); await flush(host);
+  const gate = hold('composer/submit', refuse);
+  await send(host, 'For A');
+  host.result.onSelectThread('thread-b'); await flush(host);
+  gate.resolve(); await flush(host);
+  assert.deepEqual(page(host), ['thread-b', false, 'For B']);
+  assert.equal(words('thread-b'), 'For B');
+  host.result.onSelectThread('thread-a'); await flush(host);
+  assert.equal(host.result.draft, 'For A');
+});
+
+for (const step of ['createThread', 'composer/move', 'composer/read', 'composer/submit']) {
+  test(`text typed while a new task's first send waits for ${step} goes with the page into its conversation`, async t => {
+    newTaskGateway(t);
+    runtime.drafts.set('', {threadId: '', revision: 'draft-home', text: 'For Home', attachments: []});
+    const host = mount(); await flush(host);
+    await type(host, 'For TAKU');
+    await newTask(host);
+    await type(host, 'Book a table');
+    const gate = hold(step);
+    host.result.onSend(); host.Render();
+    assert.equal(host.result.draft, '');
+    await flush(host);
+    await type(host, 'For two');
+    gate.resolve(); await flush(host);
+    assert.deepEqual(runtime.calls.map(call => [call.threadId, call.text]), [['created-1', 'Book a table']]);
+    assert.deepEqual(page(host), ['created-1', false, 'For two']);
+    assert.deepEqual([words('created-1'), words(NEW_TASK), words(''), words('thread-a')], ['For two', '', 'For Home', 'For TAKU']);
+    await newTask(host);
+    assert.deepEqual(page(host), [NEW_TASK, false, '']);
+  });
+}
+
+for (const typed of ['', 'For two']) {
+  test(`a new task whose first send is refused before it moves keeps its page ${typed ? 'on the newer text' : 'on the message'}`, async t => {
+    newTaskGateway(t);
+    const host = mount(); await flush(host);
+    await newTask(host);
+    const gate = hold('composer/move', refuse);
+    await send(host, 'Book a table');
+    if (typed) await type(host, typed);
+    gate.resolve(); await flush(host);
+    assert.deepEqual(page(host), [NEW_TASK, false, typed || 'Book a table']);
+    assert.deepEqual([words(NEW_TASK), savedDrafts(NEW_TASK)], [typed || 'Book a table', typed ? [['Book a table', []]] : []]);
+    assert.deepEqual([words(''), words('thread-a')], ['', '']);
+    host.result.onSelectMainChat(); await flush(host);
+    assert.deepEqual(page(host), ['thread-a', true, '']);
+  });
+}
+
+test('text typed before a new task\'s move went unanswered is not written until the message is found', async t => {
+  const actions = newTaskGateway(t);
+  t.mock.timers.enable({apis: ['setTimeout', 'Date']});
+  const host = mount(); await flush(host);
+  await newTask(host);
+  const connection = {goesSilent: true};
+  loseAnswer('composer/move', connection);
+  const gate = hold('createThread');
+  await send(host, 'Book a table');
+  await type(host, 'For two');
+  gate.resolve(); await flush(host);
+  assert.deepEqual([...page(host), host.result.draftReady], [NEW_TASK, false, 'For two', false]);
+  assert.equal(count(actions, 'composer/handoff'), 0);
+  connection.silent = false;
+  t.mock.timers.tick(1000); await flush(host);
+  assert.deepEqual(page(host), ['created-1', false, 'For two']);
+  assert.deepEqual([words('created-1'), savedDrafts('created-1'), words(NEW_TASK)], ['For two', [['Book a table', []]], '']);
+});

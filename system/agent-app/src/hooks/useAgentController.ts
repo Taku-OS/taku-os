@@ -166,6 +166,8 @@ export function useAgentController() {
   const firstReadSettledRef = useRef(false);
   const setFirstReadSettled = useCallback((value: boolean) => { firstReadSettledRef.current = value; setFirstReadSettledState(value); }, []);
   const [restoring, setRestoring] = useState(true);
+  /** The composer already takes the next message while the last one is being sent. */
+  const [composingNext, setComposingNext] = useState(false);
   const [pendingSubmission, setPendingSubmission] = useState<ComposerSubmission | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -341,44 +343,53 @@ export function useAgentController() {
     setDraft(text);
   }, []);
 
-  const saveDraft = useCallback(async (id: string, value: string) => {
-    const slot = composer(id), ticket = generation.current;
-    slot.setText(value);
-    showDraft(value);
+  /** The one way a draft reaches the composer; one of a conversation not open stays out of it. */
+  const showSlot = useCallback((slot: ComposerDraft) => {
+    if (!mounted.current || selectedRef.current !== slot.threadId) return;
+    showDraft(slot.text);
+    setDraftSnapshot(draftReady.current ? slot.shown : undefined);
+  }, [showDraft]);
+
+  const flushDraft = useCallback(async (slot: ComposerDraft) => {
+    const ticket = generation.current;
+    const isCurrent = () => mounted.current && generation.current === ticket && selectedRef.current === slot.threadId;
     try {
-      const snapshot = await slot.flush();
-      if (mounted.current && generation.current === ticket) {
-        setDraftSnapshot(snapshot);
-        setDraftError('');
-      }
+      await slot.flush();
+      if (isCurrent()) { showSlot(slot); setDraftError(''); }
     } catch (problem) {
-      if (mounted.current && generation.current === ticket) {
-        if (isDraftRevisionConflict(problem)) { setDraftSnapshot(slot.snapshot); showDraft(slot.text); }
+      if (isCurrent()) {
+        if (isDraftRevisionConflict(problem)) showSlot(slot);
         const code = isDraftRevisionConflict(problem) ? 'DRAFT_REVISION_CONFLICT' : 'DRAFT_SAVE_UNAVAILABLE';
         setDraftError(messageRef.current(new AgentGatewayError('Draft save failed', code)));
       }
       throw problem;
     }
-  }, [composer, showDraft]);
+  }, [showSlot]);
+
+  const saveDraft = useCallback(async (id: string, value: string) => {
+    const slot = composer(id);
+    slot.setText(value);
+    showDraft(value);
+    // The saved draft is the message being sent until that ends ([endSend]).
+    if (!slot.sending) await flushDraft(slot);
+  }, [composer, flushDraft, showDraft]);
 
   const draftSelection = generation.current;
   const updateDraft = useCallback((value: string) => {
-    if (!draftReady.current || actionRunning.current || generation.current !== draftSelection || selectedRef.current !== selected) return false;
+    if (generation.current !== draftSelection || selectedRef.current !== selected) return false;
+    if (!composer(selected).sending && (!draftReady.current || actionRunning.current)) return false;
     void saveDraft(selected, value).catch(() => {});
     return true;
-  }, [draftSelection, saveDraft, selected]);
+  }, [composer, draftSelection, saveDraft, selected]);
 
   const applyDictation = useCallback(async (value: string, expected: {threadId: string; revision: string; text: string}) => {
     if (!draftReady.current || actionRunning.current || generation.current !== draftSelection ||
         selectedRef.current !== expected.threadId || draftRef.current !== expected.text) return false;
     const slot = composer(expected.threadId);
     const applied = await slot.applyDictation(value, expected);
-    if (mounted.current && generation.current === draftSelection) {
-      setDraftSnapshot(slot.snapshot);
-      showDraft(slot.text);
-    }
+    if (generation.current === draftSelection) showSlot(slot);
     return applied;
-  }, [composer, draftSelection, showDraft]);
+  }, [composer, draftSelection, showSlot]);
 
   const syncNativeSelection = useCallback((id: string, ticket: number) => {
     const resume = navigationWrites.current.catch(() => {}).then(async () => {
@@ -474,13 +485,12 @@ export function useAgentController() {
             }
           } catch { setError(messageRef.current(new AgentGatewayError('Unconfirmed delivery', 'UNKNOWN_DELIVERY'))); }
         }
-        showDraft(slot.text);
-        setDraftSnapshot(slot.snapshot);
         // A restore that succeeds, the first or a retry, clears the restore failure it replaces.
         setDraftError(restoredDraft.saveError ? messageRef.current(restoredDraft.saveError) : '');
         draftFailed.current = false;
         draftReady.current = true;
         setDraftAvailable(true);
+        showSlot(slot);
         restored = true;
       },
       // A missing receipt read must never enable a new request ID. Release the spinner, keep Send guarded.
@@ -491,7 +501,7 @@ export function useAgentController() {
       settled: () => setRestoring(false),
     });
     return restored;
-  }, [showDraft, updateOptimistic]);
+  }, [showSlot, updateOptimistic]);
 
   /**
    * Retries the open selection's failed draft restore (on its session read, a return to the app, or
@@ -537,6 +547,7 @@ export function useAgentController() {
       // The first message is in its thread already, unsent: the page goes on there.
       updateOptimistic(requests => requests.filter(request => request.threadId !== id));
       nameConversation(restored.movedTo);
+      composer(restored.movedTo).takeOver(slot);
       await open(restored.movedTo, true);
       if (mounted.current && generation.current === ticket + 1 && draftReady.current) {
         firstThreads.current.delete(id);
@@ -1000,9 +1011,9 @@ export function useAgentController() {
       if (isDraftRevisionConflict(problem)) await slot.restore();
       throw problem;
     } finally {
-      if (mounted.current && generation.current === ticket) { setDraftSnapshot(slot.snapshot); showDraft(slot.text); }
+      if (generation.current === ticket) showSlot(slot);
     }
-  }), [composer, draftBlocked, run, showDraft]);
+  }), [composer, draftBlocked, run, showSlot]);
 
   const pickAttachment = useCallback(async (kind: ComposerPickerKind) => {
     let refused = '';
@@ -1023,11 +1034,11 @@ export function useAgentController() {
       if (threadId !== selectedRef.current || !draftReady.current) return;
       const ticket = generation.current, slot = composer(threadId);
       void slot.restore().then(() => {
-        if (mounted.current && generation.current === ticket) { setDraftSnapshot(slot.snapshot); showDraft(slot.text); }
+        if (generation.current === ticket) showSlot(slot);
       }, () => {});
     });
     return () => subscription.remove();
-  }, [composer, showDraft]);
+  }, [composer, showSlot]);
 
   const removeAttachment = useCallback((attachmentId: string) => changeAttachments(async ({threadId, revision}) =>
     parseComposerSnapshot(await callAgent('composer/removeAttachment', {threadId, expectedRevision: revision, attachmentId}), threadId)), [changeAttachments]);
@@ -1053,9 +1064,9 @@ export function useAgentController() {
       if (mounted.current) { composerChangeError.current = messageRef.current(problem); setError(composerChangeError.current); }
       return false;
     } finally {
-      if (mounted.current && generation.current === ticket) { setDraftSnapshot(slot.snapshot); showDraft(slot.text); }
+      if (generation.current === ticket) showSlot(slot);
     }
-  }, [composer, showDraft]);
+  }, [composer, showSlot]);
   const addPlugin = useCallback((pluginId: string) => changePlugins(async ({threadId, revision}) =>
     parseComposerSnapshot(await callAgent('composer/plugin/add', {threadId, expectedRevision: revision, pluginId}), threadId)), [changePlugins]);
   const removePlugin = useCallback((pluginId: string) => changePlugins(async ({threadId, revision}) =>
@@ -1189,6 +1200,7 @@ export function useAgentController() {
         throw problem;
       }
     }
+    composer(target).takeOver(slot);
     firstThreads.current.delete(source);
     drafts.delete(source);
     clearTaskMove(source);
@@ -1255,7 +1267,7 @@ export function useAgentController() {
       if (!pending.attachmentIds) {
         const slot = composer(id);
         await slot.restore();
-        if (isCurrent()) { showDraft(slot.text); setDraftSnapshot(slot.snapshot); }
+        if (isCurrent()) showSlot(slot);
       }
       if (isCurrent()) setPendingSubmission(null);
       throw new AgentGatewayError('Request was not submitted', string(receipt.code));
@@ -1285,18 +1297,27 @@ export function useAgentController() {
     } else await slot.retireAccepted(pending, () => AsyncStorage.removeItem(pendingKey(id)));
     if (isCurrent()) {
       setPendingSubmission(null);
-      showDraft(slot.text);
-      setDraftSnapshot(slot.snapshot);
+      showSlot(slot);
     }
     setRefreshRevision(v => v + 1);
     void loadThreads();
-  }, [composer, loadThreads, showDraft, updateOptimistic]);
+  }, [composer, loadThreads, showSlot, updateOptimistic]);
+
+  /** Gives the composer back to the draft of [slot], where the send that just ended was from or went to. */
+  const endSend = useCallback((slot: ComposerDraft) => {
+    const unsaved = slot.endSend();
+    if (mounted.current) setComposingNext(false);
+    showSlot(slot);
+    // A draft not read yet, or one whose move is unsettled, is saved by the restore that finds it.
+    if (unsaved && slot.snapshot && firstThreads.current.get(slot.threadId)?.unsettled === undefined) void flushDraft(slot).catch(() => {});
+  }, [flushDraft, showSlot]);
 
   const submit = useCallback(async (text: string) => {
     if (launchFailure.current) throw launchFailure.current;
     if (!draftReady.current) return;
-    if ((!text && !composer(selectedRef.current).snapshot?.attachments.length) || text.length > 16000) return;
     let id = selectedRef.current;
+    const slot = composer(id), draft = slot.shown;
+    if ((!text && !draft?.attachments.length) || text.length > 16000) return;
     const current = sessionRef.current;
     const existingPending = pendingSubmission?.threadId === id ? pendingSubmission : null;
     if (existingPending && existingPending.text !== text) throw new AgentGatewayError('Pending message differs', 'PENDING_DIFFERENT');
@@ -1318,29 +1339,33 @@ export function useAgentController() {
       ...(!continuing && current?.activeTurnId ? {expectedTurnId: current.activeTurnId} : {})};
     const requestId = pending.requestId;
     // The quote the composer shows now is the one this send carries (its id is fixed after the flush).
-    const draftQuote = composer(id).snapshot?.quote;
+    const draftQuote = draft?.quote;
     const sendingQuote = !existingPending && draftQuote ? {kind: draftQuote.kind, id: draftQuote.id, text: draftQuote.text, ...(draftQuote.title ? {title: draftQuote.title} : {})} : undefined;
-    if (!existingPending) {
-      const optimistic = beginOptimisticSubmission(asChatSubmission(pending), current);
+    const optimistic = beginOptimisticSubmission(asChatSubmission(pending), current);
+    if (!existingPending)
       pending = {...pending, startedAt: optimistic.startedAt, baselineBlockIds: optimistic.baselineBlockIds, baselineTurnIds: optimistic.baselineTurnIds};
-    }
-    // Publish both chat rows before the first storage, thread-creation or gateway await.
+    // Publish both chat rows, and empty the composer they came from, before the first storage, thread-creation or gateway await.
     updateOptimistic(requests => {
       const previous = requests.find(request => request.requestId === requestId);
       return previous ? requests.map(request => request === previous
         ? {...request, state: 'sending', startedAt: Date.now(), error: undefined, errorCode: undefined, errorKey: undefined} : request)
-        : [...requests, {...beginOptimisticSubmission(asChatSubmission(pending), current), ...(sendingQuote ? {quote: sendingQuote} : {})}];
+        : [...requests, {...optimistic, ...(sendingQuote ? {quote: sendingQuote} : {})}];
     });
+    const outgoing = slot.beginSend();
+    setComposingNext(true);
+    showSlot(slot);
     let deliveryAttempted = false;
     const nav = navigationRevision.current;
     try {
-      let sentDraft: ComposerSnapshot | null = await composer(id).flush();
+      let sentDraft: ComposerSnapshot | null = await slot.flush();
       setDraftError('');
       if (!threadOf(id)) {
         const created = await create(id, nav, {revision: sentDraft.revision, requestId});
         // The new conversation opened here must have its draft restored before anything is sent to it.
         if (!created.superseded && !draftReady.current) throw new AgentGatewayError('Draft restore failed', 'DRAFT_RESTORE_UNAVAILABLE');
         ({id, draft: sentDraft} = created);
+        // The page on screen is only waiting to be left: its draft went to the new conversation.
+        if (created.superseded && mounted.current) setComposingNext(false);
       }
       pending = {...pending, threadId: id};
       if (!existingPending) {
@@ -1371,8 +1396,8 @@ export function useAgentController() {
         ? reconcileOptimisticSubmission({...request, state: 'failed', nonDeliverable: request.nonDeliverable || !deliveryAttempted,
           error: message(problem), errorCode: undefined, errorKey: 'replyFailed'}, sessionRef.current) : request));
       throw problem;
-    }
-  }, [assignPanelTarget, composer, create, deliver, message, pendingSubmission, updateOptimistic]);
+    } finally { endSend(outgoing.slot); }
+  }, [assignPanelTarget, composer, create, deliver, endSend, message, pendingSubmission, showSlot, updateOptimistic]);
 
   const send = useCallback(() => draftBlocked() || deliveryHeldNow() ? Promise.resolve() : run(() => submit(draftRef.current.trim())),
     [deliveryHeldNow, draftBlocked, run, submit]);
@@ -1407,7 +1432,7 @@ export function useAgentController() {
       try { await callAgent('composer/release', {threadId: id, requestId: pending.requestId}); }
       catch (error) { if (!(error instanceof AgentGatewayError) || error.code !== 'REQUEST_UNAVAILABLE') throw error; }
       await slot.restore();
-      if (selectedRef.current === id) { showDraft(slot.text); setDraftSnapshot(slot.snapshot); }
+      showSlot(slot);
       if (stored && await AsyncStorage.getItem(pendingKey(id)) === stored) await AsyncStorage.removeItem(pendingKey(id));
     }
     const archive = unconfirmedArchiveKey(id, pending.requestId);
@@ -1420,11 +1445,11 @@ export function useAgentController() {
       });
       const slot = composer(id);
       await slot.restore();
-      if (selectedRef.current === id) { showDraft(slot.text); setDraftSnapshot(slot.snapshot); }
+      showSlot(slot);
     }
     updateOptimistic(requests => requests.filter(request => request.requestId !== pending.requestId));
     if (selectedRef.current === id) { setPendingSubmission(null); setError(''); }
-  }), [composer, deliveryHeldNow, draftBlocked, pendingSubmission, run, showDraft, updateOptimistic]);
+  }), [composer, deliveryHeldNow, draftBlocked, pendingSubmission, run, showSlot, updateOptimistic]);
 
   const restoreFailedTask = useCallback((taskId: string) => changeAttachments(async ({threadId, revision}) => {
     if (sessionRef.current?.id !== threadId || sessionRef.current.taskFailure?.taskId !== taskId)
@@ -1587,7 +1612,7 @@ export function useAgentController() {
 
   return {
     session, threads, workspaces, loading, restoring, busy,
-    draftReady: draftAvailable, error: draftError || error || selectionError || readError, draft,
+    draftReady: draftAvailable, composingNext, error: draftError || error || selectionError || readError, draft,
     historyError, workspaceError, visible,
     primaryThreadId, isMainChat: isMainConversation(selected, primaryThreadId),
     draftSessionId: selected, pendingSubmission, conversationKey, externalOpens, onExternalOpen,

@@ -17,7 +17,13 @@ export type ComposerSnapshot = {
   recovery: ComposerRecovery[]; pending?: ComposerSubmission;
 };
 export type ComposerSubmission = PendingSubmission & {draftRevision?: string; attachmentIds?: string[]; pluginIds?: string[]; quoteId?: string};
-type Edit = {text: string; baseText: string; recoveryId?: string};
+/**
+ * Text not saved yet. [replaces]: it was typed while another message was being sent, so it takes the
+ * place of whatever that send left in the saved draft ([unsaved]: with an edit that never reached it).
+ */
+type Edit = {text: string; baseText: string; recoveryId?: string; replaces?: {unsaved?: Edit}};
+/** The message being sent from the draft of [slot], and the text typed for the next one meanwhile. */
+type Outgoing = {slot: ComposerDraft; next: string};
 
 type ComposerParams = {
   'composer/read': {threadId: string};
@@ -25,6 +31,7 @@ type ComposerParams = {
   'composer/import': {threadId: string; text: string};
   'composer/move': {threadId: string; revision: string; targetThreadId: string};
   'composer/preserveDraft': {threadId: string; recoveryId: string; text: string};
+  'composer/handoff': {threadId: string; handoffId: string; text: string};
 };
 
 const legacyDraftKey = (thread: string) => `taku.agent.draft.v1.${thread || 'new'}`;
@@ -112,16 +119,47 @@ const sameMessage = (a: ComposerSnapshot, b: ComposerSnapshot) =>
 export class ComposerDraft {
   private saved?: ComposerSnapshot;
   private edit?: Edit;
+  private outgoing?: Outgoing;
   private importedLegacy: boolean;
   private operations = Promise.resolve();
   private saving?: Promise<ComposerSnapshot>;
 
-  private readonly threadId: string;
+  readonly threadId: string;
   /** [brandNew]: no earlier version of the app can have left a draft here, so none is looked for among all stored keys. */
   constructor(threadId: string, brandNew = false) { this.threadId = threadId; this.importedLegacy = brandNew; }
 
-  get text() { return this.edit?.text ?? this.saved?.text ?? ''; }
+  /** The text the composer shows. */
+  get text() { return this.outgoing ? this.outgoing.next : this.edit?.text ?? this.saved?.text ?? ''; }
+  /** The draft as saved natively, which holds a message until its delivery is settled. */
   get snapshot() { return this.saved; }
+  /** The draft the composer shows: what a send took along already belongs to its message, not to the next one. */
+  get shown(): ComposerSnapshot | undefined {
+    return this.saved && (this.outgoing || this.edit?.replaces)
+      ? {...this.saved, text: this.text, attachments: [], plugins: [], quote: null} : this.saved;
+  }
+  get sending() { return this.outgoing !== undefined; }
+
+  /** From here on the draft is the message being sent, and what is typed is the next one, until [endSend]. */
+  beginSend(): Outgoing { return this.outgoing = {slot: this, next: ''}; }
+
+  /**
+   * The send is over, delivered or not. Text typed meanwhile stays and replaces what is left in the
+   * saved draft; without any, the composer shows that draft again: empty, or the message not sent.
+   * Returns whether there is text left to save.
+   */
+  endSend(): boolean {
+    const next = this.outgoing?.next ?? '';
+    this.outgoing = undefined;
+    if (next.trim()) this.edit = {text: next, baseText: '', replaces: {unsaved: this.edit}};
+    return this.edit !== undefined;
+  }
+
+  /** Continues what [source] holds in memory, once its saved draft moved here. */
+  takeOver(source: ComposerDraft): void {
+    if (source.edit) this.edit = source.edit;
+    if (source.outgoing) { this.outgoing = source.outgoing; this.outgoing.slot = this; }
+    source.edit = source.outgoing = undefined;
+  }
 
   mutate(operation: (snapshot: ComposerSnapshot) => Promise<ComposerSnapshot | null>): Promise<boolean> {
     return this.enqueue(async () => {
@@ -197,13 +235,14 @@ export class ComposerDraft {
   }
 
   setText(text: string): void {
-    this.edit = {text, baseText: this.edit?.baseText ?? this.saved?.text ?? ''};
+    if (this.outgoing) { this.outgoing.next = text; return; }
+    this.edit = {text, baseText: this.edit?.baseText ?? this.saved?.text ?? '', replaces: this.edit?.replaces};
   }
 
   private acceptWrite(snapshot: ComposerSnapshot, edit?: Edit): void {
     this.saved = snapshot;
     if (this.edit === edit) this.edit = undefined;
-    else if (this.edit) this.edit.baseText = snapshot.text;
+    else if (this.edit) { this.edit.baseText = snapshot.text; this.edit.replaces = undefined; }
   }
 
   flush(): Promise<ComposerSnapshot> {
@@ -222,6 +261,12 @@ export class ComposerDraft {
     let refreshed = false;
     while (this.edit) {
       const edit = this.edit;
+      if (edit.replaces) {
+        // Emptied again before it was saved: nothing takes the place of the message not sent.
+        if (edit.text.trim()) await this.replaceSaved(edit, edit.replaces);
+        else this.edit = edit.replaces.unsaved;
+        continue;
+      }
       if (edit.text === this.saved.text) { this.edit = undefined; break; }
       if (edit.baseText !== this.saved.text) {
         edit.recoveryId ??= newRequestId();
@@ -240,6 +285,18 @@ export class ComposerDraft {
       refreshed = false;
     }
     return this.saved;
+  }
+
+  /** Saves [edit] in place of the draft a send left; the native side keeps that one, attachments included, for recovery. */
+  private async replaceSaved(edit: Edit, replaces: {unsaved?: Edit}): Promise<void> {
+    if (replaces.unsaved) {
+      const {text, recoveryId = newRequestId()} = replaces.unsaved;
+      replaces.unsaved.recoveryId = recoveryId;
+      this.saved = await composerCall('composer/preserveDraft', {threadId: this.threadId, recoveryId, text});
+      replaces.unsaved = undefined;
+    }
+    edit.recoveryId ??= newRequestId();
+    this.acceptWrite(await composerCall('composer/handoff', {threadId: this.threadId, handoffId: edit.recoveryId, text: edit.text}), edit);
   }
 
   move(revision: string, targetThreadId: string): Promise<ComposerSnapshot> {
