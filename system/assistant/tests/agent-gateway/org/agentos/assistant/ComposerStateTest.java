@@ -22,6 +22,7 @@ public final class ComposerStateTest {
         screenshotPreferenceIsFrozen();
         invocationCaptureIsReservedOnlyForSendableRequests();
         handoffPreservesDisplacedDraft();
+        handoffWaitsForPendingSubmission();
         failedMenuToFreshDraft();
         legacyHomeAndPendingDelivery();
         pluginProtocol();
@@ -328,6 +329,55 @@ public final class ComposerStateTest {
         String empty = ComposerState.write(restarted, THREAD, changed.getString("revision"), "").getString("revision");
         check(ComposerState.restore(restarted, THREAD, empty, recovery).getString("text").equals("original"),
                 "the displaced draft restores after process restart");
+    }
+
+    private static void handoffWaitsForPendingSubmission() throws Exception {
+        MemoryPreferences prefs = new MemoryPreferences();
+        String first = "00000000-0000-4000-8000-000000000031", next = "00000000-0000-4000-8000-000000000032";
+        String revision = ComposerState.handoff(prefs, THREAD, first, "from Home").getString("revision");
+        JSONObject input = new JSONObject().put("threadId", THREAD).put("requestId", "00000000-0000-4000-8000-000000000033")
+                .put("revision", revision).put("attachmentIds", new JSONArray()).put("action", "sendMessage");
+        JSONObject request = STORE.reserveSubmission(prefs, input, (thread, options) -> kotlin.Unit.INSTANCE).getFirst();
+        rejects("PENDING_DIFFERENT", () -> ComposerState.handoff(prefs, THREAD, next, "typed in the chat"));
+        JSONObject kept = ComposerState.read(prefs, THREAD);
+        check(kept.getString("text").equals("from Home") && kept.getString("revision").equals(revision)
+                && kept.getJSONArray("recovery").length() == 0 && kept.getJSONArray("pendingReceipts").length() == 1,
+                "a refused handoff leaves the submitted draft and its request alone");
+        check(ComposerState.handoff(prefs, THREAD, first, "from Home").getString("revision").equals(revision),
+                "a handoff applied before the submission still replays");
+        check(ComposerState.handoff(prefs, TARGET, "00000000-0000-4000-8000-000000000034", "elsewhere").getString("text").equals("elsewhere"),
+                "a pending request holds only its own conversation");
+        STORE.finishSubmission(prefs, request, true);
+        JSONObject handed = ComposerState.handoff(prefs, THREAD, next, "typed in the chat");
+        check(handed.getString("text").equals("typed in the chat") && handed.getJSONArray("recovery").length() == 0,
+                "the refused handoff applies under the same ID once the request is settled");
+
+        // Both surfaces reach the draft at once: whichever comes second finds the other's change, never overwrites it.
+        for (int round = 0; round < 200; round++) {
+            MemoryPreferences shared = new MemoryPreferences();
+            JSONObject racing = new JSONObject(input.toString())
+                    .put("revision", ComposerState.write(shared, THREAD, "", "from Home").getString("revision"));
+            java.util.concurrent.CyclicBarrier start = new java.util.concurrent.CyclicBarrier(2);
+            java.util.concurrent.CompletableFuture<Boolean> submitted = java.util.concurrent.CompletableFuture.supplyAsync(() -> attempt(start,
+                    () -> STORE.reserveSubmission(shared, racing, (thread, options) -> kotlin.Unit.INSTANCE)));
+            boolean replaced = attempt(start, () -> ComposerState.handoff(shared, THREAD, next, "typed in the chat"));
+            check(submitted.get() != replaced, "exactly one of a submission and a handoff takes the draft");
+            JSONObject after = ComposerState.read(shared, THREAD);
+            check(after.getString("text").equals(replaced ? "typed in the chat" : "from Home")
+                    && after.getJSONArray("pendingReceipts").length() == (replaced ? 0 : 1), "the draft is the winner's");
+        }
+    }
+
+    private static boolean attempt(java.util.concurrent.CyclicBarrier start, Checked change) {
+        try {
+            start.await();
+            change.run();
+            return true;
+        } catch (IOException refused) {
+            return false;
+        } catch (Exception unexpected) {
+            throw new AssertionError(unexpected);
+        }
     }
 
     private static void legacyHomeAndPendingDelivery() throws Exception {
