@@ -111,7 +111,9 @@ class PrivilegedPermissions(unittest.TestCase):
             'ACCESS_KEYGUARD_SECURE_STORAGE', 'ACCESS_NETWORK_STATE', 'ACCESS_WIFI_STATE', 'BIND_EUICC_SERVICE', 'CHANGE_WIFI_STATE',
             'GET_INTENT_SENDER_INTENT',
             'NETWORK_SETTINGS', 'READ_BASIC_PHONE_STATE', 'USE_BIOMETRIC', 'USE_FINGERPRINT', 'WRITE_SETTINGS')]
-        self.assertCountEqual(requests, required + ordinary + other + ['lineageos.permission.WRITE_SETTINGS'])
+        # INTERNET (normal; the base tree above defines it) serves the in-wizard captive portal sign-in.
+        self.assertCountEqual(requests, required + ordinary + other +
+                              ['lineageos.permission.WRITE_SETTINGS', 'android.permission.INTERNET'])
         self.contents['SYSTEM_EXT/priv-app/TakuSetupWizard/TakuSetupWizard.apk'] = b'wizard-apk'
         self.badging[b'wizard-apk'] = (f"package: name='{package}'\n" +
                                       ''.join(f"uses-permission: name='{p}'\n" for p in requests))
