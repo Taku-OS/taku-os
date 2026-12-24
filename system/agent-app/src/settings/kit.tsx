@@ -93,6 +93,7 @@ const errorKeys: Record<string, SettingsTextKey> = {
   MODEL_NOT_FOUND: 'errorModel',
   MODEL_UNAVAILABLE: 'errorModel',
   MAGPIE_UNAVAILABLE: 'errorGateway',
+  JEV_DISABLED: 'jevDisabled',
   JEV_MODEL_REQUIRED: 'jevModelRequired',
   JEV_MODEL_UNAVAILABLE: 'jevModelUnavailable',
   JEV_TEST_FAILED: 'testJevFailed',

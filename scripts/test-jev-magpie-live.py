@@ -45,6 +45,22 @@ pending=shell('sh','-c','for d in /data/user/0/org.agentos.assistant/files/runti
 assert not pending.strip(),'Wait for existing tasks to finish'
 thread='';undo=None
 initial_jev=manage('readJev')
+# Choose the group, and refuse a binding that could not be put back, before anything changes.
+catalog={m['id']:m for m in initial_jev['models']}
+def is_jev(model):
+ return model.partition('/')[2].lower().startswith(('typesafe/jev','~typesafe/jev','jev'))
+groups={'group/'+g['id']:g for g in access('readSystemAi',{})['groups']}
+candidates={key:g for key,g in groups.items() if catalog.get(key,{}).get('imageInput') and g['members']
+            and all(is_jev(member) for member in g['members'])}
+selected=a.model or initial_jev['selected']
+if selected not in candidates:
+ matches=[key for key,g in candidates.items() if selected in g['members']]
+ if a.model:assert len(matches)==1,'Choose a configured image-capable Jev group'
+ selected=next(iter(matches or candidates),'')
+assert selected in candidates,'No image-capable Jev group is configured in Taku AI'
+if selected!=initial_jev['selected']:
+ assert initial_jev['selected'] or not initial_jev['enabled'],'Jev is on without a model group, which could not be restored. Switch Jev off or choose its group first'
+ assert not initial_jev['selected'] or initial_jev['selected'] in groups,'The current Jev group no longer exists and could not be restored. Choose an existing group first'
 screenshots=shell('settings','--user','0','get','secure','assist_screenshot_enabled').strip()
 usage_before={r['route_id'] for r in gateway_usage()}
 capture_since=int(float(shell('cat','/proc/uptime').split()[0])*1000)
@@ -53,20 +69,8 @@ shell('mkdir','-p',owned);shell('chmod','700',owned)
 device_out=owned+'/ui/';shell('mkdir','-p',device_out)
 report={'passed':False,'modelResponsesSimulated':False,'pageSynthetic':True}
 try:
- catalog={m['id']:m for m in initial_jev['models']}
- def is_jev(model):
-  return model.partition('/')[2].lower().startswith(('typesafe/jev','~typesafe/jev','jev'))
- groups={'group/'+g['id']:g for g in access('readSystemAi',{})['groups']}
- candidates={key:g for key,g in groups.items() if catalog.get(key,{}).get('imageInput') and g['members']
-             and all(is_jev(member) for member in g['members'])}
- selected=a.model or initial_jev['selected']
- if selected not in candidates:
-  matches=[key for key,g in candidates.items() if selected in g['members']]
-  if a.model:assert len(matches)==1,'Choose a configured image-capable Jev group'
-  selected=next(iter(matches or candidates),'')
- assert selected in candidates,'No image-capable Jev group is configured in Taku AI'
  if selected!=initial_jev['selected']:
-  undo=access('bindSystemAi',{'scene':'jev','group':candidates[selected]['id']}).get('undo')
+  undo=access('bindSystemAi',{'scene':'jev','group':candidates[selected]['id']})['undo']
  if screenshots!='1':manage('setAssistScreenshots',enabled=True)
  created=rpc('thread/start',{'developerInstructions':'Live acceptance using a synthetic dinner conversation. Read the screenshot and reply in simplified Chinese. Do not browse, execute tools, send messages, reserve, order, or modify data. Give a short plan and state any assumptions.'})
  thread=created['thread']['id'];rpc('thread/name/set',{'threadId':thread,'name':'验收 · Jev / Magpie（合成聊天）'})

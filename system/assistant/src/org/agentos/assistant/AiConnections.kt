@@ -269,7 +269,7 @@ internal object AiConnections {
     @JvmStatic
     @Synchronized
     fun enableJev(context: Context): JSONObject {
-        val models = JevSettings.models()
+        val models = JevSettings.models(Deadline(45_000))
         val bound = SceneRoutes.get(context, "jev")
         val listed = (0 until models.length()).any { models.getJSONObject(it).getString("id") == bound }
         val model = if (listed) bound else JevSettings.preferredModel(models) ?: throw IOException("NO_DECISION_MODEL")

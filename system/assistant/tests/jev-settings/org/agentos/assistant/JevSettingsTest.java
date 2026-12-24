@@ -1,7 +1,11 @@
 package org.agentos.assistant;
 
 import android.content.Context;
+import android.net.LocalSocket;
 import android.provider.Settings;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -10,6 +14,7 @@ public final class JevSettingsTest {
     private static final String CONFIG = "taku_system_ai_config";
     private static final String CREDITS = "taku-credits/jev-latest";
     private static Context context;
+    private static HostBroker broker;
 
     private static void check(boolean condition, String message) { if (!condition) throw new AssertionError(message); }
     private static void same(Object expected, Object actual) { check(expected.equals(actual), "expected " + expected + ", got " + actual); }
@@ -20,9 +25,9 @@ public final class JevSettingsTest {
     /** A phone where Magpie serves [models], with Jev off and bound to [binding] ("" = never chosen). */
     private static void phone(String binding, JSONObject... models) throws Exception {
         context = new Context();
-        NativeClient.catalog = new JSONArray(models);
-        NativeClient.catalogReachable = NativeClient.decisionsAnswer = true;
-        NativeClient.nextCatalogs.clear();
+        broker = new HostBroker().install();
+        broker.catalog = new JSONArray(models);
+        JevCredentialStore.key = null;
         JSONObject scenes = new JSONObject().put("memory.text", "group/text");
         if (!binding.isEmpty()) scenes.put("jev", binding);
         Settings.Global.values.put(CONFIG, new JSONObject().put("scenes", scenes).put("groups", new JSONArray()
@@ -77,36 +82,36 @@ public final class JevSettingsTest {
         // A chosen model that is gone is reported, never replaced by the default.
         phone("group/mine", decision(CREDITS));
         fails("JEV_MODEL_UNAVAILABLE", () -> setJev(true));
+        JevSettings.INSTANCE.saveEnabled(context, true);
         fails("JEV_MODEL_UNAVAILABLE", () -> manage("testJev"));
 
         // A group chosen moments ago is in Settings before Magpie lists it; a read that fails meanwhile is not the answer.
         phone("", decision(CREDITS));
         call("bindSystemAiModel", new JSONObject().put("scene", "jev").put("model", CREDITS));
         String chosen = binding();
-        JSONArray unsynced = NativeClient.catalog;
-        NativeClient.catalog = new JSONArray().put(decision(CREDITS)).put(decision(chosen));
-        for (JSONArray read : new JSONArray[]{unsynced, unsynced, null}) NativeClient.nextCatalogs.add(read);
+        JSONArray unsynced = broker.catalog;
+        broker.catalog = new JSONArray().put(decision(CREDITS)).put(decision(chosen));
+        for (JSONArray read : new JSONArray[]{unsynced, unsynced, null}) broker.nextCatalogs.add(read);
         same(true, setJev(true).getBoolean("enabled"));
-        check(NativeClient.nextCatalogs.isEmpty() && enabled(), "enabled once Magpie listed the group");
+        check(broker.nextCatalogs.isEmpty() && enabled(), "enabled once Magpie listed the group");
         same(chosen, binding());
         // The same after switching off and on again, and for a test, before Magpie lists the group.
         setJev(false);
-        NativeClient.nextCatalogs.add(unsynced);
+        broker.nextCatalogs.add(unsynced);
         setJev(true);
-        NativeClient.nextCatalogs.add(unsynced);
+        broker.nextCatalogs.add(unsynced);
         same(true, manage("testJev").getBoolean("connected"));
         same(chosen, binding());
 
         // A group Magpie never lists is reported when the wait ends, and so is a gateway that stays away.
         phone("group/mine", decision("byok/jev-1"), decision(CREDITS));
-        JSONObject config = JevSettings.read(context);
-        fails("JEV_MODEL_UNAVAILABLE", () -> JevSettings.selectedModel(context, config, 300));
-        NativeClient.catalogReachable = false;
-        fails("MAGPIE_UNAVAILABLE", () -> JevSettings.selectedModel(context, config, 300));
+        fails("JEV_MODEL_UNAVAILABLE", () -> JevSettings.setEnabled(context, true, new Deadline(1_000)));
+        for (int read = 0; read < 9; read++) broker.nextCatalogs.add(read == 0 ? broker.catalog : null);
+        fails("MAGPIE_UNAVAILABLE", () -> JevSettings.setEnabled(context, true, new Deadline(1_000)));
         // A group that Settings no longer has is not waited for.
         phone("group/gone", decision(CREDITS));
-        NativeClient.nextCatalogs.add(NativeClient.catalog);
-        NativeClient.catalog = new JSONArray().put(decision("group/gone"));
+        broker.nextCatalogs.add(broker.catalog);
+        broker.catalog = new JSONArray().put(decision("group/gone"));
         fails("JEV_MODEL_UNAVAILABLE", () -> setJev(true));
 
         // The default takes text, as a chosen model must.
@@ -119,14 +124,15 @@ public final class JevSettingsTest {
         // Nothing chosen and no Jev to default to: the user has to choose.
         phone("", decision("other/decider"));
         fails("JEV_MODEL_REQUIRED", () -> setJev(true));
+        JevSettings.INSTANCE.saveEnabled(context, true);
         fails("JEV_MODEL_REQUIRED", () -> manage("testJev"));
 
         // Switching off never needs the catalog.
         phone("group/mine", decision("group/mine"));
         setJev(true);
-        NativeClient.decisionsAnswer = false;
+        broker.decisionsAnswer = false;
         fails("JEV_TEST_FAILED", () -> manage("testJev"));
-        NativeClient.catalogReachable = false;
+        broker.catalogReachable = false;
         fails("MAGPIE_UNAVAILABLE", () -> manage("readJev"));
         fails("MAGPIE_UNAVAILABLE", () -> setJev(true));
         same(false, setJev(false).getBoolean("enabled"));
@@ -158,6 +164,106 @@ public final class JevSettingsTest {
         // Jev left on without a model by an earlier version: its first choice offers no undo.
         JevSettings.INSTANCE.saveEnabled(context, true);
         check(!call("bindSystemAiModel", choice.put("model", CREDITS)).has("undo"), "an undo that would be refused");
-        System.out.println("PASS JevSettingsTest: default and explicit models, a group Magpie has yet to list, choosing while off, undo, error codes");
+
+        changesDuringAnOperation();
+        everyStepSharesOneLimit();
+        entryPointsGiveUpAfterTenSeconds();
+        System.out.println("PASS JevSettingsTest: default and explicit models, a group Magpie has yet to list, choosing while off, undo, changes meanwhile, time limits, error codes");
+        System.exit(0); // The client's idle threads outlive the test.
+    }
+
+    /** Settings written by something other than the bridge, such as onboarding or `settings put`. */
+    private static void rebind(String group) throws Exception { SceneRoutes.bind(context, "jev", group, true); }
+
+    /** [call] fails with [code] after the group became group/mine meanwhile, and leaves that choice and the switch alone. */
+    private static void yields(String code, boolean enabled, Call call) throws Exception {
+        try { call.run(); }
+        catch (Exception failure) {
+            same(code, failure.getMessage());
+            same("group/mine", binding());
+            same(enabled, enabled());
+            return;
+        }
+        throw new AssertionError("expected " + code);
+    }
+
+    private static void changesDuringAnOperation() throws Exception {
+        // Another group chosen while Magpie is asked, whether Jev had none, a listed one or one still to be listed.
+        for (String before : new String[] {"", "group/text", "group/new"}) {
+            phone(before, decision(CREDITS), decision("group/text"), decision("group/mine"));
+            JSONObject config = new JSONObject(Settings.Global.values.get(CONFIG));
+            config.getJSONArray("groups").put(new JSONObject().put("id", "new").put("members", new JSONArray().put(CREDITS)));
+            Settings.Global.values.put(CONFIG, config.toString());
+            // The second read is the first one made while waiting for group/new.
+            broker.during("decision/models", () -> { if (!before.equals("group/new") || broker.count("decision/models") == 2) rebind("group/mine"); });
+            yields("SETTINGS_CHANGED", false, () -> setJev(true));
+        }
+        // A test answers for the group that is chosen and on, and does not start for one that is not.
+        phone("group/text", decision("group/text"), decision("group/mine"));
+        fails("JEV_DISABLED", () -> manage("testJev"));
+        check(broker.received.isEmpty(), "a Jev that is off is not asked");
+        setJev(true);
+        broker.during("decision/models", () -> rebind("group/mine"));
+        yields("SETTINGS_CHANGED", true, () -> manage("testJev"));
+        same(0, broker.count("decision/decide"));
+        broker.during("decision/decide", () -> JevSettings.INSTANCE.saveEnabled(context, false));
+        yields("JEV_DISABLED", false, () -> manage("testJev"));
+        // A choice saved before Magpie is moved over first, so enabling finds it chosen.
+        phone("", decision("byok/jev-1"), decision(CREDITS), decision("group/route-jev"));
+        context.getSharedPreferences("agent-settings", 0).edit().putString("jevModel", "byok/jev-1").commit();
+        setJev(true);
+        same("[\"byok/jev-1\"]", members(binding()));
+    }
+
+    /** [call] fails with [code] no later than its [limitMs], give or take the host's scheduling. */
+    private static void givesUp(String code, int limitMs, Call call) throws Exception {
+        long started = System.nanoTime();
+        fails(code, call);
+        long took = (System.nanoTime() - started) / 1_000_000;
+        check(took <= limitMs + 400, code + " after " + took + " ms of " + limitMs);
+    }
+
+    private static void everyStepSharesOneLimit() throws Exception {
+        int limit = 600;
+        // Each step alone hangs; then each is only slow, and together they are too much.
+        for (long[] slow : new long[][] {{3_000, 0, 0}, {0, 3_000, 0}, {0, 0, 3_000}, {250, 250, 250}}) {
+            phone("group/mine", decision("group/mine"));
+            JevSettings.INSTANCE.saveEnabled(context, true);
+            LocalSocket.acceptMs = slow[0]; LocalSocket.takeMs = slow[1]; LocalSocket.answerMs = slow[2];
+            givesUp("MAGPIE_UNAVAILABLE", limit, () -> JevSettings.read(context, new Deadline(limit)));
+            givesUp("MAGPIE_UNAVAILABLE", limit, () -> JevSettings.setEnabled(context, true, new Deadline(limit)));
+            givesUp("MAGPIE_UNAVAILABLE", limit, () -> JevSettings.testConnection(context, new Deadline(limit)));
+        }
+        // The import, the catalog and the test come out of the same limit.
+        phone("group/mine", decision("group/mine"));
+        JevSettings.INSTANCE.saveEnabled(context, true);
+        JevCredentialStore.key = "legacy";
+        LocalSocket.answerMs = 250;
+        givesUp("JEV_TEST_FAILED", limit, () -> JevSettings.testConnection(context, new Deadline(limit)));
+        same(List.of("decision/importLegacy", "decision/models", "decision/decide"), List.copyOf(broker.received));
+        JevCredentialStore.key = "legacy";
+        context = new Context();
+        givesUp("KEY_NOT_SAVED", 100, () -> JevSettings.read(context, new Deadline(100)));
+        // A connection accepted only after the limit sends nothing: nobody waits for what it would do.
+        phone("group/mine", decision("group/mine"));
+        LocalSocket.acceptMs = 400;
+        givesUp("MAGPIE_UNAVAILABLE", 200, () -> JevSettings.read(context, new Deadline(200)));
+        Thread.sleep(400);
+        check(broker.received.isEmpty(), "sent after the limit: " + broker.received);
+    }
+
+    /** The limit the operations themselves set, with a broker that accepts no connection. */
+    private static void entryPointsGiveUpAfterTenSeconds() throws Exception {
+        phone("group/mine", decision("group/mine"));
+        JevSettings.INSTANCE.saveEnabled(context, true);
+        LocalSocket.acceptMs = 15_000;
+        List<CompletableFuture<Void>> running = new java.util.ArrayList<>();
+        Map<String, Call> operations = Map.of("readJev", () -> JevSettings.read(context),
+                "setJev", () -> JevSettings.setEnabled(context, true), "testJev", () -> JevSettings.testConnection(context));
+        operations.forEach((name, call) -> running.add(CompletableFuture.runAsync(() -> {
+            try { givesUp("MAGPIE_UNAVAILABLE", 10_000, call); }
+            catch (Exception failure) { throw new AssertionError(name, failure); }
+        }, NativeClient.io)));
+        for (CompletableFuture<Void> one : running) one.join();
     }
 }

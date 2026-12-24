@@ -4,21 +4,24 @@ import org.json.JSONObject;
 
 /** UID-scoped in-memory bridge to phone-local Magpie. No provider HTTP or credentials. */
 final class JevApiClient {
-    JSONObject models() throws Exception {
-        return NativeClient.exchange(new JSONObject().put("op", "decision").put("action", "models"));
+    JSONObject models(Deadline deadline) throws Exception {
+        return NativeClient.exchangeWhole(new JSONObject().put("op", "decision").put("action", "models"), deadline);
     }
-    JSONObject importLegacy(String key) throws Exception {
-        return NativeClient.exchange(new JSONObject().put("op", "decision")
-                .put("action", "importLegacy").put("key", key));
+    JSONObject importLegacy(String key, Deadline deadline) throws Exception {
+        return NativeClient.exchangeWhole(new JSONObject().put("op", "decision")
+                .put("action", "importLegacy").put("key", key), deadline);
     }
     JSONObject decide(String model, Object state, JSONObject questions, boolean authorized) throws Exception {
         if (!authorized) throw new SecurityException("Confirm this page analysis first.");
-        return NativeClient.exchange(new JSONObject().put("op", "decision").put("action", "decide")
-                .put("model", model).put("state", state).put("questions", questions).put("authorized", true));
+        return NativeClient.exchange(decision(model, state, questions));
     }
-    JSONObject testConnection(String model) throws Exception {
+    JSONObject testConnection(String model, Deadline deadline) throws Exception {
         JSONObject questions = new JSONObject().put("reachable", new JSONObject().put("type", "noul")
                 .put("instructions", "Does this synthetic connection test mention Jev?"));
-        return decide(model, new JSONObject().put("text", "Jev connection test."), questions, true);
+        return NativeClient.exchangeWhole(decision(model, new JSONObject().put("text", "Jev connection test."), questions), deadline);
+    }
+    private static JSONObject decision(String model, Object state, JSONObject questions) throws Exception {
+        return new JSONObject().put("op", "decision").put("action", "decide")
+                .put("model", model).put("state", state).put("questions", questions).put("authorized", true);
     }
 }

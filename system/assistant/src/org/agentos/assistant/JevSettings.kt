@@ -3,6 +3,8 @@ package org.agentos.assistant
 import android.content.Context
 import android.util.Log
 import java.io.IOException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -14,19 +16,47 @@ import org.json.JSONObject
 internal object JevSettings {
     private const val TAG = "TakuJevSettings"
 
-    /** Covers one failed projection, which the broker repeats after 5 s. */
-    private const val GROUP_SYNC_MS = 10_000L
-    private const val GROUP_POLL_MS = 250L
+    /** For a whole operation, which covers one failed projection, repeated by the broker after 5 s. */
+    private const val OPERATION_MS = 10_000
+    private const val GROUP_POLL_MS = 250
+
+    private val migratingKey = ReentrantLock()
+
+    /**
+     * Jev's switch and group as an operation found them. Whatever the operation waited for, it asks here
+     * whether they still stand before it acts on them.
+     */
+    class Snapshot internal constructor(private val context: Context, @JvmField val enabled: Boolean, @JvmField val group: String) {
+        /** For switching Jev on, which starts with it off: the group is still the one that was checked. */
+        @Throws(Exception::class)
+        fun requireSameGroup() {
+            if (SceneRoutes.get(context, "jev") != group) throw IOException("SETTINGS_CHANGED")
+        }
+
+        /** For everything Jev itself does: it is still on, with the same group. */
+        @Throws(Exception::class)
+        fun requireActive() {
+            if (!enabled(context)) throw IOException("JEV_DISABLED")
+            requireSameGroup()
+            if (group.isEmpty()) throw IOException("JEV_MODEL_REQUIRED")
+        }
+    }
+
+    /** Jev's settings now, after moving any pre-Magpie model choice over. */
+    @JvmStatic
+    fun current(context: Context): Snapshot {
+        migrateLegacyModel(context)
+        return Snapshot(context, enabled(context), SceneRoutes.get(context, "jev"))
+    }
 
     /** `{models,selected,enabled}` after moving any pre-Magpie key and model choice over. */
     @JvmStatic
-    fun read(context: Context): JSONObject {
-        migrateLegacyKey(context)
-        val models = models()
-        migrateLegacyModel(context)
-        return JSONObject().put("models", models)
-            .put("selected", SceneRoutes.get(context, "jev"))
-            .put("enabled", enabled(context))
+    @JvmOverloads
+    fun read(context: Context, deadline: Deadline = Deadline(OPERATION_MS)): JSONObject {
+        migrateLegacyKey(context, deadline)
+        val models = models(deadline)
+        val jev = current(context)
+        return JSONObject().put("models", models).put("selected", jev.group).put("enabled", jev.enabled)
     }
 
     /**
@@ -34,47 +64,57 @@ internal object JevSettings {
      * that Magpie no longer lists is reported, never replaced.
      */
     @JvmStatic
-    fun setEnabled(context: Context, enabled: Boolean): JSONObject {
+    @JvmOverloads
+    fun setEnabled(context: Context, enabled: Boolean, deadline: Deadline = Deadline(OPERATION_MS)): JSONObject {
         if (enabled) {
-            val config = read(context)
-            if (config.getString("selected").isEmpty())
-                SceneRoutes.bind(context, "jev", preferredModel(config.getJSONArray("models")) ?: throw IOException("JEV_MODEL_REQUIRED"), true)
-            else selectedModel(context, config)
+            var jev = current(context)
+            migrateLegacyKey(context, deadline)
+            val models = models(deadline)
+            if (jev.group.isEmpty()) {
+                val preferred = preferredModel(models) ?: throw IOException("JEV_MODEL_REQUIRED")
+                jev.requireSameGroup()
+                jev = Snapshot(context, jev.enabled, SceneRoutes.bind(context, "jev", preferred, true))
+            } else awaitListed(context, jev.group, models, deadline, jev::requireSameGroup)
+            jev.requireSameGroup()
         }
         saveEnabled(context, enabled)
         return JSONObject().put("enabled", enabled)
     }
 
-    /** Sends a synthetic text decision through the chosen model. */
+    /** Sends a synthetic text decision through the chosen model of a Jev that is on. */
     @JvmStatic
-    fun testConnection(context: Context): JSONObject {
-        val model = selectedModel(context).getString("id")
+    @JvmOverloads
+    fun testConnection(context: Context, deadline: Deadline = Deadline(OPERATION_MS)): JSONObject {
+        val jev = current(context)
+        jev.requireActive()
+        migrateLegacyKey(context, deadline)
+        awaitListed(context, jev.group, models(deadline), deadline, jev::requireActive)
         try {
-            JevApiClient().testConnection(model)
+            JevApiClient().testConnection(jev.group, deadline)
         } catch (e: Exception) {
             throw IOException("JEV_TEST_FAILED", e)
         }
+        jev.requireActive()
         return JSONObject().put("connected", true)
     }
 
     /**
-     * The chosen model's catalog entry, starting from [config], a [read] result. Settings holds a new group
-     * before Magpie does, so a group that only waits for that ([awaitsSync]) is looked up again for [syncMs].
+     * Returns once the decision catalog, starting from [listed], has [group]. Settings holds a new group before
+     * Magpie does, so a group that only waits for that ([awaitsSync]) is looked up again until [deadline].
+     * [requireCurrent] fails when the settings no longer ask for this group.
      */
-    @JvmStatic
-    fun selectedModel(context: Context, config: JSONObject = read(context), syncMs: Long = GROUP_SYNC_MS): JSONObject {
-        val selected = config.getString("selected")
-        if (selected.isEmpty()) throw IOException("JEV_MODEL_REQUIRED")
-        val deadline = System.nanoTime() + syncMs * 1_000_000
-        var models = config.getJSONArray("models")
+    private fun awaitListed(context: Context, group: String, listed: JSONArray, deadline: Deadline, requireCurrent: () -> Unit) {
+        var models = listed
         var unreachable: IOException? = null
         while (true) {
-            entries(models).firstOrNull { it.getString("id") == selected }?.let { return it }
-            if (!awaitsSync(context, selected, models)) throw IOException("JEV_MODEL_UNAVAILABLE")
-            if (System.nanoTime() >= deadline) throw unreachable ?: IOException("JEV_MODEL_UNAVAILABLE")
-            Thread.sleep(GROUP_POLL_MS)
+            requireCurrent()
+            if (entries(models).any { it.getString("id") == group }) return
+            if (!awaitsSync(context, group, models)) throw IOException("JEV_MODEL_UNAVAILABLE")
+            // A read cut short by the deadline would blame Magpie, so the last one gets a poll's time to answer.
+            if (deadline.remainingMs() < 2 * GROUP_POLL_MS) throw unreachable ?: IOException("JEV_MODEL_UNAVAILABLE")
+            Thread.sleep(GROUP_POLL_MS.toLong())
             try {
-                models = models()
+                models = models(deadline)
                 unreachable = null
             } catch (e: IOException) {
                 unreachable = e
@@ -91,8 +131,8 @@ internal object JevSettings {
     }
 
     /** The decision models Magpie serves. */
-    fun models(): JSONArray = try {
-        JevApiClient().models().getJSONArray("models")
+    fun models(deadline: Deadline): JSONArray = try {
+        JevApiClient().models(deadline).getJSONArray("models")
     } catch (e: Exception) {
         Log.w(TAG, "decision catalog unavailable: ${e.message}")
         throw IOException("MAGPIE_UNAVAILABLE", e)
@@ -112,18 +152,29 @@ internal object JevSettings {
         if (!preferences(context).edit().putBoolean("jevEnabled", enabled).commit()) throw IOException("SETTINGS_WRITE_FAILED")
     }
 
-    @Synchronized
-    private fun migrateLegacyKey(context: Context) {
+    /** One import at a time; waiting for another caller's import counts against [deadline] too. */
+    private fun migrateLegacyKey(context: Context, deadline: Deadline) {
         val credentials = JevCredentialStore(context.filesDir)
-        val preferences = preferences(context)
-        if (!credentials.configured() || preferences.getBoolean("jevLegacyMigrated", false)) return
+        if (!awaitsImport(context, credentials)) return
+        if (!migratingKey.tryLock(deadline.remainingMs().toLong(), TimeUnit.MILLISECONDS)) throw IOException("KEY_NOT_SAVED")
+        try {
+            if (awaitsImport(context, credentials)) importLegacyKey(context, credentials, deadline)
+        } finally {
+            migratingKey.unlock()
+        }
+    }
+
+    private fun awaitsImport(context: Context, credentials: JevCredentialStore): Boolean =
+        credentials.configured() && !preferences(context).getBoolean("jevLegacyMigrated", false)
+
+    private fun importLegacyKey(context: Context, credentials: JevCredentialStore, deadline: Deadline) {
         val receipt = try {
-            JevApiClient().importLegacy(credentials.read())
+            JevApiClient().importLegacy(credentials.read(), deadline)
         } catch (e: Exception) {
             throw IOException("KEY_NOT_SAVED", e)
         }
         if (!receipt.optBoolean("imported")) throw IOException("KEY_NOT_SAVED")
-        if (!preferences.edit().putBoolean("jevLegacyMigrated", true).putString("jevImportedProvider", receipt.getString("provider")).commit())
+        if (!preferences(context).edit().putBoolean("jevLegacyMigrated", true).putString("jevImportedProvider", receipt.getString("provider")).commit())
             throw IOException("SETTINGS_WRITE_FAILED")
         // The key is in Magpie now; a leftover private copy is harmless and is not imported again.
         try { credentials.clear() } catch (e: Exception) { Log.w(TAG, "legacy key not removed: ${e.message}") }

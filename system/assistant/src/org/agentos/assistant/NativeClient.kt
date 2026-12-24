@@ -13,8 +13,12 @@ import android.system.StructPollfd
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /** Interactive answers and authorization URLs never enter task files. */
 internal object NativeClient {
@@ -44,22 +48,42 @@ internal object NativeClient {
     /** [timeoutMs] bounds each silence while the runtime answers. */
     @JvmStatic
     @Throws(Exception::class)
-    fun exchange(request: JSONObject, timeoutMs: Int): JSONObject = exchange(request, timeoutMs, whole = false)
+    fun exchange(request: JSONObject, timeoutMs: Int): JSONObject = exchange(request, timeoutMs, null)
 
-    /** [timeoutMs] bounds the entire answer through EOF ([NativeAnswer.read]). */
+    /** [timeoutMs] bounds the entire exchange: connecting, sending and the answer through EOF. */
     @JvmStatic
     @Throws(Exception::class)
-    fun exchangeWhole(request: JSONObject, timeoutMs: Int): JSONObject = exchange(request, timeoutMs, whole = true)
+    fun exchangeWhole(request: JSONObject, timeoutMs: Int): JSONObject = exchangeWhole(request, Deadline(timeoutMs))
 
-    /** With [whole], [timeoutMs] bounds the entire answer instead ([NativeAnswer.read]). */
-    private fun exchange(request: JSONObject, timeoutMs: Int, whole: Boolean): JSONObject = LocalSocket().use { socket ->
+    /**
+     * The entire exchange before [deadline]. A [LocalSocket] cannot limit how long connecting takes, so the
+     * exchange runs on [io] and the caller stops waiting at the deadline; an exchange that connects only
+     * after it sends nothing.
+     */
+    @JvmStatic
+    @Throws(Exception::class)
+    fun exchangeWhole(request: JSONObject, deadline: Deadline): JSONObject {
+        val left = deadline.requireTime()
+        val running = io.submit(Callable { exchange(request, left, deadline) })
+        try {
+            return running.get(left.toLong(), TimeUnit.MILLISECONDS).also { deadline.requireTime() }
+        } catch (_: TimeoutException) {
+            throw Deadline.timedOut()
+        } catch (failure: ExecutionException) {
+            deadline.requireTime()
+            throw failure.cause ?: failure
+        }
+    }
+
+    /** [timeoutMs] bounds each silence while the runtime answers; with a [deadline], that bounds every step instead. */
+    private fun exchange(request: JSONObject, timeoutMs: Int, deadline: Deadline?): JSONObject = LocalSocket().use { socket ->
         socket.connect(LocalSocketAddress(SOCKET_NAME))
         val peerUid = socket.peerCredentials.uid
         if (peerUid != 0 && peerUid != Process.SYSTEM_UID) throw IOException("Invalid native service identity")
-        socket.soTimeout = timeoutMs
+        socket.soTimeout = deadline?.requireTime() ?: timeoutMs // Android applies it to sending too.
         socket.send(request)
 
-        val bytes = NativeAnswer.read(socket.inputStream, timeoutMs, whole, { wait -> readable(socket, wait) }, System::nanoTime)
+        val bytes = NativeAnswer.read(socket.inputStream, deadline?.requireTime() ?: timeoutMs, deadline != null, { wait -> readable(socket, wait) }, System::nanoTime)
         val answer = JSONObject(String(bytes, Charsets.UTF_8))
         if (!answer.optBoolean("ok")) {
             if (answer.optString("code") == "STEER_NOT_SUBMITTED") throw AgentGatewaySubmissions.SteerNotSubmitted()
@@ -102,10 +126,10 @@ internal object NativeClient {
     @Throws(Exception::class)
     fun state(id: String?): JSONObject = exchange(JSONObject().put("op", "state").put("threadId", id))
 
-    /** [state] that gives up with [java.net.SocketTimeoutException] unless the whole answer arrived within [timeoutMs]. */
+    /** [state] that gives up with [java.net.SocketTimeoutException] unless the whole exchange ended within [timeoutMs]. */
     @JvmStatic
     @Throws(Exception::class)
-    fun state(id: String?, timeoutMs: Int): JSONObject = exchange(JSONObject().put("op", "state").put("threadId", id), timeoutMs, whole = true)
+    fun state(id: String?, timeoutMs: Int): JSONObject = exchangeWhole(JSONObject().put("op", "state").put("threadId", id), timeoutMs)
 
     @JvmStatic
     @Throws(Exception::class)

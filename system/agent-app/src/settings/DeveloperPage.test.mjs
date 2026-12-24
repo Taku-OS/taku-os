@@ -112,6 +112,7 @@ test('every code the Jev rows can receive has its own message', () => {
   const said = code => failureText(Object.assign(new Error(code), {code}), zh);
   assert.equal(said('JEV_MODEL_UNAVAILABLE'), '所选的 Jev 决策模型已不可用，请打开“决策模型组”重新选择。');
   assert.equal(said('JEV_TEST_FAILED'), 'Jev 没有响应');
+  assert.equal(said('JEV_DISABLED'), 'Jev 已关闭，请开启后重试。');
   assert.equal(said('MAGPIE_UNAVAILABLE'), '模型网关不可用，请稍后重试。');
   assert.equal(said('MODEL_UNAVAILABLE'), '此模型不可用或不支持该功能，请选择其他模型。');
   assert.equal(said('MODEL_NOT_FOUND'), said('MODEL_UNAVAILABLE'));
