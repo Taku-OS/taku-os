@@ -101,13 +101,15 @@ mkdir -p "$connection_classes"
 "$JDK/bin/java" -cp "$connection_classes:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.RedditApprovalRequestsTest
 "$JDK/bin/java" -cp "$connection_classes:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.OutboundApprovalRequestsTest
 
-# Run the actual settings bridge and screen suggestions for Jev through the actual broker client, with the
+# Run the actual settings bridge, onboarding and screen suggestions for Jev through the actual broker client, with the
 # broker behind its socket and Android's settings table in memory.
 jev_classes="$task_out/jev-settings-classes"
 jev_tests=system/assistant/tests/jev-settings
 jev_path="$jev_classes:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar"
 jev_sources=(
  system/assistant/src/org/agentos/assistant/JevSettings.kt
+ system/assistant/src/org/agentos/assistant/AiConnections.kt
+ system/assistant/src/org/agentos/assistant/AccountStatus.java
  system/assistant/src/org/agentos/assistant/JevApiClient.java
  system/assistant/src/org/agentos/assistant/SystemAiCompatibility.java
  system/assistant/src/org/agentos/assistant/SystemAiUiBridge.java

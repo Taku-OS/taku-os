@@ -22,14 +22,23 @@ internal object JevSettings {
 
     private val migratingKey = ReentrantLock()
 
+    /** How often Jev was switched off; guarded by [exclusively]. */
+    private var switchOffs = 0
+
     /**
      * Jev's switch and group as an operation found them. Whatever the operation waited for, it asks here
      * whether they still stand before it acts on them.
      */
     class Snapshot internal constructor(private val context: Context, @JvmField val enabled: Boolean, @JvmField val group: String) {
-        /** For switching Jev on, which starts with it off: the group is still the one that was checked. */
-        @Throws(Exception::class)
-        fun requireSameGroup() {
+        private val switchOffsBefore = switchOffs
+
+        /** For switching Jev on: the group is still the one that was checked, and nobody switched Jev off meanwhile. */
+        internal fun requireUndisturbed() = exclusively {
+            if (switchOffs != switchOffsBefore) throw IOException("SETTINGS_CHANGED")
+            requireSameGroup()
+        }
+
+        private fun requireSameGroup() {
             if (SceneRoutes.get(context, "jev") != group) throw IOException("SETTINGS_CHANGED")
         }
 
@@ -44,9 +53,9 @@ internal object JevSettings {
 
     /** Jev's settings now, after moving any pre-Magpie model choice over. */
     @JvmStatic
-    fun current(context: Context): Snapshot {
+    fun current(context: Context): Snapshot = exclusively {
         migrateLegacyModel(context)
-        return Snapshot(context, enabled(context), SceneRoutes.get(context, "jev"))
+        Snapshot(context, enabled(context), SceneRoutes.get(context, "jev"))
     }
 
     /** `{models,selected,enabled}` after moving any pre-Magpie key and model choice over. */
@@ -61,24 +70,30 @@ internal object JevSettings {
 
     /**
      * Switches Jev on or off. Switching on without a chosen model takes [preferredModel]; a chosen model
-     * that Magpie no longer lists is reported, never replaced.
+     * that Magpie no longer lists is reported, never replaced. Switching off waits for nothing, and ends any
+     * switching on still under way.
      */
     @JvmStatic
     @JvmOverloads
     fun setEnabled(context: Context, enabled: Boolean, deadline: Deadline = Deadline(OPERATION_MS)): JSONObject {
         if (enabled) {
-            var jev = current(context)
+            val jev = current(context)
             migrateLegacyKey(context, deadline)
             val models = models(deadline)
-            if (jev.group.isEmpty()) {
-                val preferred = preferredModel(models) ?: throw IOException("JEV_MODEL_REQUIRED")
-                jev.requireSameGroup()
-                jev = Snapshot(context, jev.enabled, SceneRoutes.bind(context, "jev", preferred, true))
-            } else awaitListed(context, jev.group, models, deadline, jev::requireSameGroup)
-            jev.requireSameGroup()
-        }
-        saveEnabled(context, enabled)
+            val default = if (jev.group.isEmpty()) preferredModel(models) else null
+            if (default == null) awaitListed(context, jev.group, models, deadline, jev::requireUndisturbed)
+            exclusively {
+                jev.requireUndisturbed()
+                if (default == null) saveEnabled(context, true) else switchOn(context, default)
+            }
+        } else saveEnabled(context, false)
         return JSONObject().put("enabled", enabled)
+    }
+
+    /** Binds Jev to [model] and switches it on, as one change. */
+    fun switchOn(context: Context, model: String) = exclusively {
+        SceneRoutes.bind(context, "jev", model, true)
+        saveEnabled(context, true)
     }
 
     /** Sends a synthetic text decision through the chosen model of a Jev that is on. */
@@ -131,24 +146,30 @@ internal object JevSettings {
     }
 
     /** The decision models Magpie serves. */
-    fun models(deadline: Deadline): JSONArray = try {
+    private fun models(deadline: Deadline): JSONArray = try {
         JevApiClient().models(deadline).getJSONArray("models")
     } catch (e: Exception) {
         Log.w(TAG, "decision catalog unavailable: ${e.message}")
         throw IOException("MAGPIE_UNAVAILABLE", e)
     }
 
-    /** The model Jev uses when none was chosen: jev-latest, else any Jev, among those that take text as a chosen one must. */
-    fun preferredModel(models: JSONArray): String? {
-        val listed = entries(models).filter { it.optBoolean("textInput") }.map { it.getString("id") }
-        return listed.firstOrNull { it.lowercase().endsWith("jev-latest") }
-            ?: listed.firstOrNull { it.contains("jev", ignoreCase = true) }
+    /**
+     * The model Jev uses when none was chosen: jev-latest, else any Jev. It must take text, as a chosen one must,
+     * and images, because Jev is sent the screen itself.
+     */
+    private fun preferredModel(models: JSONArray): String {
+        val jevs = entries(models).filter { it.optBoolean("textInput") && it.getString("id").contains("jev", ignoreCase = true) }
+        if (jevs.isEmpty()) throw IOException("JEV_MODEL_REQUIRED")
+        val seeing = jevs.filter { it.optBoolean("imageInput") }.map { it.getString("id") }
+        return seeing.firstOrNull { it.lowercase().endsWith("jev-latest") }
+            ?: seeing.firstOrNull() ?: throw IOException("JEV_IMAGE_MODEL_REQUIRED")
     }
 
     @JvmStatic
     fun enabled(context: Context): Boolean = preferences(context).getBoolean("jevEnabled", false)
 
-    fun saveEnabled(context: Context, enabled: Boolean) {
+    fun saveEnabled(context: Context, enabled: Boolean) = exclusively {
+        if (!enabled) switchOffs++
         if (!preferences(context).edit().putBoolean("jevEnabled", enabled).commit()) throw IOException("SETTINGS_WRITE_FAILED")
     }
 
@@ -187,6 +208,9 @@ internal object JevSettings {
         SceneRoutes.bind(context, "jev", legacy, false)
         if (!preferences.edit().remove("jevModel").commit()) throw IOException("SETTINGS_WRITE_FAILED")
     }
+
+    /** Runs [change] with no other change to Jev's switch or the configuration between its checks and its writes. */
+    private inline fun <T> exclusively(change: () -> T): T = synchronized(SceneRoutes::class.java, change)
 
     private fun entries(array: JSONArray): List<JSONObject> = (0 until array.length()).map(array::getJSONObject)
 

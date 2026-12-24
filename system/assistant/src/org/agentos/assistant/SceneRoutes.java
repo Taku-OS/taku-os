@@ -4,7 +4,12 @@ import android.content.Context;
 import android.provider.Settings;
 import org.json.*;
 
-/** Scene bindings are the shared routing selection; group membership stays in Magpie settings. */
+/**
+ * Scene bindings are the shared routing selection; group membership stays in Magpie settings.
+ * This class's monitor guards every change this process makes to the configuration, and Jev's switch, which
+ * depends on the `jev` binding: whoever reads, checks and then writes holds it for all three. It is only
+ * ever held for local settings, never while waiting for the Broker.
+ */
 final class SceneRoutes {
  static JSONArray groups(Context context)throws Exception{
   String config=Settings.Global.getString(context.getContentResolver(),"taku_system_ai_config");
@@ -18,7 +23,7 @@ final class SceneRoutes {
   String raw=Settings.Global.getString(context.getContentResolver(),"taku_magpie_scene_bindings");
   return new JSONObject(raw==null?"{}":raw).optString(scene,"");
  }
- static String bind(Context context,String scene,String model,boolean overwrite)throws Exception{
+ static synchronized String bind(Context context,String scene,String model,boolean overwrite)throws Exception{
   String rawConfig=Settings.Global.getString(context.getContentResolver(),"taku_system_ai_config");
   if(rawConfig!=null){
    JSONObject config=new JSONObject(rawConfig);String result=bindUnified(config,scene,model,overwrite);

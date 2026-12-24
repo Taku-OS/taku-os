@@ -9,7 +9,7 @@ import java.util.concurrent.CompletableFuture;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** Jev's settings operations as the gateway runs them, from a phone where Jev was never set up. */
+/** Jev's settings operations and onboarding as the gateway runs them, from a phone where Jev was never set up. */
 public final class JevSettingsTest {
     private static final String CONFIG = "taku_system_ai_config";
     private static final String CREDITS = "taku-credits/jev-latest";
@@ -20,8 +20,9 @@ public final class JevSettingsTest {
     private static void same(Object expected, Object actual) { check(expected.equals(actual), "expected " + expected + ", got " + actual); }
 
     private static JSONObject decision(String id) throws Exception {
-        return new JSONObject().put("id", id).put("kind", "decision").put("textInput", true);
+        return new JSONObject().put("id", id).put("kind", "decision").put("textInput", true).put("imageInput", true);
     }
+    private static JSONObject textOnly(String id) throws Exception { return decision(id).put("imageInput", false); }
     /** A phone where Magpie serves [models], with Jev off and bound to [binding] ("" = never chosen). */
     private static void phone(String binding, JSONObject... models) throws Exception {
         context = new Context();
@@ -79,51 +80,40 @@ public final class JevSettingsTest {
         same("group/mine", binding());
         same(true, manage("testJev").getBoolean("connected"));
 
-        // A chosen model that is gone is reported, never replaced by the default.
+        for (Call enable : new Call[] {() -> setJev(true), JevSettingsTest::onboard}) aChosenGroupIsKept(enable);
         phone("group/mine", decision(CREDITS));
-        fails("JEV_MODEL_UNAVAILABLE", () -> setJev(true));
         JevSettings.INSTANCE.saveEnabled(context, true);
         fails("JEV_MODEL_UNAVAILABLE", () -> manage("testJev"));
-
-        // A group chosen moments ago is in Settings before Magpie lists it; a read that fails meanwhile is not the answer.
-        phone("", decision(CREDITS));
-        call("bindSystemAiModel", new JSONObject().put("scene", "jev").put("model", CREDITS));
-        String chosen = binding();
-        JSONArray unsynced = broker.catalog;
-        broker.catalog = new JSONArray().put(decision(CREDITS)).put(decision(chosen));
-        for (JSONArray read : new JSONArray[]{unsynced, unsynced, null}) broker.nextCatalogs.add(read);
-        same(true, setJev(true).getBoolean("enabled"));
-        check(broker.nextCatalogs.isEmpty() && enabled(), "enabled once Magpie listed the group");
-        same(chosen, binding());
-        // The same after switching off and on again, and for a test, before Magpie lists the group.
-        setJev(false);
-        broker.nextCatalogs.add(unsynced);
-        setJev(true);
-        broker.nextCatalogs.add(unsynced);
-        same(true, manage("testJev").getBoolean("connected"));
-        same(chosen, binding());
 
         // A group Magpie never lists is reported when the wait ends, and so is a gateway that stays away.
         phone("group/mine", decision("byok/jev-1"), decision(CREDITS));
         fails("JEV_MODEL_UNAVAILABLE", () -> JevSettings.setEnabled(context, true, new Deadline(1_000)));
         for (int read = 0; read < 9; read++) broker.nextCatalogs.add(read == 0 ? broker.catalog : null);
         fails("MAGPIE_UNAVAILABLE", () -> JevSettings.setEnabled(context, true, new Deadline(1_000)));
-        // A group that Settings no longer has is not waited for.
-        phone("group/gone", decision(CREDITS));
-        broker.nextCatalogs.add(broker.catalog);
-        broker.catalog = new JSONArray().put(decision("group/gone"));
-        fails("JEV_MODEL_UNAVAILABLE", () -> setJev(true));
 
-        // The default takes text, as a chosen model must.
+        // The default takes text, as a chosen model must, and the screen: a text-only jev-latest is passed over,
+        // and named as the problem when no Jev takes images. A model the user chose may be text-only.
+        for (Call enable : new Call[] {() -> setJev(true), JevSettingsTest::onboard}) {
+            phone("", textOnly(CREDITS), decision("other/decider"), decision("byok/jev-1"));
+            enable.run();
+            check(enabled(), "Jev is on");
+            same("[\"byok/jev-1\"]", members(binding()));
+            phone("", textOnly(CREDITS), decision("other/decider"));
+            fails("JEV_IMAGE_MODEL_REQUIRED", enable);
+            phone("group/mine", textOnly("group/mine"), decision(CREDITS));
+            enable.run();
+            same("group/mine", binding());
+        }
         phone("", decision(CREDITS).put("textInput", false), decision("byok/jev-1"));
         setJev(true);
         same("[\"byok/jev-1\"]", members(binding()));
         phone("", decision(CREDITS).put("textInput", false));
         fails("JEV_MODEL_REQUIRED", () -> setJev(true));
 
-        // Nothing chosen and no Jev to default to: the user has to choose.
+        // Nothing chosen and no Jev to default to: the user has to choose, or to give onboarding a key.
         phone("", decision("other/decider"));
         fails("JEV_MODEL_REQUIRED", () -> setJev(true));
+        fails("NO_DECISION_MODEL", JevSettingsTest::onboard);
         JevSettings.INSTANCE.saveEnabled(context, true);
         fails("JEV_MODEL_REQUIRED", () -> manage("testJev"));
 
@@ -166,10 +156,43 @@ public final class JevSettingsTest {
         check(!call("bindSystemAiModel", choice.put("model", CREDITS)).has("undo"), "an undo that would be refused");
 
         changesDuringAnOperation();
+        aStalledModelGatewayHoldsUpNothingElse();
+        changesAtTheSameTimeAreAllKept();
         everyStepSharesOneLimit();
         entryPointsGiveUpAfterTenSeconds();
-        System.out.println("PASS JevSettingsTest: default and explicit models, a group Magpie has yet to list, choosing while off, undo, changes meanwhile, time limits, error codes");
+        System.out.println("PASS JevSettingsTest: default and explicit models, a group Magpie has yet to list, onboarding, image capability, choosing while off, undo, changes meanwhile, a stalled gateway, time limits, error codes");
         System.exit(0); // The client's idle threads outlive the test.
+    }
+
+    private static JSONObject onboard() throws Exception { return AiConnections.enableJev(context); }
+
+    /** [enable], from the settings page or onboarding, waits for the chosen group or reports it, and never replaces it. */
+    private static void aChosenGroupIsKept(Call enable) throws Exception {
+        // Removed from Magpie, or from Settings too, which is not waited for even if Magpie comes to list it.
+        phone("group/mine", decision(CREDITS));
+        fails("JEV_MODEL_UNAVAILABLE", enable);
+        phone("group/gone", decision(CREDITS));
+        broker.nextCatalogs.add(broker.catalog);
+        broker.catalog = new JSONArray().put(decision(CREDITS)).put(decision("group/gone"));
+        fails("JEV_MODEL_UNAVAILABLE", enable);
+
+        // Chosen moments ago, so in Settings before Magpie lists it; a read that fails meanwhile is not the answer.
+        phone("", decision(CREDITS), decision("other/jev-latest"));
+        call("bindSystemAiModel", new JSONObject().put("scene", "jev").put("model", CREDITS));
+        String chosen = binding();
+        JSONArray unsynced = broker.catalog;
+        broker.catalog = new JSONArray().put(decision("other/jev-latest")).put(decision(CREDITS)).put(decision(chosen));
+        for (JSONArray read : new JSONArray[]{unsynced, unsynced, null}) broker.nextCatalogs.add(read);
+        enable.run();
+        check(broker.nextCatalogs.isEmpty() && enabled(), "enabled once Magpie listed the group");
+        same(chosen, binding());
+        // The same after switching off and on again, and for a test, before Magpie lists the group.
+        setJev(false);
+        broker.nextCatalogs.add(unsynced);
+        enable.run();
+        broker.nextCatalogs.add(unsynced);
+        same(true, manage("testJev").getBoolean("connected"));
+        same(chosen, binding());
     }
 
     /** Settings written by something other than the bridge, such as onboarding or `settings put`. */
@@ -208,6 +231,13 @@ public final class JevSettingsTest {
         same(0, broker.count("decision/decide"));
         broker.during("decision/decide", () -> JevSettings.INSTANCE.saveEnabled(context, false));
         yields("JEV_DISABLED", false, () -> manage("testJev"));
+        // Switching off wins over a switching on that was still waiting, with a chosen model or the default.
+        for (String before : new String[] {"group/mine", ""}) {
+            phone(before, decision(CREDITS), decision("group/mine"));
+            broker.during("decision/models", () -> setJev(false));
+            fails("SETTINGS_CHANGED", () -> setJev(true));
+            check(!enabled(), "Jev stays off");
+        }
         // A choice saved before Magpie is moved over first, so enabling finds it chosen.
         phone("", decision("byok/jev-1"), decision(CREDITS), decision("group/route-jev"));
         context.getSharedPreferences("agent-settings", 0).edit().putString("jevModel", "byok/jev-1").commit();
@@ -275,14 +305,69 @@ public final class JevSettingsTest {
         check(broker.received.isEmpty(), "sent after the limit: " + broker.received);
     }
 
-    /** The limit the operations themselves set, with a broker that accepts no connection. */
+    private static CompletableFuture<Void> start(Call call) {
+        return CompletableFuture.runAsync(() -> {
+            try { call.run(); } catch (Exception failure) { throw new java.util.concurrent.CompletionException(failure); }
+        }, NativeClient.io);
+    }
+    private static void awaitConnections(int count) throws Exception {
+        for (int waited = 0; LocalSocket.openSockets() < count; waited++) {
+            check(waited < 400, "only " + LocalSocket.openSockets() + " of " + count + " connections");
+            Thread.sleep(5);
+        }
+    }
+
+    private static void aStalledModelGatewayHoldsUpNothingElse() throws Exception {
+        JSONObject choice = new JSONObject().put("scene", "jev").put("group", "mine");
+        Map<String, Call> stalls = Map.of("readJev", () -> manage("readJev"), "testJev", () -> manage("testJev"),
+                "setJev", () -> setJev(true), "enableJev", JevSettingsTest::onboard, "bindSystemAi", () -> call("bindSystemAi", choice));
+        for (Map.Entry<String, Call> stall : stalls.entrySet()) {
+            phone("group/mine", decision("group/mine"));
+            JevSettings.INSTANCE.saveEnabled(context, true);
+            LocalSocket.acceptMs = 1_500;
+            CompletableFuture<Void> stalled = start(stall.getValue());
+            awaitConnections(1);
+            long started = System.nanoTime();
+            same(false, setJev(false).getBoolean("enabled"));
+            check(!enabled(), "Jev is off");
+            // Other settings wait for their turn among themselves only.
+            if (!stall.getKey().equals("bindSystemAi"))
+                call("manageSystemAi", new JSONObject().put("operation", "saveGroup").put("id", "fresh").put("name", "Fresh")
+                        .put("members", new JSONArray().put("chat/model")).put("create", true));
+            long took = (System.nanoTime() - started) / 1_000_000;
+            check(took < 500 && !stalled.isDone(), "switched off after " + took + " ms while " + stall.getKey() + " waits");
+            try { stalled.join(); }
+            catch (java.util.concurrent.CompletionException failure) {
+                same(stall.getKey().equals("testJev") ? "JEV_DISABLED" : "SETTINGS_CHANGED", failure.getCause().getMessage());
+            }
+            check(!enabled(), "Jev stays off after " + stall.getKey());
+        }
+    }
+
+    /** Operations that no longer take turns still change one configuration: none may write over another's change. */
+    private static void changesAtTheSameTimeAreAllKept() throws Exception {
+        for (int round = 0; round < 300; round++) {
+            phone("", decision(CREDITS), decision("group/mine"));
+            CompletableFuture<Void> group = start(() -> call("manageSystemAi", new JSONObject().put("operation", "saveGroup")
+                    .put("id", "fresh").put("name", "Fresh").put("members", new JSONArray().put("chat/model")).put("create", true)));
+            CompletableFuture<Void> scene = start(() -> call("bindSystemAi", new JSONObject().put("scene", "memory.text").put("group", "mine")));
+            CompletableFuture<Void> jev = start(round % 2 == 0 ? () -> setJev(true) : JevSettingsTest::onboard);
+            CompletableFuture.allOf(group, scene, jev).join();
+            same("[\"chat/model\"]", members("group/fresh"));
+            same("group/mine", SceneRoutes.get(context, "memory.text"));
+            same("[\"" + CREDITS + "\"]", members(binding()));
+            check(enabled(), "Jev is on");
+        }
+    }
+
+    /** The limit the operations themselves set, all at once, with a broker that accepts no connection. */
     private static void entryPointsGiveUpAfterTenSeconds() throws Exception {
         phone("group/mine", decision("group/mine"));
         JevSettings.INSTANCE.saveEnabled(context, true);
         LocalSocket.acceptMs = 15_000;
         List<CompletableFuture<Void>> running = new java.util.ArrayList<>();
-        Map<String, Call> operations = Map.of("readJev", () -> JevSettings.read(context),
-                "setJev", () -> JevSettings.setEnabled(context, true), "testJev", () -> JevSettings.testConnection(context));
+        Map<String, Call> operations = Map.of("readJev", () -> manage("readJev"), "setJev", () -> setJev(true),
+                "testJev", () -> manage("testJev"), "enableJev", JevSettingsTest::onboard);
         operations.forEach((name, call) -> running.add(CompletableFuture.runAsync(() -> {
             try { givesUp("MAGPIE_UNAVAILABLE", 10_000, call); }
             catch (Exception failure) { throw new AssertionError(name, failure); }
