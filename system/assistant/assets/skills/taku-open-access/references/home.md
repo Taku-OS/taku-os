@@ -275,6 +275,7 @@ taku_call "$A" assistant/get
 
 ```sh
 taku_call "$F" feed/list '{}'          # cards, pins, removed, eventCursor
+taku_call "$F" feed/connector-actions '{"after":"0"}' # trusted callers only
 taku_call "$F" feed/get '{"id":"CARD_ID"}'
 taku_call "$F" feed/load-more '{}'
 taku_call "$F" feed/remove '{"id":"CARD_ID"}'
@@ -300,6 +301,16 @@ content read --uri "content://org.agentos.agent.home-feed/events?after=$PROCESSE
 ```sh
 node system/agent-app/modules/taku-home/scripts/read-feed-events.mjs --serial "$SERIAL" --after "$PROCESSED_CURSOR" --follow --card-id acme.review.1 --origin gui --op action
 ```
+
+`feed/connector-actions` reads the same committed Feed events as the GUI stream, restricted to
+GUI operations on `rec.connector.` cards. Pass `after` as the string `"0"` or a returned
+`nextCursor`. Process `events` (up to 64, metadata only, no input values; each `remove`, `action` and
+`pin` names the card's publication `revision` it was taken on, which the task service compares
+with the card it holds, so an action on a card that was since replaced leaves the replacement alone), then save
+`nextCursor` even for an empty page. Continue while `hasMore`. Errors include
+`PERMISSION_DENIED`, `INVALID_ARGUMENT`, `INVALID_CURSOR`, `CURSOR_AHEAD`,
+`CURSOR_EPOCH_MISMATCH` (restart at 0 after database replacement), and `STATE_READ_FAILED`.
+Use the account-scoped `connectors/feed` for daily totals.
 
 `feed/list` returns `cards,pins,removed,eventCursor`. If loaded with no visible cards or pins, `emptyState` describes the Ask Taku invitation (`type,app,title,message,action`); null during load/error or with content. The invitation has no card ID and opens text without sending or recording. Retry load with `feed/load-more`. `feed/ask-taku` pre-fills the composer. `feed/ask-taku` and `feed/reset` require `taku.root` for ordinary third-party callers (trusted callers retain full access). Remove persists until restore, replacement or reset; reset preserves event history and UUID.
 

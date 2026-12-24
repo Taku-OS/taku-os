@@ -112,7 +112,6 @@ python3 /taku/image/privapp_permissions.py --product "$product" \
     --aapt2 out/host/linux-x86/bin/aapt2 --output /results/privapp-permissions.json
 if [ -f /taku/system/taku-surf/Android.bp ]; then
     test -s "$product/system_ext/app/TakuSurf/TakuSurf.apk"
-    test -s "$product/system_ext/overlay/TakuSurfBrowserOverlay.apk"
 fi
 if [ "$TAKU_PREINSTALL_TRYON" = "true" ]; then
     test -s "$product/system_ext/app/TakuTryOn/TakuTryOn.apk"

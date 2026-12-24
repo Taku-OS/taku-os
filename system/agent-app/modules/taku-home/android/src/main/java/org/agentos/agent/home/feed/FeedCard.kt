@@ -43,6 +43,28 @@ sealed interface Intent {
       const val MAX_TEXT = 16_000
     }
   }
+  /**
+   * The user's reply to one email thread, from an automatic reminders card (`rec.connector.…`): it
+   * opens Taku's reply sheet with [text] (the suggested reply) to edit, and sends only when the
+   * user taps Send there. The system assistant takes the thread and the recipient from the card.
+   */
+  data class ReplyEmail(val app: String, val threadId: String, val to: String, val subject: String, val text: String) : Intent {
+    init {
+      if (app !in APPS) FeedCard.fail("INVALID_CARD", "reply-email app must be one of $APPS")
+      if (!threadId.matches(THREAD)) FeedCard.fail("INVALID_CARD", "reply-email threadId must be the app's thread ID")
+      if (!to.matches(EMAIL) || to.length > 254) FeedCard.fail("INVALID_CARD", "reply-email to must be an email address")
+      if (subject.isBlank() || subject.length > 200) FeedCard.fail("INVALID_CARD", "reply-email subject must contain 1 to 200 characters")
+      if (text.isBlank() || text.length > MAX_TEXT) FeedCard.fail("INVALID_CARD", "reply-email text must contain 1 to $MAX_TEXT characters")
+    }
+
+    companion object {
+      const val TYPE = "reply-email"
+      const val MAX_TEXT = 4000
+      val APPS = setOf("gmail")
+      private val THREAD = Regex("[A-Za-z0-9_-]{1,128}")
+      val EMAIL = Regex("[^\\s@<>\",;]+@[^\\s@<>\",;]+\\.[^\\s@<>\",;]+")
+    }
+  }
   data object ConfirmDiningShare : Intent {
     const val ID = "confirm-dining-share"
   }
@@ -121,7 +143,8 @@ data class FeedCard(
           ?.optJSONObject("params")?.optString("actionId") == "share" &&
         actionJson.optJSONObject("share")?.optJSONObject("intent")?.optString("type") == "share-text"
       if (nativeDining) addDiningShareConfirmation(actionJson, elements, root)
-      val actions = parseActions(actionJson, nativeDining)
+      // Only automatic reminders cards, which the system assistant publishes, may offer a reply.
+      val actions = parseActions(actionJson, nativeDining, connector = sourceId == "agent" && id.startsWith("rec.connector."))
       val pin = parsePin(raw.optJSONObject("pin") ?: fail("INVALID_CARD", "pin is required"), actions)
       val expires = if (raw.isNull("expiresAt") || !raw.has("expiresAt")) null else raw.getLong("expiresAt")
       return FeedCard(
@@ -214,7 +237,7 @@ data class FeedCard(
       if ((0 until children.length()).none { children.optString(it) == actionId }) children.put(actionId)
     }
 
-    private fun parseActions(o: JSONObject, nativeDining: Boolean): Map<String, CardAction> = buildMap {
+    private fun parseActions(o: JSONObject, nativeDining: Boolean, connector: Boolean): Map<String, CardAction> = buildMap {
       for (key in o.keys()) {
         val a = o.optJSONObject(key) ?: fail("INVALID_CARD", "actions.$key must be an object")
         val i = a.optJSONObject("intent") ?: fail("INVALID_CARD", "actions.$key.intent is required")
@@ -231,6 +254,12 @@ data class FeedCard(
               fail("INVALID_CARD", "confirm-dining-share requires a native dining reservation card")
             }
             Intent.ConfirmDiningShare
+          }
+          Intent.ReplyEmail.TYPE -> {
+            if (!connector) fail("INVALID_CARD", "reply-email belongs to automatic reminders cards")
+            for (field in i.keys()) if (field !in setOf("type", "app", "threadId", "to", "subject", "text")) fail("INVALID_CARD", "reply-email has no field $field")
+            fun text(field: String) = i.opt(field) as? String ?: fail("INVALID_CARD", "actions.$key.intent.$field must be a string")
+            Intent.ReplyEmail(text("app"), text("threadId"), text("to"), text("subject"), text("text"))
           }
           "dismiss" -> Intent.Dismiss
           "none" -> Intent.None

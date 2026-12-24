@@ -26,7 +26,7 @@ import org.json.JSONObject;
 public final class PhoneDraftHandoff {
     private static final int INPUT_LIMIT = 32768;
     private static final int OUTPUT_LIMIT = 4096;
-    private static final int NODE_LIMIT = 512;
+    static final int NODE_LIMIT = 512;
     private static final ReentrantLock DRAFT_LOCK = new ReentrantLock();
 
     static JSONObject prepare(String packageName, String conversationTitle, String text) throws Exception {

@@ -239,6 +239,18 @@ class NightlyPipelineTests(unittest.TestCase):
                 NP.publish_acp_downloads(r2, root)
                 self.assertEqual(len(server.objects), 2)
                 self.assertEqual(sum(method == "PUT" for method, _, _ in server.requests), 2)
+                (root / "opencode").write_bytes(b"opencode")
+                digest = NP.sha256_bytes(b"opencode")
+                key = f"runtimes/sha256/{digest}/opencode"
+                with (root / "downloads.txt").open("a") as manifest:
+                    manifest.write(f"\nopencode {digest} 8 {NP.DEFAULT_PUBLIC_URL}/{key}")
+                NP.publish_acp_downloads(r2, root)
+                self.assertEqual(server.objects[key][0], b"opencode")
+                self.assertEqual(len(server.objects), 3)
+                (root / "opencode").write_bytes(b"tampered")
+                with self.assertRaisesRegex(NP.NightlyError, "Bad ACP pin for opencode"):
+                    NP.publish_acp_downloads(r2, root)
+                (root / "opencode").write_bytes(b"opencode")
                 (root / "node").write_bytes(b"tampered")
                 with self.assertRaises(NP.NightlyError):
                     NP.publish_acp_downloads(r2, root)

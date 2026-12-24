@@ -42,7 +42,7 @@ internal object TaskRequests {
     fun cancelQueued(thread: String, taskId: String): JSONObject {
         val task = File(TaskRuntime.TASKS, taskId)
         val original = SourceAdapters.readObject(File(task, "request.json"))
-        if (thread != original.optString("conversationId")) throw IOException("TASK_THREAD_MISMATCH")
+        if (original.opt("id") != taskId || original.opt("conversationId") != thread) throw IOException("TASK_THREAD_MISMATCH")
         if (File(task, "done").isFile) throw IOException("TASK_FINISHED")
         if (NativeClient.state(thread).optString("activeTurnId").isNotEmpty()) throw IOException("TURN_STARTED")
         write(File(task, "cancel"), "1")
