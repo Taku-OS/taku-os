@@ -8,6 +8,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.IntentSender
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.provider.Settings
@@ -383,6 +384,20 @@ class SetupWizardActivity : Activity() {
             startActivityForResult(explicit, REQUEST)
             true
         } catch (failure: RuntimeException) {
+            result = null
+            Log.w(TAG, "System screen unavailable: " + failure.javaClass.simpleName)
+            false
+        }
+    }
+
+    /** A platform screen behind a PendingIntent (the eUICC resolution), with openSystem's single-result rule. */
+    internal fun openSender(sender: IntentSender, fillIn: Intent, callback: (Int) -> Unit): Boolean {
+        if (result != null || leaving) return false
+        return try {
+            result = callback
+            startIntentSenderForResult(sender, REQUEST, fillIn, 0, 0, 0)
+            true
+        } catch (failure: Exception) {
             result = null
             Log.w(TAG, "System screen unavailable: " + failure.javaClass.simpleName)
             false

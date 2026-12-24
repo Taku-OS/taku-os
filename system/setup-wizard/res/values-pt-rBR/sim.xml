@@ -32,4 +32,20 @@
     <string name="esim_failed">Não foi possível ativar o eSIM</string>
     <string name="esim_failed_hint">Verifique sua conexão e tente de novo ou adicione seu plano móvel depois em Configurações.</string>
     <string name="esim_retry">Tentar de novo</string>
+    <string name="esim_code">Código de ativação</string>
+    <string name="esim_code_hint">LPA:1$… ou o código da sua operadora</string>
+    <string name="esim_address">Endereço SM-DP+</string>
+    <string name="esim_confirmation">Código de confirmação</string>
+    <string name="esim_code_note">Digite o código fornecido pela operadora ou o texto impresso abaixo do QR code. Não é possível ler QR codes durante a configuração.</string>
+    <string name="esim_code_invalid">Verifique o código de ativação da sua operadora.</string>
+    <string name="esim_address_invalid">Digite o endereço SM-DP+ da sua operadora.</string>
+    <string name="esim_confirmation_needed">Sua operadora exige um código de confirmação.</string>
+    <string name="esim_confirmation_invalid">Verifique o código de confirmação e tente de novo.</string>
+    <string name="esim_finding">Procurando um plano para este smartphone…</string>
+    <string name="esim_offer">Pronto para adicionar</string>
+    <string name="esim_none">Nenhum plano está aguardando este smartphone. Digite seu código de ativação.</string>
+    <string name="esim_stop_title">Parar de esperar?</string>
+    <string name="esim_stop_hint">A operadora ainda pode concluir a adição deste plano. Se isso acontecer, ele vai aparecer em Configurações.</string>
+    <string name="esim_stop">Parar de esperar</string>
+    <string name="esim_keep">Continuar esperando</string>
 </resources>

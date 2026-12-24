@@ -32,4 +32,20 @@
     <string name="esim_failed">Impossible d’activer l’eSIM</string>
     <string name="esim_failed_hint">Vérifiez votre connexion et réessayez, ou ajoutez votre forfait mobile plus tard dans Paramètres.</string>
     <string name="esim_retry">Réessayer</string>
+    <string name="esim_code">Code d’activation</string>
+    <string name="esim_code_hint">LPA:1$… ou le code de votre opérateur</string>
+    <string name="esim_address">Adresse SM-DP+</string>
+    <string name="esim_confirmation">Code de confirmation</string>
+    <string name="esim_code_note">Saisissez le code fourni par votre opérateur ou le texte imprimé sous son code QR. Impossible de scanner un code QR pendant la configuration.</string>
+    <string name="esim_code_invalid">Vérifiez le code d’activation de votre opérateur.</string>
+    <string name="esim_address_invalid">Saisissez l’adresse SM-DP+ de votre opérateur.</string>
+    <string name="esim_confirmation_needed">Votre opérateur exige un code de confirmation.</string>
+    <string name="esim_confirmation_invalid">Vérifiez le code de confirmation et réessayez.</string>
+    <string name="esim_finding">Recherche d’un forfait pour ce téléphone…</string>
+    <string name="esim_offer">Prêt à être ajouté</string>
+    <string name="esim_none">Aucun forfait n’attend ce téléphone. Saisissez plutôt votre code d’activation.</string>
+    <string name="esim_stop_title">Arrêter d’attendre ?</string>
+    <string name="esim_stop_hint">Votre opérateur peut encore finir d’ajouter ce forfait. Le cas échéant, vous le trouverez dans Paramètres.</string>
+    <string name="esim_stop">Arrêter d’attendre</string>
+    <string name="esim_keep">Continuer d’attendre</string>
 </resources>

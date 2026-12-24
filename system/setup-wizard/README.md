@@ -113,11 +113,36 @@ READ_BASIC_PHONE_STATE to match the active embedded port to the logical slot.
 It requires no active subscription, an available port, airplane mode off and
 all other slots absent. Insufficient evidence keeps the checking state. Check again
 queries the service before showing Still no SIM. The eSIM setup option follows
-Settings' administrator and mobile network restrictions. It opens the eSIM detour: D.4 (Add an
-eSIM), then Android's local profile assistant for the carrier download, D.5 (Activating eSIM)
-until the SIM reports ready, and D.6 (eSIM activated). D.7 is a dialog when the assistant fails
-or activation takes more than two minutes: Set up later continues to 05, Try again returns to
-D.4. Back from the detour returns to 04, and Back/Continue elsewhere never enter it.
+Settings' administrator and mobile network restrictions and needs an enabled eUICC service (a
+local profile assistant, LPA). It opens the eSIM detour; Back from it returns to 04, and
+Back/Continue elsewhere never enter it.
+
+- D.4 (Add an eSIM) takes the carrier's activation code: the full `LPA:1$<SM-DP+>$<matching ID>`
+  text printed under the QR code, or the matching ID with a separate SM-DP+ address field. The
+  SGP.22 structure is checked before anything is sent (`SimRules.kt`). A confirmation code field
+  appears when the code's flag requires one or the carrier asks for it. Carrier activation looks
+  up a plan the carrier assigned to this phone (`getDefaultDownloadableSubscriptionList`) and lists
+  it with no code needed. QR codes can't be scanned: there is no in-tree decoder in the wizard and
+  no camera permission during setup, so the page says to type the code. The codes stay in memory
+  (rotation keeps them, a process restart drops them), the window is FLAG_SECURE and nothing
+  is logged.
+- The wizard calls `EuiccManager.downloadSubscription(…, switchAfterDownload = true, …)` with
+  WRITE_EMBEDDED_SUBSCRIPTIONS (privileged, allowlisted), so the LPA shows no consent screen.
+  The result returns through a mutable, package-explicit PendingIntent to a RECEIVER_NOT_EXPORTED
+  receiver: mutable because the controller fills in the error code and resolution. OK goes on to
+  D.5. A resolvable error is read from the wrapped resolution intent (`PendingIntent.getIntent`,
+  GET_INTENT_SENDER_INTENT): a missing or wrong confirmation code returns to D.4 with the field and
+  retries as a new download. An invalid activation code also returns to D.4. Only consent the
+  wizard can't give for the user (profile policy rules, switching off another SIM, an unreadable
+  resolution) opens the LPA's resolution activity, as a last resort; Back there returns to D.4.
+- D.5 (Activating eSIM) waits up to five minutes for the download and then two minutes for the SIM
+  to report ready, and goes to D.6 (eSIM activated). Cancel asks to stop waiting: a download the
+  LPA has accepted can't be aborted, so the plan may still appear in Settings and on 04. Back from
+  D.5 also stops following it. D.7 is a dialog for any other failure or a timeout: Set up later (or
+  a tap outside) continues to 05, Try again returns to D.4.
+- Without WRITE_EMBEDDED_SUBSCRIPTIONS (for example a build where the grant failed), D.4 falls back
+  to the LPA's own provisioning screen (`PROVISION_EMBEDDED_SUBSCRIPTION`, as Lineage's wizard
+  does), and D.5 waits for the SIM only.
 
 ## Development
 

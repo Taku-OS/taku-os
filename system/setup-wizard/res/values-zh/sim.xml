@@ -32,4 +32,20 @@
     <string name="esim_failed">无法激活 eSIM</string>
     <string name="esim_failed_hint">请检查网络连接后重试，或稍后在“设置”中添加移动套餐。</string>
     <string name="esim_retry">重试</string>
+    <string name="esim_code">激活码</string>
+    <string name="esim_code_hint">LPA:1$… 或运营商提供的激活码</string>
+    <string name="esim_address">SM-DP+ 地址</string>
+    <string name="esim_confirmation">确认码</string>
+    <string name="esim_code_note">输入运营商提供的激活码，或二维码下方印的文字。设置期间无法扫描二维码。</string>
+    <string name="esim_code_invalid">请检查运营商提供的激活码。</string>
+    <string name="esim_address_invalid">请输入运营商提供的 SM-DP+ 地址。</string>
+    <string name="esim_confirmation_needed">你的运营商要求输入确认码。</string>
+    <string name="esim_confirmation_invalid">请检查确认码后重试。</string>
+    <string name="esim_finding">正在查找此手机的套餐…</string>
+    <string name="esim_offer">可以添加</string>
+    <string name="esim_none">没有等待此手机的套餐。请改为输入激活码。</string>
+    <string name="esim_stop_title">停止等待？</string>
+    <string name="esim_stop_hint">运营商仍可能完成添加此套餐。完成后，你可以在“设置”中找到它。</string>
+    <string name="esim_stop">停止等待</string>
+    <string name="esim_keep">继续等待</string>
 </resources>

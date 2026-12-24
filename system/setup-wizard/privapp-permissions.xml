@@ -9,6 +9,7 @@
         <permission name="android.permission.SET_TIME" />
         <permission name="android.permission.SET_TIME_ZONE" />
         <permission name="android.permission.STATUS_BAR" />
+        <permission name="android.permission.WRITE_EMBEDDED_SUBSCRIPTIONS" />
         <permission name="android.permission.WRITE_SECURE_SETTINGS" />
         <permission name="com.stevesoltys.seedvault.RESTORE_BACKUP" />
         <permission name="lineageos.permission.WRITE_SECURE_SETTINGS" />

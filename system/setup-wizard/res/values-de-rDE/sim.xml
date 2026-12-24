@@ -32,4 +32,20 @@
     <string name="esim_failed">eSIM konnte nicht aktiviert werden</string>
     <string name="esim_failed_hint">Prüfe deine Verbindung und versuche es noch einmal oder füge deinen Tarif später in den Einstellungen hinzu.</string>
     <string name="esim_retry">Erneut versuchen</string>
+    <string name="esim_code">Aktivierungscode</string>
+    <string name="esim_code_hint">LPA:1$… oder der Code deines Anbieters</string>
+    <string name="esim_address">SM-DP+-Adresse</string>
+    <string name="esim_confirmation">Bestätigungscode</string>
+    <string name="esim_code_note">Gib den Code deines Mobilfunkanbieters oder den Text unter seinem QR-Code ein. QR-Codes können während der Einrichtung nicht gescannt werden.</string>
+    <string name="esim_code_invalid">Prüfe den Aktivierungscode deines Anbieters.</string>
+    <string name="esim_address_invalid">Gib die SM-DP+-Adresse deines Anbieters ein.</string>
+    <string name="esim_confirmation_needed">Dein Anbieter verlangt einen Bestätigungscode.</string>
+    <string name="esim_confirmation_invalid">Prüfe den Bestätigungscode und versuche es noch einmal.</string>
+    <string name="esim_finding">Tarif für dieses Smartphone wird gesucht…</string>
+    <string name="esim_offer">Bereit zum Hinzufügen</string>
+    <string name="esim_none">Für dieses Smartphone wartet kein Tarif. Gib stattdessen deinen Aktivierungscode ein.</string>
+    <string name="esim_stop_title">Warten beenden?</string>
+    <string name="esim_stop_hint">Dein Anbieter kann diesen Tarif trotzdem noch hinzufügen. Du findest ihn dann in den Einstellungen.</string>
+    <string name="esim_stop">Warten beenden</string>
+    <string name="esim_keep">Weiter warten</string>
 </resources>
