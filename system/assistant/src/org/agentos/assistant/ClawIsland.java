@@ -82,7 +82,8 @@ final class ClawIsland {
         Bundle extras = new Bundle();
         extras.putString("taku.island.v2",frame.payload().toString());
         Notification.Builder builder = new Notification.Builder(context,CHANNEL)
-                .setSmallIcon(frame.share ? android.R.drawable.ic_menu_share : android.R.drawable.ic_dialog_info)
+                .setSmallIcon(frame.share ? R.drawable.taku_ic_share : R.drawable.ic_stat_taku)
+                .setColor(context.getColor(R.color.taku_brand))
                 .setContentTitle(frame.title).setContentText(frame.body)
                 .setVisibility(Notification.VISIBILITY_PRIVATE).setOngoing(true).setOnlyAlertOnce(true)
                 .setTimeoutAfter(frame.ttl * 1000L).setShowWhen(false).addExtras(extras);

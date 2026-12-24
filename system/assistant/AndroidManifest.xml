@@ -29,7 +29,7 @@
  <uses-permission android:name="android.permission.MODIFY_AUDIO_ROUTING"/>
  <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
  <queries><package android:name="org.agentos.webpreview"/><package android:name="ai.taku.lab.claw"/><package android:name="ai.taku.lab.stickermedia"/><package android:name="org.agentos.agent"/><package android:name="org.agentos.surfaces"/><package android:name="org.agentos.memory"/><package android:name="org.agentos.audio"/><package android:name="org.taku.vault"/><provider android:authorities="org.taku.vault.open-access"/><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent><intent><action android:name="android.speech.RecognitionService"/></intent></queries>
- <application android:label="Taku System Assistant" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:usesCleartextTraffic="false" android:networkSecurityConfig="@xml/panel_network_security">
+ <application android:label="Taku System Assistant" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:usesCleartextTraffic="false" android:networkSecurityConfig="@xml/panel_network_security">
   <service android:name=".AppBudgetService" android:exported="false"/>
   <receiver android:name=".AppBudgetService$Restore" android:exported="false">
    <intent-filter>
@@ -124,6 +124,7 @@
   </activity>
   <activity android:name=".PanelActivity" android:exported="true" android:theme="@android:style/Theme.NoDisplay" android:taskAffinity="" android:excludeFromRecents="true" android:noHistory="true"/>
   <activity android:name=".DiningRideInputActivity" android:exported="false"
-      android:label="Prepare a ride to dinner" android:windowSoftInputMode="adjustResize"/>
+      android:label="@string/dining_ride_title" android:theme="@style/Theme.Taku.DiningRideForm"
+      android:windowSoftInputMode="adjustResize|stateHidden"/>
  </application>
 </manifest>

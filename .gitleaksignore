@@ -37,3 +37,16 @@ b515282f7f0b0b2a85fa6d3d46cb0ba0ce9f6ef4:image/runtime-assets.lock.json:generic-
 # Live history-steps test: the Bearer value is a made-up curl credential the projection must drop.
 # Test data, not a secret. The following commit splits the literal so later revisions do not match.
 27ffe4e1f082a5c500737e36cbf67103cd8ecc74:system/assistant/tests/native-routing/org/agentos/lab/LiveTaskProgressTest.java:curl-auth-header:88
+# Verified SHA-256 digests of the seven taku_password.xml resources, three Settings UI
+# sources and TakuTokens.kt in the generated setup manifests at f37c05bdd.
+f37c05bddb159c34abd076eac34016254b79d2d7:image/credential-setup/manifest.json:generic-api-key:29
+f37c05bddb159c34abd076eac34016254b79d2d7:image/credential-setup/manifest.json:generic-api-key:31
+f37c05bddb159c34abd076eac34016254b79d2d7:image/credential-setup/manifest.json:generic-api-key:33
+f37c05bddb159c34abd076eac34016254b79d2d7:image/credential-setup/manifest.json:generic-api-key:35
+f37c05bddb159c34abd076eac34016254b79d2d7:image/credential-setup/manifest.json:generic-api-key:37
+f37c05bddb159c34abd076eac34016254b79d2d7:image/credential-setup/manifest.json:generic-api-key:39
+f37c05bddb159c34abd076eac34016254b79d2d7:image/credential-setup/manifest.json:generic-api-key:41
+f37c05bddb159c34abd076eac34016254b79d2d7:image/credential-setup/manifest.json:generic-api-key:43
+f37c05bddb159c34abd076eac34016254b79d2d7:image/credential-setup/manifest.json:generic-api-key:44
+f37c05bddb159c34abd076eac34016254b79d2d7:image/credential-setup/manifest.json:generic-api-key:45
+f37c05bddb159c34abd076eac34016254b79d2d7:image/seedvault-setup/manifest.json:generic-api-key:23

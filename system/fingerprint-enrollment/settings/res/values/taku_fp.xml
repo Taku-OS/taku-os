@@ -1,0 +1,31 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="taku_fp_touch_title">Touch the sensor</string>
+    <string name="taku_fp_touch_body">Place your finger on the sensor.</string>
+    <string name="taku_fp_begin">Touch to begin</string>
+    <string name="taku_fp_lift_title">Lift and touch again</string>
+    <string name="taku_fp_lift_body">Touch the sensor again with a different part of your finger.</string>
+    <string name="taku_fp_adjust_title">Almost there</string>
+    <string name="taku_fp_adjust_body">Move your finger slightly to capture the edges.</string>
+    <string name="taku_fp_count">%1$d of %2$d</string>
+
+    <string name="taku_fp_added_title">Fingerprint added</string>
+    <string name="taku_fp_added_body">You can now unlock your phone with your fingerprint.</string>
+    <string name="taku_fp_ready_body">Your fingerprint is ready.</string>
+
+    <string name="taku_fp_find_title">Find the sensor</string>
+    <string name="taku_fp_find_rear">Look for the fingerprint sensor on the back of your phone.</string>
+    <string name="taku_fp_find_display">The fingerprint sensor is under your phone’s screen.</string>
+    <string name="taku_fp_find_side">Look for the fingerprint sensor on the side of your phone.</string>
+
+    <string name="taku_fp_help_title">Touch the sensor again</string>
+    <string name="taku_fp_help_body">Keep your finger still until the phone finishes reading it.</string>
+    <string name="taku_fp_error_title">Sensor unavailable</string>
+    <string name="taku_fp_error_body">Use your screen lock for now. You can try adding a fingerprint again in Settings.</string>
+
+    <string name="taku_fp_continue">Continue</string>
+    <string name="taku_fp_later">Do it later</string>
+    <string name="taku_fp_another">Add another</string>
+    <string name="taku_fp_retry">Try again</string>
+    <string name="taku_fp_back">Back</string>
+</resources>

@@ -10,7 +10,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.util.Log
-import java.util.concurrent.Executors
 import org.json.JSONObject
 
 class TaskNotificationReceiver : BroadcastReceiver() {
@@ -33,6 +32,19 @@ class TaskNotificationReceiver : BroadcastReceiver() {
                 )
                 return
             }
+            if (intent.action == TaskNotifications.SNOOZE_PROPOSAL) {
+                val taskId = intent.getStringExtra(EXTRA_TASK_ID)?.takeIf(TaskDetails::validTaskId) ?: return
+                val pending = goAsync()
+                // Keep snooze bus IPC off the task-completion queue and bounded to the broadcast lifetime.
+                DISPATCH.dispatchSnooze(
+                    pending::finish,
+                    { remainingTimeoutMs ->
+                        TaskNotifications.snoozeFromNotification(context, taskId, remainingTimeoutMs)
+                    },
+                    { failure -> Log.w("AgentOSNotify", "Cannot snooze proposal $taskId", failure) },
+                )
+                return
+            }
             val id = if (intent.action == TaskNotifications.RECONCILE) null
                 else intent.getStringExtra(EXTRA_TASK_ID)?.takeIf(TaskDetails::validTaskId) ?: return
             // The surface owner and SurfaceClient.connect() must stay on the receiver's main thread.
@@ -43,27 +55,29 @@ class TaskNotificationReceiver : BroadcastReceiver() {
             }
             val pending = goAsync()
             // A bus query must never queue ahead of the broadcast that releases the bus lock.
-            val worker = if (id == null) NOTICE_CHECKS else PANEL_COMPLETIONS
-            worker.execute {
-                try {
-                    if (!screenOwned) {
-                        // Older brokers may wait for this broadcast while holding the bus lock.
-                        // Never call back into that bus during a task-update broadcast.
-                        try {
-                            if (id == null) TaskNotifications.onAlarm(context,
-                                intent.getIntExtra(TaskNotifications.RETRY_ATTEMPT, 0))
-                            else TaskNotifications.reconcile(context, id, refreshBus = false)
-                        }
-                        catch (failure: Exception) { Log.e("AgentOSNotify", "Cannot update task notification", failure) }
+            val work = Runnable {
+                if (!screenOwned) {
+                    // Older brokers may wait for this broadcast while holding the bus lock.
+                    // Never call back into that bus during a task-update broadcast.
+                    try {
+                        if (id == null) TaskNotifications.onAlarm(context,
+                            intent.getIntExtra(TaskNotifications.RETRY_ATTEMPT, 0))
+                        else TaskNotifications.reconcile(context, id, refreshBus = false)
                     }
-                    if (id != null) {
-                        try { MatterRuntime.get(context).taskChanged(id) }
-                        catch (failure: Exception) {
-                            Log.w("PanelCompletion", "Durable completion will retry during recovery", failure)
-                        }
+                    catch (failure: Exception) { Log.e("AgentOSNotify", "Cannot update task notification", failure) }
+                }
+                if (id != null) {
+                    try { MatterRuntime.get(context).taskChanged(id) }
+                    catch (failure: Exception) {
+                        Log.w("PanelCompletion", "Durable completion will retry during recovery", failure)
                     }
-                } finally { pending.finish() }
+                }
             }
+            val onError = TaskNotificationDispatch.ErrorHandler { failure ->
+                Log.e("AgentOSNotify", "Cannot update task notification", failure)
+            }
+            if (id == null) DISPATCH.dispatchNoticeCheck(pending::finish, work, onError)
+            else DISPATCH.dispatchTaskUpdate(pending::finish, work, onError)
         } catch (failure: Exception) {
             Log.e("AgentOSNotify", "Cannot update task notification", failure)
         }
@@ -71,8 +85,7 @@ class TaskNotificationReceiver : BroadcastReceiver() {
 
     companion object {
         const val EXTRA_TASK_ID = "task_id"
-        private val NOTICE_CHECKS = Executors.newSingleThreadExecutor()
-        private val PANEL_COMPLETIONS = Executors.newSingleThreadExecutor()
+        private val DISPATCH = TaskNotificationDispatch.createDefault()
 
         @JvmStatic
         fun showMediaCompletion(context: Context, uri: Uri, galleryPath: String): Boolean {
@@ -82,7 +95,8 @@ class TaskNotificationReceiver : BroadcastReceiver() {
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             val link = PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE)
             manager.notify("media-delivery-${uri.lastPathSegment}", 1, Notification.Builder(context, "codex_tasks")
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setSmallIcon(R.drawable.ic_stat_taku)
+                .setColor(context.getColor(R.color.taku_brand))
                 .setContentTitle("Video saved to gallery")
                 .setContentText(galleryPath)
                 .setContentIntent(link).setOnlyAlertOnce(true).setAutoCancel(true).build())
@@ -106,7 +120,8 @@ class TaskNotificationReceiver : BroadcastReceiver() {
                 PendingIntent.getActivity(context, 44, open, PendingIntent.FLAG_IMMUTABLE)
             } else null
             val builder = Notification.Builder(context, "shortcut_results")
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setSmallIcon(R.drawable.ic_stat_taku)
+                .setColor(context.getColor(R.color.taku_brand))
                 .setContentTitle(title)
                 .setContentText(body)
                 .setStyle(Notification.BigTextStyle().bigText(body))
@@ -149,7 +164,8 @@ class TaskNotificationReceiver : BroadcastReceiver() {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             val link = PendingIntent.getActivity(context, 1, open, PendingIntent.FLAG_IMMUTABLE)
             val notice = Notification.Builder(context, "codex_tasks")
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setSmallIcon(R.drawable.ic_stat_taku)
+                .setColor(context.getColor(R.color.taku_brand))
                 .setContentTitle(context.getString(R.string.workspace_revocation_title))
                 .setContentText(message)
                 .setStyle(Notification.BigTextStyle().bigText(message))

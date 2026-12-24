@@ -26,6 +26,14 @@ final class ScreenScreenshotWindow {
         return plan(body, keep).toByteArray();
     }
 
+    /** Reuse the bounded parser and splice writer without changing tool payloads or nested model fields. */
+    static Rewrite withModel(byte[] body, String model) {
+        Node field = new Parser(body).parse().get("model");
+        if (field == null || body[field.start] != '"') throw invalid();
+        String quoted = "\"" + model.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+        return new Rewrite(body, List.of(new Span(field.start, field.end)), quoted.getBytes(StandardCharsets.UTF_8));
+    }
+
     static Rewrite plan(byte[] body, int keep) {
         Rewrite unchanged = new Rewrite(body, List.of(), new byte[0]);
         if (body.length > MAX_BYTES || keep < 1 || keep > 100) return unchanged;

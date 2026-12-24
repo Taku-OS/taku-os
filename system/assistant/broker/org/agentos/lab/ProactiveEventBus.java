@@ -13,6 +13,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.LongFunction;
 import java.util.function.LongSupplier;
 import org.json.JSONArray;
@@ -193,6 +194,88 @@ final class ProactiveEventBus {
         return value;
     }
 
+    /** A LIVE invitation is a user-granted local choice, not an agent job. No image or room text enters this store. */
+    static final long LIVE_TTL_MS = 60_000, LIVE_COOLDOWN_MS = 60_000;
+
+    private static JSONObject liveBinding(JSONObject data) throws Exception {
+        JSONObject bindings = data.getJSONObject("bindings");
+        for (Iterator<String> ids = bindings.keys(); ids.hasNext(); ) {
+            JSONObject binding = bindings.getJSONObject(ids.next());
+            if (ProactiveEventSources.LIVE_TRYON.equals(binding.optString("source"))) return binding;
+        }
+        return null;
+    }
+
+    private boolean liveAllowed(JSONObject binding, long now) throws Exception {
+        return binding != null && binding.optBoolean("enabled") && "user".equals(binding.optString("createdBy"))
+                && "proposal".equals(binding.optString("authorization")) && "readOnly".equals(binding.optString("permissionMode"))
+                && "immediate".equals(binding.optString("cadence")) && ANY_KEY.equals(binding.optString("matchKey"))
+                && outsideDoNotDisturb(binding.optJSONObject("doNotDisturb"), now) == now;
+    }
+
+    synchronized JSONObject liveInvitationStatus() throws Exception {
+        long now = clock.getAsLong();
+        JSONObject binding = liveBinding(state);
+        boolean allowed = liveAllowed(binding, now);
+        long last = state.optLong("liveInvitationAt", -1);
+        boolean cooling = last >= 0 && (now < last || now - last < LIVE_COOLDOWN_MS);
+        return new JSONObject().put("allowed", allowed).put("eligible", allowed && !cooling)
+                .put("bindingId", binding == null ? "" : binding.getString("id"))
+                .put("revision", binding == null ? 0 : binding.getLong("revision"))
+                .put("cooldownMs", LIVE_COOLDOWN_MS).put("ttlMs", LIVE_TTL_MS)
+                .put("code", allowed ? "ready" : binding != null && binding.optBoolean("enabled") ? "quiet_hours" : "not_authorized");
+    }
+
+    synchronized JSONObject publishLiveInvitation(String producer, JSONObject fields) throws Exception {
+        if (!ProactiveEventSources.SHOPPING_APP.equals(producer)) throw new SecurityException("EVENT_PRODUCER_NOT_AUTHORIZED");
+        String id = fields.optString("eventId");
+        Object revision = fields.opt("pageRevision");
+        if (!id.matches("shopping-[a-f0-9-]{36}") || !(revision instanceof Number)
+                || ((Number) revision).doubleValue() != ((Number) revision).intValue() || ((Number) revision).intValue() < 0)
+            throw new IllegalArgumentException("EVENT_FIELD_INVALID");
+        if (state.getJSONObject("dedupe").has(ProactiveEventSources.LIVE_TRYON + "\n*\n" + id))
+            throw new IllegalStateException("EVENT_LIVE_INVITATION_DUPLICATE");
+        if (!liveInvitationStatus().getBoolean("eligible")) throw new IllegalStateException("EVENT_LIVE_INVITATION_BLOCKED");
+        return change(next -> {
+            long now = clock.getAsLong();
+            JSONObject binding = liveBinding(next);
+            String eventId = "evt_" + seq(next);
+            JSONObject invitation = new JSONObject().put("eventId", id).put("pageRevision", revision)
+                    .put("bindingId", binding.getString("id")).put("revision", binding.getLong("revision"))
+                    .put("token", UUID.randomUUID().toString()).put("expiresAt", now + LIVE_TTL_MS);
+            next.put("liveInvitation", invitation).put("liveInvitationAt", now);
+            next.getJSONObject("dedupe").put(ProactiveEventSources.LIVE_TRYON + "\n*\n" + id,
+                    new JSONObject().put("eventId", eventId).put("at", now));
+            next.getJSONArray("events").put(new JSONObject().put("id", eventId).put("source", ProactiveEventSources.LIVE_TRYON)
+                    .put("matchKey", "*").put("dedupeKey", id).put("receivedAt", now)
+                    .put("producer", new JSONObject().put("kind", Producer.FIRST_PARTY).put("id", producer).put("threadId", ""))
+                    .put("payload", new JSONObject().put("eventId", id).put("pageRevision", revision)));
+            // A settled delivery is visible to Agent diagnostics; flushDue never turns it into model work.
+            next.getJSONArray("deliveries").put(new JSONObject().put("id", seq(next)).put("eventId", eventId)
+                    .put("bindingId", binding.getString("id")).put("threadId", binding.getString("threadId"))
+                    .put("state", "surfaced").put("createdAt", now).put("settledAt", now).put("taskId", "").put("token", ""));
+            return new JSONObject(invitation.toString());
+        });
+    }
+
+    synchronized JSONObject answerLiveInvitation(JSONObject fields) throws Exception {
+        String action = fields.optString("actionId");
+        if (!Set.of("accept", "cancel").contains(action)) throw new IllegalArgumentException("EVENT_FIELD_INVALID");
+        JSONObject current = state.optJSONObject("liveInvitation"), binding = liveBinding(state);
+        long now = clock.getAsLong();
+        if (current == null || !current.getString("token").equals(fields.optString("token"))
+                || current.getLong("expiresAt") <= now || !liveAllowed(binding, now)
+                || !binding.getString("id").equals(current.getString("bindingId"))
+                || binding.getLong("revision") != current.getLong("revision"))
+            throw new IllegalStateException("EVENT_LIVE_INVITATION_EXPIRED");
+        return change(next -> {
+            next.remove("liveInvitation");
+            return new JSONObject().put("promptType", "choice").put("actionId", action)
+                    .put("records", new JSONArray().put(new JSONObject().put("id", current.getString("eventId"))
+                            .put("pageRevision", current.getInt("pageRevision"))));
+        });
+    }
+
     // ---------------------------------------------------------------- bindings
 
     private static JSONObject owned(JSONObject next, Caller caller, String id) throws Exception {
@@ -252,10 +335,18 @@ final class ProactiveEventBus {
             }
             if (!Set.of("preauthorized", "proposal").contains(authorization)) throw new IllegalArgumentException("EVENT_AUTHORIZATION_INVALID");
             if (!PERMISSION_MODES.contains(permission)) throw new IllegalArgumentException("EVENT_PERMISSION_MODE_INVALID");
+            if (ProactiveEventSources.LIVE_TRYON.equals(source)) {
+                if (!"immediate".equals(cadence) || !"proposal".equals(authorization) || !"readOnly".equals(permission)
+                        || !ANY_KEY.equals(key)) throw new IllegalArgumentException("EVENT_LIVE_INVITATION_POLICY");
+                JSONObject existing = liveBinding(next);
+                if (existing != null && !existing.getString("id").equals(id)) throw new IllegalStateException("EVENT_LIVE_INVITATION_EXISTS");
+            }
             JSONObject base = before == null ? new JSONObject() : before;
             long debounce = ranged(spec, "debounceMs", base.optLong("debounceMs"), 1, MAX_DEBOUNCE_MS);
             long batch = ranged(spec, "batchWindowMs", base.optLong("batchWindowMs"), MIN_BATCH_MS, MAX_BATCH_MS);
             long quiet = ranged(spec, "quietWindowMs", base.optLong("quietWindowMs"), MIN_QUIET_MS, MAX_QUIET_MS);
+            if (ProactiveEventSources.LIVE_TRYON.equals(source) && (debounce != 0 || batch != 0 || quiet != 0))
+                throw new IllegalArgumentException("EVENT_LIVE_INVITATION_POLICY");
             if ("batch".equals(cadence) && batch == 0 && quiet == 0) batch = 60_000;
             JSONObject binding = new JSONObject().put("id", id).put("threadId", threadId).put("source", source).put("matchKey", key)
                     .put("cadence", cadence).put("debounceMs", "immediate".equals(cadence) ? debounce : 0)
@@ -310,6 +401,9 @@ final class ProactiveEventBus {
             if (!Set.of("preauthorized", "proposal").contains(authorization)) throw new IllegalArgumentException("EVENT_AUTHORIZATION_INVALID");
             String permission = permissionMode == null || permissionMode.isEmpty() ? binding.getString("permissionMode") : permissionMode;
             if (!PERMISSION_MODES.contains(permission)) throw new IllegalArgumentException("EVENT_PERMISSION_MODE_INVALID");
+            if (ProactiveEventSources.LIVE_TRYON.equals(binding.optString("source"))
+                    && (!"proposal".equals(authorization) || !"readOnly".equals(permission)))
+                throw new IllegalArgumentException("EVENT_LIVE_INVITATION_POLICY");
             binding.put("authorization", authorization).put("permissionMode", permission).put("revision", binding.getLong("revision") + 1)
                     .put("updatedAt", clock.getAsLong());
             return new JSONObject(binding.toString());
@@ -380,6 +474,8 @@ final class ProactiveEventBus {
         boolean firstParty = producer.kind().equals(Producer.FIRST_PARTY);
         if (ProactiveEventSources.firstParty(source) && !firstParty) throw new IllegalArgumentException("EVENT_SOURCE_RESERVED");
         if (firstParty && !ProactiveEventSources.allowed(producer.id(), source)) throw new SecurityException("EVENT_PRODUCER_NOT_AUTHORIZED");
+        // LIVE invitations must use the bounded, expiring local-choice path, never a conversation wake.
+        if (ProactiveEventSources.LIVE_TRYON.equals(source)) throw new IllegalArgumentException("EVENT_LIVE_INVITATION_POLICY");
         String key = matchKey(rawKey, false), dedupe = dedupeKey(rawDedupe);
         Object payload = payload(rawPayload);
         long now = clock.getAsLong();
@@ -1082,7 +1178,7 @@ final class ProactiveEventBus {
         }
         JSONArray wakes = state.getJSONArray("wakes");
         for (int i = 0; i < wakes.length(); i++) if (wakes.getJSONObject(i).getString("state").equals("snoozed")) snoozed++;
-        return new JSONObject().put("schema", "taku.events.status/1").put("bindings", state.getJSONObject("bindings").length())
+        return new JSONObject().put("schema", "taku.events.status/1").put("liveTryOn", liveInvitationStatus()).put("bindings", state.getJSONObject("bindings").length())
                 .put("events", state.getJSONArray("events").length()).put("pendingDeliveries", pending).put("bufferedDeliveries", buffered)
                 .put("openProposals", proposals(Caller.user()).length()).put("snoozedProposals", snoozed)
                 .put("limits", new JSONObject().put("bindingsPerConversation", MAX_BINDINGS_PER_THREAD).put("bindings", MAX_BINDINGS)

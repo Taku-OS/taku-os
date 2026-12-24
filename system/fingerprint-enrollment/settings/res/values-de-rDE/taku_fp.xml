@@ -1,0 +1,31 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="taku_fp_touch_title">Sensor berühren</string>
+    <string name="taku_fp_touch_body">Lege deinen Finger auf den Sensor.</string>
+    <string name="taku_fp_begin">Zum Starten berühren</string>
+    <string name="taku_fp_lift_title">Finger anheben und erneut auflegen</string>
+    <string name="taku_fp_lift_body">Berühre den Sensor erneut mit einer anderen Stelle deines Fingers.</string>
+    <string name="taku_fp_adjust_title">Fast geschafft</string>
+    <string name="taku_fp_adjust_body">Bewege deinen Finger leicht, um die Ränder des Fingerabdrucks zu erfassen.</string>
+    <string name="taku_fp_count">%1$d von %2$d</string>
+
+    <string name="taku_fp_added_title">Fingerabdruck hinzugefügt</string>
+    <string name="taku_fp_added_body">Du kannst dein Smartphone jetzt mit deinem Fingerabdruck entsperren.</string>
+    <string name="taku_fp_ready_body">Dein Fingerabdruck ist einsatzbereit.</string>
+
+    <string name="taku_fp_find_title">Sensor finden</string>
+    <string name="taku_fp_find_rear">Suche den Fingerabdrucksensor auf der Rückseite deines Smartphones.</string>
+    <string name="taku_fp_find_display">Der Fingerabdrucksensor befindet sich unter dem Display.</string>
+    <string name="taku_fp_find_side">Suche den Fingerabdrucksensor an der Seite deines Smartphones.</string>
+
+    <string name="taku_fp_help_title">Sensor erneut berühren</string>
+    <string name="taku_fp_help_body">Halte deinen Finger still, bis das Smartphone den Fingerabdruck erfasst hat.</string>
+    <string name="taku_fp_error_title">Sensor nicht verfügbar</string>
+    <string name="taku_fp_error_body">Verwende vorerst die Displaysperre. In den Einstellungen kannst du später erneut versuchen, einen Fingerabdruck hinzuzufügen.</string>
+
+    <string name="taku_fp_continue">Weiter</string>
+    <string name="taku_fp_later">Später</string>
+    <string name="taku_fp_another">Weiteren hinzufügen</string>
+    <string name="taku_fp_retry">Erneut versuchen</string>
+    <string name="taku_fp_back">Zurück</string>
+</resources>

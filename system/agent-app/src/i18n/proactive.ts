@@ -28,8 +28,17 @@ const en = {
   quietFrom: 'From', quietTo: 'To', quietEarlier: 'Earlier', quietLater: 'Later', quietZone: 'Time zone {zone}.',
 
   'source.notification': 'Notifications', 'source.location_arrival': 'Arrivals', 'source.calendar': 'Calendar',
+  'source.live_tryon': 'LIVE try-on',
+  'body.live_tryon': 'Show outfit invitations while you watch TikTok LIVE. Quiet hours apply; at most one invitation per minute.',
+  'receives.live_tryon': 'The event bus receives only an invitation ID and page revision, never screenshots, video or room text.',
+  'needs.live_tryon': 'Needs Live Try-On Suggestions enabled with accessibility access and notifications allowed.',
+  'grant.live_tryon': 'Allow LIVE try-on invitations?',
+  'match.live_tryon': 'LIVE outfit invitations',
+  liveChoiceFact: 'Always asks on the invitation',
+  liveGrantTail: 'Each invitation lasts 60 seconds. Only tapping Try on starts preparation and opens the billed cloud camera session. Image recognition has its own separate consent.',
+  liveChoiceHint: 'Try on / Not now · 60-second expiry · Swipe to cancel. At most one invitation per minute. Quiet-hour invitations are skipped. This grant never starts a model task or authorizes a purchase.',
   'source.subagent': 'Finished tasks', 'source.memory_nudge': 'Memory nudges', 'source.cron': 'Schedules', 'source.thread': 'Conversation events',
-  'source.timer': 'Timed waits',
+  'source.timer': 'Timed waits', 'source.connector': 'Connected apps',
   'body.notification': 'Other apps’ notifications as they arrive.', 'body.location_arrival': 'Arrival at a place Taku watches for you.',
   'body.calendar': 'Meetings, 15 minutes before they start.', 'body.subagent': 'A task in another conversation ends.',
   'body.memory_nudge': 'Due reminders from Taku Memory and hints you accepted.', 'body.cron': 'Wake Taku at times you set.',
@@ -40,6 +49,7 @@ const en = {
   'receives.subagent': 'Taku receives the task’s outcome and a short summary of its result.',
   'receives.memory_nudge': 'Taku receives the reminder’s title and summary.',
   'receives.cron': 'Taku receives the time it was scheduled for, and the note you wrote.',
+  'receives.connector': 'Taku receives what the connected app reports with each event, such as who wrote and the subject. Taku tries to leave out one-time codes and other sensitive content, but this is best effort.',
   'receives.other': 'Taku receives what the producer sends with each event.',
   'needs.notification': 'Needs notification access for Taku Memory.', 'needs.location_arrival': 'Only places the Agent set a watch for.',
   'needs.memory_nudge': 'Needs Taku Memory switched on.',
@@ -114,8 +124,17 @@ const zh: Record<ProactiveTextKey, string> = {
   quietFrom: '开始', quietTo: '结束', quietEarlier: '提前', quietLater: '延后', quietZone: '时区 {zone}。',
 
   'source.notification': '通知', 'source.location_arrival': '位置到达', 'source.calendar': '日程',
+  'source.live_tryon': '直播试穿',
+  'body.live_tryon': '观看 TikTok 直播时显示穿搭邀请。遵守静默时段，每分钟最多一次。',
+  'receives.live_tryon': '事件总线仅接收邀请编号和页面版本，不接收截图、视频或直播间文字。',
+  'needs.live_tryon': '需要开启直播试穿建议、无障碍访问和通知权限。',
+  'grant.live_tryon': '允许直播试穿邀请？',
+  'match.live_tryon': '直播穿搭邀请',
+  liveChoiceFact: '每次邀请均需确认',
+  liveGrantTail: '每次邀请有效期 60 秒。只有点击「试穿」才会开始准备并打开按用量计费的云端摄像头会话。图像识别需要另行授权。',
+  liveChoiceHint: '试穿 / 暂不 · 60 秒后失效 · 滑动取消。每分钟最多一次，静默时段的邀请直接跳过。此授权不会启动模型任务或授权购买。',
   'source.subagent': '任务完成', 'source.memory_nudge': 'Memory 轻推', 'source.cron': '定时任务', 'source.thread': '对话事件',
-  'source.timer': '定时等待',
+  'source.timer': '定时等待', 'source.connector': '已连接的应用',
   'body.notification': '其他应用发来的通知。', 'body.location_arrival': '到达 Taku 为你关注的地点。',
   'body.calendar': '会议开始前 15 分钟。', 'body.subagent': '其他对话里的任务结束时。',
   'body.memory_nudge': 'Taku Memory 的到期提醒和你接受的提示。', 'body.cron': '在你设定的时间唤醒 Taku。',
@@ -126,6 +145,7 @@ const zh: Record<ProactiveTextKey, string> = {
   'receives.subagent': 'Taku 会收到任务的结果状态与结果摘要。',
   'receives.memory_nudge': 'Taku 会收到提醒的标题与摘要。',
   'receives.cron': 'Taku 会收到计划的触发时间，以及你写下的说明。',
+  'receives.connector': 'Taku 会收到已连接应用随每个事件报告的内容，例如发件人与主题。Taku 会尽量排除一次性验证码等敏感内容，但无法保证完全准确。',
   'receives.other': 'Taku 会收到发送方随每个事件附带的内容。',
   'needs.notification': '需要先为 Taku Memory 开启通知使用权。', 'needs.location_arrival': '仅限 Agent 设置了关注的地点。',
   'needs.memory_nudge': '需要先开启 Taku Memory。',
@@ -254,6 +274,7 @@ export function proactiveTextFor(language: Language): ProactiveText {
       case 'task': return digest.summary || taskTitle(digest.status);
       case 'memory': return digest.title || digest.summary || t('memoryNudge');
       case 'hint': return [t('acceptedHint'), digest.app].filter(Boolean).join(' · ');
+      case 'connector': return [digest.app, digest.title || digest.text].filter(Boolean).join(' · ');
       case 'schedule': return t('scheduledRun');
       case 'wait': return t('waitTimedOut');
       case 'thread': return [digest.topic, ...digest.facts].join(' · ');
@@ -292,6 +313,8 @@ export function proactiveTextFor(language: Language): ProactiveText {
         return {title: digest.title || t('memoryNudge'), lines: digest.summary ? [digest.summary] : [], facts: []};
       case 'hint':
         return {title: t('acceptedHint'), lines: [], facts: [digest.app].filter(Boolean)};
+      case 'connector':
+        return {title: digest.title || digest.app, lines: digest.text ? [digest.text] : [], facts: [digest.title ? digest.app : '', digest.from].filter(Boolean)};
       case 'schedule': {
         const at = Date.parse(digest.scheduledFor);
         return {title: binding.label || t('scheduledRun'), lines: binding.instructions ? [clip(binding.instructions, 240)] : [],

@@ -76,6 +76,18 @@ def verify(old_root, new_root, source_root, results):
         if digest(new_root / item['path']) != item['sha256']:
             raise ValueError('New immutable snapshot differs: ' + item['path'])
     verify_camera_checkpoint(previous, current, new_root, source_root)
+    # A first install can patch stock Settings. Once installed, don't strand
+    # deleted hooks or assets by swapping snapshots under a patched checkout.
+    for layer, label in [('fingerprint-enrollment', 'fingerprint'), ('credential-setup', 'credential')]:
+        manifest = f'image/{layer}/manifest.json'
+        if manifest in previous and previous[manifest] != current.get(manifest):
+            raise ValueError(f'Changed Settings {label} integration requires a cold build')
+    seedvault = 'image/seedvault-setup/manifest.json'
+    if seedvault in previous and previous[seedvault] != current.get(seedvault):
+        raise ValueError('Changed Seedvault integration requires a cold build')
+    emergency = 'image/emergency-dialer/manifest.json'
+    if emergency in previous and previous[emergency] != current.get(emergency):
+        raise ValueError('Changed TeleService emergency dialer integration requires a cold build')
     for name in ['resolved-manifest.xml', 'resolved-kernel-manifest.xml', 'kernel-artifacts.json']:
         if not (results / name).is_file():
             raise ValueError('Missing source/kernel checkpoint: ' + name)

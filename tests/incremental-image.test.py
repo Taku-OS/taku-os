@@ -114,6 +114,34 @@ class Checkpoint(unittest.TestCase):
                 destination.write_bytes(overlays[source.relative_to(ROOT)])
         return framework / adapter['DESTINATION'], patch_path
 
+    def test_fingerprint_layer_can_be_added_and_reused_but_not_removed_or_changed_in_place(self):
+        self.check_settings_layer('fingerprint-enrollment', 'fingerprint')
+
+    def test_credential_layer_requires_cold_build_on_change_or_removal(self):
+        self.check_settings_layer('credential-setup', 'credential')
+
+    def test_seedvault_layer_requires_cold_build_on_change_or_removal(self):
+        self.check_settings_layer('seedvault-setup', 'Seedvault')
+
+    def test_emergency_dialer_requires_cold_build_on_change_or_removal(self):
+        self.check_settings_layer('emergency-dialer', 'TeleService emergency dialer')
+
+    def check_settings_layer(self, layer, label):
+        name = f'image/{layer}/manifest.json'
+        self.record(self.new, name, b'first integration')
+        self.verify()
+        self.record(self.old, name, b'first integration')
+        self.verify()
+        self.record(self.new, name, b'changed integration')
+        with self.assertRaisesRegex(ValueError, label + ' integration requires a cold build'):
+            self.verify()
+        index = self.new / 'input-manifest.json'
+        manifest = json.loads(index.read_text())
+        manifest['files'] = [item for item in manifest['files'] if item['path'] != name]
+        index.write_text(json.dumps(manifest))
+        with self.assertRaisesRegex(ValueError, label + ' integration requires a cold build'):
+            self.verify()
+
     def test_taku_source_update_preserves_checkpoint(self):
         result = self.verify()
         self.assertTrue(result['compileCachePreserved'])

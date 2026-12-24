@@ -22,6 +22,8 @@ DOWNLOADS = ADAPTER / 'downloads'
 ROM = DOWNLOADS / 'rom'
 PACKAGE_FILES = ('package.json', 'package-lock.json')
 PREPARE = ADAPTER / 'prepare-rom.py'
+OPENCODE = Path('adapters/opencode-runtime')
+OPENCODE_FILES = ('opencode', 'THIRD_PARTY_NOTICES.md')
 GZIP_COMPRESSLEVEL = 6
 DEDUP_ROOT_REL = 'node_modules/.taku-dedup'
 # Explicit allowlist of zero-dependency pure-JS leaf packages eligible for
@@ -75,7 +77,8 @@ def native_inputs(root):
 
 def input_digest(root, assets):
     inputs = {item['path']: (item['sha256'], item['url']) for item in assets}
-    inputs.update({str(path): sha256(root / path) for path in (PREPARE, *(ADAPTER / name for name in PACKAGE_FILES))})
+    sources = [PREPARE, *(ADAPTER / name for name in PACKAGE_FILES), *(OPENCODE / name for name in OPENCODE_FILES)]
+    inputs.update({str(path): sha256(root / path) for path in sources})
     return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
 
 
@@ -533,7 +536,7 @@ def write_downloads(output, assets):
     # Only derived resources go to R2. The CLI stays at the vendor's locked URL.
     upstream = next(item for item in assets if Path(item['path']).name == 'claude-bin')
     rows = []
-    for name in ('node', 'modules.tar.gz', 'claude'):
+    for name in ('node', 'modules.tar.gz', 'claude', 'opencode'):
         path = output / name
         digest = sha256(path)
         size = path.stat().st_size
@@ -569,6 +572,10 @@ def build_stage(root, assets):
             shutil.rmtree(duplicate)
         size_report = stage_nodes(work, output)
         shutil.copyfile(native['claude'], output / 'claude')
+        # verified-run passes the original ELF to the ROM's musl loader by fd.
+        extract_member(native['opencode'], 'opencode', output / 'opencode')
+        shutil.copyfile(root / OPENCODE / 'opencode', output / 'opencode-acp')
+        shutil.copyfile(root / OPENCODE / 'THIRD_PARTY_NOTICES.md', output / 'OPENCODE-NOTICES')
         node = native['node']
         node_prefix = node.name.removesuffix('.tar.xz')
         extract_member(node, node_prefix + '/bin/node', output / 'node')
@@ -576,11 +583,11 @@ def build_stage(root, assets):
         extract_member(native['musl'], 'lib/ld-musl-aarch64.so.1', output / 'ld-musl-aarch64.so.1')
         extract_member(native['libgcc'], 'usr/lib/libgcc_s.so.1', output / 'libgcc_s.so.1')
         extract_member(native['libstdc++'], 'usr/lib/libstdc++.so.6.0.34', output / 'libstdc++.so.6')
-        for binary in ('claude', 'node', 'ld-musl-aarch64.so.1', 'libgcc_s.so.1', 'libstdc++.so.6'):
+        for binary in ('claude', 'opencode', 'node', 'ld-musl-aarch64.so.1', 'libgcc_s.so.1', 'libstdc++.so.6'):
             if elf_machine(output / binary) != 183:
                 raise ValueError(f'Expected an ARM64 ELF: {binary}')
         set_node_interpreter(output / 'node')
-        for binary in ('claude', 'node', 'ld-musl-aarch64.so.1'):
+        for binary in ('claude', 'opencode', 'node', 'ld-musl-aarch64.so.1'):
             (output / binary).chmod(0o755)
         module_digest = sha256(output / 'modules.tar.gz')
         (output / 'modules.sha256').write_text(module_digest + '\n')

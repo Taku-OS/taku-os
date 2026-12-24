@@ -1,0 +1,12 @@
+diff --git a/src/com/android/phone/EmergencyDialer.java b/src/com/android/phone/EmergencyDialer.java
+--- a/src/com/android/phone/EmergencyDialer.java
++++ b/src/com/android/phone/EmergencyDialer.java
+@@ -378,6 +378,8 @@
+ 
+         if (mShortcutViewConfig.isEnabled()) {
+             setupEmergencyShortcutsView();
++        } else {
++            TakuEmergencyStyle.apply(this, DIALER_KEYS);
+         }
+     }
+ 

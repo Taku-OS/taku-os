@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="taku_pattern_size">Dimensioni griglia</string>
+    <string name="taku_pattern_size_hint">Scegli una griglia. Usa almeno quattro punti per la sequenza.</string>
+    <string name="taku_pattern_choose">Scegli una sequenza</string>
+    <string name="taku_pattern_grid_hint">Collega almeno quattro punti sulla griglia %1$d × %1$d.</string>
+    <string name="taku_pattern_drawing">Continua a disegnare</string>
+    <string name="taku_pattern_draw_hint">Collega almeno quattro punti diversi.</string>
+    <string name="taku_pattern_short">Sequenza troppo breve</string>
+    <string name="taku_pattern_short_hint">Usa almeno quattro punti. Solleva il dito e riprova.</string>
+    <string name="taku_pattern_recorded">Sequenza registrata</string>
+    <string name="taku_pattern_recorded_hint">Ricorda questa sequenza. Ti servirà per sbloccare il telefono.</string>
+    <string name="taku_pattern_confirm_title">Conferma la sequenza</string>
+    <string name="taku_pattern_confirm_hint">Disegna di nuovo la stessa sequenza.</string>
+    <string name="taku_pattern_mismatch">Le sequenze non coincidono</string>
+    <string name="taku_pattern_mismatch_hint">Prova a disegnare di nuovo la sequenza.</string>
+    <string name="taku_pattern_retry">Riprova</string>
+    <string name="taku_pattern_continue">Continua</string>
+    <string name="taku_pattern_confirm">Conferma</string>
+</resources>

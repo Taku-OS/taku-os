@@ -1,0 +1,44 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="security_data">Apps y datos</string>
+    <string name="security_restore_hint">Restablece una copia de seguridad de Seedvault o configura el teléfono como nuevo.</string>
+    <string name="security_restore">Restablecer copia de seguridad</string>
+    <string name="security_new">Configurar como nuevo</string>
+    <string name="security_restore_unavailable">No se puede restablecer una copia de Seedvault en este teléfono. Puedes configurarlo como nuevo.</string>
+    <string name="security_restore_return">Saliste de Seedvault. Vuelve a intentarlo o continúa sin restablecer la copia de seguridad.</string>
+
+    <string name="security_protect">Protege tu teléfono</string>
+    <string name="security_lock_hint">Elige un bloqueo de pantalla. Android te pedirá que lo ingreses y lo confirmes.</string>
+    <string name="security_pin">PIN</string>
+    <string name="security_pin_hint">Cuatro dígitos o más</string>
+    <string name="security_pattern">Patrón</string>
+    <string name="security_pattern_hint">Une al menos cuatro puntos</string>
+    <string name="security_password">Contraseña</string>
+    <string name="security_password_hint">Letras y números</string>
+    <string name="security_later">Configurar más tarde</string>
+    <string name="security_skip_lock">¿Omitir el bloqueo de pantalla?</string>
+    <string name="security_skip_warning">Cualquiera podrá acceder a tu teléfono. Para desbloquearlo con la cara o la huella digital, necesitas un bloqueo de pantalla.</string>
+    <string name="security_lock_unavailable">No se pudo abrir la configuración de bloqueo de pantalla. Inténtalo más tarde.</string>
+    <string name="security_lock_incomplete">No se configuró el bloqueo de pantalla. Elige uno para volver a intentarlo.</string>
+    <string name="security_locked">Bloqueo de pantalla configurado</string>
+    <string name="security_locked_hint">Usa el bloqueo de pantalla actual para desbloquear este teléfono.</string>
+    <string name="security_lock_required">Tu administrador exige un bloqueo de pantalla.</string>
+    <string name="security_no_biometrics">Se configuró el bloqueo de pantalla. El desbloqueo biométrico no está disponible.</string>
+
+    <string name="security_fingerprint">Desbloqueo con huella digital</string>
+    <string name="security_face">Desbloqueo facial</string>
+    <string name="security_biometric">Desbloqueo biométrico</string>
+    <string name="security_enrollment_hint">Confirma el bloqueo de pantalla y sigue las instrucciones en la configuración de Android.</string>
+    <string name="security_fingerprint_local">Tu huella digital se guarda solo en este dispositivo.</string>
+    <string name="security_fingerprint_privacy">Alguien con una huella que coincida podría desbloquear tu teléfono. Puedes borrar las huellas en Configuración.</string>
+    <string name="security_biometric_privacy">Tus datos biométricos se guardan solo en este dispositivo. Alguien con rasgos similares podría desbloquearlo. Puedes borrar estos datos en Configuración.</string>
+    <string name="security_agree">Acepto</string>
+    <string name="security_no_thanks">No, gracias</string>
+    <string name="security_fingerprint_added">Huella digital agregada</string>
+    <string name="security_face_added">Rostro agregado</string>
+    <string name="security_biometric_ready">Desbloqueo biométrico listo</string>
+    <string name="security_ready_hint">Puedes cambiar las opciones de desbloqueo en Configuración.</string>
+    <string name="security_another">Agregar otra huella</string>
+    <string name="security_enrollment_unavailable">La configuración biométrica no está disponible. Puedes volver a intentarlo más tarde en Configuración.</string>
+    <string name="security_enrollment_incomplete">No se pudo confirmar el registro. Vuelve a intentarlo o usa el bloqueo de pantalla.</string>
+</resources>

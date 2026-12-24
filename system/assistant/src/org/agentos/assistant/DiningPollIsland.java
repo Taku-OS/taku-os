@@ -112,7 +112,8 @@ final class DiningPollIsland {
         JSONObject expanded = payload.getJSONObject("expanded");
         Notification.Builder notification =
                 new Notification.Builder(context, CHANNEL)
-                        .setSmallIcon(android.R.drawable.ic_dialog_info)
+                        .setSmallIcon(R.drawable.ic_stat_taku)
+                        .setColor(context.getColor(R.color.taku_brand))
                         .setContentTitle(expanded.getString("title"))
                         .setContentText(expanded.getString("body"))
                         .setCategory(Notification.CATEGORY_SERVICE)

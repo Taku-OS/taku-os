@@ -61,7 +61,7 @@ import {stepText} from '../chat/taskStep';
 import {TaskCard, TaskDoneCard} from '../chat/TaskCard';
 import {ProposalCard} from '../chat/ProposalCard';
 import {EventWakeMarker} from '../chat/EventWakeMarker';
-import {isMainConversation, partitionThreads} from '../model/singleChat';
+import {isMainConversation, partitionThreads, threadOf, type SettleTaskThread} from '../model/singleChat';
 import {DRAWER_TASKS, STRIP_TASKS, pinnedTasks, taskCards, taskQuote, type TaskState} from '../model/taskStatus';
 import {useTaskStatuses} from '../hooks/useTaskStatuses';
 import {useProactiveProposals} from '../hooks/useProactiveProposals';
@@ -133,15 +133,18 @@ export interface AgentChatScreenProps {
   onDictationDraftChange: (value: string, expected: {threadId: string; revision: string; text: string}) => Promise<boolean>;
   onSend: () => void;
   onStop: () => void;
-  onSelectThread: (id: string) => void;
+  onSelectThread: (id: string, page?: string) => void;
   primaryThreadId?: string;
   isMainChat?: boolean;
   onSelectMainChat?: () => void;
   /** TAKU carries on in a new conversation, taking the given unsent request along as a draft. */
   onStartMainAfresh?: (carry?: string, taskId?: string) => void;
-  creatingTask: boolean;
-  taskCreationFailed: boolean;
-  onCreateTaskThread: (onCreated: () => void) => void;
+  /** Opens the New task page at once; its thread is created with its first message. */
+  onNewTask: () => void;
+  /** Follow a newly bound call only while the chat still owns the route. */
+  onLiveThread: (id: string, isLatestCall: () => boolean) => void;
+  /** Awaited before a Live call starts on the New task page, whose thread the call creates; told how the start ended. */
+  onBeforeTaskCall: () => Promise<SettleTaskThread>;
   onRefresh: () => void;
   /** Resolves true once the runtime took the answer. */
   onAnswer: (key: string, response: Json) => Promise<boolean>;
@@ -555,7 +558,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // Requests the cards cannot answer in place are handled on the pending-requests page.
   const openRequests = (requestKey?: string) => router.push({pathname: '/assistant-management',
     params: {section: 'requests', ...(sessionId ? {threadId: sessionId} : {}), ...(requestKey ? {requestKey} : {})}});
-  const live = useLiveTalk(props.draftSessionId, props.loading, props.onSelectThread);
+  const live = useLiveTalk(props.draftSessionId, props.loading, props.onSelectThread, props.onBeforeTaskCall,
+    props.conversationKey, props.onLiveThread);
   const pendingSubmission = props.pendingSubmission?.threadId === props.draftSessionId ? props.pendingSubmission : null;
   const viewKey = `${props.conversationKey ?? sessionId}/chat`;
   // Entering Panel editing follows the latest turn, so Taku's question and its suggestions show above
@@ -618,8 +622,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     setPreviousError(error);
     setErrorExpanded(false);
   }
-  // No thread is open: a fresh device, or TAKU started afresh. Its first message creates the thread.
-  const newConversation = props.session?.knownEmpty || (!props.session && !props.loading && !error && !props.draftSessionId);
+  // No thread is open: a new task, a fresh device, or TAKU started afresh. Its first message creates the thread.
+  const newConversation = props.session?.knownEmpty || (!props.session && !props.loading && !error && !threadOf(props.draftSessionId));
   // The 2-1 greeting opens the conversation, unless it is still loading or its history is unknown.
   // Issue #32 C2: the greeting is the empty state of a new conversation, not a line above messages.
   const greeting = visibleBlocks.length === 0 && !!newConversation && !props.panelTarget;
@@ -830,7 +834,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     if (reason === 'falKeyMissing') { promptFalKey(ct, 'voiceFalKeyMissing'); return; }
     if (Platform.OS === 'android') ToastAndroid.show(ct(dictationFailureText[reason]), ToastAndroid.SHORT);
   };
-  const dictation = useDictation(props.draftSessionId, voiceOwner, () => {
+  // Native voice knows conversations by thread: one without a thread is ''.
+  const voiceThread = threadOf(props.draftSessionId);
+  const dictation = useDictation(voiceThread, voiceOwner, () => {
     const {threadId, revision, text} = draftNow.current;
     if (!voiceEnabled || props.busy || live.active || revision === null) return null;
     const range = selection.current?.threadId === threadId ? selection.current.range : {start: text.length, end: text.length};
@@ -849,7 +855,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   }, onVoiceFailure);
   const dictating = dictation.phase !== 'idle';
   const {cancel: cancelDictation} = dictation;
-  useVoiceChatFocus(props.draftSessionId, !layer, setVoiceOwner, cancelDictation);
+  useVoiceChatFocus(voiceThread, !layer, setVoiceOwner, cancelDictation);
   const speech = useReplySpeechState();
   const speaking = speech?.threadId === props.draftSessionId && speech.phase !== 'failed' ? speech : null;
   useEffect(() => {
@@ -1287,7 +1293,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     {!dictating && props.attachments.length > 0 && <ScrollView horizontal style={styles.attachmentStrip} keyboardShouldPersistTaps="handled">
       {props.attachments.map(item => <Pressable key={item.id} accessibilityRole="button" disabled={composerHeld}
         accessibilityLabel={`${language === 'zh' ? '移除附件' : 'Remove attachment'} ${item.name}`} onPress={() => props.onRemoveAttachment(item.id)} style={styles.attachmentChip}>
-        {item.mime.startsWith('image/') && <Image source={{uri: attachmentPreviewUri(sessionId, item.id)}} resizeMode="cover" style={styles.attachmentThumb}/>}
+        {item.mime.startsWith('image/') && <Image source={{uri: attachmentPreviewUri(props, item.id)}} resizeMode="cover" style={styles.attachmentThumb}/>}
         <Label role="meta" numberOfLines={1} style={styles.attachmentLabel}>{item.name}</Label><Icon name="close" size={16} color={chatColors.icon}/>
       </Pressable>)}
     </ScrollView>}
@@ -1329,13 +1335,13 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       style={[StyleSheet.absoluteFill, {transform: [{translateX: drawer.interpolate({inputRange: [0, 1], outputRange: [-dimensions.width, 0]})}]}]}>
       <ChatSidebar language={language} threads={props.threads} threadId={sessionId} primaryThreadId={resolvedPrimaryId} isMainChat={isMainChat}
         mainState={mainBotState} taskStates={tasks.board.states} historyError={props.historyError} insets={insets}
-        creatingTask={props.creatingTask} taskCreationFailed={props.taskCreationFailed}
         imeBottom={keyboardVisible ? space.bottom : insets.bottom}
         actions={{
           // The chosen conversation starts loading at once and slides in with the sidebar's exit.
-          openThread: id => { if (props.creatingTask) return; selectTaskThread(id); closeSidebar(); },
-          openMainChat: () => { if (props.creatingTask) return; setOpenedFromTaku(null); if (!isMainChat) selectMainChat(); closeSidebar(); },
-          newChat: () => props.onCreateTaskThread(closeSidebar),
+          openThread: id => { selectTaskThread(id); closeSidebar(); },
+          // A running action may have another conversation waiting to open: choosing TAKU replaces it.
+          openMainChat: () => { setOpenedFromTaku(null); if (!isMainChat || props.busy) selectMainChat(); closeSidebar(); },
+          newChat: () => { setOpenedFromTaku(null); props.onNewTask(); closeSidebar(); },
           openSettings: () => { setLayer(null); router.push('/system-ai'); },
           openPanels: () => { setLayer(null); router.push('/panels'); },
           openPlugins: () => { setLayer(null); router.push('/plugin-market'); },

@@ -36,12 +36,6 @@ public final class ShoppingObserverService extends AccessibilityService {
     public static boolean connected() { return instance != null && !instance.destroyed; }
     public static String status() { return displayStatus; }
 
-    /** Used on the main thread by the compatibility client for hosts without setup-only registration. */
-    public static boolean hasReminderPeer() {
-        ShoppingObserverService service = instance;
-        return service != null && (service.reminders != null || service.acceptedReminder != null);
-    }
-
     static Bundle command(String method, Bundle args) {
         ShoppingObserverService service = instance;
         if (service == null || service.destroyed) return reply(false, "service_not_connected");
@@ -178,7 +172,6 @@ public final class ShoppingObserverService extends AccessibilityService {
     private volatile long lifecycle;
     private ReminderConnection reminders;
     private ReminderConnection acceptedReminder;
-    private LiveFrameProgressHost.Session acceptedReminderSession;
     private Runnable acceptedReminderExpiry;
     private ObservationPolicy.Candidate offer;
     private ObservationPolicy.Candidate pendingAcceptedOffer;
@@ -401,7 +394,6 @@ public final class ShoppingObserverService extends AccessibilityService {
                 phase="needs_progress_notifications";displayStatus="Enable Live Try-On notifications first";return;
             }
             phase = "watching"; displayStatus = page.hostName() + (page.hasProduct() ? " · Viewing a product" : " · No readable product title");
-            if (ObservationHistory.suppressed(this)) return;
             if (!page.hasProduct() && ObservationHistory.visionCoolingDown(this)) return;
             if (page.hasProduct()) {
                 if (!classification) {
@@ -634,6 +626,11 @@ public final class ShoppingObserverService extends AccessibilityService {
             case TIMED_OUT -> "Product recognition timed out. Reopen the LIVE room to try again later.";
         };
     }
+    private void reminderAuthorizationRevoked(long connectionLife) {
+        if (destroyed || connectionLife != lifecycle) return;
+        if (capturedOutfit != null || liveFrame != null || failedLiveFrame != null || acceptedReminder != null)
+            reset("Try-on permission changed. Previous outfit selection cleared.");
+    }
     private void ensureHost() {
         // Permission results can arrive after approval. Re-register a blocked connection
         // at the normal reconnect interval, without polling a healthy or pending observer.
@@ -642,14 +639,12 @@ public final class ShoppingObserverService extends AccessibilityService {
         final long connectionLife = lifecycle;
         reminders = new ReminderConnection(this, true, new ReminderConnection.Listener() {
             public void authorizationRevoked() {
-                if (destroyed || connectionLife != lifecycle) return;
-                if (capturedOutfit != null || liveFrame != null || failedLiveFrame != null)
-                    reset("Try-on permission changed. Previous outfit selection cleared.");
+                reminderAuthorizationRevoked(connectionLife);
             }
             public void state(boolean allowed, String state) {
                 if (destroyed || connectionLife != lifecycle) return;
                 hostStatus = state;
-                if (!allowed && acceptedReminder != null && (liveFrame != null || failedLiveFrame != null)) {
+                if (!allowed && acceptedReminder != null) {
                     reset("Try-on reminder connection ended. Previous outfit selection cleared."); return;
                 }
                 if (!allowed && offer != null) {
@@ -673,7 +668,7 @@ public final class ShoppingObserverService extends AccessibilityService {
                 if (type.equals("published")) {
                     if (!refreshDisplayedOffer(offer)) { withdraw(); return; }
                     if (policy.published(offer, now())) {
-                        ObservationHistory.published(ShoppingObserverService.this); published++; phase = "suggesting";
+                        published++; phase = "suggesting";
                         displayStatus = policy.classificationResult() == ProductTypeAnswer.Result.UNKNOWN
                             ? "Product type is uncertain. An outfit suggestion is shown." : "Clothing detected. A try-on suggestion is shown.";
                     }
@@ -745,7 +740,7 @@ public final class ShoppingObserverService extends AccessibilityService {
                 main.postDelayed(this,Math.max(1,Math.min(100,pendingAcceptedDeadline-now())));return;
             }
             // Metadata only gates waiting. beginExplicit performs its own fresh, strict visible read.
-            if(state==OfferOcclusionGuard.Acceptance.READY && beginExplicit(candidate,false,presentation))return;
+            if(state==OfferOcclusionGuard.Acceptance.READY && beginExplicit(candidate,false,presentation,true))return;
             reject();
         }
         private void reject() {
@@ -775,7 +770,7 @@ public final class ShoppingObserverService extends AccessibilityService {
         prompt.showConfirmation(() -> {
             if (confirmation != prompt) return;
             prompt.close(); confirmation = null;
-            beginExplicit(candidate, false);
+            beginExplicit(candidate, false, null, true);
         });
         // A failed post invokes cancelConfirmation synchronously.
         if (confirmation != prompt) return;
@@ -790,10 +785,14 @@ public final class ShoppingObserverService extends AccessibilityService {
 
     /** A real Try on click or authenticated Agent command is the sole preparation entry. */
     private boolean beginExplicit(ObservationPolicy.Candidate candidate, boolean resumeSelection) {
-        return beginExplicit(candidate, resumeSelection, null);
+        return beginExplicit(candidate, resumeSelection, null, false);
     }
     private boolean beginExplicit(ObservationPolicy.Candidate candidate, boolean resumeSelection,
             LiveFrameProgressHost.Session presentation) {
+        return beginExplicit(candidate, resumeSelection, presentation, acceptedReminder != null);
+    }
+    private boolean beginExplicit(ObservationPolicy.Candidate candidate, boolean resumeSelection,
+            LiveFrameProgressHost.Session presentation, boolean fromReminder) {
         traceAcceptance("begin","checking");
         if(candidate==null)return rejectAcceptance("begin_rejected","candidate_missing");
         if(destroyed)return rejectAcceptance("begin_rejected","destroyed");
@@ -825,7 +824,7 @@ public final class ShoppingObserverService extends AccessibilityService {
         accepted++;
         traceAcceptance("accepted","started");
         String acceptedEventId = eventId.isEmpty() ? "explicit-" + UUID.randomUUID() : eventId;
-        retainAcceptedReminder(presentation, acceptedNow + ObservationPolicy.ACCEPTED_RETRY_TTL_MS);
+        retainAcceptedReminder(acceptedNow + ObservationPolicy.ACCEPTED_RETRY_TTL_MS, fromReminder);
         offer = null; eventId = "";
         closeOutfitPicker(); closeLiveProgress(); failedLiveFrame = null; failedLiveCandidate = null;
         livePresentationSession = presentation; failedPresentationSession = null;
@@ -1233,17 +1232,17 @@ public final class ShoppingObserverService extends AccessibilityService {
     private void closeLiveProgress() {
         if (liveProgress != null) { liveProgress.close(); liveProgress = null; }
     }
-    /** Keep a bound-only presentation host alive across progress, selection and explicit retry. */
-    private void retainAcceptedReminder(LiveFrameProgressHost.Session presentation, long expiresAt) {
+    /** Keep the accepted reminder connection alive across progress, selection and explicit retry, even without a presentation host. */
+    private void retainAcceptedReminder(long expiresAt, boolean retainConnection) {
         ReminderConnection retained = reminders; reminders = null;
         if (retained == null) return; // A retry keeps the original binding and its original deadline.
-        if (presentation == null) { retained.close(); return; }
+        if (!retainConnection) { retained.close(); return; }
         closeAcceptedReminder();
-        acceptedReminder = retained; acceptedReminderSession = presentation;
+        acceptedReminder = retained;
         acceptedReminderExpiry = () -> {
             if (acceptedReminder != retained) return;
-            if (liveFrame != null && livePresentationSession == presentation) cancelLiveFrame(liveFrame);
-            else if (failedLiveFrame != null && failedPresentationSession == presentation) dismissLiveFrameFailure();
+            if (liveFrame != null) cancelLiveFrame(liveFrame);
+            else if (failedLiveFrame != null) dismissLiveFrameFailure();
             else closeAcceptedReminder();
         };
         main.postDelayed(acceptedReminderExpiry, Math.max(1, expiresAt - now()));
@@ -1252,7 +1251,7 @@ public final class ShoppingObserverService extends AccessibilityService {
         if (acceptedReminderExpiry != null) main.removeCallbacks(acceptedReminderExpiry);
         acceptedReminderExpiry = null;
         ReminderConnection retained = acceptedReminder;
-        acceptedReminder = null; acceptedReminderSession = null;
+        acceptedReminder = null;
         if (retained != null) retained.close();
     }
     private void failLiveFrame(LiveFrameCapturePolicy session, String code, String message) {
@@ -1328,13 +1327,13 @@ public final class ShoppingObserverService extends AccessibilityService {
     private void dismissLiveFrameFailure() {
         dismissLiveFrameFailure(false);
     }
-    private void dismissLiveFrameFailure(boolean keepPresentation) {
+    private void dismissLiveFrameFailure(boolean keepReminder) {
         if (confirmation != null) { confirmation.close(); confirmation = null; }
         if (failedLiveCandidate != null) policy.dismiss(failedLiveCandidate, now());
         failedLiveFrame = null; failedLiveCandidate = null;
         failedPresentationSession = null; confirmWhenReady = false;
         liveFailureExpiresAt = 0; failureContinuity = null; closeLiveProgress(); clearCapturedOutfit();
-        if (!keepPresentation) closeAcceptedReminder();
+        if (!keepReminder) closeAcceptedReminder();
     }
     private LiveFrameContinuity.Result failedLiveRoom(LiveFrameCapturePolicy session) {
         if (destroyed || !Preferences.enabled(this) || !unlocked() || now() >= liveFailureExpiresAt)
@@ -1398,8 +1397,8 @@ public final class ShoppingObserverService extends AccessibilityService {
         LiveFrameProgressHost.Session presentation = failedPresentationSession;
         CapturedOutfit retained = keepSelection ? capturedOutfit : null;
         if (retained != null) capturedOutfit = null;
-        // Retry retains the host-issued presentation and the accepted connection together.
-        dismissLiveFrameFailure(presentation != null && presentation == acceptedReminderSession);
+        // Retry retains the accepted reminder connection (and any host-issued presentation) across the same acceptance window.
+        dismissLiveFrameFailure(acceptedReminder != null);
         if (retained != null) capturedOutfit = retained;
         ObservationPolicy.Candidate candidate = policy.explicit(now());
         if (candidate == null || previous == null
@@ -1532,7 +1531,8 @@ public final class ShoppingObserverService extends AccessibilityService {
         LivePage page = policy.currentPage();
         out.println("live=" + (page != null) + " hasProduct=" + (page != null && page.hasProduct()) + " generation=" + policy.generation());
         out.println("verifiedLiveWindowId=" + lastVerifiedLiveWindowId + " verifiedLiveWindowRemoved=" + verifiedLiveWindowRemoved);
-        out.println("historySuppressed=" + (page != null && ObservationHistory.suppressed(this)));
+        ReminderConnection peer = reminders != null ? reminders : acceptedReminder;
+        out.println("reminderState=" + (peer == null ? "not_connected" : peer.stateCode));
         out.println("reads=" + reads + " captures=" + captures + " visionRequests=" + visionRequests + " referenceCaptures=" + referenceCaptures);
         out.println("classificationRequests=" + classificationRequests + " classificationCacheHits=" + classificationCacheHits
             + " classificationStatus=" + classificationStatus + " modelCallActive=" + MODEL_CALL_ACTIVE.get());

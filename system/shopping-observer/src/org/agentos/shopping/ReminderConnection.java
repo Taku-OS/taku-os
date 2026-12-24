@@ -1,109 +1,163 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.agentos.shopping;
 
+import android.app.NotificationManager;
 import android.content.Context;
-import org.agentos.proactivity.api.*;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import org.json.*;
 
-/** The settings page can register without taking ownership of the observer's callbacks. */
+/** A live projection of the event bus grant. No local approval or legacy host registration. */
 final class ReminderConnection implements AutoCloseable {
-    static final String ID = "org.agentos.shopping.tiktok", EVENT = "org.agentos.shopping.garment_ready";
+    static final String SOURCE = "live_tryon";
     static final String CONSENT_SUMMARY = "LIVE image + camera video · Cloud AI\nUp to 60s · Billed by usage";
+    private static final Uri ENDPOINT = Uri.parse("content://org.agentos.assistant.event-sources");
     interface Listener {
         void state(boolean allowed, String status);
         default void event(String type, JSONObject receipt) {}
         default void eventRejected() {}
         default void authorizationRevoked() {}
     }
-    private final ProactivityClient client;
+    private final Context context;
     private final Listener listener;
-    private boolean closed;
-    private String pendingRegistrationRequest, pendingEventRequest;
-    boolean allowed, connected, notificationProgress;
-    String stateCode="connecting";
-    private static String presentationError(JSONObject result) {
-        return switch(result.optString("presentationError")) {
-            case "notifications_disabled" -> "notifications_disabled";
-            case "channel_disabled" -> "channel_disabled";
-            case "notification_unavailable" -> "notification_unavailable";
-            default -> "";
-        };
-    }
-    ReminderConnection(Context c, boolean subscribe, Listener listener) {
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService work = Executors.newSingleThreadExecutor();
+    private final LiveChoiceIsland island;
+    private volatile boolean closed;
+    private boolean started, active;
+    private String bindingId = "";
+    private long bindingRevision;
+    private JSONObject invitation;
+    boolean allowed, connected, notificationProgress = true;
+    String stateCode = "connecting";
+    private final Runnable poll = this::refresh;
+
+    ReminderConnection(Context context, boolean subscribe, Listener listener) {
+        this.context = context;
         this.listener = listener;
-        client = new ProactivityClient(c, new ProactivityClient.Listener() {
-            public void onConnected() {
+        island = subscribe ? new LiveChoiceIsland(context, this::choice) : null;
+    }
+
+    private JSONObject call(JSONObject fields) throws Exception {
+        Bundle result = context.getContentResolver().call(ENDPOINT, "publish",
+                new JSONObject().put("source", SOURCE).put("fields", fields).toString(), null);
+        JSONObject answer = new JSONObject(result == null ? "{}" : result.getString("result", "{}"));
+        if (!answer.optBoolean("ok")) throw new IllegalStateException(answer.optString("code", "SOURCE_UNAVAILABLE"));
+        return answer.getJSONObject("result");
+    }
+
+    private JSONObject status() throws Exception { return call(new JSONObject().put("operation", "status")); }
+
+    void connect() {
+        if (closed || started) return;
+        started = true;
+        refresh();
+    }
+
+    private void refresh() {
+        if (closed) return;
+        work.execute(() -> {
+            JSONObject result = null;
+            try { result = status(); } catch (Exception unavailable) { }
+            JSONObject snapshot = result;
+            main.post(() -> {
                 if (closed) return;
-                connected = true;
-                try { pendingRegistrationRequest = client.register(new ObserverSpec(ID, "TikTok Live Try-On", EVENT, 500, 60000, 1, 60000,
-                    "See how the host’s outfit looks on you?", CONSENT_SUMMARY, new PromptSpec("Try on", "Not now")), subscribe); }
-                catch (Exception unavailable) { stateCode="registration_failed"; connected = false; listener.state(false, "Reminder service is unavailable"); }
-            }
-            public void onMessage(JSONObject message) {
-                if (closed) return;
-                String type = message.optString("type");
-                JSONObject result = message.optJSONObject("result");
-                String code = message.optString("code"), request = message.optString("requestId");
-                boolean anonymousLimit = "rate_limited".equals(code) && request.isEmpty();
-                boolean registrationReply = pendingRegistrationRequest != null
-                    && (pendingRegistrationRequest.equals(request) || anonymousLimit);
-                boolean eventReply = pendingEventRequest != null && (pendingEventRequest.equals(request) || anonymousLimit);
-                if (registrationReply) pendingRegistrationRequest = null;
-                if (eventReply) pendingEventRequest = null;
-                if (!message.optBoolean("ok")) {
-                    if ("not_authorized".equals(code)) {
-                        stateCode="not_authorized"; allowed = false;
-                        listener.authorizationRevoked();
-                        listener.state(false, "Allow this observer in Proactivity settings");
-                    } else if ("error".equals(type) && result != null && ID.equals(result.optString("observerId"))) {
-                        String error=presentationError(result);
-                        if(!error.isEmpty()){stateCode=error; allowed=false;}
-                        listener.event(type, result);
-                    } else if (registrationReply && !allowed) {
-                        stateCode="registration_failed"; connected = false;
-                        listener.state(false, "Reminder registration is temporarily unavailable");
-                    } else if (eventReply) {
-                        listener.eventRejected();
-                    }
-                    return;
-                }
-                if (result == null) return;
-                if (type.equals("register") || type.equals("inspect") || type.equals("policy_changed")) {
-                    notificationProgress="island_v2".equals(result.optString("presentation"));
-                    allowed = result.optBoolean("approved") && result.optBoolean("enabled")
-                        && result.optLong("activeRevision") > 0 && result.optLong("pendingRevision") == 0;
-                    if (!allowed) listener.authorizationRevoked();
-                    String error=presentationError(result);
-                    if(allowed && !error.isEmpty()){
-                        // Keep user approval separate. Do not spend a classification request for an
-                        // invitation we know cannot be posted. A fresh host connection rechecks access.
-                        stateCode=error; allowed=false;
-                        listener.state(false,"Enable LIVE notifications in Proactivity settings");
-                        return;
-                    }
-                    stateCode=allowed ? "ready" : result.optLong("pendingRevision")>0 ? "pending_approval" : "not_authorized";
-                    listener.state(allowed, allowed ? "System reminders are allowed" : "Allow the Live Try-On observer");
-                } else if (ID.equals(result.optString("observerId"))) listener.event(type, result);
-            }
-            public void onDisconnected() {
-                stateCode="disconnected"; connected = false; allowed = false;
-                pendingRegistrationRequest = null; pendingEventRequest = null;
-                if (!closed) listener.state(false, "Reminder service disconnected");
-            }
+                apply(snapshot);
+                if (!closed) main.postDelayed(poll, 1000);
+            });
         });
     }
+
+    private void apply(JSONObject status) {
+        boolean wasAllowed = allowed;
+        boolean grant = status != null && status.optBoolean("allowed");
+        boolean changed = status != null && bindingRevision > 0
+                && (!bindingId.equals(status.optString("bindingId")) || bindingRevision != status.optLong("revision"));
+        connected = status != null;
+        if (!grant || changed) {
+            active = false;
+            invitation = null;
+            if (island != null) island.dismissCurrent();
+        }
+        if (status != null) { bindingId = status.optString("bindingId"); bindingRevision = status.optLong("revision"); }
+        String blocked = LiveChoiceIsland.blocked(context.getSystemService(NotificationManager.class));
+        allowed = grant && blocked == null && (active || status.optBoolean("eligible"));
+        stateCode = status == null ? "disconnected" : blocked != null ? blocked
+                : !grant ? status.optString("code", "not_authorized") : allowed ? "ready" : "cooldown";
+        if ((wasAllowed && !grant) || changed) listener.authorizationRevoked();
+        if (!closed) listener.state(allowed, allowed ? "System reminders are allowed" : "Check Settings › Proactivity › LIVE try-on");
+    }
+
     boolean displayBlocked() {
         return "notifications_disabled".equals(stateCode) || "channel_disabled".equals(stateCode)
-            || "notification_unavailable".equals(stateCode);
+                || "notification_unavailable".equals(stateCode);
     }
-    void connect() { try { client.connect(); } catch (Exception e) { stateCode="disconnected"; listener.state(false, "Install the Taku Proactivity component first"); } }
-    /** Host ownership and event freshness are checked before this explicit-choice marker is used. */
+
     static boolean isTryOnAcceptance(JSONObject receipt) {
         return receipt != null && "choice".equals(receipt.opt("promptType")) && "accept".equals(receipt.opt("actionId"));
     }
-    void emit(String eventId, int revision) throws Exception {
-        if (closed || !allowed) throw new IllegalStateException();
-        pendingEventRequest = client.emit(ID, eventId, EVENT, revision);
+
+    void emit(String eventId, int revision) {
+        if (closed || !allowed || island == null) throw new IllegalStateException();
+        work.execute(() -> {
+            JSONObject result = null;
+            try {
+                if (LiveChoiceIsland.blocked(context.getSystemService(NotificationManager.class)) != null) throw new IllegalStateException();
+                result = call(new JSONObject().put("eventId", eventId).put("pageRevision", revision));
+            } catch (Exception unavailable) { }
+            JSONObject posted = result;
+            main.post(() -> {
+                if (closed) return;
+                if (posted == null) { listener.eventRejected(); return; }
+                invitation = posted;
+                active = true;
+                String error = island.show(eventId, revision);
+                if (error != null) {
+                    invitation = null; active = false; allowed = false; stateCode = error;
+                    listener.eventRejected(); return;
+                }
+                try {
+                    listener.event("published", new JSONObject().put("records", new JSONArray()
+                            .put(new JSONObject().put("id", eventId).put("pageRevision", revision))));
+                } catch (JSONException impossible) { listener.eventRejected(); }
+                main.postDelayed(() -> {
+                    if (!closed && invitation == posted) {
+                        invitation = null; active = false; island.dismissCurrent(); listener.eventRejected();
+                    }
+                }, LiveChoiceIsland.TTL_MS);
+            });
+        });
     }
-    @Override public void close() { closed = true; connected = false; allowed = false; client.close(); }
+
+    private void choice(String id, long revision, String action) {
+        JSONObject current = invitation;
+        invitation = null;
+        if (closed || current == null || !id.equals(current.optString("eventId"))
+                || revision != current.optLong("pageRevision", -1)) return;
+        work.execute(() -> {
+            JSONObject answer = null;
+            try {
+                if (LiveChoiceIsland.blocked(context.getSystemService(NotificationManager.class)) != null) throw new IllegalStateException();
+                answer = call(new JSONObject().put("operation", "choice").put("token", current.getString("token")).put("actionId", action));
+            } catch (Exception unavailable) { }
+            JSONObject receipt = answer;
+            main.post(() -> {
+                if (closed) return;
+                if (receipt == null) { active = false; listener.eventRejected(); }
+                else listener.event("accept".equals(action) ? "accepted" : "dismissed", receipt);
+            });
+        });
+    }
+
+    @Override public void close() {
+        if (closed) return;
+        closed = true; connected = false; allowed = false;
+        main.removeCallbacksAndMessages(null);
+        work.shutdownNow();
+        if (island != null) island.close();
+    }
 }

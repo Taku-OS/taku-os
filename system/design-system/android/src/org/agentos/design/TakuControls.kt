@@ -56,6 +56,12 @@ class TakuButton @JvmOverloads constructor(context: Context, attrs: AttributeSet
         set(value) { field = value; refresh() }
     var iconAtEnd = false
         set(value) { field = value; refresh() }
+    internal var wrapLabel = false
+        set(value) {
+            field = value
+            maxLines = if (value) Int.MAX_VALUE else 1
+            requestLayout()
+        }
 
     init {
         gravity = Gravity.CENTER
@@ -92,7 +98,8 @@ class TakuButton @JvmOverloads constructor(context: Context, attrs: AttributeSet
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val height = TakuTheme.dpInt(context, size.height)
-        super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
+        super.onMeasure(widthMeasureSpec, if (wrapLabel) heightMeasureSpec
+            else MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
     }
 
     override fun setEnabled(enabled: Boolean) { super.setEnabled(enabled); refresh() }
@@ -201,11 +208,20 @@ class TakuToggle @JvmOverloads constructor(context: Context, attrs: AttributeSet
     View(context, attrs, defStyleAttr), Checkable {
     fun interface OnCheckedChangeListener { fun onCheckedChanged(toggle: TakuToggle, checked: Boolean) }
 
+    /** Optional independent track and thumb timing. Other controls keep their standard cross-fade. */
+    class Motion(
+        val durationMs: Long,
+        val offTrack: Int,
+        val track: (Long) -> Float,
+        val thumb: (Long) -> Float,
+    )
+    var motion: Motion? = null
     var size = TakuToggleSize.MEDIUM
         set(value) { field = value; requestLayout(); invalidate() }
     var onCheckedChangeListener: OnCheckedChangeListener? = null
     private var checked = false
     private var position = 0f
+    private var trackPosition = 0f
     private var animator: ValueAnimator? = null
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rect = RectF()
@@ -230,13 +246,24 @@ class TakuToggle @JvmOverloads constructor(context: Context, attrs: AttributeSet
         checked = value
         animator?.cancel()
         val target = if (value) 1f else 0f
-        if (animate) {
-            animator = ValueAnimator.ofFloat(position, target).setDuration(150).apply {
-                addUpdateListener { position = it.animatedValue as Float; invalidate() }
+        val spec = motion
+        if (animate && ValueAnimator.areAnimatorsEnabled()) {
+            val startThumb = position
+            val startTrack = trackPosition
+            animator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = spec?.durationMs ?: 150L
+                if (spec != null) interpolator = android.view.animation.LinearInterpolator()
+                addUpdateListener {
+                    val t = Math.round(it.animatedFraction * it.duration).toLong()
+                    position = startThumb + (target - startThumb) * (spec?.thumb?.invoke(t) ?: it.animatedFraction)
+                    trackPosition = startTrack + (target - startTrack) * (spec?.track?.invoke(t) ?: it.animatedFraction)
+                    invalidate()
+                }
                 start()
             }
         } else {
             position = target
+            trackPosition = target
             invalidate()
         }
         refreshDrawableState()
@@ -253,12 +280,13 @@ class TakuToggle @JvmOverloads constructor(context: Context, attrs: AttributeSet
         val colors = TakuTheme.colors(this)
         alpha = if (isEnabled) 1f else TakuOpacity.TOGGLE_DISABLED
         rect.set(0f, 0f, width.toFloat(), height.toFloat())
-        paint.color = blend(colors.separatorsDefault, colors.accentsBrand, position)
+        paint.color = blend(motion?.offTrack ?: colors.separatorsDefault, colors.accentsBrand, trackPosition)
         canvas.drawRoundRect(rect, height / 2f, height / 2f, paint)
         val inset = TakuTheme.dp(context, TakuSpace.TIGHT)
         val thumb = TakuTheme.dp(context, size.thumb)
         val x = inset + (width - 2 * inset - thumb) * position
-        paint.color = blend(colors.backgroundsPrimary, colors.labelsSolid, position)
+        paint.color = if (motion == null) blend(colors.backgroundsPrimary, colors.labelsSolid, position)
+            else if (checked) colors.labelsSolid else colors.backgroundsPrimary
         canvas.drawOval(x, (height - thumb) / 2f, x + thumb, (height + thumb) / 2f, paint)
     }
 
@@ -268,6 +296,13 @@ class TakuToggle @JvmOverloads constructor(context: Context, attrs: AttributeSet
     override fun setEnabled(enabled: Boolean) { super.setEnabled(enabled); invalidate() }
     override fun onAttachedToWindow() { super.onAttachedToWindow(); TakuViews.expandTouchTarget(this) }
     override fun onConfigurationChanged(newConfig: Configuration?) { super.onConfigurationChanged(newConfig); invalidate() }
+    override fun onDetachedFromWindow() {
+        animator?.cancel()
+        animator = null
+        position = if (checked) 1f else 0f
+        trackPosition = position
+        super.onDetachedFromWindow()
+    }
     override fun getAccessibilityClassName(): CharSequence = android.widget.Switch::class.java.name
 
     override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {

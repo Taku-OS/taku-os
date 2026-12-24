@@ -187,66 +187,72 @@ class UiCardRequest {
                 if (!seen.add(values.getJSONObject(i).getString("id"))) throw IllegalArgumentException("duplicate presentation ID")
         }
 
-        /** Shared strict schema evaluator. Optional properties stay optional and unions retain exact JSON types. */
+        /**
+         * Shared strict schema evaluator. Optional properties stay optional and unions retain exact JSON
+         * types. A failure names the [path] it failed at (`request.blocks[0].items[2].icon is missing`),
+         * so the model, the reply record and the user can all see which field to fix.
+         */
         @JvmStatic
+        @JvmOverloads
         @Throws(Exception::class)
-        fun validateSchema(value: Any?, rule: JSONObject) {
+        fun validateSchema(value: Any?, rule: JSONObject, path: String = "request") {
             if (rule.length() == 0) return
             val keywords = rule.keys()
             while (keywords.hasNext()) if (keywords.next() !in SCHEMA_KEYWORDS) throw IllegalArgumentException("unsupported presentation schema keyword")
-            if (rule.has("const") && rule.get("const") != value) throw IllegalArgumentException("unsupported presentation constant")
+            if (rule.has("const") && rule.get("const") != value) throw IllegalArgumentException("$path must be ${rule.get("const")}")
             val alternatives = rule.optJSONArray("anyOf")
             if (alternatives != null) {
                 for (i in 0 until alternatives.length()) {
                     try {
-                        validateSchema(value, alternatives.getJSONObject(i))
+                        validateSchema(value, alternatives.getJSONObject(i), path)
                         return
                     } catch (invalid: IllegalArgumentException) {
                         // Try the next declared union member.
                     }
                 }
-                throw IllegalArgumentException("presentation value does not match union")
+                throw IllegalArgumentException("$path must be ${unionHint(alternatives)}")
             }
             val type = rule.optString("type")
             when (type) {
                 "object" -> {
-                    if (value !is JSONObject) throw IllegalArgumentException("presentation object expected")
+                    if (value !is JSONObject) throw IllegalArgumentException("$path must be an object")
                     val properties = rule.optJSONObject("properties") ?: JSONObject()
                     val required = rule.optJSONArray("required") ?: JSONArray()
                     for (i in 0 until required.length())
-                        if (!value.has(required.getString(i))) throw IllegalArgumentException("missing presentation field")
+                        if (!value.has(required.getString(i))) throw IllegalArgumentException("$path.${required.getString(i)} is missing")
                     val keys = value.keys()
                     while (keys.hasNext()) {
                         val key = keys.next()
-                        if (properties.has(key)) validateSchema(value.get(key), properties.getJSONObject(key))
-                        else if (rule.opt("additionalProperties") is JSONObject) validateSchema(value.get(key), rule.getJSONObject("additionalProperties"))
-                        else if (!rule.optBoolean("additionalProperties", true)) throw IllegalArgumentException("unknown presentation field: $key")
+                        if (properties.has(key)) validateSchema(value.get(key), properties.getJSONObject(key), "$path.$key")
+                        else if (rule.opt("additionalProperties") is JSONObject) validateSchema(value.get(key), rule.getJSONObject("additionalProperties"), "$path.$key")
+                        else if (!rule.optBoolean("additionalProperties", true)) throw IllegalArgumentException("$path.$key is not an allowed field")
                     }
                 }
                 "array" -> {
-                    if (value !is JSONArray) throw IllegalArgumentException("presentation array expected")
+                    if (value !is JSONArray) throw IllegalArgumentException("$path must be an array")
                     if (value.length() < rule.optInt("minItems", 0) || value.length() > rule.optInt("maxItems", Int.MAX_VALUE))
-                        throw IllegalArgumentException("presentation array size invalid")
-                    for (i in 0 until value.length()) validateSchema(value.get(i), rule.getJSONObject("items"))
+                        throw IllegalArgumentException("$path must hold ${rule.optInt("minItems", 0)} to ${rule.optInt("maxItems", Int.MAX_VALUE)} entries")
+                    for (i in 0 until value.length()) validateSchema(value.get(i), rule.getJSONObject("items"), "$path[$i]")
                 }
                 "string" -> {
-                    if (value !is String) throw IllegalArgumentException("presentation text expected")
+                    if (value !is String) throw IllegalArgumentException("$path must be a string")
                     if (value.length < rule.optInt("minLength", 0) || value.length > rule.optInt("maxLength", Int.MAX_VALUE) ||
                         (rule.has("pattern") && !java.util.regex.Pattern.matches(rule.getString("pattern"), value))) {
-                        throw IllegalArgumentException("presentation text invalid")
+                        throw IllegalArgumentException("$path must be ${rule.optInt("minLength", 0)} to ${rule.optInt("maxLength", Int.MAX_VALUE)} characters" +
+                            (if (rule.has("pattern")) " matching ${rule.getString("pattern")}" else ""))
                     }
                 }
                 "number", "integer" -> {
-                    if (value !is Number) throw IllegalArgumentException("presentation number expected")
+                    if (value !is Number) throw IllegalArgumentException("$path must be a number")
                     val number = value.toDouble()
                     if (!java.lang.Double.isFinite(number) || (type == "integer" && number != Math.rint(number)) ||
                         number < rule.optDouble("minimum", -Double.MAX_VALUE) || number > rule.optDouble("maximum", Double.MAX_VALUE) ||
                         rule.has("exclusiveMinimum") && number <= rule.getDouble("exclusiveMinimum")) {
-                        throw IllegalArgumentException("presentation number invalid")
+                        throw IllegalArgumentException("$path is out of range")
                     }
                 }
-                "boolean" -> if (value !is Boolean) throw IllegalArgumentException("presentation boolean expected")
-                "null" -> if (value !== JSONObject.NULL) throw IllegalArgumentException("presentation null expected")
+                "boolean" -> if (value !is Boolean) throw IllegalArgumentException("$path must be true or false")
+                "null" -> if (value !== JSONObject.NULL) throw IllegalArgumentException("$path must be null")
                 "" -> if (!rule.has("enum") && !rule.has("const")) throw IllegalArgumentException("unsupported presentation schema")
                 else -> throw IllegalArgumentException("unsupported presentation schema")
             }
@@ -256,8 +262,22 @@ class UiCardRequest {
                     val candidate = allowed.get(i)
                     if (candidate.equals(value) || candidate is Number && value is Number && candidate.toDouble() == value.toDouble()) return
                 }
-                throw IllegalArgumentException("unsupported presentation value")
+                throw IllegalArgumentException("$path must be one of $allowed")
             }
+        }
+
+        /** What a union accepts, in words: a tagged value names its types; otherwise the members' types. */
+        private fun unionHint(alternatives: JSONArray): String {
+            val tags = ArrayList<String>()
+            val types = LinkedHashSet<String>()
+            for (i in 0 until alternatives.length()) {
+                val member = alternatives.getJSONObject(i)
+                val tag = member.optJSONObject("properties")?.optJSONObject("type")
+                if (tag != null && tag.has("const")) tags.add(tag.get("const").toString())
+                else if (tag != null && tag.optJSONArray("enum")?.length() == 1) tags.add(tag.getJSONArray("enum").get(0).toString())
+                types.add(member.optString("type").ifEmpty { "a constant" })
+            }
+            return if (tags.isNotEmpty()) "a tagged {type,value,...} object with type one of $tags" else "one of: ${types.joinToString(", ")}"
         }
 
         @Throws(Exception::class)

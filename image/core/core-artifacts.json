@@ -12,6 +12,11 @@
     "ODM_DLKM"
   ],
   "requiredSuffixes": [],
+  "overriddenApks": [
+    "LineageSetupWizard.apk",
+    "Provision.apk",
+    "SdkSetup.apk"
+  ],
   "preinstalledAcp": [
     "SYSTEM_EXT/bin/taku-claude",
     "SYSTEM_EXT/bin/taku-node",
@@ -21,12 +26,16 @@
     "SYSTEM_EXT/priv-app/TakuAcpHost/TakuAcpHost.apk",
     "SYSTEM_EXT/lib64/libtaku_acp_compat.so",
     "SYSTEM_EXT/bin/taku-acp-run",
+    "SYSTEM_EXT/bin/opencode-acp",
+    "SYSTEM_EXT/etc/taku-acp/OPENCODE-NOTICES",
     "SYSTEM_EXT/bin/taku-acp-verify-tree",
     "SYSTEM_EXT/etc/taku-acp/modules.tree",
     "SYSTEM_EXT/etc/taku-acp/downloads.txt",
     "SYSTEM_EXT/etc/taku-acp/exec-path.cjs"
   ],
   "requiredEntries": [
+    "SYSTEM_EXT/priv-app/TakuSetupWizard/TakuSetupWizard.apk",
+    "SYSTEM_EXT/etc/permissions/TakuSetupWizard.xml",
     "SYSTEM_EXT/priv-app/TakuAssistant/TakuAssistant.apk",
     "SYSTEM_EXT/framework/agentos-task-broker.jar",
     "SYSTEM_EXT/framework/agentos-virtual-display.jar",
@@ -89,6 +98,7 @@
     "etc/init/taku-*",
     "etc/magpie-LICENSE",
     "etc/default-permissions/taku-*",
+    "etc/permissions/TakuSetupWizard.xml",
     "etc/permissions/privapp-permissions-org.agentos*",
     "fonts/taku/*",
     "media/taku/*",
@@ -102,12 +112,14 @@
     "overlay/AgentOSLab*",
     "bin/claude*",
     "bin/dsh*",
+    "bin/opencode-acp",
     "bin/ld-musl",
     "etc/taku-acp/native/*",
     "etc/taku-acp/lib/*",
     "etc/taku-acp/modules.*",
     "etc/taku-acp/downloads.txt",
     "etc/taku-acp/exec-path.cjs",
+    "etc/taku-acp/OPENCODE-NOTICES",
     "etc/taku-acp/NODE-LICENSE"
   ],
   "coreEntryExcludes": [
@@ -116,6 +128,7 @@
     "bin/taku-flclash/*"
   ],
   "platformSignedModules": [
+    "TakuSetupWizard",
     "TakuAssistant",
     "TakuGodMode",
     "TakuAudioEngine",
@@ -126,10 +139,9 @@
     "TakuMusic",
     "TakuWeather",
     "TakuNotebook",
-    "TakuProactivity",
     "TakuTryOn",
+    "TakuShoppingObserver",
     "TakuSurf",
-    "TakuSurfBrowserOverlay",
     "TakuGestureOverlay",
     "TakuGoogleAssistantOverlay",
     "TakuLockscreenFrameworkOverlay",
@@ -149,7 +161,6 @@
       "Android.bp",
       "system/**/Android.bp",
       "image/gestures/**/*.bp",
-      "image/browser/**/*.bp",
       "image/google-services/**/*.bp",
       "image/taku-core.mk",
       "image/product-branding.mk",

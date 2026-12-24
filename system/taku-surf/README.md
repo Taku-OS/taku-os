@@ -15,9 +15,9 @@
 | `src/org/taku/surf/SurfProvider.kt`, `SurfAccess.kt` | Exported `content://org.taku.surf.open-access` ContentProvider; caller authorization and the sessions each caller or window reaches |
 | `build.sh` | Standalone development APK build script |
 
-## Default browser & ROM integration
+## ROM integration and the default browser
 
-In ROM builds (`image/taku-core.mk`), `TakuSurf` is packaged alongside `TakuSurfBrowserOverlay`, which sets `org.taku.surf` as the default Android browser role (`config_defaultBrowser`) when no existing role holder is configured. Android Settings controls the active default browser, and shell callers can inspect it with:
+ROM builds (`image/taku-core.mk`) package `TakuSurf` as the Agent's browser. The image does not make it the default browser: Android picks the browser role holder as it does on stock Android, and a user can still choose Surf in Settings. Shell callers can read the current holder with:
 
 ```sh
 cmd role get-role-holders --user 0 android.app.role.BROWSER

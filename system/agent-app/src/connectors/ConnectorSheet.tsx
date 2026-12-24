@@ -6,12 +6,14 @@
  * is being opened); a sign-in that could not be started says why above that button, which tries
  * again. The button stays at the foot of the sheet: the content scrolls behind it, blurring and
  * fading away as it nears the sheet's end. Connected, it shows the account, the permission chosen for each kind of tool
- * with a menu to change it, every tool the app offers, and what the permissions mean; More holds
- * Disconnect. Both menus are the shared glass menu (Figma Popup Menu, 2004:11947), blurring the
+ * with a menu to change it, every tool the app offers, and what the permissions mean; then the
+ * app's automatic reminders switch, whose question mark explains it, with a note while it is on that
+ * the app's activity goes to the selected AI model and that filtering sensitive content is best effort
+ * (switching it on also opens the explanation); More holds Disconnect. Both menus are the shared glass menu (Figma Popup Menu, 2004:11947), blurring the
  * sheet's content under them.
  */
 import React, {useEffect, useMemo, useRef, useState} from 'react';
-import {ActivityIndicator, Animated, BackHandler, Easing, Modal, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
+import {ActivityIndicator, Animated, BackHandler, Easing, Modal, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View, useWindowDimensions, type ScrollViewInstance} from 'react-native';
 import {GlassRim} from '../chat/ChatSurfaces';
 import {ChromeIcon} from '../chat/ChromeIcon';
 import {GlassMenu, RoundButton, type MenuItem} from '../chat/ChatOverlays';
@@ -21,9 +23,9 @@ import {chatText} from '../chat/chatText';
 import {containsChinese} from '../theme';
 import {ConnectorLogo} from './ConnectorLogo';
 import {Spinner} from './Spinner';
-import {connectorDescription, connectorErrorKey, connectorRisks, connectorSheetButton, connectorTileColor, connectorToolLabel,
+import {connectorDescription, connectorErrorKey, connectorRemindersErrorKey, connectorRisks, connectorSheetButton, connectorTileColor, connectorToolLabel,
   type ConnectorApp, type ConnectorPolicy, type ConnectorRisk} from './model';
-import {useConnectorDetail, type ConnectorGateway} from './repository';
+import {useConnectorDetail, useConnectorReminders, type ConnectorGateway} from './repository';
 
 type Language = 'en' | 'zh';
 type ViewHandle = React.ComponentRef<typeof View>;
@@ -32,7 +34,7 @@ type Menu = {risk: ConnectorRisk | null; top: number; right: number};
 
 const riskKeys = {read: 'connectorRiskRead', write: 'connectorRiskWrite', high_risk: 'connectorRiskHigh'} as const;
 const policyKeys = {allow: 'connectorPolicyAllow', ask: 'connectorPolicyAsk', block: 'connectorPolicyBlock'} as const;
-/** Actions/Attention foreground: dark in both themes. */
+/** Actions/Attention foreground: dark in both themes. Also the thumb of a switch that is on. */
 const ATTENTION_INK = '#1B1B1B';
 
 export function ConnectorSheet({app, gateway, language, busy, connectError = '', height, topInset, bottomInset, still = false, onClose, onConnect, onDisconnect}: {
@@ -50,6 +52,12 @@ export function ConnectorSheet({app, gateway, language, busy, connectError = '',
   const {detail, loading, error, saveError, permit} = useConnectorDetail(gateway, app.id, connected);
   const [menu, setMenu] = useState<Menu | null>(null);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const reminders = useConnectorReminders(gateway, app.id, app.reminders);
+  const [aboutReminders, setAboutReminders] = useState(false);
+  // Opening the explanation scrolls it, the sheet's last section, clear of the buttons once its height is known.
+  const scrollRef = useRef<ScrollViewInstance>(null);
+  const revealAbout = useRef(false);
+  const followed = app.remindersSource !== 'none';
   const half = Math.round(height * 0.5), full = Math.max(half, height - topInset - 8);
   // A connected app has an account, permissions and tools to show: it opens tall.
   const opening = connected ? full : half;
@@ -155,7 +163,8 @@ export function ConnectorSheet({app, gateway, language, busy, connectError = '',
           </View>}
         </View>
         <SheetBody foot={footer}>
-        <ScrollView keyboardShouldPersistTaps="handled" style={styles.scroll} contentContainerStyle={[styles.body, {paddingBottom: footer + 40 + 24}]}>
+        <ScrollView ref={scrollRef} keyboardShouldPersistTaps="handled" style={styles.scroll}
+          onContentSizeChange={() => { if (revealAbout.current) { revealAbout.current = false; scrollRef.current?.scrollToEnd({animated: true}); } }} contentContainerStyle={[styles.body, {paddingBottom: footer + 40 + 24}]}>
           <View style={styles.hero}>
             <View style={[styles.tile, {backgroundColor: ground}]}>
               <ConnectorLogo app={app} size={44}/>
@@ -197,6 +206,43 @@ export function ConnectorSheet({app, gateway, language, busy, connectError = '',
               <Text style={[chatType.bodySm(language === 'zh'), styles.tertiary, styles.label]}>
                 {t(app.readOnly ? 'connectorReadOnlyNote' : 'connectorPermissionsNote')}
               </Text>
+            </View>
+            <View style={styles.group}>
+              <View style={styles.card}>
+                <View style={[styles.cardRow, styles.between, styles.eventRow]}>
+                  <View style={[styles.inline, styles.grow]}>
+                    <Text style={[chatType.bodyLg(language === 'zh'), styles.primary]}>{t('connectorReminders')}</Text>
+                    {followed && <Pressable testID="connector-reminders-about" accessibilityRole="button" accessibilityLabel={t('connectorRemindersAboutLabel')}
+                      accessibilityState={{expanded: aboutReminders}} hitSlop={12} onPress={() => { revealAbout.current = !aboutReminders; setAboutReminders(!aboutReminders); }}
+                      style={({pressed}) => [styles.question, pressed && styles.pressed]}>
+                      <Text style={[chatType.bodySm(false), styles.questionMark]}>?</Text>
+                    </Pressable>}
+                  </View>
+                  {followed && <Pressable testID="connector-reminders" accessibilityRole="switch" accessibilityLabel={t('connectorReminders')}
+                    accessibilityState={{checked: reminders.on, disabled: reminders.saving}} disabled={reminders.saving}
+                    onPress={() => {
+                      // Switching on shows what it sends, and that the filter can miss things, before anything is read.
+                      if (!reminders.on && !aboutReminders) { revealAbout.current = true; setAboutReminders(true); }
+                      void reminders.toggle(!reminders.on);
+                    }} style={({pressed}) => [pressed && styles.pressed]}>
+                    <View pointerEvents="none" importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
+                      <Switch value={reminders.on} disabled={reminders.saving} trackColor={{false: chatColors.iconDisabled, true: chatColors.brand}}
+                        thumbColor={reminders.on ? ATTENTION_INK : '#FFFFFF'} ios_backgroundColor={chatColors.iconDisabled}
+                        {...(Platform.OS === 'web' ? {activeThumbColor: ATTENTION_INK} : {})}/>
+                    </View>
+                  </Pressable>}
+                </View>
+                {followed && aboutReminders && <Text testID="connector-reminders-about-text" style={[chatType.bodyMd(language === 'zh'), styles.secondary, styles.cardRow, styles.rule]}>
+                  {t('connectorRemindersAbout')}
+                </Text>}
+              </View>
+              {followed && reminders.on && !aboutReminders && <Text testID="connector-reminders-disclosure" style={[chatType.bodySm(language === 'zh'), styles.tertiary, styles.label]}>
+                {t('connectorRemindersDisclosure')}
+              </Text>}
+              {!!reminders.error && <Text testID="connector-reminders-error" accessibilityLiveRegion="polite" style={[chatType.bodyMd(language === 'zh'), styles.error, styles.label]}>
+                {t(connectorRemindersErrorKey(reminders.error))}
+              </Text>}
+              {!followed && <Text testID="connector-reminders-none" style={[chatType.bodySm(language === 'zh'), styles.tertiary, styles.label]}>{t('connectorRemindersNone')}</Text>}
             </View>
           </>}
           {!!error && <Text accessibilityLiveRegion="polite" style={[chatType.bodyMd(language === 'zh'), styles.error, styles.center]}>{t(connectorErrorKey(error))}</Text>}
@@ -275,6 +321,10 @@ const styles = themedStyles(() => StyleSheet.create({
   card: {borderRadius: 24, backgroundColor: chatColors.fillControl, overflow: 'hidden'},
   cardRow: {minHeight: 52, paddingHorizontal: 16, paddingVertical: 14},
   toolRow: {minHeight: 44, paddingVertical: 10, paddingLeft: 28, gap: 12},
+  eventRow: {paddingVertical: 10, gap: 12},
+  /** The question mark beside Automatic reminders: a small outlined circle, as no icon of the set says it. */
+  question: {width: 18, height: 18, borderRadius: 9, borderWidth: 1.2, borderColor: chatColors.textTertiary, alignItems: 'center', justifyContent: 'center'},
+  questionMark: {color: chatColors.textTertiary, fontSize: 12, lineHeight: 14, includeFontPadding: false, textAlign: 'center'},
   rule: {borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: chatColors.hairline},
   between: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'},
   inline: {flexDirection: 'row', alignItems: 'center', gap: 8},

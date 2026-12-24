@@ -108,7 +108,12 @@ time of its latest activity (clock today, weekday this week, then the date) or i
 user's latest message, and an orange dot while a reply is unread. The search field along the
 bottom filters Tasks by title, first and latest message. Titles, latest messages and read marks
 come from the broker (`listThreads`, `markThreadRead`; agents use `manageAssistant threads/list`
-and `thread/markRead`). If tapped during a send, New task opens after that action finishes.
+and `thread/markRead`). New task closes the sidebar and shows an empty page at once; its first message
+creates the thread, so leaving without sending adds nothing to Tasks. That thread is never TAKU's, even
+while TAKU has none. A conversation chosen during a send opens when the send ends, the latest choice
+winning; a Panel or conversation opened from outside after that choice opens instead. The page keeps
+its unsent message, attachments included, in a native draft of its own (`ComposerPreferences.NEW_TASK`),
+which TAKU's empty conversation and Home never show or send.
 Panels opens Taku Home (2-5) over the chat on the same blurred window: tabs
 All / Panels / Tasks ("See all" opens the section's tab), search, the real Panels directory, the
 Tasks and the settings and tools (new task, chat/task view, settings, plugin market,

@@ -152,6 +152,8 @@ jobs:
         run: bash system/assistant/test-harness-catalog-host.sh
       - name: Proactive event bus and first-party sources (host)
         run: bash system/assistant/test-proactive-events-host.sh
+      - name: LIVE try-on and Pixel mainline boundaries (host)
+        run: bash system/shopping-observer/test-host.sh && bash system/shopping-observer/pixel-compat/test-host.sh
       - name: Local-network printer tools against the printer simulator (host)
         run: bash system/assistant/test-lan-printer-host.sh --quick
       # Try-on is an application on the OS: only its OS-facing host checks run in CI.

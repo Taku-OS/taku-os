@@ -50,7 +50,8 @@ static int verified_fd(const char *component) {
 
 int main(int argc, char **argv) {
     int claude = argc > 1 && !strcmp(argv[1], "--taku-claude");
-    int fd = verified_fd(claude ? "claude" : "node");
+    int opencode = argc > 1 && !strcmp(argv[1], "--taku-opencode");
+    int fd = verified_fd(opencode ? "opencode" : claude ? "claude" : "node");
     if (fd < 0) {
         fputs("RUNTIME_INTEGRITY_FAILED\n", stderr);
         return 126;
@@ -66,11 +67,11 @@ int main(int argc, char **argv) {
     args[n++] = "--preload";
     args[n++] = "/system_ext/lib64/libtaku_acp_compat.so";
     args[n++] = path;
-    if (!claude) {
+    if (!claude && !opencode) {
         args[n++] = "--require";
         args[n++] = LIB "/exec-path.cjs";
     }
-    for (int i = claude ? 2 : 1; i < argc; ++i) args[n++] = argv[i];
+    for (int i = (claude || opencode) ? 2 : 1; i < argc; ++i) args[n++] = argv[i];
     execv(args[0], args);
     perror("ACP loader");
     return 126;

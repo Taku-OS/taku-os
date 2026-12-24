@@ -5,6 +5,11 @@ import org.json.JSONObject;
 
 import java.io.IOException;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.TimeZone;
 
 /** Production consent, event provenance, explicit input and time-zone boundary checks. */
 public final class DiningRidePolicyTest {
@@ -150,6 +155,280 @@ public final class DiningRidePolicyTest {
                 () ->
                         DiningRideInputState.accept(
                                 cancelled, key, "Bryant Park", "2026-11-29T18:45", now));
+    }
+
+    /** Applies the production exit decision to the same durable input operations as the Activity. */
+    private static DiningRideInputForm.ExitAction applyExit(
+            DiningRideInputForm.ExitTrigger trigger,
+            boolean busy,
+            boolean finished,
+            boolean inputCommitted,
+            JSONObject entry,
+            String key,
+            String pickup,
+            String departureLocal)
+            throws Exception {
+        DiningRideInputForm.ExitAction action =
+                DiningRideInputForm.exitAction(trigger, busy, finished, inputCommitted);
+        if (action == DiningRideInputForm.ExitAction.SAVE_AND_FINISH
+                || action == DiningRideInputForm.ExitAction.SAVE_AND_CANCEL) {
+            DiningRideInputState.draft(entry, key, pickup, departureLocal);
+        }
+        if (action == DiningRideInputForm.ExitAction.SAVE_AND_CANCEL) {
+            DiningRideInputState.cancel(entry, key);
+        }
+        return action;
+    }
+
+    private static void nativeFormExitPaths(JSONObject meal, long now, String fingerprint)
+            throws Exception {
+        String thread = "11111111-1111-4111-8111-111111111111";
+        JSONObject entry =
+                new JSONObject()
+                        .put("phase", "offered")
+                        .put("fingerprint", fingerprint)
+                        .put("meal", meal)
+                        .put("key", "original-consent");
+        JSONObject input = DiningRideInputState.begin(entry, thread, "confirm", now);
+        String key = input.getString("key");
+        String entryKey = entry.getString("key");
+
+        check(
+                applyExit(
+                                DiningRideInputForm.ExitTrigger.HEADER_BACK,
+                                false,
+                                false,
+                                false,
+                                entry,
+                                key,
+                                "Bryant Park, New York",
+                                "2026-11-29T18:45")
+                        == DiningRideInputForm.ExitAction.SAVE_AND_FINISH,
+                "Header Back shares the save-and-finish path");
+        check(
+                "collecting_input".equals(entry.getString("phase"))
+                        && "editing".equals(entry.getJSONObject("input").getString("status"))
+                        && key.equals(entry.getJSONObject("input").getString("key"))
+                        && entryKey.equals(entry.getString("key"))
+                        && "Bryant Park, New York"
+                                .equals(entry.getJSONObject("input").getString("pickup"))
+                        && DiningBookingRidePolicy.needsPolling(entry),
+                "Header Back preserves the editing draft, input key and resume polling");
+        check(
+                DiningRideInputState.begin(entry, thread, "edit", now + 60_000L)
+                        .getString("key")
+                        .equals(key),
+                "Resuming after Header Back reuses the exact same input key");
+
+        check(
+                applyExit(
+                                DiningRideInputForm.ExitTrigger.SYSTEM_BACK,
+                                false,
+                                false,
+                                false,
+                                entry,
+                                key,
+                                "Grand Central Terminal, New York",
+                                "2026-11-29T18:40")
+                        == DiningRideInputForm.ExitAction.SAVE_AND_FINISH,
+                "System Back uses the same save-and-finish path");
+        check(
+                "collecting_input".equals(entry.getString("phase"))
+                        && "editing".equals(entry.getJSONObject("input").getString("status"))
+                        && key.equals(entry.getJSONObject("input").getString("key"))
+                        && entryKey.equals(entry.getString("key"))
+                        && "Grand Central Terminal, New York"
+                                .equals(entry.getJSONObject("input").getString("pickup"))
+                        && "2026-11-29T18:40"
+                                .equals(entry.getJSONObject("input").getString("departureLocal")),
+                "System Back preserves the editing draft and keeps the same input key active");
+        check(
+                DiningRideInputState.accept(
+                        copy(entry),
+                        key,
+                        "Grand Central Terminal, New York",
+                        "2026-11-29T18:40",
+                        now + 120_000L),
+                "The same input key remains submittable after both Back paths");
+
+        for (DiningRideInputForm.ExitTrigger trigger : DiningRideInputForm.ExitTrigger.values()) {
+            check(
+                    applyExit(
+                                    trigger, true, false, false, entry, key, "Ignored", "bad")
+                            == DiningRideInputForm.ExitAction.IGNORE,
+                    "Busy in-flight state ignores exit trigger " + trigger);
+            check(
+                    applyExit(
+                                    trigger, true, true, false, entry, key, "Ignored", "bad")
+                            == DiningRideInputForm.ExitAction.FINISH,
+                    "Finished state exits cleanly even when load failed for " + trigger);
+            check(
+                    applyExit(
+                                    trigger, false, false, true, entry, key, "Ignored", "bad")
+                            == DiningRideInputForm.ExitAction.FINISH,
+                    "Committed input finishes without cancelling for " + trigger);
+        }
+        check(
+                "Grand Central Terminal, New York"
+                        .equals(entry.getJSONObject("input").getString("pickup")),
+                "Ignored/finish-only exit checks leave the saved draft untouched");
+
+        check(
+                applyExit(
+                                DiningRideInputForm.ExitTrigger.CANCEL_BUTTON,
+                                false,
+                                false,
+                                false,
+                                entry,
+                                key,
+                                "Penn Station, New York",
+                                "2026-11-29T18:35")
+                        == DiningRideInputForm.ExitAction.SAVE_AND_CANCEL,
+                "Explicit Cancel reserves the save-and-cancel path");
+        check(
+                "input_cancelled".equals(entry.getString("phase"))
+                        && "cancelled".equals(entry.getJSONObject("input").getString("status"))
+                        && !entryKey.equals(entry.getString("key"))
+                        && "Penn Station, New York"
+                                .equals(entry.getJSONObject("input").getString("pickup"))
+                        && !DiningBookingRidePolicy.needsPolling(entry),
+                "Explicit Cancel saves the draft, moves to input_cancelled, rotates key and stops"
+                        + " polling");
+        reject(
+                "REQUEST_EXPIRED",
+                () ->
+                        DiningRideInputState.draft(
+                                entry, key, "Late edit", "2026-11-29T18:35"));
+        reject(
+                "REQUEST_EXPIRED",
+                () ->
+                        DiningRideInputState.accept(
+                                entry, key, "Penn Station, New York", "2026-11-29T18:35", now));
+        reject("REQUEST_EXPIRED", () -> DiningRideInputState.cancel(entry, key));
+        JSONObject reopened = DiningRideInputState.begin(entry, thread, "edit", now + 180_000L);
+        check(
+                !key.equals(reopened.getString("key"))
+                        && "Penn Station, New York".equals(reopened.getString("pickup")),
+                "Reopening after explicit Cancel issues a new key with the saved draft");
+    }
+
+    private static void pickerSeedRestaurantZone() throws Exception {
+        DateTimeFormatter localIso = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm");
+        TimeZone original = TimeZone.getDefault();
+        try {
+            check(
+                    ZoneId.of("America/Los_Angeles")
+                            .equals(DiningRideInputForm.parseZone(" America/Los_Angeles ")),
+                    "Valid restaurant zone parses cleanly");
+            check(
+                    DiningRideInputForm.parseZone("") == null
+                            && DiningRideInputForm.parseZone(null) == null
+                            && DiningRideInputForm.parseZone("Not/A_Zone") == null,
+                    "Blank or malformed zone returns null");
+
+            // Phone in New York, dinner at 18:00 in Los Angeles while it is 16:00 in Los Angeles.
+            TimeZone.setDefault(TimeZone.getTimeZone("America/New_York"));
+            ZoneId la = ZoneId.of("America/Los_Angeles");
+            Instant fourPmLa = Instant.parse("2026-11-30T00:00:00Z");
+            LocalDateTime seededLa = DiningRideInputForm.pickerSeed("", la, fourPmLa);
+            check(
+                    LocalDateTime.of(2026, 11, 29, 16, 45).equals(seededLa)
+                            && seededLa.equals(
+                                    DiningRideInputForm.pickerSeed("not-a-time", la, fourPmLa))
+                            && seededLa.equals(
+                                    DiningRideInputForm.pickerSeed(
+                                            "2026-02-30T16:45", la, fourPmLa)),
+                    "Empty or malformed departure seeds at now+45m in the restaurant zone, not the"
+                            + " phone zone");
+            JSONObject laMeal =
+                    new JSONObject()
+                            .put("restaurant", "Bestia")
+                            .put("zone", "America/Los_Angeles")
+                            .put(
+                                    "start",
+                                    ZonedDateTime.parse(
+                                                    "2026-11-29T18:00:00-08:00[America/Los_Angeles]")
+                                            .toInstant()
+                                            .toEpochMilli());
+            JSONObject validated =
+                    DiningRidePlan.validate(
+                            laMeal,
+                            "Santa Monica Pier",
+                            seededLa.format(localIso),
+                            fourPmLa.toEpochMilli());
+            check(
+                    "2026-11-29T16:45".equals(validated.getString("departureLocal")),
+                    "Restaurant-zone picker seed is valid before an 18:00 Los Angeles dinner");
+            reject(
+                    "DINING_RIDE_TIME_INVALID",
+                    () ->
+                            DiningRidePlan.validate(
+                                    laMeal,
+                                    "Santa Monica Pier",
+                                    "2026-11-29T19:45",
+                                    fourPmLa.toEpochMilli()));
+            check(
+                    LocalDateTime.of(2026, 11, 29, 17, 15)
+                            .equals(
+                                    DiningRideInputForm.pickerSeed(
+                                            " 2026-11-29T17:15 ", la, fourPmLa)),
+                    "Valid departure input is parsed directly without overriding");
+            check(
+                    LocalDateTime.of(2026, 11, 29, 16, 50)
+                            .equals(
+                                    DiningRideInputForm.pickerSeed(
+                                            "", la, fourPmLa.plusSeconds(30))),
+                    "Rounding a time with seconds never shortens the 45-minute lead time");
+
+            // Date boundary: phone in New York is already Nov 30 00:10, restaurant in LA is Nov 29
+            // 21:10.
+            Instant nyNextDayLaPrevDay = Instant.parse("2026-11-30T05:10:00Z");
+            check(
+                    LocalDateTime.of(2026, 11, 29, 21, 55)
+                            .equals(DiningRideInputForm.pickerSeed("", la, nyNextDayLaPrevDay)),
+                    "Date boundary where phone is on the next day stays on the restaurant date");
+
+            // Date boundary: phone in LA is Nov 29 06:22, restaurant in Tokyo is Nov 29 23:22 so
+            // +45m crosses midnight to Nov 30 00:07 and rounds to 00:10.
+            TimeZone.setDefault(TimeZone.getTimeZone("America/Los_Angeles"));
+            ZoneId tokyo = ZoneId.of("Asia/Tokyo");
+            Instant tokyoCrossMidnight = Instant.parse("2026-11-29T14:22:30Z");
+            check(
+                    LocalDateTime.of(2026, 11, 30, 0, 10)
+                            .equals(
+                                    DiningRideInputForm.pickerSeed(
+                                            "bad", tokyo, tokyoCrossMidnight)),
+                    "Date boundary where restaurant+45m crosses midnight lands on the next"
+                            + " restaurant date and rounds up to 5 minutes");
+
+            // Date boundary: 5-minute rounding itself rolls 23:57 -> next day 00:00 in LA while
+            // phone is in Tokyo.
+            TimeZone.setDefault(TimeZone.getTimeZone("Asia/Tokyo"));
+            Instant laRoundingCrossMidnight = Instant.parse("2026-11-30T07:12:45Z");
+            check(
+                    LocalDateTime.of(2026, 11, 30, 0, 0)
+                            .equals(
+                                    DiningRideInputForm.pickerSeed(
+                                            "", la, laRoundingCrossMidnight)),
+                    "Rounding 23:57 up to 00:00 rolls the restaurant date cleanly");
+
+            // DST spring-forward: 01:57 EST + 3m rounds to 03:00 EDT instead of the 02:00 gap.
+            ZoneId ny = ZoneId.of("America/New_York");
+            Instant springForward = Instant.parse("2026-03-08T06:12:00Z");
+            check(
+                    LocalDateTime.of(2026, 3, 8, 3, 0)
+                            .equals(DiningRideInputForm.pickerSeed("", ny, springForward)),
+                    "Rounding across a DST spring-forward avoids the nonexistent gap hour");
+
+            // Missing restaurant zone falls back to system default zone.
+            TimeZone.setDefault(TimeZone.getTimeZone("America/New_York"));
+            check(
+                    LocalDateTime.of(2026, 11, 29, 19, 45)
+                            .equals(DiningRideInputForm.pickerSeed("", null, fourPmLa)),
+                    "Null restaurant zone falls back to the system default zone");
+        } finally {
+            TimeZone.setDefault(original);
+        }
     }
 
     private static void publicationAndHandoffRecovery(JSONObject meal, long now, String fingerprint)
@@ -777,6 +1056,8 @@ public final class DiningRidePolicyTest {
                         && prompt.contains("handoff_for_review"),
                 "Preparation requires native upcoming proof and same-screen user handover");
         nativeInputLifecycle(meal, now, identity);
+        nativeFormExitPaths(meal, now, identity);
+        pickerSeedRestaurantZone();
         publicationAndHandoffRecovery(meal, now, identity);
         JSONObject current =
                 new JSONObject()

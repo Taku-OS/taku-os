@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.android.settings.password;
+
+import android.animation.ValueAnimator;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.provider.Settings;
+import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.animation.PathInterpolator;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.TextView;
+
+import com.android.settings.R;
+
+/** A keypad for the existing Settings editor. Only the number of filled dots is kept here. */
+final class TakuPinPad extends FrameLayout {
+    static final PathInterpolator EASE = new PathInterpolator(.2f, .78f, .15f, 1f);
+    private static final int INK = 0xeb000000;
+    private final TakuCredentialUi mUi;
+    private final EditText mEntry;
+    private final View mRules;
+    private final View[] mKeys = new View[12];
+    private final Dots mDots;
+    private boolean mCanInput;
+
+    TakuPinPad(TakuCredentialUi ui, EditText entry, View rules) {
+        super(ui.getContext());
+        mUi = ui;
+        mEntry = entry;
+        mEntry.setShowSoftInputOnFocus(false);
+        mEntry.setAlpha(0f);
+        mEntry.setCursorVisible(false);
+        mEntry.setLongClickable(false);
+        mEntry.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        addView(entry);
+        mDots = new Dots();
+        addView(mDots);
+        mRules = rules;
+        addView(rules);
+        for (int digit = 0; digit <= 9; ++digit) {
+            TextView key = ui.text(Integer.toString(digit), 24, INK, Gravity.CENTER);
+            key.setBackground(ui.round(0xebffffff, 36));
+            addKey(digit == 0 ? 10 : digit - 1, key, KeyEvent.KEYCODE_0 + digit);
+        }
+        DeleteKey delete = new DeleteKey();
+        delete.setContentDescription(getContext().getText(R.string.taku_password_delete));
+        addKey(11, delete, KeyEvent.KEYCODE_DEL);
+    }
+
+    private void addKey(int index, View key, int code) {
+        mKeys[index] = key;
+        key.setFocusable(true);
+        key.setFilterTouchesWhenObscured(true);
+        key.setOnClickListener(v -> {
+            if (!mCanInput || !isAttachedToWindow() || !hasWindowFocus()) return;
+            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+            // Keep the Settings key listener, input filters and input disabler in the path.
+            mEntry.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, code));
+            mEntry.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, code));
+        });
+        addView(key);
+    }
+
+    void setInputEnabled(boolean enabled) {
+        mCanInput = enabled;
+        for (View key : mKeys) if (key != null) key.setEnabled(enabled);
+        update(mEntry.length(), false);
+    }
+
+    void update(int length, boolean animate) {
+        mKeys[11].setEnabled(mCanInput && length > 0);
+        mKeys[11].setAlpha(length == 0 ? .36f : 1f);
+        mDots.setCount(length, animate);
+    }
+
+    static boolean motion(View v) {
+        return ValueAnimator.areAnimatorsEnabled()
+                && Settings.Global.getFloat(v.getContext().getContentResolver(),
+                Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f;
+    }
+
+    void stopMotion() {
+        mDots.end();
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        stopMotion();
+        super.onDetachedFromWindow();
+    }
+
+    @Override protected void onMeasure(int widthSpec, int heightSpec) {
+        int w = MeasureSpec.getSize(widthSpec);
+        int h = MeasureSpec.getSize(heightSpec);
+        setMeasuredDimension(w, h);
+        int dots = mUi.dp(52);
+        int top = Math.min(mUi.dp(110), Math.max(mUi.dp(88), h - mUi.dp(324)));
+        int gap = mUi.dp(12);
+        int keyW = Math.min(mUi.dp(100), (w - 2 * mUi.dp(24) - 2 * gap) / 3);
+        int keyH = Math.min(mUi.dp(72), Math.max(0, h - top - 3 * gap) / 4);
+        measureAt(mDots, w, dots);
+        measureAt(mEntry, 1, 1);
+        measureAt(mRules, w, top - dots);
+        for (View key : mKeys) if (key != null) measureAt(key, keyW, keyH);
+    }
+
+    private static void measureAt(View child, int w, int h) {
+        child.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
+    }
+
+    @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
+        int w = getWidth();
+        int dots = mDots.getMeasuredHeight();
+        int top = dots + mRules.getMeasuredHeight();
+        mEntry.layout(w / 2, 0, w / 2 + 1, 1);
+        mDots.layout(0, 0, w, dots);
+        mRules.layout(0, dots, w, top);
+        int gap = mUi.dp(12);
+        int keyW = mKeys[0].getMeasuredWidth(), keyH = mKeys[0].getMeasuredHeight();
+        for (int i = 0; i < mKeys.length; ++i) {
+            if (mKeys[i] == null) continue;
+            int x = (w - keyW) / 2 + (i % 3 - 1) * (keyW + gap);
+            int y = top + i / 3 * (keyH + gap);
+            mKeys[i].layout(x, y, x + keyW, y + keyH);
+        }
+    }
+
+    private final class Dots extends View {
+        private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private int mCount;
+        private int mFrom;
+        private ValueAnimator mAnimation;
+
+        Dots() {
+            super(TakuPinPad.this.getContext());
+            mPaint.setColor(INK);
+        }
+
+        void setCount(int count, boolean animate) {
+            if (count == mCount) return;
+            end();
+            mFrom = mCount;
+            mCount = count;
+            if (animate && count > mFrom && motion(this)) {
+                mAnimation = ValueAnimator.ofFloat(0, 1);
+                mAnimation.setDuration(200 + delayMs(count - 1));
+                mAnimation.setInterpolator(null);
+                mAnimation.addUpdateListener(a -> invalidate());
+                mAnimation.start();
+            }
+            invalidate();
+        }
+
+        // Stagger by absolute position on the fourth input, without ever delaying validation.
+        private long delayMs(int index) {
+            return mCount == 4 ? 55L * index : 0L;
+        }
+
+        void end() {
+            if (mAnimation == null) return;
+            mAnimation.cancel();
+            mAnimation = null;
+            invalidate();
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            // Four placeholders in the reference, then expand to the actual length. The
+            // drawable never caps PIN length, advances the stage, or starts a save.
+            int n = Math.max(4, mCount);
+            float spacing = Math.min(mUi.dp(35), (getWidth() - mUi.dp(48)) / (float) n);
+            float radius = Math.min(mUi.dp(15) / 2f, spacing * .4f);
+            float center = getWidth() / 2f;
+            for (int i = 0; i < n; i++) {
+                float fraction = i >= mCount ? 0f : 1f;
+                if (i >= mFrom && i < mCount && mAnimation != null && mAnimation.isRunning()) {
+                    float ms = mAnimation.getCurrentPlayTime() - delayMs(i);
+                    fraction = EASE.getInterpolation(Math.min(1f, Math.max(0f, ms / 200f)));
+                }
+                mPaint.setAlpha(Math.round(235f * (.14f + .86f * fraction)));
+                float scale = i < mCount ? .91f + .09f * fraction : 1f;
+                canvas.drawCircle(center + (i - (n - 1) / 2f) * spacing,
+                        getHeight() / 2f, radius * scale, mPaint);
+            }
+        }
+    }
+
+    private final class DeleteKey extends View {
+        private final Paint mPen = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path mGlyph = new Path();
+
+        DeleteKey() {
+            super(TakuPinPad.this.getContext());
+            mPen.setStyle(Paint.Style.STROKE);
+            mPen.setStrokeWidth(1.7f);
+            mPen.setColor(INK);
+            mPen.setStrokeJoin(Paint.Join.ROUND);
+            mPen.setStrokeCap(Paint.Cap.ROUND);
+            mGlyph.moveTo(2, 12); mGlyph.lineTo(8, 5); mGlyph.lineTo(20, 5);
+            mGlyph.quadTo(22, 5, 22, 7); mGlyph.lineTo(22, 17);
+            mGlyph.quadTo(22, 19, 20, 19); mGlyph.lineTo(8, 19); mGlyph.close();
+            mGlyph.moveTo(11.5f, 9.5f); mGlyph.lineTo(16.5f, 14.5f);
+            mGlyph.moveTo(11.5f, 14.5f); mGlyph.lineTo(16.5f, 9.5f);
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            float d = getResources().getDisplayMetrics().density;
+            canvas.translate(getWidth() / 2f, getHeight() / 2f);
+            canvas.scale(d, d);
+            canvas.translate(-12, -12);
+            canvas.drawPath(mGlyph, mPen);
+        }
+    }
+}

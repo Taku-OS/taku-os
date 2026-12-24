@@ -98,7 +98,7 @@ A provider lookup or reading failure does not establish an empty album. If the s
 
 ### Taku Surf
 
-Android Settings owns the default browser. Read `cmd role get-role-holders --user 0 android.app.role.BROWSER`. Open an HTTP or HTTPS link using `am start -a android.intent.action.VIEW -d 'https://example.org/'`. On an unlocked user, shell/root and designated Taku callers can control Surf via `$S`. Other apps go through the App Permission Center: `taku.control` allows `capabilities`, `settings/read` and `webapps/list`; every other method needs `taku.root`; `agent/execute` and `agent/revoke` are for the Broker only. Otherwise the call returns `PERMISSION_DENIED`.
+Surf is the Agent's browser; the image does not make it the default browser, and Android Settings owns that choice. Read it with `cmd role get-role-holders --user 0 android.app.role.BROWSER`. `am start -a android.intent.action.VIEW -d 'https://example.org/'` opens a link in the user's default browser, which is Surf only if the user chose it; add `-p org.taku.surf` to open it in Surf. On an unlocked user, shell/root and designated Taku callers can control Surf via `$S`. Other apps go through the App Permission Center: `taku.control` allows `capabilities`, `settings/read` and `webapps/list`; every other method needs `taku.root`; `agent/execute` and `agent/revoke` are for the Broker only. Otherwise the call returns `PERMISSION_DENIED`.
 
 ```sh
 taku_call "$S" capabilities '{}'

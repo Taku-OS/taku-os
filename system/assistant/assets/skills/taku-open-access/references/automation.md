@@ -132,7 +132,7 @@ Task notifications use the exact `task-<taskId>` tag and ID `1`, with `task_id` 
 
 For user-authorized creative detection, use the user surface to bind `album_photo`, `screenshot` or a relevant `memory_nudge` key with `authorization:"proposal", permissionMode:"ask"`. First quote the agreed template; include its estimated credits and authorized cap in the user-owned binding's `label`, which the Proposal card and notification display. If no quote exists, label it `Estimate unavailable — confirm analysis only`. In `instructions`, require `taku-higgsfield` after confirmation, relevance review, a fresh quote and renewed approval for any changed cost/scope. New material does not authorize uploads or purchases. The bus never interprets creative intent or computes prices. Agent tool private-source subscriptions return `EVENT_SOURCE_USER_GRANT_REQUIRED`; only the authorized user surface can create them.
 
-**First-party sources.** Eleven sources are published only by their real Taku producer and are rejected from `events/publish` with `EVENT_SOURCE_RESERVED`. Bind them with `events/set`:
+**First-party sources.** Thirteen sources are published only by their real Taku producer and are rejected from `events/publish` with `EVENT_SOURCE_RESERVED`. Bind them with `events/set`:
 
 | `source` | Producer | `matchKey` | Payload (strings clipped; `*` matches any key) |
 |---|---|---|---|
@@ -147,8 +147,10 @@ For user-authorized creative detection, use the user surface to bind `album_phot
 | `sms` | Assistant, from `SMS_RECEIVED` | `bill`, `delivery`, `travel`, `notice`, `personal` | `sender`, `contactName`, `category`, `body` (≤1000), `receivedAt`. Verification codes, dynamic passwords, PINs and pickup codes are always dropped before the bus. `personal` reaches only bindings whose `allowSenders`/`allowPatterns` name the sender. |
 | `device_context` | Assistant, from charger, car mode and Bluetooth audio broadcasts | `charging.connected`/`disconnected`, `bluetooth_audio.*`, `car_bluetooth.*`, `driving.started`/`stopped` | `signal`, `state`, `previousState`, `changedAt`, `settledAt`, `plugType`, `deviceName`, hashed `deviceId`. A change is published after it held 10 s, at most once per 60 s per signal; quick flaps produce nothing. |
 | `missed_call` | Assistant, from missed `CallLog.Calls` rows | `contact` or `unknown` | `callId`, `number`, `contactKnown`, `contactName`, `at`. Withheld numbers are dropped; `unknown` reaches only bindings whose allow list names the number. |
+| `live_tryon` | `org.agentos.shopping` | `*` | Invitation ID and page revision only. See the LIVE try-on grant below. |
+| `connector` | The task service, from the signed-in account's queue of connected-app events (triggers switched on with `connectors/trigger`; see [services](services.md#connectors)) | the app id (`gmail`, `slack`, …) | `app`, `appName`, `trigger`, `eventType`, `occurredAt`, `receivedAt`, and `data`: the app's own fields within fixed bounds (text ≤ 600 characters, ≤ 24 keys and ≤ 8 list items a level, 4 levels, about 5,000 bytes), with `dataTruncated` when anything was left out, here or by the gateway's 12 KB limit. Read the whole item with the app's connector tools. Dropped: `stale` (older than 24 hours when read), `one_time_code`. Automatic reminders hear it through their own subscription (see [services](services.md#connectors)). Filtering before the bus is best effort. Sensitive content can still reach the selected model ([services](services.md#connectors)). |
 
-`notification`, `location_arrival`, `calendar`, `memory_nudge`, `album_photo`, `screenshot`, `file_download`, `sms`, `device_context` and `missed_call` can be bound only through `events/set` (the user surface); the Agent's `subscribe` and `wait` return `EVENT_SOURCE_USER_GRANT_REQUIRED`. The Agent may subscribe to `subagent`.
+`notification`, `location_arrival`, `calendar`, `memory_nudge`, `album_photo`, `screenshot`, `file_download`, `sms`, `device_context`, `missed_call`, `live_tryon` and `connector` can be bound only through `events/set` (the user surface); the Agent's `subscribe` and `wait` return `EVENT_SOURCE_USER_GRANT_REQUIRED`. The Agent may subscribe to `subagent`.
 
 Errors are stable codes in `message`: `EVENT_SOURCE_USER_GRANT_REQUIRED`, `EVENT_PRODUCER_NOT_AUTHORIZED`, `EVENT_BINDING_NOT_FOUND`, `EVENT_BINDING_CAPACITY`, `EVENT_SOURCE_INVALID`, `EVENT_SOURCE_RESERVED`, `EVENT_MATCH_KEY_INVALID`, `EVENT_PAYLOAD_TOO_LARGE`, `EVENT_PAYLOAD_TOO_DEEP`, `EVENT_RATE_LIMITED`, `EVENT_CRON_INVALID`, `EVENT_CRON_NEVER_FIRES`, `EVENT_TIMEZONE_INVALID`, `EVENT_DND_INVALID`, `EVENT_FIELD_OUT_OF_RANGE`, `EVENT_PERMISSION_MODE_INVALID`, `EVENT_STORE_FULL`, `EVENT_BUS_UNAVAILABLE`.
 
@@ -274,3 +276,21 @@ location and Allow all the time in Android Settings. `LOCATION_UNAVAILABLE` mean
 image has no GPS provider. `INVALID_ARGUMENT` covers malformed input, a radius outside
 100–5000 m, a past expiry or one more than 24 hours away. Monitoring resumes after the
 first unlock following reboot.
+
+#### LIVE try-on invitations
+
+`live_tryon` is the private source for `org.agentos.shopping`, verified by installed UID and platform signer at the event-source provider. Its grant is the same binding shown by Settings → Proactivity → LIVE try-on (`taku-agent://proactive-events?source=live_tryon`). Legacy standalone Proactivity approvals do not transfer. The user must explicitly allow this source; the conversation-scoped `events` tool cannot subscribe or wait for it (`EVENT_SOURCE_USER_GRANT_REQUIRED`).
+
+```sh
+taku_call "$D" events/status '{}'
+taku_call "$D" events/set '{"threadId":"THREAD_UUID","source":"live_tryon","matchKey":"*","cadence":"immediate","authorization":"proposal","permissionMode":"readOnly"}'
+taku_call "$D" events/set '{"id":"BINDING_ID","enabled":false,"expectedRevision":1}'
+taku_call "$D" events/set '{"id":"BINDING_ID","doNotDisturb":{"start":"22:00","end":"07:00","timeZone":"Asia/Shanghai"}}'
+taku_call "$D" events/delete '{"id":"BINDING_ID"}'
+```
+
+`events/status.liveTryOn` contains `allowed`, `eligible`, `bindingId`, `revision`, `code`, `cooldownMs:60000` and `ttlMs:60000`. `allowed` reflects the enabled user grant and current quiet hours; `eligible` also applies the durable global cooldown. Android notification availability and the current LIVE room are separate observer runtime checks, available through `content://org.agentos.shopping.api` `status` (`reminderState`); the bus does not claim that a card was seen. Quiet-hour invitations are skipped, not delayed.
+
+One global binding is supported, with the exact delivery/authorization fields above. Invitations are local Try on / Not now Island v2 cards owned by the observer, with 60-second expiry and swipe-to-cancel. They never create a model task. The bus logs only invitation ID and page revision; it receives no screenshot, video or room text. The observer reads authoritative state once per second and checks the bus again on each choice. A token can be accepted once and only while its binding ID/revision, enable state, quiet hours and original expiry still match. Generic `events/publish` cannot forge this first-party source. Neither granting the source nor a card appearing authorizes paid Try-On work. The separate `vision` opt-in still governs automatic image classification before a tap.
+
+Additional errors: `EVENT_LIVE_INVITATION_POLICY` rejects alternate cadences, automatic authorization, permissions, timers or match keys; `EVENT_LIVE_INVITATION_EXISTS` rejects a second binding. Producer errors include `EVENT_LIVE_INVITATION_BLOCKED`, `EVENT_LIVE_INVITATION_DUPLICATE`, `EVENT_LIVE_INVITATION_EXPIRED` and `EVENT_PRODUCER_NOT_AUTHORIZED`. Existing binding stale-revision and access errors remain unchanged.
