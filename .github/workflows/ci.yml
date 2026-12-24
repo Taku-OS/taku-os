@@ -185,6 +185,7 @@ jobs:
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify system/plugins/out/TakuGodMode.apk
   # Live Talk, Taku Audio and their gateway on the host (npm run check:live): ownership of tool calls,
   # locked reads, screen-sharing policy, entry-point security. Needs a JDK, the Android SDK and kotlinc.
+  # Also Home's onboarding route and setup-gate rules (JUnit, pinned jars; no Gradle).
   live-host:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -205,8 +206,9 @@ jobs:
         with:
           path: |
             out/ime-replies-host/json-20240303.jar
+            out/host-test-jars
             system/audio-engine/out/network
-          key: pinned-live-host-deps-${{ hashFiles('scripts/pinned_json_jar.py', 'system/audio-engine/network/prepare.py') }}
+          key: pinned-live-host-deps-${{ hashFiles('scripts/pinned_json_jar.py', 'system/audio-engine/network/prepare.py', 'system/agent-app/modules/taku-home/scripts/test-onboarding-rules.sh') }}
       - name: Kotlin 2.3.20 compiler (pinned by SHA-256)
         run: |
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/kotlinc.zip" https://github.com/JetBrains/kotlin/releases/download/v2.3.20/kotlin-compiler-2.3.20.zip
@@ -215,6 +217,8 @@ jobs:
           echo "TAKU_KOTLINC=$RUNNER_TEMP/kotlinc/bin/kotlinc" >> "$GITHUB_ENV"
       - name: Live host suites
         run: npm run check:live
+      - name: Home onboarding route and setup-gate rules (host)
+        run: bash system/agent-app/modules/taku-home/scripts/test-onboarding-rules.sh
   # The shared design system's Android library (npm run check:design-system-android): its Kotlin
   # components and generated tokens compile against android.jar, a Java caller compiles against
   # them, the menu rule runs on the JVM and the resources link as a static library. No APK.
