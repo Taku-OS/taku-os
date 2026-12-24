@@ -18,9 +18,8 @@ compile_jvm "$task_out/classes" "$task_json" \
   system/taku-surf/tests/org/taku/surf/SurfHostTest.kt
 
 "$JDK/bin/java" -Djava.io.tmpdir="$task_out" -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar" \
-  org.taku.surf.SurfHostTest "$task_out/fill-script.js" "$task_out/no-webauthn.js"
+  org.taku.surf.SurfHostTest "$task_out/fill-script.js"
 node system/taku-surf/tests/fill-script-harness.mjs "$task_out/fill-script.js"
-node system/taku-surf/tests/no-webauthn-harness.mjs "$task_out/no-webauthn.js"
 
 # Browser session isolation and navigation rules.
 compile_jvm "$task_out/rules" "$ANDROID_JAR" \

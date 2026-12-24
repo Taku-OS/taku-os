@@ -66,8 +66,6 @@ internal class SurfTarget(
             displayZoomControls = false
             textZoom = initialTextZoom.coerceIn(75, 175)
         }
-        // Before the first page: passkeys are served by Credential Manager, or hidden where they cannot be.
-        SurfWebAuthn.apply(view, host)
         page = SurfPage(view)
         view.webViewClient = Client()
         view.webChromeClient = object : WebChromeClient() {
