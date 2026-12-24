@@ -361,6 +361,11 @@ test('runtime downloads follow broker verification, transfer, pause and removal 
   assert.equal(view('pausing').poll, true);
   assert.equal(view('paused', {error: 'RUNTIME_COST_CHANGED'}).install, 'Resume');
   assert.equal(view('failed').install, 'Try again');
+  for (const state of ['failed', 'paused']) {
+    assert.equal(view(state, {downloadedBytes: 0}).remove, false);
+    assert.equal(view(state, {downloadedBytes: 2048}).remove, true);
+    assert.equal(view(state, {downloadedBytes: 2048}, true).remove, false);
+  }
   assert.equal(view('removing').remove, false);
   assert.equal(view('installed', {}, true).remove, false);
   assert.equal(view('installed').remove, true);

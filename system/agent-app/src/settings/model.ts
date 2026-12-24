@@ -198,7 +198,8 @@ export function runtimeDownload(runtime: AgentRuntime, active: boolean, t: Setti
     pause: transferring && !checking && d.remainingBytes > 0,
     install: idle && !runtime.installed ? t(d.state === 'paused' ? 'rtResume' : d.state === 'failed'
       ? 'retry' : d.remainingBytes ? 'rtDownload' : 'rtInstall') : null,
-    remove: (idle || (!pending && d.state === 'installed')) && !active && (runtime.installed || d.state === 'paused' || d.state === 'failed'),
+    remove: !active && !pending && (runtime.installed && d.state === 'installed' ||
+      (d.state === 'paused' || d.state === 'failed') && d.downloadedBytes > 0),
     fallback: active && !runtime.installed && !pending,
   };
 }

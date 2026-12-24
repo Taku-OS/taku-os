@@ -94,7 +94,7 @@ function RuntimeFiles({runtime, active, refresh}: {runtime: AgentRuntime; active
       })} /> : null}
       {view.fallback ? <ListRow type="action" label={t('rtCodex')} disabled={busy} onPress={() => change('runtime/select')} /> : null}
       {view.remove ? <ListRow type="destructive" label={t('rtRemove')} disabled={busy} onPress={() => confirm(overlay, t, {
-        title: t('rtRemoveTitle', {name}), message: t('rtKeep'), confirmLabel: t('rtRemove'), destructive: true,
+        title: t('rtRemoveTitle', {name}), message: t('rtKeep'), confirmLabel: t('remove'), destructive: true,
         onConfirm: () => change('runtime/uninstall'),
       })} /> : null}
     </ListGroup> : null}
