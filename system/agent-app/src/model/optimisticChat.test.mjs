@@ -90,6 +90,13 @@ test('a coded broker failure reaches the reply row with its code, so it is shown
   assert.equal(block.responseErrorCode, 'TURN_FAILED');
 });
 
+test('an uninstalled runtime reaches both the failure card and the reply row with its code', () => {
+  const request = {...begin(), state: 'accepted', taskId: 'current'};
+  const failed = session([], {task: {id: 'current', state: 'failed', message: 'Runtime is not installed.', messageCode: 'RUNTIME_NOT_INSTALLED'}, request: {prompt}});
+  assert.equal(failed.taskFailure.messageCode, 'RUNTIME_NOT_INSTALLED');
+  assert.equal(visible(failed, reconcileOptimisticSubmission(request, failed, 200))[1].responseErrorCode, 'RUNTIME_NOT_INSTALLED');
+});
+
 test('completed empty native output cannot leave a spinner', () => {
   const view = session([turn([user()], 'completed')]);
   const request = reconcileOptimisticSubmission(begin(), view, 200);

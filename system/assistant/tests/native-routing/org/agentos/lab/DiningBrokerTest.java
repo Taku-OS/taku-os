@@ -481,6 +481,11 @@ public final class DiningBrokerTest {
         }
         check("TURN_FAILED".equals(TaskBroker.messageCode("This turn failed. Please retry.")),
                 "The existing generic error still has its own code");
+        for (RuntimeStartFailure failure : RuntimeStartFailure.values()) {
+            check(failure.name().equals(TaskBroker.messageCode(failure.message)), "A runtime that cannot start keeps its code");
+        }
+        check("BACKGROUND_FAILED".equals(TaskBroker.messageCode("Background execution failed. Check the results before retrying.")),
+                "Any other background failure keeps the generic code");
     }
 
     public static void main(String[] args) throws Exception {

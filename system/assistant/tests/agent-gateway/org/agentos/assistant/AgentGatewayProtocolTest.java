@@ -411,6 +411,10 @@ public final class AgentGatewayProtocolTest {
                 .put("nested", new JSONObject().put("AccessToken", "secret").put("api_key", "secret").put("value", 1)), 0);
         check(cleaned.getJSONObject("nested").length() == 1);
         check(cleaned.getString("text").equals("ordinary conversation"));
+        for (String code : new String[]{"RUNTIME_NOT_INSTALLED", "RUNTIME_NOT_FOUND", "RUNTIME_UNAVAILABLE", "BACKGROUND_FAILED"}) {
+            JSONObject task = (JSONObject) AgentGatewayProtocol.clean(new JSONObject().put("state", "failed").put("messageCode", code), 0);
+            check(task.getString("messageCode").equals(code));
+        }
         JSONObject secretQuestion = new JSONObject().put("key", KEY).put("method", "item/tool/requestUserInput")
                 .put("params", new JSONObject().put("threadId", THREAD).put("questions", new JSONArray()
                         .put(new JSONObject().put("id", "secret").put("isSecret", true))));

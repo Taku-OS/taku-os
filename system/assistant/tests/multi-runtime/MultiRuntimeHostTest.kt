@@ -25,6 +25,7 @@ object MultiRuntimeHostTest {
     fun main(args: Array<String>) {
         if ("--mock-only" !in args) testRuntimeRegistry()
         testSelectionSurvivesMissingDownload()
+        testMissingRuntimeEndsTaskWithItsCode()
         testRuntimeDownloads()
         testPromptAndRegistry()
         testMcpBridgeAuthAndTools()
@@ -57,6 +58,32 @@ object MultiRuntimeHostTest {
         } finally {
             root.deleteRecursively()
         }
+    }
+
+    /**
+     * A message to a saved chat whose runtime is not on this host ends its task with the runtime's own
+     * code, for every runtime, instead of escaping to the queue's generic background failure.
+     */
+    private fun testMissingRuntimeEndsTaskWithItsCode() {
+        val thread = java.util.UUID.randomUUID().toString()
+        for ((runtimeId, code) in listOf("dsh" to "RUNTIME_NOT_INSTALLED", "claude" to "RUNTIME_NOT_INSTALLED",
+            "acp:removed" to "RUNTIME_NOT_FOUND")) {
+            val directory = Files.createTempDirectory("taku-missing-runtime").toFile()
+            try {
+                val request = JSONObject().put("id", "1").put("prompt", "hello").put("conversationId", thread)
+                RuntimeManager.runReserved(directory, request, thread, runtimeId)
+                val state = JSONObject(File(directory, "state.json").readText())
+                check(state.getString("state") == "failed" && state.getString("messageCode") == code) { "$runtimeId: $state" }
+                check(state.getString("message") == RuntimeStartFailure.valueOf(code).message) { state }
+                check(File(directory, "done").readText() == "failed" && !File(directory, "runtime-info.json").exists()) { "$runtimeId never started a turn" }
+            } finally {
+                directory.deleteRecursively()
+            }
+        }
+        for (other in listOf(null, "Connection refused", "RUNTIME_CLOSED", "THREAD_BUSY")) {
+            check(RuntimeStartFailure.fromCode(other) == null) { "$other stays a background failure" }
+        }
+        println("Missing runtime passed: the task keeps the runtime's code and other failures stay generic")
     }
 
     private fun sha(s: String) = java.security.MessageDigest.getInstance("SHA-256").digest(s.toByteArray())
