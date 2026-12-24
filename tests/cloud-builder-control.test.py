@@ -11,7 +11,8 @@ ENV = {'OPERATION': 'status', 'REQUEST_ID': REQUEST, 'GITHUB_REPOSITORY': c.REPO
        'GITHUB_REPOSITORY_ID': '1462376421', 'GITHUB_REPOSITORY_OWNER_ID': '242648642',
        'GITHUB_REF': 'refs/heads/main', 'GITHUB_EVENT_NAME': 'workflow_dispatch',
        'GITHUB_WORKFLOW_REF': c.REPOSITORY + '/' + c.WORKFLOW + '@refs/heads/main',
-       'GITHUB_SHA': 'a'*40, 'GITHUB_RUN_ID': '123', 'GITHUB_RUN_ATTEMPT': '1'}
+       'GITHUB_SHA': 'a'*40, 'GITHUB_RUN_ID': '123', 'GITHUB_RUN_ATTEMPT': '1',
+       'GITHUB_ACTOR': 'jw-12138', 'GITHUB_TRIGGERING_ACTOR': 'jw-12138'}
 LINK = 'https://www.googleapis.com/compute/v1/projects/' + c.PROJECT
 
 
@@ -29,9 +30,21 @@ def operation(status='DONE'):
 class ControlTests(unittest.TestCase):
     def test_ref_repo_and_workflow_are_bound(self):
         for field in ('GITHUB_REPOSITORY', 'GITHUB_REPOSITORY_ID', 'GITHUB_REPOSITORY_OWNER_ID',
-                      'GITHUB_REF', 'GITHUB_EVENT_NAME', 'GITHUB_WORKFLOW_REF', 'REQUEST_ID'):
+                      'GITHUB_REF', 'GITHUB_EVENT_NAME', 'GITHUB_WORKFLOW_REF', 'REQUEST_ID',
+                      'GITHUB_ACTOR', 'GITHUB_TRIGGERING_ACTOR'):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 c.request_context({**ENV, field: 'untrusted'})
+
+    def test_authorized_actors_are_case_insensitive_and_strict(self):
+        for actor in ('HotBlackTeaLatte', 'QuantVela', 'quantvela', 'jw-12138', 'karr77', 'programmerguys'):
+            with self.subTest(actor=actor):
+                ctx = c.request_context({**ENV, 'GITHUB_ACTOR': actor, 'GITHUB_TRIGGERING_ACTOR': actor})
+                self.assertEqual(ctx['operation'], 'status')
+        for bad in ('', 'untrusted-contributor', 'random-user'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                c.request_context({**ENV, 'GITHUB_ACTOR': bad, 'GITHUB_TRIGGERING_ACTOR': 'jw-12138'})
+            with self.subTest(bad_trigger=bad), self.assertRaises(ValueError):
+                c.request_context({**ENV, 'GITHUB_ACTOR': 'jw-12138', 'GITHUB_TRIGGERING_ACTOR': bad})
 
     def test_status_is_read_only_and_excludes_metadata(self):
         calls = []
