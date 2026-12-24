@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.os.UserManager
 import android.provider.Settings
 import android.service.persistentdata.PersistentDataBlockManager
+import android.util.Log
 
 private fun homeIntent() = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
 
@@ -18,13 +19,21 @@ internal class AndroidSetup(private val activity: Activity) : SetupSystem {
     private val google = ComponentName("com.google.android.setupwizard", "com.google.android.setupwizard.SetupWizardActivity")
 
     @Suppress("DEPRECATION") // Some devices still publish the legacy per-user FRP marker.
-    override fun verificationRequired(): Boolean {
-        // No persistent data partition on some emulators. A service error propagates to retry.
-        val block = activity.getSystemService(PersistentDataBlockManager::class.java)
-        return block?.isFactoryResetProtectionActive == true ||
-            Settings.Secure.getInt(resolver, Settings.Secure.SECURE_FRP_MODE, 0) != 0 ||
-            Settings.Global.getInt(resolver, Settings.Global.SECURE_FRP_MODE, 0) != 0
-    }
+    override fun verificationRequired(): Boolean =
+        frpActive(
+            global = Settings.Global.getInt(resolver, Settings.Global.SECURE_FRP_MODE, 0),
+            secure = Settings.Secure.getInt(resolver, Settings.Secure.SECURE_FRP_MODE, 0),
+            block = try {
+                // No persistent data partition (and no service) on emulators.
+                activity.getSystemService(PersistentDataBlockManager::class.java)?.isFactoryResetProtectionActive
+            } catch (failure: RuntimeException) {
+                Log.w(TAG, "FRP state unavailable; using the system setting", failure)
+                null
+            },
+        )
+
+    /** Whether a verifier that can lift factory reset protection is installed. */
+    fun canVerify(): Boolean = hasGoogleHome()
 
     private fun hasGoogleHome(): Boolean = try {
         pm.getActivityInfo(google, PackageManager.ComponentInfoFlags.of(PackageManager.MATCH_SYSTEM_ONLY.toLong()))
@@ -51,6 +60,19 @@ internal class AndroidSetup(private val activity: Activity) : SetupSystem {
     override fun completeUser() = Settings.Secure.putInt(resolver, "user_setup_complete", 1)
 
     override fun restrictNavigation(restricted: Boolean) {
+        // Restricting the bars is a convenience during setup. A platform change must never turn
+        // it into a screen that can't continue, so failures are logged and setup goes on.
+        try {
+            setDisabledForSetup(restricted)
+        } catch (failure: RuntimeException) {
+            Log.e(TAG, "Could not change setup navigation", failure)
+            // The restriction is tied to this process's binder token: ending the process after
+            // the handoff releases it.
+            if (!restricted) navigationStuck = true
+        }
+    }
+
+    private fun setDisabledForSetup(restricted: Boolean) {
         // The manager owns the binder token. Keep it through rotation and external Settings
         // screens. A completed OTA that never acquired a token needs no status bar call.
         val manager = setupBars ?: if (restricted) {
@@ -76,10 +98,30 @@ internal class AndroidSetup(private val activity: Activity) : SetupSystem {
         )
         val changes = mutableListOf(disable(activity.componentName))
         if (hasGoogleHome()) changes.add(disable(google))
-        pm.setComponentEnabledSettings(changes)
+        try {
+            pm.setComponentEnabledSettings(changes)
+        } catch (failure: RuntimeException) {
+            // Retiring our own HOME is what ends setup. Don't let the optional Google entry block it.
+            Log.e(TAG, "Could not retire every setup entry; retiring Taku Setup only", failure)
+            pm.setComponentEnabledSetting(activity.componentName, PackageManager.COMPONENT_ENABLED_STATE_DISABLED, flags)
+        }
     }
 
-    private companion object {
-        var setupBars: StatusBarManager? = null
+    companion object {
+        private const val TAG = "TakuSetupWizard"
+        private var setupBars: StatusBarManager? = null
+        /** Navigation couldn't be restored in place; the process must end after the handoff. */
+        var navigationStuck = false
+            private set
     }
 }
+
+/**
+ * Factory reset protection is active if any signal says so. Since Android 15 the persistent data
+ * block service writes Global.SECURE_FRP_MODE at every boot from its own state, so the setting
+ * stays authoritative when the service can't be reached ([block] null). Fail closed: never let an
+ * unreadable source turn protection off.
+ */
+internal fun frpActive(global: Int, secure: Int, block: Boolean?): Boolean =
+    block == true || global != 0 || secure != 0
+

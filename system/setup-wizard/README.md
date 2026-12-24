@@ -49,6 +49,25 @@ If the biometric service is still starting, step 11 offers retry or explicit ski
 A secure lock with no eligible fingerprint or face sensor shows D.3 once on the way to
 theme selection. Skipping the lock skips both D.3 and enrollment.
 
+Failures never trap setup. Each failure of the HOME process, caught or a crash in drawing,
+a click or an animation, is counted against its page in the per-user Secure setting
+`taku_setup_failures` (`<page>:<streak>:<total>`), which is readable before unlock. A page that
+fails twice in a row is skipped on the next start, and drawing any other page ends the streak.
+After five failures, or when the failing page is the last one, the wizard shows a plain screen
+built only from framework widgets: Finish setup (the same completion path as page 14, so factory
+reset protection and the unlock checks still apply), Skip this step, Retry and Emergency call.
+Restricting the status bar is best effort. If navigation can't be restored in place, the wizard
+process ends after the handoff, which releases its status bar token. Failing to retire the Google
+setup HOME never blocks retiring Taku Setup's own HOME.
+
+Factory reset protection counts as active if the persistent data block service says so, or if
+`Settings.Global.secure_frp_mode` (which that service rewrites from its own state at every boot)
+or the legacy Secure flag is set. An unreachable service never turns protection off. When
+Google's setup is installed it owns verification. Without it nothing on the phone can lift the
+protection, so the wizard explains that the phone is protected and offers Check again and
+Emergency call instead of a retry that can never succeed. Finish setup on the plain screen
+can't bypass protection either.
+
 After diagnostics the owner sees D.1 only if a trusted, exported system activity resolves
 `org.lineageos.settings.device.SUW_SETTINGS`. Cancel returns to D.1. Set up later goes to
 lock. D.2 requires the vendor recovery installer and an enabled system Lineage Updater

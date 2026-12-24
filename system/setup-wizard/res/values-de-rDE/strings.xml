@@ -65,4 +65,11 @@
     <string name="setup_info_hint">Über dieses Gerät.</string>
     <string name="setup_policy_local">Dieser Assistent sendet keine Diagnosedaten.</string>
     <string name="setup_policy_detail">So wird deine Auswahl verwendet</string>
+    <string name="setup_problem_title">Bei der Einrichtung ist ein Problem aufgetreten</string>
+    <string name="setup_problem_body">Du kannst die Einrichtung jetzt abschließen und diese Optionen später in den Einstellungen ändern.</string>
+    <string name="setup_finish_now">Einrichtung abschließen</string>
+    <string name="setup_skip_step">Diesen Schritt überspringen</string>
+    <string name="setup_check_again">Erneut prüfen</string>
+    <string name="frp_title">Dieses Smartphone ist geschützt</string>
+    <string name="frp_body">Dieses Smartphone wurde zurückgesetzt, ohne das Google-Konto zu entfernen. Melde dich zum Fortfahren mit diesem Konto an. Diese Taku-Version kann das nicht prüfen: Installiere Taku mit Google-Diensten und melde dich dann an.</string>
 </resources>

@@ -65,4 +65,11 @@
     <string name="setup_info_hint">À propos de cet appareil.</string>
     <string name="setup_policy_local">Cet assistant n’envoie pas de données de diagnostic.</string>
     <string name="setup_policy_detail">Utilisation de votre choix</string>
+    <string name="setup_problem_title">La configuration a rencontré un problème</string>
+    <string name="setup_problem_body">Vous pouvez terminer la configuration maintenant et modifier ces options plus tard dans Paramètres.</string>
+    <string name="setup_finish_now">Terminer la configuration</string>
+    <string name="setup_skip_step">Ignorer cette étape</string>
+    <string name="setup_check_again">Vérifier à nouveau</string>
+    <string name="frp_title">Ce téléphone est protégé</string>
+    <string name="frp_body">Ce téléphone a été réinitialisé sans retirer son compte Google. Pour continuer, connectez-vous avec ce compte. Cette version de Taku ne peut pas le vérifier : installez Taku avec les services Google, puis connectez-vous.</string>
 </resources>

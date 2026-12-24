@@ -57,6 +57,8 @@ fun main() {
     testWifiJoinRules()
     testSimRules()
     checkNavigationHandoff()
+    checkFailureRecovery()
+    checkFrpSignals()
     val fresh = FakeSystem()
     repeat(3) { check(fresh.advance(false) == SetupStep.FINISH && fresh.calls.isEmpty()) }
     check(fresh.advance(true) == SetupStep.HOME)
@@ -249,3 +251,41 @@ private fun checkSettings() {
     check(!canLeaveFingerprintSetup(finished + 2, enrolled, true)) // timeout
     check(!canLeaveFingerprintSetup(Activity.RESULT_CANCELED, enrolled, true))
 }
+
+private fun checkFailureRecovery() {
+    val all = { _: Page -> true }
+    val none = SetupFailures()
+    check(SetupFailures.decode(null) == none && SetupFailures.decode("garbage") == none)
+    check(SetupFailures.decode("09:x:1") == none && none.encode() == null)
+    val once = none.record(Page.WIFI.id)
+    check(once == SetupFailures("03", 1, 1) && SetupFailures.decode(once.encode()) == once)
+    // One crash retries the same page; a second consecutive crash skips it.
+    check(resumeAfterFailures(Page.WIFI, once, all) == Resume.Show(Page.WIFI))
+    val twice = once.record(Page.WIFI.id)
+    check(resumeAfterFailures(Page.WIFI, twice, all) == Resume.Show(Page.SIM))
+    check(resumeAfterFailures(Page.WIFI, twice) { it != Page.SIM } == Resume.Show(Page.TIME))
+    // A streak belongs to its page: other pages resume normally.
+    check(resumeAfterFailures(Page.TIME, twice, all) == Resume.Show(Page.TIME))
+    check(twice.record(Page.TIME.id) == SetupFailures("05", 1, 3))
+    // Drawing another page ends the streak but not the total.
+    check(twice.cleared("03") == SetupFailures(null, 0, 2) && twice.cleared("05") == twice)
+    check(SetupFailures.decode(twice.cleared("03").encode()) == SetupFailures(null, 0, 2))
+    // The last page can't be skipped, and too many failures overall end on the plain screen.
+    check(resumeAfterFailures(Page.READY, SetupFailures("14", 2, 2), all) == Resume.Safe)
+    check(resumeAfterFailures(Page.WELCOME, SetupFailures(null, 0, SetupFailures.SAFE_AFTER), all) == Resume.Safe)
+    check(resumeAfterFailures(Page.WELCOME, SetupFailures("01", 2, 2), all) == Resume.Show(Page.LANGUAGE))
+    check(SetupFailures.decode("03:99999:99999") == SetupFailures("03", 1000, 1000))
+    println("Setup recovery: crash streaks, skip, plain finish screen and encoding passed")
+}
+
+private fun checkFrpSignals() {
+    check(!frpActive(global = 0, secure = 0, block = false))
+    check(!frpActive(global = 0, secure = 0, block = null))
+    // The service and either setting each turn protection on; an unreachable service never turns it off.
+    check(frpActive(global = 0, secure = 0, block = true))
+    check(frpActive(global = 1, secure = 0, block = false))
+    check(frpActive(global = 1, secure = 0, block = null))
+    check(frpActive(global = 0, secure = 1, block = null))
+    println("FRP signals passed")
+}
+

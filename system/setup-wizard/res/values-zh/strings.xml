@@ -65,4 +65,11 @@
     <string name="setup_info_hint">关于这台设备。</string>
     <string name="setup_policy_local">此向导不会发送诊断数据。</string>
     <string name="setup_policy_detail">了解我们如何处理你的选择</string>
+    <string name="setup_problem_title">设置遇到问题</string>
+    <string name="setup_problem_body">你可以现在完成设置，之后再在“设置”中修改这些选项。</string>
+    <string name="setup_finish_now">完成设置</string>
+    <string name="setup_skip_step">跳过此步骤</string>
+    <string name="setup_check_again">重新检查</string>
+    <string name="frp_title">此手机受到保护</string>
+    <string name="frp_body">此手机在重置前没有移除 Google 账号。要继续，请登录该账号。当前版本的 Taku 无法完成验证：请安装带 Google 服务的 Taku，然后登录。</string>
 </resources>

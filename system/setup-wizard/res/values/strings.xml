@@ -65,4 +65,11 @@
     <string name="setup_info_hint">About this device.</string>
     <string name="setup_policy_local">This setup does not send diagnostics.</string>
     <string name="setup_policy_detail">How your choice is used</string>
+    <string name="setup_problem_title">Setup ran into a problem</string>
+    <string name="setup_problem_body">You can finish setup now and change these settings later in Settings.</string>
+    <string name="setup_finish_now">Finish setup</string>
+    <string name="setup_skip_step">Skip this step</string>
+    <string name="setup_check_again">Check again</string>
+    <string name="frp_title">This phone is protected</string>
+    <string name="frp_body">This phone was reset without removing its Google account. To continue, sign in with that account. This version of Taku can’t check it: install Taku with Google services, then sign in.</string>
 </resources>

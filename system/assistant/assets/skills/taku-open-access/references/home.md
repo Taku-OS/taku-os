@@ -11,12 +11,14 @@ device shell. A missing completion value or 0 is incomplete. Both must be 1 for 
 settings get global device_provisioned
 settings --user current get secure user_setup_complete
 settings --user current get secure taku_setup_step
+settings --user current get secure taku_setup_failures
+settings get global secure_frp_mode
 am get-started-user-state $(am get-current-user)
 cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME
 dumpsys activity activities | grep topResumedActivity
 ```
 
-The per-user step survives a restart and is cleared at handoff. While the user is
+The per-user step survives a restart and is cleared at handoff. `taku_setup_failures` is `<page>:<streak>:<total>` (absent when nothing failed): a page that failed twice in a row is skipped, and after five failures the wizard shows a plain screen with Finish setup, Skip this step, Retry and Emergency call. `secure_frp_mode` 1 means factory reset protection is active: Google's setup verifies it when installed; otherwise the wizard shows "This phone is protected" and cannot continue. While the user is
 `RUNNING_LOCKED`, the wizard waits before deciding whether a saved biometric step is still
 available. Check again at `RUNNING_UNLOCKED` after the first unlock of this boot.
 If a supported sensor is still starting, step 11 lets the owner retry or skip.
