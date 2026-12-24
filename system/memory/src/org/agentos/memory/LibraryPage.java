@@ -21,7 +21,6 @@ final class LibraryPage {
     private final MemoryUi ui;
     private final NotebookStore notebook;
     private int generation;
-    private Runnable queued;
 
     LibraryPage(MemoryActivity activity){
         a=activity;
@@ -40,7 +39,6 @@ final class LibraryPage {
 
     void show(LinearLayout parent,boolean savedTab,int captured){
         int request=++generation;
-        if(queued!=null)a.main.removeCallbacks(queued);
         if(savedTab){
             LinearLayout actions=ui.row();
             actions.addView(ui.action(a.s(R.string.new_note),true,()->edit(null)),new LinearLayout.LayoutParams(0,-2,1));
@@ -52,7 +50,9 @@ final class LibraryPage {
         LinearLayout results=ui.col();
         parent.addView(results);
         String query=a.query.strip();
-        queued=()->{
+        // The first render can run before onStart attaches this view to its window.
+        // View.postDelayed holds that read until attachment. Generation drops superseded queries.
+        results.postDelayed(()->{
             if(request!=generation || !results.isAttachedToWindow())return;
             LinearLayout memories=ui.col();
             if(!savedTab){
@@ -63,8 +63,7 @@ final class LibraryPage {
             results.addView(saved);
             loadSaved(saved,memories,request,query,savedTab,captured,0);
             if(captured>0)a.add(results,a.label(a.s(R.string.tab_memory)),4,10);
-        };
-        a.main.postDelayed(queued,query.isEmpty()?0:140);
+        },query.isEmpty()?0:140);
     }
 
     private boolean active(LinearLayout section,int request){
