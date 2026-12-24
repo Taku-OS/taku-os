@@ -329,10 +329,12 @@ internal class MainReplyStream(
 
     /** Only the display string from a complete, in-sequence record can supplement a failed reply. */
     private fun recoverText(text: String) {
-        // Strip protocol objects before checking the final lines the chat sees for app receipts.
-        val prose = stripRecords(text).lineSequence().filterNot {
-            it.trimStart().startsWith("@taku.reply") || RECEIPT_LINE.containsMatchIn(it)
-        }.joinToString("\n").trimEnd()
+        // Only complete trailing receipts can name apps. Removing one can expose another.
+        val prose = stripRecords(text).lines().filterNot { REPLY_HEADER_LINE.matches(it.trim()) }
+            .dropLastWhile {
+                val line = it.trimEnd { c -> c.isWhitespace() || c == '\uFEFF' }
+                line.isEmpty() || RECEIPT_LINE.matches(line)
+            }.joinToString("\n").trimEnd()
         if (prose.isBlank()) return
         val prefix = readable(request)
         fallbackText = if (prefix.isBlank()) prose else "$prefix\n$prose"
@@ -341,6 +343,7 @@ internal class MainReplyStream(
     /** Embedded records can span lines or follow ordinary prose. Scan one bounded object at a time. */
     private fun stripRecords(text: String): String = buildString {
         var from = 0
+        var inFrame = false
         while (from < text.length) {
             val start = text.indexOf('{', from)
             if (start < 0) break
@@ -348,13 +351,37 @@ internal class MainReplyStream(
             append(before)
             val end = objectBoundary(text, start)
             val candidate = text.substring(start, end)
-            val framed = before.trimEnd().substringAfterLast('\n').trimStart().startsWith("@taku.reply")
-            val wire = framed || primaryRecord(candidate, embedded = true)
+            val header = REPLY_HEADER_LINE.matches(before.trimEnd().substringAfterLast('\n').trimStart())
+            val framed = header || (inFrame && before.isBlank())
+            val type = embeddedRecordType(candidate, framed)
+            // A header can introduce several unnumbered records. Stop at prose, ordinary JSON or done.
+            inFrame = framed && type != null && type != "done"
             from = end
-            if (!wire) append(candidate)
-            else if (text.getOrNull(end) == '\n' && (isEmpty() || last() == '\n')) from++
+            if (!header && type == null) append(candidate)
+            else if (isEmpty() || last() == '\n') {
+                if (text.startsWith("\r\n", end)) from += 2
+                else if (text.getOrNull(end) == '\n') from++
+            }
         }
         append(text, from, text.length)
+    }
+
+    // Inspect one object at a time: a row's type and its container's n are unrelated.
+    private fun embeddedRecordType(text: String, framed: Boolean): String? {
+        val record = try {
+            StrictReplyJson(text).check()
+            JSONObject(text)
+        } catch (_: Exception) {
+            // Truncated or malformed records cannot be inspected structurally.
+            val type = RECORD_TYPE.find(text)?.groupValues?.get(1) ?: return null
+            return type.takeIf { framed || "\"n\"" in text || "\"catalogVersion\"" in text ||
+                (type == "action" && "\"id\"" in text && "\"reply\"" in text) }
+        }
+        val type = record.optString("type")
+        if (type !in RECORD_TYPES) return null
+        return type.takeIf { framed || record.has("n") ||
+            (type == "begin" && record.has("catalogVersion")) ||
+            (type == "action" && record.has("id") && record.has("reply")) }
     }
 
     // A malformed multiline object can still contain action fields. Keep it together even if
@@ -777,9 +804,15 @@ internal class MainReplyStream(
         /** At most this much of a failure's cause is kept with the reply ([detail]). */
         const val DETAIL_CHARS = 300
         private val RECORD_TYPES = setOf("begin", "card", "block", "item", "action", "element", "preset", "done")
-        private val RECORD_TYPE = Regex("\"type\"\\s*:\\s*\"(?:begin|card|block|item|action|element|preset|done)\"")
+        private val RECORD_TYPE = Regex("\"type\"\\s*:\\s*\"(begin|card|block|item|action|element|preset|done)\"")
         private val RECORD_NUMBER = Regex("\"n\"\\s*:\\s*[1-9][0-9]*")
-        private val RECEIPT_LINE = Regex("^taku-(?:menu|figurine|web)-app:\\S")
+        private val REPLY_HEADER_LINE = Regex("""@taku\.reply(?:/[0-9]+)?""")
+        // Match the standalone line formats in localAppReply.ts and appReply.ts.
+        private val RECEIPT_LINE = Regex(
+            """taku-menu-app:org\.agentos\.localapp\.menu\.m[0-9a-f]{32}|""" +
+            """taku-figurine-app:org\.agentos\.localapp\.figurine\.f[0-9a-f]{32}|""" +
+            """taku-web-app:[a-z][a-z0-9-]{0,47}@[0-9a-f]{64}"""
+        )
         internal fun prefix(text: String, ended: Boolean): Prefix {
             val probe = text.trimStart()
             if (probe.isEmpty()) return if (ended) Prefix.Plain else Prefix.Pending
@@ -805,22 +838,16 @@ internal class MainReplyStream(
             return Prefix.Plain
         }
 
-        private fun primaryRecord(text: String, embedded: Boolean = false): Boolean {
+        private fun primaryRecord(text: String): Boolean {
             if (!text.startsWith("{")) return false
-            // A rejected record can contain another record with a missing or mistyped sequence.
-            if (embedded && RECORD_TYPE.containsMatchIn(text) && ("\"n\"" in text || "\"catalogVersion\"" in text)) return true
             try {
-                if (embedded) StrictReplyJson(text).check()
                 val record = JSONObject(text)
                 val type = record.optString("type")
-                val numbered = if (embedded) record.has("n") else record.opt("n") is Number
-                return type in RECORD_TYPES && (numbered || type == "begin" && record.has("catalogVersion"))
+                return type in RECORD_TYPES && (record.opt("n") is Number || type == "begin" && record.has("catalogVersion"))
             } catch (_: Exception) {
-                return resemblesRecord(text)
+                return RECORD_TYPE.containsMatchIn(text) && (RECORD_NUMBER.containsMatchIn(text) || text.contains("\"catalogVersion\""))
             }
         }
-        private fun resemblesRecord(text: String) =
-            RECORD_TYPE.containsMatchIn(text) && (RECORD_NUMBER.containsMatchIn(text) || text.contains("\"catalogVersion\""))
         const val HEADER = "@taku.reply/1"
         const val MAX_SOURCE = 262144
         const val MAX_LINE = 16384

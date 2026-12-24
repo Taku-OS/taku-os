@@ -160,20 +160,42 @@ public final class MainReplyHostTest {
         reset();
     }
 
+    private static void checkRecoveredBlock(String text,String expected) {
+        MainReplyStream rejected=stream();
+        JSONObject block=new JSONObject().put("n",1).put("type","block").put("kind","text").put("text",text); // missing id
+        rejected.push("@taku.reply/1\n"+line(block.toString()));
+        rejected.finish("completed");
+        JSONObject reply=rejected.snapshot();
+        check(phase(rejected).equals("failed")&&reply.isNull("card"),"Recovering prose cannot admit a rejected block");
+        check(reply.getString("readableText").equals(expected),"Unexpected fallback for "+text+": "+reply.getString("readableText"));
+    }
+
     private static void recoveredProseAndDiagnostics() {
         String header="@taku.reply/1\n";
         String done="{\"n\":2,\"type\":\"done\"}";
         String body="明天 9:00 开会。", tail="会议室 3";
         String action="{\n\"n\":2,\n\"type\":\"action\",\n\"reply\":\"discarded } action body\",\n";
+        String embedded=header+"{\"type\":\"block\",\"text\":\"inner\"}\n{\"type\":\"done\"}";
         for(String hidden:new String[]{done,done.replace("2","0"),done.replace("2","\"2\""),
                 done.replace("type","ty\\u0070e"),done.replace(",",",\n"),"@taku.reply/1\n"+done,
-                action+"}",header+action+"}"}) {
-            MainReplyStream mixed=stream();
-            String text=body+"\n"+hidden+"\n"+tail;
-            mixed.push(header+line(new JSONObject().put("n",1).put("type","block").put("text",text).toString()));
-            check(mixed.snapshot().getString("readableText").equals(body+"\n"+tail),
-                "A rejected block retains the prose on both sides of a record: "+hidden);
+                action+"}",header+action+"}",embedded,
+                "{\"type\":\"action\",\"id\":\"next\",\"label\":\"Next\",\"reply\":\"discarded action body\",\"style\":\"primary\"}"}) {
+            checkRecoveredBlock(body+"\n"+hidden+"\n"+tail,body+"\n"+tail);
         }
+        String item="{\"type\":\"item\",\"name\":\"Tea\"}";
+        checkRecoveredBlock(body+"\n"+embedded+"\n"+item,body+"\n"+item);
+        checkRecoveredBlock(body+"\n"+header+"{\"type\":\"block\"}\n"+tail+"\n"+item,body+"\n"+tail+"\n"+item);
+        String webReceipt="taku-web-app:demo@"+"c".repeat(64);
+        for(String visible:new String[]{"{\"n\":2,\"rows\":[{\"type\":\"item\",\"name\":\"Tea\"}]}",
+                "{\"type\":\"item\",\"data\":{\"n\":2}}","@taku.reply/1 是格式标记。\n{\"time\":9}",
+                "taku-web-app:demo 是项目名。","taku-menu-app:demo 是示例。",webReceipt}) {
+            String text=body+"\n"+visible+"\n"+tail;
+            checkRecoveredBlock(text,text);
+        }
+        checkRecoveredBlock(body+"\ntaku-web-app:demo 是项目名。",body+"\ntaku-web-app:demo 是项目名。");
+        checkRecoveredBlock(body+"\n"+webReceipt+" 是回执示例。",body+"\n"+webReceipt+" 是回执示例。");
+        checkRecoveredBlock(body+"\n"+webReceipt+"  \n"+done,body);
+        checkRecoveredBlock(body+"\n"+webReceipt+"\ntaku-menu-app:org.agentos.localapp.menu.m"+"d".repeat(32),body);
         MainReplyStream truncated=stream();
         truncated.push(header+line(new JSONObject().put("n",1).put("type","block").put("text",body+"\n"+action).toString()));
         check(truncated.snapshot().getString("readableText").equals(body),"A truncated multiline action stays out of the answer");
