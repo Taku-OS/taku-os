@@ -40,6 +40,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/src/org/agentos/assistant/AssistantRequests.kt \
  system/assistant/src/org/agentos/assistant/TaskDetails.kt \
  system/assistant/src/org/agentos/assistant/ComposerOptions.kt \
+ system/assistant/src/org/agentos/assistant/Deadline.kt \
  system/assistant/src/org/agentos/assistant/NativeAnswer.kt \
  system/assistant/src/org/agentos/assistant/NativeClient.kt \
  system/assistant/src/org/agentos/assistant/SceneRoutes.java \
@@ -99,6 +100,45 @@ mkdir -p "$connection_classes"
 "$JDK/bin/java" -cp "$connection_classes:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.AssistantRequestsTest
 "$JDK/bin/java" -cp "$connection_classes:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.RedditApprovalRequestsTest
 "$JDK/bin/java" -cp "$connection_classes:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.OutboundApprovalRequestsTest
+
+# Run the actual settings bridge, onboarding and screen suggestions for Jev through the actual broker client, with the
+# broker behind its socket and Android's settings table in memory. The broker imports a key with its actual code.
+jev_classes="$task_out/jev-settings-classes"
+jev_tests=system/assistant/tests/jev-settings
+jev_path="$jev_classes:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar"
+jev_sources=(
+ system/assistant/src/org/agentos/assistant/JevSettings.kt
+ system/assistant/src/org/agentos/assistant/AiConnections.kt
+ system/assistant/src/org/agentos/assistant/AccountStatus.java
+ system/assistant/src/org/agentos/assistant/JevApiClient.java
+ system/assistant/src/org/agentos/assistant/SystemAiCompatibility.java
+ system/assistant/src/org/agentos/assistant/SystemAiUiBridge.java
+ system/assistant/src/org/agentos/assistant/AudioEngine.java
+ system/assistant/src/org/agentos/assistant/AgentRepository.kt
+ system/assistant/src/org/agentos/assistant/JevScreenDecision.java
+ system/assistant/src/org/agentos/assistant/ImageScreenSuggestion.java
+ system/assistant/src/org/agentos/assistant/ScreenSuggestionJson.java
+ system/assistant/src/org/agentos/assistant/BackgroundScreenTasks.kt
+ system/assistant/src/org/agentos/assistant/BackgroundTaskResult.java
+ system/assistant/src/org/agentos/assistant/AgentConversation.java
+ system/assistant/src/org/agentos/assistant/NativeToolPresentation.java
+ system/assistant/src/org/agentos/assistant/TaskRequests.kt
+ system/assistant/broker/org/agentos/lab/{AiPolicy,AgyAcpPolicy,MagpieProviderSecrets,MagpieSettings,SystemAiSettings}.java
+ system/assistant/tests/magpie-host/org/agentos/lab/{SystemAi,TaskBroker}.java
+ "$jev_tests"/android/net/LocalSocketPeer.kt
+ "$jev_tests"/org/agentos/surfaces/client/SurfaceClient.java
+ "$jev_tests"/org/agentos/assistant/{AssistantInvocationCapture,AgentFrontendLauncher,JevCredentialStore,SourceAdapters}.java
+)
+rm -rf "$jev_classes"
+mkdir -p "$jev_classes"
+JAVACMD="$JDK/bin/java" "$KOTLINC" -jvm-target 17 -no-stdlib -no-reflect -Xfriend-paths="$task_out/classes" \
+ -classpath "$jev_path" -d "$jev_classes" "${jev_sources[@]}"
+"$JDK/bin/javac" --release 17 -cp "$jev_path" -d "$jev_classes" $(printf '%s\n' "${jev_sources[@]}" | grep '\.java$')
+# The stand-ins replace Android classes the sources were compiled against, so they are compiled after them.
+"$JDK/bin/javac" --release 17 -cp "$jev_path" -d "$jev_classes" $(find "$jev_tests/android" -name '*.java') \
+ "$jev_tests"/org/agentos/lab/HostMagpie.java "$jev_tests"/org/agentos/assistant/{HostBroker,JevSettingsTest,JevScreenSendTest}.java
+"$JDK/bin/java" -cp "$jev_path" org.agentos.assistant.JevSettingsTest
+"$JDK/bin/java" -cp "$jev_path" org.agentos.assistant.JevScreenSendTest
 
 # Menu delivery needs a files directory in addition to the shared broker transport.
 delivery_classes="$task_out/delivery-classes"

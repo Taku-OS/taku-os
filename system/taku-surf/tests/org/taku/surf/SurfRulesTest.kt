@@ -8,6 +8,7 @@ object SurfRulesTest {
         omniboxInput()
         providerAccess()
         sessionReach()
+        tabGroupsAndValidation()
         returnLinks()
         println("SurfRulesTest: $checks checks passed")
     }
@@ -83,8 +84,10 @@ object SurfRulesTest {
         for (method in listOf("capabilities", "settings/read", "webapps/list")) {
             expect(SurfCaller(10_123), authorizeSurfCall(method, 10_123, { false }, control))
         }
-        for (method in listOf("sessions/list", "sessions/create", "sessions/stop", "sessions/closeAll", "cdp/send",
-            "scripts/list", "settings/set", "webapps/inspect", "webapps/install", "webapps/open", "webapps/remove")) {
+        for (method in listOf("sessions/list", "sessions/create", "sessions/update", "sessions/groups",
+            "sessions/deduplicate", "sessions/closeGroup", "sessions/closeInactive", "sessions/stop",
+            "sessions/closeAll", "cdp/send", "scripts/list", "settings/set", "webapps/inspect",
+            "webapps/install", "webapps/open", "webapps/remove")) {
             expectFailure("PERMISSION_DENIED") { authorizeSurfCall(method, 10_123, { false }, control) }
             expect(SurfCaller(10_123), authorizeSurfCall(method, 10_123, { false }) { it == "taku.root" })
         }
@@ -118,6 +121,17 @@ object SurfRulesTest {
         check(!reachesSession(agent, null, 7, setOf("a2")), "window must not reach another allocation's session")
         check(!reachesSession(owner, null, 7, setOf("a1")), "window must not reach the owner's session")
         check(!reachesSession(app, null, 7, setOf("a1")), "window must not reach an app's session")
+    }
+
+    private fun tabGroupsAndValidation() {
+        expect(null, validateGroupName(null))
+        expect(null, validateGroupName(""))
+        expect(null, validateGroupName("   "))
+        expect("Research", validateGroupName(" Research "))
+        expect("工作 / Reading", validateGroupName("工作 / Reading"))
+        expectFailure("INVALID_ARGUMENT") { validateGroupName("a".repeat(41)) }
+        expectFailure("INVALID_ARGUMENT") { validateGroupName("bad\nname") }
+        expectFailure("INVALID_ARGUMENT") { validateGroupName(123) }
     }
 
     private fun check(condition: Boolean, message: String) {

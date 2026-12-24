@@ -451,4 +451,7 @@
  <string name="agent_source">Saved by Taku</string>
  <string name="library_settings">Collection settings</string>
  <string name="library_settings_help">Screenshot actions, arrival reminders and appearance</string>
+ <string name="transfer_pending">Moving saved items to Memory…</string>
+ <string name="transfer_failed">Transfer stopped. The original library is still on this device. Repair missing originals before retrying.</string>
+ <string name="transfer_retry">Retry transfer</string>
 </resources>

@@ -6,7 +6,7 @@ sys.path.insert(0,str(ROOT/'tests'))
 import apk_signing_fixture
 BUILD_NUMBER='20261020010000'
 BUILD_TIMESTAMP='1792458000'
-PLATFORM_APKS = ('TakuAssistant', 'TakuSetupWizard', 'TakuMemory', 'TakuClock', 'TakuMusic', 'TakuGestureOverlay')
+PLATFORM_APKS = ('TakuAssistant', 'TakuSetupWizard', 'TakuMemory', 'TakuNotebook', 'TakuClock', 'TakuMusic', 'TakuGestureOverlay')
 WIZARD_APK = 'SYSTEM_EXT/priv-app/TakuSetupWizard/TakuSetupWizard.apk'
 WIZARD_POLICY = 'SYSTEM_EXT/etc/permissions/TakuSetupWizard.xml'
 BOOT_ANIMATION = 'PRODUCT/media/bootanimation.zip'
@@ -123,7 +123,7 @@ class ArtifactBoundary(unittest.TestCase):
             assistant_permissions='SYSTEM_EXT/etc/default-permissions/taku-assistant.xml'
             if omit!=assistant_permissions:
                 z.writestr(assistant_permissions,(ROOT/'system/assistant/default-permissions.xml').read_bytes())
-            for name in ['SYSTEM_EXT/priv-app/TakuMemory/TakuMemory.apk','SYSTEM_EXT/etc/default-permissions/taku-memory.xml','SYSTEM_EXT/app/TakuClock/TakuClock.apk','SYSTEM_EXT/app/TakuMusic/TakuMusic.apk']:
+            for name in ['SYSTEM_EXT/app/TakuNotebook/TakuNotebook.apk','SYSTEM_EXT/priv-app/TakuMemory/TakuMemory.apk','SYSTEM_EXT/etc/default-permissions/taku-memory.xml','SYSTEM_EXT/app/TakuClock/TakuClock.apk','SYSTEM_EXT/app/TakuMusic/TakuMusic.apk']:
                 if omit!=name:z.writestr(name,b'contract fixture only')
             for name in (ROOT / 'image/app-kit-files.txt').read_text().splitlines():
                 entry = 'SYSTEM_EXT/etc/taku/app-kit/' + name
@@ -157,11 +157,14 @@ class ArtifactBoundary(unittest.TestCase):
         pins = 'SYSTEM_EXT/etc/taku-acp/downloads.txt'
         entries[pins] = (f"node {'1'*64} 10 https://nightly.taku.ai/runtimes/sha256/{'1'*64}/node\n"
                          f"modules.tar.gz {'2'*64} 20 https://nightly.taku.ai/runtimes/sha256/{'2'*64}/modules.tar.gz\n"
-                         f"claude {'3'*64} 30 https://downloads.claude.ai/fixture\n").encode()
+                         f"claude {'3'*64} 30 https://downloads.claude.ai/fixture\n"
+                         f"opencode {'4'*64} 40 https://nightly.taku.ai/runtimes/sha256/{'4'*64}/opencode\n").encode()
         options = dict(omit='preinstalled-acp', extra_entries=entries,
                        signers={'TakuAcpHost': apk_signing_fixture.OTHER_CERTIFICATE})
         p, _ = self.invoke(**options)
         self.assertEqual(p.returncode, 0, p.stderr)
+        p, _ = self.invoke(**{**options, 'extra_entries': {**entries, 'SYSTEM_EXT/bin/opencode': b'payload'}})
+        self.assertIn('OpenCode must be downloaded on demand', p.stderr)
         p, _ = self.invoke(extra_entries=entries)
         self.assertIn('Duplicate preinstalled ACP', p.stderr)
         p, _ = self.invoke(**{**options, 'signers': {'TakuAcpHost': AOSP_TEST_CERTIFICATE}})
@@ -255,7 +258,7 @@ class ArtifactBoundary(unittest.TestCase):
         self.assertIn('Missing or stale Menu App image file: ' + entry, result.stderr)
 
     def test_notebook_and_default_permissions_are_part_of_the_image(self):
-        for entry in ['SYSTEM_EXT/priv-app/TakuMemory/TakuMemory.apk','SYSTEM_EXT/etc/default-permissions/taku-memory.xml']:
+        for entry in ['SYSTEM_EXT/app/TakuNotebook/TakuNotebook.apk','SYSTEM_EXT/priv-app/TakuMemory/TakuMemory.apk','SYSTEM_EXT/etc/default-permissions/taku-memory.xml']:
             with self.subTest(entry=entry):
                 result,results=self.invoke(omit=entry)
                 self.assertNotEqual(result.returncode,0)

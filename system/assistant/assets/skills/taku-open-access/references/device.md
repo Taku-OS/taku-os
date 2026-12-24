@@ -98,7 +98,7 @@ A provider lookup or reading failure does not establish an empty album. If the s
 
 ### Taku Surf
 
-Android Settings owns the default browser. Read `cmd role get-role-holders --user 0 android.app.role.BROWSER`. Open an HTTP or HTTPS link using `am start -a android.intent.action.VIEW -d 'https://example.org/'`. On an unlocked user, shell/root and designated Taku callers can control Surf via `$S`. Other apps go through the App Permission Center: `taku.control` allows `capabilities`, `settings/read` and `webapps/list`; every other method needs `taku.root`; `agent/execute` and `agent/revoke` are for the Broker only. Otherwise the call returns `PERMISSION_DENIED`.
+Surf is the Agent's browser; the image does not make it the default browser, and Android Settings owns that choice. Read it with `cmd role get-role-holders --user 0 android.app.role.BROWSER`. `am start -a android.intent.action.VIEW -d 'https://example.org/'` opens a link in the user's default browser, which is Surf only if the user chose it; add `-p org.taku.surf` to open it in Surf. On an unlocked user, shell/root and designated Taku callers can control Surf via `$S`. Other apps go through the App Permission Center: `taku.control` allows `capabilities`, `settings/read` and `webapps/list`; every other method needs `taku.root`; `agent/execute` and `agent/revoke` are for the Broker only. Otherwise the call returns `PERMISSION_DENIED`.
 
 ```sh
 taku_call "$S" capabilities '{}'
@@ -111,11 +111,17 @@ taku_call "$S" bookmarks/remove '{"url":"https://example.org/"}'
 taku_call "$S" history/list '{"limit":20}'
 taku_call "$S" history/clear '{}'
 taku_call "$S" data/clear '{}'
-taku_call "$S" sessions/create '{"url":"https://example.org/"}'
+taku_call "$S" sessions/create '{"url":"https://example.org/","group":"Research","pinned":false}'
 taku_call "$S" sessions/show '{"sessionId":"SESSION_ID"}'
 taku_call "$S" sessions/stop '{"sessionId":"SESSION_ID"}'
-taku_call "$S" sessions/list '{}'
-taku_call "$S" sessions/closeAll '{}'
+taku_call "$S" sessions/list '{"limit":50,"offset":0,"query":"example","group":"Research"}'
+taku_call "$S" sessions/list '{"offset":NEXT_OFFSET}'
+taku_call "$S" sessions/update '{"sessionId":"SESSION_ID","group":"Research","pinned":true}'
+taku_call "$S" sessions/groups '{}'
+taku_call "$S" sessions/deduplicate '{}'
+taku_call "$S" sessions/closeGroup '{"group":"Research","includePinned":false}'
+taku_call "$S" sessions/closeInactive '{"olderThanMs":604800000,"includePinned":false}'
+taku_call "$S" sessions/closeAll '{"includePinned":false}'
 taku_call "$S" cdp/send '{"request":{"id":1,"method":"Target.getTargets"}}'
 taku_call "$S" cdp/send '{"targetId":"TARGET_ID","documentId":"DOCUMENT_ID","request":{"id":2,"method":"Runtime.evaluate","params":{"expression":"document.title","returnByValue":true}}}'
 taku_call "$S" webapps/inspect '{"sessionId":"SESSION_ID","documentId":"DOCUMENT_ID"}'
@@ -129,7 +135,13 @@ taku_call "$L" layout/move '{"key":"pwa:WEBAPP_ID","page":1,"index":0}'
 
 A Surf window on another display, such as a BScreen, shows only the sessions opened on that display and those of its BScreen allocation. Its start page, suggestions and **Tabs** sheet leave out the owner's bookmarks, history and other tabs, and its menu and settings page have no bookmarks, history or clearing. Showing any other tab there returns `SESSION_NOT_FOUND`. To read or change the owner's data, call `$S` as a trusted caller.
 
-The **Tabs** sheet shows the sessions in `sessions/list` as a visual card grid and their count. The current tab appears first if the browser window has a selected session. Tap a card to run `sessions/show` or its close button to run `sessions/close`. **New tab** calls `sessions/create` without `url` and shows the returned session. Choose **Close all** and confirm to run `sessions/closeAll {}`. The command closes the sessions visible to the caller and returns `{status:"closed",closedCount}`. Affected browser views show the start page. An empty scope returns `closedCount:0`. Website sign-ins and installed websites are preserved. Read `sessions/list` to confirm. `STORAGE_UNAVAILABLE` means Surf could not save the change. `INVALID_ARGUMENT` rejects unexpected fields.
+The **Tabs** sheet shows the sessions in `sessions/list` as a visual card grid with search (when 4+ tabs are open, and for as long as a search is active so it can always be cleared), horizontal tab-group / **Pinned** filter chips, a live renderer count (`live/max live`), long-press tab actions (**Pin/Unpin**, **Move to group**, **Close**), a **Clean up** menu (close duplicates, close 7+ day inactive, close unpinned, close all), and lazy 40-tab pagination. The grid decodes previews off the UI thread only for the cards on screen (at most 16 at a time) and drops them when the cards scroll away. The current tab appears first, followed by pinned tabs and recently used tabs. Tap a card to run `sessions/show` or its close button to run `sessions/close`. **New tab** calls `sessions/create` (optionally passing `url`, `group`, `pinned`) and shows the returned session.
+
+Capacity is separate per owner: the phone owner's tabs up to **500**, each agent BScreen allocation **32**, each ephemeral display **32**, and each ordinary app (`taku.root` caller) **32**, with **128** for all apps together (sessions an app created stay in the apps' pool after a Surf restart, when Surf no longer knows which app it was). `capabilities` reports `maxOwnerSessions`, `maxAgentSessionsPerAllocation`, `maxAppSessionsPerApp` and `maxAppSessions`; a full pool returns `SESSION_LIMIT` and closing a session frees its place. Live WebView renderers adapt dynamically (4–8 by available RAM, shrinking to 2–3 under memory pressure). An evicted tab hibernates its WebView back/forward state and a WebP preview to disk (`hibernated:true`) and `sessions/show` restores that history. A tab restores only the snapshot of its latest hibernation: once a hibernated tab is live again its snapshot is spent, and when a later snapshot cannot be kept (over 256 KiB, a failed write, or over the storage budget) the tab reopens from its last confirmed GET (`recoverableUrl`) instead of older history. A page reached by a form submission is never treated as a GET after a restore. Previews and snapshots share a disk budget: 24 MiB per app, 64 MiB for all apps, 384 MiB in total; a write over budget is skipped (no preview, or reopening from `recoverableUrl`).
+
+`sessions/list` accepts optional `limit` (`1..500`), `offset`, `query` (matches title, URL and group), `group` and `pinnedOnly`, returning `totalCount`, `offset`, `hasMore`, `nextOffset` (null on the last page), `liveTargetCount`, `maxLiveTargets` and `groups` alongside `sessions` (each carrying `group`, `pinned` and `hibernated`). Every page, groups included, fits the provider's response limit: while `hasMore` is true, call again with `offset` set to `nextOffset` to read every session. Group names are 1–40 printable characters; names that differ only in case are one group everywhere (`groups` counts, the `group` filter, `sessions/closeGroup`, `sessions/deduplicate` and the sheet's chips), and a tab assigned `research` joins an existing `Research` group under that spelling. The **Pinned** chip and `pinnedOnly` are not groups, so a group named `__pinned__` is an ordinary group. `sessions/update` updates `group` (or `null`/empty to clear) and/or `pinned` on a `sessionId`. `sessions/groups` lists group names with `count` and `pinnedCount`. `sessions/deduplicate` (optional `group`) closes unpinned duplicates of the same URL but never a tab shown in any window or the main display's current tab; only when no copy of a URL is shown or pinned does it keep the most recently used one. It returns `{status:"deduplicated",closedCount,remainingCount}`. `sessions/closeGroup` (`group`, optional `includePinned` default `false`) and `sessions/closeInactive` (`olderThanMs`, optional `includePinned` default `false`; never a tab shown in a window) close matching tabs; `sessions/closeAll` accepts optional `includePinned` (default `true`) and closes all visible sessions, returning `{status:"closed",closedCount}`. Affected browser views show the start page. An empty scope returns `closedCount:0`. Website sign-ins and installed websites are preserved. Read `sessions/list` to confirm. `STORAGE_UNAVAILABLE` means Surf could not save the change. `INVALID_ARGUMENT` rejects unexpected fields.
+
+Passkeys (WebAuthn): `capabilities` returns `webAuthentication` (whether passkeys work for the caller's display: the Agent's leased display, the calling window's, or else the phone's own) and `webAuthenticationSupport` `{available, engineSupported, credentialProvider, displayId, reason}`, with `reason` one of `AVAILABLE`, `ENGINE_UNSUPPORTED` (the WebView cannot pass WebAuthn to Credential Manager), `DISPLAY_UNSUPPORTED` (any display but the phone's own, such as a BScreen), `NO_CREDENTIAL_PROVIDER` (no credential provider service installed) or `SETUP_FAILED` (the WebView refused the browser setting). Where passkeys are not available, Surf hides WebAuthn from pages (no `PublicKeyCredential`; `navigator.credentials` requests with `publicKey` fail with `NotSupportedError`) so sites offer their other sign-in methods; password and other credential requests are untouched.
 
 The error card uses `sessions/reload`. Read `status` and `error` from the session after navigation. **More options > Developer tools > Diagnostics** shows `capabilities {}`. In a standalone web app, **Open in browser** uses `sessions/showBrowserChrome`.
 
@@ -149,9 +161,15 @@ When the active thread advertises `taku_phone.surf`, send `{action,...fields}`. 
 
 | Actions | Additional fields |
 | --- | --- |
-| `capabilities`, `settings_read`, `sessions_list`, `sessions_close_all`, `targets_list`, `webapps_list`, `webapps_layout` | None |
+| `capabilities`, `settings_read`, `session_groups`, `targets_list`, `webapps_list`, `webapps_layout` | None |
+| `sessions_list` | Optional `limit` (1–500), `offset`, `query`, `group`, `pinnedOnly` |
 | `settings_set` | `userAgentOverride` (string or null) |
-| `session_create` | Optional `url` |
+| `session_create` | Optional `url`, `group`, `pinned` |
+| `session_update` | `sessionId` and at least one of `group` (string, or null to clear) and `pinned` |
+| `sessions_close_all` | Optional `includePinned` (default true) |
+| `sessions_deduplicate` | Optional `group` |
+| `sessions_close_group` | `group`, optional `includePinned` (default false) |
+| `sessions_close_inactive` | `olderThanMs`, optional `includePinned` (default false) |
 | `session_show`, `session_close`, `back`, `forward`, `reload`, `show_browser_chrome` | `sessionId` |
 | `navigate` | `sessionId`, `url` |
 | `navigation_history`, `scripts_list` | `targetId` |
@@ -165,7 +183,7 @@ When the active thread advertises `taku_phone.surf`, send `{action,...fields}`. 
 
 For session, target, script, inspect, install and web app open operations, request and open Surf with the current thread's `request_apps` and `open_app` tools. The Broker supplies the BScreen lease and scopes all resulting IDs to that allocation. Sessions the agent creates belong to that allocation: they are listed again after Surf restarts or is reopened on the screen, and they are closed when the allocation ends, except one the user is viewing on the main display, which becomes an ordinary tab. `readOnly` permits local reads such as session lists and navigation history. `webapp_inspect` may request the open page’s manifest and icons. Both inspection and evaluation require a writable conversation. In `ask` mode, review the action and its target on the approval card. A screen under user control or a changed allocation can return `SCREEN_AGENT_PAUSED` or `SCREEN_CHANGED`. After `DISPLAY_REQUIRED`, open Surf on the allocated screen and read its current sessions. For example, use `{"action":"session_create","url":"https://example.org/"}` after opening Surf, then `session_show` with the returned ID and `sessions_list` to read the committed document.
 
-`sessions_close_all` is a write and obeys the same lease and approval rules as `session_close`. It closes only the sessions returned by `sessions_list` for that allocation.
+`sessions_list` and `session_groups` are reads. `session_create`, `session_update`, `sessions_close_all`, `sessions_close_group`, `sessions_close_inactive` and `sessions_deduplicate` are writes: `readOnly` refuses them with `PERMISSION_DENIED`, `ask` shows them on the approval card first, and they obey the same lease rules as `session_close`. Each reaches only the sessions of the caller's own allocation (those `sessions_list` returns there); another allocation's sessions, groups and tabs are never listed, renamed or closed. Page through a long list with `{"action":"sessions_list","offset":NEXT_OFFSET}` until `hasMore` is false. Field values outside the ranges above, a `null` group outside `session_update`, or a `session_update` without a change return `INVALID_ARGUMENT` before anything reaches Surf.
 
 ### Taku recent tasks (Quickstep presentation)
 

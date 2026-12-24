@@ -26,27 +26,37 @@ public final class LibraryTransfer extends ContentProvider {
             if(!state.edit().putBoolean("done",true).commit())throw new IllegalStateException("Transfer receipt failed");
         }else if(!"status".equals(method))throw new IllegalArgumentException(method);
         var result=new Bundle();
+        result.putInt("protocol", 2);
         result.putBoolean("done",state.getBoolean("done",false));
         return result;
     }
     @Override public ParcelFileDescriptor openFile(Uri uri,String mode)throws FileNotFoundException{
-        if(state().getBoolean("done",false)||!"r".equals(mode)||!"/catalog".equals(uri.getPath()))
+        if(state().getBoolean("done",false)||!"r".equals(mode))
             throw new FileNotFoundException("No pending Notebook transfer");
+        File base = new File(getContext().getNoBackupFilesDir(), "notebook");
+        // The package update has stopped all catalog writers. A seekable descriptor lets
+        // the receiver resume an interrupted file without streaming preceding originals.
+        if (!"/inventory".equals(uri.getPath())) {
+            String name = uri.getLastPathSegment();
+            if (name == null || !name.matches("catalog[.]db(-journal|-wal)?|[0-9a-f]{64}/(original|entry[.]json)"))
+                throw new FileNotFoundException("Unknown Notebook file");
+            return ParcelFileDescriptor.open(new File(base, name), ParcelFileDescriptor.MODE_READ_ONLY);
+        }
         final ParcelFileDescriptor[] pipe;
         try{pipe=ParcelFileDescriptor.createPipe();}
         catch(IOException e){throw new FileNotFoundException(e.getMessage());}
         worker.execute(()->{
-            File base=new File(getContext().getNoBackupFilesDir(),"notebook");
             try(var out=new DataOutputStream(new BufferedOutputStream(new ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])))){
-                if(base.isDirectory()){
-                    for(String name:new String[]{"catalog.db","catalog.db-journal","catalog.db-wal"})
-                        writeFile(base,name,out);
-                    File[] folders=base.listFiles(File::isDirectory);
-                    if(folders==null)throw new IOException("Could not enumerate saved items");
-                    for(File item:folders){
-                        if(!item.getName().matches("[0-9a-f]{64}"))continue;
-                        writeFile(base,item.getName()+"/original",out);
-                        writeFile(base,item.getName()+"/entry.json",out);
+                if (base.exists()) {
+                    for (String name : new String[]{"catalog.db", "catalog.db-journal", "catalog.db-wal"})
+                        describe(base, name, out);
+                    try (var folders = Files.newDirectoryStream(base.toPath())) {
+                        for (var folder : folders) {
+                            String id = folder.getFileName().toString();
+                            if (!id.matches("[0-9a-f]{64}")) continue;
+                            describe(base, id + "/original", out);
+                            describe(base, id + "/entry.json", out);
+                        }
                     }
                 }
                 out.writeUTF("");
@@ -54,12 +64,12 @@ public final class LibraryTransfer extends ContentProvider {
         });
         return pipe[0];
     }
-    private static void writeFile(File base,String name,DataOutputStream out)throws IOException{
+    private static void describe(File base,String name,DataOutputStream out)throws IOException{
         File file=new File(base,name);
-        if(!file.isFile())return;
+        if (Files.notExists(file.toPath())) return;
+        if (!file.isFile()) throw new IOException("Unreadable Notebook file");
         out.writeUTF(name);
         out.writeLong(file.length());
-        Files.copy(file.toPath(),out);
     }
     @Override public String getType(Uri u){return "application/octet-stream";}
     @Override public Cursor query(Uri u,String[] p,String s,String[] a,String o){throw new UnsupportedOperationException();}

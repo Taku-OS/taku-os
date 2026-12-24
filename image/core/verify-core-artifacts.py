@@ -433,10 +433,12 @@ def verify_archive(archive, config=None, expected_platform_sha256=None, root=ROO
     pins = 'SYSTEM_EXT/etc/taku-acp/downloads.txt'
     acp = 'onDemandAcp' if pins in names else 'preinstalledAcp'
     if pins in names:
+        if 'SYSTEM_EXT/bin/opencode' in names or 'SYSTEM_EXT/bin/taku-opencode' in names:
+            raise CoreViolation('OpenCode must be downloaded on demand')
         if set(config['preinstalledAcp']) & names:
             raise CoreViolation('Duplicate preinstalled ACP payload')
         rows = archive.read(pins).decode().splitlines()
-        if len(rows) != 3 or [row.split(' ')[0] for row in rows] != ['node', 'modules.tar.gz', 'claude']:
+        if [row.split(' ')[0] for row in rows] != ['node', 'modules.tar.gz', 'claude', 'opencode']:
             raise CoreViolation('Incomplete ACP download pins')
         for row in rows:
             if not re.fullmatch(r'[^ ]+ [a-f0-9]{64} [1-9][0-9]* https://[^ ]+', row):

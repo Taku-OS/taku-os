@@ -73,7 +73,7 @@ function BridgeForm({runtime, active}: {runtime?: AgentRuntime; active: boolean}
   const capabilities = Object.entries(runtime?.capabilities ?? {}).filter(([, on]) => on).map(([name]) => name);
 
   return <Page title={create ? t('addBridge') : runtimeName(runtime)}>
-    <FormCard>
+    {!runtime?.account?.openCode ? <FormCard>
       <TextField label={t('bridgeId')} value={id} onChangeText={value => { setId(value); setError(''); }} disabled={!create}
         autoCapitalize="none" autoCorrect={false} />
       <TextField label={t('bridgeName')} value={runtime?.builtIn ? runtimeName(runtime) : name} onChangeText={setName} disabled={!!runtime?.builtIn} />
@@ -87,7 +87,7 @@ function BridgeForm({runtime, active}: {runtime?: AgentRuntime; active: boolean}
       </View>
       {error ? <TakuText variant="caption/12-compact" color="destructive">{error}</TakuText> : null}
       <Button label={t('bridgeSave')} hierarchy="primary" fill disabled={busy} onPress={save} style={{flexBasis: 'auto'}} />
-    </FormCard>
+    </FormCard> : null}
     {runtime ? <ListGroup>
       {capabilities.length ? <ListRow type="info" label={t('capabilities')} note={capabilities.join(' · ')} /> : null}
       <ListRow type="action" label={t('bridgeTest')} disabled={busy} onPress={test} />

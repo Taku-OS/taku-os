@@ -1095,6 +1095,8 @@ final class NativeBridge {
    }
    boolean observation=inspectTool||matchesTool(tool,"list_shortcuts")||matchesTool(tool,"vault_list")||tool.endsWith("device_info")||matchesTool(tool,"crop_card_image")||matchesTool(tool,"card_layout_guide")||matchesTool(tool,"screen_status")||matchesTool(tool,"inspect_uber_upcoming")||tool.endsWith("observe_background")||matchesTool(tool,"library_search")||tool.endsWith("memory_search")||tool.endsWith("memory_get")||matchesTool(tool,"notebook_recall")||matchesTool(tool,"notebook_read_video")||matchesTool(tool,"video_provider_status")||matchesTool(tool,"notebook_lists")||matchesTool(tool,"notebook_query")||matchesTool(tool,"apps")||(matchesTool(tool,"matter")&&params.optJSONObject("arguments")!=null&&params.getJSONObject("arguments").optString("action").equals("read"))||(matchesTool(tool,"events")&&ProactiveEvents.observation(params.optJSONObject("arguments")))||(matchesTool(tool,"audio")&&params.optJSONObject("arguments")!=null&&(params.getJSONObject("arguments").optString("action").equals("capabilities")||params.getJSONObject("arguments").optString("operation").equals("status")));
    if(matchesTool(tool,"media_playback"))observation=true;
+   // Cards and tracked items on this phone only, and only in the automatic reminders conversation (FeedAgent.tool).
+   if(matchesTool(tool,"feed"))observation=true;
    boolean song=matchesTool(tool,"identify_song");
    if(song){
     try {
@@ -1173,8 +1175,10 @@ final class NativeBridge {
      try{visible.put("approvalDetails",NotebookNoteTool.prepareApproval(visible.optJSONObject("arguments")));}
      catch(IOException invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,invalid.getMessage()));return;}
     }
-    // The user approves exactly what leaves the device: every argument, in full, or nothing is sent.
-    if(!publicDiscussion&&(song||outbound||OffDevicePolicy.sendsArguments(tool))) {
+    // Show the actual packages for local workspace changes too. The native card
+    // owns approval of this exact call, regardless of the originating runtime.
+    boolean workspaceChange=matchesTool(tool,"request_apps")||matchesTool(tool,"release_apps");
+    if(!publicDiscussion&&(workspaceChange||song||outbound||OffDevicePolicy.sendsArguments(tool))) {
      try{visible.put("approvalDetails",OffDevicePolicy.approvalDetails(params.optJSONObject("arguments")));}
      catch(IOException tooLarge){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,"TOO_LARGE_TO_CONFIRM: the approval card cannot show these arguments in full (at most "+OffDevicePolicy.DETAILS+" parts of "+OffDevicePolicy.DETAIL_CHARS+" characters); nothing was sent. Shorten them"));return;}
     }
@@ -1255,6 +1259,8 @@ final class NativeBridge {
       &&"webapp_inspect".equals(args.optString("action"));
  }
  private static String phoneApprovalReason(String tool,JSONObject args){
+  if(matchesTool(tool,"request_apps"))return "Allow this task to reserve the listed apps in a background workspace?";
+  if(matchesTool(tool,"release_apps"))return "Allow this task to release the listed apps from its background workspace?";
   if(matchesTool(tool,"identify_song"))return "Allow song identification? After you confirm on your phone, Taku sends a short audio clip to Shazam Core through RapidAPI. Each lookup costs 3 credits, even if there is no match.";
   if(matchesTool(tool,"content_wellbeing") && args!=null){
    String pkg=args.optString("packageName");

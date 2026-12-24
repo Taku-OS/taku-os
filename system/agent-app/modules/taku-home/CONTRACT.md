@@ -79,6 +79,7 @@ pins/removals and preserves published cards and their management state.
 | `open-app` | `package`, optional `uri` | Launches the app (or VIEW `uri` inside it). |
 | `open-url` | `url` (https) | Opens the URL. |
 | `share-text` | `package` (`com.whatsapp`), `text` | Opens WhatsApp's text share picker. The user chooses a recipient and sends from WhatsApp. |
+| `reply-email` | `app` (`gmail`), `threadId`, `to`, `subject`, `text` | Only on automatic reminders cards (`source.id` `agent`, ID `rec.connector.…`). Opens Taku's reply sheet: `to` and `subject` shown, Cc and `text` (the suggested reply) editable. Nothing is sent until the user taps Send; the system assistant then replies in the thread with the recipient the card was published with (`connectors` `reply`) and takes the card down. From an Agent's `feed/action` too, it only opens the sheet. |
 | `confirm-dining-share` | none | Home adds this action to OpenTable dining reservation cards. After sending to the original group, the user can confirm from the card or in a prompt opened by `feed/action`. |
 | `dismiss` | – | Removes the card (same path as long-press → Remove, including the dust animation). |
 | `none` | – | Accepted and recorded; used by sample cards whose real integration does not exist yet. |

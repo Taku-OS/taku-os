@@ -11,7 +11,7 @@ if [[ -z "${TAKU_NOTEBOOK_SIGNING_DIR:-}" ]]; then python3 scripts/aosp-test-key
 "$JDK/bin/javac" --release 17 -cp "$ANDROID_JAR" -d "$O/classes" "$T/LibraryTransfer.java"
 "$TOOLS/d8" --min-api 36 --lib "$ANDROID_JAR" --output "$O/dex" "$O/classes/org/agentos/notebook/LibraryTransfer.class"
 "$TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest "$T/AndroidManifest.xml" --replace-version \
-    --version-code "${TAKU_TRANSFER_VERSION_CODE:-52}" -o "$O/unsigned.apk"
+    --version-code "${TAKU_TRANSFER_VERSION_CODE:-53}" -o "$O/unsigned.apk"
 (cd "$O/dex" && zip -q ../unsigned.apk classes.dex)
 "$TOOLS/zipalign" -f 4 "$O/unsigned.apk" "$O/aligned.apk"
 "$TOOLS/apksigner" sign --key "$signing/platform.pk8" --cert "$signing/platform.x509.pem" \

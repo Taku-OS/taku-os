@@ -104,6 +104,18 @@ final class LibraryPage {
         int limit=savedTab?20:5;
         a.io.execute(()->{
             try{
+                JSONObject migration = notebook.transferStatus(false);
+                if (!"complete".equals(migration.getString("state"))) {
+                    boolean failed = "failed".equals(migration.getString("state"));
+                    a.main.post(() -> {
+                        if (!active(section, request)) return;
+                        int label = failed ? R.string.transfer_failed : R.string.transfer_pending;
+                        a.add(section, ui.text(a.s(label), 14, MUTED), 8, 14);
+                        if (failed) a.add(section, ui.action(a.s(R.string.transfer_retry), false,
+                                () -> a.async(() -> notebook.transferStatus(true), ignored -> a.refreshContent())), 0, 14);
+                    });
+                    return;
+                }
                 JSONArray saved=new PersonalLibrary(a.store).saved(query,limit+1,offset);
                 a.main.post(()->{
                     if(!active(section,request))return;

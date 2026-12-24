@@ -11,13 +11,14 @@ import org.json.JSONObject
  */
 internal object ConnectorsBridge {
     @JvmStatic
+    @JvmOverloads
     @Throws(IOException::class)
-    fun execute(context: Context, operation: String, input: JSONObject): JSONObject {
-        val request = ConnectorsRequest.request(operation, input)
+    fun execute(context: Context, operation: String, input: JSONObject, page: Boolean = false): JSONObject {
+        val request = ConnectorsRequest.request(operation, input, page)
         // The broker asks this socket for the account's access token.
         TakuAccountTokenServer.ensureStarted(context)
         try {
-            return NativeClient.exchange(request, if (operation == "execute") 110_000 else 60_000)
+            return NativeClient.exchange(request, if (operation == "execute" || operation == "reply") 110_000 else 60_000)
         } catch (failure: NativeClient.Failure) {
             throw IOException(failure.code)
         }

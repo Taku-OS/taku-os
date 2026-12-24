@@ -241,7 +241,7 @@ final class MagpieDecisions {
         // Production provider changes must enter the canonical Settings store.
         // The isolated host fixture retains the upstream management API path.
         if (root.equals(new File("/data/local/agentos/magpie")))
-            return new JSONObject().put("provider", MagpieSettings.importLegacy(key)).put("imported", true);
+            return MagpieSettings.importLegacy(key);
         String found = managedKey(key);
         if (found.isEmpty()) {
             // Magpie's atomic provider writer adds a service without replacing an existing one.

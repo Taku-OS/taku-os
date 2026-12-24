@@ -1,8 +1,8 @@
 # Upgrade from a separate Notebook installation
 
-Fresh images install one application, Taku Memory. The collection library keeps its original provider authority. An existing Notebook installation owns that authority until it is updated. Never uninstall the original application to resolve the conflict. Doing so can remove the saved catalog and images.
+The system image keeps the platform-signed `TakuNotebook` package as a transfer provider without a launcher. Taku Memory owns the original collection authority. Android preserves each user's old storage, including profiles that stay locked throughout the OTA. Each user migrates separately once Memory runs after unlock. Keep the bridge installed until every user has successfully migrated. Never uninstall the old package to resolve an authority conflict.
 
-For an existing split installation, update the old package first with the matching platform-signed transfer APK. This temporary component has no launcher or background jobs. It exposes only the read-only collection transfer to signed Taku Memory and records completion. It keeps the original data intact. Build both APKs with the same signing identity as the installed packages. The following commands use the project's development identity on a disposable AVD. Use a transfer version higher than the installed Notebook version.
+For a standalone upgrade, install the signed bridge first for all users. Both Memory and Notebook push aliases check for a usable transfer package before replacing Memory. A disabled or old package blocks the push. Use a bridge version at least 53 and higher than the installed Notebook. On a disposable AVD with the project development identity, run
 
 ```sh
 : "${ANDROID_SERIAL:?Select the isolated emulator}"
@@ -10,18 +10,23 @@ bash system/notebook/transfer/build.sh
 bash system/memory/build.sh
 adb -s "$ANDROID_SERIAL" install -r system/notebook/out/transfer/TakuNotebookTransfer.apk
 adb -s "$ANDROID_SERIAL" install -r system/memory/out/TakuMemory.apk
-adb -s "$ANDROID_SERIAL" shell content call --uri content://org.agentos.notebook --method list
+adb -s "$ANDROID_SERIAL" shell content call --uri content://org.agentos.notebook --method transferStatus
 ```
 
 Use `bash system/notebook/build.sh --legacy-fixture` only when preparing the old app on an isolated emulator. Both normal build commands produce the merged Memory APK. For custom signing, use absolute paths in `TAKU_NOTEBOOK_SIGNING_DIR` for the transfer and `TAKU_MEMORY_SIGNING_DIR` for the new application.
 
-The first catalog read copies the database, its journal if present, images and legacy metadata into a staging directory. An interrupted stream leaves the original intact. The next read retries the transfer. The receiver installs the completed directory atomically and acknowledges only after opening the catalog. It never overwrites an existing collection. `NOTEBOOK_TARGET_ALREADY_EXISTS` requires reconciling the two libraries before proceeding.
+The importer runs on one background worker. Reads while copying return `NOTEBOOK_TRANSFER_PENDING`. A restart resumes unfinished files from the immutable source. Before issuing a receipt, the importer opens and upgrades the staged SQLite database, checks the existence and byte count of each referenced image, installs the directory atomically and opens it at the final path. Missing journals are optional. A crash after the rename can rebuild only the unacknowledged, never-writable copy. An unrelated existing target returns `NOTEBOOK_TARGET_ALREADY_EXISTS` and requires manual reconciliation.
 
-Update the Assistant and Task Broker alongside Memory for the new tools and Notebook AI routing. Re-enable screenshot accessibility and location reminders as needed. Notification grants, cached locations, old jobs and per-app preferences are not copied. On deployed devices complete the transition for every user before retiring the old package from the system image. A clean single-APK image is not a migration for an existing device.
+Check `transferStatus` for `pending`, `failed` or `complete`. On `NOTEBOOK_ORIGINAL_INCOMPLETE`, restore the missing or truncated original in the old library before choosing Retry transfer in Saved or calling `content call --uri content://org.agentos.notebook --method retryTransfer`. The old package keeps the source until and after acknowledgement. Verify the entries with `--method list` after completion for each user.
+
+Update the Assistant and Task Broker alongside Memory for the new tools and Notebook AI routing. Re-enable screenshot accessibility and location reminders as needed. Notification grants, cached locations, old jobs and per-app preferences are not copied. On deployed devices complete the transition for every user before retiring the old package from the system image.
 
 ## Device checks
 
+Run `python3 system/notebook/transfer/test-upgrade.py` with `ANDROID_SERIAL` set to a fresh rooted AVD after building the legacy fixture, bridge and Memory APKs. The test installs the separate Notebook, mixes a note with an image, exercises missing and truncated originals, pauses the source during concurrent calls and restarts with a broken pending database. The stopped secondary user is covered separately in `tests/push-l3-apk.test.py`.
+
 After installing the merged APK on a disposable AVD, run the following from the repository root. Use an isolated library without other shared hotel preferences. The first script exercises both providers, the bundled on-device retrieval model, linked-note corrections and revocation of a synthetic private entry. It leaves that private entry in the local editor. The second uses the built production Broker in a temporary process. It creates, retrieves and deletes synthetic items without contacting an online model or a chat account.
+
 
 ```bash
 python3 system/memory/tests/test-personal-library.py --serial "$ANDROID_SERIAL"

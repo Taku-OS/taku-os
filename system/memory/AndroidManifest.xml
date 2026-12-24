@@ -13,6 +13,7 @@
  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
  <uses-permission android:name="org.agentos.notebook.TRANSFER_LIBRARY"/>
  <queries>
+        <package android:name="org.agentos.notebook"/>
         <provider android:authorities="org.agentos.notebook.transfer"/>
         <provider android:authorities="org.agentos.environment.arrival" />
         <package android:name="com.android.systemui" />

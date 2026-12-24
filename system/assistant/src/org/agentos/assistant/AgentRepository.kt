@@ -17,8 +17,6 @@ internal class AgentRepository(context: Context) : AutoCloseable {
     }
 
     private val context = context.applicationContext
-    private val preferences = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
-    private val credentials = JevCredentialStore(context.filesDir)
     private val io = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private var cachedProjection: Projection? = null
@@ -26,51 +24,14 @@ internal class AgentRepository(context: Context) : AutoCloseable {
 
     private data class Projection(val thread: String, val modified: Long, val length: Long, val value: JSONObject)
 
-    private fun loadJevModels(): JSONObject {
-        val client = JevApiClient()
-        if (credentials.configured() && !preferences.getBoolean("jevLegacyMigrated", false)) {
-            val receipt = client.importLegacy(credentials.read())
-            if (!receipt.optBoolean("imported") || !preferences.edit().putBoolean("jevLegacyMigrated", true)
-                    .putString("jevImportedProvider", receipt.getString("provider")).commit())
-                throw IOException("Migration status was not saved; legacy credentials were preserved.")
-            try { credentials.clear() } catch (_: Exception) { }
-        }
-        val result = client.models()
-        val legacy = preferences.getString("jevModel", "").orEmpty()
-        if (legacy.isNotEmpty()) {
-            SceneRoutes.bind(context, "jev", legacy, false)
-            if (!preferences.edit().remove("jevModel").commit())
-                throw IOException("Legacy decision-model migration was not saved.")
-        }
-        return result.put("selected", SceneRoutes.get(context, "jev")).put("enabled", preferences.getBoolean("jevEnabled", false))
-    }
-
-    fun jevConfig(callback: Callback<JSONObject>) = work(callback, "Cannot read Magpie decision models. Check the local gateway and refresh.") {
-        loadJevModels()
-    }
-
-    fun saveJevConfig(model: String, enabled: Boolean, callback: Callback<Boolean>) =
-        work(callback, "Configuration was not saved. Refresh the catalog and select an available decision model.") {
-            if (enabled && findModel(loadJevModels(), model) == null) throw IOException("JEV_MODEL_UNAVAILABLE")
-            if (model.isNotEmpty()) SceneRoutes.bind(context, "jev", model, true)
-            if (!preferences.edit().putBoolean("jevEnabled", enabled).commit()) throw IOException("JEV_CONFIG_SAVE_FAILED")
-            enabled
-        }
-
-    fun testJev(callback: Callback<JSONObject>) =
-        work(callback, "Magpie decision connection test did not complete. Check the model, service, and quota.") {
-            val model = loadJevModels().getString("selected")
-            if (model.isEmpty()) throw IOException("JEV_MODEL_UNAVAILABLE")
-            JevApiClient().testConnection(model)
-        }
-
     fun analyzeJev(image: Bitmap, foreground: String, capturedAt: Long, callback: Callback<JevScreenDecision>) =
         work(callback, "Screen analysis did not complete. Check the model connection and try again.") {
-            if (!preferences.getBoolean("jevEnabled", false)) throw IOException("JEV_DISABLED")
-            val config = loadJevModels()
-            val model = findModel(config, config.getString("selected")) ?: throw IOException("JEV_MODEL_UNAVAILABLE")
-            val decision = JevScreenDecision.analyze(model, image, "", "", foreground, capturedAt)
-            if (decision.actionable) ImageScreenSuggestion.generate(image, foreground, capturedAt, decision.receipt) else decision
+            val jev = JevSettings.current(context)
+            jev.requireActive()
+            val decision = JevScreenDecision.analyze(jev, image, "", "", foreground, capturedAt)
+            val suggestion = if (decision.actionable) ImageScreenSuggestion.generate(image, foreground, capturedAt, decision) else decision
+            jev.requireActive()
+            suggestion
         }
 
     fun analyzeScreen(image: Bitmap, foreground: String, capturedAt: Long, callback: Callback<JevScreenDecision>) =
@@ -99,15 +60,6 @@ internal class AgentRepository(context: Context) : AutoCloseable {
             result.put("thread", value)
         } else cachedProjection = null
         result.put("native", try { AppBudgetApproval.forDisplay(context, thread, NativeClient.state(thread)) } catch (_: Exception) { JSONObject() })
-    }
-
-    private fun findModel(config: JSONObject, model: String): JSONObject? {
-        val models = config.getJSONArray("models")
-        for (i in 0 until models.length()) {
-            val item = models.getJSONObject(i)
-            if (model == item.getString("id")) return item
-        }
-        return null
     }
 
     private fun <T> work(callback: Callback<T>, failureMessage: String, action: () -> T) {

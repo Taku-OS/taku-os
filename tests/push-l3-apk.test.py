@@ -40,6 +40,7 @@ class CliTest(unittest.TestCase):
 
 
 class DeploymentTest(unittest.TestCase):
+    bridge = ""
     component = "assistant"
     package = "org.agentos.assistant"
     serial = "host-fixture"
@@ -81,6 +82,12 @@ class DeploymentTest(unittest.TestCase):
             self.assertEqual(args[6:], (self.package,))
             self.installed_path = "/system_ext/app/Fixture/Fixture.apk"
             return "Success\n"
+        if args[3:] == ("shell", "pm", "list", "users"):
+            return "UserInfo{0:Owner:13} running\nUserInfo{10:Secondary:12}\n"
+        if args[3:5] == ("shell", "dumpsys"):
+            return getattr(self, "bridge", "")
+        if args[3:7] == ("shell", "pm", "list", "packages"):
+            return "package:org.agentos.notebook" if args[-2] == "10" and self.bridge else ""
         if args[3] == "shell":
             self.assertEqual(args[4:], ("pm", "path", "--user", "0", self.package))
             return f"package:{self.installed_path}\n" + ("package:/fixture/split.apk\n" if self.split else "")
@@ -99,6 +106,16 @@ class DeploymentTest(unittest.TestCase):
                               backup_dir=self.backup, rollback=rollback, dry_run=False,
                               restore_system=restore_system, no_build=no_build),
                     tool.time.monotonic())
+
+    def test_both_aliases_require_bridge_for_stopped_user(self):
+        self.package = "org.agentos.memory"
+        for self.component in ("notebook", "memory"):
+            self.bridge = "[org.agentos.notebook]:\nversionCode=51\nUser 10: installed=true hidden=false enabled=0"
+            with self.assertRaisesRegex(ValueError, "User 10 requires"):
+                self.deploy(no_build=True)
+            self.assertFalse(self.backup.exists())
+        self.bridge = "[org.agentos.notebook.transfer]:\nversionCode=53\nUser 10: installed=true hidden=false enabled=0"
+        tool.require_notebook_bridge(("fake-adb", "-s", self.serial))
 
     def test_notebook_version_defaults_to_installed(self):
         self.component = "notebook"

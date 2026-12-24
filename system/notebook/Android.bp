@@ -22,3 +22,17 @@ prebuilt_etc {
     sub_dir: "default-permissions",
     system_ext_specific: true,
 }
+
+// Keep the old package and its per-user storage across OTA, including users who
+// stay locked during upgrade. Only the signed transfer provider survives.
+android_app {
+    name: "TakuNotebook",
+    manifest: "transfer/AndroidManifest.xml",
+    srcs: ["transfer/LibraryTransfer.java"],
+    resource_dirs: [],
+    asset_dirs: [],
+    sdk_version: "current",
+    certificate: "platform",
+    system_ext_specific: true,
+    optimize: { enabled: false },
+}
