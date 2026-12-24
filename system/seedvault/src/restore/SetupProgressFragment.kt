@@ -3,13 +3,10 @@ package com.stevesoltys.seedvault.restore
 
 import android.app.Activity
 import android.os.Bundle
-import android.util.TypedValue
-import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
-import android.widget.TextView
 import androidx.activity.addCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.fragment.app.Fragment
@@ -18,13 +15,8 @@ import com.stevesoltys.seedvault.ui.AppBackupState
 import com.stevesoltys.seedvault.ui.RestorePage
 import com.stevesoltys.seedvault.ui.RestorePrompt
 import com.stevesoltys.seedvault.ui.storage.RestoreStorageViewModel
-import org.agentos.design.TakuColors
-import org.agentos.design.TakuShapes
-import org.agentos.design.TakuText
-import org.agentos.design.TakuTheme
 import org.koin.androidx.viewmodel.ext.android.activityViewModel
 import org.koin.androidx.viewmodel.ext.android.viewModel
-import java.text.NumberFormat
 
 /** One view per real restore attempt. Rotation reattaches without issuing a new restore. */
 internal class SetupProgressFragment : Fragment() {
@@ -53,42 +45,13 @@ internal class SetupProgressFragment : Fragment() {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         val root = view as FrameLayout
         val activity = requireActivity() as AppCompatActivity
-        val colors = TakuColors.LIGHT
         val page = RestorePage(activity, running = true) {
             activity.onBackPressedDispatcher.onBackPressed()
         }
         root.addView(page)
         page.action.setOnClickListener { askToStop() }
-        // Figma 2:4003 shares the track's leading edge and uses a 32/46 medium label.
-        val progressInset = 36
-        val percent = TextView(page.context).apply {
-            gravity = Gravity.START or Gravity.CENTER_VERTICAL
-            TakuTheme.text(this, TakuText.BODY_32, colors.labelsSolid)
-            typeface = TakuTheme.typeface(context, TakuText.LABEL_16)
-            setLineHeight(TypedValue.COMPLEX_UNIT_SP, 46f)
-            minimumHeight = lineHeight
-            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-        }
-        page.addBody(percent, progressInset)
-        val fill = View(page.context).apply {
-            background = TakuShapes.fill(context, colors.accentsBrand, 4f)
-        }
-        val track = FrameLayout(page.context).apply {
-            background = TakuShapes.fill(context, colors.backgroundsTaskProgressInset, 4f)
-            clipToOutline = true
-            addView(fill, 0, page.dp(8))
-        }
-        page.addBody(track, progressInset)
-        (track.layoutParams as ViewGroup.MarginLayoutParams).topMargin = page.dp(14)
-        fun showProgress(value: Int) {
-            percent.text = NumberFormat.getPercentInstance().format(value / 100.0)
-            fill.layoutParams = fill.layoutParams.apply { width = track.width * value / 100 }
-        }
-        val progress = model.progressPercent
-        track.addOnLayoutChangeListener { _, l, _, r, _, oldL, _, oldR, _ ->
-            if (r - l != oldR - oldL) showProgress(progress.value ?: 0)
-        }
-        progress.observe(viewLifecycleOwner, ::showProgress)
+        val showProgress = page.addProgress()
+        model.progressPercent.observe(viewLifecycleOwner) { showProgress(it) }
         // Back never disappears into a running session: it asks to stop, or follows the result.
         activity.onBackPressedDispatcher.addCallback(viewLifecycleOwner) { back() }
         // Back on the stop confirmation only closes it. Back on a result prompt follows the result.
@@ -103,9 +66,9 @@ internal class SetupProgressFragment : Fragment() {
                 R.string.taku_restore_done -> if (yes) {
                     model.onFinishClickedAfterRestoringAppData()
                 } else {
-                    // Retain the original per-package explanations for partial results.
+                    // Per-package explanations for partial results.
                     parentFragmentManager.beginTransaction()
-                        .replace(R.id.fragment, RestoreProgressFragment()).commit()
+                        .replace(R.id.fragment, SetupDetailsFragment()).commit()
                 }
             }
         }

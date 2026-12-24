@@ -30,6 +30,9 @@ class SeedvaultSetupTest(unittest.TestCase):
         self.assertIn(HOOK, hooks)
         # Setup cancel ends Android's queued restore through the transport.
         self.assertIn(PACKAGE + 'transport/restore/RestoreCoordinator.kt', hooks)
+        # Setup restore enters the recovery code on a Taku page in Seedvault's own activity.
+        self.assertIn(PACKAGE + 'ui/recoverycode/RecoveryCodeActivity.kt', hooks)
+        self.assertIn(PACKAGE + 'ui/recoverycode/SetupRecoveryCodeFragment.kt', files)
         self.assertIn('Android.bp', manifest['protected'])
         self.assertIn('app/src/main/AndroidManifest.xml', manifest['protected'])
         self.assertIn('app/src/main/res/drawable-nodpi/taku_setup_sky.png', files)

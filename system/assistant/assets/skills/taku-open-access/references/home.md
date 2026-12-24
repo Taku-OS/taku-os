@@ -36,7 +36,7 @@ activity distinguishes them. The values below are the sources the wizard uses.
 | D.4–D.6 eSIM detour (from 04) | `pm list features` for `android.hardware.telephony.euicc`, `getprop gsm.sim.state`, `dumpsys isub`, `dumpsys econtroller` (eUICC controller and LPA service state). Shown only for an unrestricted administrator with an enabled eUICC service. D.4 Add an eSIM takes the carrier code (`LPA:1$<SM-DP+>$<matching ID>`, or matching ID plus SM-DP+ address, plus a confirmation code when required) or lists a plan the carrier assigned to this phone via Carrier activation; QR scanning is not available in setup. The wizard downloads with `EuiccManager.downloadSubscription` itself; the LPA resolution screen appears only for policy-rule or SIM-switch consent. Codes are kept in memory only and never logged. D.5 Activating eSIM (up to five minutes for the download, then two minutes for the SIM to report READY; Cancel stops waiting, an accepted download can still finish), D.6 eSIM activated. A wrong code returns to D.4 with a field error; another failure or timeout shows the D.7 dialog: Set up later (or tap outside) goes to 05, Try again to D.4. Without the direct API the LPA provisioning screen is used instead |
 | 05 date and time | `date`, `getprop persist.sys.timezone`, `settings get global auto_time`, `settings get global auto_time_zone`, `settings --user current get system time_12_24` (12, 24 or locale default). The rows are always editable: a manual zone sets `auto_time_zone` 0 and a manual date or time sets `auto_time` 0 before writing. Manual edits keep the other fields as of confirmation. Changing 12/24 also sends ACTION_TIME_CHANGED through TakuAssistant |
 | 06 apps and data | `pm path com.stevesoltys.seedvault`, `dumpsys backup`. Seedvault owns restore progress, with no public per-file success or key readout |
-| 06.1–06.8 Seedvault setup restore (when installed) | `cmd package resolve-activity --brief -a com.stevesoltys.seedvault.RESTORE_BACKUP -p com.stevesoltys.seedvault`, `bmgr list transports`, `sm list-volumes public`, `dumpsys connectivity`. No matching activity means the integration is unavailable. |
+| 06.1–06.8 Seedvault setup restore (when installed) | `cmd package resolve-activity --brief -a com.stevesoltys.seedvault.RESTORE_BACKUP -p com.stevesoltys.seedvault`, `bmgr list transports`, `sm list-volumes public`, `dumpsys connectivity`, `dumpsys activity activities` for the Seedvault page on top. No matching activity means the integration is unavailable. Every setup page and prompt is a Taku page, including WebDAV sign-in, the 12-word code, app choice, installation, details, reuse and files. Storage roots come from Seedvault itself; no system file picker opens. Only a phone that already has a screen lock shows Android's lock prompt before a code is stored. Restore progress, the code and WebDAV credentials have no shell readout |
 | 07 location | `cmd location is-location-enabled`, `settings get global assisted_gps_enabled` (1 enabled, 0 disabled) |
 | 08 diagnostic preference | `settings --user current get secure taku_share_diagnostics` (1 opted in, 0 or absent off). Only a local preference in this build |
 | D.1 device preferences | Not offered: the vendor page (`org.lineageos.settings.device.SUW_SETTINGS`) is not part of Taku Setup. Its settings remain in Settings after setup. |
@@ -52,11 +52,15 @@ For an authorized test, use `adb -s emulator-PORT shell` on an isolated emulator
 Confirm `getprop ro.kernel.qemu` prints 1 and check `getprop ro.boot.qemu.avd_name` against the intended AVD.
 Only inspect non-sensitive pages. Never dump, record or automate a credential or recovery-code form.
 On 06 choose Restore from backup through the wizard. In the Taku Seedvault build, an offline
-WebDAV choice offers Wi-Fi settings, and a mounted USB volume becomes selectable. Go back
-from an empty source to choose another. The owner verifies the code and confirms the backup
-and apps. Processed package counts drive the percentage. After interruption use Sources or
-reconnect and choose Try again. Check View details for skipped packages. Reaching 07 alone
-does not establish restore success because Set up as new also advances to 07.
+WebDAV choice opens You’re offline: Go back stays on the sources, and Wi-Fi ends Seedvault with
+result code 101 and the boolean extra `org.agentos.setupwizard.extra.NEEDS_WIFI` so the wizard
+can show its own Wi-Fi page and return to the backup. Seedvault never opens Android Wi-Fi
+settings in setup. A mounted USB volume becomes selectable. Go back from an empty source to
+choose another. The owner enters the code and confirms the backup and apps. Processed package
+counts drive the percentage. After interruption use Sources or reconnect and choose Try again.
+Check View details for skipped packages. A chosen file backup is restored in full; files keep
+restoring in the background after setup continues. Reaching 07 alone does not establish restore
+success because Set up as new also advances to 07.
 While restoring, Cancel or Back opens Stop restoring?. Stop returns to 06 with the message about
 returning from Seedvault. Android finishes the app in progress; apps restored so far keep their data.
 Back on a failed result also returns to 06; on a completed result it continues. With no apps

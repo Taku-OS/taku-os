@@ -2,20 +2,17 @@
 package com.stevesoltys.seedvault.ui.storage
 
 import android.app.Activity
-import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.ContentResolver
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Bundle
-import android.provider.Settings
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.util.Log
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.widget.Toast
 import androidx.activity.addCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.fragment.app.Fragment
@@ -72,7 +69,7 @@ internal class SetupSourcesFragment : Fragment() {
         RestorePrompt.listen(childFragmentManager, viewLifecycleOwner) { kind, yes, _ ->
             if (yes) when (kind) {
                 R.string.taku_restore_empty -> skip()
-                R.string.taku_restore_offline -> openWifi()
+                R.string.taku_restore_offline -> needWifi()
             }
         }
     }
@@ -93,14 +90,11 @@ internal class SetupSourcesFragment : Fragment() {
         }
     }
 
-    private fun openWifi() {
-        val intent = Intent(Settings.ACTION_WIFI_SETTINGS).setPackage("com.android.settings")
-        try {
-            startActivity(intent)
-        } catch (_: ActivityNotFoundException) {
-            Toast.makeText(requireContext(), R.string.taku_restore_wifi_missing, Toast.LENGTH_SHORT).show()
-        } catch (_: SecurityException) {
-            Toast.makeText(requireContext(), R.string.taku_restore_wifi_missing, Toast.LENGTH_SHORT).show()
+    /** 06.3: the wizard shows its own Wi-Fi page and offers Return to backup (see README). */
+    private fun needWifi() {
+        requireActivity().apply {
+            setResult(RESULT_NEEDS_WIFI, Intent().putExtra(EXTRA_NEEDS_WIFI, true))
+            finishAfterTransition()
         }
     }
 
@@ -121,7 +115,7 @@ internal class SetupSourcesFragment : Fragment() {
                         R.string.taku_restore_wifi)
                 } else {
                     parentFragmentManager.beginTransaction()
-                        .replace(R.id.fragment, WebDavConfigFragment.newInstance(true))
+                        .replace(R.id.fragment, SetupWebDavFragment())
                         .addToBackStack("WebDAV").commit()
                 }
             }
@@ -132,6 +126,12 @@ internal class SetupSourcesFragment : Fragment() {
         RestorePrompt.open(childFragmentManager, R.string.taku_restore_empty,
             getString(R.string.taku_restore_empty_message), R.string.taku_restore_go_back,
             R.string.taku_restore_continue)
+    }
+
+    /** The source could not be read or saved. Stay on 06.1 so another source can be chosen. */
+    fun unreadable() {
+        RestorePrompt.open(childFragmentManager, R.string.taku_restore_read_error,
+            getString(R.string.taku_restore_check_source), 0, R.string.taku_restore_go_back)
     }
 }
 

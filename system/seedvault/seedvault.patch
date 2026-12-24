@@ -348,24 +348,35 @@ diff --git a/app/src/main/java/com/stevesoltys/seedvault/restore/AppDataRestoreM
 diff --git a/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreActivity.kt b/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreActivity.kt
 --- a/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreActivity.kt
 +++ b/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreActivity.kt
-@@ -31,11 +31,15 @@
+@@ -31,27 +31,39 @@
  
          setContentView(R.layout.activity_fragment_container)
  
 +        viewModel.isSetupWizard = isSetupWizard
          viewModel.displayFragment.observeEvent(this) { fragment ->
              when (fragment) {
-+                DisplayFragment.SELECT_BACKUP -> showFragment(SetupBackupFragment())
-                 SELECT_APPS -> showFragment(AppSelectionFragment())
-                 RESTORE_APPS -> showFragment(InstallProgressFragment())
+-                SELECT_APPS -> showFragment(AppSelectionFragment())
+-                RESTORE_APPS -> showFragment(InstallProgressFragment())
 -                RESTORE_BACKUP -> showFragment(RestoreProgressFragment())
+-                RECYCLE_BACKUP -> showFragment(RecycleBackupFragment())
+-                RESTORE_FILES -> showFragment(RestoreFilesFragment())
++                // Setup shows only the Taku pages; settings keep upstream's screens.
++                DisplayFragment.SELECT_BACKUP -> showFragment(SetupBackupFragment())
++                SELECT_APPS -> showFragment(if (isSetupWizard) SetupAppsFragment() else AppSelectionFragment())
++                RESTORE_APPS -> showFragment(if (isSetupWizard) SetupInstallFragment() else InstallProgressFragment())
 +                RESTORE_BACKUP -> showFragment(
 +                    if (isSetupWizard) SetupProgressFragment() else RestoreProgressFragment()
 +                )
-                 RECYCLE_BACKUP -> showFragment(RecycleBackupFragment())
-                 RESTORE_FILES -> showFragment(RestoreFilesFragment())
++                RECYCLE_BACKUP -> showFragment(if (isSetupWizard) SetupRecycleFragment() else RecycleBackupFragment())
++                RESTORE_FILES -> showFragment(if (isSetupWizard) SetupFilesFragment() else RestoreFilesFragment())
                  RESTORE_SELECT_FILES -> showFragment(FilesSelectionFragment(), true)
-@@ -48,10 +52,16 @@
+                 RESTORE_FILES_STARTED -> {
+                     // pop back stack, so back navigation doesn't bring us to RESTORE_SELECT_FILES
+                     supportFragmentManager.popBackStackImmediate()
+-                    showFragment(RestoreFilesStartedFragment())
++                    showFragment(if (isSetupWizard) SetupFilesStartedFragment() else RestoreFilesStartedFragment())
+                 }
+                 else -> throw AssertionError()
              }
          }
  
@@ -374,8 +385,9 @@ diff --git a/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreActivity
 -            showFragment(RestoreSetFragment())
 +            showFragment(if (isSetupWizard) SetupBackupFragment() else RestoreSetFragment())
 +        } else if (isSetupWizard && viewModel.chosenRestorableBackup.value == null &&
-+            (current is SetupProgressFragment || current is AppSelectionFragment ||
-+                current is InstallProgressFragment || current is RestoreProgressFragment)
++            (current is SetupProgressFragment || current is SetupAppsFragment ||
++                current is SetupInstallFragment || current is SetupDetailsFragment ||
++                current is SetupRecycleFragment)
 +        ) {
 +            // Process death lost the choice. Never infer success or replay an install.
 +            showFragment(SetupBackupFragment())
@@ -384,7 +396,7 @@ diff --git a/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreActivity
      }
  
      @CallSuper
-@@ -66,6 +76,7 @@
+@@ -66,6 +78,7 @@
          if (!viewModel.validLocationIsSet()) {
              showStorageActivity()
          } else if (!viewModel.recoveryCodeIsSet()) {
@@ -392,47 +404,6 @@ diff --git a/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreActivity
              showRecoveryCodeActivity()
          }
      }
-diff --git a/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreFilesFragment.kt b/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreFilesFragment.kt
---- a/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreFilesFragment.kt
-+++ b/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreFilesFragment.kt
-@@ -16,6 +16,7 @@
- import androidx.fragment.app.Fragment
- import com.stevesoltys.seedvault.R
- import org.calyxos.backup.storage.api.SnapshotItem
-+import org.calyxos.backup.storage.api.SnapshotResult
- import org.calyxos.backup.storage.ui.restore.SnapshotFragment
- import org.koin.androidx.viewmodel.ext.android.activityViewModel
- 
-@@ -43,6 +44,16 @@
-                 finishAfterTransition()
-             }
-         }
-+        // Preserve Seedvault's file choices and errors. Only bypass an empty file picker.
-+        if (viewModel.isSetupWizard && viewModel.restoreBackupResult.value?.hasError() == false) {
-+            var first = true
-+            viewModel.snapshots.observe(viewLifecycleOwner) { result ->
-+                if (first && result is SnapshotResult.Success && result.snapshots.isEmpty()) {
-+                    skipView.performClick()
-+                }
-+                first = false
-+            }
-+        }
-         return v
-     }
- 
-diff --git a/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreSetFragment.kt b/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreSetFragment.kt
---- a/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreSetFragment.kt
-+++ b/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreSetFragment.kt
-@@ -79,7 +79,8 @@
-         if (results.hasError()) {
-             errorView.visibility = VISIBLE
-             tryAgainButton.visibility = VISIBLE
--            if (viewModel.isSetupWizard) restartButton.visibility = VISIBLE
-+            // A restart removes a key. Never offer it for a pre-existing configuration.
-+            if (viewModel.isSetupWizard && viewModel.requestedNewCode) restartButton.visibility = VISIBLE
-             listView.visibility = INVISIBLE
-             progressBar.visibility = INVISIBLE
- 
 diff --git a/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreViewModel.kt b/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreViewModel.kt
 --- a/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreViewModel.kt
 +++ b/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreViewModel.kt
@@ -568,7 +539,23 @@ diff --git a/app/src/main/java/com/stevesoltys/seedvault/restore/RestoreViewMode
      }
  
      override fun onCleared() {
-@@ -250,6 +298,7 @@
+@@ -221,6 +269,15 @@
+         mDisplayFragment.setEvent(RESTORE_SELECT_FILES)
+     }
+ 
++    /** Setup: restore every file of [item]. The selection manager selects all files by default. */
++    @UiThread
++    internal fun restoreAllFiles(item: SnapshotItem) {
++        val snapshot = item.snapshot ?: return
++        fileSelectionManager.onSnapshotChosen(snapshot)
++        storedSnapshot = item.storedSnapshot
++        startFilesRestore()
++    }
++
+     @UiThread
+     internal fun startFilesRestore() {
+         val storedSnapshot = this.storedSnapshot ?: error("No snapshot stored")
+@@ -250,6 +307,7 @@
  }
  
  internal enum class DisplayFragment {
@@ -649,7 +636,16 @@ diff --git a/app/src/main/java/com/stevesoltys/seedvault/transport/restore/Resto
 diff --git a/app/src/main/java/com/stevesoltys/seedvault/ui/RequireProvisioningActivity.kt b/app/src/main/java/com/stevesoltys/seedvault/ui/RequireProvisioningActivity.kt
 --- a/app/src/main/java/com/stevesoltys/seedvault/ui/RequireProvisioningActivity.kt
 +++ b/app/src/main/java/com/stevesoltys/seedvault/ui/RequireProvisioningActivity.kt
-@@ -28,7 +28,7 @@
+@@ -11,6 +11,8 @@
+ import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
+ import androidx.annotation.CallSuper
+ import com.stevesoltys.seedvault.ui.recoverycode.RecoveryCodeActivity
++import com.stevesoltys.seedvault.ui.storage.EXTRA_NEEDS_WIFI
++import com.stevesoltys.seedvault.ui.storage.RESULT_NEEDS_WIFI
+ import com.stevesoltys.seedvault.ui.storage.StorageActivity
+ 
+ const val INTENT_EXTRA_IS_RESTORE = "isRestore"
+@@ -28,7 +30,7 @@
  
      private val recoveryCodeRequest =
          registerForActivityResult(StartActivityForResult()) { result ->
@@ -658,7 +654,7 @@ diff --git a/app/src/main/java/com/stevesoltys/seedvault/ui/RequireProvisioningA
              if (result.resultCode != RESULT_OK) {
                  Log.w(TAG, "Error in activity result for requesting recovery code")
                  if (!getViewModel().recoveryCodeIsSet()) {
-@@ -38,7 +38,13 @@
+@@ -38,7 +40,19 @@
          }
      private val requestLocation =
          registerForActivityResult(StartActivityForResult()) { result ->
@@ -669,10 +665,50 @@ diff --git a/app/src/main/java/com/stevesoltys/seedvault/ui/RequireProvisioningA
 +                finishAfterTransition()
 +                return@registerForActivityResult
 +            }
++            if (isSetupWizard && getViewModel().isRestoreOperation && result.resultCode == RESULT_NEEDS_WIFI) {
++                // 06.3: the wizard shows its own Wi-Fi page, then opens the restore again.
++                setResult(RESULT_NEEDS_WIFI, Intent().putExtra(EXTRA_NEEDS_WIFI, true))
++                finishAfterTransition()
++                return@registerForActivityResult
++            }
 +            setResult(if (isSetupWizard && getViewModel().isRestoreOperation) RESULT_CANCELED else result.resultCode)
              if (result.resultCode != RESULT_OK) {
                  Log.w(TAG, "Error in activity result for requesting location")
                  if (!getViewModel().validLocationIsSet()) {
+diff --git a/app/src/main/java/com/stevesoltys/seedvault/ui/recoverycode/RecoveryCodeActivity.kt b/app/src/main/java/com/stevesoltys/seedvault/ui/recoverycode/RecoveryCodeActivity.kt
+--- a/app/src/main/java/com/stevesoltys/seedvault/ui/recoverycode/RecoveryCodeActivity.kt
++++ b/app/src/main/java/com/stevesoltys/seedvault/ui/recoverycode/RecoveryCodeActivity.kt
+@@ -11,6 +11,7 @@
+ import com.stevesoltys.seedvault.isDebugBuild
+ import com.stevesoltys.seedvault.ui.BackupActivity
+ import com.stevesoltys.seedvault.ui.INTENT_EXTRA_IS_RESTORE
++import com.stevesoltys.seedvault.ui.INTENT_EXTRA_IS_SETUP_WIZARD
+ import org.koin.androidx.viewmodel.ext.android.viewModel
+ 
+ class RecoveryCodeActivity : BackupActivity() {
+@@ -36,7 +37,12 @@
+         }
+ 
+         if (savedInstanceState == null) {
+-            if (viewModel.isRestore) showInput(false)
++            if (viewModel.isRestore && isSetupWizard()) {
++                // Setup restore: the Taku page enters and stores the code the same way.
++                supportFragmentManager.beginTransaction()
++                    .add(R.id.fragment, SetupRecoveryCodeFragment(), "Confirm")
++                    .commit()
++            } else if (viewModel.isRestore) showInput(false)
+             else showOutput()
+         }
+     }
+@@ -58,4 +64,8 @@
+     private fun isRestore(): Boolean {
+         return intent?.getBooleanExtra(INTENT_EXTRA_IS_RESTORE, false) ?: false
+     }
++
++    private fun isSetupWizard(): Boolean {
++        return intent?.getBooleanExtra(INTENT_EXTRA_IS_SETUP_WIZARD, false) ?: false
++    }
+ }
 diff --git a/app/src/main/java/com/stevesoltys/seedvault/ui/storage/RestoreStorageViewModel.kt b/app/src/main/java/com/stevesoltys/seedvault/ui/storage/RestoreStorageViewModel.kt
 --- a/app/src/main/java/com/stevesoltys/seedvault/ui/storage/RestoreStorageViewModel.kt
 +++ b/app/src/main/java/com/stevesoltys/seedvault/ui/storage/RestoreStorageViewModel.kt
@@ -686,7 +722,7 @@ diff --git a/app/src/main/java/com/stevesoltys/seedvault/ui/storage/RestoreStora
  import kotlinx.coroutines.launch
  import org.calyxos.seedvault.core.backends.Backend
  import org.calyxos.seedvault.core.backends.Constants.DIRECTORY_ROOT
-@@ -31,28 +34,49 @@
+@@ -31,53 +34,85 @@
  ) : StorageViewModel(app, safHandler, webDavHandler, settingsManager, backendManager) {
  
      override val isRestoreOperation = true
@@ -699,6 +735,7 @@ diff --git a/app/src/main/java/com/stevesoltys/seedvault/ui/storage/RestoreStora
 +    fun cancelScan(): Boolean {
 +        if (saving) return false
 +        storageCheck?.cancel()
++        checking.value = false
 +        return true
 +    }
  
@@ -743,7 +780,10 @@ diff --git a/app/src/main/java/com/stevesoltys/seedvault/ui/storage/RestoreStora
              }
          }
      }
-@@ -62,22 +86,24 @@
+ 
+     override fun onWebDavConfigSet(properties: WebDavProperties, backend: Backend) {
+-        viewModelScope.launch(Dispatchers.IO) {
++        storageCheck = viewModelScope.launch(Dispatchers.IO) {
              val hasBackup = try {
                  webdavHandler.hasBackup(backend)
              } catch (e: Exception) {
@@ -757,9 +797,20 @@ diff --git a/app/src/main/java/com/stevesoltys/seedvault/ui/storage/RestoreStora
              }
 +            ensureActive()
              if (hasBackup) {
-                 webdavHandler.save(properties)
-                 webdavHandler.setPlugin(properties, backend)
-                 mLocationChecked.postEvent(LocationResult())
+-                webdavHandler.save(properties)
+-                webdavHandler.setPlugin(properties, backend)
+-                mLocationChecked.postEvent(LocationResult())
++                if (isSetupWizard) withContext(Dispatchers.Main.immediate) { saving = true }
++                try {
++                    webdavHandler.save(properties)
++                    webdavHandler.setPlugin(properties, backend)
++                    mLocationChecked.postEvent(LocationResult())
++                } catch (e: Exception) {
++                    ensureActive()
++                    mLocationChecked.postEvent(LocationResult(app.getString(R.string.restore_set_error)))
++                } finally {
++                    if (isSetupWizard) withContext(Dispatchers.Main.immediate) { saving = false }
++                }
              } else {
 -                Log.w(TAG, "Location was rejected: ${properties.config.url}")
 +                Log.w(TAG, "No backup in configured WebDAV location")
@@ -775,13 +826,15 @@ diff --git a/app/src/main/java/com/stevesoltys/seedvault/ui/storage/RestoreStora
 diff --git a/app/src/main/java/com/stevesoltys/seedvault/ui/storage/StorageActivity.kt b/app/src/main/java/com/stevesoltys/seedvault/ui/storage/StorageActivity.kt
 --- a/app/src/main/java/com/stevesoltys/seedvault/ui/storage/StorageActivity.kt
 +++ b/app/src/main/java/com/stevesoltys/seedvault/ui/storage/StorageActivity.kt
-@@ -62,11 +62,26 @@
+@@ -62,11 +62,28 @@
          }
          viewModel.isSetupWizard = isSetupWizard()
  
 +        val setup = (viewModel as? RestoreStorageViewModel)?.takeIf { isSetupWizard() }
          viewModel.locationSet.observeEvent(this) {
-+            if (setup != null && supportFragmentManager.findFragmentById(R.id.fragment) is SetupSourcesFragment) {
++            val page = supportFragmentManager.findFragmentById(R.id.fragment)
++            if (setup != null && (page is SetupSourcesFragment || page is SetupWebDavFragment)) {
++                // The setup page shows the check itself and keeps Back available.
 +                setup.checking.value = true
 +                return@observeEvent
 +            }
@@ -790,19 +843,19 @@ diff --git a/app/src/main/java/com/stevesoltys/seedvault/ui/storage/StorageActiv
  
          viewModel.locationChecked.observeEvent(this) { result ->
 +            setup?.checking?.value = false
-+            if (setup != null && result.noBackup && supportFragmentManager.backStackEntryCount > 0) {
-+                // A configured WebDAV folder can be empty, just like a local folder.
++            if (setup != null && result.errorMsg != null && supportFragmentManager.backStackEntryCount > 0) {
++                // Like upstream, a rejected location returns to the sources.
 +                supportFragmentManager.popBackStackImmediate(null, androidx.fragment.app.FragmentManager.POP_BACK_STACK_INCLUSIVE)
 +            }
 +            val sources = supportFragmentManager.findFragmentById(R.id.fragment) as? SetupSourcesFragment
-+            if (sources != null && result.noBackup) {
-+                sources.empty()
++            if (sources != null && result.errorMsg != null) {
++                if (result.noBackup) sources.empty() else sources.unreadable()
 +                return@observeEvent
 +            }
              val errorMsg = result.errorMsg
              if (errorMsg == null) {
                  setResult(RESULT_OK)
-@@ -78,7 +93,8 @@
+@@ -78,7 +95,8 @@
  
          if (savedInstanceState == null) {
              if (canUseStorageRootsFragment()) {
@@ -887,35 +940,3 @@ diff --git a/app/src/main/java/com/stevesoltys/seedvault/ui/storage/StorageViewM
  
 -class LocationResult(val errorMsg: String? = null)
 +class LocationResult(val errorMsg: String? = null, val noBackup: Boolean = false)
-diff --git a/app/src/main/java/com/stevesoltys/seedvault/ui/storage/WebDavConfigFragment.kt b/app/src/main/java/com/stevesoltys/seedvault/ui/storage/WebDavConfigFragment.kt
---- a/app/src/main/java/com/stevesoltys/seedvault/ui/storage/WebDavConfigFragment.kt
-+++ b/app/src/main/java/com/stevesoltys/seedvault/ui/storage/WebDavConfigFragment.kt
-@@ -70,8 +70,8 @@
-         } else {
-             getActivityViewModel<BackupStorageViewModel>()
-         }
--        lifecycleScope.launch {
--            viewModel.webdavConfigState.flowWithLifecycle(lifecycle, STARTED).collect {
-+        viewLifecycleOwner.lifecycleScope.launch {
-+            viewModel.webdavConfigState.flowWithLifecycle(viewLifecycleOwner.lifecycle, STARTED).collect {
-                 onConfigStateChanged(it)
-             }
-         }
-@@ -101,6 +101,8 @@
-     private fun onConfigStateChanged(state: WebDavConfigState) {
-         when (state) {
-             WebDavConfigState.Empty -> {
-+                progressBar.visibility = INVISIBLE
-+                button.visibility = VISIBLE
-             }
- 
-             WebDavConfigState.Checking -> {
-@@ -114,7 +116,7 @@
-             }
- 
-             is WebDavConfigState.Error -> {
--                val s = if (state.e == null) {
-+                val s = if (state.e == null || (viewModel.isSetupWizard && viewModel.isRestoreOperation)) {
-                     getString(R.string.storage_check_fragment_backup_error)
-                 } else {
-                     getString(R.string.storage_check_fragment_backup_error) +
