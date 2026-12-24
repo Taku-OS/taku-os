@@ -23,7 +23,7 @@ await replaceModules(import.meta.url, [
     getItem: async key => runtime.storage.get(key) || null, // as the library: an empty string reads back as null
     getAllKeys: async () => {runtime.keyScans++; return [...runtime.storage.keys()];},
     setItem: async (key, value) => {await runtime.heldWrites.get(key); if (runtime.failWrite === key) throw new Error('disk full'); runtime.storage.set(key, value);},
-    removeItem: async key => {runtime.events.push(['remove', key]); runtime.storage.delete(key);},
+    removeItem: async key => {await runtime.heldWrites.get(key); runtime.events.push(['remove', key]); runtime.storage.delete(key);},
   };`)],
   ['../native/agent', mock(`export const callAgent = (...args) => runtime.callAgent(...args);
     export const newRequestId = () => 'request-' + ++runtime.sequence;
@@ -3318,7 +3318,7 @@ for (const [entry, main] of [['TAKU\'s empty conversation', ''], ['New task', 't
   }
 }
 
-/** Holds every write of [id]'s next message until the returned gate opens. */
+/** Holds every write and removal of [id]'s next message until the returned gate opens. */
 function holdNextText(id) {
   const gate = deferred();
   runtime.heldWrites.set(`taku.agent.nextText.v1.${id}`, gate.promise);
@@ -3343,7 +3343,7 @@ for (const [entry, main] of [['TAKU\'s empty conversation', ''], ['New task', 't
     moving.resolve(); await flush(host);
     await type(host, 'For two at eight');
     assert.deepEqual([host.result.draftSessionId, host.result.draft], [source, 'For two at eight']);
-    assert.deepEqual([nextText(source), nextTextStored('created-1')], ['For two', false]);
+    assert.deepEqual([nextText(source), nextTextStored('created-1')], ['For two at eight', false]);
     storing.resolve(); await flush(host);
     assert.deepEqual([host.result.draftSessionId, host.result.draft], ['created-1', 'For two at eight']);
     assert.deepEqual([nextTextStored(source), nextText('created-1')], [false, 'For two at eight']);
@@ -3352,23 +3352,58 @@ for (const [entry, main] of [['TAKU\'s empty conversation', ''], ['New task', 't
     assert.deepEqual([host.result.draft, words('created-1'), words(source)], ['For two at eight', 'For two at eight', '']);
   });
 
-  test(`text typed on ${entry} stays stored there until the new thread has it, whatever was still waiting to be stored`, async t => {
-    let {host, moving} = await sendFirst(t);
-    const storingSource = holdNextText(source);
-    holdNextText('created-1');
-    await type(host, 'For two at'); await type(host, 'For two at eight');
-    moving.resolve(); await flush(host);
-    storingSource.resolve(); await flush(host);
-    assert.equal(host.result.draft, 'For two at eight');
-    assert.deepEqual([nextTextStored(source), nextTextStored('created-1'), moveStored(source)], [true, false, true]);
-    const stored = nextText(source);
-    runtime.heldWrites.clear();
+  const reopen = async host => {
+    runtime.heldWrites.clear(); runtime.failWrite = null;
     await restartProcess(host); runtime.threadId = ''; host = mount(); await flush(host);
     // TAKU opens in the thread its first message claimed.
     if (main) await newTask(host);
-    assert.deepEqual([host.result.draftSessionId, host.result.draft], ['created-1', stored]);
-    assert.deepEqual([words('created-1'), savedDrafts('created-1')], [stored, [['Book a table', []]]]);
+    return host;
+  };
+  const assertLastInputRecovered = host => {
+    assert.deepEqual([host.result.draftSessionId, host.result.draft], ['created-1', 'For two at eight']);
+    assert.deepEqual([words('created-1'), savedDrafts('created-1')], ['For two at eight', [['Book a table', []]]]);
     assert.deepEqual([moveStored(source), nextTextStored(source), nextTextStored('created-1')], [false, false, false]);
+  };
+
+  for (const outcome of ['stalled', 'failed']) for (const typed of ['before', 'after']) {
+    test(`the last text typed on ${entry} ${typed} the new thread takes over survives a restart when storing it there ${outcome}`, async t => {
+      const {host, moving} = await sendFirst(t);
+      t.mock.timers.enable({apis: ['setTimeout', 'Date']});
+      const storingSource = holdNextText(source), storingTarget = holdNextText('created-1');
+      await type(host, 'For two at');
+      if (typed === 'before') await type(host, 'For two at eight');
+      moving.resolve(); await flush(host);
+      if (typed === 'after') await type(host, 'For two at eight');
+      storingSource.resolve(); await flush(host);
+      if (outcome === 'failed') {
+        runtime.failWrite = 'taku.agent.nextText.v1.created-1';
+        storingTarget.resolve(); await flush(host);
+      }
+      assert.equal(host.result.draft, 'For two at eight');
+      assert.deepEqual([nextText(source), nextTextStored('created-1'), moveStored(source)], ['For two at eight', false, true]);
+      assertLastInputRecovered(await reopen(host));
+    });
+  }
+
+  test(`text typed on ${entry} once the new thread has stored the next message wins over the older copy left behind`, async t => {
+    const {host, moving} = await sendFirst(t);
+    holdNextText(source);
+    moving.resolve(); await flush(host);
+    await type(host, 'For two at eight');
+    assert.deepEqual([nextText(source), nextText('created-1'), moveStored(source)], ['For two', 'For two at eight', true]);
+    assertLastInputRecovered(await reopen(host));
+  });
+
+  test(`an older copy in the new thread gives way to the last text typed on ${entry}`, async t => {
+    const {host, moving} = await sendFirst(t);
+    const storingTarget = holdNextText('created-1');
+    moving.resolve(); await flush(host);
+    await type(host, 'For two at eight');
+    // The write under way gets through with the text it began with; the one that follows it does not.
+    holdNextText('created-1');
+    storingTarget.resolve(); await flush(host);
+    assert.deepEqual([nextText(source), nextText('created-1'), moveStored(source)], ['For two at eight', 'For two', true]);
+    assertLastInputRecovered(await reopen(host));
   });
 }
 
