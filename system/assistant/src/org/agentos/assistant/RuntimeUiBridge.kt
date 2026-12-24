@@ -93,7 +93,7 @@ internal object RuntimeUiBridge {
                 "accountRead"
             }
             "runtime/account/save" -> {
-                PanelProtocol.exact(input, setOf("id", "connectionMode", "authKind", "magpieModel", "authMode", "baseUrl", "apiKey"))
+                PanelProtocol.exact(input, setOf("id", "connectionMode", "authKind", "magpieModel", "goModel", "directModel", "authMode", "baseUrl", "apiKey"))
                 "accountSave"
             }
             "runtime/account/clear" -> {

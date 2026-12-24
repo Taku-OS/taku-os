@@ -13,6 +13,7 @@ import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -37,7 +38,12 @@ internal class TakuMcpBridge(
         val turnId: String,
         val runtimeId: String,
         val createdAt: Long = System.currentTimeMillis(),
-    )
+    ) {
+        val isOpenCode get() = RuntimeRegistry.isOpenCode(runtimeId)
+        // The catalog this turn discovered, built once per lease (outside equals/hashCode).
+        @Volatile internal var catalog: List<JSONObject>? = null
+        @Volatile internal var byName: Map<String, JSONObject>? = null
+    }
 
     private val random = SecureRandom()
     private val leases = ConcurrentHashMap<String, TurnLease>()
@@ -83,6 +89,8 @@ internal class TakuMcpBridge(
         if (!token.isNullOrEmpty()) leases.remove(token)
     }
 
+    private fun isActive(lease: TurnLease) = leases.values.any { it === lease }
+
     /** ACP `mcpServers` entry for `session/new` / `session/load`. */
     fun serverDescriptor(token: String): JSONObject = JSONObject()
         .put("name", "taku-phone")
@@ -116,7 +124,20 @@ internal class TakuMcpBridge(
             } catch (_: IOException) {
                 break
             }
-            workers.execute { handleClient(client) }
+            try {
+                workers.execute {
+                    try {
+                        handleClient(client)
+                    } catch (_: IOException) {
+                        // A client may reset an SSE probe or cancel during a write.
+                        // On Android an uncaught worker exception kills the whole broker.
+                    }
+                }
+            } catch (_: RejectedExecutionException) {
+                // close() raced with accept().
+                runCatching { client.close() }
+                break
+            }
         }
     }
 
@@ -154,7 +175,7 @@ internal class TakuMcpBridge(
                     "initialize" -> jsonRpcResult(
                         id,
                         JSONObject()
-                            .put("protocolVersion", "2024-11-05")
+                            .put("protocolVersion", negotiatedVersion(params.optString("protocolVersion")))
                             .put("capabilities", JSONObject().put("tools", JSONObject()))
                             .put(
                                 "serverInfo",
@@ -162,45 +183,85 @@ internal class TakuMcpBridge(
                             ),
                     )
                     "ping" -> jsonRpcResult(id, JSONObject())
-                    "tools/list" -> jsonRpcResult(id, JSONObject().put("tools", mcpTools()))
+                    "tools/list" -> jsonRpcResult(id, JSONObject().put("tools", mcpTools(lease)))
                     "tools/call" -> jsonRpcResult(id, invokeTool(lease, params))
                     else -> jsonRpcError(id, -32601, "Method not found: $method")
                 }
             } catch (failure: Exception) {
                 jsonRpcError(id, -32000, failure.message ?: "Tool execution failed")
             }
-            writeHttp(output, 200, "OK", response.toString())
+            // A native operation can outlive its OpenCode turn, e.g. while awaiting approval.
+            // Do not return a late result (or its error details) on the retired connection.
+            val reply = if (lease.isOpenCode && !isActive(lease))
+                jsonRpcError(id, -32000, "TURN_CHANGED") else response
+            writeHttp(output, 200, "OK", reply.toString())
         }
     }
 
-    private fun mcpTools(): JSONArray {
-        val raw = toolDefinitionsProvider()
+    /** Built once per turn lease: tools/list and every tools/call check against the same catalog. */
+    private fun catalog(lease: TurnLease): Map<String, JSONObject> {
+        lease.byName?.let { return it }
+        val tools = buildTools(lease)
+        val list = (0 until tools.length()).map { tools.getJSONObject(it) }
+        lease.catalog = list
+        // Like the old linear lookup, the first definition of a name wins.
+        return list.asReversed().associateBy { it.getString("name") }.also { lease.byName = it }
+    }
+
+    private fun mcpTools(lease: TurnLease): JSONArray {
+        catalog(lease)
+        return JSONArray(lease.catalog)
+    }
+
+    private fun buildTools(lease: TurnLease): JSONArray {
         val out = JSONArray()
-        for (i in 0 until raw.length()) {
-            val tool = raw.optJSONObject(i) ?: continue
-            val schema = tool.optJSONObject("inputSchema")
-                ?: tool.optJSONObject("parameters")
-                ?: JSONObject().put("type", "object").put("properties", JSONObject())
-            out.put(
-                JSONObject()
-                    .put("name", tool.getString("name"))
-                    .put("description", tool.optString("description"))
-                    .put("inputSchema", schema),
-            )
+        // Codex groups definitions by namespace. MCP expects the individual names;
+        // NativeBridge.acpTool supplies the taku_phone namespace at dispatch.
+        fun append(definitions: JSONArray) {
+            for (i in 0 until definitions.length()) {
+                val tool = definitions.optJSONObject(i) ?: continue
+                if (tool.optString("type") == "namespace") {
+                    if (tool.optString("name") == "taku_phone") tool.optJSONArray("tools")?.let { append(it) }
+                    continue
+                }
+                val name = tool.optString("name")
+                if (name.isBlank() || (lease.isOpenCode && name !in OPENCODE_TOOLS)) continue
+                val schema = tool.optJSONObject("inputSchema")
+                    ?: tool.optJSONObject("parameters")
+                    ?: JSONObject().put("type", "object").put("properties", JSONObject())
+                out.put(
+                    JSONObject()
+                        .put("name", name)
+                        .put("description", tool.optString("description"))
+                        .put("inputSchema", schema),
+                )
+            }
         }
+        append(toolDefinitionsProvider())
         return out
     }
 
     private fun invokeTool(lease: TurnLease, params: JSONObject): JSONObject {
         val name = params.optString("name")
-        if (name.isEmpty()) throw IOException("INVALID_TOOL_NAME")
+        // Enforce discovery on dispatch too. A client can send calls directly.
+        val tool = catalog(lease)[name] ?: throw IOException("INVALID_TOOL_NAME")
         val arguments = params.optJSONObject("arguments") ?: JSONObject()
+        if (lease.isOpenCode) {
+            // A malformed or misspelled filter must not turn into an unfiltered apps query.
+            if (params.has("arguments") && params.opt("arguments") !is JSONObject)
+                throw IOException("INVALID_TOOL_ARGUMENTS")
+            val schema = tool.getJSONObject("inputSchema")
+            val properties = schema.optJSONObject("properties")
+            if (!schema.optBoolean("additionalProperties", true) &&
+                arguments.keys().asSequence().any { properties?.has(it) != true })
+                throw IOException("INVALID_TOOL_ARGUMENTS")
+        }
         val call = JSONObject()
             .put("threadId", lease.threadId)
             .put("turnId", lease.turnId)
             .put("tool", name)
             .put("arguments", arguments)
-        if (leases.values.none { it === lease }) throw IOException("TURN_CHANGED")
+        if (!isActive(lease)) throw IOException("TURN_CHANGED")
         val raw = toolExecutor(call)
         val content = JSONArray()
         val items = raw.optJSONArray("contentItems")
@@ -313,6 +374,14 @@ internal class TakuMcpBridge(
 
     companion object {
         const val DEFAULT_PORT = 3429
+
+        private fun negotiatedVersion(requested: String): String = when (requested) {
+            "2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25" -> requested
+            else -> "2025-11-25"
+        }
+
+        // Mirror the phone-local OpenCode launcher. No gestures, shell, or outbound actions.
+        private val OPENCODE_TOOLS = setOf("apps", "request_apps", "device_info", "release_apps")
         private const val MAX_HEADER_BYTES = 16 * 1024
         private const val MAX_BODY_BYTES = 4 * 1024 * 1024
     }

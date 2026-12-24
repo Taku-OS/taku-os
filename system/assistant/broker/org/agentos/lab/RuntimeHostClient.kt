@@ -24,7 +24,7 @@ internal object RuntimeHostClient {
     private const val AUTHORITY = "org.taku.acphost"
     val enabled = File("/system_ext/etc/taku-acp/downloads.txt").isFile
     fun manages(profile: RuntimeProfile) = enabled && profile.builtIn &&
-        profile.id in setOf("claude", "dsh") && profile.transport == RuntimeProfile.TRANSPORT_ACP_STDIO &&
+        profile.id in setOf("claude", "dsh", RuntimeRegistry.HOSTED_OPENCODE_ID) && profile.transport == RuntimeProfile.TRANSPORT_ACP_STDIO &&
         profile.command == "/system_ext/bin/${profile.id}-acp"
 
     private class Host : AutoCloseable {
@@ -127,7 +127,8 @@ internal object RuntimeHostClient {
                 putBinder("owner", host.token)
                 RuntimeManager.updates.active(id)?.let { putString("catalog", it.envelope) }
                 for ((key, value) in env) {
-                    if (key.startsWith("OPENAI_") || key.startsWith("ANTHROPIC_") || key.startsWith("DEEPSEEK_"))
+                    if ((id == "opencode" && key in setOf("TAKU_OC_ROUTE", "TAKU_OC_CREDENTIAL")) ||
+                        key.startsWith("OPENAI_") || key.startsWith("ANTHROPIC_") || key.startsWith("DEEPSEEK_"))
                         putString(key, value)
                 }
             }

@@ -70,6 +70,14 @@ public final class RuntimeAccessContractTest {
                 check("INVALID_ARGUMENT".equals(code), method + " rejects " + extra + ": " + code);
             }
         }
+        for (String field : List.of("goModel", "directModel")) {
+            String method = "runtime/account/save";
+            String request = new JSONObject().put("id", "opencode").put("connectionMode", "direct")
+                    .put("authKind", field.equals("goModel") ? "subscription" : "api_key").put(field, "fixture").toString();
+            JSONObject ui = RuntimeUiBridge.brokerRequest(method, AgentGatewayProtocol.request(method, request));
+            check("fixture".equals(ui.getString(field)), "model selection reaches the Broker");
+            check(ui.similar(openAccess(method, request, callers.get("owner"), new int[1])), "same model selection via Agent");
+        }
         for (String id : List.of("codex", "claude", "dsh")) {
             JSONObject update = RuntimeUiBridge.brokerRequest("runtime/update", new JSONObject().put("id", id));
             check(id.equals(update.getString("id")), "keep the selected built-in runtime");

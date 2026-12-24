@@ -155,11 +155,28 @@ prebuilt_etc {
     system_ext_specific: true,
 }
 
+prebuilt_etc {
+    name: "taku-acp-opencode-notices",
+    src: "downloads/rom/OPENCODE-NOTICES",
+    filename_from_src: true,
+    sub_dir: "taku-acp",
+    system_ext_specific: true,
+}
+
+sh_binary {
+    name: "taku-acp-opencode-launcher",
+    filename: "opencode-acp",
+    src: "downloads/rom/opencode-acp",
+    system_ext_specific: true,
+}
+
 phony {
     name: "taku-acp-on-demand",
     required: [
         "taku-acp-common",
         "taku-acp-downloads",
+        "taku-acp-opencode-launcher",
+        "taku-acp-opencode-notices",
         "TakuAcpHost",
         "taku-acp-tree-pin",
     ],

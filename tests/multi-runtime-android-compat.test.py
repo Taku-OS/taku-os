@@ -12,7 +12,7 @@ SHIM = ROOT / 'adapters/multi-runtime/android-compat.c'
 HARNESS = ROOT / 'tests/fixtures/android-compat-host.c'
 CFLAGS = ['-std=c11', '-Wall', '-Wextra', '-Werror']
 # The shim includes no headers and its logic is portable, so any 64-bit host can run it.
-SHIM_FLAGS = ['-D__aarch64__=1', '-Dlink=shim_link', '-Dsyscall=shim_syscall',
+SHIM_FLAGS = ['-D__aarch64__=1', '-Dlink=shim_link', '-Dexecve=shim_execve', '-Dsyscall=shim_syscall',
               '-Ddlsym=host_dlsym', '-D__errno_location=host_errno_location']
 LINUX_ENOSYS = 38
 
@@ -49,6 +49,16 @@ class AndroidCompatTests(unittest.TestCase):
         output = subprocess.run([str(self.binary), *map(str, args)], check=True,
                                 capture_output=True, text=True).stdout
         return tuple(map(int, output.split()))
+
+    def test_opencode_child_reenters_verified_loader(self):
+        for path, token, port, expected in (
+            ('/system_ext/bin/ld-musl', 'yes', '0', 1),
+            ('/system/system_ext/bin/ld-musl', 'yes', '0', 1),
+            ('/system_ext/bin/ld-musl', 'no', '0', 0),
+            ('/system_ext/bin/ld-musl', 'yes', '80', 0),
+            ('/other/ld-musl', 'yes', '0', 0),
+        ):
+            self.assertEqual(self.run_host('exec', path, token, port)[0], expected)
 
     def link(self, stage, log, denied=0):
         """Return (result, errno, link calls, renameat2 calls). None passes a null pointer."""
