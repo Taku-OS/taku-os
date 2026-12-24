@@ -147,6 +147,7 @@ class SetupWizardActivity : Activity() {
                     leaving = true
                     runCatching { Settings.Secure.putString(contentResolver, PROGRESS, null) }
                     runCatching { Settings.Secure.putString(contentResolver, FAILURES, null) }
+                    runCatching { Settings.Secure.putString(contentResolver, HISTORY, null) }
                     // Before unlock only the system FallbackHome may be visible to this process.
                     finishAndRemoveTask()
                     if (AndroidSetup.navigationStuck) {
@@ -295,13 +296,30 @@ class SetupWizardActivity : Activity() {
 
     internal fun move(forward: Boolean) {
         val page = ui?.page ?: return
-        val target = page.move(forward, ::available)
+        if (!forward) {
+            // 08D: Back returns to the page the user actually came from.
+            val history = history()
+            val target = history.back(page, ::available)
+            saveHistory(history)
+            if (page != target) show(target, back = true)
+            return
+        }
+        val target = page.move(true, ::available)
         if (page != target) show(target)
     }
 
-    internal fun show(page: Page, openingTime: Long? = null) {
+    private fun history() =
+        SetupHistory.decode(runCatching { Settings.Secure.getString(contentResolver, HISTORY) }.getOrNull())
+
+    private fun saveHistory(history: SetupHistory) {
+        runCatching { Settings.Secure.putString(contentResolver, HISTORY, history.encode()) }
+    }
+
+    internal fun show(page: Page, openingTime: Long? = null, back: Boolean = false) {
         if (leaving || verifying) return
         safeMode = false
+        val from = ui?.page
+        if (!back && from != null && from != page) saveHistory(history().apply { forward(from, page) })
         try {
             val old = ui
             old?.dispose()
@@ -385,6 +403,7 @@ class SetupWizardActivity : Activity() {
         const val TAG = "TakuSetupWizard"
         const val PROGRESS = "taku_setup_step"
         const val FAILURES = "taku_setup_failures"
+        const val HISTORY = "taku_setup_history"
         const val REQUEST = 591
         var crashRecorderInstalled = false
     }

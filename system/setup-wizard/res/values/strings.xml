@@ -25,7 +25,6 @@
     <string name="setup_info">Device information</string>
     <string name="setup_model">Device</string>
     <string name="setup_os">System</string>
-    <string name="setup_version">Android version</string>
     <string name="setup_lang">Choose a language</string>
     <string name="setup_lang_note">You can change this later in Settings.</string>
     <string name="setup_time">Date &amp; time</string>
@@ -59,7 +58,7 @@
     <string name="setup_policy">Privacy policy</string>
     <string name="setup_done">Done</string>
     <string name="setup_check_date">Check the date</string>
-    <string name="setup_date_error">Choose a valid date between %1$s and %2$s. Your original date has been kept.</string>
+    <string name="setup_date_error">Choose a year from %1$d to %2$d. Your original date has been kept.</string>
     <string name="setup_edit_date">Edit date</string>
     <string name="setup_info_hint">About this device.</string>
     <string name="setup_policy_local">This setup does not send diagnostics.</string>
@@ -78,4 +77,9 @@
     <string name="setup_access_contrast">High-contrast text</string>
     <string name="setup_access_invert">Color inversion</string>
     <string name="setup_access_animations">Remove animations</string>
+    <string name="setup_serial">Serial number</string>
+    <string name="setup_serial_unavailable">Unavailable</string>
+    <string name="setup_policy_stays">Your choice stays on this phone.</string>
+    <string name="setup_wheel_hour">Hour %1$s</string>
+    <string name="setup_wheel_minute">Minute %1$s</string>
 </resources>

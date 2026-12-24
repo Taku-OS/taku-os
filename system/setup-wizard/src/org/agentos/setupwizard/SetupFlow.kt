@@ -53,7 +53,8 @@ internal enum class Page(val id: String, val section: Int = -1) {
     TIME("05", 1),
     RESTORE("06", 2), LOCATION("07", 2), DIAGNOSTICS("08", 2),
     // D.1 (vendor device settings) is not offered: it could only open a non-Taku vendor screen.
-    RECOVERY_UPDATES("D.2", 3),
+    // D.2 follows diagnostics in the "apps & privacy" stage (Figma progress dot 3).
+    RECOVERY_UPDATES("D.2", 2),
     LOCK("09", 3), NO_BIOMETRIC("D.3", 3), BIOMETRIC("11", 3), THEME("12", 4), NAVIGATION("13", 4), READY("14");
 
     fun move(forward: Boolean, available: (Page) -> Boolean): Page {

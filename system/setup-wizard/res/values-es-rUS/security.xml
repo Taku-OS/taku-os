@@ -8,7 +8,7 @@
     <string name="security_restore_return">Saliste de Seedvault. Vuelve a intentarlo o continúa sin restablecer la copia de seguridad.</string>
 
     <string name="security_protect">Protege tu teléfono</string>
-    <string name="security_lock_hint">Elige un bloqueo de pantalla. Android te pedirá que lo ingreses y lo confirmes.</string>
+    <string name="security_lock_hint">Elige un bloqueo de pantalla antes de agregar una huella digital.</string>
     <string name="security_pin">PIN</string>
     <string name="security_pin_hint">Cuatro dígitos o más</string>
     <string name="security_pattern">Patrón</string>
@@ -17,7 +17,7 @@
     <string name="security_password_hint">Letras y números</string>
     <string name="security_later">Configurar más tarde</string>
     <string name="security_skip_lock">¿Omitir el bloqueo de pantalla?</string>
-    <string name="security_skip_warning">Cualquiera podrá acceder a tu teléfono. Para desbloquearlo con la cara o la huella digital, necesitas un bloqueo de pantalla.</string>
+    <string name="security_skip_warning">Cualquiera podrá acceder a tu teléfono. El desbloqueo con huella digital tampoco estará disponible.</string>
     <string name="security_lock_unavailable">No se pudo abrir la configuración de bloqueo de pantalla. Inténtalo más tarde.</string>
     <string name="security_lock_incomplete">No se configuró el bloqueo de pantalla. Elige uno para volver a intentarlo.</string>
     <string name="security_locked">Bloqueo de pantalla configurado</string>
@@ -40,7 +40,10 @@
     <string name="security_face_added">Rostro agregado</string>
     <string name="security_biometric_ready">Desbloqueo biométrico listo</string>
     <string name="security_ready_hint">Puedes cambiar las opciones de desbloqueo en Configuración.</string>
-    <string name="security_another">Agregar otra huella</string>
+    <string name="security_another">Agregar otra</string>
     <string name="security_enrollment_unavailable">La configuración biométrica no está disponible. Puedes volver a intentarlo más tarde en Configuración.</string>
     <string name="security_enrollment_incomplete">No se pudo confirmar el registro. Vuelve a intentarlo o usa el bloqueo de pantalla.</string>
+    <string name="security_lock_hint_plain">Elige un bloqueo de pantalla para proteger tu teléfono.</string>
+    <string name="security_skip_warning_face">Cualquiera podrá acceder a tu teléfono. Para desbloquearlo con la cara o la huella digital, necesitas un bloqueo de pantalla.</string>
+    <string name="security_fingerprint_ready_hint">Ahora puedes desbloquear tu teléfono con tu huella digital.</string>
 </resources>

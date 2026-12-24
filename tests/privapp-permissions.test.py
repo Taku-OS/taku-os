@@ -101,7 +101,8 @@ class PrivilegedPermissions(unittest.TestCase):
         requests = [node.attrib[name] for node in manifest.findall('uses-permission')]
         required = ['android.permission.' + key for key in (
             'CHANGE_COMPONENT_ENABLED_STATE', 'CHANGE_CONFIGURATION', 'CHANGE_OVERLAY_PACKAGES',
-            'MODIFY_DAY_NIGHT_MODE', 'SET_TIME', 'SET_TIME_ZONE', 'STATUS_BAR', 'WRITE_SECURE_SETTINGS')]
+            'MODIFY_DAY_NIGHT_MODE', 'READ_PRIVILEGED_PHONE_STATE', 'SET_TIME', 'SET_TIME_ZONE', 'STATUS_BAR',
+            'WRITE_SECURE_SETTINGS')]
         other = ['com.stevesoltys.seedvault.RESTORE_BACKUP', 'lineageos.permission.WRITE_SECURE_SETTINGS']
         # ACCESS_KEYGUARD_SECURE_STORAGE is signature|setup: the platform certificate grants it.
         ordinary = ['android.permission.' + key for key in (

@@ -109,7 +109,7 @@ internal class WelcomeMotion(
         curtain.id = R.id.setup_skip_intro
         curtain.contentDescription = ui.text(R.string.setup_skip_intro)
         curtain.isFocusable = true
-        curtain.setOnClickListener { skip() }
+        curtain.setOnClickListener { tap() }
         curtain.visibility = View.GONE
         ui.root.addView(curtain, MATCH_PARENT, MATCH_PARENT)
         eyes.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -132,7 +132,7 @@ internal class WelcomeMotion(
         }
         ui.onDispose {
             ui.root.removeCallbacks(begin)
-            if (!ui.activity.isChangingConfigurations) showBars()
+            if (!ui.activity.isChangingConfigurations) showBars(fade = false)
         }
     }
 
@@ -154,11 +154,50 @@ internal class WelcomeMotion(
         render(ui.motion.time)
     }
 
-    private fun showBars() {
+    private fun showBars(fade: Boolean = true) {
         if (!barsHidden) return
-        ui.activity.window.insetsController?.show(WindowInsets.Type.systemBars())
         barsHidden = false
+        val controller = ui.activity.window.insetsController ?: return
+        // The navigation bar returns at once. The status bar fades in (W07) through an inset
+        // animation, which also carries its alpha; without motion, or if Android declines the
+        // animation, it is simply shown.
+        controller.show(WindowInsets.Type.navigationBars())
+        val animate = fade && fadeStatusBar && ui.motionEnabled
+        fadeStatusBar = false
+        if (!animate) return controller.show(WindowInsets.Type.statusBars())
+        try {
+            controller.controlWindowInsetsAnimation(WindowInsets.Type.statusBars(), STATUS_FADE_MS,
+                android.view.animation.DecelerateInterpolator(), null,
+                object : android.view.WindowInsetsAnimationControlListener {
+                    override fun onReady(animation: android.view.WindowInsetsAnimationController, types: Int) {
+                        android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+                            duration = STATUS_FADE_MS
+                            interpolator = android.view.animation.DecelerateInterpolator()
+                            addUpdateListener {
+                                if (!animation.isReady) return@addUpdateListener
+                                val f = it.animatedFraction
+                                animation.setInsetsAndAlpha(animation.shownStateInsets, f, f)
+                            }
+                            doOnEnd { if (animation.isReady) animation.finish(true) }
+                        }.start()
+                    }
+                    override fun onFinished(animation: android.view.WindowInsetsAnimationController) = Unit
+                    override fun onCancelled(animation: android.view.WindowInsetsAnimationController?) {
+                        controller.show(WindowInsets.Type.statusBars())
+                    }
+                })
+        } catch (_: RuntimeException) {
+            controller.show(WindowInsets.Type.statusBars())
+        }
     }
+
+    // Set when the opening hides the bars, so the W07 fade runs once per opening.
+    private var fadeStatusBar = false
+
+    private fun android.animation.ValueAnimator.doOnEnd(block: () -> Unit) =
+        addListener(object : android.animation.AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: android.animation.Animator) = block()
+        })
 
     private fun stop() {
         opening = false
@@ -166,6 +205,18 @@ internal class WelcomeMotion(
         mark.visibility = View.VISIBLE
         ui.content.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         showBars()
+    }
+
+    /**
+     * I01: a tap on the face skips to the welcome frame while the face is still wider than
+     * 120 dp; once it has shrunk to the mark, the tap replays W01–W08 instead. Back always skips.
+     */
+    private fun tap() {
+        if (!opening) return
+        if (frame.shrink > 0f) markBounds()
+        val width = mix(curtain.width.toFloat(), bounds.width().toFloat(), frame.shrink) /
+            ui.context.resources.displayMetrics.density
+        if (width > TAP_SKIP_WIDTH_DP) skip() else play()
     }
 
     fun skip(): Boolean {
@@ -191,6 +242,7 @@ internal class WelcomeMotion(
                 ui.activity.window.insetsController?.let {
                     it.hide(WindowInsets.Type.systemBars())
                     barsHidden = true
+                    fadeStatusBar = true
                 }
             }
         } else showBars()
@@ -245,6 +297,9 @@ internal class WelcomeMotion(
     }
 
     private companion object {
+        const val TAP_SKIP_WIDTH_DP = 120f
+        // W07: the status bar fades in over 520 ms (motion.json, ease-out).
+        const val STATUS_FADE_MS = 520L
         const val FACE_MARK = 0
         const val FACE_FILL = 1
         const val FACE_CURTAIN = 2

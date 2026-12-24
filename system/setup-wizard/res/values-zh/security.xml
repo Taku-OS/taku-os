@@ -8,7 +8,7 @@
     <string name="security_restore_return">已从 Seedvault 返回。你可以重试，也可以跳过恢复继续设置。</string>
 
     <string name="security_protect">保护你的手机</string>
-    <string name="security_lock_hint">选择一种锁屏方式，接下来在 Android 系统中输入并确认。</string>
+    <string name="security_lock_hint">添加指纹前，请先选择一种锁屏方式。</string>
     <string name="security_pin">PIN 码</string>
     <string name="security_pin_hint">至少 4 位数字</string>
     <string name="security_pattern">图案</string>
@@ -17,7 +17,7 @@
     <string name="security_password_hint">字母和数字</string>
     <string name="security_later">稍后设置</string>
     <string name="security_skip_lock">跳过锁屏设置？</string>
-    <string name="security_skip_warning">任何人都能打开你的手机。设置屏幕锁后才能使用指纹或面部解锁。</string>
+    <string name="security_skip_warning">任何人都能打开你的手机，也无法使用指纹解锁。</string>
     <string name="security_lock_unavailable">无法打开锁屏设置，请稍后重试。</string>
     <string name="security_lock_incomplete">尚未设置屏幕锁，请重新选择锁屏方式。</string>
     <string name="security_locked">已设置屏幕锁</string>
@@ -40,7 +40,10 @@
     <string name="security_face_added">已录入面部</string>
     <string name="security_biometric_ready">生物识别解锁已就绪</string>
     <string name="security_ready_hint">你可以随时在设置中更改解锁方式。</string>
-    <string name="security_another">再添加一枚指纹</string>
+    <string name="security_another">再添加一个</string>
     <string name="security_enrollment_unavailable">暂时无法设置生物识别解锁，你可以稍后在设置中重试。</string>
     <string name="security_enrollment_incomplete">暂时无法确认是否已录入。你可以重试，或继续用屏幕锁解锁。</string>
+    <string name="security_lock_hint_plain">选择一种锁屏方式来保护你的手机。</string>
+    <string name="security_skip_warning_face">任何人都能打开你的手机。设置屏幕锁后才能使用指纹或面部解锁。</string>
+    <string name="security_fingerprint_ready_hint">现在可以用指纹解锁手机了。</string>
 </resources>

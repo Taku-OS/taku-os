@@ -90,7 +90,10 @@ internal class WizardUi(
         cleanups.clear()
     }
 
-    fun back() { if (active && welcome?.skip() != true) activity.move(false) }
+    /** A page with an in-page detail (e.g. 08.2) handles Back itself first. */
+    var onBack: (() -> Boolean)? = null
+
+    fun back() { if (active && welcome?.skip() != true && onBack?.invoke() != true) activity.move(false) }
     fun next() { if (active) activity.move(true) }
     fun refresh() { if (active) activity.show(page) }
     fun launch(intent: Intent, onResult: (Int) -> Unit = { refresh() }): Boolean =
@@ -254,10 +257,12 @@ internal class WizardUi(
         }, 0, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
 
-    fun secondary(label: String, onClick: () -> Unit) {
+    /** Figma uses a gray SECONDARY button on D.2, D.4 and D.8, and TERTIARY text elsewhere. */
+    fun secondary(label: String, hierarchy: TakuButtonHierarchy = TakuButtonHierarchy.TERTIARY, onClick: () -> Unit) {
+        val style = hierarchy
         footer.addView(TakuButton(context).apply {
             id = R.id.setup_secondary
-            hierarchy = TakuButtonHierarchy.TERTIARY
+            this.hierarchy = style
             size = TakuButtonSize.COMFORTABLE
             text = label
             setOnClickListener { if (active) onClick() }
@@ -313,11 +318,11 @@ internal fun TakuListRow.setDisplayedValue(value: String) {
 
 internal class WizardGroup(private val list: TakuListGroup, private val choices: Boolean) {
     fun row(title: String, detail: String? = null, selected: Boolean = false,
-            enabled: Boolean = true, onClick: (() -> Unit)? = null): TakuListRow {
+            enabled: Boolean = true, chevron: Boolean = true, onClick: (() -> Unit)? = null): TakuListRow {
         return TakuListRow(list.context).apply {
             type = when {
                 selected || choices -> TakuListRowType.SELECT
-                onClick == null -> TakuListRowType.INFO
+                onClick == null || !chevron -> TakuListRowType.INFO
                 else -> TakuListRowType.NAV
             }
             setLabel(title)
@@ -332,8 +337,9 @@ internal class WizardGroup(private val list: TakuListGroup, private val choices:
         }.also(list::addRow)
     }
 
-    fun valueRow(title: String, value: String, enabled: Boolean = true, onClick: (() -> Unit)? = null) =
-        row(title, enabled = enabled, onClick = onClick).apply { setDisplayedValue(value) }
+    fun valueRow(title: String, value: String, enabled: Boolean = true, chevron: Boolean = true,
+                 onClick: (() -> Unit)? = null) =
+        row(title, enabled = enabled, chevron = chevron, onClick = onClick).apply { setDisplayedValue(value) }
 
     fun custom(view: View) = list.addRow(view)
 

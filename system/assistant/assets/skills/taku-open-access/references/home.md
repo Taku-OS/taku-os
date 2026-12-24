@@ -12,13 +12,14 @@ settings get global device_provisioned
 settings --user current get secure user_setup_complete
 settings --user current get secure taku_setup_step
 settings --user current get secure taku_setup_failures
+settings --user current get secure taku_setup_history
 settings get global secure_frp_mode
 am get-started-user-state $(am get-current-user)
 cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME
 dumpsys activity activities | grep topResumedActivity
 ```
 
-The per-user step survives a restart and is cleared at handoff. `taku_setup_failures` is `<page>:<streak>:<total>` (absent when nothing failed): a page that failed twice in a row is skipped, and after five failures the wizard shows a plain screen with Finish setup, Skip this step, Retry and Emergency call. `secure_frp_mode` 1 means factory reset protection is active: Google's setup verifies it when installed; otherwise the wizard shows "This phone is protected" and cannot continue. While the user is
+The per-user step survives a restart and is cleared at handoff. `taku_setup_failures` is `<page>:<streak>:<total>` (absent when nothing failed): a page that failed twice in a row is skipped, and after five failures the wizard shows a plain screen with Finish setup, Skip this step, Retry and Emergency call. `taku_setup_history` lists the visited page IDs (oldest first) that Back returns through. `secure_frp_mode` 1 means factory reset protection is active: Google's setup verifies it when installed; otherwise the wizard shows "This phone is protected" and cannot continue. While the user is
 `RUNNING_LOCKED`, the wizard waits before deciding whether a saved biometric step is still
 available. Check again at `RUNNING_UNLOCKED` after the first unlock of this boot.
 If a supported sensor is still starting, step 11 lets the owner retry or skip.
@@ -28,7 +29,7 @@ activity distinguishes them. The values below are the sources the wizard uses.
 
 | Step | Read from the device shell |
 | --- | --- |
-| 01 welcome, 01.1 device, 01.2 accessibility | `getprop ro.product.model`, `getprop ro.product.device`, `getprop ro.build.version.release`, `settings --user current get system font_scale` (default 1.0, larger 1.3) |
+| 01 welcome, 01.1 device, 01.2 accessibility | `getprop ro.product.model`, `getprop ro.product.device`, `getprop ro.serialno` (01.1 shows the serial number, or Unavailable), `settings --user current get system font_scale` (default 1.0, larger 1.3) |
 | 02 language/region | `settings --user current get system system_locales`, `getprop persist.sys.locale`, `am get-config` for the effective default. Three choices, the languages Taku OS supports end to end: en-US, en-GB, zh-CN |
 | 03 network | `cmd wifi status`, `cmd wifi list-scan-results`, `cmd wifi list-networks` (a network joined in setup is saved and stays after reboot), `dumpsys connectivity` for validated internet access. A wrong password shows "Wrong password for …" about a second after the attempt. An IP-ready Wi-Fi link can show Connected before validation. Check the hint and the offline confirmation on Continue |
 | 04 SIM if needed | `getprop gsm.sim.state`, `dumpsys isub` (look for `mSimState`), `settings get global airplane_mode_on` and `pm list features` for telephony/eUICC. If a lone slot returns UNKNOWN, the wizard requires an explicit slot 0 ABSENT broadcast, no card and airplane mode off to show the missing SIM page. With all other slots absent, a NOT_READY slot only counts as empty if the mapped active eSIM port is available, the slot has no subscription and airplane mode is off. Check again queries the system before showing Still no SIM. Only an unrestricted administrator can add an eSIM. Active SIM or no cellular radio skips this page |

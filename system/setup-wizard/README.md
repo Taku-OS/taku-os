@@ -71,6 +71,17 @@ Restricting the status bar is best effort. If navigation can't be restored in pl
 process ends after the handoff, which releases its status bar token. Failing to retire the Google
 setup HOME never blocks retiring Taku Setup's own HOME.
 
+Back returns to the page the user actually came from (08D), not the previous page in order.
+The visited pages are kept in the per-user Secure setting `taku_setup_history` (page IDs, oldest
+first) so Back still works after a restart; unavailable pages are skipped, the eSIM detour is
+never recorded, and the setting is cleared at handoff. The 05.12 time sheet uses Taku drums
+(hour, minute and AM/PM, five rows on a 52 dp pitch over a 60 dp selection pill) with drag,
+fling, keyboard and TalkBack scroll actions. 01.1 shows the serial number
+(READ_PRIVILEGED_PHONE_STATE) or Unavailable. 08.2 is a page with Go back. On 13 in 3-button
+mode, tapping the preview presses its Home key for 400 ms (13.3). The opening fades the status
+bar in over 520 ms (W07) and a tap on the face replays the opening once it is 120 dp or smaller
+(I01). D.2, D.4 and D.8 use the gray secondary button.
+
 Factory reset protection counts as active if the persistent data block service says so, or if
 `Settings.Global.secure_frp_mode` (which that service rewrites from its own state at every boot)
 or the legacy Secure flag is set. An unreachable service never turns protection off. When

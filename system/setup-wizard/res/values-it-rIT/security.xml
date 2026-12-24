@@ -8,7 +8,7 @@
     <string name="security_restore_return">Hai chiuso Seedvault. Riprova o continua senza ripristinare il backup.</string>
 
     <string name="security_protect">Proteggi il telefono</string>
-    <string name="security_lock_hint">Scegli un blocco schermo. Android ti chiederà di inserirlo e confermarlo.</string>
+    <string name="security_lock_hint">Scegli un blocco schermo prima di aggiungere un’impronta.</string>
     <string name="security_pin">PIN</string>
     <string name="security_pin_hint">Almeno quattro cifre</string>
     <string name="security_pattern">Sequenza</string>
@@ -17,7 +17,7 @@
     <string name="security_password_hint">Lettere e numeri</string>
     <string name="security_later">Configura più tardi</string>
     <string name="security_skip_lock">Saltare il blocco schermo?</string>
-    <string name="security_skip_warning">Chiunque potrà accedere al telefono. Per sbloccarlo con l’impronta o il volto serve un blocco schermo.</string>
+    <string name="security_skip_warning">Chiunque potrà accedere al telefono. Anche lo sblocco con l’impronta non sarà disponibile.</string>
     <string name="security_lock_unavailable">Impossibile aprire le impostazioni di blocco schermo. Riprova più tardi.</string>
     <string name="security_lock_incomplete">Blocco schermo non impostato. Scegline uno per riprovare.</string>
     <string name="security_locked">Blocco schermo impostato</string>
@@ -40,7 +40,10 @@
     <string name="security_face_added">Volto aggiunto</string>
     <string name="security_biometric_ready">Sblocco biometrico pronto</string>
     <string name="security_ready_hint">Puoi cambiare le opzioni di sblocco nelle impostazioni.</string>
-    <string name="security_another">Aggiungi un’altra impronta</string>
+    <string name="security_another">Aggiungine un’altra</string>
     <string name="security_enrollment_unavailable">Configurazione biometrica non disponibile. Riprova in seguito nelle impostazioni.</string>
     <string name="security_enrollment_incomplete">Impossibile confermare la registrazione. Riprova o usa il blocco schermo.</string>
+    <string name="security_lock_hint_plain">Scegli un blocco schermo per proteggere il telefono.</string>
+    <string name="security_skip_warning_face">Chiunque potrà accedere al telefono. Per sbloccarlo con l’impronta o il volto serve un blocco schermo.</string>
+    <string name="security_fingerprint_ready_hint">Ora puoi sbloccare il telefono con la tua impronta.</string>
 </resources>

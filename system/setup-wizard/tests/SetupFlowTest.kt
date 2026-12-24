@@ -59,6 +59,8 @@ fun main() {
     checkNavigationHandoff()
     checkFailureRecovery()
     checkFrpSignals()
+    checkHistory()
+    checkWheel()
     val fresh = FakeSystem()
     repeat(3) { check(fresh.advance(false) == SetupStep.FINISH && fresh.calls.isEmpty()) }
     check(fresh.advance(true) == SetupStep.HOME)
@@ -292,5 +294,45 @@ private fun checkFrpSignals() {
     check(frpActive(global = 1, secure = 0, block = null))
     check(frpActive(global = 0, secure = 1, block = null))
     println("FRP signals passed")
+}
+
+private fun checkHistory() {
+    val all = { _: Page -> true }
+    val h = SetupHistory()
+    // Welcome → language → Wi-Fi → time (no SIM) → restore.
+    h.forward(Page.WELCOME, Page.LANGUAGE); h.forward(Page.LANGUAGE, Page.WIFI)
+    h.forward(Page.WIFI, Page.TIME); h.forward(Page.TIME, Page.RESTORE)
+    check(h.encode() == "01,02,03,05")
+    check(SetupHistory.decode(h.encode()).encode() == h.encode())
+    // Back returns to where the user came from, even if page order differs (SIM is skipped).
+    check(h.back(Page.RESTORE) { it != Page.SIM } == Page.TIME)
+    check(h.back(Page.TIME, all) == Page.WIFI)
+    // An unavailable page on the stack is skipped.
+    val g = SetupHistory(listOf("01", "02", "03", "04", "05"))
+    check(g.back(Page.TIME) { it != Page.SIM } == Page.WIFI)
+    // The eSIM detour is not recorded and its own Back returns to SIM.
+    val e = SetupHistory(listOf("03"))
+    e.forward(Page.SIM, Page.ESIM); e.forward(Page.ESIM, Page.ESIM_ACTIVATING); e.forward(Page.ESIM_ACTIVATING, Page.ESIM_READY)
+    e.forward(Page.ESIM_READY, Page.TIME)
+    check(e.encode() == "03,04")
+    check(Page.ESIM_READY.let { e.back(it, all) } == Page.SIM)
+    check(e.back(Page.TIME, all) == Page.SIM)
+    // A loop back to an earlier page trims the stack.
+    val l = SetupHistory(listOf("09", "11"))
+    l.forward(Page.THEME, Page.LOCK)
+    check(l.encode() == "12")
+    // Side pages of Welcome go back to Welcome; empty history falls back to page order.
+    check(SetupHistory().back(Page.INFO, all) == Page.WELCOME)
+    check(SetupHistory().back(Page.WIFI, all) == Page.LANGUAGE)
+    check(SetupHistory(List(40) { "02" }).size == 40 && SetupHistory().apply {
+        repeat(40) { forward(Page.entries[it % 10 + 3], Page.entries[it % 10 + 4]) }
+    }.size <= SetupHistory.MAX)
+    println("Setup history: Back to the actual previous page, detour, loops and limits passed")
+}
+
+private fun checkWheel() {
+    check(wheelIndex(0f, 60, true) == 0 && wheelIndex(59.6f, 60, true) == 0 && wheelIndex(-1f, 60, true) == 59)
+    check(wheelIndex(1.4f, 2, false) == 1 && wheelIndex(-3f, 2, false) == 0 && wheelIndex(.49f, 2, false) == 0)
+    println("Time drum index rules passed")
 }
 

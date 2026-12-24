@@ -115,7 +115,10 @@ internal fun WizardUi.infoPage() {
         val model = if (Build.MODEL.contains("lineage", ignoreCase = true)) Build.DEVICE else Build.MODEL
         valueRow(text(R.string.setup_model), model)
         valueRow(text(R.string.setup_os), "Taku OS")
-        valueRow(text(R.string.setup_version), Build.VERSION.RELEASE)
+        // 01.1: Device / System / Serial number. The serial needs READ_PRIVILEGED_PHONE_STATE.
+        val serial = runCatching { Build.getSerial() }.getOrNull()
+            ?.takeIf { it.isNotBlank() && it != Build.UNKNOWN } ?: text(R.string.setup_serial_unavailable)
+        valueRow(text(R.string.setup_serial), serial)
     }
     action(text(R.string.setup_done)) { back() }
 }

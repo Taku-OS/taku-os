@@ -356,14 +356,20 @@ private class NavigationHints(private val ui: WizardUi) : View(ui.context) {
     }
 }
 
-private class NavigationPhone(ui: WizardUi) : FrameLayout(ui.context) {
+private class NavigationPhone(private val ui: WizardUi) : FrameLayout(ui.context) {
     private val ink = TakuColors.LIGHT.labelsPrimary
     private val keys = FrameLayout(context)
     private val hints = NavigationHints(ui)
     private val handle = View(context)
+    private val home = View(context)
+    private val brand = TakuColors.LIGHT.accentsBrand
+    private val reduced = { !ui.motionEnabled }
+    private var pressedUntil = 0L
 
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        // 13.3: tapping the 3-button preview presses its Home key, then returns to 13.1 after 400 ms.
+        setOnClickListener { press() }
         background = TakuShapes.fill(context, ink, 25f)
         val display = FrameLayout(context).apply {
             background = TakuShapes.fill(context, ink, 21f)
@@ -390,7 +396,8 @@ private class NavigationPhone(ui: WizardUi) : FrameLayout(ui.context) {
             TakuIcons.apply(this, TakuIcon.CHEVRON_LEFT, ink, 24f)
             scaleType = ImageView.ScaleType.FIT_XY
         }, at(18, 24, 219, -44))
-        keys.addView(pill(ink), at(12, 12, 224))
+        home.background = TakuShapes.fill(context, ink, TakuRadius.FULL)
+        keys.addView(home, at(12, 12, 224))
         keys.addView(pill(ink, 4f), at(12, 12, 224, 38))
         display.addView(keys, MATCH_PARENT, MATCH_PARENT)
         display.addView(hints, MATCH_PARENT, MATCH_PARENT)
@@ -399,7 +406,27 @@ private class NavigationPhone(ui: WizardUi) : FrameLayout(ui.context) {
     fun render(gestures: Boolean, hideHint: Boolean) {
         handle.visibility = if (gestures && !hideHint) VISIBLE else GONE
         keys.visibility = if (gestures) GONE else VISIBLE
+        isClickable = !gestures
         hints.gestures = gestures
+    }
+
+    private fun press() {
+        if (keys.visibility != VISIBLE) return
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now < pressedUntil) return
+        pressedUntil = now + PRESS_MS
+        home.background = TakuShapes.fill(context, brand, TakuRadius.FULL)
+        if (!reduced()) home.animate().scaleX(1.35f).scaleY(1.35f).setDuration(PRESS_MS / 4).start()
+        postDelayed({
+            home.background = TakuShapes.fill(context, ink, TakuRadius.FULL)
+            home.animate().cancel()
+            if (reduced()) { home.scaleX = 1f; home.scaleY = 1f }
+            else home.animate().scaleX(1f).scaleY(1f).setDuration(PRESS_MS / 4).start()
+        }, PRESS_MS)
+    }
+
+    private companion object {
+        const val PRESS_MS = 400L
     }
 }
 

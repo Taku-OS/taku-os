@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.UserManager
 import java.io.File
+import org.agentos.design.TakuButtonHierarchy
 
 private const val UPDATER = "org.lineageos.updater"
 private const val RECOVERY_UPDATE = "persist.vendor.recovery_update"
@@ -51,5 +52,5 @@ internal fun WizardUi.recoveryUpdatesPage() {
         }
     }
     action(text(R.string.recovery_enable)) { choose(true) }
-    secondary(text(R.string.recovery_keep)) { choose(false) }
+    secondary(text(R.string.recovery_keep), TakuButtonHierarchy.SECONDARY) { choose(false) }
 }

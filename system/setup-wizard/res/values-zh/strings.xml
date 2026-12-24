@@ -25,7 +25,6 @@
     <string name="setup_info">设备信息</string>
     <string name="setup_model">设备型号</string>
     <string name="setup_os">系统</string>
-    <string name="setup_version">Android 版本</string>
     <string name="setup_lang">选择语言</string>
     <string name="setup_lang_note">稍后可以在设置中更改语言。</string>
     <string name="setup_time">日期和时间</string>
@@ -59,7 +58,7 @@
     <string name="setup_policy">隐私政策</string>
     <string name="setup_done">完成</string>
     <string name="setup_check_date">请检查日期</string>
-    <string name="setup_date_error">请选择 %1$s 至 %2$s 之间的有效日期。原日期未更改。</string>
+    <string name="setup_date_error">请选择 %1$d 至 %2$d 年之间的日期。原日期未更改。</string>
     <string name="setup_edit_date">编辑日期</string>
     <string name="setup_info_hint">关于这台设备。</string>
     <string name="setup_policy_local">此向导不会发送诊断数据。</string>
@@ -78,4 +77,9 @@
     <string name="setup_access_contrast">高对比度文字</string>
     <string name="setup_access_invert">颜色反转</string>
     <string name="setup_access_animations">移除动画</string>
+    <string name="setup_serial">序列号</string>
+    <string name="setup_serial_unavailable">不可用</string>
+    <string name="setup_policy_stays">你的选择只保存在这台手机上。</string>
+    <string name="setup_wheel_hour">%1$s 时</string>
+    <string name="setup_wheel_minute">%1$s 分</string>
 </resources>

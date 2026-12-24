@@ -8,7 +8,7 @@
     <string name="security_restore_return">Back from Seedvault. You can try again or continue without restoring.</string>
 
     <string name="security_protect">Protect your phone</string>
-    <string name="security_lock_hint">Choose a screen lock. Android will ask you to enter and confirm it.</string>
+    <string name="security_lock_hint">Choose a screen lock before you add a fingerprint.</string>
     <string name="security_pin">PIN</string>
     <string name="security_pin_hint">Four or more digits</string>
     <string name="security_pattern">Pattern</string>
@@ -17,7 +17,7 @@
     <string name="security_password_hint">Letters and numbers</string>
     <string name="security_later">Set up later</string>
     <string name="security_skip_lock">Skip screen lock?</string>
-    <string name="security_skip_warning">Anyone can open your phone. Fingerprint and face unlock need a screen lock.</string>
+    <string name="security_skip_warning">Anyone can open your phone. Fingerprint unlock will also be unavailable.</string>
     <string name="security_lock_unavailable">Couldn’t open screen lock settings. Try again later.</string>
     <string name="security_lock_incomplete">No screen lock was set. Choose a lock to try again.</string>
     <string name="security_locked">Screen lock is set</string>
@@ -40,7 +40,10 @@
     <string name="security_face_added">Face added</string>
     <string name="security_biometric_ready">Biometric unlock is ready</string>
     <string name="security_ready_hint">You can change your unlock options in Settings.</string>
-    <string name="security_another">Add another fingerprint</string>
+    <string name="security_another">Add another</string>
     <string name="security_enrollment_unavailable">Biometric setup is unavailable. You can try again later in Settings.</string>
     <string name="security_enrollment_incomplete">Couldn’t confirm enrollment. Try again or use your screen lock.</string>
+    <string name="security_lock_hint_plain">Choose a screen lock to protect your phone.</string>
+    <string name="security_skip_warning_face">Anyone can open your phone. Fingerprint and face unlock need a screen lock.</string>
+    <string name="security_fingerprint_ready_hint">You can now unlock your phone with your fingerprint.</string>
 </resources>

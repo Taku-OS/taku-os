@@ -8,7 +8,7 @@
     <string name="security_restore_return">Du hast Seedvault verlassen. Versuche es erneut oder fahre ohne Wiederherstellung fort.</string>
 
     <string name="security_protect">Smartphone schützen</string>
-    <string name="security_lock_hint">Wähle eine Displaysperre aus. Android fordert dich zur Eingabe und Bestätigung auf.</string>
+    <string name="security_lock_hint">Wähle eine Displaysperre aus, bevor du einen Fingerabdruck hinzufügst.</string>
     <string name="security_pin">PIN</string>
     <string name="security_pin_hint">Mindestens vier Ziffern</string>
     <string name="security_pattern">Muster</string>
@@ -17,7 +17,7 @@
     <string name="security_password_hint">Buchstaben und Zahlen</string>
     <string name="security_later">Später einrichten</string>
     <string name="security_skip_lock">Displaysperre überspringen?</string>
-    <string name="security_skip_warning">Jeder kann auf dein Smartphone zugreifen. Zum Entsperren per Fingerabdruck oder Gesichtserkennung brauchst du eine Displaysperre.</string>
+    <string name="security_skip_warning">Jeder kann auf dein Smartphone zugreifen. Die Entsperrung per Fingerabdruck ist dann ebenfalls nicht verfügbar.</string>
     <string name="security_lock_unavailable">Einstellungen für die Displaysperre konnten nicht geöffnet werden. Versuche es später erneut.</string>
     <string name="security_lock_incomplete">Keine Displaysperre eingerichtet. Wähle eine Sperre aus, um es erneut zu versuchen.</string>
     <string name="security_locked">Displaysperre eingerichtet</string>
@@ -40,7 +40,10 @@
     <string name="security_face_added">Gesicht hinzugefügt</string>
     <string name="security_biometric_ready">Biometrisches Entsperren eingerichtet</string>
     <string name="security_ready_hint">Du kannst die Entsperroptionen in den Einstellungen ändern.</string>
-    <string name="security_another">Fingerabdruck hinzufügen</string>
+    <string name="security_another">Weiteren hinzufügen</string>
     <string name="security_enrollment_unavailable">Die Biometrie-Einrichtung ist nicht verfügbar. Versuche es später in den Einstellungen erneut.</string>
     <string name="security_enrollment_incomplete">Registrierung konnte nicht bestätigt werden. Versuche es erneut oder nutze die Displaysperre.</string>
+    <string name="security_lock_hint_plain">Wähle eine Displaysperre aus, um dein Smartphone zu schützen.</string>
+    <string name="security_skip_warning_face">Jeder kann auf dein Smartphone zugreifen. Zum Entsperren per Fingerabdruck oder Gesichtserkennung brauchst du eine Displaysperre.</string>
+    <string name="security_fingerprint_ready_hint">Du kannst dein Smartphone jetzt mit deinem Fingerabdruck entsperren.</string>
 </resources>

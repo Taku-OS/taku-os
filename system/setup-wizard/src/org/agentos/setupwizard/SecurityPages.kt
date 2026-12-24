@@ -23,6 +23,7 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import org.agentos.design.TakuButtonHierarchy
 import org.agentos.design.TakuText
 
 private const val SETTINGS_PACKAGE = "com.android.settings"
@@ -90,7 +91,9 @@ internal fun WizardUi.restorePage() {
         val opened = launch(intent) { result ->
             // Seedvault owns source selection, recovery codes, progress and errors.
             // RESULT_OK can also be a provisioning result. Never claim a backup was restored.
-            if (result == Activity.RESULT_OK) next() else message(text(R.string.security_restore_return))
+            // A plain Back from Seedvault just returns to 06; only a failed attempt says so.
+            if (result == Activity.RESULT_OK) next()
+            else if (result != Activity.RESULT_CANCELED) message(text(R.string.security_restore_return))
         }
         if (!opened) message(text(R.string.security_restore_unavailable))
     }
@@ -150,8 +153,13 @@ private fun WizardUi.lockChoices() {
     val minimum = context.lockQuality()
     val optional = minimum == DevicePolicyManager.PASSWORD_QUALITY_UNSPECIFIED
     val supported = context.packageManager.hasSystemFeature(PackageManager.FEATURE_SECURE_LOCK_SCREEN)
-    header(text(R.string.security_protect), text(if (supported) R.string.security_lock_hint
-        else R.string.security_lock_unavailable))
+    // 09: the design asks for a lock "before you add a fingerprint"; without a sensor that would be untrue.
+    val lockHint = when {
+        !supported -> R.string.security_lock_unavailable
+        context.packageManager.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT) -> R.string.security_lock_hint
+        else -> R.string.security_lock_hint_plain
+    }
+    header(text(R.string.security_protect), text(lockHint))
     if (supported) {
         group {
             row(text(R.string.security_pin), text(R.string.security_pin_hint),
@@ -169,7 +177,10 @@ private fun WizardUi.lockChoices() {
     }
     if (optional) {
         action(text(R.string.security_later)) {
-            confirm(text(R.string.security_skip_lock), text(R.string.security_skip_warning),
+            // 09.1 names the biometric this phone actually has.
+            val warning = if (context.packageManager.hasSystemFeature(PackageManager.FEATURE_FACE))
+                R.string.security_skip_warning_face else R.string.security_skip_warning
+            confirm(text(R.string.security_skip_lock), text(warning),
                 text(R.string.setup_skip), negative = text(R.string.setup_go_back)) {
                 if (context.lockQuality() == DevicePolicyManager.PASSWORD_QUALITY_UNSPECIFIED) next()
                 else refresh()
@@ -324,14 +335,19 @@ internal fun WizardUi.biometricPage() {
                 R.string.security_face_added
             else -> R.string.security_biometric_ready
         }
-        header(text(title), text(R.string.security_ready_hint))
+        header(text(title), text(if (fingerprintReady) R.string.security_fingerprint_ready_hint else R.string.security_ready_hint))
         gap(24)
         body.addView(ImageView(context).apply { setImageResource(R.drawable.security_done) },
             LinearLayout.LayoutParams(dp(204), dp(204)).apply { gravity = Gravity.CENTER_HORIZONTAL })
         action(text(R.string.setup_continue)) { leaveBiometrics() }
         if (fingerprintReady) {
-            val more = settingsIntent(Settings.ACTION_FINGERPRINT_ENROLL)
-            if (context.canOpen(more)) secondary(text(R.string.security_another)) { enroll(more) }
+            // 11.4 Add another: the same Taku enrollment path as the first fingerprint (consent was given on 11).
+            val more = settingsIntent(Settings.ACTION_BIOMETRIC_ENROLL)
+                .putExtra("fingerprint_enrollment_only", true)
+                .putExtra(FINGERPRINT_CONSENT, true)
+            if (context.canOpen(more)) secondary(text(R.string.security_another)) {
+                enrollAfterConsent(more, fingerprint = true, borrow = false)
+            }
         }
         return
     }
@@ -380,7 +396,7 @@ private fun WizardUi.faceConsent() {
                 fingerprint = false, borrow = false)
         }
     }
-    secondary(text(R.string.security_no_thanks)) { leaveBiometrics() }
+    secondary(text(R.string.security_no_thanks), TakuButtonHierarchy.SECONDARY) { leaveBiometrics() }
 }
 
 // BiometricEnrollBase.RESULT_FINISHED and RESULT_SKIP in the pinned Settings.
