@@ -179,5 +179,16 @@ public final class PhotosLogicTest {
             Files.write(image, new byte[32]);
             fails("PHOTO_SOURCE_CHANGED", () -> source.copyTo(new ByteArrayOutputStream()));
         }
+        // Search-only (0111) ancestor above allowed root must still succeed (mirrors Android /data/local 0751 for UID 1000).
+        Path sealedParent = Files.createDirectory(temp.resolve("sealed"));
+        Path sealedWork = Files.createDirectory(sealedParent.resolve("work"));
+        Path sealedImg = Files.write(sealedWork.resolve("ok.png"), png);
+        Files.setPosixFilePermissions(sealedParent, java.nio.file.attribute.PosixFilePermissions.fromString("--x--x--x"));
+        try (PhotosSource source = PhotosSource.openWithin(sealedImg.toString(), List.of(sealedWork))) {
+            var out = new ByteArrayOutputStream(); source.copyTo(out);
+            check(java.util.Arrays.equals(out.toByteArray(), png), "Search-only ancestor above allowed root stays readable");
+        } finally {
+            Files.setPosixFilePermissions(sealedParent, java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x"));
+        }
     }
 }

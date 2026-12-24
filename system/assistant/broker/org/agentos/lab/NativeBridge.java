@@ -1728,9 +1728,9 @@ final class NativeBridge {
     if("readOnly".equals(mode)||"ask".equals(mode)&&!approved
       ||epoch!=phoneWriteEpochs.getOrDefault(thread,0L)
       ||phonePolicyChanges.containsKey(thread+"\n"+params.optString("turnId")))throw new IOException("PERMISSION_DENIED");
-    // Admission and invocation share the permission lock: revocation cannot slip between them.
-    return action.run();
    }
+   // Release global stateLock before blocking IPC subprocess so other broker threads never stall.
+   return action.run();
   };
  }
  static void executePhone(CodexAppServer server,Object id,JSONObject params){executePhone(server::nativeReply,id,params,false);}
