@@ -6,11 +6,14 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
 import android.os.SystemClock
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.WindowInsets
 import android.view.accessibility.AccessibilityManager
+import android.widget.FrameLayout
+import java.lang.reflect.Method
 
 /** Shared by the full-window opening and the scrollable, tappable resting face. */
 internal class EyeMark(context: Context) : View(context) {
@@ -21,10 +24,14 @@ internal class EyeMark(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) = drawFace(canvas, width * .5f, height * .5f, width.toFloat(), height.toFloat())
 
-    fun drawFace(canvas: Canvas, x: Float, y: Float, w: Float, h: Float) {
+    fun drawFace(canvas: Canvas, x: Float, y: Float, w: Float, h: Float, eyes: Boolean = true) {
         val radius = frame.radius * density
         if (frame.shrink == 0f) canvas.drawColor(face.color)
         else canvas.drawRoundRect(x - w / 2, y - h / 2, x + w / 2, y + h / 2, radius, radius, face)
+        if (eyes) drawEyes(canvas, x, y)
+    }
+
+    fun drawEyes(canvas: Canvas, x: Float, y: Float) {
         val rx = frame.width * density / 2
         val ry = frame.height * density / 2
         val cy = y + frame.lookY * density
@@ -33,6 +40,11 @@ internal class EyeMark(context: Context) : View(context) {
             canvas.drawRoundRect(cx - rx, cy - ry, cx + rx, cy + ry, rx, ry / 2, eye)
         }
     }
+
+    /** Both eyes, plus a pixel of antialiasing, lie within this centered [box]. */
+    fun eyesFit(box: View) = box.width > 0 &&
+        frame.eyesHalfWidth * density + 1 <= box.width / 2f &&
+        frame.eyesHalfHeight * density + 1 <= box.height / 2f
 }
 
 /** The boot ZIP holds closed eyes. W01 starts only when the focused HOME can show them. */
@@ -49,27 +61,36 @@ internal class WelcomeMotion(
     private var woke = false
     private var opening = false
     private var barsHidden = false
+    private var warmed = false
+    // What the full-window curtain currently draws. Redraw it only when that changes or moves.
+    private var faceMode = -1
     val openingTime: Long? get() = if (opening) ui.motion.time - start else null
     private var waitForBoot = ui.openingTime == 0L
     private var deadline = 0L
     private val curtain = object : View(ui.context) {
         override fun onTouchEvent(event: MotionEvent): Boolean {
             // As soon as controls appear, touches outside the shrinking face reach them.
-            if (event.actionMasked == MotionEvent.ACTION_DOWN && frame.controls > 0f &&
-                !bounds.contains(event.x.toInt(), event.y.toInt())) return false
+            if (event.actionMasked == MotionEvent.ACTION_DOWN && frame.controls > 0f) {
+                markBounds()
+                if (!bounds.contains(event.x.toInt(), event.y.toInt())) return false
+            }
             return super.onTouchEvent(event)
         }
 
         override fun onDraw(canvas: Canvas) {
+            if (faceMode == FACE_MARK) return
             val p = frame.shrink
-            if (p > 0f) {
-                mark.getDrawingRect(bounds)
-                ui.root.offsetDescendantRectToMyCoords(mark, bounds)
-            }
+            if (p > 0f) markBounds()
             mark.drawFace(canvas,
                 mix(width * .5f, bounds.exactCenterX(), p), mix(height * .5f, bounds.exactCenterY(), p),
-                mix(width.toFloat(), bounds.width().toFloat(), p), mix(height.toFloat(), bounds.height().toFloat(), p))
+                mix(width.toFloat(), bounds.width().toFloat(), p), mix(height.toFloat(), bounds.height().toFloat(), p),
+                eyes = faceMode == FACE_CURTAIN)
         }
+    }
+    // Above the static full-window face, so a frame damages only the eyes' box.
+    private val eyes = object : View(ui.context) {
+        override fun onDraw(canvas: Canvas) = mark.drawEyes(canvas,
+            curtain.left + curtain.width * .5f - left, curtain.top + curtain.height * .5f - top)
     }
 
     private val begin = object : Runnable {
@@ -91,6 +112,10 @@ internal class WelcomeMotion(
         curtain.setOnClickListener { skip() }
         curtain.visibility = View.GONE
         ui.root.addView(curtain, MATCH_PARENT, MATCH_PARENT)
+        eyes.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        eyes.visibility = View.INVISIBLE
+        ui.root.addView(eyes, FrameLayout.LayoutParams(
+            ui.dp(WelcomeFrame.EYES_BOX_WIDTH), ui.dp(WelcomeFrame.EYES_BOX_HEIGHT), Gravity.CENTER))
         mark.id = R.id.setup_replay
         mark.contentDescription = ui.text(R.string.setup_replay)
         mark.setOnClickListener { play() }
@@ -152,6 +177,11 @@ internal class WelcomeMotion(
         return true
     }
 
+    private fun markBounds() {
+        mark.getDrawingRect(bounds)
+        ui.root.offsetDescendantRectToMyCoords(mark, bounds)
+    }
+
     private fun render(now: Long) {
         val time = now - start
         frame.sample(time, woke)
@@ -164,17 +194,38 @@ internal class WelcomeMotion(
                 }
             }
         } else showBars()
-        // Defer the sky texture upload until after the blink, before the first reveal.
-        val behind = if (opening && time < 1200) View.INVISIBLE else View.VISIBLE
+        // The opaque face covers the page until it starts to shrink. Keep the page invisible
+        // there, except for one frame after the blink: drawing it once under the face uploads
+        // the sky texture, the track masks and the title and button glyphs before the reveal.
+        val covered = opening && frame.shrink <= 0f
+        val warm = covered && !warmed && time >= 1200
+        if (warm) warmed = true
+        val behind = if (covered && !warm) View.INVISIBLE else View.VISIBLE
         ui.sky.visibility = behind
         ui.content.visibility = behind
-        ui.top.alpha = frame.controls
-        title.alpha = frame.heading
+        ui.top.alpha = if (warm) 1f else frame.controls
+        title.alpha = if (warm) 1f else frame.heading
         title.translationY = ui.dp(18) * (1 - frame.heading)
-        ui.footer.alpha = frame.footer
+        ui.footer.alpha = if (warm) 1f else frame.footer
         ui.footer.translationY = ui.dp(18) * (1 - frame.footer)
-        orbit.render(time, frame.rings, frame.innerScale, frame.outerScale)
-        if (opening) curtain.invalidate() else mark.invalidate()
+        orbit.render(time, if (warm) 1f else frame.rings, frame.innerScale, frame.outerScale)
+        drawFace()
+    }
+
+    /** The curtain draws the face until it lands on the resting mark. While the face fills
+     * the window only the eyes change, so they move to a small overlay of their own. */
+    private fun drawFace() {
+        val mode = when {
+            !opening || frame.shrink >= 1f -> FACE_MARK
+            frame.shrink <= 0f && mark.eyesFit(eyes) -> FACE_FILL
+            else -> FACE_CURTAIN
+        }
+        if (mode == FACE_CURTAIN || mode != faceMode) curtain.invalidate()
+        faceMode = mode
+        eyes.visibility = if (mode == FACE_FILL) View.VISIBLE else View.INVISIBLE
+        if (mode == FACE_FILL) eyes.invalidate()
+        mark.visibility = if (mode == FACE_MARK) View.VISIBLE else View.INVISIBLE
+        if (mode == FACE_MARK) mark.invalidate()
     }
 
     fun focus(visible: Boolean) {
@@ -187,12 +238,26 @@ internal class WelcomeMotion(
         ui.root.post(begin)
     }
 
-    // SystemProperties is available to the platform-signed app but absent from the host SDK.
-    // Some emulators omit the boot service entirely. Never wait on a missing property.
     private fun bootAnimationRunning(): Boolean = try {
-        Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
-            .invoke(null, "init.svc.bootanim") == "running"
+        systemPropertyGet?.invoke(null, "init.svc.bootanim") == "running"
     } catch (_: ReflectiveOperationException) {
         false
+    }
+
+    private companion object {
+        const val FACE_MARK = 0
+        const val FACE_FILL = 1
+        const val FACE_CURTAIN = 2
+
+        // SystemProperties is available to the platform-signed app but absent from the host SDK.
+        // Resolve it once, not on every 32 ms poll. Some emulators omit the boot service
+        // entirely. Never wait on a missing property.
+        val systemPropertyGet: Method? by lazy {
+            try {
+                Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
+            } catch (_: ReflectiveOperationException) {
+                null
+            }
+        }
     }
 }

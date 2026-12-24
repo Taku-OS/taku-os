@@ -123,6 +123,35 @@ resource overlay and the [Quickstep patch](../../image/launcher/nav-handle-doubl
 require rebuilding Launcher3. An older Quickstep can still display its own unavailable toast
 for a long press when the updated assistant refuses to start.
 
+## Performance
+
+The opening (05) runs on first boot while Android is still optimizing apps, so a frame does
+as little as possible. Each dashed orbit track is rasterized once per radius and density into
+an alpha mask, then only rotated, scaled and tinted. While the face fills the window only a
+small eye overlay is redrawn. Once the face reaches its resting place the resting view draws
+it. The page under the face stays invisible until the face shrinks, except for one covered frame
+after the blink that uploads the sky, the track masks and the text glyphs. The title and the
+mist fade without offscreen layers. Android gives the fading footer and top bar a short-lived
+layer of its own. Idle loops stop on pause, focus loss and when animations are off.
+
+To check smoothness on a Pixel during first boot (adb authorized, for example a userdebug build):
+
+```sh
+adb shell setprop debug.hwui.profile visual_bars        # on-screen frame bars
+adb shell setprop debug.hwui.show_dirty_regions true    # flashes the redrawn area
+adb shell service call activity 1599295570              # running apps reload the properties
+adb shell dumpsys gfxinfo org.agentos.setupwizard reset
+# Tap the face to replay the opening, then:
+adb shell dumpsys gfxinfo org.agentos.setupwizard framestats
+adb shell perfetto -o /data/misc/perfetto-traces/setup.pftrace -t 15s -b 64mb \
+    sched freq idle am wm gfx view input dalvik binder_driver
+adb pull /data/misc/perfetto-traces/setup.pftrace
+```
+
+Start the trace, then replay the opening. Open the trace in ui.perfetto.dev and compare the
+`Choreographer#doFrame` and `DrawFrame` slices of `org.agentos.setupwizard` with the dex2oat
+load. Turn the properties back off with `setprop <name> false` and the same service call.
+
 ## Emulator checks
 
 Use the [device setup commands](../assistant/assets/skills/taku-open-access/references/home.md#device-setup)

@@ -104,6 +104,8 @@ internal class WizardUi(
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }, MATCH_PARENT, MATCH_PARENT)
         mist.setBackgroundColor(colors.labelsOnPrimary)
+        // A single fill: apply the 43% haze to it, not to a full-window offscreen layer.
+        mist.forceHasOverlappingRendering(false)
         root.addView(mist, MATCH_PARENT, MATCH_PARENT)
         root.addView(content, MATCH_PARENT, MATCH_PARENT)
         content.setOnApplyWindowInsetsListener { view, insets ->

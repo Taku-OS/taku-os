@@ -27,6 +27,8 @@ private fun WizardUi.hero(image: View, heading: Int, subheading: Int): Pair<Orbi
     gap(if (fullWelcome) 41 else 36)
     val title = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
+        // Two separate text lines: fade each one directly instead of through an offscreen layer.
+        forceHasOverlappingRendering(false)
         addView(label(text(heading), TakuText.EMPHASIS_48).apply {
             gravity = Gravity.CENTER
             isAccessibilityHeading = true
