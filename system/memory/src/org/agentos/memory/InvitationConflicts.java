@@ -89,6 +89,7 @@ final class InvitationConflicts {
         Entry(String key){this.key=key;}
         long revision,observedAt,lastPost,deadline;
         String version,zone,token,input,state="pending",model;
+        final HashSet<String> contentKeys = new HashSet<>();
         Invitation invitation;
         // A local comparison works even when the bus has no subscribers or dedupe log.
         // Keep only normalized versions for this notification's lifetime, never bodies.
@@ -182,6 +183,20 @@ final class InvitationConflicts {
     }
     synchronized void disconnect(){clear();store.decisions.signal();}
 
+    // Forgetting invalidates an open classification lease as well as an existing
+    // decision. A newer pending post on the same key can still establish a new fact.
+    synchronized void forget(String contentKey) {
+        boolean changed = false;
+        for (Entry entry : active.values()) {
+            if (!entry.contentKeys.contains(contentKey)) continue;
+            entry.invitation = null;
+            entry.contentKeys.clear();
+            finish(entry,"withdrawn");
+            changed = true;
+        }
+        if (changed) store.decisions.signal();
+    }
+
     synchronized Ticket posted(String key,String pkg,long at) {
         if(key==null || key.isBlank() || at<=0 || !supported(pkg) || !source().equals(pkg))return null;
         expireReceipts();
@@ -240,11 +255,18 @@ final class InvitationConflicts {
             JSONObject result=receipt.optBoolean("ok")?receipt.optJSONObject("result"):null;
             String version=result==null?"":result.optString("notificationVersion");
             if(version.isEmpty()){rejected(ticket);return;}
-            boolean hasPlan;
-            synchronized(store){hasPlan=ScheduleMemory.hasActive(store);}
-            synchronized(this) {
+            // Same lock order as claim/complete. A forget cannot land between
+            // the value check and binding this receipt to its input.
+            synchronized(store) {
+              // A different sender can make the same invitation. Key/version replay
+              // protection belongs to the notification lifecycle below.
+              // A partially redacted invitation could change meaning. Invalidate it
+              // rather than classifying a time stripped of its surrounding context.
+              boolean eligible=ScheduleMemory.hasActive(store) && !text.isBlank()
+                      && store.forgotten.capture(text,false).equals(text.strip());
+              synchronized(this) {
                 if(reservations.get(ticket.key)!=ticket)return;
-                if(!hasPlan || !access() || elapsed.getAsLong()>=ticket.deadline){rejected(ticket);return;}
+                if(!eligible || !access() || elapsed.getAsLong()>=ticket.deadline){rejected(ticket);return;}
                 Entry e=active.get(ticket.key);
                 if(e==null){
                     if(!makeRoom(store.now())){release(ticket.key);return;}
@@ -268,12 +290,17 @@ final class InvitationConflicts {
                     e.zone=ticket.zone;
                 }
                 e.state="pending";
+                e.contentKeys.clear();
+                e.contentKeys.add(ForgetPolicy.key(text));
+                if(text.contains("\n"))for(String line:text.split("\n"))
+                    if(!line.isBlank())e.contentKeys.add(ForgetPolicy.key(line));
                 e.model=null;
                 e.deadline=elapsed.getAsLong()+INPUT_TTL;
                 e.input=new JSONObject().put("observedAt",Instant.ofEpochMilli(e.observedAt)
                         .atZone(ZoneId.of(e.zone)).toOffsetDateTime().toString())
                         .put("zone",e.zone).put("message",text).toString();
                 token=e.token=UUID.randomUUID().toString();
+              }
             }
             final String reservation=token;
             timer.postDelayed(()->{

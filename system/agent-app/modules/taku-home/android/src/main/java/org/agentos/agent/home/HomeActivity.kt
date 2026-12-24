@@ -164,13 +164,20 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
         if (!controller.panelsLoaded) return@LaunchedEffect
         controller.closeMenu(); controller.drag.menu = null; controller.openFolderId = null; controller.editingPins = false
         controller.dismissWorkspaceTakeover()
-        val page = controller.panelPage(request.first)
+        val page = when {
+          request.first == org.agentos.agent.home.assistant.TakuLivePanels.HOME -> PAGE_HOME
+          FeedRepository.get(this@HomeActivity).card(request.first)?.placement == org.agentos.agent.home.feed.CardPlacement.FEED -> {
+            feedList.scrollToItem(0)
+            org.agentos.agent.home.ui.PAGE_FEED
+          }
+          else -> controller.panelPage(request.first)
+        }
         if (page != null) {
           pager.animateScrollToPage(page)
           panelRequest = null
           return@LaunchedEffect
         }
-        if (openAttempt++ > 0 || controller.panelsUpdateRequired) {
+        if (openAttempt++ > 0) {
           Log.w(TAG, "PANEL_NOT_FOUND: ${request.first} is not in the current directory")
           panelRequest = null
           return@LaunchedEffect

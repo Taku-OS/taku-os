@@ -44,6 +44,11 @@ internal sealed interface FeedCardWrite {
   data class Put(val card: FeedCard) : FeedCardWrite
   data class Retract(val id: String) : FeedCardWrite
   data object Reset : FeedCardWrite
+  /** A live card as it now stands, or gone when [json] is null. Its state goes with it. */
+  data class Live(val id: String, val json: String?) : FeedCardWrite
+  data class WebMode(val enabled: Boolean) : FeedCardWrite
+  /** The state a card resumes from. */
+  data class State(val id: String, val json: String, val revision: Long, val runtime: String? = null) : FeedCardWrite
 }
 
 internal data class StoredFeedEvent(val sequence: Long, val byteCount: Long)
@@ -74,6 +79,72 @@ internal class FeedStore(context: Context) : SQLiteOpenHelper(
       action_id TEXT, json BLOB NOT NULL, byte_count INTEGER NOT NULL)""")
     db.execSQL("CREATE INDEX feed_events_card_sequence ON feed_events(card_id, sequence)")
     db.execSQL("CREATE INDEX feed_events_origin_op_sequence ON feed_events(origin, op, sequence)")
+  }
+
+  /**
+   * Live cards and card state are additional tables of the same version 1 database: a build without them opens the
+   * file as before and never reads them, so installing an older build again does not strand the Feed.
+   */
+  override fun onOpen(db: SQLiteDatabase) {
+    if (db.isReadOnly) return
+    db.execSQL("CREATE TABLE IF NOT EXISTS web_cards (id TEXT PRIMARY KEY, json TEXT NOT NULL)")
+    db.execSQL("CREATE TABLE IF NOT EXISTS live_cards (ordinal INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, json TEXT NOT NULL)")
+    db.execSQL("CREATE TABLE IF NOT EXISTS card_states (id TEXT PRIMARY KEY, json TEXT NOT NULL, revision INTEGER NOT NULL, runtime TEXT)")
+    // 73210aee is already installed. Keep its source rows intact for downgrade.
+    db.execSQL("INSERT OR IGNORE INTO live_cards(id,json) SELECT id,json FROM web_cards WHERE id != '_enabled' ORDER BY rowid")
+    db.rawQuery("SELECT * FROM card_states LIMIT 0",null).use {
+      if (it.getColumnIndex("runtime") < 0) db.execSQL("ALTER TABLE card_states ADD COLUMN runtime TEXT")
+    }
+  }
+
+  fun webEnabled() = readableDatabase.rawQuery("SELECT json FROM web_cards WHERE id='_enabled'",null).use {
+    it.moveToFirst() && JSONObject(it.getString(0)).optBoolean("enabled")
+  }
+
+  fun readLive(id: String, json: String): LiveCard {
+    val row = JSONObject(json)
+    if (row.optJSONObject("card")?.optString("format") != "taku-web-1") return LiveCard.parse(id,json)
+    require(row.getString("id") == id)
+    state(id)?.let { (data,version) -> row.put("state",JSONObject(data)).put("stateRevision",version) }
+    val runtime = runtime(id)
+    if (runtime != null) for (key in WebCards.RUNTIME) row.put(key,runtime.opt(key))
+    else row.put("migrate",true)
+    row.remove("status")
+    row.remove("ledger")
+    return LiveCard.web(row)
+  }
+
+  /** Stored live cards in the order they were first written: id to JSON. */
+  fun liveCards(): List<Pair<String, String>> = try {
+    writableDatabase.rawQuery("SELECT id, json FROM live_cards ORDER BY ordinal", null).use { cursor ->
+      buildList { while (cursor.moveToNext()) add(cursor.getString(0) to cursor.getString(1)) }
+    }
+  } catch (_: Exception) {
+    throw FeedException("STATE_READ_FAILED", "Could not restore live cards")
+  }
+
+  /** Ids of the cards placed on a page, in the order of their pages. Cards not named come after, oldest first. */
+  fun pageOrder(): List<String> = try {
+    meta(writableDatabase, "page_order")?.let { JSONArray(it).strings() }.orEmpty()
+  } catch (_: Exception) { emptyList() }
+
+  fun setPageOrder(ids: List<String>) {
+    try { putMeta(writableDatabase, "page_order", JSONArray(ids).toString()) }
+    catch (_: Exception) { throw FeedException("STATE_WRITE_FAILED", "Could not save the page order") }
+  }
+
+  /** What card [id] resumes from and its revision, or null when it has never changed. */
+  fun runtime(id: String): JSONObject? =
+    readableDatabase.rawQuery("SELECT runtime FROM card_states WHERE id=?",arrayOf(id)).use {
+      if (it.moveToFirst() && !it.isNull(0)) JSONObject(it.getString(0)) else null
+    }
+
+  fun state(id: String): Pair<String, Long>? = try {
+    writableDatabase.rawQuery("SELECT json, revision FROM card_states WHERE id = ?", arrayOf(id)).use { cursor ->
+      if (cursor.moveToFirst()) cursor.getString(0) to cursor.getLong(1) else null
+    }
+  } catch (_: Exception) {
+    throw FeedException("STATE_READ_FAILED", "Could not read card state")
   }
 
   override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -113,17 +184,46 @@ internal class FeedStore(context: Context) : SQLiteOpenHelper(
     it.getLong(0)
   }
 
-  fun commit(event: FeedEvent, preferences: FeedPreferences? = null, cards: FeedCardWrite? = null): FeedCursor {
+  private fun writeLive(card: FeedCardWrite.Live) {
+    val db = writableDatabase
+    if (card.json == null) {
+      db.delete("live_cards", "id = ?", arrayOf(card.id))
+      db.delete("card_states", "id = ?", arrayOf(card.id))
+    } else {
+      val values = ContentValues().apply { put("json", card.json) }
+      if (db.update("live_cards", values, "id = ?", arrayOf(card.id)) == 0) {
+        values.put("id", card.id)
+        db.insertOrThrow("live_cards", null, values)
+      }
+    }
+  }
+
+  private fun writeState(card: FeedCardWrite.State) {
+    writableDatabase.insertWithOnConflict("card_states", null, ContentValues().apply {
+      put("id", card.id); put("json", card.json); put("revision", card.revision); put("runtime",card.runtime)
+    }, SQLiteDatabase.CONFLICT_REPLACE)
+  }
+
+  fun commit(event: FeedEvent, preferences: FeedPreferences? = null, cards: FeedCardWrite? = null, also: FeedCardWrite? = null): FeedCursor {
     try {
       val db = writableDatabase
       val sequence: Long
       db.beginTransaction()
       try {
-        when (cards) {
+        for (write in listOfNotNull(cards, also)) when (val cards = write) {
           is FeedCardWrite.Put -> putCard(db, cards.card)
           is FeedCardWrite.Retract -> db.delete("published_cards", "id = ?", arrayOf(cards.id))
-          FeedCardWrite.Reset -> db.delete("published_cards", null, null)
-          null -> Unit
+          FeedCardWrite.Reset -> {
+            db.delete("published_cards", null, null)
+            db.delete("live_cards", null, null)
+            db.delete("web_cards", "id != ?",arrayOf("_enabled"))
+            db.delete("card_states", null, null)
+          }
+          is FeedCardWrite.WebMode -> db.insertWithOnConflict("web_cards",null,ContentValues().apply {
+            put("id","_enabled"); put("json",JSONObject().put("enabled",cards.enabled).toString())
+          },SQLiteDatabase.CONFLICT_REPLACE)
+          is FeedCardWrite.Live -> writeLive(cards)
+          is FeedCardWrite.State -> writeState(cards)
         }
         if (preferences != null) putMeta(db, "preferences", preferences.json().toString())
         sequence = append(db, event, epoch)

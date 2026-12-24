@@ -147,6 +147,8 @@ fun LauncherHomeMenu(controller: HomeController, scene: GraphicsLayer) {
   BackHandler { controller.closeHomeMenu() }
   val actions = buildList {
     if (!controller.editingHome) add(LauncherAction(stringResource(R.string.home_edit_screen), LauncherMenuIcons.Edit) { controller.setHomeEditing(true) })
+    // Shaping a card by hand: the same request Taku Live and `feed/draft` make.
+    add(LauncherAction(org.agentos.agent.home.ui.cards.CardWords.of(controller.context).newPanel, LauncherMenuIcons.Add) { controller.closeHomeMenu(); controller.newPanel() })
     add(LauncherAction("Add widget", LauncherMenuIcons.Add) { controller.closeHomeMenu(); controller.showingWidgetPicker = true })
     add(LauncherAction(stringResource(R.string.home_hidden_apps), LauncherMenuIcons.Add) { controller.closeHomeMenu(); controller.showingHiddenApps = true })
     val scrolling = controller.homeLayout.mode == HomeMode.SCROLL

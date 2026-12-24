@@ -33,6 +33,9 @@ export function redirectSystemPath({path}: {path: string; initial: boolean}): st
     const params = new URLSearchParams(query ?? '');
     if (name === 'system-ai') {
       const section = one(params, 'section');
+      if (section === 'taku') {
+        return one(params, 'from') === 'connectors' ? '/system-ai?section=taku&from=connectors' : '/system-ai?section=taku';
+      }
       return section && Object.hasOwn(sections, section) ? `${route}?section=${section}` : route;
     }
     if (name === 'proactive-events') {

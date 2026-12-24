@@ -5,6 +5,7 @@ import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.view.WindowInsets
+import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
@@ -260,7 +261,7 @@ class TakuAgentModule : Module() {
   private fun releaseBackdrop(previous: Backdrop?) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
       previous?.listener?.let { listener -> previous.windowManager?.removeCrossWindowBlurEnabledListener(listener) }
-      previous?.activity?.window?.setBackgroundBlurRadius(0)
+      previous?.activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
     }
     previous?.activity?.window?.setBackgroundDrawableResource(R.color.taku_conversation_background)
     previous?.listener = null
@@ -286,6 +287,14 @@ class TakuAgentModule : Module() {
     if (next == null || activity == null) return
     val window = activity.window
     next.activity = activity
+    // Recents draws this translucent window's snapshot over the task's background colour, which
+    // the theme leaves at the dark #121212 even in light mode. Use the appearance's opaque
+    // fallback instead: the stored card then looks like the chat without blur (#308).
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      activity.setTaskDescription(
+        android.app.ActivityManager.TaskDescription.Builder().setBackgroundColor(next.fallback or 0xFF000000.toInt()).build(),
+      )
+    }
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
       window.setBackgroundDrawable(ColorDrawable(next.fallback))
       return
@@ -293,10 +302,15 @@ class TakuAgentModule : Module() {
     // Figma blur R is a Gaussian of σ = R/2; SurfaceFlinger's blur radius r gives σ ≈ 0.57735 r.
     val sigmaPx = next.sigmaDp * activity.resources.displayMetrics.density
     val radius = (sigmaPx / 0.57735).toInt().coerceAtLeast(0)
+    // The blur belongs behind the task. A window background blur samples black during
+    // task-only capture and bakes opaque grey into the saved light snapshot (#308).
+    window.attributes = window.attributes.apply {
+      flags = flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+      blurBehindRadius = radius
+    }
     val listener = Consumer<Boolean> { enabled ->
       if (backdrop !== next || next.activity !== activity) return@Consumer
       window.setBackgroundDrawable(ColorDrawable(if (enabled) next.tint else next.fallback))
-      window.setBackgroundBlurRadius(if (enabled) radius else 0)
       android.util.Log.d("TakuBackdrop", "blur=$enabled radius=${if (enabled) radius else 0} window=${activity.javaClass.simpleName}")
     }
     next.listener = listener

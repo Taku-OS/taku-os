@@ -17,12 +17,13 @@ import java.util.Locale
 
 /** Fixed supported contracts only. Installed apps and provider permissions remain authoritative. */
 internal class SourceAdapters(private val context: Context) {
-    private val audio: SourceAdapter = AudioSourceAdapter(context)
+    private val audio: SourceAdapter by lazy { AudioSourceAdapter(context) }
     private val weather: SourceAdapter = PublicSourceAdapter(context, "weather")
     private val feed: SourceAdapter = PublicSourceAdapter(context, "feed")
 
     @Throws(IOException::class)
     fun resolve(kind: String): SourceAdapter {
+        SourceDescription.all[kind]?.let { return if (it.sensor == null) DeviceSources(context,kind) else SensorSource(context,kind) }
         if (kind == "memory") return memory
         if (kind == "task-receipt") return receipt
         if (kind == "audio-session") return audio

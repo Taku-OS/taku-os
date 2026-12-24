@@ -6,7 +6,7 @@ import {getPanel} from '../panels/client';
 import {callAgent, closeAgent, consumePanelLaunch, isPanelLaunchConsumed, launchPanelTarget, launchThreadId, newRequestId, onOpenThread, selectConversation, setHandoffCandidate, subscribeSession, watchConversationVisible, AgentGatewayError, type PanelTarget} from '../native/agent';
 import {handoffCandidate, sendInFlight} from '../model/islandHandoff';
 import {onComposerAttachment, pickComposerAttachment, type ComposerPickerKind} from '../native/composerPicker';
-import {continuedSessionRoot, projectSession, projectThreads, projectWorkspaces, record, string, NATIVE_PENDING, type Json, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
+import {continuedSessionRoot, dismissedSessionRoot, projectSession, projectThreads, projectWorkspaces, record, string, NATIVE_PENDING, type Json, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
 import {isAcceptedReceipt, isNotSentReceipt, pendingKey, preserveAndReleaseUnconfirmed, unconfirmedArchivePrefix, type PendingSubmission} from './submission';
 import {ComposerDraft, isDraftRevisionConflict, parseComposerSnapshot, type ComposerQuote, type ComposerSnapshot, type ComposerSubmission} from './composerDraft';
 import {readCurrent, restoreConversation, retryingRead, type RetryingRead} from './readLifecycle';
@@ -222,6 +222,7 @@ export function useAgentController() {
       TURN_STARTED: ['The queued task has started. Refresh to stop the active turn.', '排队任务已开始执行，请刷新后停止当前轮次。'],
       BUSY: ['Agent is busy. Please try again.', 'Agent 正忙，请稍后重试。'],
       RUNTIME_UNAVAILABLE: ['The Agent service is unavailable. Open Settings to check the connection.', 'Agent 服务暂不可用，请打开设置检查连接。'],
+      RUNTIME_NOT_INSTALLED: ['The selected agent runtime is not installed or needs repair after an update. Open Taku AI to install it or choose another runtime.', '所选 Agent 运行时未安装或需要在更新后修复。请打开 Taku AI 安装，或选择其他运行时。'],
       HISTORY_UNAVAILABLE: ['Conversation history could not refresh. Please try again.', '会话列表暂未刷新，请稍后重试。'],
       WORKSPACE_UNAVAILABLE: ['Workspace preview is temporarily unavailable.', '工作区预览暂不可用。'],
       DRAFT_RESTORE_UNAVAILABLE: ['Your saved draft could not be restored. Refresh before sending.', '暂时无法恢复已保存的草稿，请刷新后再发送。'],
@@ -1208,6 +1209,20 @@ export function useAgentController() {
     return parseComposerSnapshot(await callAgent('composer/restoreTask', {threadId, expectedRevision: revision, taskId}), threadId);
   }), [changeAttachments]);
 
+  // Closing the card is for good: the conversation stops pointing at the failed task (composer/dismissTask).
+  const dismissFailedTask = useCallback((taskId: string) => run(async () => {
+    const current = sessionRef.current;
+    if (!current?.id || current.taskFailure?.taskId !== taskId) throw new AgentGatewayError('Task changed', 'TASK_FAILURE_CHANGED');
+    await callAgent('composer/dismissTask', {threadId: current.id, taskId});
+    // A refresh during the call may already show a newer task; only the closed one is cleared.
+    if (sessionRef.current?.id !== current.id || sessionRef.current.taskFailure?.taskId !== taskId) return;
+    sidebandRef.current = dismissedSessionRoot(sidebandRef.current, taskId);
+    taskRef.current = {};
+    const next = retainSessionBlocks(projectSession(sessionRootForDisplay(streamRef.current.state, sidebandRef.current)), sessionRef.current);
+    sessionRef.current = next;
+    setSession(next);
+  }), [run]);
+
   const restoreSavedDraft = useCallback((recoveryId: string) => changeAttachments(async ({threadId, revision}) =>
     parseComposerSnapshot(await callAgent('composer/restore', {threadId, expectedRevision: revision, recoveryId}), threadId)), [changeAttachments]);
 
@@ -1318,6 +1333,7 @@ export function useAgentController() {
     onRetrySubmission: () => { void retrySubmission(); },
     onContinueWithoutResending: () => { void continueWithoutResending(); },
     onRestoreFailedTask: (taskId: string) => { void restoreFailedTask(taskId); },
+    onDismissFailedTask: (taskId: string) => { void dismissFailedTask(taskId); },
     onDraftChange: updateDraft,
     draftRevision: draftSnapshot?.revision ?? null,
     attachments: draftSnapshot?.attachments ?? [],

@@ -35,6 +35,14 @@ class MainActivity : ReactActivity() {
   }
 }`;
 
+test('uses a translucent surface from the first frame and on activity regeneration', () => {
+  const once = configureConversationActivity(activityTemplate);
+  const twice = configureConversationActivity(once);
+  const format = 'window.setFormat(android.graphics.PixelFormat.TRANSLUCENT)';
+  assert.equal(twice.split(format).length, 2);
+  assert.ok(twice.indexOf(format) < twice.indexOf('super.onCreate(null)'));
+});
+
 test('captures drafts and route identity before Expo and restores the saved current intent', () => {
   const result = configureConversationActivity(activityTemplate);
   const onCreate = result.slice(result.indexOf('  override fun onCreate'));

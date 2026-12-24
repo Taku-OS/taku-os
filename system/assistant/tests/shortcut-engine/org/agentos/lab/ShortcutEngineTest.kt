@@ -20,8 +20,33 @@ import org.json.JSONObject
 object ShortcutEngineTest {
     private var passed = 0
 
+    private fun testCardReceipt() {
+        val spec = JSONObject().put("shortcutId",UUID.randomUUID().toString()).put("appId","fixture")
+            .put("revision",3).put("output","balance")
+        val receipt = JSONObject(spec.toString()).put("runId","r1").put("createdAtMs",8)
+            .put("startedAtMs",9).put("finishedAtMs",14).put("status","succeeded").put("effect","read")
+            .put("outputs",JSONObject().put("balance",JSONObject().put("value","12").put("capturedAtMs",11)))
+        fun read(kv: String) = org.agentos.assistant.ShortcutObservation.read(spec) { method,_ ->
+            when (method) {
+                "shortcuts/get","shortcuts/runStatus" -> receipt
+                "shortcuts/runs" -> JSONObject().put("runs",JSONArray().put(receipt))
+                "shortcuts/kv/get" -> JSONObject().put("exists",true).put("value",kv)
+                else -> error("Unexpected operation")
+            }
+        }
+        check(read("12").getLong("observedAt") == 11L)
+        check(runCatching { read("unrelated") }.isFailure)
+        receipt.put("revision",4)
+        check(runCatching { read("12") }.isFailure)
+        receipt.put("revision",3).put("status","failed")
+        check(runCatching { read("12") }.isFailure)
+        receipt.put("status","succeeded").remove("outputs")
+        check(runCatching { read("12") }.isFailure)
+    }
+
     @JvmStatic
     fun main(args: Array<String>) {
+        testCardReceipt()
         testStrictJsonAndSchemaValidation()
         testSelectorMatchingAndDerivation()
         testPointerHitTesting()
@@ -820,11 +845,17 @@ object ShortcutEngineTest {
         val dir = Files.createTempDirectory("shortcut-wallet-test").toFile()
         var currentBalance = "$126.40"
         var shifted = false
-        val env = FakeEnv(snapshotProvider = { walletSnapshot(balance = currentBalance, shifted = shifted) })
+        val env = FakeEnv()
+        env.snapshotProvider = { walletSnapshot(balance = currentBalance, shifted = shifted, capturedAtMs = env.nowMs.get()) }
         val engine = ShortcutEngine(ShortcutStore(dir) { env.nowMs.get() }, env)
         try {
             val saved = engine.dispatch("shortcuts/save", JSONObject().put("definition", walletDefinition()))
             val id = saved.getString("shortcutId")
+
+            val scope = JSONObject().put("shortcutId", id).put("revision", 1)
+                .put("appId", walletDefinition().getString("appId")).put("output", "balance")
+            fun observe() = org.agentos.assistant.ShortcutObservation.read(scope, engine::dispatch)
+            check(runCatching { observe() }.isFailure, "A saved read does not prove a value")
 
             // Run 1: initial balance
             val r1 = engine.dispatch(
@@ -835,16 +866,33 @@ object ShortcutEngineTest {
             check(s1.getJSONObject("outputs").getJSONObject("balance").getString("value") == "$126.40", "Run 1 balance")
             check(s1.getString("cleanupState") == "released", "Lease must be released")
 
+            val first = observe()
+            check(first.getString("receipt") == r1.getString("runId"), "Card should reference the first receipt")
+            check(first.getString("result") == "$126.40", "First card observation")
+            env.nowMs.addAndGet(60_000)
+
             // Run 2: updated balance + completely shifted layout & container
             currentBalance = "$482.95"
             shifted = true
-            val r2 = engine.dispatch(
-                "shortcuts/run",
-                JSONObject().put("shortcutId", id).put("revision", 1).put("requestId", UUID.randomUUID().toString()).put("inputs", JSONObject()),
-            )
+            val trigger = engine.dispatch("shortcuts/triggers/save", JSONObject()
+                .put("shortcutId", id).put("kind", "interval").put("everyMinutes", 60)
+                .put("enabled", true).put("allowAutonomousAppInput", false))
+            fun refresh() = engine.dispatch("shortcuts/triggers/evaluate", JSONObject()).getJSONArray("fired")
+            val r2 = refresh().getJSONObject(0)
             val s2 = awaitTerminal(engine, r2.getString("runId"))
             check(s2.getJSONObject("outputs").getJSONObject("balance").getString("value") == "$482.95", "Run 2 reads new balance despite layout shift")
-            check(env.releasedLeases.size == 2, "Both standalone runs released their leases")
+            check(s2.getString("triggerId") == trigger.getString("triggerId"), "Scheduled read receipt")
+            check(refresh().length() == 0, "Repeated evaluation must respect the interval")
+            val second = observe()
+            check(second.getString("receipt") == r2.getString("runId"), "Card should reference the latest receipt")
+            check(second.getLong("observedAt") > first.getLong("observedAt"), "Card should use the new capture time")
+            check(second.getString("result") == "$482.95", "Card should show updated output")
+            env.nowMs.addAndGet(3_600_000)
+            env.snapshotError = "SOURCE_UNAVAILABLE"
+            val failed = refresh().getJSONObject(0)
+            awaitTerminal(engine, failed.getString("runId"))
+            check(runCatching { observe() }.isFailure, "Failed refresh must not reissue a previous value")
+            check(env.releasedLeases.size == 3, "All standalone runs released their leases")
         } finally {
             engine.shutdown()
             dir.deleteRecursively()

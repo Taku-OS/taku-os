@@ -319,3 +319,10 @@ test('the generation prompt shows the exact event binding', async () => {
   assert.match(instructions, /"on":\{"press":\{"action":"dispatch","params":\{"actionId":/);
   assert.match(instructions, /never "events"/);
 });
+
+test('live correction diagnostics include the element and failing property', async () => {
+  const card = fileCard();
+  card.ui.spec.elements.title.props.text = 42;
+  await assert.rejects(prepareFeedGeneration({kind: 'card', card, diagnose: true}, context, withoutModel),
+    error => error.code === 'INVALID_SPEC' && /title: text:/.test(error.message));
+});

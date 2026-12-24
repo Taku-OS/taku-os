@@ -33,10 +33,11 @@ internal object PanelDirectoryPages {
     val described = try {
       call.call(DESCRIBE, JSONObject())
     } catch (e: PanelReadException) {
-      if (e.code == ASSISTANT_UNAVAILABLE) throw e
+      if (e.code != "UNKNOWN_METHOD") throw e
       throw PanelReadException(UPDATE_REQUIRED, "the installed Assistant does not serve the Panel contract: ${e.message}")
     }
     val version = described.optString("version")
+    if (described.isNull("version") || version.isBlank()) throw PanelReadException(ASSISTANT_UNAVAILABLE, "missing Panel version")
     if (version != CONTRACT) {
       throw PanelReadException(UPDATE_REQUIRED, "the installed Assistant serves '$version' and this build needs '$CONTRACT'")
     }

@@ -22,7 +22,6 @@ internal class ScreenEdgeGlow {
     shader.setFloatUniform("uWidth", LiveEdgeGlowSpec.WIDTH_MIN_DP, LiveEdgeGlowSpec.WIDTH_MAX_DP)
     shader.setFloatUniform("uReach", LiveEdgeGlowSpec.REACH_MIN, LiveEdgeGlowSpec.REACH_MAX)
     shader.setFloatUniform("uDrift", LiveEdgeGlowSpec.DRIFT_DP)
-    shader.setFloatUniform("uIntensity", LiveEdgeGlowSpec.INTENSITY)
     shader.setFloatUniform("uWarp", LiveEdgeGlowSpec.WARP_DP)
     shader.setFloatUniform("uPk", LiveEdgeGlowSpec.PACKETS.flatMap { it.take(4) }.map { it.toFloat() }.toFloatArray())
     shader.setFloatUniform("uPkA", LiveEdgeGlowSpec.PACKETS.map { it[4].toFloat() }.toFloatArray())
@@ -34,16 +33,20 @@ internal class ScreenEdgeGlow {
     update(width, height, floatArrayOf(radius, radius, radius, radius), density, time, level, still, windowAlpha)
   }
 
-  /** Per-corner radii in physical pixels `[TL, TR, BR, BL]` so the glow hugs every screen corner with no gaps (Spec B 2.6). */
+  /**
+   * Per-corner radii in physical pixels `[TL, TR, BR, BL]` so the glow hugs every screen corner with no gaps (Spec B 2.6).
+   *
+   * The screen is the default. Around something smaller ([AttentionGlowSpec]) the same light is drawn in a rectangle
+   * larger than its target: [scale] shrinks every length of the spec (1 dp of it becomes [scale] dp), and [halo], in
+   * spec units, is how far inside the drawn rectangle the target's edge lies. The light then peaks on that edge and
+   * fades to both sides instead of hugging the inside of the rectangle.
+   */
   fun update(width: Float, height: Float, radii: FloatArray, density: Float, time: Float, level: Float,
-             still: Boolean = false, windowAlpha: Float = 1f) {
-    val w = width / density; val h = height / density
-    val maxR = minOf(w, h) / 2f
-    val rTL = ((radii.getOrNull(0) ?: 0f) / density).coerceIn(0f, maxR)
-    val rTR = ((radii.getOrNull(1) ?: rTL * density) / density).coerceIn(0f, maxR)
-    val rBR = ((radii.getOrNull(2) ?: rTL * density) / density).coerceIn(0f, maxR)
-    val rBL = ((radii.getOrNull(3) ?: rTL * density) / density).coerceIn(0f, maxR)
-    val next = listOf(w, h, rTL, rTR, rBR, rBL)
+             still: Boolean = false, windowAlpha: Float = 1f,
+             scale: Float = 1f, halo: Float = 0f, intensity: Float = LiveEdgeGlowSpec.INTENSITY) {
+    val next = units(width, height, radii, density, scale)
+    val (w, h, rTL, rTR, rBR) = next
+    val rBL = next[5]; val unit = next[6]
     if (geometry != next) {
       geometry = next
       shader.setFloatUniform("uSize", w, h)
@@ -51,8 +54,10 @@ internal class ScreenEdgeGlow {
       val meanR = (rTL + rTR + rBR + rBL) * 0.25
       shader.setFloatUniform("uNorm", normaliser(w.toDouble(), h.toDouble(), meanR))
     }
-    shader.setFloatUniform("uDensity", density)
-    shader.setFloatUniform("uPx", density)
+    shader.setFloatUniform("uDensity", unit)
+    shader.setFloatUniform("uPx", unit)
+    shader.setFloatUniform("uHalo", halo, AttentionGlowSpec.INNER)
+    shader.setFloatUniform("uIntensity", intensity)
     shader.setFloatUniform("uWindowAlpha", windowAlpha)
     shader.setFloatUniform("uTime", time)
     shader.setFloatUniform("uLevel", level)
@@ -60,6 +65,21 @@ internal class ScreenEdgeGlow {
   }
 
   companion object {
+    /**
+     * The rectangle in the spec's own units: `[width, height, rTL, rTR, rBR, rBL, physical px per unit]`. At [scale] 1
+     * a unit is a dp, as on the screen.
+     */
+    fun units(width: Float, height: Float, radii: FloatArray, density: Float, scale: Float = 1f): List<Float> {
+      val unit = density * scale
+      val w = width / unit; val h = height / unit
+      val maxR = minOf(w, h) / 2f
+      val rTL = ((radii.getOrNull(0) ?: 0f) / unit).coerceIn(0f, maxR)
+      val rTR = ((radii.getOrNull(1) ?: rTL * unit) / unit).coerceIn(0f, maxR)
+      val rBR = ((radii.getOrNull(2) ?: rTL * unit) / unit).coerceIn(0f, maxR)
+      val rBL = ((radii.getOrNull(3) ?: rTL * unit) / unit).coerceIn(0f, maxR)
+      return listOf(w, h, rTL, rTR, rBR, rBL, unit)
+    }
+
     private fun normaliser(w: Double, h: Double, r: Double): Float {
       val per = 2 * (w - 2 * r) + 2 * (h - 2 * r) + 2 * PI * r
       val floor = LiveEdgeGlowSpec.FLOOR.toDouble()
@@ -102,6 +122,7 @@ uniform float2 uReach;     // depth scale filament / bloom
 uniform float uDrift;    // colour drift, px
 uniform float uIntensity; // overall Live-mode glow intensity scale (0–1)
 uniform float uWarp;      // inner contour warp amplitude, px
+uniform float2 uHalo;     // x: how far inside this rectangle the lit contour lies, px (0: its own edge, the screen); y: how much faster the light fades inside that contour
 uniform float4 uPk[7];   // s0, speed, breathe, phase
 uniform float uPkA[7]; // amplitude
 const float PI = 3.14159265;
@@ -168,6 +189,8 @@ half4 main(float2 position) {
   float2 p = position / uDensity - H;
   float sd = sdRB(p);
   float inside = clamp(0.5 - sd * uPx, 0.0, 1.0);
+  /* Around a target: distance is measured from the target's edge, to both sides. */
+  if (uHalo.x > 0.0) { float h = sd + uHalo.x; sd = h > 0.0 ? -h : h * uHalo.y; }
   if (inside <= 0.0 || sd < -110.0 || uLevel <= 0.0005) return half4(0.0);
 
   float t = uTime;

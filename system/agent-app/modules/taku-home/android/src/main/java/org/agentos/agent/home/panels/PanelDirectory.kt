@@ -105,21 +105,36 @@ class PanelDirectory private constructor(context: Context) {
   }
 
   private fun failed(e: PanelReadException): State {
+    android.util.Log.w("PanelDirectory", "${e.code}: ${e.message}")
     val previous = flow.value
     return previous.copy(
-      status = if (e.code == PanelDirectoryPages.UPDATE_REQUIRED) Status.UpdateRequired else previous.status,
+      status = if (e.code == PanelDirectoryPages.UPDATE_REQUIRED) Status.UpdateRequired else Status.Ready,
       code = e.code,
     )
   }
 
   /** Calls the public Assistant Interface and returns the unwrapped result of a successful reply. */
-  private fun exchange(method: String, arg: JSONObject): JSONObject {
+  private fun exchange(method: String, arg: JSONObject): JSONObject = try {
+    publicCall(method, arg)
+  } catch (e: PanelReadException) {
+    if (e.code == PanelDirectoryPages.LIST_CHANGED) throw e
+    android.util.Log.w("PanelDirectory", "$method: ${e.code} ${e.message}")
+    // Same registry, through the signed app gateway when public access is unavailable.
+    try {
+      org.agentos.agent.home.assistant.AgentGateway(appContext.contentResolver).call("panels",
+        JSONObject().put("operation", method.substringAfter('/')).put("args", arg))
+    } catch (failure: org.agentos.agent.home.assistant.GatewayException) {
+      throw PanelReadException(failure.code, failure.message)
+    }
+  }
+
+  private fun publicCall(method: String, arg: JSONObject): JSONObject {
     val bundle = try {
       appContext.contentResolver.call(OPEN_ACCESS, method, arg.toString(), null)
     } catch (e: IllegalArgumentException) {
-      throw PanelReadException(PanelDirectoryPages.UPDATE_REQUIRED, e.message)
+      throw PanelReadException(PanelDirectoryPages.ASSISTANT_UNAVAILABLE, e.message)
     } catch (e: SecurityException) {
-      throw PanelReadException(PanelDirectoryPages.UPDATE_REQUIRED, e.message)
+      throw PanelReadException(PanelDirectoryPages.ASSISTANT_UNAVAILABLE, e.message)
     } ?: throw PanelReadException(PanelDirectoryPages.ASSISTANT_UNAVAILABLE, "the TakuOS Assistant is not installed or not running")
     val raw = bundle.getString("result")
       ?: throw PanelReadException(PanelDirectoryPages.ASSISTANT_UNAVAILABLE, "the TakuOS Assistant returned no result")
@@ -129,7 +144,7 @@ class PanelDirectory private constructor(context: Context) {
       throw PanelReadException(PanelDirectoryPages.ASSISTANT_UNAVAILABLE, "the TakuOS Assistant returned an unreadable result")
     }
     if (!envelope.optBoolean("ok")) {
-      throw PanelReadException(envelope.optString("code").ifBlank { "UNKNOWN_METHOD" }, envelope.optString("message"))
+      throw PanelReadException(envelope.optString("code").ifBlank { "INVALID_RESPONSE" }, envelope.optString("message"))
     }
     return envelope.optJSONObject("result") ?: JSONObject()
   }

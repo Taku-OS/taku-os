@@ -56,6 +56,11 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.agentos.agent.home.ui.effects.Shaders
+import org.agentos.agent.home.ui.cards.CardPromptSheet
+import org.agentos.agent.home.ui.cards.CardStatus
+import org.agentos.agent.home.ui.cards.CardStatusCapsule
+import android.animation.ValueAnimator
+import androidx.compose.runtime.CompositionLocalProvider
 import org.agentos.agent.home.onboarding.OnboardingRules
 import org.agentos.agent.home.onboarding.OnboardingStep
 import org.agentos.agent.home.ui.onboarding.OnboardingLayer
@@ -84,6 +89,22 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
   val bottomInset = 150.dp + navInset
   val scene = rememberGraphicsLayer()
   val menuOpen = controller.menu != null
+  // Live cards: which card the status capsule and the calm aurora are about, and which pages hold a draft.
+  val shaping = controller.shaping
+  val feedIds = remember(state.pins, state.cards) { (state.pins + state.cards).map { it.id } }
+  val pageCard = controller.panelAt(pager.currentPage)?.takeIf { id -> state.pages.any { it.id == id } }
+  val subject = CardStatus.subject(pageCard, pager.currentPage == PAGE_FEED, feedIds, state.live, shaping.memory)
+  val statusLine = CardStatus.line(subject, state.live, shaping.memory) { id ->
+    if (id == pageCard) "" else controller.repo.card(id)?.pin?.label.orEmpty()
+  }
+  val draftPages = CardStatus.draftPages(List(pager.pageCount) { controller.panelAt(it) }, state.live)
+  SideEffect { shaping.focus = subject }
+  // A card made or moved onto a page of its own by hand: turn to it once the pager has that page.
+  LaunchedEffect(shaping.reveal, controller.directoryRevision) {
+    val page = shaping.reveal?.let(controller::panelPage) ?: return@LaunchedEffect
+    shaping.reveal = null
+    if (ValueAnimator.areAnimatorsEnabled()) pager.animateScrollToPage(page) else pager.scrollToPage(page)
+  }
   val scrim by animateFloatAsState(if (menuOpen) 1f else 0f, tween(220), label = "scrim")
 
   LaunchedEffect(pager) {
@@ -230,10 +251,14 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
                     top = topInset,
                     bottom = bottomInset,
                   )
-                  panelId != null && org.agentos.agent.home.panels.LivePanels.isLive(panelId) -> org.agentos.agent.home.panels.LivePanelPage(
-                    panelId = panelId,
+                  panelId != null && state.pages.any { it.id == panelId } -> org.agentos.agent.home.panels.CardPage(
+                    card = state.pages.first { it.id == panelId },
+                    state = state,
+                    controller = controller,
+                    backdrop = backdrop,
                     mounted = kotlin.math.abs(page - pager.currentPage) <= 1,
-                    top = topInset,
+                    // Leave space below the capsule even during the finalised animation.
+                    top = max(topInset, statusInset + TakuSize.controlCompact + TakuSpacing.md),
                     bottom = bottomInset,
                   )
                   panelId != null -> PanelPage(
@@ -244,7 +269,7 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
                     top = topInset,
                     bottom = bottomInset,
                   )
-                  page == controller.updateRequiredPage -> PanelsUpdateRequiredPage(topInset, bottomInset)
+                  page == controller.updateRequiredPage -> PanelsUpdateRequiredPage(topInset, bottomInset, controller.directoryError)
                   else -> HomePage(controller, controller.homePageAt(page) ?: 0, state, backdrop, rememberScrollState(), topInset - 1.dp + if (controller.editingHome) 48.dp else 0.dp, bottomInset)
                 }
               }
@@ -259,13 +284,18 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
             DustOverlay(controller)
           }
           TopEdgeBlur(scene, statusInset + 28.dp)
-          if (controller.editingHome) {
-            PageDots(pager.pageCount, pager.currentPage, Modifier.align(Alignment.BottomCenter).padding(bottom = navInset + TakuSpacing.sm))
-          } else AssistantEntry(scene, controller, pager.pageCount, pager.currentPage, navInset, gestures)
+          // Both draw the page dots; a draft page is a ring in either.
+          CompositionLocalProvider(LocalDraftPages provides draftPages) {
+            if (controller.editingHome) {
+              PageDots(pager.pageCount, pager.currentPage, Modifier.align(Alignment.BottomCenter).padding(bottom = navInset + TakuSpacing.sm))
+            } else AssistantEntry(scene, controller, pager.pageCount, pager.currentPage, navInset, gestures)
+          }
           if (controller.editingHome) HomeEditingToolbar(controller, scene, statusInset)
         }
         // Onboarding's takeover owns Home: no workspace bookmark or previews over its card.
         if (!takeover) HomeWorkspacePreviews(controller, workspaceSidebar) { workspaceSidebarExpanded = it }
+        // The card in view, in words. Below the status bar: the system's own island keeps the cutout.
+        CardStatusCapsule(shaping, statusLine.takeIf { !takeover && !menuOpen && !controller.editingHome }, subject?.let(state.live::get), statusInset + TakuSpacing.xs)
         FolderSheet(controller, backdrop)
         LauncherHomeMenu(controller, scene)
         DragOverlay(controller, backdrop)
@@ -278,6 +308,7 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
         controller.menu?.let { target ->
           CardMenu(target, controller, scrim, controller.screenHeight, with(density) { topInset.toPx() })
         }
+        CardPromptSheet(shaping, backdrop)
         // A power-key overlay above Home presents the same session; one composer at a time (BUG-0047).
         val overlayHosts by controller.assistant.overlayHosts.collectAsStateWithLifecycle()
         if (overlayHosts == 0) AssistantLayer(scene, controller)

@@ -83,7 +83,7 @@ taku_call "$A" assistant/collapse                    # camera pill while working
 taku_call "$A" assistant/dismiss                     # pill if working, otherwise ends the session
 taku_call "$A" assistant/open-conversation           # continue in the full chat
 taku_call "$A" assistant/resume '{"threadId":"ID"}'  # full chat's collapse: island shows ID, Home comes forward
-taku_call "$A" assistant/handoff '{"threadId":"ID","turnId":"TURN"}'  # leaving the chat: follow ID hidden, open its result once
+taku_call "$A" assistant/handoff '{"threadId":"ID","turnId":"TURN"}'  # leaving the chat: follow ID in a capsule, open its result once
 taku_call "$A" assistant/reclaim '{"threadId":"ID"}' # the chat shows ID again: cancel the reveal, hide its card
 taku_call "$A" assistant/close-input
 taku_call "$A" assistant/reset
@@ -96,7 +96,7 @@ taku_call "$A" assistant/voice-to-text               # finish the same capture a
 
 Home, system gesture and full chat share the native conversation. `assistant/get` projects `entry,island,threadId,working,needsUser,pending,task,error,draft,failedText,online,voice,turn`; `turn` has active/failed state, user text, reply, steps and offered suggestions. Draft attachments appear in `draftAttachmentNames`; `ask` preserves them when sending matching text (empty text allowed with attachments). Different text uses handoff to retain displaced content. `resume` expands the current thread (empty/omitted starts fresh) and brings Home forward unless `home:false`. `open` accepts text or voice. Text open leaves active capture/finalization unchanged; use voice-to-text or cancel first.
 
-Leaving the full chat (Home, Back, Recents) while its turn runs, is queued or is still being sent calls `assistant/handoff`; Agents call it the same way. Home follows the thread with nothing drawn (no capsule, no card), then expands the card once when that turn completes, needs the user or fails; a cancelled task opens nothing. A reply ending with a figurine receipt leaves the island to the Assistant's ready reminder: Home asks `figurine/island` once a second (`handoffReminder` in `assistant/get` names the package) and shows nothing once the reminder is posted or viewed; after 10 s without one it claims the island and reveals its card unless the reminder won the claim, and an Assistant without `figurine/island` gets the card at once. Params: `threadId` (required, `[A-Za-z0-9._:-]{1,128}`), optional `turnId` (the turn to wait for), `taskId` (a queued task) and `knownTurnIds` (array of at most 200 turn ids the conversation had before the send; without `turnId`, the first other turn is awaited even if already finished, otherwise the first turn seen running). The chat also hands off when the user leaves while the message is still being sent, as soon as the conversation is known. Result `{handedOff, reason}`: `HANDED_OFF`, or `ALREADY_SHOWN` when Home already shows that thread (after Collapse). `HOME_BUSY` when Home holds another conversation that is working, needs the user or has its card expanded, or Home input, a microphone or Live Talk is active; nothing changes and no reveal happens. The revealed card stays until tapped, swiped up or the chat returns. Home only asks SystemUI to draw it while the screen is on and unlocked; with the screen off, locked, the shade open or in landscape, `revealPending` stays true and Home asks again on unlock and every 3 s while usable. `assistant/reclaim` (the chat shows the thread again) returns `{reclaimed}`, cancels a pending reveal and hides that thread's card. Read `handoff`, `handoffTurnId`, `revealPending` and `islandRequest` from `assistant/get`, and the drawn card from `cmd statusbar island state`. Opening Home input or Live Talk, `open-conversation`, `dismiss`, `reset` and `resume` also cancel a handoff.
+Leaving the full chat (Home, Back, Recents) while its turn runs, is queued or is still being sent calls `assistant/handoff`; Agents call it the same way. Home shows a compact capsule while the task is running, then expands the card once when that turn completes, needs the user or fails; a cancelled task opens nothing. A reply ending with a figurine receipt leaves the island to the Assistant's ready reminder: Home asks `figurine/island` once a second (`handoffReminder` in `assistant/get` names the package) and shows nothing once the reminder is posted or viewed; after 10 s without one it claims the island and reveals its card unless the reminder won the claim, and an Assistant without `figurine/island` gets the card at once. Params: `threadId` (required, `[A-Za-z0-9._:-]{1,128}`), optional `turnId` (the turn to wait for), `taskId` (a queued task) and `knownTurnIds` (array of at most 200 turn ids the conversation had before the send; without `turnId`, the first other turn is awaited even if already finished, otherwise the first turn seen running). The chat also hands off when the user leaves while the message is still being sent, as soon as the conversation is known. Result `{handedOff, reason}`: `HANDED_OFF`, or `ALREADY_SHOWN` when Home already shows that thread (after Collapse). `HOME_BUSY` when Home holds another conversation that is working, needs the user or has its card expanded, or Home input, a microphone or Live Talk is active; nothing changes and no reveal happens. The revealed card stays until tapped, swiped up or the chat returns. Home only asks SystemUI to draw it while the screen is on and unlocked; with the screen off, locked, the shade open or in landscape, `revealPending` stays true and Home asks again on unlock and every 3 s while usable. `assistant/reclaim` (the chat shows the thread again) returns `{reclaimed}`, cancels a pending reveal and hides that thread's card. Read `handoff`, `handoffTurnId`, `revealPending` and `islandRequest` from `assistant/get`, and the drawn card from `cmd statusbar island state`. Opening Home input or Live Talk, `open-conversation`, `dismiss`, `reset` and `resume` also cancel a handoff.
 
 On failed send or turn (`THREAD_BUSY`, `THREAD_QUEUED`, `GATEWAY_UNAVAILABLE`, `TASK_FAILED`, `TURN_FAILED`), text is retained/restored without overwriting a newer draft. After 30 s offline the UI reports `NETWORK_UNAVAILABLE` and keeps the request even if the broker still works. Retry checks pending ID before resending; edit with open/draft. `failedText` clears on next send/reset. Other errors: `INVALID_TEXT` (max 16,000 characters), `BUSY`, `NOT_WORKING`, `NOTHING_TO_RETRY`, `SUGGESTION_NOT_FOUND`, `INVALID_ARGUMENT`, `TIMEOUT`, `UNKNOWN_METHOD`. There is no external transcript injection.
 
@@ -241,7 +241,9 @@ the key there, then repeat `live-start`. If the engine refuses the open request
 before naming a provider, Live Talk asks Taku Audio's settings read which key is
 missing. In that case `setup` arrives in a later snapshot with a higher
 `sequence`. A reconnect or stop discards the answer.
-Other errors include `NETWORK_FAILED` and `RESOURCE_BUSY`.
+Other errors include `NETWORK_FAILED` and `RESOURCE_BUSY`. A voice session that just ended keeps the
+microphone until its recognizer finishes loading, so Live Talk and dictation ask Taku Audio again for
+up to 8 s while the open is refused with `RESOURCE_BUSY`, and report it only after that. Between those retries no open is outstanding, so Live Talk taking the microphone over then ends the dictation at once instead of waiting for an Engine answer.
 
 Missing echo cancellation no longer ends Live Talk. `result.liveTalk.duplex` is
 `full-duplex` or `turn-taking`. In `turn-taking` the microphone stays open but the
@@ -626,3 +628,13 @@ an unlocked device. Expect `PERMISSION_DENIED` for insufficient access,
 and `SESSION_CHANGED` for a stale session.
 Opening can fail with `DEVICE_LOCKED`, `VOICE_BUSY` or `UNAVAILABLE`. Resuming
 the mic can fail with `DEVICE_LOCKED` or `VOICE_UNAVAILABLE`.
+
+### Live panels
+
+Use one explicit operation per utterance. Live understands `@taku panel create REQUEST`,
+`edit REQUEST`, `place feed`, `place page`, `remove`, `undo`, `action ID`, `done`
+and `close` with that same prefix. Close navigates home. Only remove hides the card.
+Ambiguous targets require the owner to select one. Never infer permission or success from
+an accepted request. Report missing data and pending consent. Never include private screen
+contents or observations in a model prompt. For the Agent equivalent see home.md,
+feed/panel and feed/get. Inspect the actual revision, status, request and source ledger.

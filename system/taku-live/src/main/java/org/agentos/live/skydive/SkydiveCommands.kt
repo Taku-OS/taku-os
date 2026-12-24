@@ -132,12 +132,14 @@ sealed interface PanelAsk {
         val fresh: Boolean = false,
     ) : PanelAsk
 
+    data class Operation(val verb: String, val value: String = "", val placement: String? = null) : PanelAsk
+
     data object Undo : PanelAsk
 
     /** The user is content with the draft: make it work. */
     data object Done : PanelAsk
 
-    /** Remove the panel on screen. */
+    /** Navigate away without changing the card. */
     data object Close : PanelAsk
 }
 
@@ -395,13 +397,23 @@ internal class SkydiveCommands(
                 ScreenCommand.Panel(
                     when (rest.lowercase()) {
                         "undo" -> PanelAsk.Undo
+                        "remove" -> PanelAsk.Operation("remove")
+                        "place feed", "place page" -> PanelAsk.Operation("place", rest.substringAfter(' ').lowercase())
                         "done", "save" -> PanelAsk.Done
                         "close" -> PanelAsk.Close
                         else -> {
                             val request = argument(MAX_PANEL_REQUEST, "@taku panel needs what the panel should show, or undo or close")
                             if (request.equals("new", ignoreCase = true)) throw SkydiveRejected("@taku panel new needs what the panel should show")
                             val fresh = request.startsWith("new ", ignoreCase = true)
-                            PanelAsk.Write(if (fresh) request.drop(4).trim() else request, fresh)
+                            val verb = request.substringBefore(' ').lowercase()
+                            if (verb in setOf("create", "edit", "action", "place")) {
+                                val value = request.substringAfter(' ', "").trim()
+                                if (value.isEmpty() || verb == "place") throw SkydiveRejected("panel operation needs a valid argument")
+                                val destination = value.substringBefore(' ').substringAfter("--placement=", "")
+                                if (verb == "create" && value.startsWith("--placement=") && destination in setOf("feed", "page") && ' ' in value)
+                                    PanelAsk.Operation(verb, value.substringAfter(' ').trim(), destination)
+                                else PanelAsk.Operation(verb, value)
+                            } else PanelAsk.Write(if (fresh) request.drop(4).trim() else request, fresh)
                         }
                     },
                 )

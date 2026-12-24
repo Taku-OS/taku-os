@@ -86,11 +86,64 @@ class HomeWidgetHost private constructor(val context: Context) {
     return JSONObject().put("effect", "clicked").put("appWidgetId", id).put("path", path)
   }
 
+  // Region IDs share the existing host. A card slot never accepts an ID supplied by HTML.
+  private val regions = context.getSharedPreferences("card-widget-slots",Context.MODE_PRIVATE)
+  internal fun releaseCardWidgets(cardId: String) {
+    for (key in regions.all.keys.filter { it.startsWith("$cardId/") }) {
+      val id = regions.getInt(key,-1)
+      if (id != -1) host.deleteAppWidgetId(id)
+      regions.edit().remove(key).apply()
+    }
+  }
+
+  internal fun cardWidget(slot: String, component: String, operation: String): JSONObject {
+    var id = regions.getInt(slot,-1)
+    val target = ComponentName.unflattenFromString(component) ?: throw FeedException("INVALID_PROVIDER","无效的小组件")
+    if (id != -1 && info(id)?.provider != target) {
+      if (operation != "bind") throw FeedException("PROVIDER_CHANGED","请重新绑定小组件")
+      host.deleteAppWidgetId(id)
+      regions.edit().remove(slot).commit()
+      id = -1
+    }
+    when (operation) {
+      "bind" -> if (id == -1) {
+        val p = provider(component)
+        if (p.configure != null && p.widgetFeatures and AppWidgetProviderInfo.WIDGET_FEATURE_CONFIGURATION_OPTIONAL == 0)
+          throw FeedException("CONFIGURATION_REQUIRED","此小组件需要在桌面配置")
+        id = host.allocateAppWidgetId()
+        try {
+          if (!manager.bindAppWidgetIdIfAllowed(id,target,options(2,2))) throw FeedException("BIND_PERMISSION_REQUIRED","无法绑定小组件")
+          check(regions.edit().putInt(slot,id).commit())
+        } catch (failure: Exception) {
+          host.deleteAppWidgetId(id)
+          throw failure
+        }
+      }
+      "unbind" -> if (id != -1) {
+        host.deleteAppWidgetId(id)
+        regions.edit().remove(slot).commit()
+        id = -1
+      }
+      "open" -> {
+        val launch = context.packageManager.getLaunchIntentForPackage(target.packageName)
+          ?: throw FeedException("APP_NOT_INSTALLED","没有可打开的应用")
+        context.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+      }
+      "configure" -> {
+        if (id < 0 || info(id)?.configure == null) throw FeedException("NOT_CONFIGURABLE","没有可用配置")
+        configure(id)
+      }
+      "inspect" -> Unit
+      else -> throw FeedException("INVALID_ARGUMENT","不支持的组件操作")
+    }
+    return JSONObject().put("appWidgetId",id).put("provider",component).put("bound",id > 0).put("readOnly",true)
+  }
+
   fun start() {
     if (listeners++ == 0) {
       reconcilePending()
       // Recover IDs allocated before a process died, or whose framework deletion was interrupted.
-      val kept = layout.layout.value.pages.flatten().filterIsInstance<Slot.Widget>().map { it.appWidgetId }.toSet() + pending.all.keys.mapNotNull { it.toIntOrNull() }
+      val kept = layout.layout.value.pages.flatten().filterIsInstance<Slot.Widget>().map { it.appWidgetId }.toSet() + pending.all.keys.mapNotNull { it.toIntOrNull() } + regions.all.values.filterIsInstance<Int>()
       host.appWidgetIds.filterNot { it in kept }.forEach { host.deleteAppWidgetId(it) }
       host.startListening()
       syncMusicConnection()

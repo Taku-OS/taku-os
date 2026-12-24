@@ -269,6 +269,10 @@ def verify_signatures(archive, names, config, expected_platform_sha256=None):
             if presigned.setdefault(module, fingerprint) != fingerprint:
                 raise CoreViolation('Presigned module copies are signed by different keys: ' + module)
     fingerprints = set(platform.values())
+    for entry in apks.get('TakuAcpHost', ()):
+        der = apk_signer_certificate(archive.read(entry))
+        if not der or hashlib.sha256(der).hexdigest() in fingerprints:
+            raise CoreViolation('ACP host must be signed separately from the platform')
     if len(fingerprints) > 1:
         raise CoreViolation('Core platform modules are signed by different keys: ' + json.dumps(platform, sort_keys=True))
     if expected_platform_sha256 and fingerprints and fingerprints != {expected_platform_sha256}:
@@ -397,7 +401,24 @@ def verify_archive(archive, config=None, expected_platform_sha256=None, root=ROO
     for suffix in config['requiredSuffixes']:
         if not any(n.endswith(suffix) for n in installed_names):
             raise CoreViolation('Missing Taku integration: ' + suffix)
-    for entry in config['requiredEntries']:
+    pins = 'SYSTEM_EXT/etc/taku-acp/downloads.txt'
+    acp = 'onDemandAcp' if pins in names else 'preinstalledAcp'
+    if pins in names:
+        if set(config['preinstalledAcp']) & names:
+            raise CoreViolation('Duplicate preinstalled ACP payload')
+        rows = archive.read(pins).decode().splitlines()
+        if len(rows) != 3 or [row.split(' ')[0] for row in rows] != ['node', 'modules.tar.gz', 'claude']:
+            raise CoreViolation('Incomplete ACP download pins')
+        for row in rows:
+            if not re.fullmatch(r'[^ ]+ [a-f0-9]{64} [1-9][0-9]* https://[^ ]+', row):
+                raise CoreViolation('Invalid ACP download pin')
+            name, digest, size, address = row.split()
+            if int(size) > 1024**3 or (not address.startswith('https://downloads.claude.ai/') if name == 'claude'
+                                      else address != f'https://nightly.taku.ai/runtimes/sha256/{digest}/{name}'):
+                raise CoreViolation('Untrusted ACP download pin')
+        if rows[1].split()[1] != archive.read('SYSTEM_EXT/etc/taku-acp/modules.sha256').decode().strip():
+            raise CoreViolation('ACP archive digest mismatch')
+    for entry in config['requiredEntries'] + config[acp]:
         if entry not in names:
             raise CoreViolation('Missing Taku integration: ' + entry)
     if tryon_preinstall:

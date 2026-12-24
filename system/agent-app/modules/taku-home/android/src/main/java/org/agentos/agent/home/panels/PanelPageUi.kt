@@ -102,11 +102,12 @@ private fun PanelTitle(title: String) {
  * contract. It names the update instead of pretending the user has no panels.
  */
 @Composable
-fun PanelsUpdateRequiredPage(top: Dp, bottom: Dp, modifier: Modifier = Modifier) {
+fun PanelsUpdateRequiredPage(top: Dp, bottom: Dp, error: String?, modifier: Modifier = Modifier) {
   Column(modifier.fillMaxSize().padding(top = top)) {
     PanelTitle("Panels")
     BasicText(
-      "This build and the installed TakuOS Assistant use different panel versions. Update TakuOS to see your pinned panels.",
+      if (error == PanelDirectoryPages.UPDATE_REQUIRED) "This Assistant does not support this version of pinned panels."
+      else "Could not refresh pinned panels ($error). Return Home to try again.",
       style = TakuTheme.type.bodyMd.copy(color = TakuTheme.colors.textSecondary),
       modifier = Modifier.padding(horizontal = TakuSpacing.gutter).padding(bottom = bottom),
     )

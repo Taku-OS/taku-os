@@ -57,3 +57,6 @@ evidence/**/*.jsonl
 
 /system/localapp-installer/prebuilt/
 /system/web-preview/assets/three.*.min.js
+
+# Written at build time from the Feed catalog (scripts/export-feed-contract.ts).
+/system/agent-app/modules/taku-home/android/src/main/assets/feed/contract/

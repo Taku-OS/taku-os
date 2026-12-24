@@ -73,7 +73,8 @@ export function ConnectorsScreen({gateway = connectorGateway, authorizing = '', 
   }, [searching]);
   if (!fonts && !fontError) return <View style={styles.root}/>;
   const back = () => { if (router.canGoBack()) router.back(); else router.replace({pathname: '/', params: {sidebar: '1'}}); };
-  const openAccount = () => router.push('/system-ai');
+  // Straight to the Taku account's sign-in; a completed sign-in comes back here.
+  const openAccount = () => router.push({pathname: '/system-ai', params: {section: 'taku', from: 'connectors'}});
   /** Connect and Authorize: start (or resume) the sign-in and open its page in the browser. */
   const connect = async (app: ConnectorApp) => {
     if (busyId) return;

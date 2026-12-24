@@ -1,0 +1,779 @@
+package org.agentos.agent.home
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.runTest
+import org.agentos.agent.home.cards.AuthorRoute
+import org.agentos.agent.home.cards.CardModel
+import org.agentos.agent.home.cards.WebAuthor
+import org.agentos.agent.home.feed.*
+import org.agentos.agent.home.ui.cards.*
+import org.agentos.agent.home.ui.cards.CardAction
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+/** Real FeedStore. Substitute only the gateway, preview and network calls. */
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], manifest = Config.NONE)
+class WebCardsTest {
+  private lateinit var store: FeedStore
+  private lateinit var repo: FeedRepository
+  private lateinit var web: WebCards
+  private var sources = JSONArray()
+  private val doc = """{"format":"taku-web-1","title":"Count","initial":{"n":0},
+    "actions":{"add":{"label":"Add","capability":"script"}},"needs":{},"unmet":[],
+    "html":"<button name=add>Add</button>","css":"button{height:50px}"}"""
+  private val logic = """{"script":"export default function attach(taku){taku.actions.on('add',()=>{})}","unmet":[]}"""
+
+  @Before fun start() {
+    val context = RuntimeEnvironment.getApplication()
+    store = FeedStore(context)
+    repo = FeedRepository(context,emptyList(),reviewDocument = {
+      if (it.has("read")) return@FeedRepository page(it.getString("read"))
+      if (it.optString("script") == "broken") throw FeedException("INVALID_CARD","操作没有连接")
+      if (it.optString("html").startsWith("part ")) throw FeedException("INVALID_CARD","组件 a/b："+it.getString("html").split(" ")[1],fault="component")
+      if (it.optString("html").startsWith("bad")) throw FeedException("INVALID_CARD","内容超出卡片宽度",fault="width")
+      if (it.optString("html") == "tall" && it.optString("size") == "medium") throw FeedException("CARD_OVERFLOW","内容超出 medium 卡片高度")
+      if (it.optBoolean("look")) return@FeedRepository JSONObject().put("picture",it.optString("css")+it.getString("html").replace(Regex("<img[^>]*>"),"")+it.optString("script").contains("draws"))
+      JSONObject().put("text",it.getString("html")).put("targets",JSONArray()).put("reused",it.has("reuseTargets"))
+    },loadSources = { sources })
+    web = repo.web
+    mode(true)
+  }
+
+  /** What the renderer answers for the plain files of this test. Its own reading is tested in WebAdmissionTest. */
+  private fun page(reply: String): JSONObject {
+    fun part(open: String, close: String) = reply.substringAfter(open,"").substringBefore(close,"")
+    val main = "<main"+part("<main","</main>")
+    fun all(what: String) = JSONArray(Regex(what).findAll(main).map { it.groupValues[1] }.toList())
+    return JSONObject().put("ok",true).put("whole","</main>" in reply && "json\">" in reply).put("html",main.substringAfter('>')).put("css",part("<style>","</style>"))
+      .put("size",part("data-size=\"","\"")).put("rest",part("json\">","</script>")).put("controls",all("<(button|input)")).put("names",all("name=\"?(\\w+)"))
+  }
+
+  private fun mode(enabled: Boolean) = web.call("feed/webMode",JSONObject().put("enabled",enabled))
+  @After fun end() { store.close() }
+
+  /** Sample data answers any argument. The source on the phone does not, so its schema decides here, for every kind of field it can publish. */
+  @Test fun argumentsTheSourceWouldRefuseAreRefusedWithWhatItAccepts() {
+    fun source(id: String, fields: String, vararg required: String) = JSONObject().put("id",id).put("modes",JSONArray(listOf("snapshot","live")))
+      .put("examples",JSONArray("[1]")).put("argsSchema",JSONObject().put("type","object").put("properties",JSONObject(fields)).put("required",JSONArray(required.toList())).put("additionalProperties",false))
+    sources = JSONArray().put(source("none","{}"))
+      .put(source("place","""{"at":{"type":"string","minLength":1,"maxLength":9,"pattern":"^[0-9]+,[0-9]+$","description":"latitude,longitude"},"window":{"const":"today"},"n":{"type":"integer","minimum":1,"description":"N"}}""","at"))
+    fun refusal(id: String, args: Any?): FeedException? = runCatching<Unit> {
+      web.call("feed/review",JSONObject().put("card",JSONObject(doc).put("needs",JSONObject().put("x",JSONObject().put("source",id).put("args",args)))))
+    }.exceptionOrNull()?.let { it as? FeedException ?: throw it }
+    for (args in listOf("""{"at":"25,121"}""","""{"at":"25,121","window":"today","n":1}""")) assertNull(args,refusal("place",JSONObject(args)))
+    assertNull(refusal("none",null))
+    for ((args,field) in listOf("{}" to "at","""{"at":"current"}""" to "at","""{"at":25}""" to "at","""{"at":"12345,67890"}""" to "at",
+      """{"at":"25,121","window":"week"}""" to "window","""{"at":"25,121","n":0}""" to "n","""{"at":"25,121","city":"Paris"}""" to "city")) {
+      val error = refusal("place",JSONObject(args))
+      assertEquals(args,"INVALID_CARD",error?.code)
+      assertEquals("数据源 place 的参数不对：$field",error?.message)
+      assertTrue(error!!.expected!!.contains("latitude,longitude"))
+    }
+    assertEquals("数据源 place 的参数不对：args",refusal("place","25,121")?.message)
+    assertTrue(refusal("none",JSONObject().put("at","x"))!!.expected!!.contains("no arguments"))
+  }
+
+  /** Names for display are Home's to use. They would only make every prompt longer. */
+  @Test fun anAuthorIsNotSentWhatIsOnlyForDisplay() {
+    sources = JSONArray().put(JSONObject("""{"id":"music","title":"Music","label":"Shown","provider":"P","examples":[1,2],
+      "argsSchema":{"type":"object","properties":{},"required":[],"additionalProperties":false},
+      "valueSchema":{"type":"object","title":"正在播放","properties":{"title":{"type":"string","title":"歌名","description":"As found"},
+        "list":{"type":"array","items":{"type":"object","properties":{"state":{"type":"number","title":"状态","oneOf":[{"const":3,"title":"播放中"}]}}}}},"required":["title"]}}"""))
+    val said = JSONObject(web.sources().lines().last())
+    assertEquals(setOf("id","title","argsSchema","valueSchema","examples"),said.keys().asSequence().toSet())
+    assertEquals("""{"type":"object","properties":{"title":{"type":"string","description":"As found"},"list":{"type":"array","items":{"type":"object","properties":{"state":{"type":"number"}}}}},"required":["title"]}""".let { JSONObject(it).toString() },said.getJSONObject("valueSchema").toString())
+    for (word in listOf("歌名","播放中","正在播放","Shown","additionalProperties")) assertFalse(word,web.sources().contains(word))
+  }
+
+  /** The two roles have the same last resort. */
+  @Test fun anotherLayoutAuthorIsAskedOnceAfterTheFirstRanOutOfRounds() = runTest {
+    for ((spent,expected) in listOf(0L to 1,WebAuthor.JOB_MS-WebAuthor.RESORT_MS+1 to 0)) {
+      val inputs = mutableListOf<String>()
+      val resort = mutableListOf<String>()
+      val first = CardModel { _,input -> inputs += input
+        if (inputs.size == 4) org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(spent))
+        JSONObject(doc).put("html","bad").put("title","FROM-A").toString() }
+      val second = CardModel { _,input -> resort += input; doc }
+      val id = WebAuthor(web,{ first },{ listOf(CardModel { _,_ -> logic }) },backgroundScope,{ listOf("a" to first,"b" to second) }) { _,_ -> }
+        .request("counter",null,CardPlacement.PAGE).getString("id")
+      testScheduler.runCurrent()
+      assertEquals(1+WebAuthor.REPAIRS,inputs.size)
+      assertEquals(expected,resort.size)
+      val request = feed(id).let { it.optJSONObject("request") ?: it }
+      assertEquals("内容超出卡片宽度",request.getJSONArray("modelCalls").getJSONObject(0).getString("rejectionReason"))
+      if (expected == 0) { assertNull(web.get(id)); continue }
+      // It starts from the request: what the other one wrote is not its own to repair.
+      assertEquals("counter",resort.single())
+      assertEquals("b",request.getString("winner"))
+      assertTrue(request.getBoolean("layoutResort"))
+      assertFalse(web.unattached(web.get(id)!!))
+    }
+  }
+
+  @Test fun aCorrectionRefusedForTheSamePartFreesTheNextOneFromIt() = runTest {
+    fun run(replies: List<JSONObject>): List<String> {
+      val inputs = mutableListOf<String>()
+      WebAuthor(web,{ CardModel { _,input -> inputs += input; replies[minOf(inputs.size,replies.size)-1].toString() } },
+        { listOf(CardModel { _,_ -> logic }) },backgroundScope) { _,_ -> }.request("counter",null,CardPlacement.PAGE)
+      testScheduler.runCurrent()
+      return inputs
+    }
+    fun part(fault: String) = JSONObject(doc).put("html","part $fault <button type=\"button\" name=\"add\">x</button>")
+    // Another fault each time, always in the same part. What it had is no longer asked for, nor what replaces it refused.
+    val other = JSONObject(doc).put("html","<p>plain</p>").put("actions",JSONObject())
+    val inputs = run(listOf(part("one"),part("two"),other))
+    assertEquals(3,inputs.size)
+    assertTrue(inputs[1].contains("keep every control") && inputs[1].contains("Latest rejected file: "))
+    assertTrue(inputs[2],inputs[2].contains("Leave the approach") && inputs[2].contains("Rejection 2: 组件 a/b：two"))
+    assertFalse(inputs[2].contains("Latest rejected file: ") || inputs[2].contains("keep every control"))
+    // Faults in different parts are progress, and are corrected as before.
+    val moving = run(listOf(part("one"),JSONObject(doc).put("html","bad"),part("two"),part("three")))
+    assertTrue(moving.none { it.contains("Leave the approach") })
+    assertEquals(1+WebAuthor.REPAIRS,moving.size)
+  }
+
+  /** The words of a request in the place of a card pass for a card. */
+  @Test fun theRequestIsNeverShownAsACard() = runTest {
+    val asked = "做一个加一计数器"
+    val gate = CompletableDeferred<Unit>()
+    val bad = Streaming(listOf(streamed.replace("<button name=add>","bad <button name=add>")),gate)
+    val id = WebAuthor(web,{ bad },{ emptyList() },backgroundScope) { _,_ -> }.request(asked,null,CardPlacement.FEED).getString("id")
+    testScheduler.runCurrent()
+    val words = CardWords.zh
+    assertEquals(CardAbsence(words.writing,null,emptyList()),CardStatus.absence(shown(id),words))
+    web.sized(id,"small")
+    assertEquals(CardSpan.THIRD,repo.live(id)!!.shown.span)
+    gate.complete(Unit)
+    testScheduler.runCurrent()
+    val absence = CardStatus.absence(shown(id),words)
+    assertEquals(words.notWritten,absence.title)
+    assertEquals("试了几次，写出的内容都没有通过检查",absence.reason)
+    assertEquals(listOf(CardAction.Remove,CardAction.Retry),absence.actions)
+    assertEquals("a refusal has room for its words and buttons",CardSpan.FULL,repo.live(id)!!.shown.span)
+    // Not after half a minute either: it stands until somebody retries or removes it.
+    assertEquals(absence,CardStatus.absence(repo.state.value.live[id],words))
+    repo.remove(id,FeedOrigin.AGENT)
+    assertNull(shown(id))
+  }
+
+  @Test fun aTileTooSmallForItsContentIsPublishedLargeWithoutAnotherModelCall() = runTest {
+    var calls = 0
+    val layout = JSONObject(doc).put("html","tall").put("size","medium").put("actions",JSONObject()).apply { remove("unmet") }
+    val reply = JSONObject().put("type","json_object").put("value",layout).toString()
+    val author = WebAuthor(web,{ CardModel { _,_ -> calls++; reply } },{ emptyList() },backgroundScope) { _,_ -> }
+    val id = author.request("list",null,CardPlacement.FEED).getString("id")
+    testScheduler.runCurrent()
+    assertEquals("large",web.get(id)!!.getJSONObject("card").getString("size"))
+    assertEquals(1,calls)
+  }
+
+  @Test fun sizeDecidesTheRowTheRoomAndWhatHomeMayAdd() {
+    fun sized(size: String) = JSONObject(doc).put("size",size)
+    fun write(size: String) = web.call("feed/write",JSONObject().put("card",sized(size)),create=true).getString("id")
+    val spans = listOf("large","medium","small").map { size ->
+      LiveCard.web(web.get(write(size))!!).ready!!.card.span
+    }
+    assertEquals(listOf(CardSpan.FULL,CardSpan.HALF,CardSpan.THIRD),spans)
+    assertEquals(CardSize.LARGE,CardSize.of(JSONObject()))
+    assertThrows(FeedException::class.java) { WebCards.validate(sized("full")) }
+    val open = JSONObject().put("capability","open-url").put("label","Open").put("args",JSONObject().put("url","https://example.com"))
+    WebCards.validate(sized("medium").put("actions",JSONObject().put("a",open)))
+    assertThrows(FeedException::class.java) { WebCards.validate(sized("small").put("actions",JSONObject().put("a",open))) }
+    assertThrows(FeedException::class.java) { WebCards.validate(sized("medium").put("actions",JSONObject().put("a",open).put("b",open))) }
+  }
+
+  @Test fun theAuthorHearsOfComponentsOnlyWhenTheRendererShipsThem() {
+    assertEquals("",WebAuthor.components(JSONArray()))
+    val entry = JSONObject("""{"id":"a/b","name":"A: B","size":"large","width":380,"height":219,"fields":{"used":{"type":"string","form":"99"}}}""")
+    val text = WebAuthor.components(JSONArray().put(entry))
+    assertTrue(text,text.lines().last().let { JSONObject(it) }.let { it.getString("type") == "a/b" && it.getJSONObject("fields").has("used") })
+    val html = "<taku-component type='a/b'></taku-component>"
+    assertTrue(WebCards.ownsPadding(JSONObject(doc).put("size","large").put("html",html)))
+    assertFalse(WebCards.ownsPadding(JSONObject(doc).put("size","large")))
+  }
+
+  /** The library's own case for its rule (mobileRows.test.ts): every combination of tiles, each of them first, across a full card. */
+  @Test fun everyCombinationOfTilesFillsItsRows() {
+    fun card(name: String, size: String) = LiveCard.web(web.get(web.call("feed/write",
+      JSONObject().put("card",JSONObject(doc).put("title",name).put("size",size)),create=true).getString("id"))!!).ready!!.card
+    val full = card("full","large")
+    val tiles = List(5) { card("s$it","small") }.zip(List(5) { card("m$it","medium") }).flatMap { it.toList() }
+    for (mask in 1 until (1 shl tiles.size)) {
+      val visible = tiles.filterIndexed { i,_ -> mask and (1 shl i) != 0 }
+      for (first in visible) {
+        val input = listOf(first,full)+visible.filter { it !== first }
+        val rows = org.agentos.agent.home.ui.rows(input)
+        assertEquals(first.id,rows[0].cards[0].id)
+        assertEquals(input.map { it.id }.sorted(),rows.flatMap { it.cards }.map { it.id }.sorted())
+        for (row in rows) {
+          assertEquals(row.places,row.cards.size)
+          assertEquals(1,row.cards.map { it.span }.distinct().size)
+        }
+        for (shown in rows.flatMap { it.cards }) {
+          val own = input.single { it.id == shown.id }.json.getJSONObject("document")
+          val drawn = shown.json.getJSONObject("document")
+          for (key in own.keys()) if (key != "size") assertEquals(own.get(key).toString(),drawn.get(key).toString())
+        }
+      }
+    }
+  }
+
+  @Test fun aCardWithOneFixedDesignIsNeverStretchedToFillARow() {
+    val tile = JSONObject(doc).put("size","medium").put("actions",JSONObject()).put("html","<taku-component type='a/b'></taku-component>")
+    val card = LiveCard.web(JSONObject().put("id","live.x").put("revision","r").put("placement","feed").put("created",1).put("card",tile)).ready!!.card
+    val row = org.agentos.agent.home.ui.rows(listOf(card)).single()
+    assertEquals(2 to 1,row.places to row.cards.size)
+    assertSame(card,row.cards[0])
+  }
+
+  @Test fun behaviorIsRepairedByItsAuthorWithEveryRefusalSoFar() = runTest {
+    val inputs = mutableListOf<String>()
+    val replies = listOf("""{"script":"broken"}""","not json",logic)
+    val author = WebAuthor(web,{ CardModel { _,_ -> doc } },{ listOf(CardModel { _,input -> inputs += input; replies[inputs.size-1] },
+      CardModel { _,_ -> error("the last resort is not needed") }) },backgroundScope) { _,_ -> }
+    val id = author.request("counter",null,CardPlacement.PAGE).getString("id")
+    testScheduler.runCurrent()
+    assertEquals(3,inputs.size)
+    assertFalse(inputs[0].contains("Rejection"))
+    assertTrue(inputs[1].contains("Rejection 1: 操作没有连接") && inputs[1].contains("\"script\":\"broken\""))
+    assertTrue(inputs[2].contains("Rejection 1: 操作没有连接") && inputs[2].contains("Rejection 2: 回复不是有效的操作模块") && inputs[2].contains("not json"))
+    assertEquals(JSONObject(logic).getString("script"),web.get(id)!!.getJSONObject("card").getString("script"))
+  }
+
+  @Test fun unmetCannotBecomeReadyOnMount() {
+    val file = JSONObject(doc).put("unmet",JSONArray().put(JSONObject().put("reason","缺少来源")))
+    val card = web.call("feed/write",JSONObject().put("card",file))
+    val id = card.getString("id")
+    web.record(id,card.getString("revision"),"status",JSONObject().put("phase","ready"))
+    assertEquals("blocked",web.get(id)!!.getJSONObject("status").getString("phase"))
+  }
+
+  @Test fun repairReadsEveryRejectionThenStopsWithoutPublishing() = runTest {
+    val inputs = mutableListOf<String>()
+    val replies = listOf(JSONObject(doc).put("html","bad").toString(),"{",JSONObject(doc).put("format","x").toString(),JSONObject(doc).put("html","bad").toString())
+    val author = WebAuthor(web,{ CardModel { _,input -> inputs.add(input); replies[inputs.size-1] } },{emptyList()},backgroundScope) { _,_ -> }
+    val id = author.request("counter",null,CardPlacement.PAGE).getString("id")
+    testScheduler.runCurrent()
+    assertEquals(1+WebAuthor.REPAIRS,inputs.size)
+    assertEquals("counter",inputs[0])
+    val last = inputs.last()
+    assertTrue(last,last.startsWith("counter\n"))
+    for (part in listOf("Rejection 1: 内容超出卡片宽度","Rejection 2: 回复不是有效的 JSON 对象","Rejection 3: format 不正确","Expected: format is"))
+      assertTrue(part,last.contains(part))
+    assertFalse(last.contains("Rejection 4"))
+    assertTrue(last.contains("Latest rejected file: ") && last.contains("\"format\":\"x\""))
+    assertNull(web.get(id))
+    assertEquals("failed",web.call("feed/get",JSONObject().put("id",id)).getString("status"))
+  }
+
+  @Test fun aRepairThatDropsAControlIsSentBackAndIfItPersistsTheCardSaysSo() = runTest {
+    val whole = JSONObject(doc).put("html","bad <button type=\"button\" name=\"add\">x</button>")
+    val bare = JSONObject(doc).put("html","<p>plain</p>").put("actions",JSONObject())
+    fun run(replies: List<JSONObject>): Pair<List<String>,JSONObject> {
+      val inputs = mutableListOf<String>()
+      val author = WebAuthor(web,{ CardModel { _,input -> inputs += input; replies[minOf(inputs.size,replies.size)-1].toString() } },
+        { listOf(CardModel { _,_ -> logic }) },backgroundScope) { _,_ -> }
+      val id = author.request("counter",null,CardPlacement.PAGE).getString("id")
+      testScheduler.runCurrent()
+      return inputs to web.get(id)!!.getJSONObject("card")
+    }
+    val (inputs,kept) = run(listOf(whole,bare,JSONObject(doc)))
+    assertEquals(3,inputs.size)
+    assertTrue(inputs.last(),inputs.last().contains("修正时去掉了：button、action script"))
+    assertEquals(0,kept.getJSONArray("unmet").length())
+    val (all,said) = run(listOf(whole,bare))
+    assertEquals(1+WebAuthor.REPAIRS,all.size)
+    assertTrue(said.getJSONArray("unmet").getJSONObject(0).getString("reason").contains("button"))
+    val honest = JSONObject(bare.toString()).put("unmet",JSONArray().put(JSONObject().put("request","x").put("reason","y")))
+    assertEquals(2,run(listOf(whole,honest)).first.size)
+  }
+
+  @Test fun aNewCardIsShownBeingWrittenUntilItIsThereOrSaysWhyNot() = runTest {
+    for (html in listOf("<p>ok</p>","bad")) {
+      val model = CardModel { _,_ -> kotlinx.coroutines.delay(10); JSONObject(doc).put("html",html).put("actions",JSONObject()).toString() }
+      val id = WebAuthor(web,{model},{emptyList()},backgroundScope) { _,_ -> }.request("list",null,CardPlacement.FEED).getString("id")
+      testScheduler.runCurrent()
+      assertEquals(true,repo.live(id)?.writing)
+      assertNull(web.get(id))
+      testScheduler.advanceTimeBy(100)
+      testScheduler.runCurrent()
+      assertEquals(false,repo.live(id)?.writing)
+      if (html == "bad") assertEquals("试了几次，写出的内容都没有通过检查",repo.live(id)?.failure) else assertNotNull(web.get(id))
+    }
+  }
+
+  @Test fun correctionAndAttachmentKeepPrivateStateOutOfThePrompt() = runTest {
+    val gate = CompletableDeferred<Unit>()
+    val prompts = mutableListOf<String>()
+    val author = WebAuthor(web,{
+      CardModel { _,input ->
+        prompts += input
+        if (prompts.size == 1) JSONObject(doc).put("html","bad").toString() else doc
+      }
+    },{ listOf(CardModel { _,input -> gate.await(); prompts += input; logic }) },backgroundScope) { _,_ -> }
+    val request = author.request("counter",null,CardPlacement.FEED)
+    val id = request.getString("id")
+    testScheduler.runCurrent()
+    val rev = web.get(id)!!.getString("revision")
+    assertTrue(prompts.last().contains("内容超出卡片宽度"))
+    web.state(id,rev,JSONObject().put("note","private text"))
+    gate.complete(Unit)
+    testScheduler.runCurrent()
+    assertTrue(prompts.none { it.contains("private text") })
+    assertEquals("private text",web.get(id)!!.getJSONObject("state").getString("note"))
+    assertTrue(web.get(id)!!.getJSONObject("card").has("script"))
+    fun status() = web.call("feed/get",JSONObject().put("id",id)).getJSONObject("request").getString("status")
+    assertEquals("submitted",status())
+    web.record(id,rev,"status",JSONObject().put("phase","ready").put("message","可用"))
+    assertEquals("applied",status())
+    val timing = web.call("feed/get",JSONObject().put("id",id)).getJSONObject("request")
+    assertTrue(timing.getLong("firstContentMs") <= timing.getLong("readyMs"))
+    assertTrue(timing.has("mountedMs"))
+  }
+
+  @Test fun appearanceEditKeepsAttachedCodeStateAndDeadline() = runTest {
+    val attached = JSONObject(doc).put("script",JSONObject(logic).getString("script"))
+    val first = web.call("feed/write",JSONObject().put("card",attached))
+    val id = first.getString("id")
+    val rev = first.getString("revision")
+    web.timer(id,rev,"finish",12345)
+    web.state(id,rev,JSONObject().put("n",7))
+    val update = JSONObject(doc).put("css","button{height:80px}")
+    var heavyCalls = 0
+    val author = WebAuthor(web,{ CardModel { _,input -> assertFalse(input.contains("export default")); update.toString() } },{ heavyCalls++; emptyList() },backgroundScope) { _,_ -> }
+    author.request("larger",id,null)
+    testScheduler.runCurrent()
+    val row = web.get(id)!!
+    assertNotEquals(rev,row.getString("revision"))
+    assertEquals(0,heavyCalls)
+    assertEquals(7,row.getJSONObject("state").getInt("n"))
+    assertEquals(12345,row.getJSONObject("deadlines").getInt("finish"))
+    assertEquals(attached.getString("script"),row.getJSONObject("card").getString("script"))
+    assertFalse(web.canReuseBehavior(row,update.put("needs",JSONObject().put("n",true))))
+  }
+
+  /** Applied is said only of a change that can be seen. What a card does may change without one. */
+  @Test fun aReceiptSaysAppliedOnlyWhenTheCardLooksDifferent() = runTest {
+    val first = web.call("feed/write",JSONObject().put("card",JSONObject(doc).put("script",JSONObject(logic).getString("script"))))
+    val id = first.getString("id")
+    fun now() = web.get(id)!!.getString("revision")
+    suspend fun edit(file: JSONObject, behavior: String = logic): Pair<JSONObject,Int> {
+      var calls = 0
+      WebAuthor(web,{ CardModel { _,_ -> calls++; file.toString() } },{ listOf(CardModel { _,_ -> behavior }) },backgroundScope) { _,_ -> }.request("edit",id,null)
+      testScheduler.runCurrent()
+      web.record(id,now(),"status",JSONObject().put("phase","ready").put("message","可用"))
+      return web.call("feed/get",JSONObject().put("id",id)).getJSONObject("request") to calls
+    }
+    val gradient = JSONObject(doc).put("css","main{background:linear-gradient(red,blue)}")
+    assertEquals("applied",edit(gradient).first.getString("status"))
+    // A photo from the network is never loaded. Saying so ends the job, and the card stays as it is.
+    val before = now()
+    val photo = JSONObject(gradient.toString()).put("html","<img src=x><button name=add>Add</button>").put("unmet",JSONArray("""[{"request":"星空照片","reason":"没有图片"}]"""))
+    val (receipt,calls) = edit(photo)
+    assertEquals("unchanged",receipt.getString("status"))
+    assertTrue(receipt.getString("reason").contains("星空照片"))
+    assertEquals(1,calls)
+    assertEquals(before,now())
+    // Another action behind the same picture.
+    val action = JSONObject(gradient.toString()).put("actions",JSONObject("""{"add":{"label":"Add","capability":"script","args":{"by":2}}}"""))
+    val other = edit(action).first
+    assertEquals("unchanged",other.getString("status"))
+    assertTrue(other.getString("reason"),other.getString("reason").startsWith("卡片的功能已更改，外观没有变化"))
+    assertNotEquals(before,now())
+    // What the new behavior draws counts too, though the layout alone looked the same.
+    val drawn = edit(JSONObject(action.toString()).put("actions",JSONObject(doc).getJSONObject("actions")),"""{"script":"export default function attach(taku){taku.actions.on('add',()=>{}) /* draws */}","unmet":[]}""").first
+    assertEquals("applied",drawn.getString("status"))
+  }
+
+  @Test fun fallbackInvalidatesInFlightWorkEvenAfterReenable() = runTest {
+    val gate = CompletableDeferred<Unit>()
+    val author = WebAuthor(web,{ CardModel { _,_ -> gate.await(); doc } },{ emptyList() },backgroundScope) { _,_ -> }
+    val id = author.request("counter",null,CardPlacement.FEED).getString("id")
+    testScheduler.runCurrent()
+    mode(false)
+    mode(true)
+    gate.complete(Unit)
+    testScheduler.runCurrent()
+    assertNull(web.get(id))
+  }
+
+  @Test fun stateRevisionAndDuplicateReplaySurviveMovement() {
+    val created = web.call("feed/write",JSONObject().put("card",JSONObject(doc)))
+    val id = created.getString("id")
+    val rev = created.getString("revision")
+    val action = JSONObject().put("id",id).put("requestId","v1").put("actionId","add")
+    web.action(id,action,rev)
+    val repo = FeedRepository(RuntimeEnvironment.getApplication(),emptyList())
+    web = repo.web
+    val placed = repo.livePlace(id,CardPlacement.FEED,FeedOrigin.AGENT)
+    val next = placed.getString("revision")
+    assertEquals("v1",web.next(id,next)!!.getString("eventId"))
+    assertNull(web.next(id,next,"v1"))
+    assertEquals("completed",web.action(id,action,next).getString("status"))
+    web.state(id,next,JSONObject().put("n",1),0)
+    assertEquals("CONFLICT",assertThrows(FeedException::class.java) {
+      web.state(id,next,JSONObject().put("n",2),0)
+    }.code)
+    assertEquals("CONFLICT",assertThrows(FeedException::class.java) { web.action(id,action,rev) }.code)
+    assertEquals(1,web.state(id,next).getJSONObject("values").getInt("n"))
+    val restored = repo.liveUndo(id,FeedOrigin.AGENT).getString("revision")
+    assertNull(web.next(id,restored))
+    assertEquals(1,web.state(id,restored).getJSONObject("values").getInt("n"))
+    assertEquals("completed",web.action(id,action,restored).getString("status"))
+    repo.remove(id,FeedOrigin.GUI)
+    assertTrue(repo.isRemoved(id))
+    repo.liveUndo(id,FeedOrigin.AGENT)
+    assertFalse(repo.isRemoved(id))
+  }
+
+  @Test fun feedSelectionExpiresWhenSurfaceLeavesAndIsScopedToVisibleRevision() {
+    fun make() = web.call("feed/write",JSONObject().put("card",JSONObject(doc)).put("placement","feed"))
+    val first = make()
+    val other = make()
+    val id = first.getString("id")
+    val p = JSONObject().put("id",id)
+    assertTrue(web.visibleFeed().isEmpty())
+    assertEquals("NOT_VISIBLE",assertThrows(FeedException::class.java) { web.call("feed/select",p) }.code)
+    web.mount(id,first.getString("revision")) {}.use {
+      assertEquals(id,web.visibleFeed().single())
+      web.mount(other.getString("id"),other.getString("revision")) {}.use {
+        assertNull(web.visibleFeed().singleOrNull())
+        web.call("feed/select",p)
+        assertEquals(id,web.selectedFeed())
+        assertTrue(web.call("feed/get",p).getBoolean("selected"))
+      }
+    }
+    assertNull(web.selectedFeed())
+    assertFalse(web.call("feed/get",p).getBoolean("visibleFeed"))
+  }
+
+  @Test fun supersededDeadlinesDoNotFireOrConsumeOtherKeys() {
+    val card = web.call("feed/write",JSONObject().put("card",JSONObject(doc)))
+    val id = card.getString("id")
+    val revision = card.getString("revision")
+    web.timer(id,revision,"one",1L)
+    web.call("feed/timer",JSONObject().put("id",id).put("key","two").put("operation","schedule").put("at",2))
+    web.timer(id,revision,"one",3L)
+    assertFalse(web.takeDue(id,revision,"one",1L))
+    assertTrue(web.takeDue(id,revision,"two",2L))
+    assertFalse(web.takeDue(id,revision,"two",2L))
+    web.timer(id,revision,"one",null)
+    assertFalse(web.takeDue(id,revision,"one",3L))
+  }
+
+  @Test fun stateWritesLeaveLiveDocumentAloneAndUnmountEndsReady() {
+    val created = web.call("feed/write",JSONObject().put("card",JSONObject(doc)))
+    assertEquals("submitted",created.getString("status"))
+    val id = created.getString("id")
+    val rev = created.getString("revision")
+    val raw = store.liveCards().single { it.first == id }.second
+    assertFalse(JSONObject(raw).has("state"))
+    val head = store.head()
+    web.record(id,rev,"ledger",JSONObject().put("alias","read"))
+    assertEquals(head,store.head())
+    web.timer(id,rev,"test",500)
+    web.action(id,JSONObject().put("actionId","add").put("requestId","queued"))
+    web.state(id,rev,JSONObject().put("input","text"),0)
+    assertEquals(head+3,store.head())
+    assertEquals(raw,store.liveCards().single { it.first == id }.second)
+    assertEquals(1L,store.state(id)!!.second)
+    val mount = web.mount(id,rev) {}
+    web.record(id,rev,"status",JSONObject().put("phase","ready"))
+    mount.close()
+    assertEquals("unmounted",web.get(id)!!.getJSONObject("status").getString("phase"))
+    val restored = FeedRepository(RuntimeEnvironment.getApplication(),emptyList()).web
+    assertFalse(restored.get(id)!!.has("ledger"))
+    assertEquals(500,restored.get(id)!!.getJSONObject("deadlines").getInt("test"))
+    assertEquals("queued",restored.next(id,rev)!!.getString("eventId"))
+    assertEquals("text",restored.state(id,rev).getJSONObject("values").getString("input"))
+  }
+
+  @Test fun oldCombinedRowMigratesOnFirstRuntimeWrite() {
+    val card = web.call("feed/write",JSONObject().put("card",JSONObject(doc)))
+    val id = card.getString("id")
+    val rev = card.getString("revision")
+    val legacy = web.get(id)!!.put("deadlines",JSONObject().put("wake",99)).put("ledger",JSONObject())
+    store.writableDatabase.execSQL("UPDATE live_cards SET json=? WHERE id=?",arrayOf(legacy.toString(),id))
+    store.writableDatabase.execSQL("UPDATE card_states SET runtime=NULL WHERE id=?",arrayOf(id))
+    val reopened = FeedRepository(RuntimeEnvironment.getApplication(),emptyList()).web
+    assertFalse(reopened.get(id)!!.has("ledger"))
+    reopened.state(id,rev,JSONObject().put("n",8))
+    val written = JSONObject(store.liveCards().single { it.first == id }.second)
+    assertFalse(written.has("ledger") || written.has("deadlines"))
+    assertEquals(99,store.runtime(id)!!.getJSONObject("deadlines").getInt("wake"))
+    assertEquals(8,JSONObject(store.state(id)!!.first).getInt("n"))
+  }
+
+  @Test fun webRemovalUsesFeedLeaveAndUndo() {
+    val result = web.call("feed/write",JSONObject().put("card",JSONObject(doc)).put("placement","feed"))
+    val id = result.getString("id")
+    val repo = FeedRepository(RuntimeEnvironment.getApplication(),emptyList())
+    assertEquals("taku-web-1",repo.live(id)?.format)
+    repo.animator = { it == id }
+    assertTrue(repo.remove(id,FeedOrigin.GUI).getBoolean("animated"))
+    assertTrue(id in repo.state.value.leaving)
+    repo.liveUndo(id,FeedOrigin.AGENT)
+    assertFalse(id in repo.state.value.leaving)
+    assertTrue(repo.state.value.cards.any { it.id == id })
+  }
+
+  @Test fun meituanInstalledAndAbsentAndInvalidUrl() {
+    val context = RuntimeEnvironment.getApplication()
+    val pm = org.robolectric.Shadows.shadowOf(context.packageManager)
+    val pkg = "com.sankuai.meituan"
+    val document = JSONObject(doc)
+    val action = document.getJSONObject("actions").getJSONObject("add").put("label","打开美团")
+      .put("capability","open-app").put("args",JSONObject().put("package",pkg))
+    fun checkTarget() = web.call("feed/review",JSONObject().put("card",document)).getJSONArray("unmet")
+    assertEquals(1,checkTarget().length())
+    val intent = android.content.Intent(android.content.Intent.ACTION_MAIN)
+      .addCategory(android.content.Intent.CATEGORY_LAUNCHER).setPackage(pkg)
+    pm.addResolveInfoForIntent(intent,android.content.pm.ResolveInfo().apply {
+      activityInfo = android.content.pm.ActivityInfo().apply {
+        name = "MainActivity"; packageName = pkg; exported = true
+        applicationInfo = android.content.pm.ApplicationInfo().apply { packageName = pkg }
+      }
+    })
+    assertEquals(0,checkTarget().length())
+    action.put("capability","open-url")
+    for (url in listOf("http://example.org","https:///x","https://a@b.example","https://example.org/#x")) {
+      action.put("args",JSONObject().put("url",url))
+      assertEquals(1,checkTarget().length())
+    }
+  }
+
+  @Test fun rejectedEffectsCanRetryTheSameRequest() {
+    val denied = JSONObject(doc)
+    assertThrows(FeedException::class.java) {
+      web.call("feed/write",JSONObject().put("card",JSONObject(doc).apply { getJSONObject("actions").getJSONObject("add").put("capability","pay") }))
+    }
+    denied.getJSONObject("actions").getJSONObject("add").put("capability","open-url").put("args",JSONObject().put("url","http://example.org"))
+    val id = web.call("feed/write",JSONObject().put("card",denied)).getString("id")
+    repeat(2) {
+      val request = JSONObject().put("actionId","add").put("requestId","same")
+      assertEquals("UNAVAILABLE",assertThrows(FeedException::class.java) { web.action(id,request) }.code)
+    }
+  }
+
+  private fun shown(id: String) = repo.state.value.live[id]
+  private fun feed(id: String) = web.call("feed/get",JSONObject().put("id",id))
+  private fun republish() { org.robolectric.shadows.ShadowLooper.idleMainLooper() }
+
+  @Test fun aJobKilledWhileAttachingLeavesACardThatSaysSoAndCanBeRetried() = runTest {
+    val job = kotlinx.coroutines.Job()
+    val scope = kotlinx.coroutines.CoroutineScope(backgroundScope.coroutineContext + job)
+    val prompts = mutableListOf<String>()
+    var answer = CompletableDeferred<String>()
+    fun author(scope: kotlinx.coroutines.CoroutineScope) = WebAuthor(web,{ CardModel { _,_ -> doc } },
+      { listOf(CardModel { _,input -> prompts += input; answer.await() }) },scope) { _,_ -> }
+    val id = author(scope).request("counter",null,CardPlacement.FEED).getString("id")
+    testScheduler.runCurrent()
+    assertEquals(true,shown(id)?.finalizing)
+    assertEquals("attaching",feed(id).getJSONObject("run").getString("step"))
+    job.cancel()
+    testScheduler.runCurrent()
+    fun abandoned() {
+      val status = shown(id)!!
+      assertFalse(status.finalizing || status.writing)
+      assertTrue(status.unattached && status.retry)
+      assertEquals(WebCards.UNATTACHED,status.failure)
+      assertTrue(feed(id).isNull("run") && feed(id).getBoolean("canRetry"))
+    }
+    abandoned()
+    // The view may still report what it last knew. That is not a job.
+    web.record(id,web.get(id)!!.getString("revision"),"status",JSONObject().put("phase",WebCards.WAITING))
+    republish()
+    abandoned()
+    answer = CompletableDeferred(logic)
+    author(backgroundScope).retry(id,FeedOrigin.AGENT)
+    testScheduler.runCurrent()
+    assertTrue(prompts.last().startsWith("counter\n"))
+    assertFalse(web.get(id)!!.getJSONObject("card").isNull("script"))
+    assertFalse(feed(id).getBoolean("canRetry"))
+  }
+
+  @Test fun homeRestartedWhileAttachingDoesNotClaimToAttach() = runTest {
+    val author = WebAuthor(web,{ CardModel { _,_ -> doc } },{ listOf(CardModel { _,_ -> kotlinx.coroutines.awaitCancellation() }) },backgroundScope) { _,_ -> }
+    val id = author.request("counter",null,CardPlacement.FEED).getString("id")
+    testScheduler.runCurrent()
+    val revision = web.get(id)!!.getString("revision")
+    // A new process has the store and nothing else.
+    val again = FeedRepository(RuntimeEnvironment.getApplication(),emptyList(),reviewDocument = { JSONObject().put("targets",JSONArray()) },loadSources = { sources })
+    val status = again.web.status(again.web.get(id)!!)!!
+    assertFalse(status.finalizing || status.writing)
+    assertTrue(status.unattached && status.retry)
+    val prompts = mutableListOf<String>()
+    WebAuthor(again.web,{ CardModel { _,_ -> error("layout is there") } },{ listOf(CardModel { _,input -> prompts += input; logic }) },backgroundScope) { _,_ -> }
+      .retry(id,FeedOrigin.GUI)
+    testScheduler.runCurrent()
+    assertTrue(prompts.single().startsWith("counter\n"))
+    assertEquals(revision,again.web.get(id)!!.getString("revision"))
+    assertFalse(again.web.unattached(again.web.get(id)!!))
+  }
+
+  @Test fun theLastResortIsAskedOnceAndOnlyWhenThereIsTimeForIt() = runTest {
+    for ((spent,expected) in listOf(0L to 1,WebAuthor.JOB_MS-WebAuthor.RESORT_MS+1 to 0)) {
+      var rounds = 0
+      var resort = 0
+      val author = WebAuthor(web,{ CardModel { _,_ -> doc } },{ listOf(
+        CardModel { _,_ -> if (++rounds == 4) org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(spent)); """{"script":"broken"}""" },
+        CardModel { _,input -> resort++; assertTrue(input.contains("Rejection 4")); """{"script":"broken"}""" }) },backgroundScope) { _,_ -> }
+      val id = author.request("counter",null,CardPlacement.FEED).getString("id")
+      testScheduler.runCurrent()
+      assertEquals(1+WebAuthor.REPAIRS,rounds)
+      assertEquals(expected,resort)
+      assertTrue(shown(id)!!.let { it.unattached && it.retry && !it.finalizing })
+      assertEquals("试了几次，写出的操作都没有通过检查",shown(id)!!.failure)
+    }
+  }
+
+  @Test fun aStalledAnswerIsAskedForAgain() = runTest {
+    var calls = 0
+    val stalls = object : CardModel {
+      override val patienceMs = 6_000L
+      override suspend fun write(instructions: String, prompt: String) = if (++calls == 1) kotlinx.coroutines.awaitCancellation() else logic
+    }
+    val id = WebAuthor(web,{ CardModel { _,_ -> doc } },{ listOf(stalls) },backgroundScope) { _,_ -> }
+      .request("counter",null,CardPlacement.FEED).getString("id")
+    testScheduler.advanceTimeBy(6_001)
+    testScheduler.runCurrent()
+    assertEquals(2,calls)
+    assertFalse(web.unattached(web.get(id)!!))
+  }
+
+  @Test fun aJobHasOneDeadlineForLayoutAndBehavior() = runTest {
+    val slow = CardModel { _,_ -> kotlinx.coroutines.delay(15_000); doc }
+    val author = WebAuthor(web,{ slow },{ listOf(CardModel { _,_ -> kotlinx.coroutines.awaitCancellation() }) },backgroundScope) { _,_ -> }
+    val never = WebAuthor(web,{ CardModel { _,_ -> kotlinx.coroutines.awaitCancellation() } },{ emptyList() },backgroundScope) { _,_ -> }
+    val id = author.request("counter",null,CardPlacement.FEED).getString("id")
+    val unwritten = never.request("counter",null,CardPlacement.FEED).getString("id")
+    testScheduler.advanceTimeBy(WebAuthor.JOB_MS-1)
+    assertEquals(true,shown(id)?.finalizing)
+    testScheduler.advanceTimeBy(2)
+    testScheduler.runCurrent()
+    assertTrue(shown(id)!!.failure!!.startsWith("20 秒"))
+    assertTrue(shown(id)!!.unattached)
+    assertEquals("failed",feed(id).getJSONObject("request").getString("status"))
+    assertEquals("20 秒内没有写好，请重试",shown(unwritten)!!.failure)
+    assertTrue(shown(unwritten)!!.let { it.retry && !it.writing })
+  }
+
+  private val streamed = "<style>button{height:50px}</style>\n<main data-size=\"medium\"><button name=add>Add</button></main>\n<script type=\"application/json\">"+
+    """{"format":"taku-web-1","title":"Count","initial":{"n":0},"actions":{"add":{"label":"Add","capability":"script"}},"needs":{},"unmet":[]}</script>"""
+
+  private class Streaming(val pieces: List<String>, val gate: CompletableDeferred<Unit>, val inputs: MutableList<String> = mutableListOf()) : CardModel {
+    override val streams = true
+    override suspend fun write(instructions: String, prompt: String) = error("streams")
+    override suspend fun stream(instructions: String, prompt: String, stats: JSONObject, piece: (String) -> Unit): String {
+      inputs += prompt
+      piece(pieces[0]); gate.await(); pieces.drop(1).forEach(piece)
+      return pieces.joinToString("")
+    }
+  }
+
+  @Test fun aDraftIsShownWhileWrittenAndIsNeverTheCard() = runTest {
+    val gate = CompletableDeferred<Unit>()
+    val author = WebAuthor(web,{ Streaming(listOf(streamed.take(70),streamed.drop(70)),gate) },{ listOf(CardModel { _,_ -> kotlinx.coroutines.awaitCancellation() }) },backgroundScope) { _,_ -> }
+    val id = author.request("counter",null,CardPlacement.FEED).getString("id")
+    testScheduler.runCurrent()
+    assertTrue(shown(id)!!.let { it.preview && it.writing && !it.hasFormal })
+    val row = feed(id)
+    assertFalse(row.has("card"))
+    assertFalse(row.getJSONObject("preview").getBoolean("committed"))
+    assertEquals(streamed.take(70),row.getJSONObject("preview").getString("text"))
+    assertThrows(FeedException::class.java) { web.action(id,JSONObject().put("actionId","add")) }
+    assertTrue(store.liveCards().none { it.first == id })
+    val draft = web.draft(id)!!
+    val seen = draft.text.value
+    assertEquals(streamed.take(70),seen.after(null)!!.getString("text"))
+    assertNull(seen.after(seen))
+    draft.append("x")
+    assertEquals("x",draft.text.value.after(seen)!!.getString("text"))
+    draft.restart()
+    assertNull(draft.text.value.after(seen))
+    draft.append(streamed.take(70))
+    assertEquals(streamed.take(70),draft.text.value.after(seen)!!.getString("text"))
+    gate.complete(Unit)
+    testScheduler.runCurrent()
+    // Admitted: the draft stays in front until the card's own page is there.
+    val card = web.get(id)!!
+    assertEquals("medium",card.getJSONObject("card").getString("size"))
+    assertEquals("button{height:50px}",card.getJSONObject("card").getString("css"))
+    assertTrue(shown(id)!!.let { it.preview && it.finalizing })
+    web.record(id,card.getString("revision"),"status",JSONObject().put("phase",WebCards.WAITING))
+    republish()
+    assertTrue(shown(id)!!.let { !it.preview && it.finalizing })
+  }
+
+  @Test fun aFailedEditLeavesTheCardAndOffersTheSameRequestAgain() = runTest {
+    val old = web.call("feed/write",JSONObject().put("card",JSONObject(doc).put("script","x")).put("placement","feed"))
+    val id = old.getString("id")
+    val gate = CompletableDeferred<Unit>()
+    val bad = Streaming(listOf(streamed.replace("<button name=add>","bad <button name=add>")),gate)
+    val author = WebAuthor(web,{ bad },{ emptyList() },backgroundScope) { _,_ -> }
+    author.request("bigger",id,null)
+    testScheduler.runCurrent()
+    // Presses go to the committed card, whatever is in front of it.
+    assertEquals("queued",web.action(id,JSONObject().put("actionId","add")).getString("status"))
+    gate.complete(Unit)
+    testScheduler.runCurrent()
+    assertEquals(1+WebAuthor.REPAIRS,bad.inputs.size)
+    assertTrue(bad.inputs[1].contains("Latest rejected file: <style>"))
+    val status = shown(id)!!
+    assertTrue(status.retry && !status.preview && !status.unattached && !status.writing)
+    assertEquals("试了几次，写出的内容都没有通过检查",status.failure)
+    assertEquals(old.getString("revision"),web.get(id)!!.getString("revision"))
+    author.retry(id,FeedOrigin.GUI)
+    testScheduler.runCurrent()
+    assertEquals(2*(1+WebAuthor.REPAIRS),bad.inputs.size)
+    assertTrue(bad.inputs.last().startsWith("bigger\n"))
+  }
+
+  @Test fun aRepairSaysWhichRoundItIsAndWhatWasWrong() = runTest {
+    val gate = CompletableDeferred<Unit>()
+    var round = 0
+    val author = WebAuthor(web,{ CardModel { _,_ -> if (round++ == 0) JSONObject(doc).put("html","bad").toString() else { gate.await(); doc } } },
+      { listOf(CardModel { _,_ -> logic }) },backgroundScope) { _,_ -> }
+    val id = author.request("counter",null,CardPlacement.FEED).getString("id")
+    testScheduler.runCurrent()
+    assertEquals("第 1 轮修正：内容超出卡片宽度",shown(id)?.note)
+    repo.remove(id,FeedOrigin.GUI)
+    testScheduler.runCurrent()
+    assertNull(shown(id))
+    gate.complete(Unit)
+    testScheduler.runCurrent()
+    assertNull("a removed card does not come back",web.get(id))
+  }
+
+  @Test fun aStreamedReplyWithoutItsEndIsSentBackInItsOwnForm() = runTest {
+    for (broken in listOf(streamed.substringBefore("<script"),streamed.replace("</main>",""),streamed.replace("\"unmet\":[]}","\"unmet\":["))) {
+      val model = Streaming(listOf(broken),CompletableDeferred(Unit))
+      WebAuthor(web,{ model },{ emptyList() },backgroundScope) { _,_ -> }.request("counter",null,CardPlacement.PAGE)
+      testScheduler.runCurrent()
+      assertEquals(1+WebAuthor.REPAIRS,model.inputs.size)
+      assertTrue(model.inputs[1].contains("Expected: Return the HTML in <main"))
+    }
+  }
+
+  @Test fun oneSettingNamesTheAuthorsOfBothRoles() {
+    val defaults = JSONArray(AuthorRoute.defaults.map { it.json() })
+    assertEquals(AuthorRoute.defaults,AuthorRoute.parse(JSONArray(defaults.toString())))
+    fun with(at: Int, key: String, value: Any?) = JSONArray(defaults.toString()).apply { getJSONObject(at).put(key,value ?: JSONObject.NULL) }
+    assertEquals("a/b",AuthorRoute.parse(with(1,"model","a/b"))[1].model)
+    assertTrue("withdrawn, and one word away",AuthorRoute.defaults.none { it.components } && AuthorRoute.parse(with(0,"components",true))[0].components)
+    assertNull(AuthorRoute.parse(with(0,"patienceMs",null))[0].patienceMs)
+    for (bad in listOf(with(2,"reply","html"),with(2,"components",true),with(0,"reply","text"),with(0,"role","behavior"),with(0,"patienceMs",60_000),with(0,"structured",true),JSONArray()))
+      assertThrows(Exception::class.java) { AuthorRoute.parse(bad) }
+  }
+}

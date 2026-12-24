@@ -237,7 +237,7 @@ internal class BackgroundScreenTasks private constructor(context: Context) : Sur
                     try {
                         val task = File(TaskRuntime.TASKS, job.task)
                         val state = JSONObject(Files.readAllBytes(File(task, "state.json").toPath()).toString(Charsets.UTF_8))
-                        val nativeState = NativeClient.state(job.thread)
+                        val nativeState = AppBudgetApproval.forDisplay(context, job.thread, NativeClient.state(job.thread))
                         var result = ""
                         when (state.optString("state")) {
                             "completed", "failed", "cancelled", "needs_user" -> {

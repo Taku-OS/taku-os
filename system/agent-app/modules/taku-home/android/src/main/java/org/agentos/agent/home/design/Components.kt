@@ -33,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -286,13 +287,20 @@ fun AnchoredMenu(
   leading: List<MenuAction> = emptyList(),
   spanAnchor: Boolean = leading.isNotEmpty(),
   bottomReserve: Dp = 140.dp,
+  /** Further actions on a second row, at the anchor's right edge: what does not fit beside the first. */
+  more: List<MenuAction> = emptyList(),
 ) {
   Layout(modifier = modifier.fillMaxSize(), content = {
-    Row(horizontalArrangement = Arrangement.spacedBy(TakuSpacing.sm), verticalAlignment = Alignment.CenterVertically,
-      modifier = if (spanAnchor) Modifier.width(with(androidx.compose.ui.platform.LocalDensity.current) { anchor.width.toDp() }) else Modifier) {
-      leading.forEachIndexed { i, a -> TakuButton(a.label, a.onClick, Modifier.staggeredAppear(appear, i), a.style, icon = a.icon) }
-      if (spanAnchor) Spacer(Modifier.weight(1f))
-      actions.forEachIndexed { i, a -> TakuButton(a.label, a.onClick, Modifier.staggeredAppear(appear, leading.size + i), a.style, icon = a.icon) }
+    val width = if (spanAnchor) Modifier.width(with(androidx.compose.ui.platform.LocalDensity.current) { anchor.width.toDp() }) else Modifier
+    Column(verticalArrangement = Arrangement.spacedBy(TakuSpacing.sm), horizontalAlignment = Alignment.End) {
+      Row(horizontalArrangement = Arrangement.spacedBy(TakuSpacing.sm), verticalAlignment = Alignment.CenterVertically, modifier = width) {
+        leading.forEachIndexed { i, a -> TakuButton(a.label, a.onClick, Modifier.staggeredAppear(appear, i), a.style, icon = a.icon) }
+        if (spanAnchor) Spacer(Modifier.weight(1f))
+        actions.forEachIndexed { i, a -> TakuButton(a.label, a.onClick, Modifier.staggeredAppear(appear, leading.size + i), a.style, icon = a.icon) }
+      }
+      if (more.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(TakuSpacing.sm, Alignment.End), verticalAlignment = Alignment.CenterVertically, modifier = width) {
+        more.forEachIndexed { i, a -> TakuButton(a.label, a.onClick, Modifier.staggeredAppear(appear, leading.size + actions.size + i), a.style, icon = a.icon) }
+      }
     }
   }) { measurables, constraints ->
     val row = measurables.first().measure(Constraints())
@@ -347,15 +355,25 @@ fun Vinyl(modifier: Modifier = Modifier) {
 
 // ---- Page dots --------------------------------------------------------------------------
 
-/** Launcher page dots: 6 dp Content/200, active 12×6 Main/Foreground, gap 8. */
+/** The pager pages that hold a draft, for every [PageDots] below: the home shell knows them, the dots are drawn elsewhere. */
+val LocalDraftPages = staticCompositionLocalOf<Set<Int>> { emptySet() }
+
+/**
+ * Launcher page dots: 6 dp Content/200, active 12×6 Main/Foreground, gap 8. A page in [rings] holds a draft and is
+ * an outline of the same size instead: not yet set.
+ */
 @Composable
-fun PageDots(count: Int, active: Int, modifier: Modifier = Modifier) {
+fun PageDots(count: Int, active: Int, modifier: Modifier = Modifier, rings: Set<Int> = LocalDraftPages.current) {
   val c = TakuTheme.colors
   Row(horizontalArrangement = Arrangement.spacedBy(TakuSpacing.sm), verticalAlignment = Alignment.CenterVertically, modifier = modifier) {
     repeat(count) { i ->
       val selected = i == active
       val width by animateFloatAsState(if (selected) 12f else 6f, label = "dot")
-      Box(Modifier.width(width.dp).height(6.dp).clip(CircleShape).background(if (selected) c.surfaceInverse else c.fillControl))
+      val hollow by animateFloatAsState(if (i in rings) 1f else 0f, TakuMotion.material(), label = "dot ring")
+      val fill = if (selected) c.surfaceInverse else c.fillControl
+      val line = if (selected) c.surfaceInverse else c.iconFaint
+      Box(Modifier.width(width.dp).height(6.dp).clip(CircleShape).background(fill.copy(alpha = fill.alpha * (1f - hollow)))
+        .then(if (hollow > 0f) Modifier.border(1.5.dp, line.copy(alpha = line.alpha * hollow), CircleShape) else Modifier))
     }
   }
 }

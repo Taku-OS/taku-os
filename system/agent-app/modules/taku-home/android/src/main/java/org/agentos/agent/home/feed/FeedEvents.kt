@@ -12,6 +12,7 @@ enum class FeedOrigin(val wire: String) { GUI("gui"), AGENT("agent") }
 internal enum class FeedOperation(val wire: String) {
   ACTION("action"), PUBLISH("publish"), GENERATE("generate"), REMOVE("remove"), RESTORE("restore"),
   PIN("pin"), UNPIN("unpin"), REORDER_PINS("reorder-pins"), RETRACT("retract"), RESET("reset"),
+  DRAFT("draft"), UNDO("undo"), DISCARD("discard"), FINALIZE("finalize"), PLACE("place"), STATE("state"),
 }
 
 internal data class FeedCursor(val epoch: UUID, val sequence: Long) {
@@ -139,6 +140,8 @@ internal data class AcceptedFeedAction(
   val action: CardAction,
   val values: FeedSelectionValues,
   val cursor: FeedCursor,
+  /** The card's state revision after a local action; null for every other intent. */
+  val stateRevision: Long? = null,
 )
 
 internal class FeedEvent private constructor(private val fields: JSONObject, val legacy: Boolean = false) {
@@ -173,6 +176,8 @@ internal class FeedEvent private constructor(private val fields: JSONObject, val
           if (origin == FeedOrigin.AGENT) phase = "requested"
           Intent.ConfirmDiningShare.ID
         }
+        is Intent.Local -> "local"
+        is Intent.Task -> "task"
         Intent.Dismiss -> "dismiss"
         Intent.None -> "none"
       }

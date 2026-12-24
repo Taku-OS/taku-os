@@ -20,6 +20,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -79,6 +81,8 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
   var menu by mutableStateOf<MenuTarget?>(null)
     private set
   var editingPins by mutableStateOf(false)
+  /** Shaping cards by hand: the text prompt, the status capsule and the draft operations of the card menu. */
+  internal val shaping = org.agentos.agent.home.ui.cards.CardShaping(context, repo, scope)
   var assistantExpanded: Boolean
     get() = assistant.state.value.hintExpanded
     set(value) { assistant.setHint(value) }
@@ -288,7 +292,7 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
   private var pinnedEntries = emptyList<org.agentos.agent.home.panels.PanelDirectory.Entry>()
   private var liveEntries = emptyList<org.agentos.agent.home.panels.PanelDirectory.Entry>()
 
-  /** The pages are the live panels, then the pinned ones of the directory. */
+  /** The pages are the cards placed on a page of their own, then the pinned Panels of the directory. */
   private fun showPanels(moved: Boolean) {
     val next = liveEntries + pinnedEntries
     val reordered = moved || next.map { it.panelId } != panelIds
@@ -302,15 +306,15 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
   /** Bumped when a read completes, so an open request can retry or conclude. */
   var directoryReads by mutableIntStateOf(0)
     private set
-  var panelsUpdateRequired by mutableStateOf(false)
+  var directoryError by mutableStateOf<String?>(null)
     private set
   /** Bumped whenever the panel page sequence changes; the pager re-anchors on it. */
   var directoryRevision by mutableIntStateOf(0)
     private set
   val panelIds: List<String> get() = panelEntries.map { it.panelId }
-  /** The panel ids the desktop may show; a foreign contract shows no panels at all. */
-  val availablePanelIds: List<String> get() = if (panelsUpdateRequired) emptyList() else panelIds
-  private val panelSlots: Int get() = if (panelsUpdateRequired) 1 else panelEntries.size
+  /** The panel ids the desktop may show; local pages remain available independently of the directory. */
+  val availablePanelIds: List<String> get() = panelIds
+  private val panelSlots: Int get() = panelEntries.size + if (directoryError != null) 1 else 0
   /** The Panel the pager last settled on; null on the feed, a home page or the update notice. */
   var selectedPanelId by mutableStateOf<String?>(null)
     private set
@@ -326,10 +330,10 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
   /** The pager page of home page [homePage]. */
   fun pagerPage(homePage: Int): Int = pagerOrder.homePage(homePage)
   fun panelAt(page: Int): String? =
-    if (panelsUpdateRequired) null else pagerOrder.panelAt(page)?.let(availablePanelIds::getOrNull)
+    pagerOrder.panelAt(page)?.let(availablePanelIds::getOrNull)
   /** The page of [panelId], or null when the directory does not hold it now. */
   fun panelPage(panelId: String): Int? = availablePanelIds.indexOf(panelId).takeIf { it >= 0 }?.let(pagerOrder::panelPage)
-  val updateRequiredPage: Int? get() = if (panelsUpdateRequired) pagerOrder.panelPage(0) else null
+  val updateRequiredPage: Int? get() = if (directoryError != null) pagerOrder.panelPage(panelEntries.size) else null
   /** Home's built-in My projects page, right after the home pages; never a directory Panel. */
   val myProjectsPage: Int get() = pagerOrder.builtinPage(0)
   /** The page's stable key: a Panel page is its `panelId`, so a moved page keeps its identity. */
@@ -394,7 +398,7 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
   val backTargetOpen: Boolean
     get() = menu != null || homeMenu != null || drag.menu != null || openFolderId != null || editingHome || editingPins ||
       removingApp != null || showingHiddenApps || showingWidgetPicker || resizingWidget != null ||
-      workspaceLaunchFailure != null || workspaceTakeover != null
+      workspaceLaunchFailure != null || workspaceTakeover != null || shaping.prompt != null || shaping.expanded
   private val catalog = org.agentos.agent.home.apps.AppCatalog.get(context)
   private val layout = org.agentos.agent.home.apps.HomeLayoutRepository.get(context)
 
@@ -423,22 +427,21 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
     // The panel pages are the native directory, so insertion, reorder and removal reach the pager.
     scope.launch {
       directory.state.collect { next ->
-        pinnedEntries = next.entries
-        val required = next.updateRequired
-        val moved = required != panelsUpdateRequired
-        panelsUpdateRequired = required
+        pinnedEntries = if (next.updateRequired) emptyList() else next.entries
+        val moved = next.code != directoryError
+        directoryError = next.code
         showPanels(moved)
         panelsLoaded = true
         directoryReads = next.read.toInt()
       }
     }
-    // Panels shaped by voice come first: they are what the user is working on.
-    org.agentos.agent.home.panels.LivePanels.start(context)
+    // Cards on a page of their own come first: they are what the user is working on.
     scope.launch {
-      org.agentos.agent.home.panels.LivePanels.state.collect { live ->
-        liveEntries = live.map { org.agentos.agent.home.panels.PanelDirectory.Entry(it.id, it.title, 0) }
-        showPanels(false)
-      }
+      repo.state.map { state -> state.pages.map { org.agentos.agent.home.panels.PanelDirectory.Entry(it.id, it.pin.label, 0) } }
+        .distinctUntilChanged().collect { pages ->
+          liveEntries = pages
+          showPanels(false)
+        }
     }
     scope.launch { HomeEditSession.state.collect {
       editingHome = it
@@ -621,6 +624,8 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
   }
 
   fun openHomeMenu(at: Offset) { if (drag.item == null) homeMenu = at }
+  /** "New panel…" of the home menu: the text prompt for a new card. */
+  fun newPanel() { homeMenu = null; shaping.newPanel() }
   fun closeHomeMenu() { homeMenu = null }
   fun setHomeMode(mode: HomeMode) { homeMenu = null; guard { layout.setMode(mode.id, ORIGIN) } }
 

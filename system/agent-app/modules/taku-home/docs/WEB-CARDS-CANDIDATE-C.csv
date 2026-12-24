@@ -1,0 +1,25 @@
+heldOut,winner,retry,logicRetry,status,smoke,layoutMs,reviewMs,publishedMs,firstContentMs,readyMs,behaviorMs,displayMs,layoutUSD,allUSD,cancelledHelium
+held-00,openai/gpt-oss-120b,0,0,applied,pass,949,43,1000,1476,7620,1.8,476,0.00214625,0.01168925,1
+held-01,openai/gpt-oss-120b,0,0,applied,pass,766,62,837,1205,8105,2,368,0.0020274,0.0122184,1
+held-02,openai/gpt-oss-120b,0,0,applied,pass,661,66,735,1098,9731,2.2,363,0.00214405,0.01449055,1
+held-03,,1,0,failed,no complete card,,,,,,,,0.02547085,0.02547085,0
+held-04,google/gemini-helium,0,0,applied,pass,3963,66,4036,4405,6705,2.2,369,0.01931745,0.02296995,0
+held-05,openai/gpt-oss-120b,0,0,blocked,unmet,1260,59,1324,1667,,2.1,343,0.0020211,0.0118371,1
+held-06,openai/gpt-oss-120b,0,0,blocked,unmet,755,63,825,,,0,,0.0019925,0.0019925,1
+held-07,openai/gpt-oss-120b,0,0,applied,pass,691,61,757,1095,6428,1.8,338,0.0019696,0.0093181,1
+held-08,openai/gpt-oss-120b,0,0,applied,pass,617,63,686,1032,5729,1.8,346,0.0020148,0.0087303,1
+held-09,openai/gpt-oss-120b,0,0,applied,pass,909,48,962,1317,5851,2.2,355,0.00209065,0.00875515,1
+held-10,openai/gpt-oss-120b,0,0,applied,pass,679,61,748,1093,7944,2,345,0.00217515,0.01183215,1
+held-11,google/gemini-helium,0,0,applied,pass,7840,48,7893,8256,13957,2,363,0.02215185,0.03059835,0
+held-12,openai/gpt-oss-120b,0,0,applied,pass,637,56,699,1056,3990,1.5,357,0.0020358,0.0047493,1
+held-13,google/gemini-helium,0,0,applied,pass,5224,59,5289,5641,11058,3,352,0.021404,0.0268685,0
+held-14,openai/gpt-oss-120b,0,0,applied,pass,798,66,873,1223,7290,2.4,350,0.0021174,0.0114099,1
+held-15,openai/gpt-oss-120b,0,0,applied,pass,778,66,851,1214,6614,1.7,363,0.0021128,0.0102758,1
+held-16,google/gemini-helium,0,0,applied,pass,4733,58,4801,5152,10914,2,351,0.0188181,0.0268956,0
+held-17,google/gemini-helium,0,0,applied,pass,5543,42,5590,5947,9548,2.3,357,0.011097325,0.017086825,0
+held-18,google/gemini-helium,0,0,applied,pass,4972,68,5045,5453,5453,0,408,0.0203087,0.0203087,0
+held-19,openai/gpt-oss-120b,0,0,applied,pass,841,55,904,1317,1350,0,413,0.0020182,0.0020182,1
+held-20,openai/gpt-oss-120b,0,0,applied,pass,606,60,671,1080,1080,0,409,0.0019706,0.0019706,1
+held-21,google/gemini-helium,0,0,applied,pass,8349,67,8422,8822,8822,0,400,0.02540505,0.02540505,0
+held-22,openai/gpt-oss-120b,0,0,applied,pass,803,68,879,1292,1292,0,413,0.00235755,0.00235755,1
+held-23,openai/gpt-oss-120b,0,0,blocked,pass,615,63,683,1230,,0,547,0.0020248,0.0020248,1

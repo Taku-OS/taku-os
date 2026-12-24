@@ -1,0 +1,2655 @@
+{
+ "astra-focus-0": {
+  "request": "來個二十五分鐘的番茄鐘，顯示分秒，有開始、暫停和重設三個按鈕。",
+  "card": {
+   "summary": "25 分鐘番茄鐘，顯示分秒，支援開始、暫停和重設。",
+   "ui": {
+    "catalog": "taku-feed-1",
+    "spec": {
+     "root": "root",
+     "elements": {
+      "root": {
+       "type": "Column",
+       "props": {
+        "gap": 12,
+        "align": "stretch"
+       },
+       "children": [
+        "header",
+        "timeText",
+        "buttonRow"
+       ]
+      },
+      "header": {
+       "type": "AppHeader",
+       "props": {
+        "title": "番茄鐘"
+       },
+       "children": []
+      },
+      "timeText": {
+       "type": "Text",
+       "props": {
+        "variant": "heading-2xl",
+        "tone": "primary",
+        "align": "center",
+        "text": {
+         "$state": "/ui/timer/clock"
+        }
+       },
+       "children": []
+      },
+      "buttonRow": {
+       "type": "Row",
+       "props": {
+        "gap": 8,
+        "align": "center",
+        "justify": "center"
+       },
+       "children": [
+        "startBtn",
+        "pauseBtn",
+        "resetBtn"
+       ]
+      },
+      "startBtn": {
+       "type": "Button",
+       "props": {
+        "label": "開始",
+        "variant": "primary",
+        "size": "md",
+        "flex": 1
+       },
+       "children": [],
+       "on": {
+        "press": {
+         "action": "dispatch",
+         "params": {
+          "actionId": "startTimer"
+         }
+        }
+       }
+      },
+      "pauseBtn": {
+       "type": "Button",
+       "props": {
+        "label": "暫停",
+        "variant": "secondary",
+        "size": "md",
+        "flex": 1
+       },
+       "children": [],
+       "on": {
+        "press": {
+         "action": "dispatch",
+         "params": {
+          "actionId": "pauseTimer"
+         }
+        }
+       }
+      },
+      "resetBtn": {
+       "type": "Button",
+       "props": {
+        "label": "重設",
+        "variant": "secondary",
+        "size": "md",
+        "flex": 1
+       },
+       "children": [],
+       "on": {
+        "press": {
+         "action": "dispatch",
+         "params": {
+          "actionId": "resetTimer"
+         }
+        }
+       }
+      }
+     }
+    },
+    "state": {
+     "ui": {
+      "timer": {
+       "seconds": 1500
+      }
+     }
+    }
+   },
+   "actions": {
+    "startTimer": {
+     "label": "開始",
+     "intent": {
+      "type": "local",
+      "do": [
+       {
+        "timer": "/ui/timer",
+        "run": "start"
+       }
+      ]
+     }
+    },
+    "pauseTimer": {
+     "label": "暫停",
+     "intent": {
+      "type": "local",
+      "do": [
+       {
+        "timer": "/ui/timer",
+        "run": "pause"
+       }
+      ]
+     }
+    },
+    "resetTimer": {
+     "label": "重設",
+     "intent": {
+      "type": "local",
+      "do": [
+       {
+        "timer": "/ui/timer",
+        "run": "reset"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ "astra-bill-0": {
+  "request": "做個四人平分餐費的面板，輸入總金額就自動顯示每人要付多少元。",
+  "card": {
+   "summary": "四人平分餐費面板，輸入總金額即可自動計算每人應付金額。",
+   "ui": {
+    "catalog": "taku-feed-1",
+    "spec": {
+     "root": "rootCol",
+     "elements": {
+      "rootCol": {
+       "type": "Column",
+       "props": {
+        "gap": 12
+       },
+       "children": [
+        "header",
+        "inputRow",
+        "resultRow",
+        "buttonRow"
+       ]
+      },
+      "header": {
+       "type": "AppHeader",
+       "props": {
+        "title": "餐費平分",
+        "trailing": "4 人"
+       },
+       "children": []
+      },
+      "inputRow": {
+       "type": "Row",
+       "props": {
+        "gap": 8,
+        "align": "center"
+       },
+       "children": [
+        "totalLabel",
+        "totalInput"
+       ]
+      },
+      "totalLabel": {
+       "type": "Text",
+       "props": {
+        "text": "總金額",
+        "variant": "body-lg",
+        "tone": "primary"
+       },
+       "children": []
+      },
+      "totalInput": {
+       "type": "NumberInput",
+       "props": {
+        "label": "金額（元）",
+        "value": {
+         "$bindState": "/ui/total"
+        }
+       },
+       "children": []
+      },
+      "resultRow": {
+       "type": "Row",
+       "props": {
+        "gap": 8,
+        "align": "center"
+       },
+       "children": [
+        "perLabel",
+        "perValue"
+       ]
+      },
+      "perLabel": {
+       "type": "Text",
+       "props": {
+        "text": "每人應付",
+        "variant": "body-lg",
+        "tone": "primary"
+       },
+       "children": []
+      },
+      "perValue": {
+       "type": "Value",
+       "props": {
+        "text": {
+         "$template": "${/ui/per} 元"
+        },
+        "size": "lg",
+        "tone": "brand"
+       },
+       "children": []
+      },
+      "buttonRow": {
+       "type": "Row",
+       "props": {
+        "gap": 8
+       },
+       "children": [
+        "closeBtn"
+       ]
+      },
+      "closeBtn": {
+       "type": "Button",
+       "props": {
+        "label": "關閉",
+        "variant": "secondary",
+        "flex": 1
+       },
+       "children": [],
+       "on": {
+        "press": {
+         "action": "dispatch",
+         "params": {
+          "actionId": "close"
+         }
+        }
+       }
+      }
+     }
+    },
+    "state": {
+     "ui": {
+      "total": 0,
+      "per": {
+       "$div": [
+        {
+         "$state": "/ui/total"
+        },
+        4
+       ]
+      }
+     }
+    }
+   },
+   "actions": {
+    "close": {
+     "label": "關閉",
+     "intent": {
+      "type": "dismiss"
+     }
+    }
+   }
+  }
+ },
+ "astra-budget-0": {
+  "request": "做个晚会开支面板，输入餐费和场地费，自动显示合计金额。",
+  "card": {
+   "summary": "晚会开支面板，输入餐费和场地费，自动显示合计金额。",
+   "ui": {
+    "catalog": "taku-feed-1",
+    "spec": {
+     "root": "root",
+     "elements": {
+      "root": {
+       "type": "Column",
+       "props": {
+        "gap": 12
+       },
+       "children": [
+        "header",
+        "content"
+       ]
+      },
+      "header": {
+       "type": "AppHeader",
+       "props": {
+        "title": "晚会开支"
+       },
+       "children": []
+      },
+      "content": {
+       "type": "Column",
+       "props": {
+        "gap": 12
+       },
+       "children": [
+        "inputMeal",
+        "inputVenue",
+        "totalRow"
+       ]
+      },
+      "inputMeal": {
+       "type": "NumberInput",
+       "props": {
+        "label": "餐费（元）",
+        "value": {
+         "$bindState": "/ui/餐费"
+        }
+       },
+       "children": []
+      },
+      "inputVenue": {
+       "type": "NumberInput",
+       "props": {
+        "label": "场地费（元）",
+        "value": {
+         "$bindState": "/ui/场地费"
+        }
+       },
+       "children": []
+      },
+      "totalRow": {
+       "type": "Row",
+       "props": {
+        "align": "center",
+        "justify": "between",
+        "fill": "content-100",
+        "radius": 12,
+        "padding": 12
+       },
+       "children": [
+        "totalLabel",
+        "totalValue"
+       ]
+      },
+      "totalLabel": {
+       "type": "Text",
+       "props": {
+        "text": "合计金额",
+        "variant": "body-lg-medium",
+        "tone": "primary"
+       },
+       "children": []
+      },
+      "totalValue": {
+       "type": "Value",
+       "props": {
+        "text": {
+         "$template": "¥${/ui/合计}"
+        },
+        "size": "2xl",
+        "tone": "primary"
+       },
+       "children": []
+      }
+     }
+    },
+    "state": {
+     "ui": {
+      "餐费": 0,
+      "场地费": 0,
+      "合计": {
+       "$round": [
+        {
+         "$add": [
+          {
+           "$state": "/ui/餐费"
+          },
+          {
+           "$state": "/ui/场地费"
+          }
+         ]
+        },
+        2
+       ]
+      }
+     }
+    }
+   },
+   "actions": {}
+  }
+ },
+ "astra-lucky-0": {
+  "request": "做个幸运号码抽签板，按抽号就从 1 到 50 随机显示一个整数。",
+  "card": {
+   "summary": "幸运号码抽签板，点击抽号即可随机抽取 1 到 50 之间的整数。",
+   "ui": {
+    "catalog": "taku-feed-1",
+    "spec": {
+     "root": "colRoot",
+     "elements": {
+      "colRoot": {
+       "type": "Column",
+       "props": {
+        "gap": 12
+       },
+       "children": [
+        "txtTitle",
+        "rowNumber",
+        "rowButtons"
+       ]
+      },
+      "txtTitle": {
+       "type": "AppHeader",
+       "props": {
+        "title": "抽取幸运号码",
+        "trailing": "1–50"
+       },
+       "children": []
+      },
+      "rowNumber": {
+       "type": "Row",
+       "props": {
+        "justify": "center",
+        "align": "center",
+        "paddingY": 12
+       },
+       "children": [
+        "valNumber"
+       ]
+      },
+      "valNumber": {
+       "type": "Value",
+       "props": {
+        "text": {
+         "$template": "${/ui/number}"
+        },
+        "size": "2xl",
+        "tone": "primary"
+       },
+       "children": []
+      },
+      "rowButtons": {
+       "type": "Row",
+       "props": {
+        "gap": 8,
+        "justify": "center"
+       },
+       "children": [
+        "btnDraw"
+       ]
+      },
+      "btnDraw": {
+       "type": "Button",
+       "props": {
+        "label": "抽号",
+        "variant": "primary",
+        "size": "lg",
+        "flex": 1
+       },
+       "children": [],
+       "on": {
+        "press": {
+         "action": "dispatch",
+         "params": {
+          "actionId": "draw"
+         }
+        }
+       }
+      }
+     }
+    },
+    "state": {
+     "ui": {
+      "number": "—"
+     }
+    }
+   },
+   "actions": {
+    "draw": {
+     "label": "抽号",
+     "intent": {
+      "type": "local",
+      "do": [
+       {
+        "set": "/ui/number",
+        "to": {
+         "$random": [
+          1,
+          50
+         ]
+        }
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ "astra-raffle-0": {
+  "request": "做個聖誕抽獎面板，名單是小明、小華、小美、阿強、阿珍，按抽獎就隨機顯示一位得主。",
+  "card": {
+   "summary": "聖誕抽獎面板，從小明、小華、小美、阿強、阿珍中隨機抽出一位得主。",
+   "ui": {
+    "catalog": "taku-feed-1",
+    "spec": {
+     "root": "root",
+     "elements": {
+      "root": {
+       "type": "Column",
+       "props": {
+        "gap": 12
+       },
+       "children": [
+        "header",
+        "content",
+        "buttonRow"
+       ]
+      },
+      "header": {
+       "type": "AppHeader",
+       "props": {
+        "title": "🎄 聖誕抽獎",
+        "trailing": "共 5 人"
+       },
+       "children": []
+      },
+      "content": {
+       "type": "Column",
+       "props": {
+        "gap": 8
+       },
+       "children": [
+        "namesLabel",
+        "names",
+        "winnerPanel"
+       ]
+      },
+      "namesLabel": {
+       "type": "Text",
+       "props": {
+        "text": "抽獎名單",
+        "variant": "body-sm-medium",
+        "tone": "tertiary"
+       },
+       "children": []
+      },
+      "names": {
+       "type": "Tags",
+       "props": {
+        "items": {
+         "$state": "/ui/names"
+        }
+       },
+       "children": []
+      },
+      "winnerPanel": {
+       "type": "Column",
+       "props": {
+        "gap": 8,
+        "paddingY": 20,
+        "align": "center",
+        "fill": "content-100",
+        "radius": 12
+       },
+       "children": [
+        "winnerTitle",
+        "winnerLabel"
+       ]
+      },
+      "winnerTitle": {
+       "type": "Text",
+       "props": {
+        "text": "🎁 幸運得主",
+        "variant": "body-md-medium",
+        "tone": "secondary",
+        "align": "center"
+       },
+       "children": []
+      },
+      "winnerLabel": {
+       "type": "Text",
+       "props": {
+        "variant": "heading-2xl",
+        "tone": "primary",
+        "align": "center",
+        "text": {
+         "$state": "/ui/winner"
+        }
+       },
+       "children": []
+      },
+      "buttonRow": {
+       "type": "Row",
+       "props": {
+        "gap": 8
+       },
+       "children": [
+        "drawButton"
+       ]
+      },
+      "drawButton": {
+       "type": "Button",
+       "props": {
+        "label": "抽獎",
+        "variant": "primary",
+        "size": "lg",
+        "flex": 1
+       },
+       "children": [],
+       "on": {
+        "press": {
+         "action": "dispatch",
+         "params": {
+          "actionId": "draw"
+         }
+        }
+       }
+      }
+     }
+    },
+    "state": {
+     "ui": {
+      "winner": "尚未抽獎",
+      "names": [
+       "小明",
+       "小華",
+       "小美",
+       "阿強",
+       "阿珍"
+      ]
+     }
+    }
+   },
+   "actions": {
+    "draw": {
+     "label": "抽獎",
+     "intent": {
+      "type": "local",
+      "do": [
+       {
+        "set": "/ui/winner",
+        "to": {
+         "$pick": {
+          "$state": "/ui/names"
+         }
+        }
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ "astra-score-0": {
+  "request": "做个游戏计分板，红队和蓝队各有一个加一分按钮，两队都是零分开始。",
+  "card": {
+   "summary": "游戏计分板，红队和蓝队均从零分开始，点击各自的按钮加一分。",
+   "ui": {
+    "catalog": "taku-feed-1",
+    "spec": {
+     "root": "rootCol",
+     "elements": {
+      "rootCol": {
+       "type": "Column",
+       "props": {
+        "gap": 12
+       },
+       "children": [
+        "header",
+        "scoresRow",
+        "buttonRow"
+       ]
+      },
+      "header": {
+       "type": "AppHeader",
+       "props": {
+        "title": "游戏计分板"
+       },
+       "children": []
+      },
+      "scoresRow": {
+       "type": "Row",
+       "props": {
+        "gap": 8,
+        "align": "center",
+        "justify": "between"
+       },
+       "children": [
+        "redScore",
+        "blueScore"
+       ]
+      },
+      "redScore": {
+       "type": "Column",
+       "props": {
+        "align": "center",
+        "flex": 1
+       },
+       "children": [
+        "redLabel",
+        "redValue"
+       ]
+      },
+      "redLabel": {
+       "type": "Text",
+       "props": {
+        "text": "红队",
+        "variant": "heading-lg",
+        "tone": "primary"
+       },
+       "children": []
+      },
+      "redValue": {
+       "type": "Value",
+       "props": {
+        "text": {
+         "$template": "${/ui/scores/red}"
+        },
+        "size": "2xl",
+        "tone": "primary"
+       },
+       "children": []
+      },
+      "blueScore": {
+       "type": "Column",
+       "props": {
+        "align": "center",
+        "flex": 1
+       },
+       "children": [
+        "blueLabel",
+        "blueValue"
+       ]
+      },
+      "blueLabel": {
+       "type": "Text",
+       "props": {
+        "text": "蓝队",
+        "variant": "heading-lg",
+        "tone": "brand"
+       },
+       "children": []
+      },
+      "blueValue": {
+       "type": "Value",
+       "props": {
+        "text": {
+         "$template": "${/ui/scores/blue}"
+        },
+        "size": "2xl",
+        "tone": "brand"
+       },
+       "children": []
+      },
+      "buttonRow": {
+       "type": "Row",
+       "props": {
+        "gap": 8
+       },
+       "children": [
+        "incRedBtn",
+        "incBlueBtn"
+       ]
+      },
+      "incRedBtn": {
+       "type": "Button",
+       "props": {
+        "label": "红队 +1",
+        "variant": "secondary",
+        "flex": 1
+       },
+       "children": [],
+       "on": {
+        "press": {
+         "action": "dispatch",
+         "params": {
+          "actionId": "incRed"
+         }
+        }
+       }
+      },
+      "incBlueBtn": {
+       "type": "Button",
+       "props": {
+        "label": "蓝队 +1",
+        "variant": "primary",
+        "flex": 1
+       },
+       "children": [],
+       "on": {
+        "press": {
+         "action": "dispatch",
+         "params": {
+          "actionId": "incBlue"
+         }
+        }
+       }
+      }
+     }
+    },
+    "state": {
+     "ui": {
+      "scores": {
+       "red": 0,
+       "blue": 0
+      }
+     }
+    }
+   },
+   "actions": {
+    "incRed": {
+     "label": "红队 +1",
+     "intent": {
+      "type": "local",
+      "do": [
+       {
+        "set": "/ui/scores/red",
+        "to": {
+         "$add": [
+          {
+           "$state": "/ui/scores/red"
+          },
+          1
+         ]
+        }
+       }
+      ]
+     }
+    },
+    "incBlue": {
+     "label": "蓝队 +1",
+     "intent": {
+      "type": "local",
+      "do": [
+       {
+        "set": "/ui/scores/blue",
+        "to": {
+         "$add": [
+          {
+           "$state": "/ui/scores/blue"
+          },
+          1
+         ]
+        }
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ "astra-vote-0": {
+  "request": "今晚選最佳造型，天使跟麋鹿各有一個投票按鈕，從零票開始，按一次加一票。",
+  "card": {
+   "summary": "今晚選最佳造型投票卡，天使與麋鹿各從零票開始，每按一次加一票。",
+   "ui": {
+    "catalog": "taku-feed-1",
+    "spec": {
+     "root": "root",
+     "elements": {
+      "root": {
+       "type": "Column",
+       "props": {
+        "gap": 12
+       },
+       "children": [
+        "title",
+        "buttonRow"
+       ]
+      },
+      "title": {
+       "type": "AppHeader",
+       "props": {
+        "title": "今晚選最佳造型"
+       },
+       "children": []
+      },
+      "buttonRow": {
+       "type": "Row",
+       "props": {
+        "gap": 8
+       },
+       "children": [
+        "angelBtn",
+        "deerBtn"
+       ]
+      },
+      "angelBtn": {
+       "type": "Button",
+       "props": {
+        "label": {
+         "$template": "天使 ${/ui/angel} 票"
+        },
+        "variant": "secondary",
+        "size": "md",
+        "flex": 1
+       },
+       "children": [],
+       "on": {
+        "press": {
+         "action": "dispatch",
+         "params": {
+          "actionId": "vote_angel"
+         }
+        }
+       }
+      },
+      "deerBtn": {
+       "type": "Button",
+       "props": {
+        "label": {
+         "$template": "麋鹿 ${/ui/deer} 票"
+        },
+        "variant": "secondary",
+        "size": "md",
+        "flex": 1
+       },
+       "children": [],
+       "on": {
+        "press": {
+         "action": "dispatch",
+         "params": {
+          "actionId": "vote_deer"
+         }
+        }
+       }
+      }
+     }
+    },
+    "state": {
+     "ui": {
+      "angel": 0,
+      "deer": 0
+     }
+    }
+   },
+   "actions": {
+    "vote_angel": {
+     "label": "投票給天使",
+     "intent": {
+      "type": "local",
+      "do": [
+       {
+        "set": "/ui/angel",
+        "to": {
+         "$add": [
+          {
+           "$state": "/ui/angel"
+          },
+          1
+         ]
+        }
+       }
+      ]
+     }
+    },
+    "vote_deer": {
+     "label": "投票給麋鹿",
+     "intent": {
+      "type": "local",
+      "do": [
+       {
+        "set": "/ui/deer",
+        "to": {
+         "$add": [
+          {
+           "$state": "/ui/deer"
+          },
+          1
+         ]
+        }
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ "astra-water-0": {
+  "request": "幫我記喝水，目標八杯，從零開始，按喝一杯加一，要有進度條。",
+  "card": {
+   "summary": "喝水進度卡，目標 8 杯，從零開始記錄。",
+   "ui": {
+    "catalog": "taku-feed-1",
+    "spec": {
+     "root": "root",
+     "elements": {
+      "root": {
+       "type": "Column",
+       "props": {
+        "gap": 12
+       },
+       "children": [
+        "header",
+        "title",
+        "progressBar",
+        "buttonRow"
+       ]
+      },
+      "header": {
+       "type": "AppHeader",
+       "props": {
+        "title": "喝水提醒",
+        "trailing": "目標 8 杯"
+       },
+       "children": []
+      },
+      "title": {
+       "type": "Text",
+       "props": {
+        "text": {
+         "$template": "已喝 ${/ui/count} 杯"
+        },
+        "variant": "heading-lg",
+        "tone": "primary"
+       },
+       "children": []
+      },
+      "progressBar": {
+       "type": "ProgressBar",
+       "props": {
+        "value": {
+         "$state": "/ui/progress"
+        },
+        "tone": "brand"
+       },
+       "children": []
+      },
+      "buttonRow": {
+       "type": "Row",
+       "props": {
+        "gap": 8
+       },
+       "children": [
+        "incButton"
+       ]
+      },
+      "incButton": {
+       "type": "Button",
+       "props": {
+        "label": "喝一杯",
+        "variant": "primary",
+        "size": "lg",
+        "flex": 1
+       },
+       "children": [],
+       "on": {
+        "press": {
+         "action": "dispatch",
+         "params": {
+          "actionId": "inc"
+         }
+        }
+       }
+      }
+     }
+    },
+    "state": {
+     "ui": {
+      "count": 0,
+      "progress": {
+       "$min": [
+        1,
+        {
+         "$div": [
+          {
+           "$state": "/ui/count"
+          },
+          8
+         ]
+        }
+       ]
+      }
+     }
+    }
+   },
+   "actions": {
+    "inc": {
+     "label": "喝一杯",
+     "intent": {
+      "type": "local",
+      "do": [
+       {
+        "set": "/ui/count",
+        "to": {
+         "$add": [
+          {
+           "$state": "/ui/count"
+          },
+          1
+         ]
+        }
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ "astra-guests-0": {
+  "request": "做个晚会签到表，小林、小王、小李、小陈每人一个勾选框，显示已到人数。",
+  "card": {
+   "summary": "晚会签到表，勾选小林、小王、小李、小陈的签到状态，实时显示已到人数。",
+   "ui": {
+    "catalog": "taku-feed-1",
+    "spec": {
+     "root": "rootCol",
+     "elements": {
+      "rootCol": {
+       "type": "Column",
+       "props": {
+        "gap": 12
+       },
+       "children": [
+        "header",
+        "checklist",
+        "countText"
+       ]
+      },
+      "header": {
+       "type": "AppHeader",
+       "props": {
+        "title": "晚会签到"
+       },
+       "children": []
+      },
+      "checklist": {
+       "type": "Checklist",
+       "props": {
+        "items": [
+         {
+          "id": "lin",
+          "label": "小林"
+         },
+         {
+          "id": "wang",
+          "label": "小王"
+         },
+         {
+          "id": "li",
+          "label": "小李"
+         },
+         {
+          "id": "chen",
+          "label": "小陈"
+         }
+        ],
+        "checked": {
+         "$bindState": "/ui/checked"
+        }
+       },
+       "children": []
+      },
+      "countText": {
+       "type": "Text",
+       "props": {
+        "variant": "body-lg-medium",
+        "tone": "primary",
+        "text": {
+         "$template": "已到人数：${/ui/count} / 4"
+        }
+       },
+       "children": []
+      }
+     }
+    },
+    "state": {
+     "ui": {
+      "checked": [],
+      "count": {
+       "$length": {
+        "$state": "/ui/checked"
+       }
+      }
+     }
+    }
+   },
+   "actions": {}
+  }
+ },
+ "astra-shopping-0": {
+  "request": "做个派对采购清单，彩灯、纸杯、蛋糕、冰块都能打勾，显示买了几样。",
+  "card": {
+   "summary": "派对采购清单，可逐项打勾，实时显示已购买的数量。",
+   "ui": {
+    "catalog": "taku-feed-1",
+    "spec": {
+     "root": "rootCol",
+     "elements": {
+      "rootCol": {
+       "type": "Column",
+       "props": {
+        "gap": 12
+       },
+       "children": [
+        "header",
+        "checklist",
+        "statusRow"
+       ]
+      },
+      "header": {
+       "type": "AppHeader",
+       "props": {
+        "title": "派对采购清单"
+       },
+       "children": []
+      },
+      "checklist": {
+       "type": "Checklist",
+       "props": {
+        "items": [
+         {
+          "id": "lights",
+          "label": "彩灯"
+         },
+         {
+          "id": "cups",
+          "label": "纸杯"
+         },
+         {
+          "id": "cake",
+          "label": "蛋糕"
+         },
+         {
+          "id": "ice",
+          "label": "冰块"
+         }
+        ],
+        "checked": {
+         "$bindState": "/ui/done"
+        },
+        "fade": false
+       },
+       "children": []
+      },
+      "statusRow": {
+       "type": "Column",
+       "props": {
+        "gap": 8
+       },
+       "children": [
+        "countText",
+        "progress"
+       ]
+      },
+      "countText": {
+       "type": "Text",
+       "props": {
+        "text": {
+         "$template": "已买 ${/ui/doneCount} / 4 样"
+        },
+        "variant": "body-lg-medium",
+        "tone": "primary"
+       },
+       "children": []
+      },
+      "progress": {
+       "type": "ProgressBar",
+       "props": {
+        "value": {
+         "$state": "/ui/progress"
+        },
+        "tone": "green"
+       },
+       "children": []
+      }
+     }
+    },
+    "state": {
+     "ui": {
+      "done": [],
+      "doneCount": {
+       "$length": {
+        "$state": "/ui/done"
+       }
+      },
+      "progress": {
+       "$div": [
+        {
+         "$state": "/ui/doneCount"
+        },
+        4
+       ]
+      }
+     }
+    }
+   },
+   "actions": {}
+  }
+ },
+ "astra-agenda-0": {
+  "request": "做一個今晚聖誕晚會的流程面板，19:00 入場、19:30 晚餐、21:00 抽獎，自動倒數到今晚九點，顯示時分秒。",
+  "card": {
+   "summary": "今晚聖誕晚會流程：19:00 入場、19:30 晚餐、21:00 抽獎，並以時分秒自動倒數至今晚九點。",
+   "ui": {
+    "catalog": "taku-feed-1",
+    "spec": {
+     "root": "root",
+     "elements": {
+      "root": {
+       "type": "Column",
+       "props": {
+        "gap": 12
+       },
+       "children": [
+        "title",
+        "entry",
+        "dinner",
+        "lottery",
+        "countdownLabel",
+        "countdownClock"
+       ]
+      },
+      "title": {
+       "type": "AppHeader",
+       "props": {
+        "title": "今晚聖誕晚會流程"
+       },
+       "children": []
+      },
+      "entry": {
+       "type": "Text",
+       "props": {
+        "text": "19:00 入場",
+        "variant": "body-lg",
+        "tone": "secondary",
+        "align": "left"
+       },
+       "children": []
+      },
+      "dinner": {
+       "type": "Text",
+       "props": {
+        "text": "19:30 晚餐",
+        "variant": "body-lg",
+        "tone": "secondary",
+        "align": "left"
+       },
+       "children": []
+      },
+      "lottery": {
+       "type": "Text",
+       "props": {
+        "text": "21:00 抽獎",
+        "variant": "body-lg",
+        "tone": "secondary",
+        "align": "left"
+       },
+       "children": []
+      },
+      "countdownLabel": {
+       "type": "Text",
+       "props": {
+        "text": "倒數至 21:00 抽獎",
+        "variant": "body-md-medium",
+        "tone": "tertiary",
+        "align": "center"
+       },
+       "children": []
+      },
+      "countdownClock": {
+       "type": "Text",
+       "props": {
+        "text": {
+         "$state": "/ui/timer/clock"
+        },
+        "variant": "heading-2xl",
+        "tone": "primary",
+        "align": "center"
+       },
+       "children": []
+      }
+     }
+    },
+    "state": {
+     "ui": {
+      "timer": {
+       "until": "21:00"
+      }
+     }
+    }
+   },
+   "actions": {}
+  }
+ },
+ "astra-speech-0": {
+  "request": "幫主持人做一個兩分鐘致詞倒數，顯示分秒，開始、暫停、重設各一個按鈕。",
+  "card": {
+   "summary": "主持人兩分鐘致詞倒數計時器，顯示剩餘分秒，提供開始、暫停及重設按鈕。",
+   "ui": {
+    "catalog": "taku-feed-1",
+    "spec": {
+     "root": "rootCol",
+     "elements": {
+      "rootCol": {
+       "type": "Column",
+       "props": {
+        "gap": 12
+       },
+       "children": [
+        "header",
+        "timerText",
+        "buttonRow"
+       ],
+       "visible": true
+      },
+      "header": {
+       "type": "AppHeader",
+       "props": {
+        "title": "致詞倒數計時",
+        "trailing": "2 分鐘",
+        "trailingIcon": "clock"
+       },
+       "children": [],
+       "visible": true
+      },
+      "timerText": {
+       "type": "Text",
+       "props": {
+        "variant": "heading-2xl",
+        "tone": "primary",
+        "align": "center",
+        "text": {
+         "$state": "/ui/timer/clock"
+        }
+       },
+       "children": [],
+       "visible": true
+      },
+      "buttonRow": {
+       "type": "Row",
+       "props": {
+        "gap": 8
+       },
+       "children": [
+        "startBtn",
+        "pauseBtn",
+        "resetBtn"
+       ],
+       "visible": true
+      },
+      "startBtn": {
+       "type": "Button",
+       "props": {
+        "label": "開始",
+        "variant": "primary",
+        "size": "md",
+        "flex": 1
+       },
+       "children": [],
+       "on": {
+        "press": {
+         "action": "dispatch",
+         "params": {
+          "actionId": "startTimer"
+         }
+        }
+       },
+       "visible": true
+      },
+      "pauseBtn": {
+       "type": "Button",
+       "props": {
+        "label": "暫停",
+        "variant": "secondary",
+        "size": "md",
+        "flex": 1
+       },
+       "children": [],
+       "on": {
+        "press": {
+         "action": "dispatch",
+         "params": {
+          "actionId": "pauseTimer"
+         }
+        }
+       },
+       "visible": true
+      },
+      "resetBtn": {
+       "type": "Button",
+       "props": {
+        "label": "重設",
+        "variant": "secondary",
+        "size": "md",
+        "flex": 1
+       },
+       "children": [],
+       "on": {
+        "press": {
+         "action": "dispatch",
+         "params": {
+          "actionId": "resetTimer"
+         }
+        }
+       },
+       "visible": true
+      }
+     }
+    },
+    "state": {
+     "ui": {
+      "timer": {
+       "seconds": 120
+      }
+     }
+    }
+   },
+   "actions": {
+    "startTimer": {
+     "label": "開始倒數",
+     "intent": {
+      "type": "local",
+      "do": [
+       {
+        "timer": "/ui/timer",
+        "run": "start"
+       }
+      ]
+     }
+    },
+    "pauseTimer": {
+     "label": "暫停倒數",
+     "intent": {
+      "type": "local",
+      "do": [
+       {
+        "timer": "/ui/timer",
+        "run": "pause"
+       }
+      ]
+     }
+    },
+    "resetTimer": {
+     "label": "重設倒數",
+     "intent": {
+      "type": "local",
+      "do": [
+       {
+        "timer": "/ui/timer",
+        "run": "reset"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ "beh-bill-0": {
+  "request": "做個四人平分餐費的面板，輸入總金額就自動顯示每人要付多少元。",
+  "card": {
+   "summary": "四人平分餐費面板",
+   "ui": {
+    "catalog": "taku-feed-1",
+    "spec": {
+     "root": "rootCol",
+     "elements": {
+      "rootCol": {
+       "type": "Column",
+       "props": {
+        "gap": 12
+       },
+       "children": [
+        "header",
+        "inputRow",
+        "resultRow",
+        "buttonRow"
+       ]
+      },
+      "header": {
+       "type": "AppHeader",
+       "props": {
+        "title": "餐費平分",
+        "trailing": "4 人"
+       },
+       "children": []
+      },
+      "inputRow": {
+       "type": "Row",
+       "props": {
+        "gap": 8,
+        "align": "center"
+       },
+       "children": [
+        "totalLabel",
+        "totalInput"
+       ]
+      },
+      "totalLabel": {
+       "type": "Text",
+       "props": {
+        "text": "總金額",
+        "variant": "body-lg",
+        "tone": "primary"
+       },
+       "children": []
+      },
+      "totalInput": {
+       "type": "NumberInput",
+       "props": {
+        "label": "金額",
+        "value": null,
+        "$bindState": "/ui/total"
+       },
+       "children": []
+      },
+      "resultRow": {
+       "type": "Row",
+       "props": {
+        "gap": 8,
+        "align": "center"
+       },
+       "children": [
+        "perLabel",
+        "perValue"
+       ]
+      },
+      "perLabel": {
+       "type": "Text",
+       "props": {
+        "text": "每人應付",
+        "variant": "body-lg",
+        "tone": "primary"
+       },
+       "children": []
+      },
+      "perValue": {
+       "type": "Value",
+       "props": {
+        "text": {
+         "$template": "${/ui/per} 元"
+        },
+        "size": "lg",
+        "tone": "brand"
+       },
+       "children": []
+      },
+      "buttonRow": {
+       "type": "Row",
+       "props": {
+        "gap": 8
+       },
+       "children": [
+        "closeBtn"
+       ]
+      },
+      "closeBtn": {
+       "type": "Button",
+       "props": {
+        "label": "關閉",
+        "variant": "secondary",
+        "flex": 1
+       },
+       "children": [],
+       "on": {
+        "press": {
+         "action": "dispatch",
+         "params": {
+          "actionId": "close"
+         }
+        }
+       }
+      }
+     }
+    },
+    "state": {
+     "ui": {
+      "total": 0,
+      "per": {
+       "$div": [
+        {
+         "$state": "/ui/total"
+        },
+        4
+       ]
+      }
+     }
+    }
+   },
+   "actions": {
+    "close": {
+     "label": "關閉",
+     "intent": {
+      "type": "dismiss"
+     }
+    }
+   }
+  }
+ },
+ "beh-bill-1": {
+  "request": "做個四人平分餐費的面板，輸入總金額就自動顯示每人要付多少元。",
+  "card": {
+   "summary": "四人平分餐費面板，輸入總金額即自動計算每人應付金額。",
+   "ui": {
+    "catalog": "taku-feed-1",
+    "spec": {
+     "root": "root",
+     "elements": {
+      "root": {
+       "type": "Column",
+       "props": {
+        "gap": 12
+       },
+       "children": [
+        "title",
+        "totalInput",
+        "perDisplay",
+        "buttonRow"
+       ]
+      },
+      "title": {
+       "type": "Text",
+       "props": {
+        "text": "餐費分攤 (4 人)",
+        "variant": "heading-lg",
+        "tone": "primary"
+       },
+       "children": []
+      },
+      "totalInput": {
+       "type": "NumberInput",
+       "props": {
+        "label": "總金額 (元)",
+        "value": null,
+        "bindState": {
+         "$bindState": "/ui/total"
+        }
+       },
+       "children": []
+      },
+      "perDisplay": {
+       "type": "Row",
+       "props": {
+        "gap": 8,
+        "align": "center"
+       },
+       "children": [
+        "perLabel",
+        "perValue"
+       ]
+      },
+      "perLabel": {
+       "type": "Text",
+       "props": {
+        "text": "每人應付:",
+        "variant": "body-lg",
+        "tone": "primary"
+       },
+       "children": []
+      },
+      "perValue": {
+       "type": "Value",
+       "props": {
+        "text": {
+         "$template": "${/ui/per}"
+        },
+        "size": "lg",
+        "tone": "primary"
+       },
+       "children": []
+      },
+      "buttonRow": {
+       "type": "Row",
+       "props": {
+        "gap": 8
+       },
+       "children": [
+        "cancelBtn",
+        "confirmBtn"
+       ]
+      },
+      "cancelBtn": {
+       "type": "Button",
+       "props": {
+        "label": "取消",
+        "variant": "secondary",
+        "flex": 1
+       },
+       "children": [],
+       "on": {
+        "press": {
+         "action": "dispatch",
+         "params": {
+          "actionId": "cancel"
+         }
+        }
+       }
+      },
+      "confirmBtn": {
+       "type": "Button",
+       "props": {
+        "label": "確定",
+        "variant": "primary",
+        "flex": 1
+       },
+       "children": [],
+       "on": {
+        "press": {
+         "action": "dispatch",
+         "params": {
+          "actionId": "confirm"
+         }
+        }
+       }
+      }
+     }
+    },
+    "state": {
+     "ui": {
+      "total": 0,
+      "per": {
+       "$div": [
+        {
+         "$state": "/ui/total"
+        },
+        4
+       ]
+      }
+     }
+    }
+   },
+   "actions": {
+    "cancel": {
+     "label": "取消",
+     "intent": {
+      "type": "dismiss"
+     }
+    },
+    "confirm": {
+     "label": "確定",
+     "intent": {
+      "type": "open-url",
+      "url": "https://example.com/pay"
+     }
+    }
+   }
+  }
+ },
+ "beh-budget-0": {
+  "request": "做个晚会开支面板，输入餐费和场地费，自动显示合计金额。",
+  "card": {
+   "summary": "晚会开支面板，输入餐费和场地费，自动显示合计金额。",
+   "ui": {
+    "catalog": "taku-feed-1",
+    "spec": {
+     "root": "root",
+     "elements": {
+      "root": {
+       "type": "Column",
+       "props": {
+        "gap": 12
+       },
+       "children": [
+        "header",
+        "content",
+        "buttonRow"
+       ]
+      },
+      "header": {
+       "type": "AppHeader",
+       "props": {
+        "title": "晚会开支"
+       },
+       "children": []
+      },
+      "content": {
+       "type": "Column",
+       "props": {
+        "gap": 12
+       },
+       "children": [
+        "inputMeal",
+        "inputVenue",
+        "totalValue"
+       ]
+      },
+      "inputMeal": {
+       "type": "NumberInput",
+       "props": {
+        "label": "餐费",
+        "$bindState": "/ui/餐费"
+       },
+       "children": []
+      },
+      "inputVenue": {
+       "type": "NumberInput",
+       "props": {
+        "label": "场地费",
+        "$bindState": "/ui/场地费"
+       },
+       "children": []
+      },
+      "totalValue": {
+       "type": "Value",
+       "props": {
+        "text": {
+         "$template": "${/ui/合计}"
+        },
+        "size": "lg",
+        "tone": "primary"
+       },
+       "children": []
+      },
+      "buttonRow": {
+       "type": "Row",
+       "props": {
+        "gap": 8
+       },
+       "children": [
+        "btnClear",
+        "btnSave"
+       ]
+      },
+      "btnClear": {
+       "type": "Button",
+       "props": {
+        "label": "清除",
+        "variant": "secondary",
+        "flex": 1
+       },
+       "children": [],
+       "on": {
+        "press": {
+         "action": "dispatch",
+         "params": {
+          "actionId": "clear"
+         }
+        }
+       }
+      },
+      "btnSave": {
+       "type": "Button",
+       "props": {
+        "label": "保存",
+        "variant": "primary",
+        "flex": 1
+       },
+       "children": [],
+       "on": {
+        "press": {
+         "action": "dispatch",
+         "params": {
+          "actionId": "save"
+         }
+        }
+       }
+      }
+     }
+    },
+    "state": {
+     "ui": {
+      "餐费": 0,
+      "场地费": 0,
+      "合计": {
+       "$add": [
+        {
+         "$state": "/ui/餐费"
+        },
+        {
+         "$state": "/ui/场地费"
+        }
+       ]
+      }
+     }
+    }
+   },
+   "actions": {
+    "clear": {
+     "label": "清除",
+     "intent": {
+      "type": "local",
+      "do": [
+       {
+        "set": "/ui/餐费",
+        "to": 0
+       },
+       {
+        "set": "/ui/场地费",
+        "to": 0
+       }
+      ]
+     }
+    },
+    "save": {
+     "label": "保存",
+     "intent": {
+      "type": "ask-taku",
+      "prompt": "请记录晚会的开支，餐费 ${/ui/餐费} 元，场地费 ${/ui/场地费} 元，总计 ${/ui/合计} 元。"
+     }
+    }
+   }
+  }
+ },
+ "beh-lucky-0": {
+  "request": "做个幸运号码抽签板，按抽号就从 1 到 50 随机显示一个整数。",
+  "card": {
+   "summary": "幸运号码抽签板",
+   "ui": {
+    "catalog": "taku-feed-1",
+    "spec": {
+     "root": "colRoot",
+     "elements": {
+      "colRoot": {
+       "type": "Column",
+       "props": {
+        "gap": 12
+       },
+       "children": [
+        "txtTitle",
+        "valNumber",
+        "rowButtons"
+       ],
+       "visible": true
+      },
+      "txtTitle": {
+       "type": "Text",
+       "props": {
+        "text": "抽取幸运号码",
+        "variant": "heading-lg",
+        "tone": "primary",
+        "align": "center"
+       },
+       "children": [],
+       "visible": true
+      },
+      "valNumber": {
+       "type": "Value",
+       "props": {
+        "text": {
+         "$state": "/ui/number"
+        },
+        "size": "xl",
+        "tone": "primary"
+       },
+       "children": [],
+       "visible": true
+      },
+      "rowButtons": {
+       "type": "Row",
+       "props": {
+        "gap": 8,
+        "justify": "center"
+       },
+       "children": [
+        "btnDraw"
+       ],
+       "visible": true
+      },
+      "btnDraw": {
+       "type": "Button",
+       "props": {
+        "label": "抽号",
+        "variant": "primary",
+        "size": "lg",
+        "flex": 1
+       },
+       "children": [],
+       "on": {
+        "press": {
+         "action": "dispatch",
+         "params": {
+          "actionId": "draw"
+         }
+        }
+       },
+       "visible": true
+      }
+     }
+    },
+    "state": {
+     "ui": {
+      "number": 0
+     }
+    }
+   },
+   "actions": {
+    "draw": {
+     "label": "抽号",
+     "intent": {
+      "type": "local",
+      "do": [
+       {
+        "set": "/ui/number",
+        "to": {
+         "$random": [
+          1,
+          50
+         ]
+        }
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ "beh-seats-0": {
+  "request": "做個兩桌的座位表，松樹桌坐阿文和小花，雪人桌坐小米和大熊，每個名字旁邊都能打勾表示入座。",
+  "card": {
+   "summary": "兩桌座位表",
+   "ui": {
+    "catalog": "taku-feed-1",
+    "spec": {
+     "root": "rootCol",
+     "elements": {
+      "rootCol": {
+       "type": "Column",
+       "props": {
+        "gap": 12
+       },
+       "children": [
+        "header",
+        "checklist",
+        "buttonRow"
+       ]
+      },
+      "header": {
+       "type": "AppHeader",
+       "props": {
+        "title": "座位表",
+        "trailing": "2 桌"
+       },
+       "children": []
+      },
+      "checklist": {
+       "type": "ChecklistPreset",
+       "props": {
+        "text": "勾選已入座",
+        "data": {
+         "title": "座位表",
+         "items": [
+          {
+           "id": "a1",
+           "text": "松樹桌 - 阿文",
+           "done": false
+          },
+          {
+           "id": "a2",
+           "text": "松樹桌 - 小花",
+           "done": false
+          },
+          {
+           "id": "b1",
+           "text": "雪人桌 - 小米",
+           "done": false
+          },
+          {
+           "id": "b2",
+           "text": "雪人桌 - 大熊",
+           "done": false
+          }
+         ]
+        }
+       },
+       "children": [],
+       "on": {
+        "change": {
+         "action": "dispatch",
+         "params": {
+          "actionId": "save",
+          "select": [
+           "/ui/done"
+          ]
+         }
+        }
+       }
+      },
+      "buttonRow": {
+       "type": "Row",
+       "props": {
+        "gap": 8
+       },
+       "children": [
+        "cancelBtn",
+        "saveBtn"
+       ]
+      },
+      "cancelBtn": {
+       "type": "Button",
+       "props": {
+        "label": "取消",
+        "variant": "secondary",
+        "flex": 1
+       },
+       "children": [],
+       "on": {
+        "press": {
+         "action": "dispatch",
+         "params": {
+          "actionId": "cancel"
+         }
+        }
+       }
+      },
+      "saveBtn": {
+       "type": "Button",
+       "props": {
+        "label": "儲存",
+        "variant": "primary",
+        "flex": 1,
+        "icon": "sparkle"
+       },
+       "children": [],
+       "on": {
+        "press": {
+         "action": "dispatch",
+         "params": {
+          "actionId": "save",
+          "select": [
+           "/ui/done"
+          ]
+         }
+        }
+       }
+      }
+     }
+    },
+    "state": {
+     "ui": {
+      "done": []
+     }
+    }
+   },
+   "actions": {
+    "save": {
+     "label": "儲存座位",
+     "intent": {
+      "type": "open-url",
+      "url": "https://example.com/save-seating"
+     }
+    },
+    "cancel": {
+     "label": "取消",
+     "intent": {
+      "type": "dismiss"
+     }
+    }
+   }
+  }
+ },
+ "beh-water-0": {
+  "request": "幫我記喝水，目標八杯，從零開始，按喝一杯加一，要有進度條。",
+  "card": {
+   "summary": "喝水进度卡",
+   "ui": {
+    "catalog": "taku-feed-1",
+    "spec": {
+     "root": "root",
+     "elements": {
+      "root": {
+       "type": "Column",
+       "props": {
+        "gap": 12
+       },
+       "children": [
+        "header",
+        "title",
+        "progressBar",
+        "buttonRow"
+       ]
+      },
+      "header": {
+       "type": "AppHeader",
+       "props": {
+        "title": "喝水提醒",
+        "trailing": "目标 8 杯"
+       },
+       "children": []
+      },
+      "title": {
+       "type": "Text",
+       "props": {
+        "text": "已喝 ${/ui/count} 杯",
+        "variant": "heading-lg",
+        "tone": "primary"
+       },
+       "children": []
+      },
+      "progressBar": {
+       "type": "ProgressBar",
+       "props": {
+        "value": {
+         "$state": "/ui/progress"
+        },
+        "tone": "brand"
+       },
+       "children": []
+      },
+      "buttonRow": {
+       "type": "Row",
+       "props": {
+        "gap": 8
+       },
+       "children": [
+        "incButton"
+       ]
+      },
+      "incButton": {
+       "type": "Button",
+       "props": {
+        "label": "喝一杯",
+        "variant": "primary",
+        "size": "lg",
+        "flex": 1
+       },
+       "children": [],
+       "on": {
+        "press": {
+         "action": "dispatch",
+         "params": {
+          "actionId": "inc"
+         }
+        }
+       }
+      }
+     }
+    },
+    "state": {
+     "ui": {
+      "count": 0,
+      "progress": {
+       "$div": [
+        {
+         "$state": "/ui/count"
+        },
+        8
+       ]
+      }
+     }
+    }
+   },
+   "actions": {
+    "inc": {
+     "label": "喝一杯",
+     "intent": {
+      "type": "local",
+      "do": [
+       {
+        "set": "/ui/count",
+        "to": {
+         "$add": [
+          {
+           "$state": "/ui/count"
+          },
+          1
+         ]
+        }
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ "beh-agenda-1": {
+  "request": "做一個今晚聖誕晚會的流程面板，19:00 入場、19:30 晚餐、21:00 抽獎，自動倒數到今晚九點，顯示時分秒。",
+  "card": {
+   "summary": "今晚聖誕晚會流程面板",
+   "ui": {
+    "catalog": "taku-feed-1",
+    "spec": {
+     "root": "rootCol",
+     "elements": {
+      "rootCol": {
+       "type": "Column",
+       "props": {
+        "gap": 12
+       },
+       "children": [
+        "timeline",
+        "countdownText"
+       ]
+      },
+      "timeline": {
+       "type": "Timeline",
+       "props": {
+        "items": [
+         {
+          "marker": "19:00",
+          "badge": "",
+          "title": "入場",
+          "note": "",
+          "image": "",
+          "sources": ""
+         },
+         {
+          "marker": "19:30",
+          "badge": "",
+          "title": "晚餐",
+          "note": "",
+          "image": "",
+          "sources": ""
+         },
+         {
+          "marker": "21:00",
+          "badge": "",
+          "title": "抽獎",
+          "note": "",
+          "image": "",
+          "sources": ""
+         }
+        ]
+       },
+       "children": []
+      },
+      "countdownText": {
+       "type": "Text",
+       "props": {
+        "text": {
+         "$template": "倒數至 21:00：${/ui/timer/clock}"
+        },
+        "variant": "heading-lg",
+        "tone": "primary",
+        "align": "center"
+       },
+       "children": []
+      }
+     }
+    },
+    "state": {
+     "ui": {
+      "timer": {
+       "until": "21:00"
+      }
+     }
+    }
+   },
+   "actions": {}
+  }
+ },
+ "beh-drinks-0": {
+  "request": "帮我记饮料订单，奶茶和咖啡各从零杯开始，各有一个加一杯的按钮。",
+  "card": {
+   "summary": "饮料订单计数卡",
+   "ui": {
+    "catalog": "taku-feed-1",
+    "spec": {
+     "root": "root",
+     "elements": {
+      "root": {
+       "type": "Column",
+       "props": {
+        "gap": 12
+       },
+       "children": [
+        "header",
+        "content",
+        "buttonRow"
+       ]
+      },
+      "header": {
+       "type": "AppHeader",
+       "props": {
+        "title": "饮料订单"
+       },
+       "children": []
+      },
+      "content": {
+       "type": "Column",
+       "props": {
+        "gap": 8
+       },
+       "children": [
+        "teaRow",
+        "coffeeRow"
+       ]
+      },
+      "teaRow": {
+       "type": "Row",
+       "props": {
+        "gap": 8,
+        "align": "center"
+       },
+       "children": [
+        "teaLabel",
+        "teaValue"
+       ]
+      },
+      "teaLabel": {
+       "type": "Text",
+       "props": {
+        "text": "奶茶",
+        "variant": "body-lg",
+        "tone": "primary"
+       },
+       "children": []
+      },
+      "teaValue": {
+       "type": "Value",
+       "props": {
+        "text": {
+         "$template": "${/ui/tea}"
+        },
+        "size": "lg",
+        "tone": "primary"
+       },
+       "children": []
+      },
+      "coffeeRow": {
+       "type": "Row",
+       "props": {
+        "gap": 8,
+        "align": "center"
+       },
+       "children": [
+        "coffeeLabel",
+        "coffeeValue"
+       ]
+      },
+      "coffeeLabel": {
+       "type": "Text",
+       "props": {
+        "text": "咖啡",
+        "variant": "body-lg",
+        "tone": "primary"
+       },
+       "children": []
+      },
+      "coffeeValue": {
+       "type": "Value",
+       "props": {
+        "text": {
+         "$template": "${/ui/coffee}"
+        },
+        "size": "lg",
+        "tone": "primary"
+       },
+       "children": []
+      },
+      "buttonRow": {
+       "type": "Row",
+       "props": {
+        "gap": 8,
+        "justify": "between"
+       },
+       "children": [
+        "teaButton",
+        "coffeeButton"
+       ]
+      },
+      "teaButton": {
+       "type": "Button",
+       "props": {
+        "label": "奶茶 +1",
+        "variant": "primary",
+        "size": "md",
+        "flex": 1
+       },
+       "children": [],
+       "on": {
+        "press": {
+         "action": "dispatch",
+         "params": {
+          "actionId": "incTea"
+         }
+        }
+       }
+      },
+      "coffeeButton": {
+       "type": "Button",
+       "props": {
+        "label": "咖啡 +1",
+        "variant": "primary",
+        "size": "md",
+        "flex": 1
+       },
+       "children": [],
+       "on": {
+        "press": {
+         "action": "dispatch",
+         "params": {
+          "actionId": "incCoffee"
+         }
+        }
+       }
+      }
+     }
+    },
+    "state": {
+     "ui": {
+      "tea": 0,
+      "coffee": 0
+     }
+    },
+    "actions": {
+     "incTea": {
+      "label": "奶茶 +1",
+      "intent": {
+       "type": "local",
+       "do": [
+        {
+         "set": "/ui/tea",
+         "to": {
+          "$add": [
+           {
+            "$state": "/ui/tea"
+           },
+           1
+          ]
+         }
+        }
+       ]
+      }
+     },
+     "incCoffee": {
+      "label": "咖啡 +1",
+      "intent": {
+       "type": "local",
+       "do": [
+        {
+         "set": "/ui/coffee",
+         "to": {
+          "$add": [
+           {
+            "$state": "/ui/coffee"
+           },
+           1
+          ]
+         }
+        }
+       ]
+      }
+     }
+    }
+   }
+  }
+ }
+}

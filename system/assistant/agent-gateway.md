@@ -44,6 +44,7 @@ Responses over 256 KiB return `{ok:true,resultUri:"content://org.agentos.assista
 | `composer/handoff` | `{threadId,handoffId,text}` | Draft snapshot after applying a handoff once and saving any displaced draft |
 | `composer/preserveDraft` | `{threadId,recoveryId,text}` | Draft snapshot after preserving an edit in recovery without changing the active text |
 | `composer/restore` | `{threadId,expectedRevision,recoveryId}` | Draft snapshot after restoring a saved draft into an empty editor |
+| `composer/dismissTask` | `{threadId,taskId}` | Close the failure card for good: the conversation stops showing that failed or needs_user task (the close is kept under the task's ID; the task record stays). A task published meanwhile stays shown. `TASK_FAILURE_CHANGED` when the conversation no longer shows that task. |
 | `composer/restoreTask` | `{threadId,expectedRevision,taskId,afresh?}` | Restore the failed task's prompt and attachments into that conversation's empty draft. With `afresh:true`, restore into the empty new-conversation draft and pass that draft's revision. `threadId` still identifies the failed task's conversation. |
 | `composer/options/read`, `composer/options/write` | `{threadId}` or `{threadId,options}` | `{threadId,options,effective,models}`. `null` removes a thread override. |
 | `sendMessage` | `{threadId,text,requestId}` | `{threadId,requestId,taskId?,state,code?,replayed,createdAt}` |
@@ -221,3 +222,21 @@ to read the session list in the same run. Compare `homeScreens` by screen identi
 status with the eligible rows from the Agent's `workspaces/list` command.
 
 `previewSamples` accepts 1–10 (default 1) and records per-sample catalog/JPEG timings, verified counts and failure phase without conversation contents. Save the instrumentation JSON with the APK hashes and device build fingerprint. `passed:true` covers only the reported checks. `previewVerified:false` or `workspaceCount:0` means frame transport remains unverified. `largeResultPipeExercised:false` means the actual history did not exercise the oversized-result path. These are not UI layout, live streaming, mutation, Pixel or ROM acceptance; those need separate evidence from the actual APK.
+
+## Visible card data
+
+Home calls the same per-user directory as trusted Agent callers on open-access. The gateway
+checks the Agent client before entering CardSources. `sources/list` returns exact names,
+argument schemas, top-level fields, modes and provider. `sources/grants` reads user decisions.
+Use `sources/consent` with source and operation grant, deny or revoke after an owner decision.
+A shortcut grant additionally pins args. The Android permission is independent.
+
+`sources/read` and `sources/last` take {source,args} and return
+{status,value,observedAt,source}. Only ok and dated stale observations carry values.
+`sources/watch` or `sources/stream` (hz up to 60) may instead return {lease,streamUri}.
+Read the single-use URI as newline-delimited {seq,observation} on a worker. The
+source-events path is bound to the caller UID and separate from session events.
+Call `sources/close` with {lease} on visibility loss. Renew only while visible after
+the two-minute lease. At most eight concurrent streams. Invalid requests return
+INVALID_ARGUMENT and inaccessible upstream data can return unavailable. See the
+preinstalled taku-open-access home reference for actual arguments and limitations.

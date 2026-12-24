@@ -79,8 +79,10 @@ def main():
         items.append(row)
     manifest = json.dumps(dict(version=1, items=items), separators=(',', ':'))
     # Reuse the literal CSP the host sends, with the bound-asset origin substitution.
-    source = (ROOT / 'src/org/agentos/webpreview/WebPage.java').read_text()
+    source = (ROOT / 'src/org/agentos/webpreview/WebSandbox.java').read_text()
     policy = ''.join(re.findall(r'"([^"]*)"', source.split('String POLICY =', 1)[1].split('";', 1)[0]+'"'))
+    source = (ROOT / 'src/org/agentos/webpreview/WebPage.java').read_text()
+    policy += ''.join(re.findall(r'"([^"]*)"', source.split('String POLICY =', 1)[1].split('";', 1)[0]+'"'))
     assert "connect-src 'none'" in policy and "sandbox" in policy
     headers = {'Content-Security-Policy': policy.replace("connect-src 'none'", f'connect-src {ORIGIN}/claw/'),
                'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store'}

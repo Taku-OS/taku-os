@@ -10,7 +10,11 @@ def verify(old_root, new_root, source_root, results):
     current={p['path']:p['sha256'] for p in new['files']}
     # The layered artifact verifier only reads build outputs; it never enters the ROM.
     allowed={'image/build.sh','image/README.md','image/resume-check.py','image/verify-artifacts.py',
-             'image/core/verify-core-artifacts.py','image/core/core-artifacts.json','image/devices/tokay/verify-device-artifacts.py'}
+             'image/core/verify-core-artifacts.py','image/core/core-artifacts.json',
+             'image/devices/tokay/verify-device-artifacts.py',
+             'image/devices/tokay/board_config.py',
+             'image/mixed_build.py',
+             'image/devices/tokay/mixed-build/device.json'}
     def digest(p):
         h=hashlib.sha256()
         with p.open('rb') as f:

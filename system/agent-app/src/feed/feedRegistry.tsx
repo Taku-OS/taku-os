@@ -6,10 +6,11 @@ import Svg, {Defs, LinearGradient, Path, Rect, Stop} from 'react-native-svg';
 import * as Haptics from 'expo-haptics';
 import {defineRegistry, useBoundProp} from '@json-render/react-native';
 import {ICONS, feedCatalog, type IconName} from './feedCatalog';
-import {accent, containsCjk, content, fills, frosted, main, radii, surface, textStyle, tones, type Fill, type TextVariant, type Tone} from './feedTokens';
+import {accent, containsCjk, content, fills, frosted, main, radii, spacing, surface, textStyle, tones, type Fill, type TextVariant, type Tone} from './feedTokens';
 import {levelAt} from './value';
 import {backdropFor, readableTone, readableIconAsset, type Backdrop} from './feedContrast';
 import {presetRenderers} from '../components/presets';
+import {NumberEditor} from '../components/genuiInputs';
 import {FeedButton, FeedCornerTag, FeedHeader, FeedImage, FeedInset, FeedItem, FeedProgress, FeedSelection, FeedTags, FeedText, FeedValue} from './feedVisual';
 
 /** Reports a failed dispatch so the card can say so instead of pretending it worked. */
@@ -18,11 +19,23 @@ export const FeedActionError = createContext<(message: string | null) => void>((
 /** What a spec element is drawn on; cards start on the light glass surface (BUG-0064). */
 export const FeedBackdrop = createContext<Backdrop>('light');
 
+// Tracks and segments have no intrinsic width. Grow along a Row, stretch across a Column.
+const InRow = createContext(false);
+function useControlWidth(): ViewStyle {
+  return useContext(InRow) ? {flex: 1, minWidth: 0} : {alignSelf: 'stretch'};
+}
+
+function SpecProgress(props: React.ComponentProps<typeof FeedProgress>) {
+  return <View style={useControlWidth()}><FeedProgress {...props}/></View>;
+}
+
 /** Children of a container with [fill] are drawn on what that fill paints. */
-function OnFill({fill, photo, children}: {fill?: Fill; photo?: boolean; children: ReactNode}) {
+function OnFill({fill, photo, row = false, children}: {fill?: Fill; photo?: boolean; row?: boolean; children: ReactNode}) {
   const parent = useContext(FeedBackdrop);
   const next = photo ? 'photo' : backdropFor(fill, parent);
-  return next === parent ? <>{children}</> : <FeedBackdrop.Provider value={next}>{children}</FeedBackdrop.Provider>;
+  return <InRow.Provider value={row}>
+    {next === parent ? children : <FeedBackdrop.Provider value={next}>{children}</FeedBackdrop.Provider>}
+  </InRow.Provider>;
 }
 
 /** Spec text keeps its tone unless that tone would vanish on its backdrop (white on the light card). */
@@ -140,11 +153,20 @@ function DispatchButton({label, variant, size, icon, flex, emit}: {label: string
   return <FeedButton label={label} variant={variant} size={size} icon={icon} flex={flex} busy={sending} onPress={() => { void press(); }}/>;
 }
 
+function BoundSwitch({label, on, binding, emit}: {label: string; on: boolean; binding?: string; emit: (event: string) => void}) {
+  const [bound, setBound] = useBoundProp<boolean>(on, binding);
+  const checked = binding ? bound ?? on : on;
+  return <Pressable accessibilityRole="switch" accessibilityLabel={label} accessibilityState={{checked}}
+    onPress={() => { if (binding) setBound(!checked); emit('press'); }} hitSlop={8} style={({pressed}) => [styles.switchBox, pressed && styles.pressed]}>
+    <Toggle on={checked}/>
+  </Pressable>;
+}
+
 function Segmented({options, value, binding, emit}: {options: {id: string; label: string}[]; value?: string | null; binding?: string; emit: (event: string) => void}) {
   const [bound, setBound] = useBoundProp<string | null | undefined>(value, binding);
   const [local, setLocal] = useState(value ?? options[0]?.id);
   const selected = binding ? bound : local;
-  return <View accessibilityRole="radiogroup" style={styles.segmented}>
+  return <View accessibilityRole="radiogroup" style={[styles.segmented, useControlWidth()]}>
     {options.map(option => {
       const active = option.id === selected;
       return <Pressable key={option.id} accessibilityRole="radio" accessibilityState={{selected: active}} accessibilityLabel={option.label}
@@ -153,6 +175,18 @@ function Segmented({options, value, binding, emit}: {options: {id: string; label
         <FeedText text={option.label} lines={1}/>
       </Pressable>;
     })}
+  </View>;
+}
+
+/** Number field (chat's label + field look). Commits a number, or null once the field is empty. */
+function NumberInput({label, value, binding, emit}: {label: string; value?: number | null; binding?: string; emit: (event: string) => void}) {
+  const [bound, setBound] = useBoundProp<number | null | undefined>(value, binding);
+  const [local, setLocal] = useState<number | null>(value ?? null);
+  const current = binding ? bound : local;
+  return <View style={styles.numberInput}>
+    <FeedText text={label} tone="secondary"/>
+    <NumberEditor label={label} value={typeof current === 'number' ? current : null}
+      onChange={next => { if (binding) setBound(next); else setLocal(next); emit('change'); }}/>
   </View>;
 }
 
@@ -311,7 +345,7 @@ function Dots({count, index, variant = 'dot'}: {count: number; index?: number | 
 
 const {registry: feedRegistry} = defineRegistry(feedCatalog, {components: {
   Column: ({props, children}) => <View style={boxStyle(props, false)}><OnFill fill={props.fill}>{children}</OnFill></View>,
-  Row: ({props, children}) => <View style={boxStyle(props, true)}><OnFill fill={props.fill}>{children}</OnFill></View>,
+  Row: ({props, children}) => <View style={boxStyle(props, true)}><OnFill row fill={props.fill}>{children}</OnFill></View>,
   Spacer: ({props}) => <View style={props.flex != null ? {flex: props.flex} : {width: props.size ?? 8, height: props.size ?? 8}}/>,
   Text: ({props}) => <SpecText {...props}/>,
   Value: ({props}) => <SpecValue text={props.text} size={props.size} tone={props.tone}/>,
@@ -357,7 +391,7 @@ const {registry: feedRegistry} = defineRegistry(feedCatalog, {components: {
     return <Asset src={props.src} width={size} height={size} radius={props.shape === 'rounded' ? size * 0.1875 : size / 2}/>;
   },
   Checklist: ({props, bindings, emit}) => <Checklist items={props.items} checked={props.checked} binding={bindings?.checked} fade={props.fade} emit={emit}/>,
-  ProgressBar: ({props}) => <FeedProgress value={props.value} tone={props.tone}/>,
+  ProgressBar: ({props}) => <SpecProgress value={props.value} tone={props.tone}/>,
   ArcGauge: ({props, children}) => <ArcGauge value={props.value} tone={props.tone}>{children}</ArcGauge>,
   MapRoute: ({props, children}) => {
     const {art} = props;
@@ -393,6 +427,7 @@ const {registry: feedRegistry} = defineRegistry(feedCatalog, {components: {
   </FeedItem>,
   MediaStack: ({props, emit}) => <MediaStack posts={props.posts} emit={emit}/>,
   SlideToAct: ({props, emit}) => <SlideToAct label={props.label} icon={props.icon} emit={emit}/>,
+  NumberInput: ({props, bindings, emit}) => <NumberInput label={props.label} value={props.value} binding={bindings?.value} emit={emit}/>,
   Pager: ({props, bindings, emit, children}) => <Pager index={props.index} binding={bindings?.index} emit={emit}>{children}</Pager>,
   Dots: ({props}) => <Dots count={props.count} index={props.index} variant={props.variant}/>,
   Cover: ({props, children}) => {
@@ -410,10 +445,7 @@ const {registry: feedRegistry} = defineRegistry(feedCatalog, {components: {
     {props.dot ? <View style={[styles.statusDot, {backgroundColor: props.dot === 'green' ? '#34C759' : accent.brand}]}/> : null}
     <T text={props.label} tone="secondary" lines={1}/>
   </View>,
-  Switch: ({props, emit}) => <Pressable accessibilityRole="switch" accessibilityLabel={props.label} accessibilityState={{checked: props.on}}
-    onPress={() => emit('press')} hitSlop={8} style={({pressed}) => [styles.switchBox, pressed && styles.pressed]}>
-    <Toggle on={props.on}/>
-  </Pressable>,
+  Switch: ({props, bindings, emit}) => <BoundSwitch label={props.label} on={props.on} binding={bindings?.on} emit={emit}/>,
   LevelTrack: ({props, bindings, emit}) => <LevelTrack value={props.value} min={props.min} max={props.max} label={props.label} binding={bindings?.value} emit={emit}/>,
   Timeline: ({props}) => <View>
     {props.items.map((item, i) => {
@@ -494,7 +526,7 @@ const styles = StyleSheet.create({
   messageWord: {maxWidth: '100%'},
   mention: {backgroundColor: accent.mentionBg, borderRadius: radii.base, paddingHorizontal: 4, paddingVertical: 2, marginRight: 2, minHeight: 24, justifyContent: 'center'},
   iconButton: {backgroundColor: main.foreground, alignItems: 'center', justifyContent: 'center'},
-  segmented: {flexDirection: 'row', padding: 4, borderRadius: radii.full, backgroundColor: content[200], alignSelf: 'stretch'},
+  segmented: {flexDirection: 'row', padding: 4, borderRadius: radii.full, backgroundColor: content[200]},
   segment: {flex: 1, minWidth: 0, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 2, paddingVertical: 4, borderRadius: radii.full},
   product: {aspectRatio: 1, minWidth: 0, borderRadius: radii.xl, backgroundColor: content[100], overflow: 'hidden'},
   productShadow: {position: 'absolute', left: '33.33%', top: '75.86%'},
@@ -523,6 +555,7 @@ const styles = StyleSheet.create({
   slideLabel: {position: 'absolute', left: 0, right: 0, top: 16, alignItems: 'center'},
   chevrons: {position: 'absolute', right: 35.53, top: 22.25, width: 35.22, height: 11.5},
   thumb: {width: 56, height: 56, borderRadius: 28, backgroundColor: surface[900], alignItems: 'center', justifyContent: 'center'},
+  numberInput: {gap: spacing[6], minWidth: 0},
   pagerContent: {alignItems: 'flex-start'},
   dots: {flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, alignSelf: 'center'},
   dot: {width: 6, height: 6, borderRadius: 3, backgroundColor: content[200]},

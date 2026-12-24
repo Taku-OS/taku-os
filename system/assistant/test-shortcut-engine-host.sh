@@ -15,6 +15,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
   system/assistant/broker/org/agentos/lab/CleanupWork.java \
   system/assistant/broker/org/agentos/lab/BoundedCommand.java \
   system/assistant/broker/org/agentos/lab/SensitiveAppPolicy.java \
+  system/assistant/broker/org/agentos/lab/WorkspaceAccess.java \
   system/assistant/broker/org/agentos/lab/WorkspacePolicy.java \
   system/assistant/broker/org/agentos/lab/PhoneTasks.java \
   system/assistant/broker/org/agentos/lab/PhoneSubAgents.java \
@@ -27,6 +28,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
   system/assistant/broker/org/agentos/lab/ShortcutRegex.kt \
   system/assistant/broker/org/agentos/lab/ShortcutMatcher.kt \
   system/assistant/broker/org/agentos/lab/AndroidUiAccess.kt \
+  system/assistant/src/org/agentos/assistant/ShortcutObservation.kt \
   system/assistant/broker/org/agentos/lab/ShortcutStore.kt \
   system/assistant/broker/org/agentos/lab/ShortcutEngine.kt \
   system/assistant/broker/org/agentos/lab/ShortcutNetGuard.kt \

@@ -136,7 +136,7 @@ internal class LocalModelTest {
     val log = SessionLog("rig", "LOCAL", LocalEndpoint.MODEL, null, null, Rates.FREE, { lines += it }).also { it.ready(1) }
     outlines += "${task.label}:\n${runCatching { rig.outline().list() }.getOrNull()}"
     lateinit var ears: FakeEars
-    val backend = LocalBackend(url, { listener, _ -> FakeEars(listener).also { ears = it } }, ScreenWebRtcFactory(context)::load)
+    val backend = LocalBackend(url, { listener, _ -> FakeEars(listener).also { ears = it } }, loadLibrary = ScreenWebRtcFactory(context)::load)
     val session = rig.main {
       AndroidSkydiveSession(
         context, backend, TakuLiveScreenService.transport(), host.settings, log, host.backgroundSince,

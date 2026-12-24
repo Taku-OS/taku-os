@@ -126,6 +126,11 @@ these card-body rules do not add network-image rendering to native pin pills.
 | `reportCardHeight(cardId, heightDp)` | sync | Native sizes the surface to this height. |
 | `dispatchAction(cardId, actionId, valuesJson)` | async → `string` | `{"ok":true,"result":{…}}` or `{"ok":false,"code","message"}`. |
 | `onCardChanged` | event `{cardId}` | Re-read with `getCard`. |
+| `getCardState(cardId)` | sync → `string \| null` | `{"state":{…},"revision":n}`: the realised state. The renderer's store reads only this. |
+| `cardInput(cardId, path, valueJson)` | sync → `boolean` | A bound control wrote `path`. False when the path cannot be written. |
+| `reportCardIssues(cardId, issuesJson)` | sync | What validation found in the version being shown: `[{"element","message"}]`, empty when sound. |
+| `selectCardElement(cardId, elementJson, rectJson)` | sync | The user pointed at an element (`{"id","type","props"}` and its bounds in dp inside the card), or `"null"` for none. The next draft request is about it. |
+| `onCardState` | event `{cardId}` | The realised state changed. Re-read with `getCardState`. |
 | `beginFeedGeneration(attemptId)` | sync → `boolean` | Internal headless-task claim for the exact active ReactContext. |
 | `completeFeedGeneration(attemptId, receiptJson)` | sync → `boolean` | Internal one-shot preparation receipt; never publishes. |
 | `panelNavigation()` | sync → `string` | Raw `{available: string[], visible: string[], selectedPanelId: string \| null}`. Never throws; before the first projection, with HomeActivity stopped or with a foreign Assistant contract it is `{"available":[],"visible":[],"selectedPanelId":null}`. |
@@ -137,7 +142,7 @@ these card-body rules do not add network-image rendering to native pin pills.
 
 ## Panel pages
 
-Desktop panel pages are not feed cards. Compose mounts the RN root **`TakuPanel`** with props
+Home shows live Feed pages first. Pinned Assistant pages follow independently. Compose mounts the RN root **`TakuPanel`** with props
 `{panelId}` only; the root resolves the matter through the Assistant (`panels/get` +
 `readMatter`) and renders the same `GenUiCard` the chat renders. Compose owns the page title,
 order, pager keys (`panelId`) and lifecycle; it mounts the selected page plus at most one page
@@ -146,7 +151,7 @@ coordinator in `src/panels/matterDemand.ts` subscribes only when
 `visible.includes(panelId) && selectedPanelId === panelId`, under two leases of at most 32
 matters. Continue calls `TakuAgent.openPanelConversation(panelId)` and sends nothing itself.
 `content://org.agentos.agent.panel-navigation` (method `navigation`) projects the same pager
-state for shell callers; unknown methods answer `{ok:false,code:"UNKNOWN_METHOD",message}`.
+state for shell callers. Method `directory` returns the pinned projection read count, listRevision and last error (null after success). Only an unsupported contract shows a version warning. Other errors retain cached pages and display their code. Unknown methods answer `{ok:false,code:"UNKNOWN_METHOD",message}`.
 
 Long-pressing the desktop card opens the Unpin menu. Normal input, selection and action taps keep their existing behavior. The menu uses the shared card's native Unpin operation and displays its errors. A root runs one read at a time and coalesces invalidations received during that read into the latest pending read. Starting directory observation is idempotent. The initial directory replay is retained: it can include a commit that arrived while the root was starting, and the root coalesces it with its initial read.
 
@@ -540,7 +545,229 @@ outcome; read `feed/list` before choosing to resend. This is a create operation 
 automatic retry or deduplication across process death. Android callers must invoke it
 off the main thread.
 
+## Opt-in web cards
+
+`feed/webMode {"enabled":true}` selects HTML for new Live and Agent cards.
+`false` hides the web rows, invalidates pending publication and selects the original
+card writer. Neither operation migrates, republishes or edits a legacy card.
+Use the original renderer for existing native cards. Build the isolated ordinary-UID
+renderer with `bash system/card-renderer/build.sh` (`--components` includes the pinned
+component library) before assembling Home. Keep
+its development keystore across upgrades. Home checks the signer and fails closed
+if the pin is missing. See [the plan and implementation record](docs/WEB-CARDS-PLAN.md).
+
+`feed/panel` is the shared tool for create, edit, place, remove, undo and action.
+Supply request on create/edit, id for existing cards, base to guard against stale
+edits, placement feed/page to move and actionId to invoke a declared action.
+Agent callers read feed/get by id after acceptance. Live receives the status through
+the same writer. Closing a panel only navigates away. Removal is reversible.
+
+`feed/write` accepts a taku-web-1 file with title, html, css, size (large, medium
+or small, see `CardSize`; older cards have a fixed height in dp instead),
+initial state, needs, actions, optional regions and unmet. All data and action
+names are document-local. Bind named inputs, and outputs with a data-field pointer. An
+output named like a state value shows it from the first paint. A
+need names a directory source, its args and optionally snapshot:true. A sized card may draw a design library component with
+`<taku-component type="ID">` and its `data` property; feed/describe lists them in webComponents, empty when the renderer ships none. Use a presentation
+module exporting a default (observations,root) function for formatting or lists. A script
+action requests a module with a default attach(taku) export. `feed/write` with id, base
+and script attaches one; the same file can carry the script on first publication.
+The review gate reads fixture observations, never user data. A control that shows a value
+from the start has it in `initial`, and a call to a dialog, window, vibration, sound, share
+or clipboard function is refused, because a card has none of them. Neither browser text
+nor script return values are receipts for system effects. The host keeps the
+document in live_cards and its state, bounded pending events and deadlines in
+card_states in FeedStore. The Agent can read them with feed/get.
+
+The preinstalled **taku-open-access** home reference lists source permissions,
+arguments, errors, control operations and limitations. Exercise the renderer
+on a dedicated emulator with `ANDROID_SERIAL=emulator-PORT npm run check:web-cards-device`.
+Review screenshots as well as status and geometry.
+
+### How a web card is written
+
+The committed card only moves forward. Work in progress is shown live and is unmistakably
+work in progress (owner's decision of 2026-12-22).
+
+- One author writes the layout, by default GPT-OSS on Cerebras. `feed/authors` is the setting for layout and behavior.
+  The first route of a role writes and repairs. The second is asked once after it, if at least 5 s are left, and starts
+  from the request. By default that is Gemini Helium for both roles.
+- The layout author writes free HTML. It is offered the design library's components only when its route says
+  `"components":true`. The gate and the renderer take them from anybody, so stored cards keep drawing.
+- A route with reply `html` streams `<style>`, `<main data-size>` and then one
+  `<script type="application/json">` with the rest. Other routes and Agents use one JSON object.
+  The renderer reads the reply with the browser's parser and returns its parts and controls. Home reads no HTML.
+- A refused layout goes back to its author with every refusal so far, up to three rounds. A refusal
+  has `message`, `expected` (the accepted form) and `fragment` (the offending part). A correction
+  that drops a control, source or action without an `unmet` entry is refused too. In the last round
+  it is admitted and Home adds the `unmet` entry. When two files in a row are refused over the same thing, the next one
+  is written anew from the request, without the refused file and without having to keep what it had.
+- A receipt says `applied` for an edit only when the card looks different, by every pixel the renderer draws of the old and
+  the new file with the same readings and saved values, or was moved. Otherwise it says `unchanged` and why.
+- A refusal carries `fault`, a fixed name for what it is about. Messages are for reading and are never taken apart.
+- Sample data answers any argument, so admission checks each need's `args` against the `argsSchema` its source publishes.
+  A source cannot be published with a text argument that lacks a pattern or a description.
+- The place of a card that was not admitted never shows the request. While a job runs it says so, with the aurora
+  around it. Afterwards it says that the panel was not written and why, with Retry and Remove (`feed/retry`,
+  `feed/remove`), until one of them is used. The gate's own words are in `modelCalls` of the receipt.
+- The draft is painted by a renderer page with no way to act: it gets a cleaned copy of the HTML, no
+  scripts, no data and no touches. It is held in memory and never stored. It is dimmed by a rule that no
+  stylesheet of the author's can undo. Outputs with `data-field` and components are always blank in it.
+- Limit: a number the author writes as ordinary text, or as the value of a `progress`, is painted as written, in the
+  draft and in the card. The page cannot tell it from a label or a fact of the request, and the HTML arrives before
+  the sources are declared. Nothing guesses.
+- The same model writes behavior, with up to three repairs on the same kind of evidence. Without a key the phone's own model is the only author.
+- The whole job has one deadline of 20 s: layout, behavior, checks and repairs. An answer that takes longer than its
+  route's `patienceMs` (6 s for the fast model) is asked for again. A job that runs out says what is missing and can be retried.
+- Admission gives the module a frozen `taku` and presses every script action twice, the second time in the state
+  the first round left and only where the button is enabled.
+- What is going on is asked of the running job (`CardRun`), never of a stored phase. When a job ends in
+  any way, including a restart of Home, nothing says it is working. A card whose operations have no
+  handler is reported as failed with `canRetry` until `feed/retry` connects it. Presses made before
+  that are queued for the committed card.
+
+`feed/get` returns `run` (`{step: writing|repairing|attaching, message, elapsedMs}` or null),
+`preview` (`{committed:false, size, text}`, what the author has written so far, or null), `failure`
+and `canRetry` beside the committed card. `feed/retry {id}` does what Retry in the capsule and in the
+card menu does: it connects a card that is there without behavior, or repeats the last failed request.
+It refuses with `BUSY` while a job runs and with `NOTHING_TO_RETRY` when nothing failed. The last
+request is remembered in memory, except the one a card was written for, which is kept as `asked`.
+
+## Live cards: skeletons, hydration and state
+
+A card is one serialisable thing: what it shows (`ui.spec`), what it holds (`ui.state`) and what
+can be done to it (`actions`). The host supplies everything else. Four things vary on their own
+and are plain fields, not kinds of card: where the data comes from, where the card sits
+(`layout.placement`), whether logic is attached, and which effects the host offers. A person, the
+Live model and a device-local Agent all change a card through the same repository operations.
+
+### What a card may now contain
+
+* `source.id` `live`: written with the user, by voice in Taku Live, by hand or by an Agent
+  through `feed/draft`. It is stored apart from Agent-published cards (see Persistence).
+* `layout.placement`: `"feed"` (default, a card in the stream) or `"page"` (its own page of the
+  home pager, after the app pages and before pinned Panels). A `page` card is absent from the stream;
+  pinning shows it in the pinned row as well.
+* Intent `{"type":"local","do":[step,…]}`: changes the card's own state and nothing else.
+  A step is `{"set":"/ui/<path>","to":expr}` or `{"timer":"/ui/<path>","run":"start"|"pause"|"reset"}`.
+* Catalog component `NumberInput {label, value}` (bind `value` with `$bindState`).
+* Intent `{"type":"task","prompt":string,"into":"/ui/<name>"}`: work only the assistant can do in other apps, done in
+  the background as one task of a conversation kept for the card (`CardTasks`). The host reports into the state object
+  at `into`: `status` is `running` from the start, then `done`, `failed`, or `needs_user` when only the user can go on
+  (a payment to confirm), and `message` is one short line. The assistant is told the card's id and writes there itself
+  with `feed/input`; what it leaves at `running` is settled when its task ends, with its answer as the message. It is
+  told never to pay or confirm what cannot be undone. A task is started only by a `SlideToAct` (`on.complete`).
+  A skeleton must already include that slide. Attaching a task to an ordinary button is rejected.
+  `feed/action` on a task answers `{effect:"task", taskId, into}`; `BUSY` while one is running, `TASK_NOT_STARTED`
+  when the assistant did not take it (the card then shows `failed`).
+
+### State
+
+`ui.state` is what the card starts with: nested objects under `ui`. A value in it is one of
+
+| Form | Meaning |
+|---|---|
+| a JSON literal | a value the user or an action changes |
+| an expr object | a derived value, recomputed after every change; never written to |
+| `{"seconds":n}` | a countdown of `n` seconds, started and stopped by actions |
+| `{"until":"HH:MM"}` | a countdown to that local clock time today, running by itself |
+
+`expr` is a literal, `{"$state":"/ui/path"}`, `{"$add"|"$sub"|"$mul"|"$div"|"$mod"|"$min"|"$max":[expr,expr]}`,
+`{"$round":[expr,decimals]}`, `{"$random":[low,high]}` (whole number, ends included),
+`{"$pick":arrayExpr}`, `{"$at":[arrayExpr,indexExpr]}`, `{"$length":arrayExpr}`,
+`{"$if":[cond,then,else]}` with `cond` `{"$eq"|"$lt"|"$gt":[expr,expr]}`. Division by zero is 0.
+An object with exactly one key from this list is an expr; anything else is data.
+
+Native code is the only place state changes (`CardState`): a press runs the action's steps, a
+bound input writes one path, and derived values are recomputed. What React Native and Agents
+read is the *realised* state: derived values computed, and each timer as
+`{"total":s,"left":s,"running":bool,"clock":"MM:SS"}` (`"H:MM:SS"` from one hour, and always for
+`until`). A running timer is kept as the time it ends, so it is right after a restart. Setting a
+timer's `running` or `left` with a `set` step does what the `timer` step does.
+
+The renderer never holds state of its own: `getCardState` is its store's snapshot, a bound
+control calls `cardInput`, a `local` action goes through `dispatchAction` like every other
+action, and `onCardState` says the snapshot changed. Two mounted roots of one card (its row and
+its pinned preview) therefore always agree.
+
+State is kept per card id with a revision that grows on every change. When a card is rewritten,
+a stored value is carried over if the same path still holds a value of the same JSON type;
+everything else starts from the new card.
+
+### Skeleton and hydration
+
+`feed/draft`, the Home editor and Taku Live call `LiveCards.request`. The fast layout writer
+(OpenRouter GPT-OSS 120B, or the configured UI text model) supplies only a literal skeleton.
+The host translates this into the existing Feed catalog. Each element keeps its ID and position.
+A button's `intent` describes its purpose. A bound control's ID names its value under `/ui`.
+For example, a counter skeleton and its independently deliverable logic are
+
+```json
+{"summary":"Counter","root":"r","elements":{"r":{"type":"Column","props":{},"children":["n","up"]},"n":{"type":"Text","props":{"text":"0"}},"up":{"type":"Button","props":{"label":"Add"},"intent":"increment"}}}
+```
+
+```json
+{"state":{"ui":{"count":0}},"bindings":{"n":{"text":{"$template":"${/ui/count}"}}},"actions":{"up":{"type":"local","do":[{"set":"/ui/count","to":{"$add":[{"$state":"/ui/count"},1]}}]}}}
+```
+
+The initial tree must pass catalog validation and contain content beyond the header. NumberInput, Switch, Segmented, Checklist, Pager
+and LevelTrack hold their own values immediately. Pending actions carry `pending:true`.
+GUI and Agent dispatch share a per-card FIFO (128 pending events, in memory). A press waits
+for its handler and any older event. Replacing the skeleton invalidates outstanding events.
+SlideToAct is required for background tasks. No ordinary button can acquire a task handler.
+
+Hydration starts 1.5 seconds after publication or immediately on touch, done or Live session
+end. A new edit cancels pending work. The writer receives the request history, skeleton and
+sampled behaviour and design diagnostics. OpenRouter Gemini Helium uses low reasoning and
+the same key. The configured UI text model handles missing keys and request failures.
+The first JSON line supplies state, dynamic prop bindings and the lead handler. Further lines
+add actions by ID. The renderer can use a validated prefix while the tail arrives. A later
+answer cannot replace an attached handler or the tree. Each writer gets one validation retry.
+The last usable version remains visible on failure. A new edit has up to 20 undo revisions.
+Discard returns to the last ready card or removes an unfinished new card.
+
+`feed/get` returns the skeleton in `live.skeleton`, the compiled card, state and revision.
+`live.status` and the status in `feed/list` are writing, skeleton, attaching, ready or failed.
+`live.failure` holds the latest problem for this process. Use `feed/list.pages` for page placement.
+New cards default to page. An explicit placement wins over the request text. Feed or 信息流
+selects the stream. Panel, 面板 and 页面 select a page. Live close returns Home and preserves cards.
+
+### Agent methods (same provider, same repository calls as the GUI and Taku Live)
+
+| Method | Arguments | Result |
+|---|---|---|
+| `feed/describe` | `{}` | `{catalog, instructions, finalizeInstructions}`: what a card may contain, as the models are told |
+| `feed/draft` | `{prompt, id?, placement?, selected?}` | Starts writing; `{id, created}`. Poll `feed/get` until `live.writing` is false |
+| `feed/undo` | `{id}` | `{id, revisions}`; `NOTHING_TO_UNDO` |
+| `feed/discard` | `{id}` | `{id, removed}` |
+| `feed/skeleton` | `{skeleton, placement?, manual?}` | Validate and publish, returning `{id,revisions}`. Use manual true to supply logic yourself without scheduling a speculative call. |
+| `feed/hydrate` | `{id,logic?}` | Without logic starts the writer and returns `{id,started}`. With logic, validates one combined object as above and returns `{id,ready:true}`. Errors include INVALID_ARGUMENT, CARD_CHANGED, INVALID_CARD and INVALID_SPEC. |
+| `feed/finalize` | `{id,card?}` | Compatibility alias. For a skeleton, card is the logic object. Only legacy cards without a skeleton accept a complete replacement. |
+| `feed/place` | `{id, placement}` | `{id, placement}` |
+| `feed/state` | `{id}` | `{state, stateRevision}` |
+| `feed/input` | `{id, path, value}` | Writes one bound path; `{stateRevision}`; `READ_ONLY_STATE` for derived values, a timer's computed fields and paths outside `/ui`. A path under `/ui` that the card does not hold yet is created, since a control may bind one |
+| `feed/action` | unchanged | Pending actions answer `{effect:"queued"}`. A `local` action answers `{effect:"local", stateRevision}` |
+
+Errors: `NOT_LIVE_CARD`, `NOT_FOUND`, `NO_DRAFT`, `NOTHING_TO_UNDO`, `BUSY`, `MODEL_UNAVAILABLE`
+(with the reason), `INVALID_ARGUMENT`. Events gain the operations `draft`, `undo`, `discard`,
+`finalize`, `place` and `state` (one per committed state change, with the action or path).
+
 ## React Native notes
+
+* **Live cards in the renderer.** `src/feed/cardStore.ts` is the json-render store of a card: an adapter whose snapshot is
+  `getCardState(cardId).state` and whose writes call `cardInput`; it keeps nothing of its own once native state exists
+  (without the native module, in the web gallery and in tests, it holds state in memory). `repairFeedSpec(spec, state,
+  actions)` in `feedCatalog.ts` applies the tolerant fixes before validation and returns a note per fix; what remains
+  after it is what `reportCardIssues` reports. Only model answers are repaired: a card handed to `feed/generate
+  {card}` or `feed/finalize {card}` is validated as it is.
+* **Pointing at an element.** While the card JSON carries `live` (it is a live card, pending or ready), every element is wrapped so that a
+  press held for 500 ms selects it (`selectCardElement` with its bounds in dp inside the card); the same element again,
+  or the root, clears it. Buttons and scrolling are not intercepted.
+* **Two prompts.** `cardInstructions()` and `finalizeInstructions()` (exported at build time to the APK assets
+  `feed/contract/card-instructions.txt` and `feed/contract/finalize-instructions.txt` by
+  `scripts/export-feed-contract.ts`) describe layout and logic separately and are used for live cards only.
+  `feed/generate {prompt}` keeps the plain Feed prompt, and `feed/publish` / `feed/generate` reject local actions and
+  `layout.placement`: such cards are stored apart, so a build without live cards still reads every published card.
 
 Implementation: `src/feed/` (`feedCatalog.ts` = `taku-feed-1`, `feedRegistry.tsx` renderers,
 `FeedCardRoot.tsx` = `TakuFeedCard`, `native.ts` = `TakuHome` wrapper). `validateFeedSpec(spec, state, actionIds)`

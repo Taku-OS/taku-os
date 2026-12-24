@@ -348,13 +348,14 @@ class SkydiveCommandsTest {
     }
 
     @Test
-    fun `live actions explain panel changes without a done step`() {
+    fun `live actions explain placement and non-destructive close`() {
         val actions = SkydivePrompts.LIVE_ACTIONS
-        assertTrue(actions.contains("@taku panel REQUEST"))
-        assertTrue(actions.contains("press and hold"))
+        assertTrue(actions.contains("@taku panel edit REQUEST") && actions.contains("@taku panel remove"))
         assertTrue(actions.contains("@taku panel undo"))
         assertTrue(actions.contains("@taku panel close"))
-        assertFalse(actions.contains("@taku panel done", ignoreCase = true))
+        assertTrue(actions.contains("preserving the card"))
+        assertTrue(actions.contains("@taku panel done = when the user says it is finished"))
+        assertTrue(actions.contains("presses queue while logic attaches"))
     }
 
     @Test
@@ -395,6 +396,14 @@ class SkydiveCommandsTest {
         assertEquals(ScreenCommand.Panel(PanelAsk.Write("save 按钮改成绿色", fresh = false)), local.parse(json("@taku panel save 按钮改成绿色")))
         assertEquals(ScreenCommand.Panel(PanelAsk.Write("番茄钟", fresh = true)), local.parse(json("@taku panel new 番茄钟")))
         assertEquals(ScreenCommand.Panel(PanelAsk.Done), local.parse(json("@taku panel done")))
+        assertEquals(ScreenCommand.Panel(PanelAsk.Operation("remove")), local.parse(json("@taku panel remove")))
+        assertEquals(ScreenCommand.Panel(PanelAsk.Operation("place","feed")), local.parse(json("@taku panel place feed")))
+        assertEquals(ScreenCommand.Panel(PanelAsk.Operation("edit","放大时钟")), local.parse(json("@taku panel edit 放大时钟")))
+        assertEquals(ScreenCommand.Panel(PanelAsk.Operation("create","番茄钟","page")), local.parse(json("@taku panel create --placement=page 番茄钟")))
+        assertEquals(ScreenCommand.Panel(PanelAsk.Operation("create","feed 天气")), local.parse(json("@taku panel create feed 天气")))
+        assertEquals(ScreenCommand.Panel(PanelAsk.Operation("create","page title")), local.parse(json("@taku panel create page title")))
+        assertEquals(ScreenCommand.Panel(PanelAsk.Operation("create","天气","feed")), local.parse(json("@taku panel create --placement=feed 天气")))
+        assertEquals(ScreenCommand.Panel(PanelAsk.Operation("create","番茄钟")), local.parse(json("@taku panel create 番茄钟")))
         assertEquals(ScreenCommand.Panel(PanelAsk.Done), local.parse(json("@taku panel Save")))
         assertEquals(ScreenCommand.Panel(PanelAsk.Undo), local.parse(json("@taku panel undo")))
         assertEquals(ScreenCommand.Panel(PanelAsk.Close), local.parse(json(" @taku  panel  close ")))

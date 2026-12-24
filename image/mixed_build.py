@@ -145,6 +145,67 @@ def expanded_size(archive, partition):
     return block_size * blocks
 
 
+def _parse_positive_int(raw, label):
+    require(raw is not None and re.fullmatch(r"[0-9]+", str(raw).strip()) is not None,
+            f"invalid {label}: {raw!r}")
+    value = int(str(raw).strip())
+    require(value > 0, f"non-positive {label}: {value}")
+    return value
+
+
+def _round_up_alignment(size, alignment):
+    if alignment <= 1:
+        return size
+    return ((size + alignment - 1) // alignment) * alignment
+
+
+def super_capacity_summary(archive, layout, misc, pack, *, dynamic_sizes=None):
+    """Compute factory super capacity matching AOSP check_partition_sizes.py.
+
+    On launch Virtual A/B devices (virtual_ab=true and virtual_ab_retrofit!=true),
+    factory OTA allocates space on super for system_other as well as dynamic partitions.
+    """
+    dynamic = sorted(pack["dynamicPartitions"])
+    sizes = dict(dynamic_sizes) if dynamic_sizes is not None else {
+        part: expanded_size(archive, part) for part in dynamic
+    }
+    raw_alignment = layout.get("super_partition_alignment")
+    if raw_alignment is None:
+        raw_alignment = misc.get("super_partition_alignment")
+    alignment = _parse_positive_int(raw_alignment, "super_partition_alignment") if raw_alignment is not None else 1
+
+    virtual_ab = (layout.get("virtual_ab") or misc.get("virtual_ab")) == "true"
+    vab_retrofit = (layout.get("virtual_ab_retrofit") or misc.get("virtual_ab_retrofit")) == "true"
+    has_system_other = image_path("system_other") in archive.namelist()
+    if virtual_ab and not vab_retrofit and misc.get("building_system_other_image") == "true":
+        require(has_system_other, "missing IMAGES/system_other.img for Virtual A/B target-files")
+    include_system_other = virtual_ab and not vab_retrofit and has_system_other
+    factory_parts = list(dynamic)
+    if include_system_other:
+        sizes["system_other"] = expanded_size(archive, "system_other")
+        factory_parts.append("system_other")
+
+    aligned_sizes = {part: _round_up_alignment(sizes[part], alignment) for part in factory_parts}
+    aligned_dynamic_total = sum(aligned_sizes[part] for part in dynamic)
+    factory_total = sum(aligned_sizes.values())
+    error_limit = min(int(layout["super_partition_error_limit"]), pack["dynamicErrorLimitBytes"])
+    super_size = int(layout["super_partition_size"])
+    return {
+        "partitions": factory_parts,
+        "expandedBytes": sizes,
+        "alignedBytes": aligned_sizes,
+        "alignmentBytes": alignment,
+        "includesSystemOther": include_system_other,
+        "dynamicAlignedBytes": aligned_dynamic_total,
+        "factorySuperUsedBytes": factory_total,
+        "errorLimitBytes": error_limit,
+        "superSizeBytes": super_size,
+        "headroomToErrorLimitBytes": error_limit - factory_total,
+        "headroomDynamicToErrorLimitBytes": error_limit - aligned_dynamic_total,
+        "headroomToSuperBytes": super_size - factory_total,
+    }
+
+
 def dynamic_layout(archive, misc, pack):
     dynamic = set(pack["dynamicPartitions"])
     layout = properties(archive, "dynamic_partitions_info.txt")
@@ -152,6 +213,8 @@ def dynamic_layout(archive, misc, pack):
     require(set(layout["dynamic_partition_list"].split()) == dynamic,
             "unexpected device dynamic partitions")
     sizes = {part: expanded_size(archive, part) for part in sorted(dynamic)}
+    factory = super_capacity_summary(archive, layout, misc, pack, dynamic_sizes=sizes)
+    alignment = factory["alignmentBytes"]
     groups = layout["super_partition_groups"].split()
     require(groups and len(set(groups)) == len(groups), "invalid dynamic groups")
     assigned = set()
@@ -162,7 +225,8 @@ def dynamic_layout(archive, misc, pack):
         require(members and len(members) == len(partitions)
                 and members <= dynamic and not members & assigned,
                 f"invalid dynamic group membership: {group}")
-        require(sum(sizes[part] for part in members) <= int(layout[f"{prefix}_group_size"]),
+        group_used = sum(_round_up_alignment(sizes[part], alignment) for part in members)
+        require(group_used <= int(layout[f"{prefix}_group_size"]),
                 f"expanded images exceed dynamic group size: {group}")
         assigned.update(members)
     require(assigned == dynamic, "dynamic groups omit partitions")
@@ -172,13 +236,19 @@ def dynamic_layout(archive, misc, pack):
                 key.endswith("partition_list") and sorted(misc[key].split()) == sorted(value.split())
             ), f"dynamic metadata disagrees on {key}")
     total = sum(sizes.values())
-    limit = min(int(layout["super_partition_error_limit"]), pack["dynamicErrorLimitBytes"])
-    require(total <= limit <= int(layout["super_partition_size"]),
-            f"expanded dynamic size {total} exceeds error limit {limit} or super capacity")
+    limit = factory["errorLimitBytes"]
+    super_size = factory["superSizeBytes"]
+    aligned_dynamic = factory["dynamicAlignedBytes"]
+    require(total <= aligned_dynamic <= limit <= super_size,
+            f"expanded dynamic size {total} (aligned {aligned_dynamic}) exceeds error limit {limit} or super capacity")
+    factory_total = factory["factorySuperUsedBytes"]
+    require(factory_total <= limit <= super_size,
+            f"factory super size {factory_total} (partitions={','.join(factory['partitions'])}) "
+            f"exceeds error limit {limit} or super capacity {super_size}")
     return {
         key: " ".join(sorted(value.split())) if key.endswith("partition_list") else value
         for key, value in layout.items()
-    }, total, limit
+    }, total, limit, factory
 
 
 def avb_descriptors(archive, partition):
@@ -270,11 +340,14 @@ def audit(archive, pack):
         require(not any(name.startswith(prefix) for name in owners)
                 or f"{prefix}{version}.cil" in owners,
                 f"missing {part} SELinux mapping for vendor policy {version}")
-    layout, total, limit = dynamic_layout(archive, misc, pack)
+    layout, total, limit, factory = dynamic_layout(archive, misc, pack)
     check_avb(archive, misc, pack)
     return {
         "members": len(owners), "directories": directories, "ownership": dict(Counter(owners.values())),
         "expanded_dynamic_bytes": total, "dynamic_error_limit_bytes": limit,
+        "factory_super_used_bytes": factory["factorySuperUsedBytes"],
+        "factory_super_partitions": factory["partitions"],
+        "factory_super_alignment_bytes": factory["alignmentBytes"],
         "ab_partitions": sorted(ab), "selinux_version": version,
         "avb_images": ["vbmeta", *sorted(pack["avb"]["chains"])],
     }, owners, layout, misc

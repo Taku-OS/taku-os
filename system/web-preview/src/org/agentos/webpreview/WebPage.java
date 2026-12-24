@@ -23,10 +23,8 @@ import java.util.function.Consumer;
 
 /** The same renderer and policies for a test display and a user-opened revision. */
 final class WebPage {
-    private static final String POLICY = "default-src 'none'; script-src 'self' 'unsafe-inline'; "
-            + "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'none'; "
-            + "worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; "
-            + "form-action 'none'; frame-ancestors 'none'; sandbox allow-scripts allow-same-origin";
+    private static final String POLICY = WebSandbox.POLICY
+            + "; script-src 'self' 'unsafe-inline'; img-src 'self' data: blob:";
     private static final Map<String, String> HEADERS = Map.of("Content-Security-Policy", POLICY,
             "X-Content-Type-Options", "nosniff", "Cache-Control", "no-store",
             "Referrer-Policy", "no-referrer", "X-DNS-Prefetch-Control", "off");

@@ -2,201 +2,149 @@ package org.agentos.agent.home.assistant
 
 import android.content.Context
 import android.content.Intent
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
-import org.agentos.agent.home.panels.LivePanel
-import org.agentos.agent.home.panels.LivePanels
+import org.json.JSONObject
+import org.agentos.agent.home.cards.LiveCards
+import org.agentos.agent.home.feed.CardPlacement
+import org.agentos.agent.home.feed.FeedException
+import org.agentos.agent.home.feed.FeedOrigin
+import org.agentos.agent.home.feed.FeedRepository
 import org.agentos.agent.home.panels.PanelNavigation
-import org.agentos.live.panel.DraftHtml
-import org.agentos.live.panel.DraftPanel
 import org.agentos.live.skydive.HomeAsk
 import org.agentos.live.skydive.SkydiveRejected
-import java.io.IOException
 
 /**
- * `@taku panel`: shapes the live panels of this phone with the user. A panel is one page of the home screen from its
- * first word: a draft that is rewritten on every request, then the same thing made to work. What the user says is about
- * the panel they are looking at; when they are looking at none, it starts a new one and goes there.
+ * `@taku panel`: shapes cards with the user by voice. Everything it does is an operation of [LiveCards] and the Feed
+ * repository, the same ones the home screen and `feed/draft` use; this only decides which card the user's words are
+ * about. That is the card whose page is on screen, else the card the user pointed into; with neither, a new one is
+ * started on a page of its own and the phone goes there.
  *
- * Main thread, the callbacks of [LivePanels.Listener] included. [tell] gives the model a line about what the user did
- * by hand or what came of a request.
+ * [tell] gives the model a line about what came of a request or what the user did by hand.
  */
 internal class TakuLivePanels(
-  private val scope: CoroutineScope,
-  private val writer: () -> DraftPanel.Writer,
+  private val cards: LiveCards,
+  private val repo: FeedRepository,
   private val tell: (String) -> Unit,
-  /** Bring the page of this panel to the front. */
+  /** Bring the page of this card to the front. */
   private val open: (String) -> Unit,
-  /** The live panel the user is looking at, or null. */
-  private val shown: () -> String? = { PanelNavigation.state.value.let { now -> now.selectedPanelId?.takeIf { it in now.visible && LivePanels.isLive(it) } } },
-) : LivePanels.Listener {
-  private val drafts = HashMap<String, DraftPanel>()
-  private val building = HashMap<String, Job>()
-  /** What each draft of this session became when it was made to work, so going back needs no model. */
-  private val works = HashMap<String, String>()
-  private var shut = false
+  /** The card whose page the user is looking at, or null. */
+  private val shown: () -> String? = { PanelNavigation.state.value.let { now -> now.selectedPanelId?.takeIf { it in now.visible } } },
+) {
+  /** Sessions accelerate any pending work on the cards they touched. */
+  private val shaped = LinkedHashSet<String>()
 
   init {
-    LivePanels.listener = this
+    cards.listener = { _, said -> tell(said) }
   }
 
-  /** A new panel when [fresh] or when none is on screen, else a change to the one that is. */
-  fun write(request: String, fresh: Boolean): String {
+  /** A new card when [fresh] or when none is in view, else a change to the one that is. */
+  fun write(request: String, fresh: Boolean): String = guarded {
     val current = if (fresh) null else current()
-    val panel = current ?: LivePanels.create(request.trim().take(TITLE))
-    // What works goes on working while its next form is written.
-    stopBuilding(panel.id)
-    draft(panel).request(request)
-    if (current == null) open(panel.id)
-    return if (current == null) "A new panel is being made on its own page of the home screen. It works as soon as it is there. Wait for what the user says next."
-    else "The panel \"${panel.title}\" is being changed in place. Wait for what the user says next."
+    val destination = if (repo.usesWebAuthor(current)) null else LiveCards.placementFor(request)
+    if (current != null && destination != null && Regex("^(移到|移回|放到|放回|改成|换成|move to) *(feed|信息流|页面|单独一页|panel|面板)(卡片)?$", RegexOption.IGNORE_CASE).matches(request.trim())) {
+      cards.panel(JSONObject().put("verb","place").put("id",current).put("placement",destination.wire), FeedOrigin.GUI)
+      open(current)
+      return@guarded "Moved the card to ${destination.wire}."
+    }
+    val id = cards.request(request, current, null, null, FeedOrigin.GUI).getString("id")
+    shaped += id
+    if (current == null || destination != null) open(id)
+    "Making the card in ${repo.card(id)?.placement?.wire}. Inputs work on arrival. Presses wait for logic. Wait for the user."
   }
 
-  fun undo(): String {
-    val panel = current() ?: throw SkydiveRejected(NONE)
-    if (!draft(panel).undo()) throw SkydiveRejected("there is nothing earlier to go back to")
-    return "The panel is back to how it was before."
+  private var removed: String? = null
+
+  fun operation(verb: String, value: String, placement: String? = null): String = guarded {
+    val id = when (verb) {
+      "create" -> null
+      "undo" -> removed ?: current() ?: throw SkydiveRejected(NONE)
+      else -> current() ?: throw SkydiveRejected(NONE)
+    }
+    val p = JSONObject().put("verb",verb).put("id",id).put("placement",placement)
+    when (verb) {
+      "create","edit" -> p.put("request",value)
+      "place" -> p.put("placement",value)
+      "action" -> p.put("actionId",value)
+    }
+    val response = cards.panel(p,FeedOrigin.GUI)
+    removed = if (verb == "remove") id else null
+    if (verb == "create" || verb == "edit") {
+      val next = response.getString("id")
+      shaped += next
+      if (repo.card(next)?.placement == CardPlacement.PAGE) open(next)
+    }
+    if ((verb == "place" || verb == "undo") && id != null) open(id)
+    if (verb == "remove") open(HOME)
+    response.toString()
   }
 
-  /** Removes the panel the user is looking at. */
-  fun close(): String {
-    val panel = current() ?: throw SkydiveRejected(NONE)
-    remove(panel.id)
-    return "The panel \"${panel.title}\" is removed."
+  fun undo(): String = guarded {
+    if (removed != null) return@guarded operation("undo","")
+    val id = current() ?: throw SkydiveRejected(NONE)
+    cards.undo(id, FeedOrigin.GUI)
+    "The panel is back to how it was before."
   }
 
-  /** Panels work without being told to. Kept for a model that still says it. */
-  fun done(): String {
-    val panel = current() ?: throw SkydiveRejected(NONE)
-    return if (panel.done) "The panel \"${panel.title}\" works already. Nothing to do." else "The panel \"${panel.title}\" is being made to work by itself. Nothing to do."
+  /** A model's close command navigates away. Only the owner's Remove operation changes visibility. */
+  fun close(): String = guarded {
+    open(HOME)
+    "Returned home. All cards are saved."
   }
 
-  /** The order among the live panels, or null when [ask] is not about one of them. */
+  fun done(): String = guarded {
+    val id = current() ?: throw SkydiveRejected(NONE)
+    repo.web.get(id)?.let { return@guarded it.optJSONObject("status")?.toString() ?: "pending" }
+    cards.settle(listOf(id), FeedOrigin.GUI)
+    "Attaching any pending logic now."
+  }
+
+  /** The order among the pages of placed cards, or null when [ask] is not about one of them. */
   fun reorder(ask: HomeAsk.Panel): String? {
-    val moved = LivePanels.find(ask.title) ?: return null
-    val all = LivePanels.state.value
+    val pages = repo.state.value.pages
+    fun find(title: String) = pages.singleOrNull { it.pin.label.equals(title.trim(), ignoreCase = true) } ?: pages.singleOrNull { it.pin.label.contains(title.trim(), ignoreCase = true) }
+    val moved = find(ask.title) ?: return null
     val before = when {
-      ask.first -> all.first()
-      ask.before != null -> LivePanels.find(ask.before) ?: throw SkydiveRejected("no live panel is called \"${ask.before.take(40)}\". They are: ${all.joinToString { it.title }}")
+      ask.first -> pages.first()
+      ask.before != null -> find(ask.before) ?: throw SkydiveRejected("no panel is called \"${ask.before.take(40)}\". They are: ${pages.joinToString { it.pin.label }}")
       else -> null
     }
-    if (before?.id == moved.id) return "The panel ${moved.title} is already there."
-    LivePanels.move(moved.id, before?.id)
-    return "The panel ${moved.title} is now " + (before?.let { "before ${it.title}." } ?: "the last one.")
+    if (before?.id == moved.id) return "The panel ${moved.pin.label} is already there."
+    val rest = pages.map { it.id } - moved.id
+    val at = before?.let { rest.indexOf(it.id) } ?: rest.size
+    repo.orderPages(rest.take(at) + moved.id + rest.drop(at))
+    return "The panel ${moved.pin.label} is now " + (before?.let { "before ${it.pin.label}." } ?: "the last one.")
   }
 
-  /** The session is over. The panels stay; nothing more is written. */
+  /** Start any outstanding attachments before releasing the session. */
   fun shut() {
-    shut = true
-    if (LivePanels.listener === this) LivePanels.listener = null
-    building.values.forEach(Job::cancel)
-    building.clear()
-    // A first draft that is dropped takes its panel with it, and with that its entry here.
-    for ((id, draft) in drafts.toList()) if (draft.isWriting) {
-      // What was being written is dropped, the last whole draft stays.
-      if (!draft.undo()) LivePanels.remove(id)
-    }
-    drafts.clear()
-    LivePanels.state.value.filter { it.writing || it.building }.forEach { panel -> LivePanels.update(panel.id) { it.copy(writing = false, building = false) } }
+    cards.listener = null
+    cards.settle(shaped, FeedOrigin.GUI)
+    shaped.clear()
   }
 
-  override fun selected(id: String, element: String?) {
-    LivePanels.get(id)?.let { draft(it).select(element) }
+  /** The card on the page in view, else the one the user pointed into. */
+  private fun current(): String? {
+    val live = repo.state.value.live
+    shown()?.takeIf { repo.card(it) != null && repo.state.value.pages.any { page -> page.id == it } }?.let { return it }
+    repo.web.selectedFeed()?.let { return it }
+    val pointed = live.filterValues { it.selection != null }.keys
+    if (pointed.isNotEmpty()) return pointed.singleOrNull()
+    val visible = repo.web.visibleFeed()
+    if (visible.isNotEmpty()) return visible.singleOrNull()
+    return shaped.singleOrNull { repo.live(it)?.format == "taku-feed-1" && repo.card(it)?.placement == CardPlacement.FEED && !repo.isRemoved(it) }
   }
 
-  override fun pressed(id: String, button: String) {
-    val panel = LivePanels.get(id) ?: return
-    when (button) {
-      "undo" -> draft(panel).undo()
-      "close" -> {
-        remove(id)
-        tell("The user removed the panel \"${panel.title}\" by hand.")
-      }
-    }
-  }
 
-  private fun current(): LivePanel? = shown()?.let(LivePanels::get)
-
-  /** What was being made to work is no longer the draft. */
-  private fun stopBuilding(id: String) {
-    building.remove(id)?.cancel() ?: return
-    LivePanels.update(id) { it.copy(building = false) }
-  }
-
-  private fun remove(id: String) {
-    building.remove(id)?.cancel()
-    drafts.remove(id)?.close() ?: LivePanels.remove(id)
-  }
-
-  /**
-   * The draft of [id] has settled as [html]: have the panel work as that. What it was before is reused when only looks
-   * and words changed, so a running panel goes on running; otherwise the model writes what runs it.
-   */
-  private fun settled(id: String, html: String) {
-    if (shut) return
-    val panel = LivePanels.get(id) ?: return
-    stopBuilding(id)
-    val known = works[html]
-    val running = panel.built
-    val reused = known ?: running?.takeIf { DraftHtml.sameShape(DraftHtml.markup(it), html) }?.let { html + "\n" + DraftHtml.script(it) }
-    if (reused != null) {
-      works[html] = reused
-      LivePanels.update(id) { it.copy(built = reused) }
-      return
-    }
-    val revision = drafts[id]?.settled() ?: return
-    LivePanels.update(id) { it.copy(building = true) }
-    lateinit var mine: Job
-    // Known under its own name before it runs, so it can tell whether it is still the one that counts.
-    mine = scope.launch(start = CoroutineStart.LAZY) {
-      var why = ""
-      val built = try {
-        DraftHtml.built(writer().build(revision)) ?: throw IOException("the model wrote nothing that can run")
-      } catch (cancelled: CancellationException) {
-        throw cancelled
-      } catch (error: Exception) {
-        why = error.message ?: "the model did not answer"
-        null
-      }
-      // A writer that does not stop when told may answer after the panel has moved on.
-      if (building[id] !== mine) return@launch
-      if (built == null) tell("The panel \"${panel.title}\" shows the change but could not be made to work: $why. Tell the user in one sentence.")
-      building.remove(id)
-      if (built != null) works[html] = built
-      // Without something that runs it, it is shown as it was written rather than as it was before the change.
-      LivePanels.update(id) { it.copy(building = false, built = built) }
-    }
-    building[id] = mine
-    mine.start()
-  }
-
-  private fun draft(panel: LivePanel): DraftPanel = drafts.getOrPut(panel.id) {
-    val id = panel.id
-    panel.built?.let { works[panel.draft] = it }
-    val surface = object : DraftPanel.Surface {
-      override fun show(html: String, writing: Boolean) {
-        LivePanels.update(id) { it.copy(draft = html.ifEmpty { it.draft }, writing = writing, title = DraftHtml.title(html) ?: it.title) }
-        if (!writing && DraftHtml.usable(html)) settled(id, html)
-      }
-
-      override fun close() {
-        drafts.remove(id)
-        LivePanels.remove(id)
-      }
-    }
-    DraftPanel(
-      scope, writer(), surface,
-      { why -> tell("The panel was not changed: $why. Tell the user in one sentence.") },
-      panel.draft.takeIf(DraftHtml::usable)?.let { DraftPanel.Revision(it, emptyList()) },
-    )
+  private inline fun guarded(run: () -> String): String = try { run() } catch (refused: FeedException) {
+    throw SkydiveRejected(when (refused.code) {
+      "NOTHING_TO_UNDO" -> "there is nothing earlier to go back to"
+      "BUSY" -> "the panel is still being written; ask again when it is there"
+      else -> refused.message ?: refused.code
+    })
   }
 
   internal companion object {
-    const val TITLE = 16
-    const val NONE = "no live panel is on screen. The user opens its page first, or asks for a new one"
+    const val HOME = "@home"
+    const val NONE = "no panel is in view. The user opens its page or presses and holds a part of a card first, or asks for a new one"
 
     /** Opens the home screen on the page of [id]. */
     fun opener(context: Context): (String) -> Unit = { id ->

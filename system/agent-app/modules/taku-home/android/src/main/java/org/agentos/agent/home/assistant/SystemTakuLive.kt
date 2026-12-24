@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.agentos.agent.home.R
 import org.agentos.agent.home.ScreenState
 import org.json.JSONObject
+import org.json.JSONArray
 import java.util.UUID
 
 /**
@@ -94,6 +95,24 @@ internal object SystemTakuLive {
 
   /** A read must not create the host: it owns the account store. */
   private fun settings(context: Context): TakuLiveSettings = TakuLiveHost.current?.settings ?: TakuLiveSettings(context)
+
+  fun saveDraftKey(context: Context, key: String?) = settings(context).setDraftKey(key)
+
+  /** The models that write web cards, for layout and for behavior. */
+  fun webAuthors(context: Context, change: JSONObject? = null): JSONArray {
+    val settings = settings(context)
+    if (change != null && change.has("authors")) {
+      settings.webAuthors = if (change.isNull("authors")) null else
+        org.agentos.agent.home.cards.AuthorRoute.parse(change.getJSONArray("authors")).let { routes ->
+          JSONArray(routes.map { it.json() }).toString()
+        }
+    }
+    return settings.webAuthors?.let { JSONArray(it) }
+      ?: JSONArray(org.agentos.agent.home.cards.AuthorRoute.defaults.map { it.json() })
+  }
+
+  /** The user's key for the fast draft model, or null when none is saved. It stays inside this process. */
+  fun draftKey(context: Context): String? = runCatching { settings(context).draftKey() }.getOrNull()?.takeIf(String::isNotBlank)
 
   /**
    * After a boot or an update, when the screen service comes up: the first long press should not pay for loading. The

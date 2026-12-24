@@ -36,7 +36,7 @@ object FeedGeneration {
 
   private sealed interface Input {
     data class Prompt(val prompt: String) : Input
-    data class Card(val card: JSONObject) : Input
+    data class Card(val card: JSONObject, val diagnose: Boolean = false) : Input
   }
 
   private sealed interface State {
@@ -70,11 +70,32 @@ object FeedGeneration {
 
   private data class PreparedCard(val card: JSONObject, val model: String? = null)
 
-  fun generate(context: Context, raw: String?): JSONObject {
+  fun generate(context: Context, raw: String?): JSONObject = run(context, parseRequest(raw)) { prepared, id, repo ->
+    repo.publishGeneratedCard(prepared.card, id, FeedOrigin.AGENT).also { result -> prepared.model?.let { result.put("model", it) } }
+  }
+
+  /**
+   * Has the catalog check [card], a whole `taku.feed-card/1`, and publishes nothing. Returns when it is sound and
+   * throws what generation throws otherwise. One preparation runs at a time, so a busy runtime is waited for briefly.
+   */
+  fun validate(context: Context, card: JSONObject) {
+    var waited = 0L
+    while (true) {
+      try {
+        run(context, Input.Card(card, diagnose = true)) { _, _, _ -> JSONObject() }
+        return
+      } catch (busy: FeedException) {
+        if (busy.code != "BUSY" || waited >= 8_000) throw busy
+        Thread.sleep(200)
+        waited += 200
+      }
+    }
+  }
+
+  private fun run(context: Context, input: Input, commit: (PreparedCard, String, FeedRepository) -> JSONObject): JSONObject {
     if (Looper.myLooper() == Looper.getMainLooper()) {
       throw FeedException("INVALID_THREAD", "Feed generation must run on a worker thread")
     }
-    val input = parseRequest(raw)
     val attempt = synchronized(lock) {
       if (active != null) throw FeedException("BUSY", "Another Feed generation is active")
       Attempt(input, SystemClock.elapsedRealtime()).also { active = it }
@@ -147,9 +168,7 @@ object FeedGeneration {
         attempt.state = State.Committing
       }
       // The precommit deadline ends here. Persistence must return its actual result.
-      return repo.publishGeneratedCard(prepared.card, attempt.cardId, FeedOrigin.AGENT).also { result ->
-        prepared.model?.let { result.put("model", it) }
-      }
+      return commit(prepared, attempt.cardId, repo)
     } catch (e: InterruptedException) {
       Thread.currentThread().interrupt()
       throw FeedException("CANCELLED", "Feed generation was interrupted")
@@ -231,7 +250,7 @@ object FeedGeneration {
         putMap("input", Arguments.createMap().apply {
           when (val input = attempt.input) {
             is Input.Prompt -> { putString("kind", "prompt"); putString("prompt", input.prompt) }
-            is Input.Card -> { putString("kind", "card"); putMap("card", nativeObject(input.card)) }
+            is Input.Card -> { putString("kind", "card"); putBoolean("diagnose", input.diagnose); putMap("card", nativeObject(input.card)) }
           }
         })
       }
@@ -332,6 +351,9 @@ object FeedGeneration {
         val code = receipt.opt("code") as? String ?: invalidReceipt()
         val message = receipt.opt("message") as? String ?: invalidReceipt()
         if (!ERROR_CODE.matches(code) || message.length > 2_048) invalidReceipt()
+        if ((attempt.input as? Input.Card)?.diagnose == true && code in setOf("INVALID_CARD", "INVALID_SPEC")) {
+          throw FeedException(code, message)
+        }
         val diagnostic = when (code) {
           "INVALID_MODEL_OUTPUT" -> "The model did not return a valid Feed card"
           "INVALID_SPEC" -> "The card body does not satisfy the Feed catalog"

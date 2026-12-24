@@ -70,6 +70,17 @@ class PanelDirectoryPagesTest {
     assertTrue("the restart begins at the first page", !fake.listArgs.last().has("cursor"))
   }
 
+  @Test fun aProviderFailureKeepsItsCode() {
+    val fake = Fake()
+    fake.describe = { throw PanelReadException("PERMISSION_DENIED", "access unavailable") }
+    try {
+      PanelDirectoryPages.read(fake)
+      fail("expected PERMISSION_DENIED")
+    } catch (e: PanelReadException) {
+      assertEquals("PERMISSION_DENIED", e.code)
+    }
+  }
+
   @Test fun aForeignContractIsUpdateRequiredAndReadsNoPages() {
     val fake = Fake()
     fake.describe = { JSONObject().put("version", "taku.panels/2") }
