@@ -1,4 +1,5 @@
 import type {ReactNode} from 'react';
+import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {Modal, Pressable, ScrollView, StyleSheet, View, useWindowDimensions, type StyleProp, type ViewStyle} from 'react-native';
 import {Button} from './Button';
 import {FrostedSurface, GlassSurface, SmoothSurface, WindowBlur, overColor} from './Glass';
@@ -122,9 +123,11 @@ export interface BottomSheetProps {
  */
 export function BottomSheet({visible, title, children, cancelLabel, onCancel, type = 'selection'}: BottomSheetProps) {
   const {width, height} = useWindowDimensions();
+  const insets = useSafeAreaInsets();
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onCancel} statusBarTranslucent>
-      <View style={{flex: 1, alignItems: 'center', justifyContent: 'flex-end', padding: space.standard}}>
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={onCancel} statusBarTranslucent navigationBarTranslucent>
+      <View style={{flex: 1, alignItems: 'center', justifyContent: 'flex-end', padding: space.standard,
+        paddingBottom: space.standard + insets.bottom}}>
         <Scrim onPress={onCancel} window />
         <OverlayCard glass={type === 'actions' ? 'soft' : false} frosted={type === 'selection'} width={Math.min(size.sheet.width, width - 2 * space.standard)}>
           <TakuText variant="label/16-tall" accessibilityRole="header" style={{textAlign: 'center'}}>{title}</TakuText>

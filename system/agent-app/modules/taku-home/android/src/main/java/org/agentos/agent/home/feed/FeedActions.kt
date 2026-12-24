@@ -32,6 +32,10 @@ object FeedActions {
       is Intent.OpenApp -> openApp(context, intent)
       is Intent.OpenUrl -> start(context, AndroidIntent(AndroidIntent.ACTION_VIEW, Uri.parse(intent.url)), "open-url")
       is Intent.ShareText -> shareText(context, intent)
+      // From the card or an Agent's feed/action alike, the sheet opens and only the user's Send sends.
+      is Intent.ReplyEmail -> start(context, AndroidIntent(context, EmailReplyActivity::class.java)
+        .putExtra(EmailReplyActivity.CARD_ID, cardId).putExtra(EmailReplyActivity.ACTION_ID, actionId), Intent.ReplyEmail.TYPE)
+        .put("requiresUserConfirmation", true)
       Intent.ConfirmDiningShare -> if (origin == FeedOrigin.GUI) JSONObject().put("effect", Intent.ConfirmDiningShare.ID)
         else requestDiningShareConfirmation(context, card, accepted.cursor)
       Intent.Dismiss -> repo.remove(cardId, origin).put("effect", "dismiss")

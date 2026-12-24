@@ -35,6 +35,28 @@ long syscall(long nr, long a, long b, long c, long d, long e, long f) {
     return next(nr, a, b, c, d, e, f);
 }
 
+// OpenCode resolves its standalone server executable through /proc/self/exe.
+// Under musl that is the loader. Route only this pinned invocation back through
+// the verifier so the child opens and checks its own descriptor before launch.
+extern int strcmp(const char *, const char *);
+extern char *getenv(const char *);
+typedef int (*exec_fn)(const char *, char *const[], char *const[]);
+int execve(const char *path, char *const argv[], char *const envp[]) {
+    exec_fn next = (exec_fn)dlsym(RTLD_NEXT, "execve");
+    if (!next) {
+        *__errno_location() = ENOSYS;
+        return -1;
+    }
+    if (path && (!strcmp(path, "/system_ext/bin/ld-musl") || !strcmp(path, "/system/system_ext/bin/ld-musl")) &&
+            argv && argv[0] && argv[1] && !strcmp(argv[1], "serve") &&
+            argv[2] && !strcmp(argv[2], "--stdio") && argv[3] && !strcmp(argv[3], "--port") &&
+            argv[4] && !strcmp(argv[4], "0") && !argv[5] && getenv("TAKU_OC_PROCESS")) {
+        char *args[] = {"/system_ext/bin/taku-acp-run", "--taku-opencode", "serve", "--stdio", "--port", "0", NULL};
+        return next(args[0], args, envp);
+    }
+    return next(path, argv, envp);
+}
+
 static const char *base_name(const char *path) {
     const char *name = path;
     for (; *path; ++path) {

@@ -204,7 +204,9 @@ public final class TaskBroker {
     }
 
     // Proposal delivery must see command failures to retain its durable retry marker.
+    // The automatic reminders conversation is hidden: its turns are never announced.
     private static void dispatchTaskUpdate(String id) throws Exception {
+        if (FeedTurns.hiddenTask(TASKS, id)) return;
         command("/system/bin/am", "broadcast", "-a", "org.agentos.assistant.TASK_UPDATE",
                 "-n", "org.agentos.assistant/.TaskNotificationReceiver", "--es", "task_id", id);
     }
@@ -278,6 +280,8 @@ public final class TaskBroker {
         // recoverInterrupted, so a turn the restart ends as failed still reaches `subagent` bindings.
         ProactiveEvents.install(new File(ROOT, "events"), TASKS, TaskBroker::dispatchTaskUpdate,
                 () -> MemoryProviderClient.call("decisionInputs", "{}"));
+        // Reads the connected apps' event queue into the bus on its own thread; it only starts a timer here.
+        ConnectorEvents.install();
         recoverInterrupted();
         retirePanelCapabilities();
         AccountBridge.start();

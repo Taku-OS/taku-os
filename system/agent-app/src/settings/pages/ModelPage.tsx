@@ -3,7 +3,7 @@ import {ListGroup, ListRow, SkeletonRow} from '../../design-system';
 import {agyView, type AgyStatus} from '../../model/agyGemini';
 import {Note, NotedGroup, Page, useOperation, useSettings} from '../kit';
 import {useGatewayRead} from '../hooks';
-import {CODEX, activeRuntime, chatGptAccountPage, chatGptChoices, choicePressable, directCredential, modelName, runtimeName, type AssistantCatalog, type Connection, type RuntimeAccount, type RuntimeList} from '../model';
+import {CODEX, activeRuntime, chatGptAccountPage, chatGptChoices, choicePressable, directCredential, goAccountParams, magpieAccountParams, modelName, runtimeMagpieModels, runtimeName, type AssistantCatalog, type Connection, type RuntimeAccount, type RuntimeList} from '../model';
 
 /** One row of the model list: a model to select, or a link to sign in first. */
 export type ModelChoice = {key: string; label: string; note?: string; selected: boolean; signIn?: boolean; reselect?: boolean; disabled?: boolean; onPress: () => void};
@@ -36,8 +36,8 @@ export function useAssistantModel(runtimes: RuntimesRead) {
   }
   const activeId = active.id;
   const gemini = agy.value ? agyView(agy.value) : null;
-  const magpieModels = connection.value?.models ?? [];
-  const account: RuntimeAccount = active?.account ?? {};
+  const account: RuntimeAccount = active.account ?? {};
+  const magpieModels = runtimeMagpieModels(account, connection.value?.models ?? [], t);
   const changed = () => { void runtimes.read(); void connection.read(); void agy.read(); void catalog.read(); refreshSystem(); toast(t('updated')); };
   const choose = (action: () => Promise<void>) => void run(async () => { await action(); changed(); });
 
@@ -51,11 +51,12 @@ export function useAssistantModel(runtimes: RuntimesRead) {
     : system.assistantMode === 'openai' ? (chatGptModel ? `ChatGPT · ${chatGptModel}` : 'ChatGPT')
       : system.assistantMode === 'magpie' && connection.value?.model ? `Magpie · ${modelName(connection.value.model, magpieModels, t)}` : undefined;
   const selectedMagpie = activeId === CODEX ? (system.assistantMode === 'magpie' && !gemini?.active ? connection.value?.model : undefined)
-    : account.connectionMode === 'magpie' ? account.magpieModel : undefined;
+    : account.connectionMode === 'magpie' ? account.magpieModel ?? '' : undefined;
   const magpieMissing = !!selectedMagpie && connection.value !== null && !magpieModels.some(model => model.id === selectedMagpie);
   const credential = activeId !== CODEX ? directCredential(active) : null;
   const value = activeId === CODEX ? codexValue
-    : account.connectionMode === 'magpie' ? (account.magpieModel ? modelName(account.magpieModel, magpieModels, t) : undefined)
+    : account.connectionMode === 'magpie' ? (account.magpieModel || account.openCode ? modelName(account.magpieModel ?? '', magpieModels, t) : undefined)
+      : account.openCode ? (account.authKind === 'subscription' ? `OpenCode Go · ${account.goModel}` : account.directModel)
       : credential === 'subscription' ? t('subscription') : credential === 'api_key' ? t('runtimeApiKey') : undefined;
 
   const sections: ModelSection[] = [];
@@ -76,6 +77,21 @@ export function useAssistantModel(runtimes: RuntimesRead) {
         ? [{key: 'sign-in', label: t('signIn'), note: t('geminiSignInFirst'), selected: false, signIn: true, onPress: () => push({name: 'gemini'})}]
         : (agy.value?.models ?? []).map(model => ({key: model, label: model, note: model === agy.value?.defaultModel ? t('runtimeDefault') : undefined,
           selected: gemini.active && gemini.model === model, onPress: () => choose(async () => { await call('accounts/agyUse', {model}); })}))});
+  } else if (account.openCode) {
+    const openAccount = () => push({name: 'runtime', params: {id: active.id, from: 'agent'}});
+    const direct = account.connectionMode === 'direct';
+    const go = account.goModels ?? [];
+    sections.push({key: 'go', title: 'OpenCode Go', choices: go.length
+      ? go.map(id => ({key: id, label: id, selected: direct && account.authKind === 'subscription' && account.goModel === id,
+        onPress: () => choose(async () => { await call('runtime/account/save', goAccountParams(active.id, id)); })}))
+      : [{key: 'login', label: t('signIn'), selected: false, signIn: true, onPress: openAccount}]});
+    sections.push({key: 'key', title: t('runtimeApiKey'), choices: [account.keyMasked && account.directModel
+      ? {key: 'api', label: account.directModel, selected: direct && account.authKind === 'api_key',
+        onPress: () => choose(async () => {
+          await call('runtime/account/save', {id: active.id, connectionMode: 'direct', authKind: 'api_key',
+            directModel: account.directModel, baseUrl: account.baseUrl ?? ''});
+        })}
+      : {key: 'setup', label: t('rtAddDirect'), selected: false, signIn: true, onPress: openAccount}]});
   } else {
     const name = runtimeName(active);
     sections.push({key: 'direct', title: t('directAccount', {name}), choices: [credential
@@ -90,7 +106,7 @@ export function useAssistantModel(runtimes: RuntimesRead) {
     choices: magpieModels.map(model => ({key: model.id, label: modelName(model.id, magpieModels, t), selected: selectedMagpie === model.id,
       onPress: () => choose(async () => {
         if (activeId === CODEX) await call('manageSystemAi', {operation: 'selectConnection', mode: 'magpie', model: model.id});
-        else await call('runtime/account/save', {id: activeId, connectionMode: 'magpie', authKind: 'none', magpieModel: model.id, baseUrl: account.baseUrl ?? ''});
+        else await call('runtime/account/save', magpieAccountParams(account, activeId, model.id));
       })}))});
 
   return {value, magpieMissing, sections, busy, refresh, loading: false, unresolved: false};
