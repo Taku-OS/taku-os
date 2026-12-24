@@ -308,6 +308,25 @@ For a visible Taku Music Video Window, `widgets/content` may also return `inline
 
 Clock `get` returns device timezone/epoch, time to next local midnight, next alarm (null if absent) and active media state. Clock commands: `clock,alarms,calendar,music,play-pause,previous,next`. If a reply has `effect:"activity-launch-required"`, execute returned `agentCommand`; this is the same foreground action as a widget tap. Previous/next without a session report `NO_MEDIA_SESSION`. Missing handlers report `NO_CLOCK_APPLICATION`, `NO_ALARM_APPLICATION`, `NO_CALENDAR_APPLICATION`, `NO_MUSIC_APPLICATION`; unknown commands report `INVALID_ARGUMENT`. Legacy `widgets/media` and `widgets/alarms` forward here.
 
+### Weather
+
+`taku_phone.weather` wraps the existing `content://org.taku.weather.data` CLI above; the widget, its settings and the tool share one saved location/cache:
+
+```json
+{"action":"get"}
+{"action":"refresh"}
+{"action":"search_cities","query":"Guangzhou"}
+{"action":"set_location","city":"Guangzhou","latitude":23.1291,"longitude":113.2644}
+```
+
+`get` maps to provider `get` with `{}` and sends nothing off-device. It returns `city,latitude,longitude,available,stale,fetchedAt,source,attribution,error,fetching,refreshScheduled,refreshRetryAfterMs,searchRetryAfterMs`. When available, `current` includes `temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m,timezone` (and upstream fields such as `is_day,time,interval`). `fetchedAt` is epoch milliseconds; a missing cache has `available:false` and no `current`. Do not invent missing measurements or treat a cached network error as missing local data.
+
+`refresh` maps to `refresh {}` and schedules/coalesces an asynchronous Open-Meteo fetch for the saved coordinates; the immediate response can still be stale. `search_cities` maps to `cities/search {query}` and returns `{cities:[...]}` from Open-Meteo geocoding. The bridge requires a nonblank string of at most 120 characters without control/bidi or line-separator characters and preserves the exact query, including spaces. The existing provider additionally requires a trimmed query of at least 2 characters and a total length of at most 100; it returns `INVALID_ARGUMENT` otherwise. `set_location` maps to `location/set {city,latitude,longitude}`; the bridge requires a nonblank city string of at most 120 characters and finite numeric coordinates within -90..90 / -180..180. The provider trims the city and limits it to 100 characters. It saves the location, clears previous measurements and starts a refresh. Unknown/extra arguments are rejected.
+
+Only `get` is an observation. `refresh`, `search_cities` and `set_location` send queries or coordinates to Open-Meteo: read-only conversations block them, ask mode requires native approval, and full mode permits them. Search approval shows the exact full query and external destination; refresh shows the current city/coordinates; location approval shows the old city (if readable), requested city/coordinates and the ensuing external refresh. Do not call `confirm_action` separately.
+
+CLI calls above return `{ok:true,result:{...}}` or `{ok:false,error:"..."}` (access denial can use `code`); the native tool unwraps `result` and preserves provider errors. Search throttling reports `RATE_LIMITED: wait before searching again; see get.searchRetryAfterMs`; wait the reported interval before retrying. Other failures include provider `INVALID_ARGUMENT`, `STATE_WRITE_FAILED`, `HTTP_<status>` and permission errors; bridge validation uses `INVALID_QUERY`, `INVALID_CITY`, `INVALID_LATITUDE`, `INVALID_LONGITUDE`, `INVALID_ARGUMENT`, `WEATHER_ACTION_UNSUPPORTED`, and an unavailable/malformed provider reports `WEATHER_SOURCE_UNAVAILABLE` / `WEATHER_PROVIDER_ERROR`.
+
 Weather `open` resolves the Pixel Weather launcher and returns `package,component,agentCommand` or `PIXEL_WEATHER_UNAVAILABLE`. It cannot verify Google service/network readiness or read Pixel Weather's private city list, units or forecasts. The widget uses separate Open-Meteo data. Its settings activity is `am start -n org.taku.weather/.WeatherSettingsActivity`. `get` reports configured city/coordinates, availability, fetching, timestamps, stale/error, source and current weather/timezone. Poll after refresh; network failures retain last measurement with age. City setting saves immediately; refresh requests coalesce and start at least 30 s apart, with `refreshScheduled,refreshRetryAfterMs,searchRetryAfterMs` returned. Search tries at most once per 2 s (`RATE_LIMITED`); invalid queries consume no slot. Taku widget providers publish no launcher entries; uninstalling them removes their widgets.
 
 ### Built-in icons and the Taku app folder

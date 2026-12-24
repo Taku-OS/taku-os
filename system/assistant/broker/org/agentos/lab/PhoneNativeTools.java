@@ -250,6 +250,7 @@ final class PhoneNativeTools {
   tools.put(SmsBridge.definition());
   tools.put(NotificationsBridge.definition());
   tools.put(MediaBridge.definition());
+  tools.put(WeatherBridge.definition());
   tools.put(RecorderBridge.definition());
   tools.put(CameraBridge.definition());
   tools.put(LocationBridge.definition());
@@ -341,6 +342,17 @@ final class PhoneNativeTools {
   return bindForDispatch(call,approved,spotifyHandoff,null);
  }
  static Dispatch bindForDispatch(JSONObject call,boolean approved,JSONObject spotifyHandoff,JSONObject smsConfirmation) {
+  if(toolName(call).equals("weather")) {
+   String snapshot=call.optJSONObject("arguments")==null?"{}":call.optJSONObject("arguments").toString();
+   return () -> {
+    if(!NativeBridge.phoneTurnActive(call))throw new IOException("TURN_NOT_ACTIVE");
+    JSONObject args=new JSONObject(snapshot);
+    String mode=NativeBridge.phonePermission(call.optString("threadId"));
+    if(!WeatherBridge.observation(args)&&!("full".equals(mode)||"ask".equals(mode)&&approved))
+     throw new IOException("WEATHER_CONFIRMATION_REQUIRED");
+    return text(WeatherBridge.control(args).toString());
+   };
+  }
   if(toolName(call).equals("recorder")) {
    String snapshot=call.optJSONObject("arguments")==null?"{}":call.optJSONObject("arguments").toString();
    return () -> {
@@ -482,6 +494,11 @@ final class PhoneNativeTools {
   if(name.equals("clock"))return text(ClockBridge.control(args).toString());
 
   if(name.equals("media"))return text(MediaBridge.control(args).toString());
+  if(name.equals("weather")){
+   if(!WeatherBridge.observation(args)&&!"full".equals(NativeBridge.phonePermission(p.optString("threadId"))))
+    throw new IOException("WEATHER_CONFIRMATION_REQUIRED");
+   return text(WeatherBridge.control(args).toString());
+  }
   if(name.equals("device_settings"))return text(DeviceSettingsBridge.control(args).toString());
 
   if(name.equals("files"))return text(FilesBridge.control(args).toString());
