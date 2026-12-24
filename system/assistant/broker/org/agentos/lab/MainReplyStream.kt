@@ -42,7 +42,7 @@ internal class MainReplyStream(
     private var root: String? = null
     /** The tree the card shows, chosen once per accepted record (see [view]). */
     private var shown: Pair<String, JSONObject>? = null
-    private var begun = false
+    private var fallbackText: String? = null
     private var revision = 0
     private var published: JSONObject? = null
 
@@ -132,12 +132,15 @@ internal class MainReplyStream(
         code = reason
         detail = cause?.replace(Regex("\\p{Cntrl}+"), " ")?.trim()?.take(DETAIL_CHARS)?.ifEmpty { null }
         settle(fields, true)
+        // Include the failure detail in the size check before publishing recovered text.
+        if (fallbackText != null && snapshotValue(phase).toString().length > MAX_SNAPSHOT - 128) fallbackText = null
         publish()
     }
 
     private fun accept(text: String) {
         if (terminal) return
         var recordType = ""
+        var body: String? = null
         try {
             require(text.isNotBlank())
             StrictReplyJson(text).check()
@@ -160,16 +163,19 @@ internal class MainReplyStream(
             var nextRoot = root
             val type = record.getString("type")
             recordType = type
+            // A missing begin uses the initial card defaults. Keep the original sequence for replays.
+            val content = type == "preset" || type == "block"
+            require(number > 1 || type == "begin" || content)
+            if (content) body = record.opt("text") as? String
             when (type) {
                 "begin" -> {
                     exact(record, setOf("n", "type", "catalogVersion", "mode", "title", "summary", "pending"))
-                    require(!begun && number == 1 && record.getString("catalogVersion") == contract.getString("catalogVersion"))
+                    require(number == 1 && record.getString("catalogVersion") == contract.getString("catalogVersion"))
                     require(record.getString("mode") in setOf("card", "panel"))
                     next.put("mode", record.getString("mode"))
                     card(record, next, readiness)
                 }
                 "preset" -> {
-                    require(begun)
                     // A card holds one preset; a Panel holds up to six modules and nothing composed.
                     val panel = next.getString("mode") == "panel"
                     val modules = (0 until next.getJSONArray("blocks").length()).count { next.getJSONArray("blocks").getJSONObject(it).getString("kind") == "preset" }
@@ -178,13 +184,12 @@ internal class MainReplyStream(
                     nextRoot = preset(record, next, readiness, nodes, ancestry, panel)
                 }
                 "card" -> {
-                    require(begun)
                     exact(record, setOf("n", "type", "title", "summary", "pending"))
                     require(record.has("title") || record.has("summary"))
                     card(record, next, readiness)
                 }
                 "block" -> {
-                    require(begun && !hasPreset(next))
+                    require(!hasPreset(next))
                     exact(record, setOf("n", "type", "id", "kind", "title", "text", "value", "image", "url", "items", "config", "pending"))
                     val blockId = identity(record.getString("id"))
                     val blocks = next.getJSONArray("blocks")
@@ -216,13 +221,13 @@ internal class MainReplyStream(
                     readiness.put("body", "ready")
                 }
                 "item" -> {
-                    require(begun && !hasPreset(next))
+                    require(!hasPreset(next))
                     exact(record, setOf("n", "type", "blockId", "id", "label", "detail", "value", "image", "url", "icon", "pending"))
                     mergeItem(find(next.getJSONArray("blocks"), record.getString("blockId")) ?: error("missing parent"), record, readiness)
                     readiness.put("body", "ready")
                 }
                 "action" -> {
-                    require(begun && !hasPreset(next))
+                    require(!hasPreset(next))
                     exact(record, setOf("n", "type", "id", "label", "reply", "style"))
                     val actionId = identity(record.getString("id"))
                     val actions = next.getJSONArray("actions")
@@ -235,7 +240,7 @@ internal class MainReplyStream(
                     readiness.put("actions", "ready")
                 }
                 "element" -> {
-                    require(begun && !hasPreset(next))
+                    require(!hasPreset(next))
                     exact(record, setOf("n", "type", "id", "parent", "component", "props", "on"))
                     val nodeId = identity(record.getString("id"))
                     require(record.has("parent"))
@@ -268,7 +273,6 @@ internal class MainReplyStream(
                     }
                 }
                 "done" -> {
-                    require(begun)
                     exact(record, setOf("n", "type", "memoryIds"))
                     val ids = record.optJSONArray("memoryIds")
                     if (ids != null && ids.length() in 1..2) {
@@ -302,13 +306,25 @@ internal class MainReplyStream(
                 return
             }
             records.add(serialized)
-            if (type == "begin") begun = true
             if (type == "done") { sealed = true; phase = "sealed" }
             publish()
         } catch (error: Exception) {
+            if (error !is LimitExceeded && body != null && published?.optJSONObject("card") == null) recoverText(body)
             fail(if (error is LimitExceeded) "REPLY_LIMIT_EXCEEDED" else if (recordType == "element" || recordType == "done") "INVALID_REPLY_VIEW" else "INVALID_REPLY_RECORD",
                 "record ${records.size + 1} ($recordType): ${error.message ?: error.javaClass.simpleName}")
         }
+    }
+
+    /** Only the display string from a complete, in-sequence record can supplement a failed reply. */
+    private fun recoverText(text: String) {
+        if ("@taku.reply" in text || resemblesRecord(text)) return
+        // The chat recognizes standalone app receipts even when a card failed.
+        val prose = text.lineSequence().filterNot {
+            it.startsWith("taku-menu-app:") || it.startsWith("taku-figurine-app:") || it.startsWith("taku-web-app:")
+        }.joinToString("\n").trimEnd()
+        if (prose.isBlank()) return
+        val prefix = readable(request)
+        fallbackText = if (prefix.isBlank()) prose else "$prefix\n$prose"
     }
 
     /**
@@ -320,7 +336,8 @@ internal class MainReplyStream(
         exact(record, if (panel) setOf("n", "type", "id", "preset", "text", "data", "actions", "span") else setOf("n", "type", "id", "preset", "text", "data", "actions"))
         val blockId = identity(record.getString("id"))
         require(blockId.length <= 57)
-        val text = if (record.has("text")) record.getString("text") else ""
+        val text = record.opt("text") ?: ""
+        require(text is String) { "preset.text must be a string" }
         val requested = record.getString("preset")
         val presets = contract.getJSONObject("presets")
         var name = requested
@@ -678,7 +695,7 @@ internal class MainReplyStream(
         if (code != null) lifecycle.put("code", code)
         if (detail != null) lifecycle.put("detail", detail)
         val value = JSONObject().put("schema", "taku.main-reply/1").put("id", id).put("key", id).put("revision", 0)
-            .put("readableText", readable(request)).put("provenance", copy(provenance)).put("lifecycle", lifecycle).put("card", JSONObject.NULL)
+            .put("readableText", fallbackText ?: readable(request)).put("provenance", copy(provenance)).put("lifecycle", lifecycle).put("card", JSONObject.NULL)
         val tree = shown
         if (tree != null && request.getJSONArray("blocks").length() > 0 && renderable(tree.second)) {
             val metrics = JSONObject().put("level", "primary").put("fallback", "").put("ms", 0).put("jevSteps", 0)
@@ -743,9 +760,11 @@ internal class MainReplyStream(
                 val record = JSONObject(text)
                 return record.optString("type") in RECORD_TYPES && (record.opt("n") is Number || record.optString("type") == "begin" && record.has("catalogVersion"))
             } catch (_: Exception) {
-                return RECORD_TYPE.containsMatchIn(text) && (RECORD_NUMBER.containsMatchIn(text) || text.contains("\"catalogVersion\""))
+                return resemblesRecord(text)
             }
         }
+        private fun resemblesRecord(text: String) =
+            RECORD_TYPE.containsMatchIn(text) && (RECORD_NUMBER.containsMatchIn(text) || text.contains("\"catalogVersion\""))
         const val HEADER = "@taku.reply/1"
         const val MAX_SOURCE = 262144
         const val MAX_LINE = 16384

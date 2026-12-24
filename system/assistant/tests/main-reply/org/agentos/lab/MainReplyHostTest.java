@@ -72,6 +72,94 @@ public final class MainReplyHostTest {
         check(phase(stream).equals("completed"),"One-character delivery is a valid production stream");
     }
 
+    private static void missingBegin() {
+        String header="@taku.reply/1\n", preset=presetRecord(1,"answer","flight",FLIGHT,DETAIL);
+        MainReplyStream flight=stream();
+        for(char c:(header+preset).toCharArray())flight.push(String.valueOf(c));
+        check(phase(flight).equals("streaming")&&request(flight).getString("mode").equals("card"),"A first preset can open a card without begin");
+        int revision=flight.snapshotRevision();
+        flight.push(preset);
+        check(flight.snapshotRevision()==revision,"Replaying the first preset preserves its wire sequence");
+        flight.push(done(2));flight.finish("completed");
+        check(phase(flight).equals("completed")&&flight.snapshot().getJSONObject("card").similar(presetReply("flight",FLIGHT,DETAIL).snapshot().getJSONObject("card")),
+            "Omitting begin produces the same validated preset, data and actions");
+
+        String block=line("{\"n\":1,\"type\":\"block\",\"id\":\"answer\",\"kind\":\"text\",\"text\":\"First\"}");
+        MainReplyStream prose=stream();
+        prose.push(header+block+line("{\"n\":2,\"type\":\"block\",\"id\":\"answer\",\"text\":\"Updated\"}")+done(3).trim());
+        prose.finish("completed");
+        check(phase(prose).equals("completed")&&elements(prose).has("block-answer")&&prose.snapshot().getString("readableText").equals("Updated"),
+            "A first block uses the automatic layout and still accepts updates");
+        MainReplyStream late=stream();late.push(header+block+line(json(begin()).put("n",2).toString()));
+        check(code(late).equals("INVALID_REPLY_RECORD")&&firstBlock(late).getString("text").equals("First"),"An implicit start cannot be reopened");
+        MainReplyStream conflict=stream();conflict.push(header+block+block.replace("First","Conflict"));
+        check(code(conflict).equals("RECORD_SEQUENCE_CONFLICT")&&conflict.snapshot().getString("readableText").equals("First"),"Conflicting first records cannot replace a card");
+        MainReplyStream unfinished=stream();unfinished.push(header+block);unfinished.finish("completed");
+        check(code(unfinished).equals("INCOMPLETE_REPLY"),"Implicit starts still need done");
+    }
+
+    private static void readableFallback() throws Exception {
+        String header="@taku.reply/1\n", text="预计 15:30 到达。\nPlatform 2";
+        String broken=line(new JSONObject().put("n",1).put("type","preset").put("id","arrival").put("preset","flight")
+            .put("text",text).put("actions",new JSONArray(DETAIL)).toString()); // missing data
+        MainReplyStream rejected=stream();rejected.push(header+broken+done(2));rejected.finish("completed");
+        check(phase(rejected).equals("failed")&&code(rejected).equals("INVALID_REPLY_RECORD")&&rejected.snapshot().isNull("card"),
+            "A rejected preset has no card or action authority");
+        check(rejected.snapshot().getString("readableText").equals(text),"Only the rejected preset's visible text survives");
+        check(rejected.snapshot().getJSONObject("lifecycle").getString("detail").startsWith("record 1 (preset): "),
+            "Recovering readable text preserves the validation failure detail");
+
+        MainReplyStream titled=stream();
+        titled.push(header+line(json(begin()).put("title","Arrival").toString())+"{\"n\":2,\"type\":\"block\",\"kind\":\"text\",\"text\":\"On time\"}");
+        titled.finish("completed");
+        check(phase(titled).equals("failed")&&titled.snapshot().getString("readableText").equals("Arrival\nOn time"),"A bad block preserves the accepted title and readable body");
+        MainReplyStream partial=stream();partial.push(prefix());JSONObject before=partial.snapshot();
+        partial.push(line("{\"n\":6,\"type\":\"block\",\"text\":\"Untrusted update\"}"));
+        check(phase(partial).equals("failed")&&partial.snapshot().getString("readableText").equals(before.getString("readableText")),
+            "An invalid update never adds to an existing card");
+
+        for(String wire:new String[]{
+            broken, "@taku.reply/2\n"+broken, header+line(json(broken).put("n",2).toString()),
+            header+done(1), header+line(json(ROOT).put("n",1).toString()), header+line(json(MONDAY).put("n",1).toString()),
+            header+line(json(begin()).put("catalogVersion","unsupported").toString())+broken,
+            header+line("{\"n\":1,\"type\":\"action\",\"text\":\"Hidden\"}"),
+            header+line("{\"n\":1,\"type\":\"card\",\"title\":\"Hidden\"}"),
+            header+line("{\"n\":1,\"type\":\"block\",\"text\":\"One\",\"text\":\"Two\"}"),
+            header+line("{\"n\":1,\"type\":\"block\",\"text\":{\"text\":\"Hidden\"}}"),
+            header+line(json(presetRecord(1,"answer","flight",FLIGHT,null)).put("text",new JSONObject().put("text","Hidden")).toString()),
+            header+line("{\"n\":1,\"type\":\"preset\",\"data\":{\"text\":\"Hidden\"}}"),
+            header+line("{\"n\":1,\"type\":\"preset\",\"text\":\"@taku.reply/1\\n{}\"}"),
+            header+line(json(broken).put("text","{\"type\":\"begin\",\"catalogVersion\":\"taku-chat-feed-1\",\"mode\":\"card\"}").toString()),
+            header+line("{\"n\":1,\"type\":\"block\",\"text\":\"Unfinished")
+        }) {
+            MainReplyStream invalid=stream();invalid.push(wire);invalid.finish("completed");
+            check(phase(invalid).equals("failed")&&invalid.snapshot().getString("readableText").isEmpty(),"No text recovery from invalid framing, sequence, JSON or hidden fields: "+wire);
+        }
+        for(String marker:new String[]{"taku-menu-app:org.agentos.localapp.menu.m"+"a".repeat(32),
+                "taku-figurine-app:org.agentos.localapp.figurine.f"+"b".repeat(32),"taku-web-app:demo@"+"c".repeat(64)}) {
+            MainReplyStream receipt=stream();
+            receipt.push(header+line(json(broken).put("text","Answer\n"+marker).toString()));
+            check(receipt.snapshot().getString("readableText").equals("Answer"),"Fallback text cannot mint an app receipt");
+        }
+        String longText="长".repeat(1001);
+        MainReplyStream oversized=stream();
+        oversized.push(header+line(json(presetRecord(1,"answer","flight",FLIGHT,null)).put("text",longText).toString()));
+        check(phase(oversized).equals("failed")&&oversized.snapshot().isNull("card")&&oversized.snapshot().getString("readableText").equals(longText),
+            "A complete line too long for the card text field still has a bounded prose fallback");
+        MainReplyStream overLimit=stream();
+        overLimit.push(header+line(json(broken).put("text","x".repeat(16384)).toString()));
+        check(code(overLimit).equals("REPLY_LIMIT_EXCEEDED")&&overLimit.snapshot().getString("readableText").isEmpty(),"No recovery beyond the line limit");
+
+        reset();
+        AgentViews.save(thread(turn("completed",user("user","Arrival"),answer("answer",header+broken+done(2)))));
+        AgentViews.prepareReply(THREAD,contract,true);
+        JSONObject reply=currentReply();
+        check(reply.isNull("card")&&AgentViews.readableTurn(THREAD,TURN).equals(text),"Native readers see the same fallback as the chat");
+        JSONObject item=AgentViews.snapshot(THREAD).getJSONArray("turns").getJSONObject(0).getJSONArray("items").getJSONObject(1);
+        check(item.getString("text").equals(text)&&item.getString("replyId").equals(reply.getString("id")),"The chat carrier receives prose without protocol or action data");
+        reset();
+    }
+
     private static void rejectedRecords() {
         String[] invalid={
             "{\"n\":6,\"type\":\"card\",\"title\":\"one\",\"title\":\"two\"}",
@@ -717,7 +805,7 @@ public final class MainReplyHostTest {
         contract=json(Files.readString(new File(args[0]).toPath()));
         JSONObject hashed=new JSONObject(contract.toString());hashed.remove("contractHash");hashed.remove("prompt");hashed.remove("layoutGuide");
         check(MainReplyStream.manifestHash(hashed).equals(contract.getString("contractHash")),"Native canonical encoding matches the real exporter manifest hash");
-        memoryCitations();incremental();segmentation();rejectedRecords();typedAndSchema();actionsAndBounds();lifecycle();liveHistory();canonicalCatchup();metadataPreservesScreenshotReply();reviewedSources();reasoningRelay();groupMembership();presets();panelModules();composed();
+        memoryCitations();incremental();segmentation();missingBegin();readableFallback();rejectedRecords();typedAndSchema();actionsAndBounds();lifecycle();liveHistory();canonicalCatchup();metadataPreservesScreenshotReply();reviewedSources();reasoningRelay();groupMembership();presets();panelModules();composed();
         System.out.println("MainReplyHostTest: "+assertions+" assertions passed");
     }
 }
