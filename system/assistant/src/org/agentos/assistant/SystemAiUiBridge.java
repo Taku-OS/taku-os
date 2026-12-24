@@ -74,8 +74,7 @@ final class SystemAiUiBridge {
             .put("audioAvailable", AudioEngine.available(c))
             .put("connected", state.optBoolean("connected"))
             .put("assistantMode", assistantMode)
-            .put("jevEnabled",
-                c.getSharedPreferences("agent-settings", 0).getBoolean("jevEnabled", false))
+            .put("jevEnabled", JevSettings.enabled(c))
             .put("models", state.optJSONArray("models"))
             .put("groups", new JSONArray(value(c, GROUPS, "[]")))
             .put("bindings", new JSONObject(value(c, SCENES, "{}")))
@@ -112,11 +111,7 @@ final class SystemAiUiBridge {
         String before = bindings.optString(scene, "");
         bindings.put(scene, "group/" + id);
         put(c, SCENES, bindings.toString());
-        return receipt(new JSONObject()
-                           .put("kind", "binding")
-                           .put("scene", scene)
-                           .put("before", before)
-                           .put("after", "group/" + id));
+        return bindingReceipt(c, scene, before, "group/" + id);
       }
       case "bindSystemAiModel": {
         String scene = input.getString("scene"), model = input.getString("model");
@@ -152,11 +147,7 @@ final class SystemAiUiBridge {
         String before = new JSONObject(value(c, SCENES, "{}")).optString(scene, "");
         // A model that no group serves alone, such as Taku Credits' jev-latest, gets the scene's own route group.
         String after = SceneRoutes.bind(c, scene, id == null ? model : "group/" + id, true);
-        return receipt(new JSONObject()
-                           .put("kind", "binding")
-                           .put("scene", scene)
-                           .put("before", before)
-                           .put("after", after));
+        return bindingReceipt(c, scene, before, after);
       }
       case "reorderSystemAi": {
         JSONArray groups = new JSONArray(value(c, GROUPS, "[]"));
@@ -202,6 +193,8 @@ final class SystemAiUiBridge {
             throw new IOException("INVALID_SCENE");
           JSONObject bindings = new JSONObject(value(c, SCENES, "{}"));
           if (!after.equals(bindings.optString(scene, "")))
+            throw new IOException("SETTINGS_CHANGED");
+          if (unbindsEnabledJev(c, scene, before))
             throw new IOException("SETTINGS_CHANGED");
           if (before.isEmpty())
             bindings.remove(scene);
@@ -526,6 +519,15 @@ final class SystemAiUiBridge {
   }
   private static JSONObject receipt(JSONObject undo) throws Exception {
     return new JSONObject().put("undo", undo);
+  }
+  /** Without `undo` when restoring the previous binding would be refused. */
+  private static JSONObject bindingReceipt(Context c, String scene, String before, String after) throws Exception {
+    if (unbindsEnabledJev(c, scene, before)) return new JSONObject();
+    return receipt(new JSONObject().put("kind", "binding").put("scene", scene).put("before", before).put("after", after));
+  }
+  /** Jev that is on always has a model. */
+  private static boolean unbindsEnabledJev(Context c, String scene, String before) {
+    return "jev".equals(scene) && before.isEmpty() && JevSettings.enabled(c);
   }
   private static void ensureAssistantMode(String scene) throws Exception {
     if (!scene.equals("assistant"))

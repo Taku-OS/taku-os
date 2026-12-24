@@ -46,9 +46,13 @@ export function DeveloperPage() {
       {jev.value ? <ListRow type="toggle" label={t('enableJev')} note={t('enableJevNote')} selected={jev.value.enabled} disabled={busy}
         onValueChange={enabled => void run(async () => {
           await call('manageSystemAi', {operation: 'setJev', enabled});
+          // Takes the place of a model choice's toast, whose Undo no longer applies.
+          toast(t('updated'));
           await jev.read();
           refreshSystem();
-        })} /> : <SkeletonRow note />}
+        })} /> : jev.failed ? null : <SkeletonRow note />}
+      {jev.failed ? <ListRow type="action" label={t('retry')} note={failureText(jev.error, t)} noteTone="destructive" disabled={busy}
+        onPress={() => void run(jev.read)} /> : null}
       <ListRow label={t('jevModel')} value={bindingView(system, 'jev', t).value} disabled={busy || !jev.value}
         onPress={() => { refreshSystem(); setJevSheet(true); }} />
       <ListRow type="action" label={t('testJev')} disabled={busy || !jevReady} onPress={testJev} />

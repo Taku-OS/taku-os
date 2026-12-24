@@ -66,7 +66,7 @@ try:
   selected=next(iter(matches or candidates),'')
  assert selected in candidates,'No image-capable Jev group is configured in Taku AI'
  if selected!=initial_jev['selected']:
-  undo=access('bindSystemAi',{'scene':'jev','group':candidates[selected]['id']})['undo']
+  undo=access('bindSystemAi',{'scene':'jev','group':candidates[selected]['id']}).get('undo')
  if screenshots!='1':manage('setAssistScreenshots',enabled=True)
  created=rpc('thread/start',{'developerInstructions':'Live acceptance using a synthetic dinner conversation. Read the screenshot and reply in simplified Chinese. Do not browse, execute tools, send messages, reserve, order, or modify data. Give a short plan and state any assumptions.'})
  thread=created['thread']['id'];rpc('thread/name/set',{'threadId':thread,'name':'验收 · Jev / Magpie（合成聊天）'})

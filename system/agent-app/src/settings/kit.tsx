@@ -96,6 +96,9 @@ const errorKeys: Record<string, SettingsTextKey> = {
   JEV_MODEL_REQUIRED: 'jevModelRequired',
   JEV_MODEL_UNAVAILABLE: 'jevModelUnavailable',
   JEV_TEST_FAILED: 'testJevFailed',
+  KEY_NOT_SAVED: 'errorKeyNotSaved',
+  SETTINGS_WRITE_FAILED: 'errorSettingsWrite',
+  SETTINGS_CHANGED: 'errorSettingsChanged',
 };
 
 /** A failed gateway call, said for people. */

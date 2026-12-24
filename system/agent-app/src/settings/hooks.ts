@@ -12,7 +12,7 @@ export function useGatewayRead<T>(action: AgentAction, params: Record<string, un
   options: {intervalMs?: number; follow?: (value: T) => boolean} = {}) {
   const {call} = useSettings();
   const [value, setValue] = useState<T | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState<{error: unknown} | null>(null);
   const mounted = useRef(true);
   const key = JSON.stringify(params);
   const follow = useRef(options.follow);
@@ -29,8 +29,8 @@ export function useGatewayRead<T>(action: AgentAction, params: Record<string, un
       if ('value' in outcome) {
         latest.current = outcome.value;
         setValue(outcome.value);
-        setFailed(false);
-      } else setFailed(true);
+        setFailure(null);
+      } else setFailure(outcome);
     });
     queue.current = reads;
     return () => { reads.invalidate(); };
@@ -62,6 +62,7 @@ export function useGatewayRead<T>(action: AgentAction, params: Record<string, un
   }, [options.intervalMs, poll, read]);
 
   /** A value the caller already has (a write's reply), shown without another read. */
-  const show = useCallback((next: T) => { queue.current?.invalidate(); latest.current = next; setValue(next); setFailed(false); }, []);
-  return {value, failed, read, show};
+  const show = useCallback((next: T) => { queue.current?.invalidate(); latest.current = next; setValue(next); setFailure(null); }, []);
+  /** [error] is why the last read failed, for `failureText`. */
+  return {value, failed: failure !== null, error: failure?.error, read, show};
 }

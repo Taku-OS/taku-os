@@ -79,16 +79,18 @@ every voice model is ready.
 | `readAccount` | None. | `{connected,type,planType,requiresOpenaiAuth}`. A service failure returns an error, not a disconnected account. |
 | `readLimits` | None. | `limits` and `usage` arrays of `{key,label,value}`. Each array projects supported limit or usage fields. An unavailable request has `limitsError` or `usageError` instead. |
 | `readJev` | None. | The existing Jev catalog with `models`, `selected`, and `enabled`. Runs the existing legacy credential and model migration before reading. `MAGPIE_UNAVAILABLE`: the model gateway did not answer; `KEY_NOT_SAVED`: the legacy key could not be moved to Magpie. |
-| `setJev` | Boolean `enabled` | `{enabled}`. Enabling keeps the selected scene model, which must still be in the decision catalog (`JEV_MODEL_UNAVAILABLE` otherwise; it is never replaced). With none selected it binds `jev-latest`, else any listed Jev, and returns `JEV_MODEL_REQUIRED` when there is none. Also fails with the `readJev` codes. |
+| `setJev` | Boolean `enabled` | `{enabled}`. Enabling keeps the selected scene model, which must still be in the decision catalog (`JEV_MODEL_UNAVAILABLE` otherwise; it is never replaced). A group saved moments ago is waited for up to about 10 seconds while Magpie loads it. With none selected it binds `jev-latest`, else any listed Jev that takes text, and returns `JEV_MODEL_REQUIRED` when there is none. Also fails with the `readJev` codes. |
 | `testJev` | None. | `{connected:true}` after the existing synthetic text test completes. This consumes model quota and is not idempotent. It captures no screen. Fails with `JEV_MODEL_REQUIRED`, `JEV_MODEL_UNAVAILABLE`, `JEV_TEST_FAILED` (the model did not answer) or a `readJev` code. |
 | `openFeature` | `feature` equal to `audio`, `ime`, or `memory` | Opens the owning app's existing settings entry. Returns an empty object after Android accepts the launch. |
 | `setAssistScreenshots` | Boolean `enabled` | Updates Android `Settings.Secure` key `assist_screenshot_enabled` for the current user. `readSystemAi` returns `assistScreenshotsEnabled`. |
 
 Choose Jev's model with `bindSystemAi` (`{"scene":"jev","group":"<id>"}`) or, for a decision model without a
 group of its own such as `taku-credits/jev-latest`, `bindSystemAiModel`; both work while Jev is off, do not
-switch it on, and return an undo receipt for `restoreSystemAi`. `bindSystemAiModel` reuses the group that has
-only this model or adds a `route-<scene>` group. A group or model that is not available or cannot serve the
-scene returns `MODEL_UNAVAILABLE`, an unlisted model `MODEL_NOT_FOUND`.
+switch it on, and return an undo receipt for `restoreSystemAi`. While Jev is on it always keeps a model: undoing
+its first choice returns `SETTINGS_CHANGED`, and a first choice made then returns no receipt.
+`bindSystemAiModel` reuses the group that has only this model or adds a `route-<scene>` group. A group or
+model that is not available or cannot serve the scene returns `MODEL_UNAVAILABLE`, an unlisted model
+`MODEL_NOT_FOUND`.
 
 ```sh
 content call --uri content://org.agentos.assistant.open-access --method bindSystemAiModel --arg '{"scene":"jev","model":"taku-credits/jev-latest"}'

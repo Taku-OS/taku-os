@@ -22,6 +22,7 @@ public final class JevSettingsTest {
         context = new Context();
         NativeClient.catalog = new JSONArray(models);
         NativeClient.catalogReachable = NativeClient.decisionsAnswer = true;
+        NativeClient.nextCatalogs.clear();
         JSONObject scenes = new JSONObject().put("memory.text", "group/text");
         if (!binding.isEmpty()) scenes.put("jev", binding);
         Settings.Global.values.put(CONFIG, new JSONObject().put("scenes", scenes).put("groups", new JSONArray()
@@ -78,6 +79,43 @@ public final class JevSettingsTest {
         fails("JEV_MODEL_UNAVAILABLE", () -> setJev(true));
         fails("JEV_MODEL_UNAVAILABLE", () -> manage("testJev"));
 
+        // A group chosen moments ago is in Settings before Magpie lists it; a read that fails meanwhile is not the answer.
+        phone("", decision(CREDITS));
+        call("bindSystemAiModel", new JSONObject().put("scene", "jev").put("model", CREDITS));
+        String chosen = binding();
+        JSONArray unsynced = NativeClient.catalog;
+        NativeClient.catalog = new JSONArray().put(decision(CREDITS)).put(decision(chosen));
+        for (JSONArray read : new JSONArray[]{unsynced, unsynced, null}) NativeClient.nextCatalogs.add(read);
+        same(true, setJev(true).getBoolean("enabled"));
+        check(NativeClient.nextCatalogs.isEmpty() && enabled(), "enabled once Magpie listed the group");
+        same(chosen, binding());
+        // The same after switching off and on again, and for a test, before Magpie lists the group.
+        setJev(false);
+        NativeClient.nextCatalogs.add(unsynced);
+        setJev(true);
+        NativeClient.nextCatalogs.add(unsynced);
+        same(true, manage("testJev").getBoolean("connected"));
+        same(chosen, binding());
+
+        // A group Magpie never lists is reported when the wait ends, and so is a gateway that stays away.
+        phone("group/mine", decision("byok/jev-1"), decision(CREDITS));
+        JSONObject config = JevSettings.read(context);
+        fails("JEV_MODEL_UNAVAILABLE", () -> JevSettings.selectedModel(context, config, 300));
+        NativeClient.catalogReachable = false;
+        fails("MAGPIE_UNAVAILABLE", () -> JevSettings.selectedModel(context, config, 300));
+        // A group that Settings no longer has is not waited for.
+        phone("group/gone", decision(CREDITS));
+        NativeClient.nextCatalogs.add(NativeClient.catalog);
+        NativeClient.catalog = new JSONArray().put(decision("group/gone"));
+        fails("JEV_MODEL_UNAVAILABLE", () -> setJev(true));
+
+        // The default takes text, as a chosen model must.
+        phone("", decision(CREDITS).put("textInput", false), decision("byok/jev-1"));
+        setJev(true);
+        same("[\"byok/jev-1\"]", members(binding()));
+        phone("", decision(CREDITS).put("textInput", false));
+        fails("JEV_MODEL_REQUIRED", () -> setJev(true));
+
         // Nothing chosen and no Jev to default to: the user has to choose.
         phone("", decision("other/decider"));
         fails("JEV_MODEL_REQUIRED", () -> setJev(true));
@@ -105,6 +143,21 @@ public final class JevSettingsTest {
         same("", binding());
         fails("MODEL_UNAVAILABLE", () -> call("bindSystemAi", new JSONObject().put("scene", "jev").put("group", "text")));
         fails("MODEL_UNAVAILABLE", () -> call("bindSystemAiModel", new JSONObject().put("scene", "jev").put("model", "chat/model")));
-        System.out.println("PASS JevSettingsTest: default and explicit models, choosing while off, error codes");
+
+        // Undoing the first choice would leave Jev on without a model; undoing a later one does not.
+        phone("", decision(CREDITS), decision("group/mine"), decision("group/route-jev"));
+        JSONObject first = call("bindSystemAiModel", new JSONObject().put("scene", "jev").put("model", CREDITS)).getJSONObject("undo");
+        setJev(true);
+        fails("SETTINGS_CHANGED", () -> call("restoreSystemAi", new JSONObject().put("undo", first)));
+        JSONObject second = call("bindSystemAi", new JSONObject().put("scene", "jev").put("group", "mine")).getJSONObject("undo");
+        call("restoreSystemAi", new JSONObject().put("undo", second));
+        same("group/route-jev", binding());
+        setJev(false);
+        call("restoreSystemAi", new JSONObject().put("undo", first));
+        same("", binding());
+        // Jev left on without a model by an earlier version: its first choice offers no undo.
+        JevSettings.INSTANCE.saveEnabled(context, true);
+        check(!call("bindSystemAiModel", choice.put("model", CREDITS)).has("undo"), "an undo that would be refused");
+        System.out.println("PASS JevSettingsTest: default and explicit models, a group Magpie has yet to list, choosing while off, undo, error codes");
     }
 }

@@ -28,7 +28,7 @@ internal class AgentRepository(context: Context) : AutoCloseable {
     fun analyzeJev(image: Bitmap, foreground: String, capturedAt: Long, callback: Callback<JevScreenDecision>) =
         work(callback, "Screen analysis did not complete. Check the model connection and try again.") {
             if (!preferences.getBoolean("jevEnabled", false)) throw IOException("JEV_DISABLED")
-            val model = JevSettings.selectedModel(JevSettings.read(context))
+            val model = JevSettings.selectedModel(context)
             val decision = JevScreenDecision.analyze(model, image, "", "", foreground, capturedAt)
             if (decision.actionable) ImageScreenSuggestion.generate(image, foreground, capturedAt, decision.receipt) else decision
         }
