@@ -1044,6 +1044,67 @@ public final class NativeBridgeRoutingTest {
         return args;
     }
 
+    private static JSONObject recorderArgs(String action) {
+        JSONObject args=new JSONObject().put("action",action);
+        if (java.util.Set.of("get","trash","restore").contains(action)) args.put("recordingId",42);
+        if (action.equals("start")) args.put("title","Exact voice memo").put("maxDurationSeconds",60);
+        return args;
+    }
+    private static void recorderPhonePermissions(CodexAppServer server) throws Exception {
+        String thread="recorder-thread",turn="recorder-turn";start(thread,turn);
+        int id=33000,writes=MemoryBridge.recorderWrites;
+        for (String mode:new String[]{"full","ask","readOnly"}) {
+            NativeBridge.setPhonePermission(thread,mode);
+            for (String action:new String[]{"status","list","get"}) for (String alias:new String[]{"recorder","taku_phone.recorder","taku_phone/recorder","taku_phone__recorder"}) {
+                int request=id++;NativeBridge.request(server,call(request,thread,turn,alias,recorderArgs(action)));
+                awaitReply(server,request);
+                check(server.replies.get(request).getBoolean("success")&&!NativeBridge.hasPhoneQuestion(thread),"Recorder observation in "+mode);
+            }
+        }
+        for (String action:new String[]{"start","stop","trash","restore"}) {
+            NativeBridge.setPhonePermission(thread,"readOnly");
+            int request=id++;NativeBridge.request(server,call(request,thread,turn,"recorder",recorderArgs(action)));
+            awaitReply(server,request);check(!server.replies.get(request).getBoolean("success"),"Read-only recorder write blocked");
+            int direct=id++;NativeBridge.executePhone(server,direct,call(direct,thread,turn,"recorder",recorderArgs(action)).getJSONObject("params"));
+            awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Direct read-only recorder blocked");
+            for (String mode:new String[]{"full","ask"}) {
+                boolean mandatory=action.equals("start")||action.equals("trash");
+                NativeBridge.setPhonePermission(thread,mode);
+                JSONObject args=recorderArgs(action);
+                if (!mandatory&&mode.equals("full")) {
+                    request=id++;NativeBridge.request(server,call(request,thread,turn,"taku_phone.recorder",args));
+                    awaitReply(server,request);writes++;
+                    check(server.replies.get(request).getBoolean("success")&&!NativeBridge.hasPhoneQuestion(thread),"Normal recorder write in full");
+                    continue;
+                }
+                request=id++;NativeBridge.request(server,call(request,thread,turn,"taku_phone__recorder",args));
+                check(NativeBridge.hasPhoneQuestion(thread)&&!server.replies.containsKey(request),"Recorder approval in "+mode+": "+action);
+                JSONObject pending=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
+                String details=pending.getJSONArray("approvalDetails").toString();
+                if (action.equals("start")) check(details.contains("Exact voice memo")&&details.contains("60")&&details.contains("microphone")&&details.contains("Recordings/"),"Exact microphone approval");
+                else if (action.equals("stop")) check(details.contains("Active memo")&&details.contains("session-1"),"Stop approval resolves active session");
+                else check(details.contains("Voice memo.m4a")&&details.contains("Recordings/Sound records/")&&details.contains("1234")&&details.contains("5678"),"Authoritative item approval");
+                NativeBridge.respond(key(thread),new JSONObject().put("decision","cancel"));
+                check(!server.replies.get(request).getBoolean("success")&&MemoryBridge.recorderWrites==writes,"Cancel never writes");
+                request=id++;NativeBridge.request(server,call(request,thread,turn,"taku_phone/recorder",args));
+                args.put("title","changed").put("recordingId",99).put("sessionId","changed").put("maxDurationSeconds",3600);
+                NativeBridge.respond(key(thread),new JSONObject().put("decision","accept").put("arguments",new JSONObject().put("recordingId",999)));
+                awaitReply(server,request);writes++;
+                check(server.replies.get(request).getBoolean("success")&&MemoryBridge.recorderWrites==writes&&MemoryBridge.lastRecorderMethod.equals(action),"Accepted recorder operation");
+                if (action.equals("start")) check(MemoryBridge.lastRecorderRequest.getString("title").equals("Exact voice memo")&&MemoryBridge.lastRecorderRequest.getInt("maxDurationSeconds")==60,"Frozen capture arguments");
+                else if (action.equals("stop")) check(MemoryBridge.lastRecorderRequest.getString("sessionId").equals("session-1"),"Frozen active session");
+                else check(MemoryBridge.lastRecorderRequest.getLong("recordingId")==42,"Frozen recording ID");
+                direct=id++;NativeBridge.executePhone(server,direct,call(direct,thread,turn,"recorder",recorderArgs(action)).getJSONObject("params"));
+                awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success")&&MemoryBridge.recorderWrites==writes,"Direct dispatch cannot bypass recorder approval");
+            }
+            NativeBridge.setPhonePermission(thread,"ask");
+            request=id++;NativeBridge.request(server,call(request,thread,turn,"recorder",recorderArgs(action)));
+            NativeBridge.setPhonePermission(thread,"readOnly");NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+            awaitReply(server,request);check(!server.replies.get(request).getBoolean("success")&&MemoryBridge.recorderWrites==writes,"Read-only transition blocks recorder writes");
+        }
+        awaitCleanup();complete(thread,turn);
+    }
+
     private static JSONObject mediaArgs(String action) {
         JSONObject args = new JSONObject().put("action", action);
         if (action.equals("play_track")) args.put("trackId", 42);
@@ -2589,6 +2650,7 @@ public final class NativeBridgeRoutingTest {
             smsPhonePermissions(server);
             notificationsPhonePermissions(server);
             mediaPhonePermissions(server);
+            recorderPhonePermissions(server);
             System.out.println("NativeBridgeRoutingTest: "+checks+" checks passed (test doubles; no device actions)");
         } finally { NativeBridge.closed(); }
     }

@@ -250,6 +250,7 @@ final class PhoneNativeTools {
   tools.put(SmsBridge.definition());
   tools.put(NotificationsBridge.definition());
   tools.put(MediaBridge.definition());
+  tools.put(RecorderBridge.definition());
   tools.put(LocationBridge.definition());
   tools.put(TravelPlanBridge.definition());
   tools.put(PhoneSurf.definition());
@@ -339,6 +340,17 @@ final class PhoneNativeTools {
   return bindForDispatch(call,approved,spotifyHandoff,null);
  }
  static Dispatch bindForDispatch(JSONObject call,boolean approved,JSONObject spotifyHandoff,JSONObject smsConfirmation) {
+  if(toolName(call).equals("recorder")) {
+   String snapshot=call.optJSONObject("arguments")==null?"{}":call.optJSONObject("arguments").toString();
+   return () -> {
+    if(!NativeBridge.phoneTurnActive(call))throw new IOException("TURN_NOT_ACTIVE");
+    JSONObject args=new JSONObject(snapshot);
+    String mode=NativeBridge.phonePermission(call.optString("threadId"));
+    if(!RecorderBridge.observation(args)&&("readOnly".equals(mode)||!approved&&("ask".equals(mode)||RecorderBridge.requiresApproval(args))))
+     throw new IOException("RECORDER_CONFIRMATION_REQUIRED");
+    return text(RecorderBridge.control(args).toString());
+   };
+  }
   if(toolName(call).equals("notifications")) {
    String snapshot=call.optJSONObject("arguments")==null?"{}":call.optJSONObject("arguments").toString();
    return () -> {
@@ -462,6 +474,12 @@ final class PhoneNativeTools {
 
   if(name.equals("files"))return text(FilesBridge.control(args).toString());
   if(name.equals("sms"))return text(SmsBridge.control(args).toString());
+  if(name.equals("recorder")){
+   String recorderMode=NativeBridge.phonePermission(p.optString("threadId"));
+   if(!RecorderBridge.observation(args)&&("readOnly".equals(recorderMode)||"ask".equals(recorderMode)||RecorderBridge.requiresApproval(args)))
+    throw new IOException("RECORDER_CONFIRMATION_REQUIRED");
+   return text(RecorderBridge.control(args).toString());
+  }
   if(name.equals("notifications")){
    if(!NotificationsBridge.observation(args))throw new IOException("NOTIFICATIONS_CONFIRMATION_REQUIRED");
    return text(NotificationsBridge.control(args).toString());

@@ -24,6 +24,13 @@ final class PhoneNativeTools {
     static void clearActionReceipts() {}
     static JSONObject rejected(JSONObject call,String reason) throws Exception {return failure(reason);}
     static Dispatch bindForDispatch(JSONObject call,boolean approved,JSONObject spotifyHandoff,JSONObject smsConfirmation) {
+        if (NativeBridge.matchesTool(call.optString("tool"), "recorder")) {
+            String frozen = call.getJSONObject("arguments").toString();
+            return () -> {
+                executions.incrementAndGet();
+                return text(RecorderBridge.control(new JSONObject(frozen)).toString());
+            };
+        }
         if (NativeBridge.matchesTool(call.optString("tool"), "media")) {
             String frozen = call.getJSONObject("arguments").toString();
             return () -> {
@@ -187,6 +194,9 @@ final class ModelConnection {
 final class TakuChatMemory { static String typed(JSONArray input) {return null;} static void request(String method,JSONObject params,boolean userWords,java.util.concurrent.CompletableFuture<JSONObject> result) {} static void taskTurn(JSONObject task,JSONObject params) {} static void event(JSONObject event) {} static void switched(boolean on) {} }
 final class MemoryBridge {
     static JSONObject provider(String method, JSONObject params) { throw new AssertionError(method); }
+    static JSONObject lastRecorderRequest;
+    static String lastRecorderMethod;
+    static int recorderWrites;
     static JSONObject lastMediaRequest;
     static String lastMediaMethod;
     static int mediaWrites;
@@ -197,6 +207,18 @@ final class MemoryBridge {
     static String locationOutput;
     static Exception locationFailure;
     static String command(String... args) throws Exception {
+        if (args.length == 10 && args[5].equals("content://org.agentos.assistant.recorder")) {
+            JSONObject input = new JSONObject(args[9]);
+            if (args[7].equals("resolve_item")) return new JSONObject().put("ok",true).put("result",new JSONObject()
+                    .put("id",input.getLong("recordingId")).put("title","Voice memo").put("displayName","Voice memo.m4a")
+                    .put("relativePath","Recordings/Sound records/").put("durationMs",1234).put("sizeBytes",5678)).toString();
+            if (args[7].equals("status")) return new JSONObject().put("ok",true).put("result",new JSONObject().put("recording",true)
+                    .put("activeSession",new JSONObject().put("sessionId","session-1").put("title","Active memo")
+                            .put("startedAtMs",100).put("elapsedMs",200).put("maxDurationSeconds",300))).toString();
+            lastRecorderRequest=input;lastRecorderMethod=args[7];
+            if (java.util.Set.of("start","stop","trash","restore").contains(args[7])) recorderWrites++;
+            return new JSONObject().put("ok",true).put("result",new JSONObject().put("command",args[7])).toString();
+        }
         if (args.length == 10 && args[5].equals("content://org.agentos.assistant.media")) {
             JSONObject input = new JSONObject(args[9]);
             JSONObject track = new JSONObject().put("id", input.optLong("trackId", 42)).put("title", "Local Song")
