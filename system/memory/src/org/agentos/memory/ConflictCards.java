@@ -104,20 +104,51 @@ final class ConflictCards {
         return byId.entrySet().stream().map(e->new Group(e.getKey(),e.getValue())).toList();
     }
 
-    // No Home Binder calls in the decision path. Build presentation outside both Memory locks.
+    // Keep all citations in Memory. A secondary change must invalidate Ask even
+    // when the first route, displayed times and number of overlaps did not change.
+    private record Revision(String id,long version) {}
+    private record Membership(List<Revision> refs,String token) {}
+    private final java.util.Map<String,Membership> memberships=new LinkedHashMap<>();
+    private long snapshotRevision;
+
     JSONObject snapshot() throws Exception {
         List<Group> visible;
         JSONArray retained;
+        long revision;
+        var tokens=new LinkedHashMap<String,String>();
         synchronized(store){
             synchronized(input){
                 input.read(store.now());
                 visible=groups();
                 retained=input.cardIds();
+                revision=++snapshotRevision;
+                for(Group group:visible){
+                    var refs=group.items.stream().map(i->new Revision(i.id,i.revision)).toList();
+                    var previous=memberships.get(group.cardId);
+                    if(previous==null || !previous.refs.equals(refs)){
+                        previous=new Membership(refs,java.util.UUID.randomUUID().toString());
+                        memberships.put(group.cardId,previous);
+                    }
+                    tokens.put(group.cardId,previous.token);
+                }
+                // A provisional repost hides the text while keeping this placement alive.
+                var kept=new java.util.HashSet<String>();
+                for(int i=0;i<retained.length();i++)kept.add(retained.getString(i));
+                memberships.keySet().retainAll(kept);
             }
         }
         JSONArray cards=new JSONArray();
-        for(Group group:visible)cards.put(ConflictPresentation.card(store.context,group));
-        return new JSONObject().put("cards",cards).put("retained",retained);
+        for(Group group:visible){
+            try{
+                var card=ConflictPresentation.card(store.context,group,tokens.get(group.cardId));
+                // At most 32 cards, each at most 8 Ki UTF-16 units, plus the bounded ID list.
+                if(card.toString().length()<=8192)cards.put(card);
+                else android.util.Log.w("TakuMemory","Oversized invitation omitted");
+            }catch(org.json.JSONException | IllegalArgumentException failure){
+                android.util.Log.w("TakuMemory","Invalid invitation omitted");
+            }
+        }
+        return new JSONObject().put("revision",revision).put("cards",cards).put("retained",retained);
     }
 
     private JSONObject citation(Item item) throws Exception {
@@ -133,6 +164,15 @@ final class ConflictCards {
                 input.read(store.now());
                 for(Group group:groups())for(Item item:group.items){
                     if(!id.equals(item.id) || revision!=item.revision)continue;
+                    if(p.has("expectedMatches")){
+                        var expected=p.getJSONArray("expectedMatches");
+                        if(expected.length()!=group.items.size())return new JSONObject().put("state","unavailable");
+                        for(int i=0;i<expected.length();i++){
+                            var ref=group.items.get(i);
+                            if(!expected.getString(i).equals(ref.id+"/"+ref.revision))
+                                return new JSONObject().put("state","unavailable");
+                        }
+                    }
                     var plan=item.match.plan();
                     JSONObject result=item.ref().put("state","current");
                     switch(p.getString("action")){
@@ -143,7 +183,7 @@ final class ConflictCards {
                                 matches.put(entry);
                                 if(other==item)result.put("memory",entry.get("memory")).put("conflict",entry.get("conflict"));
                             }
-                            return result.put("source",input.source())
+                            return result.put("source",input.source()).put("draft",ConflictPresentation.draft(store.context,item.match))
                                     .put("matches",matches).put("overlapMinutes",group.minutes())
                                     .put("invitation",item.match.invite().time().json(store.now()).put("state","invited"));
                         }

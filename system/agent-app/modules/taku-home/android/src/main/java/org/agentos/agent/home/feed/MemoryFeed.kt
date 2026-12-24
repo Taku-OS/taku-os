@@ -28,6 +28,7 @@ internal class MemoryFeed(
   private val context: Context,
   private val replace: (Long, List<FeedCard>, Set<String>?, Boolean) -> Unit,
   private val read: (suspend () -> JSONObject)?,
+  private val register: (ContentObserver) -> Unit = { context.contentResolver.registerContentObserver(URI, false, it) },
 ) {
   private val main = Handler(Looper.getMainLooper())
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -91,6 +92,13 @@ internal class MemoryFeed(
     }
   }
 
+  private fun retry(request: Long) {
+    if (!current(request)) return
+    replace(request, emptyList(), null, false)
+    main.postDelayed(refresh, retryMillis)
+    retryMillis = (2 * retryMillis).coerceAtMost(30_000)
+  }
+
   fun invalidate() {
     val request = generation.incrementAndGet()
     main.removeCallbacks(refresh)
@@ -104,11 +112,11 @@ internal class MemoryFeed(
     replace(request, emptyList(), null, true)
     if (!registered) {
       try {
-        context.contentResolver.registerContentObserver(URI, false, observer)
+        register(observer)
         registered = true
       } catch (_: SecurityException) {
-        replace(request, emptyList(), null, false)
-        return // The package receiver starts the source when Memory is installed.
+        retry(request)
+        return
       }
     }
     scope.launch {
@@ -116,9 +124,7 @@ internal class MemoryFeed(
       main.post {
         if (!current(request)) return@post
         if (result == null || !observeProcess(result.owner)) {
-          replace(request, emptyList(), null, false)
-          main.postDelayed(refresh, retryMillis)
-          retryMillis = (2 * retryMillis).coerceAtMost(30_000)
+          retry(request)
           return@post
         }
         retryMillis = 1_000
@@ -161,10 +167,16 @@ internal class MemoryFeed(
         val ids = result.getJSONArray("retained")
         val retained = (0 until ids.length()).mapTo(mutableSetOf()) { ids.getString(it) }
         val cards = result.getJSONArray("cards")
-        val parsed = (0 until cards.length()).map {
-          FeedCard.parse(cards.getJSONObject(it), "agent").also { card ->
-            require(card.id.startsWith(PREFIX) && card.id in retained && card.expiresAt != null)
-            require(card.json.getJSONObject("source").getString("package") == PACKAGE)
+        val parsed = (0 until cards.length()).mapNotNull { index ->
+          try {
+            FeedCard.parse(cards.getJSONObject(index), "agent").also { card ->
+              require(card.id.startsWith(PREFIX) && card.id in retained && card.expiresAt != null)
+              require(card.json.getJSONObject("source").getString("package") == PACKAGE)
+              require(references(card).isNotEmpty())
+            }
+          } catch (_: Exception) {
+            android.util.Log.w("TakuHome", "Invalid invitation at index $index")
+            null
           }
         }
         Snapshot(parsed, retained, response?.getBinder("owner"))
@@ -194,11 +206,14 @@ internal class MemoryFeed(
   }
 
   private fun references(card: FeedCard): List<Pair<String, Long>> {
-    val refs = card.json.getJSONObject("ui").getJSONObject("state").getJSONArray("decisions")
+    val state = card.json.getJSONObject("ui").getJSONObject("state")
+    val refs = state.getJSONArray("decisions")
     return List(refs.length()) { index ->
       val ref = refs.getJSONObject(index)
       ref.getString("decisionId") to ref.getLong("decisionRevision")
-    }
+    } + if (state.has("groupRevision")) {
+      listOf(state.getString("groupRevision").also { require(it.isNotBlank()) } to state.getLong("decisionCount"))
+    } else emptyList()
   }
 
   companion object {

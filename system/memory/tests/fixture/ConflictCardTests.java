@@ -200,7 +200,45 @@ final class ConflictCardTests {
         test.check(range.contains("2027") && range.contains("2028"),"both years appear across New Year");
     }
 
+    private void requestRaces()throws Exception{
+        var callbacks=new java.util.concurrent.LinkedBlockingQueue<Runnable>();
+        var ready=new java.util.concurrent.CountDownLatch(1);
+        var release=new java.util.concurrent.CountDownLatch(1);
+        var shown=new java.util.ArrayList<String>();
+        java.util.function.Consumer<Exception> fail=error->{throw new AssertionError(error);};
+        try(var requests=new ConflictRequests(callbacks::add)){
+            requests.submit(true,()->{ready.countDown();release.await();return "slow";},shown::add,fail);
+            test.check(ready.await(2,java.util.concurrent.TimeUnit.SECONDS),"slow refresh entered worker");
+            requests.submit(false,()->"correction",shown::add,fail);
+            release.countDown();
+            for(int i=0;i<2;i++)callbacks.poll(2,java.util.concurrent.TimeUnit.SECONDS).run();
+            test.check(shown.equals(List.of("correction")),"old refresh cannot replace the correction");
+            requests.submit(true,()->"closed",shown::add,fail);
+            var delayed=callbacks.poll(2,java.util.concurrent.TimeUnit.SECONDS);
+            requests.pause();
+            delayed.run();
+            test.check(shown.size()==1,"no UI callback after closing");
+        }finally{release.countDown();}
+    }
+
+    private void largeGroups()throws Exception{
+        var match=store.decisions.notifications().get(0).match();
+        var members=new java.util.ArrayList<ConflictCards.Item>();
+        for(int i=0;i<4000;i++)members.add(new ConflictCards.Item("decision-"+i,1,match));
+        var payload=new JSONArray();
+        for(int i=0;i<32;i++){
+            var group=new ConflictCards.Group("memory.invite.group-"+i,members);
+            var card=ConflictPresentation.card(store.context,group,java.util.UUID.randomUUID().toString());
+            var state=card.getJSONObject("ui").getJSONObject("state");
+            test.check(state.getInt("decisionCount")==4000 && state.getJSONArray("decisions").length()==1
+                    && card.toString().length()<=8192,"bounded group with 4000 overlapping schedules");
+            payload.put(card);
+        }
+        test.check(payload.length()==32 && payload.toString().length()<262144,"all 32 invitations fit together");
+    }
+
     void run()throws Exception{
+        requestRaces();
         String body="明天晚上七点至八点参加内部评审";
         String plan=remember(body,"19:00","20:00");
         store.prefs.edit().putString("invitationSource",SOURCE).apply();
@@ -223,6 +261,7 @@ final class ConflictCardTests {
             captureRaces();
             post(KEY,"A","Private invitation A",slot("19:30","20:30"));
             JSONObject first=current(),card=visible().getJSONObject(0);
+            largeGroups();
             String id=card.getString("id");
             test.check(card.getString("summary").contains(java.time.ZoneId.systemDefault().getId()),
                     "the summary used by Ask Taku names the invitation time zone");
@@ -266,8 +305,19 @@ final class ConflictCardTests {
             test.check(visible().length()==1 && items.length()==2 && multi.getLong("overlapMinutes")==75,
                     "one card and union of overlapping intervals");
             var target=items.getJSONObject(1);
+            var version=visible().getJSONObject(0).getJSONObject("ui").getJSONObject("state").getString("groupRevision");
+            var expected=new JSONArray();
+            for(int i=0;i<items.length();i++){
+                var ref=items.getJSONObject(i);
+                expected.put(ref.getString("decisionId")+"/"+ref.getLong("decisionRevision"));
+            }
+            test.check(version.equals(visible().getJSONObject(0).getJSONObject("ui").getJSONObject("state").getString("groupRevision")),
+                    "identical snapshot keeps its citation version");
             var move=request(target,"correct").put("text","讨论提前").put("schedule",slot("18:55","19:35"));
             cards.action(move);
+            test.check(!version.equals(visible().getJSONObject(0).getJSONObject("ui").getJSONObject("state").getString("groupRevision"))
+                    && cards.action(request(second,"draft").put("expectedMatches",expected)).getString("state").equals("unavailable"),
+                    "secondary change invalidates the full displayed set");
             var reordered=cards.action(request(second,"detail"));
             test.check(reordered.getInt("overlapMinutes")==65
                     && reordered.getJSONArray("matches").getJSONObject(0).getJSONObject("memory").getString("id").equals(other),

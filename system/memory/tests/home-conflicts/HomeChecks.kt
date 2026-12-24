@@ -193,6 +193,91 @@ class HomeChecks : Instrumentation() {
     return "Ask Taku draft survived process restart, unchanged revision, no submission"
   }
 
+  private fun checkCleanup() {
+    val now = System.currentTimeMillis()
+    val keeper = "memory.invite.test.2"
+    val second = card(keeper,now+90_000)
+    val next = CompletableDeferred<JSONObject>()
+    val calls = AtomicInteger()
+    val repo = FeedRepository(targetContext,emptyList()) {
+      if (calls.incrementAndGet()==1) snapshot(card(id,now+90_000),second) else next.await()
+    }
+    await("both invitations visible") { repo.card(id)!=null && repo.card(keeper)!=null }
+    repo.pin(id,FeedOrigin.GUI)
+    FeedStore(targetContext).use { store ->
+      val db = store.writableDatabase
+      db.execSQL("CREATE TRIGGER fail_invite BEFORE INSERT ON feed_meta WHEN NEW.key='preferences' BEGIN SELECT RAISE(ABORT,'deliberate write failure'); END")
+      try {
+        runOnMainSync { repo.onHomeResume() }
+        val read = java.util.concurrent.FutureTask { repo.awaitInvitations(); repo.card(id) }
+        val worker = Thread(read).apply { start() }
+        await("provider awaiting cleanup") { worker.state==Thread.State.TIMED_WAITING }
+        next.complete(snapshot(second).put("retained",JSONArray().put(keeper)))
+        check(read.get(2,TimeUnit.SECONDS)==null && !repo.state.value.loading)
+        check(store.restore(linkedMapOf()).pins.contains(id))
+      } finally {
+        db.execSQL("DROP TRIGGER fail_invite")
+      }
+      repo.pin(keeper,FeedOrigin.GUI)
+      await("retry preserves a newer pin") { store.restore(linkedMapOf()).pins==listOf(keeper) }
+      repo.unpin(keeper,FeedOrigin.GUI)
+    }
+  }
+
+  private fun checkRegistration() {
+    val attempts = AtomicInteger()
+    val visible = CountDownLatch(1)
+    val malformed = card("memory.invite.test.2",System.currentTimeMillis()+90_000).put("summary","x".repeat(300_000))
+    val source = MemoryFeed(targetContext, { _, cards, _, _ ->
+      if (cards.map { it.id }==listOf(id)) visible.countDown()
+    }, { snapshot(malformed,card(id,System.currentTimeMillis()+90_000)) }, {
+      if(attempts.incrementAndGet()==1)throw SecurityException("deliberate registration failure")
+    })
+    runOnMainSync { source.invalidate() }
+    check(visible.await(4,TimeUnit.SECONDS) && attempts.get()==2)
+  }
+
+  private fun checkPendingAsk(changed: Boolean) {
+    val until=System.currentTimeMillis()+60_000
+    fun group(token:String) = card(id,until).also {
+      it.getJSONObject("ui").getJSONObject("state").put("decisionCount",3000).put("groupRevision",token)
+    }
+    val waiting=CompletableDeferred<JSONObject>()
+    val started=CountDownLatch(1)
+    val validating=CountDownLatch(1)
+    val block=java.util.concurrent.atomic.AtomicBoolean()
+    val repo=FeedRepository(targetContext,emptyList()) {
+      if(block.compareAndSet(true,false)){
+        started.countDown()
+        waiting.await()
+      }else{
+        if(started.count==0L)validating.countDown()
+        snapshot(group("original"))
+      }
+    }
+    await("card ready before creating thread") { repo.card(id)!=null }
+    val before=AgentGateway.writes
+    AgentGateway.onCall={ method ->
+      if(method=="createThread"){
+        block.set(true)
+        runOnMainSync { repo.onHomeResume() }
+        check(started.await(2,TimeUnit.SECONDS))
+      }
+    }
+    val ask=java.util.concurrent.FutureTask {
+      runCatching { runBlocking { FeedActions.askAbout(targetContext,id,FeedOrigin.GUI,repo) } }
+    }
+    try {
+      Thread(ask).start()
+      check(validating.await(3,TimeUnit.SECONDS))
+      check(!ask.isDone)
+      waiting.complete(snapshot(group(if(changed)"changed" else "original")))
+      val result=ask.get(4,TimeUnit.SECONDS)
+      if(changed)check((result.exceptionOrNull() as? FeedException)?.code=="CARD_CHANGED" && AgentGateway.writes==before)
+      else { result.getOrThrow(); check(AgentGateway.writes==before+1) }
+    }finally{ AgentGateway.onCall={} }
+  }
+
   private fun checkPartialExpiry() {
     val context=targetContext
     val requested=AtomicInteger()
@@ -296,6 +381,10 @@ class HomeChecks : Instrumentation() {
     restored.restore(id,FeedOrigin.GUI)
     checkReads()
     checkAsk()
+    checkPendingAsk(false)
+    checkPendingAsk(true)
+    checkRegistration()
+    checkCleanup()
     checkPartialExpiry()
     // Use an actual process boundary. An in-process fake cannot catch unmarshalling a
     // Home-only ResultReceiver subclass in Memory, even for an empty response.
@@ -303,7 +392,7 @@ class HomeChecks : Instrumentation() {
     await("signed Memory reply") { !live.state.value.loading }
     check(live.state.value.error == null) { "Memory IPC failed. Install the matching Memory APK first." }
     check(!live.snapshot().getBoolean("loading") && live.snapshot().isNull("error"))
-    return "signed IPC, migration, isolation, blocked read, revoked pair, late result, retry, pinned repost, foreground expiry, restart, dismissal, cold start, reset, two suspended reads, swipe during refresh, stale Ask, stale handoff, authorized retry, partial expiry"
+    return "signed IPC, migration, isolation, blocked read, revoked pair, late result, retry, pinned repost, foreground expiry, restart, dismissal, cold start, reset, two suspended reads, swipe during refresh, stale Ask, stale handoff, authorized retry, registration retry, malformed neighbor, failed cleanup, pending Ask both revisions, partial expiry"
   }
 
   private fun live(): String {

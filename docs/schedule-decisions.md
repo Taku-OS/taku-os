@@ -68,6 +68,8 @@ The `invitationCards` setting defaults to false and grants no access. It is inde
 
 The trusted `invitationStatus.home` object and the Settings hint read the same setup state. It reports the user's preference, Home compatibility and the next missing requirement. `ready` indicates local eligibility for new posts. It cannot establish successful model execution or display.
 
+The Home snapshot has a process-local revision. The response carries up to 32 cards of at most 8192 UTF-16 units each. Each card carries the first decision route, a decision count and an opaque group revision. Memory compares every ordered decision ID and revision when assigning that group revision, including secondary overlaps. Use `invitationAction` with `detail` to read all currently authorized matches. An invalid card is omitted individually. Home retries failed observation and storage cleanup, and waits for an in-flight refresh before comparing a draft with the current group.
+
 Each new post records whether the user enabled live cards and whether the installed Home Feed provider holds the signature permission for invitations. A toggle changes the delivery generation. Turning cards off hides them immediately. Re-enabling applies to new versions and never restores a revoked card. An older Home keeps the ordinary reminder path.
 
 The notification ticket owns delivery for its `occurrenceId` and `sourceRevision`. The Broker's [shadow inspection](proactive-event-bus.md#shadow-decisions-for-notification-invitations) remains read-only. User-created event subscriptions stay independent. There is no new model call for card presentation.
