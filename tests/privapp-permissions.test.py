@@ -93,6 +93,26 @@ class PrivilegedPermissions(unittest.TestCase):
         with self.archive() as z, self.assertRaisesRegex(ValueError, 'not fully allowed: org.agentos.assistant'):
             G['audit'](z, G['permission_definitions'](self.tree), self.badge(z))
 
+    def test_camera_runtime_and_foreground_permissions_need_no_privileged_allowlist(self):
+        names = ('android.permission.CAMERA', 'android.permission.FOREGROUND_SERVICE_CAMERA')
+        attr = '{http://schemas.android.com/apk/res/android}name'
+        manifest = ET.parse(ROOT / 'system/assistant/AndroidManifest.xml').getroot()
+        requested = {element.get(attr) for element in manifest.findall('uses-permission')}
+        defaults = ET.parse(ROOT / 'system/assistant/default-permissions.xml').getroot()
+        grants = defaults.find("exception[@package='org.agentos.assistant']")
+        self.assertTrue(set(names) <= requested)
+        self.assertEqual(grants.find("permission[@name='android.permission.CAMERA']").get('fixed'), 'false')
+        policy = ET.parse(ROOT / 'system/assistant/privapp-permissions.xml').getroot()
+        self.assertTrue(set(names).isdisjoint({element.get('name') for element in policy.iter('permission')}))
+        # CAMERA is dangerous (0x1); FOREGROUND_SERVICE_CAMERA is normal/instant (0x1000).
+        tree = self.tree
+        for index, (name, level) in enumerate(zip(names, ('00000001', '00001000')), 3):
+            tree += f'E: permission (line={index})\n A: android:name(0x01010003)="{name}"\n A: android:protectionLevel(0x01010009)=0x{level}\n'
+            self.badging[b'assistant-apk'] += f"uses-permission: name='{name}'\n"
+        with self.archive() as z:
+            report = G['audit'](z, G['permission_definitions'](tree), self.badge(z))
+            self.assertEqual(report['applications']['org.agentos.assistant']['requiredPrivilegedPermissions'], [])
+
     def test_framework_privileged_permissions_with_non_android_prefix_are_audited(self):
         tree=self.tree+'E: permission (line=3)\n A: android:name(0x01010003)="com.android.permission.INSTALL_EXISTING_PACKAGES"\n A: android:protectionLevel(0x01010009)=0x04000012\n'
         self.badging[b'assistant-apk'] += "uses-permission: name='com.android.permission.INSTALL_EXISTING_PACKAGES'\n"

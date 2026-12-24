@@ -251,6 +251,7 @@ final class PhoneNativeTools {
   tools.put(NotificationsBridge.definition());
   tools.put(MediaBridge.definition());
   tools.put(RecorderBridge.definition());
+  tools.put(CameraBridge.definition());
   tools.put(LocationBridge.definition());
   tools.put(TravelPlanBridge.definition());
   tools.put(PhoneSurf.definition());
@@ -349,6 +350,17 @@ final class PhoneNativeTools {
     if(!RecorderBridge.observation(args)&&("readOnly".equals(mode)||!approved&&("ask".equals(mode)||RecorderBridge.requiresApproval(args))))
      throw new IOException("RECORDER_CONFIRMATION_REQUIRED");
     return text(RecorderBridge.control(args).toString());
+   };
+  }
+  if(toolName(call).equals("camera")) {
+   String snapshot=call.optJSONObject("arguments")==null?"{}":call.optJSONObject("arguments").toString();
+   return () -> {
+    if(!NativeBridge.phoneTurnActive(call))throw new IOException("TURN_NOT_ACTIVE");
+    JSONObject args=new JSONObject(snapshot);
+    String mode=NativeBridge.phonePermission(call.optString("threadId"));
+    if(!CameraBridge.observation(args)&&("readOnly".equals(mode)||!approved&&("ask".equals(mode)||CameraBridge.requiresApproval(args))))
+     throw new IOException("CAMERA_CONFIRMATION_REQUIRED");
+    return text(CameraBridge.control(args).toString());
    };
   }
   if(toolName(call).equals("notifications")) {
@@ -479,6 +491,12 @@ final class PhoneNativeTools {
    if(!RecorderBridge.observation(args)&&("readOnly".equals(recorderMode)||"ask".equals(recorderMode)||RecorderBridge.requiresApproval(args)))
     throw new IOException("RECORDER_CONFIRMATION_REQUIRED");
    return text(RecorderBridge.control(args).toString());
+  }
+  if(name.equals("camera")){
+   String cameraMode=NativeBridge.phonePermission(p.optString("threadId"));
+   if(!CameraBridge.observation(args)&&("readOnly".equals(cameraMode)||"ask".equals(cameraMode)||CameraBridge.requiresApproval(args)))
+    throw new IOException("CAMERA_CONFIRMATION_REQUIRED");
+   return text(CameraBridge.control(args).toString());
   }
   if(name.equals("notifications")){
    if(!NotificationsBridge.observation(args))throw new IOException("NOTIFICATIONS_CONFIRMATION_REQUIRED");

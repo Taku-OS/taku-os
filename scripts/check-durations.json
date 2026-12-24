@@ -1,6 +1,7 @@
 {
  "bash system/assistant/test-app-budget-approval-host.sh": 1.7,
  "bash system/assistant/test-calls-host.sh": 2.8,
+ "bash system/assistant/test-camera-host.sh": 4.0,
  "bash system/assistant/test-clock-host.sh": 2.7,
  "bash system/assistant/test-contacts-host.sh": 5.9,
  "bash system/assistant/test-content-wellbeing-host.sh": 3.0,

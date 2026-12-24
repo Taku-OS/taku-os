@@ -1105,6 +1105,66 @@ public final class NativeBridgeRoutingTest {
         awaitCleanup();complete(thread,turn);
     }
 
+    private static JSONObject cameraArgs(String action) {
+        JSONObject args=new JSONObject().put("action",action);
+        if (action.equals("torch")) args.put("enabled",true);
+        if (action.equals("capture_photo")) args.put("lens","front").put("flashMode","off").put("saveTo","taku");
+        return args;
+    }
+    private static void cameraPhonePermissions(CodexAppServer server) throws Exception {
+        String thread="camera-thread",turn="camera-turn";start(thread,turn);
+        int id=34000,writes=MemoryBridge.cameraWrites;
+        for (String mode:new String[]{"full","ask","readOnly"}) {
+            NativeBridge.setPhonePermission(thread,mode);
+            for (String action:new String[]{"status"}) for (String alias:new String[]{"camera","taku_phone.camera","taku_phone/camera","taku_phone__camera"}) {
+                int request=id++;NativeBridge.request(server,call(request,thread,turn,alias,cameraArgs(action)));
+                awaitReply(server,request);
+                check(server.replies.get(request).getBoolean("success")&&!NativeBridge.hasPhoneQuestion(thread),"Camera observation in "+mode);
+            }
+        }
+        for (String action:new String[]{"capture_photo","torch"}) {
+            NativeBridge.setPhonePermission(thread,"readOnly");
+            int request=id++;NativeBridge.request(server,call(request,thread,turn,"camera",cameraArgs(action)));
+            awaitReply(server,request);check(!server.replies.get(request).getBoolean("success"),"Read-only camera write blocked");
+            int direct=id++;NativeBridge.executePhone(server,direct,call(direct,thread,turn,"camera",cameraArgs(action)).getJSONObject("params"));
+            awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Direct read-only camera blocked");
+            for (String mode:new String[]{"full","ask"}) {
+                boolean mandatory=action.equals("capture_photo");
+                NativeBridge.setPhonePermission(thread,mode);
+                JSONObject args=cameraArgs(action);
+                if (!mandatory&&mode.equals("full")) {
+                    request=id++;NativeBridge.request(server,call(request,thread,turn,"taku_phone.camera",args));
+                    awaitReply(server,request);writes++;
+                    check(server.replies.get(request).getBoolean("success")&&!NativeBridge.hasPhoneQuestion(thread),"Normal camera write in full");
+                    continue;
+                }
+                request=id++;NativeBridge.request(server,call(request,thread,turn,"taku_phone__camera",args));
+                check(NativeBridge.hasPhoneQuestion(thread)&&!server.replies.containsKey(request),"Camera approval in "+mode+": "+action);
+                JSONObject pending=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
+                String details=pending.getJSONArray("approvalDetails").toString();
+                if (action.equals("capture_photo")) check(details.contains("front")&&details.contains("off")&&details.contains("Pictures/Taku")&&details.contains("Open the camera")&&details.contains("photo library"),"Exact capture approval");
+                else check(details.contains("on")&&details.contains("Camera ID: 0"),"Exact flashlight approval");
+                check(MemoryBridge.cameraWrites==writes,"Preparing approval never opens camera or writes");
+                NativeBridge.respond(key(thread),new JSONObject().put("decision","cancel"));
+                check(!server.replies.get(request).getBoolean("success")&&MemoryBridge.cameraWrites==writes,"Cancel never writes");
+                request=id++;NativeBridge.request(server,call(request,thread,turn,"taku_phone/camera",args));
+                args.put("lens","back").put("flashMode","on").put("saveTo","camera").put("enabled",false).put("cameraId","999");
+                NativeBridge.respond(key(thread),new JSONObject().put("decision","accept").put("arguments",new JSONObject().put("lens","back").put("enabled",false)));
+                awaitReply(server,request);writes++;
+                check(server.replies.get(request).getBoolean("success")&&MemoryBridge.cameraWrites==writes&&MemoryBridge.lastCameraMethod.equals(action),"Accepted camera operation");
+                if (action.equals("capture_photo")) check(MemoryBridge.lastCameraRequest.getString("lens").equals("front")&&MemoryBridge.lastCameraRequest.getString("flashMode").equals("off")&&MemoryBridge.lastCameraRequest.getString("saveTo").equals("taku"),"Frozen capture arguments");
+                else check(MemoryBridge.lastCameraRequest.getString("cameraId").equals("0")&&MemoryBridge.lastCameraRequest.getBoolean("enabled"),"Frozen flashlight target and state");
+                direct=id++;NativeBridge.executePhone(server,direct,call(direct,thread,turn,"camera",cameraArgs(action)).getJSONObject("params"));
+                awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success")&&MemoryBridge.cameraWrites==writes,"Direct dispatch cannot bypass camera approval");
+            }
+            NativeBridge.setPhonePermission(thread,"ask");
+            request=id++;NativeBridge.request(server,call(request,thread,turn,"camera",cameraArgs(action)));
+            NativeBridge.setPhonePermission(thread,"readOnly");NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+            awaitReply(server,request);check(!server.replies.get(request).getBoolean("success")&&MemoryBridge.cameraWrites==writes,"Read-only transition blocks camera writes");
+        }
+        awaitCleanup();complete(thread,turn);
+    }
+
     private static JSONObject mediaArgs(String action) {
         JSONObject args = new JSONObject().put("action", action);
         if (action.equals("play_track")) args.put("trackId", 42);
@@ -2651,6 +2711,7 @@ public final class NativeBridgeRoutingTest {
             notificationsPhonePermissions(server);
             mediaPhonePermissions(server);
             recorderPhonePermissions(server);
+            cameraPhonePermissions(server);
             System.out.println("NativeBridgeRoutingTest: "+checks+" checks passed (test doubles; no device actions)");
         } finally { NativeBridge.closed(); }
     }

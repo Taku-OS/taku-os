@@ -31,6 +31,13 @@ final class PhoneNativeTools {
                 return text(RecorderBridge.control(new JSONObject(frozen)).toString());
             };
         }
+        if (NativeBridge.matchesTool(call.optString("tool"), "camera")) {
+            String frozen = call.getJSONObject("arguments").toString();
+            return () -> {
+                executions.incrementAndGet();
+                return text(CameraBridge.control(new JSONObject(frozen)).toString());
+            };
+        }
         if (NativeBridge.matchesTool(call.optString("tool"), "media")) {
             String frozen = call.getJSONObject("arguments").toString();
             return () -> {
@@ -197,6 +204,9 @@ final class MemoryBridge {
     static JSONObject lastRecorderRequest;
     static String lastRecorderMethod;
     static int recorderWrites;
+    static JSONObject lastCameraRequest;
+    static String lastCameraMethod;
+    static int cameraWrites;
     static JSONObject lastMediaRequest;
     static String lastMediaMethod;
     static int mediaWrites;
@@ -207,6 +217,14 @@ final class MemoryBridge {
     static String locationOutput;
     static Exception locationFailure;
     static String command(String... args) throws Exception {
+        if (args.length == 10 && args[5].equals("content://org.agentos.assistant.camera")) {
+            if (args[7].equals("status")) return new JSONObject().put("ok",true).put("result",new JSONObject()
+                    .put("cameraPermissionGranted",true).put("cameras",new JSONArray()
+                            .put(new JSONObject().put("cameraId","0").put("facing","back").put("flashAvailable",true))
+                            .put(new JSONObject().put("cameraId","1").put("facing","front").put("flashAvailable",false)))).toString();
+            lastCameraRequest=new JSONObject(args[9]);lastCameraMethod=args[7];cameraWrites++;
+            return new JSONObject().put("ok",true).put("result",new JSONObject().put("command",args[7])).toString();
+        }
         if (args.length == 10 && args[5].equals("content://org.agentos.assistant.recorder")) {
             JSONObject input = new JSONObject(args[9]);
             if (args[7].equals("resolve_item")) return new JSONObject().put("ok",true).put("result",new JSONObject()

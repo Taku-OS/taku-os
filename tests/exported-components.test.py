@@ -272,6 +272,22 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
             'public int delete(Uri u, String s, String[] a) { enforceCaller();',
         ),
     },
+    ('system/assistant/AndroidManifest.xml', 'provider', '.CameraProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/CameraProvider.java',
+        'authorities': 'org.agentos.assistant.camera',
+        'guards': (
+            'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "CAMERA_PERMISSION_DENIED");',
+            'public Bundle call(String method, String arg, Bundle extras) { enforceCaller(); JSONObject answer;',
+            'JSONObject input = NativeAppAccess.parseRequest(arg, 32_000); long identity = Binder.clearCallingIdentity();',
+            'finally { Binder.restoreCallingIdentity(identity); }',
+            'public Cursor query(Uri u, String[] p, String s, String[] a, String sort) { enforceCaller();',
+            'public String getType(Uri u) { enforceCaller();',
+            'public Uri insert(Uri u, ContentValues v) { enforceCaller();',
+            'public int update(Uri u, ContentValues v, String s, String[] a) { enforceCaller();',
+            'public int delete(Uri u, String s, String[] a) { enforceCaller();',
+        ),
+    },
     # Shared files authorize before parsing/identity changes and export only private snapshots.
     ('system/assistant/AndroidManifest.xml', 'provider', '.FilesProvider'): {
         'kind': 'provider',
@@ -525,7 +541,7 @@ def copy_audited_tree(target_root: pathlib.Path):
 
 class ExportedComponentSecurityTests(unittest.TestCase):
     def test_repo_permissionless_exports_match_audited_registry_and_invariants(self):
-        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 47)
+        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 48)
         validate_exported_components(ROOT)
 
     def test_rejects_weakened_provider_permissions(self):
@@ -554,6 +570,14 @@ class ExportedComponentSecurityTests(unittest.TestCase):
             ('RecorderProvider', 'insert(Uri u, ContentValues v) { enforceCaller();', 'insert(Uri u, ContentValues v) {'),
             ('RecorderProvider', 'update(Uri u, ContentValues v, String s, String[] a) { enforceCaller();', 'update(Uri u, ContentValues v, String s, String[] a) {'),
             ('RecorderProvider', 'delete(Uri u, String s, String[] a) { enforceCaller();', 'delete(Uri u, String s, String[] a) {'),
+            ('CameraProvider', 'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "CAMERA_PERMISSION_DENIED");', 'Binder.getCallingUid();'),
+            ('CameraProvider', 'finally { Binder.restoreCallingIdentity(identity); }', 'finally {}'),
+            ('CameraProvider', 'Bundle extras) {\n        enforceCaller();', 'Bundle extras) {'),
+            ('CameraProvider', 'String sort) { enforceCaller();', 'String sort) {'),
+            ('CameraProvider', 'getType(Uri u) { enforceCaller();', 'getType(Uri u) {'),
+            ('CameraProvider', 'insert(Uri u, ContentValues v) { enforceCaller();', 'insert(Uri u, ContentValues v) {'),
+            ('CameraProvider', 'update(Uri u, ContentValues v, String s, String[] a) { enforceCaller();', 'update(Uri u, ContentValues v, String s, String[] a) {'),
+            ('CameraProvider', 'delete(Uri u, String s, String[] a) { enforceCaller();', 'delete(Uri u, String s, String[] a) {'),
             ('DeviceSettingsProvider', 'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "SETTINGS_PERMISSION_DENIED");', 'Binder.getCallingUid();'),
             ('DeviceSettingsProvider', 'finally { Binder.restoreCallingIdentity(identity); }', 'finally {}'),
             ('ClockProvider', 'NativeAppAccess.enforceTrustedCaller(context, Binder.getCallingUid(), "CLOCK_PERMISSION_DENIED");', 'Binder.getCallingUid();'),
@@ -647,6 +671,20 @@ class ExportedComponentSecurityTests(unittest.TestCase):
                 manifest = tmp / 'system/assistant/AndroidManifest.xml'
                 lines = manifest.read_text().splitlines()
                 manifest.write_text('\n'.join(line.replace(before, after) if '.RecorderProvider' in line else line for line in lines))
+                with self.assertRaisesRegex(AssertionError, 'Unexpected provider URI scope'):
+                    validate_exported_components(tmp)
+
+    def test_rejects_camera_uri_grants_or_authority_changes(self):
+        for before, after in (
+            ('android:authorities="org.agentos.assistant.camera"', 'android:authorities="org.agentos.assistant.any"'),
+            ('android:grantUriPermissions="false"', 'android:grantUriPermissions="true"'),
+        ):
+            with self.subTest(change=after), tempfile.TemporaryDirectory() as tmpdir:
+                tmp = pathlib.Path(tmpdir)
+                copy_audited_tree(tmp)
+                manifest = tmp / 'system/assistant/AndroidManifest.xml'
+                lines = manifest.read_text().splitlines()
+                manifest.write_text('\n'.join(line.replace(before, after) if '.CameraProvider' in line else line for line in lines))
                 with self.assertRaisesRegex(AssertionError, 'Unexpected provider URI scope'):
                     validate_exported_components(tmp)
 

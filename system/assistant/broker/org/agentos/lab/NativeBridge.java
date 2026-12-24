@@ -1118,6 +1118,8 @@ final class NativeBridge {
    boolean smsApproval=SmsBridge.requiresApproval(smsArgs);
    JSONObject recorderArgs=matchesTool(tool,"recorder")?params.optJSONObject("arguments"):null;
    boolean recorderApproval=RecorderBridge.requiresApproval(recorderArgs);
+   JSONObject cameraArgs=matchesTool(tool,"camera")?params.optJSONObject("arguments"):null;
+   boolean cameraApproval=CameraBridge.requiresApproval(cameraArgs);
    JSONObject mediaArgs=matchesTool(tool,"media")?params.optJSONObject("arguments"):null;
    JSONObject notificationsArgs=matchesTool(tool,"notifications")?params.optJSONObject("arguments"):null;
    boolean notificationsApproval=NotificationsBridge.requiresApproval(notificationsArgs);
@@ -1133,6 +1135,7 @@ final class NativeBridge {
    if(matchesTool(tool,"contacts"))observation=ContactsBridge.observation(contactsArgs);
    if(matchesTool(tool,"sms"))observation=SmsBridge.observation(smsArgs);
    if(matchesTool(tool,"recorder"))observation=RecorderBridge.observation(recorderArgs);
+   if(matchesTool(tool,"camera"))observation=CameraBridge.observation(cameraArgs);
    if(matchesTool(tool,"media"))observation=MediaBridge.observation(mediaArgs);
    if(matchesTool(tool,"notifications"))observation=NotificationsBridge.observation(notificationsArgs);
    if(matchesTool(tool,"location"))observation=LocationBridge.observation(params.optJSONObject("arguments"));
@@ -1170,7 +1173,7 @@ final class NativeBridge {
     try{params=PhoneNativeTools.bindActionTarget(params);}
     catch(Exception denied){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(denied)));return;}
    }
-   if(!observation&&(mode.equals("ask")||calendarApproval||callsApproval||photosApproval||clockApproval||deviceSettingsApproval||filesApproval||contactsApproval||smsApproval||notificationsApproval||recorderApproval||notebookApproval||matchesTool(tool,"content_wellbeing"))){
+   if(!observation&&(mode.equals("ask")||calendarApproval||callsApproval||photosApproval||clockApproval||deviceSettingsApproval||filesApproval||contactsApproval||smsApproval||notificationsApproval||recorderApproval||cameraApproval||notebookApproval||matchesTool(tool,"content_wellbeing"))){
     JSONObject visible=new JSONObject(params.toString()).put("reason",phoneApprovalReason(tool,params.optJSONObject("arguments")));
     // Details are generated from the very arguments that will run on acceptance.
     visible.remove("approvalDetails");
@@ -1211,6 +1214,12 @@ final class NativeBridge {
     if(recorderArgs!=null) {
      try{
       RecorderBridge.Approval approval=RecorderBridge.prepareApproval(visible.optJSONObject("arguments"));
+      visible.put("arguments",approval.arguments()).put("approvalDetails",approval.details());
+     }catch(Exception invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(invalid)));return;}
+    }
+    if(cameraArgs!=null) {
+     try{
+      CameraBridge.Approval approval=CameraBridge.prepareApproval(visible.optJSONObject("arguments"));
       visible.put("arguments",approval.arguments()).put("approvalDetails",approval.details());
      }catch(Exception invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(invalid)));return;}
     }
@@ -1339,6 +1348,7 @@ final class NativeBridge {
   if(matchesTool(tool,"contacts")&&args!=null)return ContactsBridge.approvalReason(args);
   if(matchesTool(tool,"sms")&&args!=null)return SmsBridge.approvalReason(args);
   if(matchesTool(tool,"recorder")&&args!=null)return RecorderBridge.approvalReason(args);
+  if(matchesTool(tool,"camera")&&args!=null)return CameraBridge.approvalReason(args);
   if(matchesTool(tool,"media")&&args!=null)return MediaBridge.approvalReason(args);
   if(matchesTool(tool,"notifications")&&args!=null)return NotificationsBridge.approvalReason(args);
   if(matchesTool(tool,"surf")){
@@ -1791,6 +1801,13 @@ final class NativeBridge {
    String mode=phonePermissions.getOrDefault(params.optString("threadId"),"full");
    if("readOnly".equals(mode)||!approved&&("ask".equals(mode)||RecorderBridge.requiresApproval(params.optJSONObject("arguments")))){
     try{server.nativeReply(id,PhoneNativeTools.rejected(params,"This recorder operation requires a writable conversation and the applicable approval"));}catch(Exception ignored){}
+    return;
+   }
+  }
+  if(changes.isEmpty()&&matchesTool(tool,"camera")&&!CameraBridge.observation(params.optJSONObject("arguments"))){
+   String mode=phonePermissions.getOrDefault(params.optString("threadId"),"full");
+   if("readOnly".equals(mode)||!approved&&("ask".equals(mode)||CameraBridge.requiresApproval(params.optJSONObject("arguments")))){
+    try{server.nativeReply(id,PhoneNativeTools.rejected(params,"This camera operation requires a writable conversation and the applicable approval"));}catch(Exception ignored){}
     return;
    }
   }
