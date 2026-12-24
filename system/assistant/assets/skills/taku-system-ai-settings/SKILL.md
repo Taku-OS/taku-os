@@ -44,6 +44,15 @@ and remove inactive downloads with `runtime/uninstall`. Only pass `id` (`dsh` or
 If `RUNTIME_COST_CHANGED` occurs, confirm the new size first. See the runtime section in
 `taku-open-access/references/assistant.md` for states and errors.
 
+In Settings → Agent, use `runtime/list` for `autoUpdate` and each built-in runtime's
+`version`. Check with `runtime/update/check` and `{}`. Confirm `update.version` and
+`update.totalBytes` before calling `runtime/update` with an installed built-in ID
+and the exact `update.quote` as `quote`. For `RUNTIME_UPDATE_CHANGED`, show the new
+offer and ask again. Use `runtime/read` with the same ID to follow `update.state`.
+Allow pending tasks to finish before activation. Only change automatic updates on
+request with `runtime/update/auto` and `{"enabled":true}` or `{"enabled":false}`.
+These trusted controls never take a URL or command.
+
 ```sh
 content call --uri content://org.agentos.assistant.open-access --method readSystemAi --arg '{}'
 content call --uri content://org.agentos.assistant.open-access --method manageSystemAi --arg '{"operation":"setApp","app":"ime","enabled":false}'

@@ -26,6 +26,7 @@ object MultiRuntimeHostTest {
         if ("--mock-only" !in args) testRuntimeRegistry()
         testSelectionSurvivesMissingDownload()
         testRuntimeDownloads()
+        RuntimeUpdatesTest.run()
         testPromptAndRegistry()
         testMcpBridgeAuthAndTools()
         testMcpBridgeAndMagpieRelayShareBroker()

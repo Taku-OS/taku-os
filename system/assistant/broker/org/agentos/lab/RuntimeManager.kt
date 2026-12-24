@@ -10,6 +10,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import org.taku.acphost.*
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -22,6 +23,85 @@ import org.json.JSONObject
  */
 internal object RuntimeManager {
     private val registry = RuntimeRegistry()
+    private val slots = RuntimeSlots(File("/data/local/agentos/runtime-updates"))
+    internal val updates by lazy {
+        RuntimeUpdates(File("/data/local/agentos/private/runtime-updates"), RuntimeChannel(),
+            installed = { id -> registry.profile(id)?.let { updatable(it) && registry.isInstalled(it) } == true },
+            stage = { release, keep, progress ->
+                if (release.id != "codex" && RuntimeHostClient.enabled) {
+                    RuntimeHostClient.stage(release, keep, progress)
+                } else {
+                    slots.prune(release.id, keep)
+                    slots.prepare(release, progress)
+                }
+            })
+    }
+    internal fun updatable(profile: RuntimeProfile) = profile.builtIn && when (profile.id) {
+        "codex" -> profile.transport == RuntimeProfile.TRANSPORT_CODEX && profile.command == "/system_ext/bin/codex"
+        "claude", "dsh" -> profile.transport == RuntimeProfile.TRANSPORT_ACP_STDIO && profile.args.isEmpty() &&
+            profile.command == "/system_ext/bin/${profile.id}-acp"
+        else -> false
+    }
+
+    @JvmStatic fun codexVersion() = updates.version("codex").ifEmpty { "unknown" }
+
+    @JvmStatic fun runtimeSlot(id: String) = updates.active(id)?.slot
+
+    // Called only with the identity captured at process launch. Late events from a retired
+    // generation cannot penalize its successor. Cleanup and cancellation do not count.
+    @JvmStatic fun stable(id: String, slot: String) { runCatching { updates.stable(id, slot) } }
+
+    @JvmStatic fun bootFailed(id: String, slot: String?) {
+        if (slot != null) updates.unhealthy(id, slot)
+    }
+
+    @JvmStatic fun watchExit(id: String, slot: String?, process: Process, closed: java.util.function.BooleanSupplier) {
+        if (slot == null) return
+        kotlin.concurrent.thread(isDaemon = true, name = "runtime-exit-$id") {
+            runCatching {
+                val exit = process.waitFor()
+                if (!closed.asBoolean && exit > 0 && exit != 143 && exit != 137 && exit != 255)
+                    updates.unhealthy(id, slot, crash = true)
+            }
+        }
+    }
+
+    @JvmStatic @JvmOverloads fun bindUpdate(id: String, builder: ProcessBuilder, diagnostic: Boolean = false) {
+        val release = updates.active(id) ?: return
+        try {
+            builder.useSlot(release, slots.verify(release))
+        } catch (error: Exception) {
+            if (!diagnostic) updates.unhealthy(id, release.slot)
+            throw error
+        }
+    }
+
+    // Executed by the broker dispatcher between tasks, never from the network worker.
+    private var nextTick = 0L
+    @JvmStatic @Synchronized fun tickUpdates() {
+        val now = System.nanoTime()
+        if (now < nextTick) return
+        nextTick = now + 1_000_000_000L
+        runCatching {
+            updates.schedule()
+            for (id in updates.pending()) {
+                updates.activate(id, idle = {
+                    !ModelConnection.busy() && activeAcpTurn == null && claudeLoginProcess == null &&
+                        !CodexAppServer.booting && (id != "codex" ||
+                        JSONObject(AgentAccount.snapshot()).optString("phase") != "pending")
+                }) {
+                    if (id == "codex") {
+                        CodexAppServer.shared?.close()
+                        CodexAppServer.shared = null
+                    } else closeInstance(id)
+                }
+            }
+        }.onFailure {
+            nextTick = System.nanoTime() + TimeUnit.MINUTES.toNanos(1)
+            System.err.println("Runtime update maintenance: " + it.javaClass.simpleName)
+        }
+    }
+
     private val acpInstances = ConcurrentHashMap<String, AcpAgentRuntime>()
     private val mcpBridge = TakuMcpBridge()
     @Volatile private var activeAcpTurn: ActiveAcpTurn? = null
@@ -90,6 +170,16 @@ internal object RuntimeManager {
                 && reservedRuntime == input.optString("id").trim()) throw IOException("TASKS_RUNNING")
         return when (action) {
             "list" -> listRuntimes()
+            "checkUpdates" -> { updates.check(); listRuntimes() }
+            "autoUpdate" -> {
+                updates.enable(input.get("enabled") as? Boolean ?: throw IOException("INVALID_ARGUMENT"))
+                listRuntimes()
+            }
+            "update" -> {
+                val id = input.getString("id")
+                updates.request(id, if (input.has("quote")) input.getString("quote") else null)
+                readRuntime(id)
+            }
             "read" -> readRuntime(input.getString("id"))
             "select" -> selectRuntime(input.getString("id"))
             "install", "uninstall", "cancelInstall" -> {
@@ -98,6 +188,7 @@ internal object RuntimeManager {
                 val downloads = RuntimeHostClient
                 if (!downloads.manages(profile)) throw IOException("RUNTIME_DOWNLOAD_UNAVAILABLE")
                 if (action == "uninstall") {
+                    updates.requireRemovable(id)
                     if (activeRuntimeId() == id) throw IOException("RUNTIME_ACTIVE")
                     if (reservedRuntime == id || activeAcpTurn?.runtimeId == id ||
                         (id == RuntimeRegistry.CLAUDE_ID && claudeLoginProcess != null)
@@ -105,6 +196,7 @@ internal object RuntimeManager {
                     closeInstance(id)
                 }
                 downloads.change(id, action)
+                if (action == "uninstall") updates.removed(id)
                 describeProfile(profile)
             }
             "configure" -> {
@@ -216,6 +308,7 @@ internal object RuntimeManager {
         }
         return JSONObject()
             .put("active", active)
+            .put("autoUpdate", updates.auto())
             .put("runtimes", arr)
     }
 
@@ -261,7 +354,13 @@ internal object RuntimeManager {
         if (!registry.isInstalled(profile)) throw IOException("RUNTIME_NOT_INSTALLED")
         val started = System.nanoTime()
         if (profile.id == RuntimeRegistry.CODEX_ID) {
-            val ver = runCatching { TaskBroker.command(profile.command, "--version").trim() }.getOrDefault("codex")
+            val cmd = ProcessBuilder(profile.command, "--version")
+            bindUpdate("codex", cmd, diagnostic = true)
+            val proc = cmd.start()
+            val ver = try {
+                if (!proc.waitFor(15, TimeUnit.SECONDS) || proc.exitValue() != 0) throw IOException("RUNTIME_UNAVAILABLE")
+                proc.inputStream.bufferedReader().use { it.readLine() ?: throw IOException("RUNTIME_UNAVAILABLE") }
+            } finally { proc.destroy() }
             val latencyMs = (System.nanoTime() - started) / 1_000_000L
             return RuntimeTestResult(
                 ok = true,
@@ -271,17 +370,17 @@ internal object RuntimeManager {
                 message = "Codex runtime verified",
             ).toJson()
         }
-        val probe = AcpAgentRuntime(profile, registry.readToken(profile.id), RuntimeEvents { }, accountEnv = buildAccountEnv(profile))
+        val probe = AcpAgentRuntime(profile, registry.readToken(profile.id), RuntimeEvents { }, accountEnv = buildAccountEnv(profile), diagnostic = true)
         return try {
             probe.initialize()
             val latencyMs = (System.nanoTime() - started) / 1_000_000L
             RuntimeTestResult(
                 ok = true,
-                version = probe.runtimeVersion,
+                version = if (updatable(profile)) updates.version(id).ifEmpty { probe.runtimeVersion } else probe.runtimeVersion,
                 capabilities = probe.capabilities,
                 latencyMs = latencyMs,
                 message = "ACP handshake succeeded",
-            ).toJson().put("authMethods", probe.authMethods())
+            ).toJson().put("adapterVersion", probe.runtimeVersion).put("authMethods", probe.authMethods())
         } catch (failure: Exception) {
             throw IOException(failure.message?.takeIf { it.matches(Regex("[A-Z][A-Z_]{2,64}")) } ?: "RUNTIME_UNAVAILABLE")
         } finally {
@@ -397,7 +496,7 @@ internal object RuntimeManager {
                     .put("taskId", request.getString("id"))
                     .put("threadId", threadId)
                     .put("turnId", turnId)
-                    .put("runtime", "$runtimeId-${runtime.runtimeVersion}")
+                    .put("runtime", "$runtimeId-${if (runtime.managedSlot != null) updates.version(runtimeId) else runtime.runtimeVersion}")
                     .put("runtimeId", runtimeId)
                     .put("turnStarted", true)
                     .toString(),
@@ -411,6 +510,7 @@ internal object RuntimeManager {
                 return
             }
             TaskBroker.write(File(directory, "result.txt"), reply.text)
+            if (reply.outcome.task == "completed") runtime.managedSlot?.let { stable(runtimeId, it) }
             finish(directory, request, reply.outcome.task, reply.outcome.message)
         } finally {
             activeAcpTurn = null
@@ -470,7 +570,7 @@ internal object RuntimeManager {
     }
 
     @Synchronized
-    private fun acquireAcp(runtimeId: String): AcpAgentRuntime {
+    private fun acquireAcp(runtimeId: String, retry: Boolean = true): AcpAgentRuntime {
         val profile = registry.profile(runtimeId) ?: throw IOException("RUNTIME_NOT_FOUND")
         if (!registry.isInstalled(profile)) throw IOException(missingRuntimeCode(profile))
         val existing = acpInstances[runtimeId]
@@ -488,10 +588,13 @@ internal object RuntimeManager {
             },
             accountEnv = buildAccountEnv(profile),
         )
+        val before = runtimeSlot(runtimeId)
         try {
             created.initialize()
         } catch (error: Exception) {
             created.close()
+            // Only initialize was sent. Never repeat session/new, a prompt or a tool call.
+            if (retry && updatable(profile) && before != null && before != runtimeSlot(runtimeId)) return acquireAcp(runtimeId, false)
             throw error
         }
         acpInstances.put(runtimeId, created)?.close()
@@ -583,8 +686,8 @@ internal object RuntimeManager {
     }
 
     private fun claudeAuth(cli: File, action: String): String {
-        if (!RuntimeHostClient.enabled) return TaskBroker.command(cli.path, "auth", action)
-        val process = RuntimeHostClient.start("claude", action)
+        val process = if (RuntimeHostClient.enabled) RuntimeHostClient.start("claude", action)
+            else ProcessBuilder(cli.path, "auth", action).also { if (cli.path == "/system_ext/bin/claude") bindUpdate("claude", it) }.start()
         try {
             if (!process.waitFor(15, TimeUnit.SECONDS)) throw IOException("RUNTIME_UNAVAILABLE")
             return process.inputStream.bufferedReader().use { it.readText() }
@@ -614,7 +717,7 @@ internal object RuntimeManager {
         pb.redirectErrorStream(true)
         pb.environment()["BROWSER"] = "true"
         pb.environment()["CI"] = ""
-        val proc = if (RuntimeHostClient.enabled) RuntimeHostClient.start("claude", "login") else pb.start()
+        val proc = if (RuntimeHostClient.enabled) RuntimeHostClient.start("claude", "login") else pb.also { if (cli.path == "/system_ext/bin/claude") bindUpdate("claude", it) }.start()
         synchronized(claudeLoginLock) {
             claudeLoginCancelled = false
             claudeLoginProcess = proc
@@ -834,14 +937,16 @@ internal object RuntimeManager {
         if (profile.id == RuntimeRegistry.CODEX_ID) {
             running = CodexAppServer.shared != null
             ready = running
-            version = if (installed) "codex-0.161.0" else ""
+            version = if (installed) codexVersion() else ""
             caps = RuntimeCapabilities.CODEX
             authMethods = JSONArray()
         } else {
             val inst = acpInstances[profile.id]
             running = inst != null && inst.isReady
             ready = running
-            version = inst?.runtimeVersion.orEmpty()
+            version = if (!installed) "" else if (updatable(profile)) updates.version(profile.id).ifEmpty {
+                inst?.runtimeVersion.orEmpty()
+            } else inst?.runtimeVersion.orEmpty()
             caps = inst?.capabilities ?: RuntimeCapabilities(supportsSubscription = RuntimeRegistry.supportsSubscription(profile.id))
             authMethods = inst?.authMethods() ?: JSONArray()
         }
@@ -851,6 +956,8 @@ internal object RuntimeManager {
             .put("running", running)
             .put("ready", ready)
             .put("version", version)
+            .put("adapterVersion", acpInstances[profile.id]?.runtimeVersion)
+            .put("update", if (updatable(profile)) updates.status(profile.id) else null)
             .put("hasToken", registry.hasToken(profile.id))
             .put("capabilities", caps.toJson())
             .put("account", resolveAccountStatus(profile))

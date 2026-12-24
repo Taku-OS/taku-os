@@ -16,26 +16,43 @@
 #define CACHE "/data/user/0/org.taku.acphost/no_backup/acp/"
 
 static int verified_fd(const char *component) {
-    FILE *pins = fopen(LIB "/downloads.txt", "re");
-    if (!pins) return -1;
-    char line[2048], name[32], digest[65];
-    size_t size;
-    int found = 0;
-    while (fgets(line, sizeof(line), pins)) {
-        if (sscanf(line, "%31s %64[0-9a-f] %zu", name, digest, &size) == 3 &&
-            !strcmp(name, component) && strlen(digest) == 64 && size && size <= 1024UL*1024*1024) {
-            found = 1;
-            break;
+    char digest[65], path[512];
+    size_t size = 0;
+    const char *slot = getenv("TAKU_RUNTIME_SLOT");
+    if (slot) {
+        // Same unprivileged UID as the process invoking the launcher. A child can neither
+        // select a path outside its runtime nor ask the broker to execute on its behalf.
+        const char *id = getenv("TAKU_RUNTIME_ID");
+        const char *hash = getenv(!strcmp(component, "node") ? "TAKU_NODE_SHA256" : "TAKU_CLAUDE_SHA256");
+        const char *hex = "0123456789abcdef";
+        if (!id || (strcmp(id, "dsh") && strcmp(id, "claude")) || !hash ||
+            strlen(slot) != 64 || strspn(slot, hex) != 64 || strlen(hash) != 64 || strspn(hash, hex) != 64) return -1;
+        memcpy(digest, hash, sizeof(digest));
+        const char *base = getuid() >= 10000 ? "/data/user/0/org.taku.acphost/no_backup" : "/data/local/agentos";
+        snprintf(path, sizeof(path), "%s/runtime-updates/%s/%s/%s", base, id, slot, component);
+    } else {
+        if (getuid() < 10000) return -1;
+        FILE *pins = fopen(LIB "/downloads.txt", "re");
+        if (!pins) return -1;
+        char line[2048], name[32];
+        int found = 0;
+        while (fgets(line, sizeof(line), pins)) {
+            if (sscanf(line, "%31s %64[0-9a-f] %zu", name, digest, &size) == 3 &&
+                !strcmp(name, component) && strlen(digest) == 64 && size && size <= 1024UL*1024*1024) {
+                found = 1;
+                break;
+            }
         }
+        fclose(pins);
+        if (!found) return -1;
+        snprintf(path, sizeof(path), CACHE "%s", digest);
     }
-    fclose(pins);
-    if (!found) return -1;
-    char path[sizeof(CACHE) + 64];
-    snprintf(path, sizeof(path), CACHE "%s", digest);
     int src = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     struct stat st;
-    if (src < 0 || fstat(src, &st) || !S_ISREG(st.st_mode) || st.st_size != (off_t)size) return -1;
-    if (st.st_uid != getuid() || (st.st_mode & 0222) || getuid() < 10000) return -1;
+    if (src < 0 || fstat(src, &st) || !S_ISREG(st.st_mode) || (size && st.st_size != (off_t)size)) return -1;
+    if (st.st_uid != getuid() || (st.st_mode & 0222) || st.st_nlink != 1 ||
+        st.st_size <= 0 || st.st_size > 1024L*1024*1024) return -1;
+    size = (size_t)st.st_size;
     int fd = src;
     if (fcntl(fd, F_SETFD, 0)) return -1;
     unsigned char *data = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);

@@ -30,6 +30,9 @@ class MultiRuntimeContractTest(unittest.TestCase):
             '"runtime/install"',
             '"runtime/install/cancel"',
             '"runtime/uninstall"',
+            '"runtime/update/check"',
+            '"runtime/update"',
+            '"runtime/update/auto"',
             '"runtime/list"',
             '"runtime/read"',
             '"runtime/select"',
@@ -49,7 +52,8 @@ class MultiRuntimeContractTest(unittest.TestCase):
         self.assertIn('method.startsWith("runtime/")', open_access)
         self.assertIn("RuntimeUiBridge.execute(method, request, extras)", provider)
         self.assertIn("RuntimeUiBridge.execute(method, input, extras)", open_access)
-        for action in ("runtime/install", "runtime/install/cancel", "runtime/uninstall"):
+        for action in ("runtime/install", "runtime/install/cancel", "runtime/uninstall",
+                       "runtime/update/check", "runtime/update", "runtime/update/auto"):
             self.assertIn(f'"{action}"', policy)
         self.assertIn('"runtime/configure"', policy)
         self.assertIn('"runtime/account/save"', policy)
@@ -79,12 +83,17 @@ class MultiRuntimeContractTest(unittest.TestCase):
     def test_settings_ui_and_skill_docs_cover_runtimes(self):
         pages = ROOT / "system/agent-app/src/settings/pages"
         agent = (pages / "AgentPage.tsx").read_text(encoding="utf-8")
+        model = (pages / "ModelPage.tsx").read_text(encoding="utf-8")
         runtime = (pages / "RuntimePage.tsx").read_text(encoding="utf-8")
         bridge = (pages / "BridgePage.tsx").read_text(encoding="utf-8")
         skill = (ROOT / "system/assistant/assets/skills/taku-open-access/references/assistant.md").read_text(encoding="utf-8")
         # Agent picks the runtime and its model service; Account signs each one in; Developer edits bridges.
         self.assertIn("'runtime/select'", agent)
-        self.assertIn("'runtime/account/save'", agent)
+        self.assertIn("'runtime/account/save'", model)
+        self.assertIn("'runtime/account/save'", runtime)
+        for action in ("runtime/update/check", "runtime/update", "runtime/update/auto"):
+            self.assertIn(f"'{action}'", agent)
+            self.assertIn(f" {action} ", skill)
         self.assertIn("runtimeEntry(", agent)
         for action in ("runtime/install", "runtime/install/cancel", "runtime/uninstall", "runtime/read"):
             self.assertIn(f"'{action}'", runtime)

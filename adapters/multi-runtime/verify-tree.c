@@ -50,13 +50,20 @@ static int hash_entry(FTSENT *entry, const char *path, SHA256_CTX *tree) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 2) return 126;
-    FILE *pin = fopen("/system_ext/etc/taku-acp/modules.tree", "re");
-    if (!pin) return 126;
     char expected[65];
-    int ok = fscanf(pin, "%64[0-9a-f]", expected) == 1 && strlen(expected) == 64;
-    fclose(pin);
-    if (!ok) return 126;
+    int ok;
+    if (argc == 3) {
+        // The private slot's digest comes from the authenticated release catalog.
+        if (strlen(argv[2]) != 64 || strspn(argv[2], "0123456789abcdef") != 64) return 126;
+        memcpy(expected, argv[2], sizeof(expected));
+    } else {
+        if (argc != 2) return 126;
+        FILE *pin = fopen("/system_ext/etc/taku-acp/modules.tree", "re");
+        if (!pin) return 126;
+        ok = fscanf(pin, "%64[0-9a-f]", expected) == 1 && strlen(expected) == 64;
+        fclose(pin);
+        if (!ok) return 126;
+    }
 
     char *paths[] = {argv[1], NULL};
     FTS *files = fts_open(paths, FTS_PHYSICAL | FTS_NOCHDIR, by_name);

@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""Compare ROM pins with upstream. Only preflight candidates, never install or sign."""
+import argparse
+import base64
+import datetime
+import hashlib
+import http.client
+import io
+import json
+from pathlib import Path
+import re
+import subprocess
+import tarfile
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+ROOT = Path(__file__).resolve().parents[1]
+CLAUDE = 'https://downloads.claude.ai/claude-code-releases'
+ACP = '@agentclientprotocol/claude-agent-acp'
+SDK = '@agentclientprotocol/sdk'
+WRAPPER = '@anthropic-ai/claude-agent-sdk'
+DSH = '@deepseek-ai/dsh'
+DSH_APP = DSH + '-acp-app'
+DSH_ACP = DSH + '-acp'
+VERSION = r'(0|[1-9][0-9]{0,6})'
+
+
+class Rejected(ValueError):
+    """A locally authored diagnostic safe for the CI summary."""
+
+
+def version(text):
+    # Only stable releases and the existing DSH release-candidate channel.
+    if not isinstance(text, str):
+        raise Rejected('expected string version')
+    m = re.fullmatch(rf'{VERSION}\.{VERSION}\.{VERSION}(?:-rc\.{VERSION})?', text)
+    if not m:
+        raise Rejected('unexpected version or release channel')
+    major, minor, patch, rc = m.groups()
+    return int(major), int(minor), int(patch), rc is None, int(rc or 0)
+
+
+def fetch(url, *, head=False, limit=2 << 20):
+    request = urllib.request.Request(url, method='HEAD' if head else 'GET')
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(request, timeout=25) as response:
+                if response.status != 200 or not response.url.startswith('https://'):
+                    raise Rejected('bad upstream response')
+                if head:
+                    count = int(response.headers.get('Content-Length', '0'))
+                    if count <= 0:
+                        raise Rejected('missing remote length')
+                    return count
+                data = response.read(limit + 1)
+                if not data or len(data) > limit:
+                    raise Rejected('invalid response length')
+                return data
+        except (OSError, http.client.HTTPException):
+            if attempt == 2:
+                raise
+            time.sleep(2 ** attempt)
+
+
+def npm(name, pin=None):
+    if pin is None:
+        pin = 'latest'
+    else:
+        version(pin)  # A dependency must be exact, even if upstream specifies a tag.
+    data = json.loads(fetch('https://registry.npmjs.org/' + name.replace('/', '%2f') + '/' + pin))
+    version(data['version'])
+    if data['name'] != name or (pin != 'latest' and data['version'] != pin):
+        raise Rejected('npm identity mismatch')
+    return data
+
+
+def inspect_package(data, entry):
+    name = data['name']
+    url = f"https://registry.npmjs.org/{name}/-/{name.split('/')[-1]}-{data['version']}.tgz"
+    raw = fetch(url, limit=24 << 20)
+    digest = 'sha512-' + base64.b64encode(hashlib.sha512(raw).digest()).decode()
+    if digest != data['dist']['integrity']:
+        raise Rejected('npm integrity mismatch')
+    with tarfile.open(fileobj=io.BytesIO(raw), mode='r|gz') as package:
+        found = 0
+        for member in package:
+            if member.offset > 96 << 20:
+                raise Rejected('oversize npm package')
+            if member.name == 'package/' + entry and member.isfile() and member.size > 0:
+                found += 1
+        if found != 1:
+            raise Rejected('missing or duplicated adapter entry point')
+    return digest
+
+
+def compare_patches(raw, target, patches):
+    # Read only local patch targets into an isolated tree. Never extract upstream
+    # paths, follow links, use its .git config or execute downloaded code.
+    expected = {path for patch in patches for path in
+                re.findall(r'^--- a/(codex-rs/[\w./-]+)$', patch.read_text(), re.MULTILINE)}
+    prefix = f'codex-rust-v{target}/'
+    errors = []
+    with tempfile.TemporaryDirectory() as work:
+        with tarfile.open(fileobj=io.BytesIO(raw), mode='r|gz') as source:
+            for member in source:
+                if member.offset > 512 << 20:
+                    raise Rejected('oversize source tree')
+                path = member.name.removeprefix(prefix)
+                if path not in expected or not member.name.startswith(prefix):
+                    continue
+                if '..' in Path(path).parts or not member.isfile() or member.size > 4 << 20:
+                    raise Rejected('invalid upstream patch input')
+                dst = Path(work, path)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(source.extractfile(member).read())
+                expected.remove(path)
+        for patch in patches:
+            # Apply in build order so a later patch sees previous changes.
+            result = subprocess.run(['git', 'apply', str(patch)], cwd=work,
+                                    capture_output=True, timeout=20)
+            if result.returncode:
+                errors.append(f'{patch.name} needs porting')
+    return errors
+
+
+def audit(root):
+    lock = json.loads((root / 'image/runtime-assets.lock.json').read_bytes())
+    assets = {Path(a['path']).name: a for a in lock['assets'] if a['path'].startswith('adapters/')}
+    base = root / 'adapters/multi-runtime'
+    packages = json.loads((base / 'package-lock.json').read_bytes())['packages']
+    pins = json.loads((base / 'package.json').read_bytes())['dependencies']
+    rows, errors, evidence = [], [], {}
+
+    def add(name, before, after):
+        old, new = version(before), version(after)
+        if old[3] and not new[3]:
+            raise Rejected('stable to prerelease requires review')
+        status = 'new' if old < new else 'current' if old == new else 'older'
+        rows.append(dict(component=name, pinned=before, upstream=after, status=status))
+        if old > new:
+            errors.append(name + ' upstream older than pin; never downgrade')
+
+    def codex():
+        pinned = lock['version']
+        latest = npm('@openai/codex')['version']
+        add('Codex', pinned, latest)
+        artifact = assets['codex.tar.gz']
+        for path, sha in artifact['sourceInputs'].items():
+            if hashlib.sha256((root / path).read_bytes()).hexdigest() != sha:
+                raise Rejected('Codex source input drift')
+        host = assets['code-mode-host.tar.gz']['url']
+        if f'/rust-v{pinned}/' not in host:
+            raise Rejected('code-mode-host pin mismatch')
+        if version(latest) <= version(pinned):
+            return
+        directory = root / 'adapters/codex-runtime'
+        patches = [directory / f'plugin-transaction/codex-{pinned}.patch',
+                   directory / 'retire-panel-tools.patch']
+        source = fetch('https://codeload.github.com/openai/codex/tar.gz/refs/tags/rust-v' + latest,
+                       limit=64 << 20)
+        evidence['codexSourceSha256'] = hashlib.sha256(source).hexdigest()
+        errors.extend(compare_patches(source, latest, patches))
+        evidence['codeModeHostBytes'] = fetch(host.replace('/rust-v' + pinned + '/', '/rust-v' + latest + '/'),
+                                               head=True)
+
+    def claude():
+        pinned = assets['claude-bin']['url'].split('/')[-3]
+        latest = fetch(CLAUDE + '/latest').decode().strip()
+        add('Claude Code', pinned, latest)
+        manifest = json.loads(fetch(f'{CLAUDE}/{latest}/manifest.json'))
+        binary = manifest['platforms']['linux-arm64-musl']
+        if (manifest['version'] != latest or binary['binary'] != 'claude'
+                or not re.fullmatch('[0-9a-f]{64}', binary['checksum'])
+                or fetch(f'{CLAUDE}/{latest}/linux-arm64-musl/claude', head=True) != binary['size']):
+            raise Rejected('Claude vendor manifest or length mismatch')
+        evidence['claudeVendorSha256'] = binary['checksum']
+        adapter = npm(ACP)
+        check_package(ACP, adapter)
+        if adapter['bin']['claude-agent-acp'] != 'dist/index.js':
+            errors.append('Claude ACP entry point changed')
+        wrapper = adapter['dependencies'][WRAPPER]
+        check_package(WRAPPER, npm(WRAPPER, wrapper), ACP)
+        tested = manifest.get('sdkCompat', {}).get('testedWrapperVersions', [])
+        if wrapper not in tested:
+            errors.append('Claude SDK compatibility needs verification')
+        check_package(SDK, npm(SDK, adapter['dependencies'][SDK]), ACP)
+
+    def check_package(name, data, parent=None):
+        nested = f'node_modules/{parent}/node_modules/{name}'
+        pin = packages[nested if parent and nested in packages else 'node_modules/' + name]['version']
+        if parent is None and pin != pins[name]:
+            raise Rejected('package-lock and package.json disagree')
+        if parent and packages['node_modules/' + parent]['dependencies'][name] != pin:
+            raise Rejected('inconsistent transitive pin')
+        add(name if not parent else f'{parent} → {name}', pin, data['version'])
+        entry = {ACP: 'dist/index.js', DSH: 'lib/bin.js', DSH_APP: 'lib/index.js', DSH_ACP: 'lib/index.js'}
+        if name in entry and version(data['version']) > version(pin):
+            evidence[name] = inspect_package(data, entry[name])
+
+    def dsh():
+        # Child packages can have stale latest tags. Follow the exact graph.
+        data = npm(DSH)
+        check_package(DSH, data)
+        if data['bin']['dsh'] != 'lib/bin.js':
+            errors.append('DSH entry point changed')
+        for parent, child in [(DSH, DSH_APP), (DSH_APP, DSH_ACP), (DSH_ACP, SDK)]:
+            data = npm(child, data['dependencies'][child])
+            check_package(child, data, parent)
+
+    def node():
+        name = next(n for n in assets if n.startswith('node-v'))
+        pinned = name.split('-')[1][1:]
+        current = version(pinned)
+        index = json.loads(fetch('https://nodejs.org/dist/index.json'))
+        latest = max((x['version'][1:] for x in index
+                      if x['version'].startswith(f'v{current[0]}.')), key=version)
+        add('Node (same major)', pinned, latest)
+        target = assets[name]['url'].replace('v' + pinned, 'v' + latest)
+        evidence['nodeMuslBytes'] = fetch(target, head=True)
+
+    def alpine():
+        members = ['musl', 'libgcc', 'libstdc++']
+        urls = {p: next(a['url'] for n, a in assets.items() if n.startswith(p + '-')) for p in members}
+        sources = {url.rsplit('/', 1)[0] for url in urls.values()}
+        if len(sources) != 1:
+            raise Rejected('mixed Alpine releases')
+        raw = fetch(sources.pop() + '/APKINDEX.tar.gz')
+        with tarfile.open(fileobj=io.BytesIO(raw), mode='r:gz', ignore_zeros=True) as archive:
+            index = archive.extractfile('APKINDEX').read(16 << 20).decode()
+        for name, url in urls.items():
+            pin = url.rsplit('/', 1)[1].removeprefix(name + '-').removesuffix('.apk')
+            latest = re.search(rf'^P:{re.escape(name)}\nV:([^\n]+)', index, re.MULTILINE)[1]
+            for value in (pin, latest):
+                if not re.fullmatch(r'[0-9.]{1,20}-r[0-9]{1,5}', value):
+                    raise Rejected('unknown Alpine version format')
+            rows.append(dict(component=name, pinned=pin, upstream=latest,
+                             status='current' if pin == latest else 'ROM review'))
+
+    for probe in (codex, claude, dsh, node, alpine):
+        try:
+            probe()
+        except urllib.error.HTTPError as exc:
+            errors.append(f'{probe.__name__} HTTP {exc.code}')
+        except (OSError, ValueError, LookupError, TypeError, AttributeError, StopIteration,
+                http.client.HTTPException, subprocess.SubprocessError, tarfile.TarError) as exc:
+            # Never copy upstream-controlled text, URLs or credentials into workflow output.
+            reason = str(exc) if isinstance(exc, Rejected) else type(exc).__name__
+            errors.append(f'{probe.__name__} preflight failed ({reason})')
+    changed = any(row['status'] in ('new', 'ROM review') for row in rows)
+    return dict(checkedAt=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                changed=changed, components=rows, evidence=evidence, blockers=errors)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output', type=Path, required=True)
+    args = parser.parse_args()
+    report = audit(ROOT)
+    args.output.write_text(json.dumps(report, indent=2) + '\n')
+    print('## Runtime upstream preflight\n')
+    print('| Component | Pinned | Upstream | Status |\n|---|---|---|---|')
+    for row in report['components']:
+        print('| {component} | {pinned} | {upstream} | {status} |'.format(**row))
+    print('\nNo release authorized. Review the candidate, build, test and verify immutable assets before promotion.')
+    for reason in report['blockers']:
+        print('- Blocked:', reason)
+    if report['changed']:
+        print('- [Adaptation and regression checklist](https://github.com/Taku-OS/taku-os/blob/main/docs/runtime/upstream.md)')
+    return 1 if report['blockers'] else 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

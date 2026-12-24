@@ -33,6 +33,35 @@ class RuntimeHost : ContentProvider() {
             if (result != 0) throw IOException("RUNTIME_STORAGE_ERROR")
         })
     }
+    private val channel = RuntimeChannel()
+    private val transfers = java.util.concurrent.Executors.newSingleThreadExecutor { job ->
+        Thread(job, "runtime-host-update").apply { isDaemon = true }
+    }
+    private val slots by lazy { RuntimeSlots(File(root, "runtime-updates")) }
+    private data class Transfer(val slot: String, @Volatile var bytes: Long = 0, @Volatile var result: String = "busy")
+    @Volatile private var transfer: Transfer? = null
+
+    // The broker holds a stable provider reference while this worker downloads. Never let
+    // a large download occupy a Binder worker or share a writable directory with the broker.
+    @Synchronized private fun prepare(id: String, extras: Bundle) {
+        val release = channel.read(requireNotNull(extras.getString("catalog"))).releases[id] ?: updateError("UPDATE_SIGNATURE")
+        transfer?.takeIf { it.result == "busy" }?.let {
+            if (it.slot == release.slot) return
+            updateError("UPDATE_BUSY")
+        }
+        if (!downloads.installed(id)) updateError("NOT_INSTALLED")
+        val keep = extras.getStringArrayList("retain").orEmpty().toSet()
+        val job = Transfer(release.slot)
+        transfer = job
+        transfers.execute {
+            job.result = try {
+                slots.prune(id, keep)
+                slots.prepare(release) { job.bytes = it }
+                "ready"
+            } catch (failure: Exception) { failure.updateCode() }
+        }
+    }
+
     override fun onCreate() = true
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
@@ -46,7 +75,7 @@ class RuntimeHost : ContentProvider() {
                     requireNotNull(extras)
                     val owner = requireNotNull(extras.getBinder("owner"))
                     val child = start(id, method, extras)
-                    val session = Session(child, owner, id)
+                    val session = Session(child, owner, id, extras.containsKey("catalog"))
                     try {
                         owner.linkToDeath(session, 0)
                     } catch (error: Exception) {
@@ -56,8 +85,19 @@ class RuntimeHost : ContentProvider() {
                     session.watch()
                     response.putBinder("session", session)
                 }
+                "stage" -> prepare(id, requireNotNull(extras))
+                "progress" -> {
+                    val job = transfer ?: updateError("DOWNLOAD_FAILED")
+                    response.putString("slot", job.slot)
+                    response.putString("result", job.result)
+                    response.putLong("bytes", job.bytes)
+                }
                 "read", "install", "uninstall", "cancelInstall" -> {
+                    if (method == "uninstall" && transfer?.result == "busy") updateError("UPDATE_BUSY")
                     if (method != "read") downloads.change(id, method)
+                    if (method == "uninstall") transfers.execute {
+                        runCatching { slots.prune(id, emptySet()) }
+                    }
                     response.putString("download", downloads.status(id).toString())
                 }
                 else -> throw IllegalArgumentException()
@@ -96,16 +136,20 @@ class RuntimeHost : ContentProvider() {
                 }
             }
         }
+        extras.getString("catalog")?.let { raw ->
+            val release = channel.read(raw, installed = true).releases[id] ?: updateError("UPDATE_SIGNATURE")
+            builder.useSlot(release, slots.verify(release))
+        }
         return builder.start()
     }
 
     // Bounded stdio messages over a per-child Binder capability. Never export
     // a listening socket or grant the broker access to other apps' pipes.
-    private inner class Session(val child: java.lang.Process, val owner: IBinder, val id: String) : Binder(), IBinder.DeathRecipient {
+    private inner class Session(val child: java.lang.Process, val owner: IBinder, val id: String, val updated: Boolean) : Binder(), IBinder.DeathRecipient {
         override fun binderDied() { child.destroyForcibly() }
         fun watch() {
             kotlin.concurrent.thread(isDaemon = true) {
-                if (child.waitFor() == 126) downloads.invalidate(id)
+                if (child.waitFor() == 126 && !updated) downloads.invalidate(id)
                 runCatching { owner.unlinkToDeath(this, 0) }
             }
         }

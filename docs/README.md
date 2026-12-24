@@ -30,6 +30,7 @@ These are the engineering docs for this repository. For user-facing installation
 
 ## Agents, runtime & extensions
 
+- [Runtime updates](runtime/updates.md) covers device behavior, [upstream checks](runtime/upstream.md) and [release verification](runtime/release.md).
 - [Agent module](agent-module.md): assistant session, runtime orchestration, and UI gateway
 - [Agent harness](agent-harness.md): versioned context, receipts, and skill lifecycle
 - [Agent open access](agent-open-access.md): OS-wide agent access contract and interface parity

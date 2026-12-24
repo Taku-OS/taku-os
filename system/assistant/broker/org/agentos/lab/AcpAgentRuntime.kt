@@ -37,6 +37,7 @@ internal class AcpAgentRuntime(
     private val events: RuntimeEvents,
     private val runtimeHome: File = File("/data/local/agentos/runtimes", profile.id.replace(':', '_')),
     private val accountEnv: Map<String, String> = emptyMap(),
+    private val diagnostic: Boolean = false,
     private val serviceControls: (() -> Unit)? = null,
     private val permissionHandler: ((threadId: String, turnId: String, params: JSONObject, mode: String) -> CompletableFuture<Boolean>)? = null,
 ) : AgentRuntime {
@@ -45,6 +46,8 @@ internal class AcpAgentRuntime(
     @Volatile override var runtimeVersion: String = "acp"
         private set
     @Volatile override var capabilities: RuntimeCapabilities = RuntimeCapabilities()
+        private set
+    internal var managedSlot: String? = null
         private set
     @Volatile private var ready = false
     @Volatile private var closed = false
@@ -115,7 +118,15 @@ internal class AcpAgentRuntime(
         attached.clear()
         toolCallOwners.clear()
         closed = false
-        connectTransport()
+        managedSlot = if (RuntimeManager.updatable(profile)) RuntimeManager.runtimeSlot(runtimeId) else null
+        val slot = managedSlot.takeUnless { diagnostic }
+        try {
+            connectTransport()
+        } catch (failure: IOException) {
+            if (!usesHost || failure.message in setOf("RUNTIME_INTEGRITY_FAILED", "RUNTIME_UPDATE_COMPATIBILITY", "RUNTIME_UPDATE_HEALTH"))
+                RuntimeManager.bootFailed(runtimeId, slot)
+            throw failure
+        }
 
         val clientCapabilities = JSONObject()
             .put("fs", JSONObject().put("readTextFile", false).put("writeTextFile", false))
@@ -127,7 +138,16 @@ internal class AcpAgentRuntime(
         if (token.isNotEmpty()) {
             params.put("_meta", JSONObject().put("takuToken", token))
         }
-        val result = rpcCall("initialize", params, if (usesHost) 60_000L else HANDSHAKE_TIMEOUT_MS)
+        val result = try {
+            rpcCall("initialize", params, if (usesHost) 60_000L else HANDSHAKE_TIMEOUT_MS).also {
+                if (slot != null && it.optInt("protocolVersion") != 1) throw IOException("RUNTIME_UPDATE_HEALTH")
+            }
+        } catch (failure: IOException) {
+            if (failure.cause is java.util.concurrent.TimeoutException || failure.message == "RUNTIME_UPDATE_HEALTH" ||
+                !isTransportAlive()) RuntimeManager.bootFailed(runtimeId, slot)
+            throw failure
+        }
+        if (slot != null) process?.let { RuntimeManager.watchExit(runtimeId, slot, it) { closed } }
         val agentInfo = result.optJSONObject("agentInfo")
         runtimeVersion = agentInfo?.optString("version").orEmpty().ifEmpty {
             agentInfo?.optString("name").orEmpty().ifEmpty { "acp-v1" }
@@ -362,7 +382,10 @@ internal class AcpAgentRuntime(
                 val started = if (usesHost) {
                     if (profile.args.isNotEmpty()) throw IOException("INVALID_RUNTIME_CONFIG")
                     RuntimeHostClient.start(profile.id, "start", env)
-                } else pb.start()
+                } else {
+                    if (managedSlot != null) RuntimeManager.bindUpdate(profile.id, pb, diagnostic)
+                    pb.start()
+                }
                 process = started
                 writer = BufferedWriter(OutputStreamWriter(started.outputStream, StandardCharsets.UTF_8))
                 reader = BufferedReader(InputStreamReader(started.inputStream, StandardCharsets.UTF_8))

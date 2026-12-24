@@ -20,9 +20,20 @@ if [ -f "$payload/downloads.txt" ]; then
     id=${0##*/}
     [ -f "/data/user/0/org.taku.acphost/no_backup/acp/${id%-acp}.installed" ] || exit 126
 fi
+if [ -n "${TAKU_RUNTIME_SLOT:-}" ]; then
+    case "$TAKU_RUNTIME_SLOT" in *[!a-f0-9]*) exit 126 ;; esac
+    [ "${#TAKU_RUNTIME_SLOT}" -eq 64 ] || exit 126
+    id=${0##*/}
+    export TAKU_RUNTIME_ID="${id%-acp}"
+    base=/data/local/agentos
+    if [ -f "$payload/downloads.txt" ]; then base=/data/user/0/org.taku.acphost/no_backup; fi
+    runner=/system_ext/bin/taku-acp-run
+    cache="$base/runtime-updates/$TAKU_RUNTIME_ID/$TAKU_RUNTIME_SLOT/modules"
+    if [ "${TAKU_RUNTIME_PROBE:-}" = 1 ]; then export CLAUDE_CONFIG_DIR="$HOME/.claude"; fi
+fi
 case "${0##*/}" in
     claude)
-        if [ -f "$payload/downloads.txt" ]; then
+        if [ "$runner" = /system_ext/bin/taku-acp-run ]; then
             exec "$runner" --taku-claude "$@"
         fi
         exec /system_ext/bin/ld-musl --library-path "$LD_LIBRARY_PATH" /system_ext/bin/taku-claude "$@"
@@ -38,6 +49,9 @@ case "${0##*/}" in
         ;;
     *) exit 64 ;;
 esac
+if [ -n "${TAKU_RUNTIME_SLOT:-}" ]; then
+    exec "$runner" "$cache/$entry" "$@"
+fi
 /system_ext/bin/taku-prepare-acp
 
 IFS= read -r digest < /system_ext/etc/taku-acp/modules.sha256
