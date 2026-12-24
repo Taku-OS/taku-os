@@ -62,18 +62,106 @@ function sameBlock(a: ChatMessageBlock, b: ChatMessageBlock): boolean {
 }
 
 /**
- * [chatPresentation] for one mounted conversation list. A submission stays with its settled turn, so
- * every projection builds that turn's rows again; rows equal to the last projection's keep their
- * identity, so a streamed delta re-renders only the message it changed.
+ * A stretch of the conversation, from one user message up to the next, that nothing after it can
+ * change: every submission that touches its blocks belongs to it and touches no other block.
+ * The ends count from the start of the conversation.
+ */
+interface SettledTurn {blocksEnd: number; requestsEnd: number; rowsEnd: number}
+
+const blockIdsOf = (request: OptimisticSubmission): string[] =>
+  [request.userBlockId, request.assistantBlockId].filter(id => id !== undefined);
+
+/** The last submission from [start] on that names each block. */
+function claimsFrom(requests: readonly OptimisticSubmission[], start: number): Map<string, number> {
+  const claims = new Map<string, number>();
+  for (let index = start; index < requests.length; index++) for (const id of blockIdsOf(requests[index])) claims.set(id, index);
+  return claims;
+}
+
+/**
+ * Where in [requests] the submissions of a turn made of [blocks] end, given that they start at
+ * [start]; or -1 when the turn cannot be projected on its own: a submission reaches outside it, or
+ * two submissions claim the same block.
+ */
+function requestsEndOf(blocks: readonly MessageBlock[], requests: readonly OptimisticSubmission[], start: number, claims: ReadonlyMap<string, number>): number {
+  const own = new Set(blocks.map(block => block.id));
+  const requestsEnd = Math.max(start, ...blocks.map(block => (claims.get(block.id) ?? -1) + 1));
+  const claimed = requests.slice(start, requestsEnd).flatMap(blockIdsOf);
+  return claimed.every(id => own.has(id)) && new Set(claimed).size === claimed.length ? requestsEnd : -1;
+}
+
+/** The length of the common start of two lists, up to [limit]. */
+function sharedLength(a: readonly unknown[], b: readonly unknown[], limit: number): number {
+  let length = 0;
+  while (length < limit && length < b.length && a[length] === b[length]) length++;
+  return length;
+}
+
+/**
+ * [chatPresentation] for one mounted conversation list, with the same result. Blocks and submissions
+ * are immutable, so a turn that settled ([SettledTurn]) keeps its rows until one of its own objects is
+ * replaced: a streamed delta searches and projects only the turns after the last settled one. Rows
+ * projected again but equal to the last ones keep their identity, so only a changed message re-renders.
  */
 export function createChatPresentation(): typeof chatPresentation {
   let shown: ChatMessageBlock[] = [];
-  return (blocks, requests) => {
-    const before = new Map(shown.map(block => [block.id, block]));
-    const next = chatPresentation(blocks, requests).map(block => {
-      const previous = before.get(block.id);
-      return previous && sameBlock(previous, block) ? previous : block;
-    });
+  let settledBlocks: readonly MessageBlock[] = [];
+  let settledRequests: readonly OptimisticSubmission[] = [];
+  const turns: SettledTurn[] = [];
+  /** The settled turn each native block id is first found in. */
+  const turnOfBlock = new Map<string, number>();
+  const end = (): SettledTurn => turns.at(-1) ?? {blocksEnd: 0, requestsEnd: 0, rowsEnd: 0};
+
+  const reopenLastTurn = () => {
+    const {blocksEnd} = end();
+    turns.pop();
+    for (const block of settledBlocks.slice(end().blocksEnd, blocksEnd))
+      if (turnOfBlock.get(block.id) === turns.length) turnOfBlock.delete(block.id);
+  };
+
+  /** Reopens every settled turn that the new blocks or submissions replace, extend or refer to. */
+  const reopenChangedTurns = (blocks: readonly MessageBlock[], requests: readonly OptimisticSubmission[]) => {
+    const sameBlocks = sharedLength(settledBlocks, blocks, end().blocksEnd);
+    // A turn ends where the next user message starts; anything else there continues it.
+    while (turns.length && (end().blocksEnd > sameBlocks
+      || end().blocksEnd < blocks.length && blocks[end().blocksEnd].role !== 'user')) reopenLastTurn();
+    // A settled submission whose blocks are all missing shows nothing (a resnapshot left it out).
+    const present = new Set(blocks.slice(end().blocksEnd).map(block => block.id));
+    const live = requests.filter(request => request.state !== 'settled'
+      || blockIdsOf(request).some(id => turnOfBlock.has(id) || present.has(id)));
+    const sameRequests = sharedLength(settledRequests, live, end().requestsEnd);
+    while (end().requestsEnd > sameRequests) reopenLastTurn();
+    const referred = live.slice(end().requestsEnd).flatMap(blockIdsOf).map(id => turnOfBlock.get(id) ?? turns.length);
+    const firstReferred = Math.min(turns.length, ...referred);
+    while (turns.length > firstReferred) reopenLastTurn();
+    return live;
+  };
+
+  return (blocks, requests = []) => {
+    const live = reopenChangedTurns(blocks, requests);
+    const settledRows = end().rowsEnd;
+    const before = new Map(shown.slice(settledRows).map(block => [block.id, block]));
+    const next = shown.slice(0, settledRows);
+    const project = (blocksEnd: number, requestsEnd: number) => {
+      const start = end();
+      for (const block of chatPresentation(blocks.slice(start.blocksEnd, blocksEnd), live.slice(start.requestsEnd, requestsEnd))) {
+        const previous = before.get(block.id);
+        next.push(previous && sameBlock(previous, block) ? previous : block);
+      }
+    };
+    const claims = claimsFrom(live, end().requestsEnd);
+    for (let index = end().blocksEnd + 1; index < blocks.length; index++) {
+      if (blocks[index].role !== 'user') continue;
+      const turnBlocks = blocks.slice(end().blocksEnd, index);
+      const requestsEnd = requestsEndOf(turnBlocks, live, end().requestsEnd, claims);
+      if (requestsEnd < 0) break;
+      project(index, requestsEnd);
+      for (const block of turnBlocks) if (!turnOfBlock.has(block.id)) turnOfBlock.set(block.id, turns.length);
+      turns.push({blocksEnd: index, requestsEnd, rowsEnd: next.length});
+    }
+    project(blocks.length, live.length);
+    settledBlocks = blocks;
+    settledRequests = live;
     if (next.length !== shown.length || next.some((block, index) => block !== shown[index])) shown = next;
     return shown;
   };

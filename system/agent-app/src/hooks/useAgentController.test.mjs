@@ -2670,7 +2670,7 @@ test('unchanged workspace, session, and thread polls keep stable references with
   const host = mount();
   await flush(host);
   const baseline = host.result;
-  const {session, threads, workspaces, attachments, plugins, recovery, onSend, onSelectThread, onRefresh} = baseline;
+  const {session, threads, workspaces, attachments, plugins, recovery, onSend, onDraftChange, onSelectThread, onRefresh} = baseline;
 
   // Advance timers through several 1s workspace polls and a 3.5s idle readSession poll.
   t.mock.timers.tick(1000); await flush(host);
@@ -2685,6 +2685,7 @@ test('unchanged workspace, session, and thread polls keep stable references with
   assert.equal(host.result.plugins, plugins);
   assert.equal(host.result.recovery, recovery);
   assert.equal(host.result.onSend, onSend);
+  assert.equal(host.result.onDraftChange, onDraftChange);
   assert.equal(host.result.onSelectThread, onSelectThread);
   assert.equal(host.result.onRefresh, onRefresh);
 });

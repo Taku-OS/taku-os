@@ -28,6 +28,7 @@ export type ChatSidebarActions = {
   openMainChat?: () => void;
   newChat: () => void;
   openSettings: () => void;
+  /** The entry rows are memoized too: keep these three across renders. */
   openPanels: () => void;
   openPlugins: () => void;
   openConnectors: () => void;

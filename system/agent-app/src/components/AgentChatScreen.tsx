@@ -689,12 +689,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     const timer = setInterval(() => setProposalClock(Date.now()), 30_000);
     return () => clearInterval(timer);
   }, [showsProposals]);
-  // A quick start opens the composer with a line the user finishes; nothing is sent for them.
-  const startWith = (prompt: string) => {
-    props.onDraftChange(prompt);
-    setInsertedCaret({threadId: props.draftSessionId, text: prompt, caret: prompt.length});
-    input.current?.focus();
-  };
   // Where the conversation starts: under the title row, and under the Task row when it shows.
   const contentTop = headerBottom + (stripShown ? chatMetrics.strip : 0);
   // The conversation starts under the banner at whatever height it has, never beneath it.
@@ -813,6 +807,10 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     onSelectThread(id);
     closeSidebar();
   }, [setOpenedFromTaku, onSelectThread, closeSidebar]);
+  // The sidebar's entry rows are memoized on these.
+  const openPanels = useCallback(() => { setLayer(null); router.push('/panels'); }, [setLayer, router]);
+  const openPlugins = useCallback(() => { setLayer(null); router.push('/plugin-market'); }, [setLayer, router]);
+  const openConnectors = useCallback(() => { setLayer(null); router.push('/connectors'); }, [setLayer, router]);
   const backToTaku = !isMainChat && !!props.draftSessionId && openedFromTaku?.id === props.draftSessionId
     && openedFromTaku.opens === externalOpens;
   const running = props.session?.running;
@@ -839,7 +837,13 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const voiceOwner = useRef<string | null>(null);
   const setVoiceOwner = useCallback((owner: string | null) => { voiceOwner.current = owner; }, []);
   const voiceEnabled = !props.loading && !props.restoring && !layer;
-  const {draftSessionId, draftRevision, draft} = props;
+  const {draftSessionId, draftRevision, draft, onDraftChange} = props;
+  // A quick start opens the composer with a line the user finishes; nothing is sent for them.
+  const startWith = useCallback((prompt: string) => {
+    onDraftChange(prompt);
+    setInsertedCaret({threadId: draftSessionId, text: prompt, caret: prompt.length});
+    input.current?.focus();
+  }, [onDraftChange, setInsertedCaret, draftSessionId]);
   const draftNow = useRef({threadId: draftSessionId, revision: draftRevision, text: draft});
   const latestDraftText = useRef(draft);
   useEffect(() => {
@@ -1389,9 +1393,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
           openMainChat: () => { setOpenedFromTaku(null); if (!isMainChat || props.busy) selectMainChat(); closeSidebar(); },
           newChat: () => { setOpenedFromTaku(null); props.onNewTask(); closeSidebar(); },
           openSettings: () => { setLayer(null); router.push('/system-ai'); },
-          openPanels: () => { setLayer(null); router.push('/panels'); },
-          openPlugins: () => { setLayer(null); router.push('/plugin-market'); },
-          openConnectors: () => { setLayer(null); router.push('/connectors'); },
+          openPanels, openPlugins, openConnectors,
           close: closeSidebar,
         }}/>
     </Animated.View>}
