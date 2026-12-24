@@ -26,7 +26,9 @@ class CredentialSetupTest(unittest.TestCase):
         self.assertEqual(manifest['revision'], other['revision'])
         self.assertEqual({x['path'] for x in manifest['files']}, {
             PACKAGE + name + '.java' for name in ('ChooseLockPattern', 'ChooseLockPassword',
-                                                   'SetupChooseLockGeneric', 'ChooseLockPatternSize')})
+                                                   'SetupChooseLockGeneric', 'ChooseLockPatternSize',
+                                                   'ChooseLockSettingsHelper', 'ConfirmLockPassword',
+                                                   'ConfirmLockPattern')})
         self.assertTrue(set(files).isdisjoint(fp_files))
         self.assertIn('res/drawable-nodpi/taku_fp_sky.png', fp_files)
         for face in ('medium', 'regular', 'space'):
@@ -91,12 +93,89 @@ class CredentialSetupTest(unittest.TestCase):
         _, patch, _ = runpy.run_path(str(ROOT / LAYER))['load_contract']()
         self.assertIn('else if (mTakuPassword == null || mIsAlphaMode)', patch.decode())
 
+    def test_layout_rule_holds_at_every_font_scale_and_window_height(self):
+        # The column arithmetic is pure. Run it on the host for font scales up to 2.0, windows
+        # from 480 dp, narrow widths and an open keyboard: nothing overlaps or shrinks, it scrolls.
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run(['javac', '--release', '17', '-d', d, JAVA / 'TakuCredentialLayout.java',
+                            ROOT / 'tests/fixtures/credential-setup/CredentialLayoutTest.java'], check=True)
+            subprocess.run(['java', '-ea', '-cp', d, 'com.android.settings.password.CredentialLayoutTest'],
+                           check=True)
+
+    def test_display_and_accessibility_settings_never_select_the_stock_layout(self):
+        ui = (JAVA / 'TakuCredentialUi.java').read_text()
+        allowed = ui[ui.index('static boolean allowed('):ui.index('static TakuCredentialUi attach(')]
+        for gone in ('fontScale', 'isTouchExplorationEnabled', 'LAYOUT_DIRECTION', 'screenHeightDp',
+                     'screenWidthDp', 'isInMultiWindowMode', 'orientation'):
+            self.assertNotIn(gone, allowed)
+        self.assertIn('TakuCredentialGate.enabled(host) || TakuCredentialGate.confirming(host)', allowed)
+        self.assertIn('new ScrollView(host)', ui)
+        self.assertIn('setAccessibilityHeading(true)', ui)
+        self.assertIn('mTitle.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE)', ui)
+        self.assertIn('LAYOUT_DIRECTION_RTL', ui)
+        pad = (JAVA / 'TakuPinPad.java').read_text()
+        # The real password field stays the accessible node: it announces changes and obeys
+        # "speak passwords". It draws nothing over the dots; the keys keep the 1-2-3 order.
+        self.assertIn('mEntry.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES)', pad)
+        self.assertIn('mEntry.setTextColor(Color.TRANSPARENT)', pad)
+        self.assertNotIn('setAlpha(0f)', pad)
+        self.assertIn('setLayoutDirection(LAYOUT_DIRECTION_LTR)', pad)
+        self.assertIn('TakuCredentialUi.button(key)', pad)
+        pattern = (JAVA / 'TakuPatternUi.java').read_text()
+        # LockPatternView keeps its own explore-by-touch delegate and hover handling.
+        self.assertNotIn('setAccessibilityDelegate', pattern)
+        self.assertIn('requestDisallowInterceptTouchEvent(true)', pattern)
+        self.assertIn('TakuFingerprintUi.Actions', (JAVA / 'TakuPinDialog.java').read_text())
+
+    def test_confirm_lock_restyle_keeps_native_verification_and_throttling(self):
+        _, patch, _ = runpy.run_path(str(ROOT / LAYER))['load_contract']()
+        def added(name):
+            lines, current = [], None
+            for line in patch.decode().splitlines():
+                if line.startswith('diff --git '):
+                    current = line.split(' b/')[-1]
+                elif current == PACKAGE + name and line.startswith('+') and not line.startswith('+++ '):
+                    lines.append(line[1:])
+            return '\n'.join(lines)
+        helper = added('ChooseLockSettingsHelper.java')
+        self.assertIn('TakuCredentialGate.markConfirm(', helper)
+        self.assertIn('intent, external);', helper)
+        for name in ('ConfirmLockPassword.java', 'ConfirmLockPattern.java'):
+            hook = added(name)
+            for rule in ('TakuCredentialGate.confirming(getActivity())', '!mRemoteValidation', '!mFrp',
+                         '!mRepairMode', '!mIsManagedProfile', 'mUserId == UserHandle.myUserId()',
+                         'mEffectiveUserId == mUserId', 'mForgotButton == null',
+                         'mCancelButton.getVisibility() != View.VISIBLE', 'emergency == null',
+                         'mTakuConfirm.detach()'):
+                self.assertIn(rule, hook, name)
+            for forbidden in ('LockscreenCredential', 'verifyCredential', 'checkCredential', 'Log.'):
+                self.assertNotIn(forbidden, hook, name)
+        password = added('ConfirmLockPassword.java')
+        self.assertIn('this::handleNext', password)
+        self.assertIn('mTakuConfirm.checking(true)', password)
+        self.assertIn('mTakuConfirm.checking(false)', password)
+        self.assertIn('mTakuConfirm.inputEnabled(shouldEnableInput)', password)
+        self.assertIn('!isPatternInputClickSupported()', added('ConfirmLockPattern.java'))
+        confirm = (JAVA / 'TakuConfirmUi.java').read_text()
+        for forbidden in ('setResult(', 'finish()', 'LockPatternChecker', 'getLockoutEndTime',
+                          'reportFailedAttempt', 'setText(s', 'toString()'):
+            self.assertNotIn(forbidden, confirm)
+        self.assertIn('error.addTextChangedListener(mErrorWatcher)', confirm)
+        self.assertIn('mNativeError.removeTextChangedListener(mErrorWatcher)', confirm)
+        gate = (JAVA / 'TakuCredentialGate.java').read_text()
+        self.assertIn('ConfirmLockPassword.InternalActivity.class.getName()', gate)
+        self.assertIn('TakuFingerprintGate.setupCaller(source)', gate)
+        self.assertIn('TakuCredentialUi.backdrop(this);', added('SetupChooseLockGeneric.java'))
+        trampoline = gate[gate.index('static boolean trampoline('):gate.index('static void markConfirm(')]
+        for rule in ('trustedPicker(host)', 'PASSWORD_TYPE_KEY', 'StorageManager.isFileEncrypted()'):
+            self.assertIn(rule, trampoline)
+
     def test_pattern_size_caller_and_user_scope(self):
         # Run the entire production gate against host doubles for Android's identity and
         # per-user state. Only the imports change so the JVM can resolve the doubles.
         with tempfile.TemporaryDirectory() as d:
             gate = Path(d) / 'TakuCredentialGate.java'
-            gate.write_text(re.sub(r'^import android\.[\w.]+;$', '',
+            gate.write_text(re.sub(r'^import (?:android|com\.android\.settings\.biometrics)\.[\w.]+;$', '',
                                    (JAVA / gate.name).read_text(), flags=re.M))
             harness = ROOT / 'tests/fixtures/credential-setup/PatternSizeGateTest.java'
             subprocess.run(['javac', '--release', '17', '-d', d, gate, harness], check=True)

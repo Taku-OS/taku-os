@@ -45,6 +45,27 @@ public final class TakuFingerprintGate {
 
     /** The same verified start for the face introduction of the same dispatcher. */
     public static void begin(BiometricEnrollActivity source, Intent intro, int userId, boolean face) {
+        if (!verified(source, userId)) return;
+        mark(intro);
+        if (source.getIntent().getBooleanExtra(
+                face ? WIZARD_FACE_CONSENT : WIZARD_FINGERPRINT_CONSENT, false)) {
+            Bundle consent = new Bundle();
+            consent.putBinder(EXTRA_CONSENT, face ? FACE_CONSENT : FINGERPRINT_CONSENT);
+            intro.putExtras(consent);
+        }
+    }
+
+    /**
+     * Whether a confirm-lock request comes from this verified setup flow: the exported dispatcher
+     * started by the wizard, or a screen that carries the marker. Presentation only.
+     */
+    public static boolean setupCaller(Activity source) {
+        if (enabled(source)) return true;
+        return source instanceof BiometricEnrollActivity
+                && verified((BiometricEnrollActivity) source, UserHandle.myUserId());
+    }
+
+    private static boolean verified(BiometricEnrollActivity source, int userId) {
         if (source instanceof BiometricEnrollActivity.InternalActivity
                 || !Settings.ACTION_BIOMETRIC_ENROLL.equals(source.getIntent().getAction())
                 || !ENTRY.equals(source.getCallingActivity())
@@ -53,23 +74,16 @@ public final class TakuFingerprintGate {
                 || !initialSetup(source)
                 || source.getIntent().getBooleanExtra(
                         BiometricEnrollActivity.EXTRA_REQUIRE_PARENTAL_CONSENT, false)) {
-            return;
+            return false;
         }
         PackageManager pm = source.getPackageManager();
         try {
-            int wizardUid = pm.getPackageUid(WIZARD, PackageManager.MATCH_SYSTEM_ONLY);
-            if (wizardUid == source.getLaunchedFromUid()
-                    && pm.checkSignatures("android", WIZARD) == PackageManager.SIGNATURE_MATCH) {
-                mark(intro);
-                if (source.getIntent().getBooleanExtra(
-                        face ? WIZARD_FACE_CONSENT : WIZARD_FINGERPRINT_CONSENT, false)) {
-                    Bundle consent = new Bundle();
-                    consent.putBinder(EXTRA_CONSENT, face ? FACE_CONSENT : FINGERPRINT_CONSENT);
-                    intro.putExtras(consent);
-                }
-            }
+            return pm.getPackageUid(WIZARD, PackageManager.MATCH_SYSTEM_ONLY)
+                    == source.getLaunchedFromUid()
+                    && pm.checkSignatures("android", WIZARD) == PackageManager.SIGNATURE_MATCH;
         } catch (PackageManager.NameNotFoundException | SecurityException ignored) {
             // A missing or unverifiable caller keeps the platform UI.
+            return false;
         }
     }
 

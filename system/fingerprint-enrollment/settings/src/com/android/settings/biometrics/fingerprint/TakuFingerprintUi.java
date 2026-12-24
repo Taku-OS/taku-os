@@ -23,7 +23,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
-import android.view.accessibility.AccessibilityManager;
+import android.widget.ScrollView;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.TextView;
@@ -41,6 +41,9 @@ public final class TakuFingerprintUi extends FrameLayout {
     private final TextView mSecondary;
     private final View mBack;
     private final View mSteps;
+    private final ScrollView mScroll;
+    private final Page mPage;
+    private final ScrollView mHeader;
     private final TakuFingerprintArt mArt;
     private final TakuFingerprintProgress mProgress = new TakuFingerprintProgress();
     private final int[] mLocation = new int[2];
@@ -57,17 +60,23 @@ public final class TakuFingerprintUi extends FrameLayout {
         }
     };
 
-    static TakuFingerprintUi attach(Activity host, Rect sensor) {
+    /**
+     * Font scale, display size, layout direction and accessibility services never opt out: the
+     * page wraps and scrolls. Only states the platform itself treats specially keep its layout:
+     * split screen (Settings asks to leave it before enrolling) and landscape, where the sensor
+     * guidance and the on-screen sensor position depend on the rotation.
+     */
+    static boolean supported(Activity host, Rect sensor) {
         Configuration config = host.getResources().getConfiguration();
-        if (!TakuFingerprintGate.enabled(host) || host.isFinishing() || host.isInMultiWindowMode()
-                || config.orientation != Configuration.ORIENTATION_PORTRAIT
-                || (sensor != null && host.getDisplay().getRotation() != android.view.Surface.ROTATION_0)
-                || config.screenWidthDp < 320 || config.screenHeightDp < 640
-                || config.fontScale > 1.3f
-                || host.getSystemService(AccessibilityManager.class).isTouchExplorationEnabled()
-                || (sensor != null && sensor.isEmpty())) {
-            return null;
-        }
+        return TakuFingerprintGate.enabled(host) && !host.isFinishing()
+                && !host.isInMultiWindowMode()
+                && config.orientation == Configuration.ORIENTATION_PORTRAIT
+                && (sensor == null || (!sensor.isEmpty()
+                        && host.getDisplay().getRotation() == android.view.Surface.ROTATION_0));
+    }
+
+    static TakuFingerprintUi attach(Activity host, Rect sensor) {
+        if (!supported(host, sensor)) return null;
         ViewGroup parent = host.findViewById(android.R.id.content);
         if (!(parent instanceof FrameLayout) || parent.getChildCount() != 1) return null;
         // Keep the Glif layout attached and measured for native callbacks and UDFPS geometry.
@@ -83,6 +92,20 @@ public final class TakuFingerprintUi extends FrameLayout {
         return ui;
     }
 
+    /**
+     * BiometricEnrollActivity has no layout of its own. For the verified setup flow, draw the
+     * setup sky behind confirm-lock and enrollment hand-overs instead of its window background.
+     */
+    public static void backdrop(Activity host) {
+        if (host.isFinishing() || !TakuFingerprintGate.setupCaller(host)) return;
+        host.addContentView(sky(host), new LayoutParams(LayoutParams.MATCH_PARENT,
+                LayoutParams.MATCH_PARENT));
+        WindowInsetsController bars = host.getWindow().getInsetsController();
+        int light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+        if (bars != null) bars.setSystemBarsAppearance(light, light);
+    }
+
     static TakuFingerprintUi current(Activity host) {
         return host.getWindow().getDecorView().findViewWithTag(TakuFingerprintUi.class);
     }
@@ -95,16 +118,20 @@ public final class TakuFingerprintUi extends FrameLayout {
         setClickable(true);
         setFilterTouchesWhenObscured(true);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-        ImageView sky = new ImageView(host);
-        sky.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        sky.setImageResource(R.drawable.taku_fp_sky);
-        sky.setForeground(new android.graphics.drawable.ColorDrawable(TakuLayerColors.MIST));
-        addView(sky, LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT);
+        addView(sky(host), LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT);
+        mScroll = new ScrollView(host);
+        mScroll.setFillViewport(true);
+        mScroll.setSaveEnabled(false);
+        addView(mScroll, LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT);
+        mPage = new Page(host);
+        mScroll.addView(mPage, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         mArt = new TakuFingerprintArt(host);
-        addView(mArt, LayoutParams.MATCH_PARENT, dp(380));
+        mArt.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        mPage.addView(mArt, LayoutParams.MATCH_PARENT, dp(380));
         mSteps = new View(host) {
             private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
             @Override protected void onDraw(Canvas c) {
+                if (getLayoutDirection() == LAYOUT_DIRECTION_RTL) c.scale(-1, 1, getWidth() / 2f, 0);
                 c.scale(getWidth() / 72f, getHeight() / 6f);
                 for (int i = 0; i < 5; i++) {
                     mPaint.setColor(i < 3 ? TakuLayerColors.STEP_DONE : i == 3 ? TakuLayerColors.LABEL_PRIMARY
@@ -114,10 +141,12 @@ public final class TakuFingerprintUi extends FrameLayout {
                 }
             }
         };
-        addView(mSteps, dp(72), dp(6));
+        mSteps.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        mPage.addView(mSteps, dp(72), dp(6));
         mBack = new View(host) {
             private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
             @Override protected void onDraw(Canvas c) {
+                if (getLayoutDirection() == LAYOUT_DIRECTION_RTL) c.scale(-1, 1, getWidth() / 2f, 0);
                 c.scale(getWidth() / 44f, getHeight() / 44f);
                 mPaint.setColor(INK);
                 mPaint.setStrokeCap(Paint.Cap.ROUND);
@@ -130,33 +159,69 @@ public final class TakuFingerprintUi extends FrameLayout {
         mBack.setBackground(pill(host, TakuLayerColors.SURFACE, 22));
         mBack.setFocusable(true);
         mBack.setOnClickListener(v -> host.onBackPressed());
-        addView(mBack, dp(44), dp(44));
+        accessibleButton(mBack);
+        mPage.addView(mBack, dp(44), dp(44));
         mTitle = text(host, 32, R.font.taku_fp_space, TakuLayerColors.LABEL_PRIMARY);
         mTitle.setLetterSpacing(-.02f);
         mTitle.setLineHeight(dp(38));
         mTitle.setMinHeight(dp(38));
         mTitle.setAccessibilityHeading(true);
+        // Each new instruction is announced once (heading() never repeats unchanged text).
+        mTitle.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
         mBody = text(host, 16, R.font.taku_fp_regular, TEXT);
         mBody.setLineHeight(dp(24));
         mBody.setLetterSpacing(-.01f);
         mBody.setMinHeight(dp(24));
+        // Title and body scroll on their own above an on-screen sensor at large font sizes.
+        android.widget.LinearLayout header = new android.widget.LinearLayout(host);
+        header.setOrientation(android.widget.LinearLayout.VERTICAL);
+        header.addView(mTitle, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        android.widget.LinearLayout.LayoutParams gap = new android.widget.LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        gap.topMargin = dp(12);
+        header.addView(mBody, gap);
+        mHeader = new ScrollView(host);
+        mHeader.setSaveEnabled(false);
+        mHeader.addView(header, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        mPage.addView(mHeader);
         mCount = text(host, 16, R.font.taku_fp_regular, TEXT);
         mCount.setGravity(Gravity.CENTER);
         mCount.setMinHeight(dp(22));
         mCount.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
         mPrimary = button(host, true, 48);
         mSecondary = button(host, false, 48);
-        addRow(mTitle);
-        addRow(mBody);
-        addRow(mCount);
-        addRow(mPrimary);
-        addRow(mSecondary);
+        mPage.addView(mCount);
+        mPage.addView(mPrimary);
+        mPage.addView(mSecondary);
     }
 
-    private void addRow(View view) {
-        LayoutParams lp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-        lp.leftMargin = lp.rightMargin = dp(24);
-        addView(view, lp);
+    static ImageView sky(Context host) {
+        ImageView sky = new ImageView(host);
+        sky.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        sky.setImageResource(R.drawable.taku_fp_sky);
+        sky.setForeground(new android.graphics.drawable.ColorDrawable(TakuLayerColors.MIST));
+        sky.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return sky;
+    }
+
+    /** Announce the platform's button role for a drawn or text control. */
+    public static void accessibleButton(View view) {
+        view.setAccessibilityDelegate(new AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(View host,
+                    android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setClassName(android.widget.Button.class.getName());
+            }
+        });
+    }
+
+    /**
+     * Settings itself announces UDFPS and side-sensor progress to accessibility services.
+     * Keep the visible count silent there, so every sample is announced once.
+     */
+    void nativeProgressAnnouncements(boolean announced) {
+        mCount.setAccessibilityLiveRegion(announced ? ACCESSIBILITY_LIVE_REGION_NONE
+                : ACCESSIBILITY_LIVE_REGION_POLITE);
     }
 
     public static TextView text(Context context, int size, int font, int color) {
@@ -172,17 +237,68 @@ public final class TakuFingerprintUi extends FrameLayout {
     public static TextView button(Context context, boolean primary, int height) {
         TextView button = text(context, 16, R.font.taku_fp_medium, primary ? TakuLayerColors.ON_ACTION_PRIMARY : INK);
         button.setGravity(Gravity.CENTER);
-        button.setMinHeight(Math.round(height * context.getResources().getDisplayMetrics().density));
+        float density = context.getResources().getDisplayMetrics().density;
+        button.setMinHeight(Math.round(height * density));
+        // Labels wrap inside the pill at large font sizes instead of touching its edges.
+        button.setPadding(Math.round(16 * density), Math.round(8 * density),
+                Math.round(16 * density), Math.round(8 * density));
         button.setBackground(pill(context, primary ? TakuLayerColors.ACTION_PRIMARY : TakuLayerColors.CONTROL, height / 2));
         button.setFocusable(true);
-        button.setAccessibilityDelegate(new AccessibilityDelegate() {
-            @Override public void onInitializeAccessibilityNodeInfo(View host,
-                    android.view.accessibility.AccessibilityNodeInfo info) {
-                super.onInitializeAccessibilityNodeInfo(host, info);
-                info.setClassName(android.widget.Button.class.getName());
-            }
-        });
+        accessibleButton(button);
         return button;
+    }
+
+    /**
+     * Two dialog actions side by side, as in the handoff, or stacked full width once either
+     * label needs more than half the row (large fonts, long translations). The primary action
+     * then comes first.
+     */
+    public static final class Actions extends android.widget.LinearLayout {
+        private final View mSecondary;
+        private final View mPrimary;
+        private final int mGap;
+        private Boolean mRow;
+
+        public Actions(Context context, View secondary, View primary) {
+            super(context);
+            mSecondary = secondary;
+            mPrimary = primary;
+            mGap = Math.round(8 * context.getResources().getDisplayMetrics().density);
+            addView(secondary);
+            addView(primary);
+        }
+
+        private boolean fits(View button, int half) {
+            button.measure(MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
+                    MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+            return button.getMeasuredWidth() <= half;
+        }
+
+        @Override protected void onMeasure(int widthSpec, int heightSpec) {
+            int half = (MeasureSpec.getSize(widthSpec) - mGap) / 2;
+            boolean row = fits(mSecondary, half) && fits(mPrimary, half);
+            if (Boolean.valueOf(row).equals(mRow)) {
+                super.onMeasure(widthSpec, heightSpec);
+                return;
+            }
+            mRow = row;
+            removeAllViewsInLayout();
+            setOrientation(row ? HORIZONTAL : VERTICAL);
+            LayoutParams first = row ? new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1)
+                    : new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+            LayoutParams second = row ? new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1)
+                    : new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+            if (row) {
+                second.setMarginStart(mGap);
+                addViewInLayout(mSecondary, -1, first, true);
+                addViewInLayout(mPrimary, -1, second, true);
+            } else {
+                second.topMargin = mGap;
+                addViewInLayout(mPrimary, -1, first, true);
+                addViewInLayout(mSecondary, -1, second, true);
+            }
+            super.onMeasure(widthSpec, heightSpec);
+        }
     }
 
     public static GradientDrawable pill(Context context, int color, int radius) {
@@ -197,7 +313,8 @@ public final class TakuFingerprintUi extends FrameLayout {
     }
 
     private void heading(int title, int body) {
-        mTitle.setText(title);
+        CharSequence text = getResources().getText(title);
+        if (!text.toString().contentEquals(mTitle.getText())) mTitle.setText(text);
         mBody.setText(body);
         mHost.setTitle(title);
     }
@@ -381,70 +498,155 @@ public final class TakuFingerprintUi extends FrameLayout {
         super.onDetachedFromWindow();
     }
 
-    private void place(View v, int x, int y) {
-        if (v.getVisibility() != GONE) {
-            v.layout(x, y, x + v.getMeasuredWidth(), y + v.getMeasuredHeight());
-        }
+
+    private int mViewport;
+
+    @Override protected void onMeasure(int ws, int hs) {
+        mViewport = MeasureSpec.getSize(hs);
+        super.onMeasure(ws, hs);
     }
 
-    @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
-        super.onLayout(changed, l, t, r, b);
-        int w = r - l;
-        int h = b - t;
-        int x = dp(24);
-        int safeTop = 0;
-        int safeBottom = 0;
-        WindowInsets insets = getRootWindowInsets();
-        getLocationOnScreen(mLocation);
-        if (insets != null) {
-            android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars()
-                    | WindowInsets.Type.displayCutout());
-            safeTop = Math.max(0, bars.top - mLocation[1]);
-            safeBottom = Math.max(0, bars.bottom + h + mLocation[1] - getRootView().getHeight());
+    private static int exact(int n) {
+        return MeasureSpec.makeMeasureSpec(Math.max(0, n), MeasureSpec.EXACTLY);
+    }
+
+    private static final int FREE = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
+
+    /**
+     * The handoff column. Without an on-screen sensor it grows past the window and scrolls when
+     * wrapped text leaves too little room (the art never shrinks below half size). With one, the
+     * art stays on the sensor and the title and body scroll above it.
+     */
+    private final class Page extends FrameLayout {
+        private int mTop;
+        private int mHeadingY;
+        private int mHeaderHeight;
+        private int mCx;
+        private int mCy;
+        private int mCountY;
+        private int mPrimaryY;
+        private int mSecondaryY;
+        private float mScale = 1;
+
+        Page(Context context) {
+            super(context);
         }
-        int top = Math.max(safeTop + dp(4), Math.min(h / 15, dp(60)));
-        place(mBack, dp(16), top);
-        place(mSteps, (w - mSteps.getMeasuredWidth()) / 2, top + dp(19));
-        int headingY = top + Math.min(dp(90), h / 10);
-        place(mTitle, x, headingY);
-        place(mBody, x, mTitle.getBottom() + dp(12));
-        int contentTop = mBody.getBottom() + dp(8);
-        int bottom = h - Math.max(dp(46), safeBottom + dp(8));
-        int secondaryY = mSecondary.getVisibility() == VISIBLE
-                ? bottom - mSecondary.getMeasuredHeight() : bottom;
-        int primaryY = mPrimary.getVisibility() == VISIBLE
-                ? secondaryY - mPrimary.getMeasuredHeight()
-                        - (mSecondary.getVisibility() == VISIBLE ? dp(8) : 0) : secondaryY;
-        int cx = w / 2;
-        int cy = Math.round(h * (mMode == Mode.SCAN || mMode == Mode.ADDED ? .505f : .517f));
-        int artRadius = mMode == Mode.SCAN || mMode == Mode.ADDED ? dp(98) : dp(182);
-        if (mSensor != null) {
-            // Bounds already account for the physical display scale in UdfpsEnrollEnrollingView.
-            cx = mSensor.centerX() - mLocation[0];
-            cy = mSensor.centerY() - mLocation[1];
-            if (secondaryY < cy + artRadius + dp(12)) {
-                secondaryY = contentTop;
-                contentTop += mSecondary.getMeasuredHeight() + dp(8);
-                primaryY = bottom;
+
+        @Override protected void onMeasure(int ws, int hs) {
+            int w = MeasureSpec.getSize(ws);
+            int h = mViewport > 0 ? mViewport : MeasureSpec.getSize(hs);
+            int line = exact(w - dp(48));
+            mBack.measure(exact(dp(44)), exact(dp(44)));
+            mSteps.measure(exact(dp(72)), exact(dp(6)));
+            mArt.measure(exact(w), exact(dp(380)));
+            mHeader.measure(line, FREE);
+            for (View view : new View[] {mCount, mPrimary, mSecondary}) view.measure(line, FREE);
+            int height = solve(w, h, mHeader.getMeasuredHeight());
+            mHeader.measure(line, exact(mHeaderHeight));
+            setMeasuredDimension(w, height);
+        }
+
+        private int solve(int w, int h, int header) {
+            int safeTop = 0;
+            int safeBottom = 0;
+            WindowInsets insets = getRootWindowInsets();
+            TakuFingerprintUi.this.getLocationOnScreen(mLocation);
+            if (insets != null) {
+                android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars()
+                        | WindowInsets.Type.displayCutout());
+                safeTop = Math.max(0, bars.top - mLocation[1]);
+                safeBottom = Math.max(0, bars.bottom + h + mLocation[1] - getRootView().getHeight());
             }
-        } else {
-            int area = primaryY - contentTop;
-            artRadius = Math.max(dp(32), Math.min(artRadius,
-                    (area - (mMode == Mode.SCAN ? dp(44) : 0)) / 2));
-            cy = Math.max(contentTop + artRadius, Math.min(cy, primaryY - artRadius
-                    - (mMode == Mode.SCAN ? dp(44) : 0)));
-            float scale = Math.min(1, artRadius / (float) (mMode == Mode.SCAN
-                    || mMode == Mode.ADDED ? dp(98) : dp(182)));
-            mArt.setScaleX(scale);
-            mArt.setScaleY(scale);
+            int bottomGap = Math.max(dp(46), safeBottom + dp(8));
+            mTop = Math.max(safeTop + dp(4), Math.min(h / 15, dp(60)));
+            mHeadingY = mTop + Math.min(dp(90), h / 10);
+            mHeaderHeight = header;
+            boolean primary = mPrimary.getVisibility() == VISIBLE;
+            boolean secondary = mSecondary.getVisibility() == VISIBLE;
+            boolean count = mCount.getVisibility() == VISIBLE;
+            int primaryH = mPrimary.getMeasuredHeight();
+            int secondaryH = mSecondary.getMeasuredHeight();
+            int countH = mCount.getMeasuredHeight();
+            int bottom = h - bottomGap;
+            mSecondaryY = secondary ? bottom - secondaryH : bottom;
+            mPrimaryY = primary ? mSecondaryY - primaryH - (secondary ? dp(8) : 0) : mSecondaryY;
+            boolean small = mMode == Mode.SCAN || mMode == Mode.ADDED;
+            int nominal = dp(small ? 98 : 182);
+            int countSpace = mMode == Mode.SCAN ? dp(44) : 0;
+            mCx = w / 2;
+            mCy = Math.round(h * (small ? .505f : .517f));
+            mScale = 1;
+            if (mSensor != null) {
+                // Bounds already account for the physical display scale in UdfpsEnrollEnrollingView.
+                mCx = mSensor.centerX() - mLocation[0];
+                mCy = mSensor.centerY() - mLocation[1];
+                boolean moved = mSecondaryY < mCy + nominal + dp(12);
+                if (moved) mPrimaryY = bottom;
+                int below = Math.min(mCy + dp(167), mPrimaryY - countH - dp(8));
+                boolean above = below < mCy + nominal + dp(16) || moved;
+                int ceiling = above ? mCy - nominal - countH - dp(16) : mCy - nominal - dp(8);
+                int buttons = moved ? secondaryH + dp(8) : 0;
+                // Never let wrapped text run under the art: the header scrolls instead.
+                mHeaderHeight = Math.max(Math.min(header, dp(38)),
+                        Math.min(header, ceiling - buttons - dp(8) - mHeadingY));
+                int contentTop = mHeadingY + mHeaderHeight + dp(8);
+                if (moved) {
+                    mSecondaryY = contentTop;
+                    contentTop += buttons;
+                }
+                mCountY = above ? Math.max(contentTop, mCy - nominal - countH - dp(16)) : below;
+                return h;
+            }
+            int contentTop = mHeadingY + header + dp(8);
+            int radius = Math.max(dp(32), Math.min(nominal, (mPrimaryY - contentTop - countSpace) / 2));
+            if (radius >= nominal / 2) {
+                mCy = Math.max(contentTop + radius, Math.min(mCy, mPrimaryY - radius - countSpace));
+                mScale = Math.min(1, radius / (float) nominal);
+                mCountY = Math.min(mCy + dp(167), mPrimaryY - countH - dp(8));
+                if (mCountY < mCy + radius + dp(16)) {
+                    mCountY = Math.max(contentTop, mCy - radius - countH - dp(16));
+                }
+                return h;
+            }
+            // Large text on a short window: stack everything and scroll.
+            radius = nominal / 2;
+            mScale = .5f;
+            mCy = contentTop + radius;
+            int y = mCy + radius + dp(16);
+            if (count) {
+                mCountY = y;
+                y += countH + dp(16);
+            }
+            if (primary) {
+                mPrimaryY = y;
+                y += primaryH + dp(8);
+            }
+            if (secondary) {
+                mSecondaryY = y;
+                y += secondaryH + dp(8);
+            }
+            return Math.max(h, y - dp(8) + bottomGap);
         }
-        place(mArt, cx - mArt.getMeasuredWidth() / 2, cy - mArt.getMeasuredHeight() / 2);
-        int countY = Math.min(cy + dp(167), primaryY - mCount.getMeasuredHeight() - dp(8));
-        if (countY < cy + artRadius + dp(16) || (mSensor != null && secondaryY < cy)) {
-            countY = Math.max(contentTop, cy - artRadius - mCount.getMeasuredHeight() - dp(16));
+
+        private void place(View v, int start, int y) {
+            if (v.getVisibility() == GONE) return;
+            int w = v.getMeasuredWidth();
+            int x = getLayoutDirection() == LAYOUT_DIRECTION_RTL ? getWidth() - start - w : start;
+            v.layout(x, y, x + w, y + v.getMeasuredHeight());
         }
-        place(mCount, x, countY);
-        place(mPrimary, x, primaryY);
-        place(mSecondary, x, secondaryY);
+
+        @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            int x = dp(24);
+            place(mBack, dp(16), mTop);
+            place(mSteps, (getWidth() - mSteps.getMeasuredWidth()) / 2, mTop + dp(19));
+            place(mHeader, x, mHeadingY);
+            mArt.setScaleX(mScale);
+            mArt.setScaleY(mScale);
+            mArt.layout(mCx - mArt.getMeasuredWidth() / 2, mCy - mArt.getMeasuredHeight() / 2,
+                    mCx + (mArt.getMeasuredWidth() + 1) / 2, mCy + (mArt.getMeasuredHeight() + 1) / 2);
+            place(mCount, x, mCountY);
+            place(mPrimary, x, mPrimaryY);
+            place(mSecondary, x, mSecondaryY);
+        }
     }
 }

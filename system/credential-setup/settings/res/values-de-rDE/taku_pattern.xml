@@ -18,4 +18,6 @@
     <string name="taku_pattern_retry">Erneut versuchen</string>
     <string name="taku_pattern_continue">Weiter</string>
     <string name="taku_pattern_confirm">Bestätigen</string>
+    <string name="taku_confirm_pattern_hint">Zeichne dein Muster, um fortzufahren.</string>
+    <string name="taku_pattern_size_option">Raster mit %1$d mal %1$d Punkten</string>
 </resources>

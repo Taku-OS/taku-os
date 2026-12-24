@@ -18,4 +18,6 @@
     <string name="taku_pattern_retry">Reintentar</string>
     <string name="taku_pattern_continue">Continuar</string>
     <string name="taku_pattern_confirm">Confirmar</string>
+    <string name="taku_confirm_pattern_hint">Dibuja tu patrón para continuar.</string>
+    <string name="taku_pattern_size_option">Cuadrícula de %1$d por %1$d</string>
 </resources>

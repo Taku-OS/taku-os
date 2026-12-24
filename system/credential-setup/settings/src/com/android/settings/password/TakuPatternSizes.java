@@ -13,7 +13,6 @@ import android.view.Gravity;
 import android.view.View;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.preference.Preference;
@@ -39,14 +38,13 @@ final class TakuPatternSizes {
         ui.heading(host.getString(R.string.taku_pattern_size), host.getString(R.string.taku_pattern_size_hint));
         ui.action(null, false, null);
 
-        ScrollView scroll = new ScrollView(host);
-        scroll.setVerticalScrollBarEnabled(false);
+        // The setup page scrolls as a whole; rows grow with the caption at large font sizes.
         LinearLayout choices = new LinearLayout(host);
         choices.setOrientation(LinearLayout.VERTICAL);
         choices.setPadding(ui.dp(24), 0, ui.dp(24), 0);
         for (int y = 0; y < 2; y++) {
             LinearLayout row = new LinearLayout(host);
-            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, ui.dp(190));
+            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, -2);
             rowParams.topMargin = y * ui.dp(16);
             choices.addView(row, rowParams);
             for (int x = 0; x < 2; x++) {
@@ -56,8 +54,7 @@ final class TakuPatternSizes {
                 row.addView(tile(host, ui, index + 3, sizes[index]), col);
             }
         }
-        scroll.addView(choices);
-        ui.body.addView(scroll);
+        ui.body.addView(choices, new FrameLayout.LayoutParams(-1, -2));
         return ui;
     }
 
@@ -66,6 +63,8 @@ final class TakuPatternSizes {
         tile.setBackground(new RippleDrawable(ColorStateList.valueOf(TakuLayerColors.TILE_RIPPLE),
                 ui.round(TakuLayerColors.TILE, 28), null));
         tile.setFocusable(true);
+        tile.setMinimumHeight(ui.dp(190));
+        TakuCredentialUi.button(tile);
         tile.setOnClickListener(v -> {
             if (!v.isAttachedToWindow() || host.isFinishing() || host.isDestroyed()) return;
             if (preference.isVisible() && preference.isSelectable() && preference.isEnabled()) {
@@ -90,11 +89,16 @@ final class TakuPatternSizes {
                 Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         grid.topMargin = ui.dp(23);
         tile.addView(dots, grid);
+        dots.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         TextView label = ui.text(n + " × " + n, 18, TakuLayerColors.LABEL_PRIMARY, Gravity.CENTER);
         label.setLetterSpacing(0f);
-        FrameLayout.LayoutParams caption = new FrameLayout.LayoutParams(-1,
-                Math.max(ui.dp(25), label.getLineHeight()));
+        label.setMinHeight(ui.dp(25));
+        label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        // Read the size as words ("3 by 3"), not as a multiplication sign.
+        tile.setContentDescription(host.getString(R.string.taku_pattern_size_option, n));
+        FrameLayout.LayoutParams caption = new FrameLayout.LayoutParams(-1, -2);
         caption.topMargin = ui.dp(136);
+        caption.bottomMargin = ui.dp(16);
         tile.addView(label, caption);
         return tile;
     }

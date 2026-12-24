@@ -6,9 +6,11 @@ import re
 import runpy
 
 PACKAGE = 'src/com/android/settings/password/'
-HOOK = re.compile(PACKAGE + r'(?:SetupChooseLockGeneric|ChooseLock(?:Password|Pattern|PatternSize))\.java')
+HOOK = re.compile(PACKAGE + r'(?:SetupChooseLockGeneric|ChooseLock(?:Password|Pattern|PatternSize|SettingsHelper)'
+                   r'|ConfirmLock(?:Password|Pattern))\.java')
 ADDITION = re.compile(
-    PACKAGE + r'Taku(?:CredentialGate|CredentialUi|PatternUi|PatternSizes|PasswordUi|PinDialog|PinPad)\.java'
+    PACKAGE + r'Taku(?:CredentialGate|CredentialLayout|CredentialUi|ConfirmUi|PatternUi|PatternSizes|PasswordUi'
+    r'|PinDialog|PinPad)\.java'
     r'|res/values(?:-[a-z]{2}(?:-r[A-Z]{2})?)?/taku_(?:pattern|password)\.xml')
 # Uses existing Settings fonts, sky and back label from the preceding fingerprint layer.
 ASSETS = {}

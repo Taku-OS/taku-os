@@ -77,7 +77,108 @@ public class PatternSizeGateTest {
         assert !test.open();
     }
 
+    /** SetupChooseLockGeneric hides its stock frame only for the verified forwarding request. */
+    static void checkTrampoline() {
+        UserHandle.user = UserHandle.USER_SYSTEM;
+        SetupChooseLockGeneric picker = new SetupChooseLockGeneric();
+        picker.uid = picker.pm.wizardUid;
+        picker.secure.remove("taku_setup_step");
+        assert !TakuCredentialGate.trampoline(picker);
+        picker.intent.extras.put("lockscreen.password_type", 131072);
+        assert TakuCredentialGate.trampoline(picker);
+        StorageManager.encrypted = false;
+        assert !TakuCredentialGate.trampoline(picker);
+        StorageManager.encrypted = true;
+        picker.keyguard.secure = true;
+        assert !TakuCredentialGate.trampoline(picker);
+        picker.keyguard.secure = false;
+        picker.uid++;
+        assert !TakuCredentialGate.trampoline(picker);
+        picker.uid--;
+        picker.secure.put("user_setup_complete", "1");
+        assert !TakuCredentialGate.trampoline(picker);
+        picker.secure.put("user_setup_complete", "0");
+        picker.intent.action = "android.app.action.SET_NEW_PASSWORD";
+        assert !TakuCredentialGate.trampoline(picker);
+        UserHandle.user = 10;
+        SetupChooseLockGeneric secondary = new SetupChooseLockGeneric();
+        secondary.uid = secondary.pm.wizardUid;
+        secondary.intent.extras.put("lockscreen.password_type", 131072);
+        assert !TakuCredentialGate.trampoline(secondary);
+        secondary.intent.extras.put(Intent.EXTRA_USER_ID, UserHandle.myUserId());
+        assert TakuCredentialGate.trampoline(secondary);
+        secondary.users.secondary = false;
+        assert !TakuCredentialGate.trampoline(secondary);
+    }
+
+    static Intent confirmIntent(Class<?> target) {
+        Intent intent = new Intent();
+        intent.component = new ComponentName("com.android.settings", target.getName());
+        intent.extras.put(Intent.EXTRA_USER_ID, UserHandle.myUserId());
+        return intent;
+    }
+
+    static boolean confirm(Activity source, Activity confirm, boolean external) {
+        Intent intent = confirmIntent(confirm.getClass());
+        TakuCredentialGate.markConfirm(source, intent, external);
+        confirm.intent.putExtras(intent.getExtras());
+        confirm.secure = source.secure;
+        confirm.keyguard.secure = true;
+        return TakuCredentialGate.confirming(confirm);
+    }
+
+    /** Confirm-lock styling follows only a verified setup biometric request, owner only. */
+    static void checkConfirm() {
+        UserHandle.user = UserHandle.USER_SYSTEM;
+        BiometricEnrollActivity source = new BiometricEnrollActivity();
+        source.secure.remove("taku_setup_step");
+        assert !confirm(source, new ConfirmLockPassword.InternalActivity(), false);
+        source.setup = true;
+        assert confirm(source, new ConfirmLockPassword.InternalActivity(), false);
+        assert confirm(source, new ConfirmLockPattern.InternalActivity(), false);
+        // Exported confirmation activities and forwarded (external) results never qualify.
+        assert !confirm(source, new ConfirmLockPassword(), false);
+        assert !confirm(source, new ConfirmLockPattern(), false);
+        assert !confirm(source, new ConfirmLockPassword.InternalActivity(), true);
+        ConfirmLockPassword.InternalActivity other = new ConfirmLockPassword.InternalActivity();
+        Intent marked = confirmIntent(other.getClass());
+        TakuCredentialGate.markConfirm(source, marked, false);
+        other.intent.putExtras(marked.getExtras());
+        assert !TakuCredentialGate.confirming(other);
+        other.keyguard.secure = true;
+        assert TakuCredentialGate.confirming(other);
+        other.uid++;
+        assert !TakuCredentialGate.confirming(other);
+        other.uid--;
+        other.keyguard.secure = false;
+        assert !TakuCredentialGate.confirming(other);
+        other.keyguard.secure = true;
+        other.secure.put("user_setup_complete", "1");
+        assert !TakuCredentialGate.confirming(other);
+        other.secure.put("user_setup_complete", "0");
+        other.intent.extras.put(Intent.EXTRA_USER_ID, 10);
+        assert !TakuCredentialGate.confirming(other);
+        other.intent.extras.put(Intent.EXTRA_USER_ID, UserHandle.myUserId());
+        other.intent.extras.remove("isSetupFlow");
+        assert !TakuCredentialGate.confirming(other);
+        // A plain extra cannot opt in: only the process-local marker counts.
+        ConfirmLockPattern.InternalActivity forged = new ConfirmLockPattern.InternalActivity();
+        forged.keyguard.secure = true;
+        forged.intent.extras.put("com.android.settings.password.TAKU_SETUP_CONFIRM", new Binder());
+        assert !TakuCredentialGate.confirming(forged);
+        Intent wrongUser = confirmIntent(ConfirmLockPassword.InternalActivity.class);
+        wrongUser.extras.put(Intent.EXTRA_USER_ID, 10);
+        TakuCredentialGate.markConfirm(source, wrongUser, false);
+        assert !wrongUser.extras.containsKey("com.android.settings.password.TAKU_SETUP_CONFIRM");
+        UserHandle.user = 10;
+        assert !confirm(source, new ConfirmLockPassword.InternalActivity(), false);
+        UserHandle.user = UserHandle.USER_SYSTEM;
+    }
+
     public static void main(String[] args) {
+        checkTrampoline();
+        checkConfirm();
+        UserHandle.user = 10;
         checkPassword();
         PatternSizeGateTest secondary = new PatternSizeGateTest();
         assert !TakuCredentialGate.enabled(secondary.sizes);
@@ -138,6 +239,7 @@ class Activity {
     String origin = "org.agentos.setupwizard";
     ComponentName caller = new ComponentName(origin, origin + ".SetupWizardActivity");
     int uid = Process.myUid();
+    boolean setup;
     Map<String, String> secure = new HashMap<>(Map.of("user_setup_complete", "0", "taku_setup_step", "09"));
     final Intent intent = new Intent();
     final PackageManager pm = new PackageManager();
@@ -154,11 +256,26 @@ class Activity {
     }
 }
 class SetupChooseLockGeneric extends Activity {}
+class BiometricEnrollActivity extends Activity {}
+class ConfirmLockPassword extends Activity {
+    static class InternalActivity extends ConfirmLockPassword {}
+}
+class ConfirmLockPattern extends Activity {
+    static class InternalActivity extends ConfirmLockPattern {}
+}
+class TakuFingerprintGate {
+    static boolean setupCaller(Activity source) { return source.setup; }
+}
+class StorageManager {
+    static boolean encrypted = true;
+    static boolean isFileEncrypted() { return encrypted; }
+}
 class SetupChooseLockPassword extends Activity {}
 class SetupChooseLockPattern extends Activity {}
 class ChooseLockPatternSize extends Activity {}
 record ComponentName(String name, String target) {
     ComponentName(Activity host, Class<?> type) { this("com.android.settings", type.getName()); }
+    String getClassName() { return target; }
 }
 class UserHandle {
     static final int USER_SYSTEM = 0, USER_NULL = -10000;

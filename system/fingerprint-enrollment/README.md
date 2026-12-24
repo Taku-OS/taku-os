@@ -20,7 +20,7 @@ product branding, are outside this patch.
 | 11.5 | The final sample shows the actual completed count. Only a completed, still-current sidecar can launch Finish. The 590 ms transition is canceled on exit and omitted with motion disabled. |
 | 11.4 | Continue follows Settings completion. Add another is limited by the native enrollment cap. The wizard rechecks device state and enrolled fingerprints on return. |
 | 11.7 | A recoverable sensor help message opens an in-window prompt. Retry dismisses it without resetting the session. A valid sample also dismisses it. |
-| 11.8 | Hardware unavailable ends detection or enrollment. Retry returns to the native entry flow. Do it later returns the native skip result. Other error codes, including timeout and bad calibration, keep their original handling. |
+| 11.8 | Hardware unavailable ends detection or enrollment. Retry returns to the native entry flow. Do it later returns the native skip result. Other error codes, including timeout and bad calibration, keep their original title, message, buttons and results in the same setup dialog style. |
 
 FindSensor generates the challenge and requests the token from the handle itself, as it does for
 any setup caller. In the Taku flow an expired handle returns to the wizard instead of crashing;
@@ -36,10 +36,19 @@ uses the scaled sensor bounds and moves text and actions away from low sensors.
 
 The visual opt-in requires an initial launch for result from the system-installed,
 platform-signed Taku setup activity for the owner. An in-process identity follows the
-unexported setup activities. A second in-process identity, created only by the same caller
+unexported setup activities. For the same verified request `BiometricEnrollActivity`, which has
+no layout, draws the setup sky behind its hand-overs instead of its stock window background. A second in-process identity, created only by the same caller
 check, records the wizard's consent for one modality. Only the introduction reads it and it is
-never forwarded. A plain extra from any other caller is ignored. Normal Settings, unsupported configurations, large font
-sizes and touch exploration retain platform layouts. The marker conveys no enrollment
+never forwarded. A plain extra from any other caller is ignored. Normal Settings, split screen
+(where Settings asks to leave split screen before enrolling) and landscape (sensor guidance and
+the on-screen sensor position depend on the rotation) retain platform layouts. Every font scale,
+display size, layout direction and TalkBack use the Taku layout, by the rule described in the
+[credential layer](../credential-setup/README.md#scope): without an on-screen sensor the page
+scrolls once the art would shrink below half size; with one, the art stays on the sensor and the
+title and body scroll above it. The title is a heading and a polite live region, the
+back control and actions are buttons, and the sample count is a live region on rear sensors.
+Settings announces UDFPS and side-sensor progress itself, so the count stays silent there. The
+help and hardware dialogs scroll and stack their buttons when needed. The marker conveys no enrollment
 authority. No new provider, shell enrollment API, persistent progress or credential
 store is introduced. Agents can read the wizard step with
 `settings get secure taku_setup_step`. Physical samples and credential confirmation

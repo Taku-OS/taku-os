@@ -17,23 +17,29 @@ diff --git a/src/com/android/settings/biometrics/face/FaceEnrollEducation.java b
  
      private final CompoundButton.OnCheckedChangeListener mSwitchDiversityListener =
              new CompoundButton.OnCheckedChangeListener() {
-@@ -258,6 +260,15 @@
+@@ -258,6 +260,21 @@
          if (mAccessibilityEnabled) {
              accessibilityButton.callOnClick();
          }
 +        // D.8 already covered positioning. Without TalkBack the setup flow goes straight to D.9.
-+        // Accessibility users keep this page, its accessibility option and the stock layouts.
-+        if (!mAccessibilityEnabled && getPostureGuidanceIntent() == null) {
-+            mTakuUi = TakuFaceUi.attach(this);
-+        }
-+        if (mTakuUi != null) {
++        // TalkBack users keep this page and its accessibility-setup option, in the setup style.
++        if (getPostureGuidanceIntent() == null) mTakuUi = TakuFaceUi.attach(this);
++        if (mTakuUi != null && mAccessibilityEnabled) {
++            mTakuUi.education(getText(R.string.security_settings_face_enroll_education_title),
++                    getText(R.string.security_settings_face_enroll_education_message),
++                    getText(R.string.security_settings_face_enroll_education_message_accessibility),
++                    getText(R.string.security_settings_face_enroll_introduction_accessibility),
++                    getText(R.string.security_settings_face_enroll_education_start),
++                    mSwitchDiversity::isChecked, mSwitchDiversity::performClick,
++                    this::onNextButtonClick, this::onSkipButtonClick);
++        } else if (mTakuUi != null) {
 +            mTakuUi.cover();
 +            if (savedInstanceState == null) onNextButtonClick(null);
 +        }
      }
  
      private void configureA11yDelegate(boolean isAnimating) {
-@@ -370,6 +381,9 @@
+@@ -370,6 +387,9 @@
              intent.setClass(this, FaceEnrollEnrolling.class);
          }
          WizardManagerHelper.copyWizardManagerExtras(getIntent(), intent);
@@ -43,7 +49,7 @@ diff --git a/src/com/android/settings/biometrics/face/FaceEnrollEducation.java b
          if (mResultIntent != null) {
              intent.putExtras(mResultIntent);
          }
-@@ -498,6 +512,18 @@
+@@ -498,6 +518,18 @@
              }
              return;
          }
@@ -62,7 +68,7 @@ diff --git a/src/com/android/settings/biometrics/face/FaceEnrollEducation.java b
          mResultIntent = data;
          boolean hasEnrolledFace = false;
          if (data != null) {
-@@ -517,6 +543,11 @@
+@@ -517,6 +549,11 @@
          }
          mNextLaunched = false;
          super.onActivityResult(requestCode, resultCode, data);

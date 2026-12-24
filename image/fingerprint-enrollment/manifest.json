@@ -2,17 +2,17 @@
   "schema": "taku.fingerprint-enrollment/1",
   "repository": "packages/apps/Settings",
   "revision": "3e01adbaf64049d4a67ee492739eed8257da0565",
-  "patchSha256": "8c366ab6f0ddce67ce967192bb68f7d6b9e6cf4b36826bbd9d3ee4a084ff4c28",
+  "patchSha256": "2cfd0a4629028247df6daf73acd5d9667166469b7c151c28552ba860cda10c5b",
   "files": [
     {
       "path": "src/com/android/settings/biometrics/BiometricEnrollActivity.java",
       "beforeSha256": "de40f3813ab81ea5b401fbff7499e78c9551c122a99af2d641ba80be2d1e0c92",
-      "afterSha256": "a2bd4b4305f10424c3992799a0573083b04632bf19a7f4922be11915cb3e2db7"
+      "afterSha256": "0e94ee5bdd0cc7a29be2d7ebd9e8432841cf725edef4e15098c8a4cd3f301010"
     },
     {
       "path": "src/com/android/settings/biometrics/fingerprint/FingerprintEnrollEnrolling.java",
       "beforeSha256": "1663d4a62bfb5c3fec0e773ccd0999da22a0c42dc7162132a1748325aa537600",
-      "afterSha256": "a3c6a02847a74bd0cedb7ae38c9d21e5e9473dfbd1d523f00598e9d582758029"
+      "afterSha256": "de61ccf0f2fc532455d8c46a60c2b5b810bd3ca29d1a9747cb2c03111a30b29c"
     },
     {
       "path": "src/com/android/settings/biometrics/fingerprint/FingerprintEnrollFindSensor.java",
@@ -32,7 +32,7 @@
     {
       "path": "src/com/android/settings/biometrics/fingerprint/FingerprintErrorDialog.java",
       "beforeSha256": "e5c95f37690cab0094e8a76509e31493949e1a70ad0c501f2e26d56c076f3760",
-      "afterSha256": "c57b2dee02859da1eca44830adc3c5f583ec44f26a168ffbde20c52926370e4f"
+      "afterSha256": "4a3e7ec1e42dc29c05e78f566437cc3a5adf601577bf8c64684fc9a426c19986"
     },
     {
       "path": "src/com/android/settings/biometrics/fingerprint/SetupFingerprintEnrollEnrolling.java",
@@ -69,10 +69,10 @@
     "res/values-zh-rCN/taku_fp.xml": "01d94660ff97e5b425588a8a7067218af0ab812e0ba7b66d075de7a42cea1632",
     "res/values/taku_fp.xml": "1c03aee80c909bc18419081d9f7af61674e4695664b58ed5155f34ad4a240827",
     "src/com/android/settings/biometrics/fingerprint/TakuFingerprintArt.java": "3a120ba6d3de749980e313fc9b72643086ebaf6640f47fd345390726e5fbca25",
-    "src/com/android/settings/biometrics/fingerprint/TakuFingerprintGate.java": "6550537e4202a4bf66afff3a99d9a4ef0a99850a4c80d381e49a455679b552f7",
+    "src/com/android/settings/biometrics/fingerprint/TakuFingerprintGate.java": "24e6f1029e9bd18dc039b0057844ec275d1219edb2e49a3ffbead1c8b0519eb9",
     "src/com/android/settings/biometrics/fingerprint/TakuFingerprintProgress.java": "b64cc7a33aef3552214b606d01087610889cebafd08fe7066ce8bb56e7498317",
-    "src/com/android/settings/biometrics/fingerprint/TakuFingerprintPrompt.java": "8f01241b9f2caa5de8e01d90334bb7c11be815a7a5cbf4fe3283a399c7ac948e",
-    "src/com/android/settings/biometrics/fingerprint/TakuFingerprintUi.java": "8c1dd34280b1742b959eb4b380bc931dde59aaabb7bd349f11b7f86a58444946",
+    "src/com/android/settings/biometrics/fingerprint/TakuFingerprintPrompt.java": "7e0859f0c32b504be419eac0c289cfc34e951c7fb4c4630212d354f2ef36da93",
+    "src/com/android/settings/biometrics/fingerprint/TakuFingerprintUi.java": "51d81a2b63a401c07ad77cd7ba03601133a733589ef3fb2c11850cff3a7bd7d0",
     "src/com/android/settings/biometrics/fingerprint/TakuLayerColors.java": "e93501f88f73593790861ac3478c5df77694e0d8ec913891518f14eb02fa95b0"
   }
 }

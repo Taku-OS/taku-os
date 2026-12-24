@@ -18,4 +18,6 @@
     <string name="taku_pattern_retry">重试</string>
     <string name="taku_pattern_continue">继续</string>
     <string name="taku_pattern_confirm">确认</string>
+    <string name="taku_confirm_pattern_hint">请绘制解锁图案以继续。</string>
+    <string name="taku_pattern_size_option">%1$d 乘 %1$d 网格</string>
 </resources>

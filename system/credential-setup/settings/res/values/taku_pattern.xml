@@ -18,4 +18,6 @@
     <string name="taku_pattern_retry">Try again</string>
     <string name="taku_pattern_continue">Continue</string>
     <string name="taku_pattern_confirm">Confirm</string>
+    <string name="taku_confirm_pattern_hint">Draw your pattern to continue.</string>
+    <string name="taku_pattern_size_option">%1$d by %1$d grid</string>
 </resources>

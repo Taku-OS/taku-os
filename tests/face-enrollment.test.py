@@ -58,7 +58,20 @@ class FaceEnrollmentTest(unittest.TestCase):
                           'android.util.Log', 'getSharedPreferences('):
             self.assertNotIn(forbidden, source)
         self.assertIn('TakuFingerprintGate.enabled(host)', source)
-        self.assertIn('isTouchExplorationEnabled()', source)
+
+    def test_large_fonts_talkback_and_short_screens_keep_the_setup_layout(self):
+        source = (SOURCES / PACKAGE / 'TakuFaceUi.java').read_text()
+        attach = source[source.index('static TakuFaceUi attach('):source.index('TakuFaceUi existing')]
+        # One rule across the setup layers: only split screen and landscape keep the stock page.
+        for gone in ('fontScale', 'isTouchExplorationEnabled', 'screenHeightDp', 'screenWidthDp',
+                     'LAYOUT_DIRECTION'):
+            self.assertNotIn(gone, attach)
+        self.assertIn('isInMultiWindowMode()', attach)
+        self.assertIn('ORIENTATION_PORTRAIT', attach)
+        self.assertIn('new ScrollView(host)', source)
+        self.assertIn('mScale = .5f;', source)
+        self.assertIn('setAccessibilityHeading(true)', source)
+        self.assertIn('TakuFingerprintUi.accessibleButton(mBack)', source)
 
     def test_hooks_keep_native_session_challenge_and_consent_rules(self):
         _, patch, _ = LAYER['load_contract']()
@@ -77,7 +90,10 @@ class FaceEnrollmentTest(unittest.TestCase):
         self.assertNotIn('enroll(', enrolling)
         self.assertIn('cancelEnrollment();', enrolling)
         education = added(patch, 'FaceEnrollEducation.java')
-        self.assertIn('!mAccessibilityEnabled', education)
+        # TalkBack users keep the native accessibility-setup option, drawn in the setup style.
+        self.assertIn('mTakuUi != null && mAccessibilityEnabled', education)
+        self.assertIn('mSwitchDiversity::isChecked, mSwitchDiversity::performClick', education)
+        self.assertIn('getPostureGuidanceIntent() == null', education)
         # Markers are forwarded only to Settings' own activities.
         self.assertIn('getPackageName().equals(intent.getComponent().getPackageName())', education)
 

@@ -49,7 +49,18 @@ class FingerprintEnrollmentTest(unittest.TestCase):
         # Binder. forward() never copies it, so only the introduction can read it.
         begin = gate[gate.index('public static void begin(BiometricEnrollActivity source, Intent intro, int userId, boolean face)'):]
         begin = begin[:begin.index('\n    }\n')]
-        self.assertLess(begin.index('checkSignatures("android", WIZARD)'), begin.index('EXTRA_CONSENT'))
+        self.assertLess(begin.index('if (!verified(source, userId)) return;'), begin.index('EXTRA_CONSENT'))
+        verified = gate[gate.index('private static boolean verified('):]
+        verified = verified[:verified.index('\n    }\n')]
+        for check in ('BiometricEnrollActivity.InternalActivity', 'ACTION_BIOMETRIC_ENROLL',
+                      'getCallingActivity()', 'getLaunchedFromPackage()', 'initialSetup(source)',
+                      'EXTRA_REQUIRE_PARENTAL_CONSENT', 'MATCH_SYSTEM_ONLY', 'checkSignatures("android", WIZARD)'):
+            self.assertIn(check, verified)
+        # A confirm-lock request is styled only for the same verified dispatcher or marker.
+        caller = gate[gate.index('public static boolean setupCaller('):]
+        caller = caller[:caller.index('\n    }\n')]
+        self.assertIn('if (enabled(source)) return true;', caller)
+        self.assertIn('verified((BiometricEnrollActivity) source, UserHandle.myUserId())', caller)
         forward = gate[gate.index('public static void forward('):]
         self.assertNotIn('CONSENT', forward[:forward.index('\n    }\n')])
         text = patch.decode()
@@ -63,6 +74,41 @@ class FingerprintEnrollmentTest(unittest.TestCase):
         self.assertNotIn('removeGatekeeperPasswordHandle', text)
         self.assertIn('+            TakuFingerprintGate.begin(this, intent, mUserId, true /* face */);', text)
         self.assertIn('GatekeeperCredentialNotMatchException expired', text)
+
+    def test_large_fonts_talkback_and_short_screens_keep_the_setup_layout(self):
+        _, patch, files = runpy.run_path(str(ROOT / SCRIPT))['load_contract']()
+        ui = files[JAVA + 'TakuFingerprintUi.java'].decode()
+        supported = ui[ui.index('static boolean supported('):ui.index('static TakuFingerprintUi attach(')]
+        # Same rule as the credential and face layers: wrap and scroll, never hand back the page
+        # for font scale, display size, layout direction or an accessibility service.
+        for gone in ('fontScale', 'isTouchExplorationEnabled', 'screenHeightDp', 'screenWidthDp',
+                     'LAYOUT_DIRECTION'):
+            self.assertNotIn(gone, supported)
+        # Split screen (Settings asks to leave it) and rotation-dependent sensor guidance stay native.
+        for kept in ('TakuFingerprintGate.enabled(host)', 'isInMultiWindowMode()', 'ORIENTATION_PORTRAIT',
+                     'ROTATION_0'):
+            self.assertIn(kept, supported)
+        self.assertIn('new ScrollView(host)', ui)
+        self.assertIn('mHeader = new ScrollView(host)', ui)
+        self.assertIn('mScale = .5f;', ui)
+        self.assertIn('mTitle.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE)', ui)
+        self.assertIn('mCount.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE)', ui)
+        self.assertIn('accessibleButton(mBack)', ui)
+        self.assertIn('public static final class Actions', ui)
+        self.assertIn('new TakuFingerprintUi.Actions(', '\n'.join(
+            p.read_text() for p in (ROOT / 'system/credential-setup/settings/src').rglob('*.java')))
+        self.assertIn('new TakuFingerprintUi.Actions(host, cancel, again)', files[JAVA + 'TakuFingerprintPrompt.java'].decode())
+        text = patch.decode()
+        # Settings announces UDFPS and side-sensor progress itself; the visible count stays silent.
+        self.assertIn('mTakuUi.nativeProgressAnnouncements(mCanAssumeUdfps || mCanAssumeSfps);', text)
+        self.assertIn('+        TakuFingerprintUi.backdrop(this);', text)
+        self.assertIn('TakuFingerprintGate.setupCaller(host)', ui)
+        # Every enrollment error dialog over a setup page keeps Settings' results in the setup style.
+        errors = text[text.index('b/' + JAVA + 'FingerprintErrorDialog.java'):]
+        errors = errors[:errors.index('diff --git')]
+        self.assertIn('wasTimeout ? RESULT_TIMEOUT : RESULT_FINISHED', errors)
+        self.assertIn('security_settings_fingerprint_enroll_dialog_try_again', errors)
+        self.assertIn('if (mTakuStyled) {', errors)
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

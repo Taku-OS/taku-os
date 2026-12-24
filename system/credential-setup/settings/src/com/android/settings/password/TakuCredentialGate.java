@@ -11,7 +11,12 @@ import android.os.Bundle;
 import android.os.Process;
 import android.os.UserHandle;
 import android.os.UserManager;
+import android.os.storage.StorageManager;
 import android.provider.Settings;
+
+import com.android.settings.biometrics.fingerprint.TakuFingerprintGate;
+
+import java.util.Set;
 
 /** Selects the initial-setup presentation only. No credential or authorization crosses this gate. */
 final class TakuCredentialGate {
@@ -22,6 +27,13 @@ final class TakuCredentialGate {
     private static final Binder PRESENTATION = new Binder();
     private static final Binder SECONDARY_PASSWORD = new Binder();
     private static final Binder SECONDARY_PATTERN = new Binder();
+    private static final String CONFIRM_KEY = "com.android.settings.password.TAKU_SETUP_CONFIRM";
+    private static final Binder CONFIRM = new Binder();
+    private static final String PASSWORD_TYPE_KEY = "lockscreen.password_type";
+    // Never the exported ConfirmLock* activities, which other apps can start.
+    private static final Set<String> CONFIRM_TARGETS = Set.of(
+            ConfirmLockPassword.InternalActivity.class.getName(),
+            ConfirmLockPattern.InternalActivity.class.getName());
 
     private TakuCredentialGate() {}
 
@@ -64,26 +76,92 @@ final class TakuCredentialGate {
         return null;
     }
 
-    // Called only by the external setup picker. Untrusted extras cannot opt into this layout.
-    static void mark(Activity host, Intent destination) {
+    // The external setup picker, started for result by the verified platform-signed wizard
+    // during first run, before any secure lock exists.
+    private static boolean trustedPicker(Activity host) {
         if (host == null || host.getClass() != SetupChooseLockGeneric.class
                 || !"com.android.settings.SETUP_LOCK_SCREEN".equals(host.getIntent().getAction())
                 || !ENTRY.equals(host.getCallingActivity())
-                || !WIZARD.equals(host.getLaunchedFromPackage())) return;
+                || !WIZARD.equals(host.getLaunchedFromPackage())) return false;
         PackageManager pm = host.getPackageManager();
         try {
-            if (pm.getPackageUid(WIZARD, PackageManager.MATCH_SYSTEM_ONLY) != host.getLaunchedFromUid()
-                    || pm.checkSignatures("android", WIZARD) != PackageManager.SIGNATURE_MATCH
-                    || !firstRun(host)
-                    || host.getSystemService(KeyguardManager.class).isDeviceSecure()) return;
+            return pm.getPackageUid(WIZARD, PackageManager.MATCH_SYSTEM_ONLY) == host.getLaunchedFromUid()
+                    && pm.checkSignatures("android", WIZARD) == PackageManager.SIGNATURE_MATCH
+                    && firstRun(host)
+                    && !host.getSystemService(KeyguardManager.class).isDeviceSecure();
+        } catch (PackageManager.NameNotFoundException | SecurityException unavailable) {
+            // Stay on the standard picker if the caller cannot be verified.
+            return false;
+        }
+    }
+
+    // Called only by the external setup picker. Untrusted extras cannot opt into this layout.
+    static void mark(Activity host, Intent destination) {
+        try {
+            if (!trustedPicker(host)) return;
             Binder marker = UserHandle.myUserId() == UserHandle.USER_SYSTEM
                     ? PRESENTATION : secondaryMarker(host, destination);
             if (marker == null) return;
             Bundle state = new Bundle();
             state.putBinder(KEY, marker);
             destination.putExtras(state);
-        } catch (PackageManager.NameNotFoundException | SecurityException unavailable) {
+        } catch (SecurityException unavailable) {
             // Stay on the standard picker if the caller cannot be verified.
+        }
+    }
+
+    /**
+     * The picker only forwards to the PIN, password or pattern screen it was asked for. Cover it
+     * with the setup background instead of the stock frame, but only when Settings will forward:
+     * a requested type on a file-encrypted device. Anything else keeps the visible picker.
+     */
+    static boolean trampoline(Activity host) {
+        try {
+            if (!trustedPicker(host)
+                    || host.getIntent().getIntExtra(PASSWORD_TYPE_KEY, -1) == -1
+                    || !StorageManager.isFileEncrypted()) return false;
+            return UserHandle.myUserId() == UserHandle.USER_SYSTEM
+                    || secondaryTarget(host, host.getIntent());
+        } catch (SecurityException unavailable) {
+            return false;
+        }
+    }
+
+    /**
+     * ChooseLockSettingsHelper: an internal confirm-lock request of the verified setup biometric
+     * flow (BiometricEnrollActivity started by the wizard, or a screen carrying its marker).
+     * Only the presentation follows; validation, throttling and the result stay native.
+     */
+    static void markConfirm(Activity source, Intent confirm, boolean external) {
+        if (source == null || external || UserHandle.myUserId() != UserHandle.USER_SYSTEM
+                || confirm.getIntExtra(Intent.EXTRA_USER_ID, UserHandle.USER_NULL)
+                        != UserHandle.myUserId()
+                || confirm.getComponent() == null
+                || !CONFIRM_TARGETS.contains(confirm.getComponent().getClassName())) return;
+        try {
+            if (!TakuFingerprintGate.setupCaller(source)) return;
+        } catch (SecurityException unavailable) {
+            return;
+        }
+        Bundle state = new Bundle();
+        state.putBinder(CONFIRM_KEY, CONFIRM);
+        confirm.putExtras(state);
+    }
+
+    static boolean confirming(Activity host) {
+        if (host == null || host.getLaunchedFromUid() != Process.myUid()
+                || !CONFIRM_TARGETS.contains(host.getClass().getName())
+                || UserHandle.myUserId() != UserHandle.USER_SYSTEM) return false;
+        Intent intent = host.getIntent();
+        Bundle state = intent.getExtras();
+        try {
+            return state != null && state.getBinder(CONFIRM_KEY) == CONFIRM
+                    && intent.getIntExtra(Intent.EXTRA_USER_ID, UserHandle.USER_NULL)
+                            == UserHandle.myUserId()
+                    && firstRun(host)
+                    && host.getSystemService(KeyguardManager.class).isDeviceSecure();
+        } catch (SecurityException unavailable) {
+            return false;
         }
     }
 

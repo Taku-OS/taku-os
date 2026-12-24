@@ -2,12 +2,12 @@
   "schema": "taku.face-enrollment/1",
   "repository": "packages/apps/Settings",
   "revision": "3e01adbaf64049d4a67ee492739eed8257da0565",
-  "patchSha256": "e2ce313fc03588941005747313606f636cd45b7752b6786aea9b4101b2876be0",
+  "patchSha256": "300e1aca92840c2dc61d21eea666fa2eacfa7009ce9e35072e21804ee84edc72",
   "files": [
     {
       "path": "src/com/android/settings/biometrics/face/FaceEnrollEducation.java",
       "beforeSha256": "1d0cd0475f373ffc7f9ed3fd905e5b17e757769f4cab7bafcdb01cd4708d1814",
-      "afterSha256": "bb6bc0be1394f79a8e715269d1e413808305e2a80f9823ab81a4245da6120e7c"
+      "afterSha256": "50c748a60eaa0f2e53e7f186214683f6d4170a835defe32aa8e804b21aec4624"
     },
     {
       "path": "src/com/android/settings/biometrics/face/FaceEnrollEnrolling.java",
@@ -33,6 +33,6 @@
     "res/values-pt-rBR/taku_face.xml": "56020415987e3c9f2206f597f9aae7c5ae981942fe5cf23635a17864ddea3d2a",
     "res/values-zh-rCN/taku_face.xml": "4d45ebdcb79dad2a6d21b84de5580fc000d182e11ed399364d0982c1ce5033e3",
     "res/values/taku_face.xml": "3b984a9d02ba9625a00d7df21a425c53856ab7475093f109dcafadf4217656a5",
-    "src/com/android/settings/biometrics/face/TakuFaceUi.java": "ec017b756dfef146ef3959af86bb709ae643095c80fd0420e759ed9f88acb54f"
+    "src/com/android/settings/biometrics/face/TakuFaceUi.java": "5416c6fb9dc7ee9059adb4a9cb5484b6a638e5e566c1439e91da0cbd066ffa6f"
   }
 }

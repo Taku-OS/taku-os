@@ -14,9 +14,9 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
-import android.view.accessibility.AccessibilityManager;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import com.android.settings.R;
@@ -39,6 +39,8 @@ public final class TakuFaceUi extends FrameLayout {
     private final TextView mPrimary;
     private final TextView mSecondary;
     private final View mBack;
+    private final Page mPage;
+    private final android.widget.Switch mOption;
     private final Portrait mArt;
     private final Runnable mRestoreBody = this::restoreBody;
     private int mBodyText;
@@ -48,14 +50,15 @@ public final class TakuFaceUi extends FrameLayout {
         if (scale == 0) stopScan();
     };
 
-    /** Null keeps the platform layout: no verified setup marker, or an unsupported window. */
+    /**
+     * Null keeps the platform layout: no verified setup marker, split screen (Settings asks to
+     * leave it before enrolling) or landscape (the camera framing is portrait). Font scale,
+     * display size, layout direction and accessibility services use this layout; it scrolls.
+     */
     static TakuFaceUi attach(Activity host) {
         Configuration config = host.getResources().getConfiguration();
         if (!TakuFingerprintGate.enabled(host) || host.isFinishing() || host.isInMultiWindowMode()
-                || config.orientation != Configuration.ORIENTATION_PORTRAIT
-                || config.screenWidthDp < 320 || config.screenHeightDp < 640
-                || config.fontScale > 1.3f
-                || host.getSystemService(AccessibilityManager.class).isTouchExplorationEnabled()) {
+                || config.orientation != Configuration.ORIENTATION_PORTRAIT) {
             return null;
         }
         TakuFaceUi existing = current(host);
@@ -89,12 +92,20 @@ public final class TakuFaceUi extends FrameLayout {
         sky.setScaleType(ImageView.ScaleType.CENTER_CROP);
         sky.setImageResource(R.drawable.taku_fp_sky);
         sky.setForeground(new ColorDrawable(TakuLayerColors.MIST));
+        sky.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         addView(sky, LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT);
+        ScrollView scroll = new ScrollView(host);
+        scroll.setFillViewport(true);
+        scroll.setSaveEnabled(false);
+        addView(scroll, LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT);
+        mPage = new Page(host);
+        scroll.addView(mPage, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         mArt = new Portrait(host);
-        addView(mArt, dp(246), dp(246));
+        mPage.addView(mArt, dp(246), dp(246));
         mBack = new View(host) {
             private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
             @Override protected void onDraw(Canvas c) {
+                if (getLayoutDirection() == LAYOUT_DIRECTION_RTL) c.scale(-1, 1, getWidth() / 2f, 0);
                 c.scale(getWidth() / 44f, getHeight() / 44f);
                 mPaint.setColor(TakuLayerColors.SOLID);
                 mPaint.setStrokeCap(Paint.Cap.ROUND);
@@ -107,23 +118,37 @@ public final class TakuFaceUi extends FrameLayout {
         mBack.setBackground(TakuFingerprintUi.pill(host, TakuLayerColors.SURFACE, 22));
         mBack.setFocusable(true);
         mBack.setOnClickListener(v -> host.onBackPressed());
-        addView(mBack, dp(44), dp(44));
+        TakuFingerprintUi.accessibleButton(mBack);
+        mPage.addView(mBack, dp(44), dp(44));
         mTitle = TakuFingerprintUi.text(host, 32, R.font.taku_fp_space, TakuLayerColors.LABEL_PRIMARY);
         mTitle.setLetterSpacing(-.02f);
         mTitle.setLineHeight(dp(38));
         mTitle.setAccessibilityHeading(true);
+        mTitle.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
         mBody = TakuFingerprintUi.text(host, 16, R.font.taku_fp_regular, TakuLayerColors.LABEL_SECONDARY);
         mBody.setLineHeight(dp(24));
         mBody.setLetterSpacing(-.01f);
         mBody.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
         mNote = TakuFingerprintUi.text(host, 14, R.font.taku_fp_regular, TakuLayerColors.LABEL_SECONDARY);
         mNote.setLineHeight(dp(20));
+        // The native accessibility-setup option of the education page, for TalkBack users.
+        mOption = new android.widget.Switch(host);
+        mOption.setTextSize(16);
+        mOption.setTextColor(TakuLayerColors.LABEL_PRIMARY);
+        mOption.setTypeface(getResources().getFont(R.font.taku_fp_regular));
+        mOption.setMinHeight(dp(56));
+        mOption.setPadding(dp(16), dp(8), dp(16), dp(8));
+        mOption.setBackground(TakuFingerprintUi.pill(host, TakuLayerColors.SURFACE, 24));
+        int[][] states = {{android.R.attr.state_checked}, {}};
+        mOption.setThumbTintList(new android.content.res.ColorStateList(states,
+                new int[] {TakuLayerColors.ON_ACTION_PRIMARY, TakuLayerColors.ON_ACTION_PRIMARY}));
+        mOption.setTrackTintList(new android.content.res.ColorStateList(states,
+                new int[] {TakuLayerColors.ACTION_PRIMARY, TakuLayerColors.BLACK_A16}));
+        mOption.setVisibility(GONE);
         mPrimary = TakuFingerprintUi.button(host, true, 48);
         mSecondary = TakuFingerprintUi.button(host, false, 48);
-        for (View row : new View[] {mTitle, mBody, mNote, mPrimary, mSecondary}) {
-            LayoutParams lp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-            lp.leftMargin = lp.rightMargin = dp(24);
-            addView(row, lp);
+        for (View row : new View[] {mTitle, mBody, mNote, mOption, mPrimary, mSecondary}) {
+            mPage.addView(row, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         }
         cover();
     }
@@ -134,7 +159,9 @@ public final class TakuFaceUi extends FrameLayout {
 
     private void heading(int title, int body) {
         removeCallbacks(mRestoreBody);
-        mTitle.setText(title);
+        mOption.setVisibility(GONE);
+        CharSequence text = getResources().getText(title);
+        if (!text.toString().contentEquals(mTitle.getText())) mTitle.setText(text);
         mBodyText = body;
         mBody.setText(body);
         mHost.setTitle(title);
@@ -160,6 +187,7 @@ public final class TakuFaceUi extends FrameLayout {
         mTitle.setText(null);
         mBody.setText(null);
         mNote.setVisibility(GONE);
+        mOption.setVisibility(GONE);
         mPrimary.setVisibility(GONE);
         mSecondary.setVisibility(GONE);
         mArt.setVisibility(INVISIBLE);
@@ -173,6 +201,41 @@ public final class TakuFaceUi extends FrameLayout {
         mNote.setText(R.string.taku_face_privacy);
         mNote.setVisibility(VISIBLE);
         actions(R.string.taku_face_setup, agree, R.string.taku_face_no_thanks, decline);
+    }
+
+    /**
+     * The native education page for TalkBack users: its accessibility-setup option stays
+     * available and reflects the native switch. Start and skip are the page's own handlers.
+     */
+    void education(CharSequence title, CharSequence strictBody, CharSequence accessibleBody,
+            CharSequence option, CharSequence start, java.util.function.BooleanSupplier checked,
+            Runnable toggle, OnClickListener next, OnClickListener skip) {
+        removeCallbacks(mRestoreBody);
+        mBodyText = 0;
+        mArt.setVisibility(VISIBLE);
+        mArt.show(Portrait.READY, 0);
+        mTitle.setText(title);
+        mHost.setTitle(title);
+        mNote.setVisibility(GONE);
+        mOption.setText(option);
+        mOption.setVisibility(VISIBLE);
+        Runnable sync = () -> {
+            mOption.setChecked(checked.getAsBoolean());
+            mBody.setText(checked.getAsBoolean() ? accessibleBody : strictBody);
+        };
+        mOption.setOnClickListener(v -> {
+            toggle.run();
+            sync.run();
+        });
+        sync.run();
+        mPrimary.setText(start);
+        mPrimary.setOnClickListener(next);
+        mPrimary.setVisibility(VISIBLE);
+        enableContinue(true);
+        mSecondary.setText(R.string.taku_face_later);
+        mSecondary.setOnClickListener(skip);
+        mSecondary.setVisibility(VISIBLE);
+        requestLayout();
     }
 
     void enableContinue(boolean enabled) {
@@ -266,52 +329,122 @@ public final class TakuFaceUi extends FrameLayout {
         super.onDetachedFromWindow();
     }
 
-    private void place(View v, int x, int y) {
-        if (v.getVisibility() != GONE) {
-            v.layout(x, y, x + v.getMeasuredWidth(), y + v.getMeasuredHeight());
-        }
+    private int mViewport;
+
+    @Override protected void onMeasure(int ws, int hs) {
+        mViewport = MeasureSpec.getSize(hs);
+        super.onMeasure(ws, hs);
     }
 
-    @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
-        super.onLayout(changed, l, t, r, b);
-        int w = r - l;
-        int h = b - t;
-        int x = dp(24);
-        int safeTop = 0;
-        int safeBottom = 0;
-        WindowInsets insets = getRootWindowInsets();
-        int[] location = new int[2];
-        getLocationOnScreen(location);
-        if (insets != null) {
-            android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars()
-                    | WindowInsets.Type.displayCutout());
-            safeTop = Math.max(0, bars.top - location[1]);
-            safeBottom = Math.max(0, bars.bottom + h + location[1] - getRootView().getHeight());
+    private static int exact(int n) {
+        return MeasureSpec.makeMeasureSpec(Math.max(0, n), MeasureSpec.EXACTLY);
+    }
+
+    /**
+     * face.json column. The portrait shrinks to half size at most; with less room the column
+     * grows past the window and scrolls, so wrapped text and buttons are never covered.
+     */
+    private final class Page extends FrameLayout {
+        private final int[] mLocation = new int[2];
+        private int mTop;
+        private int mTitleY;
+        private int mArtY;
+        private int mFooterY;
+        private int mPrimaryY;
+        private int mSecondaryY;
+        private float mScale = 1;
+
+        Page(Context context) {
+            super(context);
         }
-        int top = Math.max(safeTop + dp(4), Math.min(h / 15, dp(60)));
-        place(mBack, dp(16), top);
-        place(mTitle, x, top + Math.min(dp(90), h / 10));
-        place(mBody, x, mTitle.getBottom() + dp(12));
-        int contentTop = mBody.getBottom() + dp(16);
-        int bottom = h - Math.max(dp(46), safeBottom + dp(8));
-        int secondaryY = mSecondary.getVisibility() == VISIBLE
-                ? bottom - mSecondary.getMeasuredHeight() : bottom;
-        int primaryY = mPrimary.getVisibility() == VISIBLE
-                ? secondaryY - mPrimary.getMeasuredHeight()
-                        - (mSecondary.getVisibility() == VISIBLE ? dp(8) : 0) : secondaryY;
-        int noteY = mNote.getVisibility() == VISIBLE
-                ? primaryY - mNote.getMeasuredHeight() - dp(16) : primaryY;
-        // face.json centers the 246 dp portrait frame. Shrink it on short screens only.
-        int area = noteY - contentTop;
-        float scale = Math.max(.5f, Math.min(1f, area / (float) mArt.getMeasuredHeight()));
-        mArt.setScaleX(scale);
-        mArt.setScaleY(scale);
-        int cy = Math.max(contentTop + area / 2, Math.min(Math.round(h * .5f),
-                noteY - Math.round(mArt.getMeasuredHeight() * scale / 2)));
-        place(mArt, (w - mArt.getMeasuredWidth()) / 2, cy - mArt.getMeasuredHeight() / 2);
-        place(mNote, x, noteY);
-        place(mPrimary, x, primaryY);
-        place(mSecondary, x, secondaryY);
+
+        private View footer() {
+            return mOption.getVisibility() == VISIBLE ? mOption : mNote;
+        }
+
+        @Override protected void onMeasure(int ws, int hs) {
+            int w = MeasureSpec.getSize(ws);
+            int h = mViewport > 0 ? mViewport : MeasureSpec.getSize(hs);
+            int line = exact(w - dp(48));
+            int free = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
+            mBack.measure(exact(dp(44)), exact(dp(44)));
+            mArt.measure(exact(dp(246)), exact(dp(246)));
+            for (View row : new View[] {mTitle, mBody, mNote, mOption, mPrimary, mSecondary}) {
+                row.measure(line, free);
+            }
+            int safeTop = 0;
+            int safeBottom = 0;
+            WindowInsets insets = getRootWindowInsets();
+            TakuFaceUi.this.getLocationOnScreen(mLocation);
+            if (insets != null) {
+                android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars()
+                        | WindowInsets.Type.displayCutout());
+                safeTop = Math.max(0, bars.top - mLocation[1]);
+                safeBottom = Math.max(0, bars.bottom + h + mLocation[1] - getRootView().getHeight());
+            }
+            int bottomGap = Math.max(dp(46), safeBottom + dp(8));
+            mTop = Math.max(safeTop + dp(4), Math.min(h / 15, dp(60)));
+            mTitleY = mTop + Math.min(dp(90), h / 10);
+            int contentTop = mTitleY + mTitle.getMeasuredHeight() + dp(12)
+                    + mBody.getMeasuredHeight() + dp(16);
+            View footer = footer();
+            boolean primary = mPrimary.getVisibility() == VISIBLE;
+            boolean secondary = mSecondary.getVisibility() == VISIBLE;
+            boolean hasFooter = footer.getVisibility() == VISIBLE;
+            int bottom = h - bottomGap;
+            mSecondaryY = secondary ? bottom - mSecondary.getMeasuredHeight() : bottom;
+            mPrimaryY = primary ? mSecondaryY - mPrimary.getMeasuredHeight()
+                    - (secondary ? dp(8) : 0) : mSecondaryY;
+            mFooterY = hasFooter ? mPrimaryY - footer.getMeasuredHeight() - dp(16) : mPrimaryY;
+            int art = mArt.getMeasuredHeight();
+            int area = mFooterY - contentTop;
+            int height = h;
+            if (area >= art / 2) {
+                mScale = Math.min(1f, area / (float) art);
+                int cy = Math.max(contentTop + area / 2, Math.min(Math.round(h * .5f),
+                        mFooterY - Math.round(art * mScale / 2)));
+                mArtY = cy - art / 2;
+            } else {
+                // Large text on a short window: stack at half size and scroll.
+                mScale = .5f;
+                mArtY = contentTop - art / 4;
+                int y = contentTop + art / 2 + dp(16);
+                if (hasFooter) {
+                    mFooterY = y;
+                    y += footer.getMeasuredHeight() + dp(16);
+                }
+                if (primary) {
+                    mPrimaryY = y;
+                    y += mPrimary.getMeasuredHeight() + dp(8);
+                }
+                if (secondary) {
+                    mSecondaryY = y;
+                    y += mSecondary.getMeasuredHeight() + dp(8);
+                }
+                height = Math.max(h, y - dp(8) + bottomGap);
+            }
+            setMeasuredDimension(w, height);
+        }
+
+        private void place(View v, int start, int y) {
+            if (v.getVisibility() == GONE) return;
+            int w = v.getMeasuredWidth();
+            int x = getLayoutDirection() == LAYOUT_DIRECTION_RTL ? getWidth() - start - w : start;
+            v.layout(x, y, x + w, y + v.getMeasuredHeight());
+        }
+
+        @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            int x = dp(24);
+            place(mBack, dp(16), mTop);
+            place(mTitle, x, mTitleY);
+            place(mBody, x, mTitleY + mTitle.getMeasuredHeight() + dp(12));
+            mArt.setScaleX(mScale);
+            mArt.setScaleY(mScale);
+            place(mArt, (getWidth() - mArt.getMeasuredWidth()) / 2, mArtY);
+            place(footer(), x, mFooterY);
+            place(mPrimary, x, mPrimaryY);
+            place(mSecondary, x, mSecondaryY);
+        }
     }
 
     /**

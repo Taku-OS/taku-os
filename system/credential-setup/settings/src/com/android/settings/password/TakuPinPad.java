@@ -3,6 +3,7 @@ package com.android.settings.password;
 
 import android.animation.ValueAnimator;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.provider.Settings;
@@ -24,24 +25,39 @@ final class TakuPinPad extends FrameLayout {
     private static final int INK = TakuLayerColors.LABEL_PRIMARY;
     private final TakuCredentialUi mUi;
     private final EditText mEntry;
-    private final View mRules;
+    private final TextView mRules;
     private final View[] mKeys = new View[12];
     private final Dots mDots;
     private boolean mCanInput;
 
-    TakuPinPad(TakuCredentialUi ui, EditText entry, View rules) {
+    TakuPinPad(TakuCredentialUi ui, EditText entry, TextView rules, CharSequence field) {
         super(ui.getContext());
         mUi = ui;
         mEntry = entry;
+        // A number pad keeps its 1-2-3 order and its dots in every language, as the keyguard does.
+        setLayoutDirection(LAYOUT_DIRECTION_LTR);
+        mDots = new Dots();
+        mDots.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        addView(mDots);
+        // The native editor lies over the dots and draws nothing. Accessibility services focus the
+        // real password field: it announces its own length and changes and applies the speak
+        // passwords setting, exactly like the platform PIN entry. Only its length is read here.
         mEntry.setShowSoftInputOnFocus(false);
-        mEntry.setAlpha(0f);
         mEntry.setCursorVisible(false);
         mEntry.setLongClickable(false);
-        mEntry.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        // Taps on the dots never place a cursor or start a selection; keys are the input.
+        mEntry.setOnTouchListener((view, event) -> true);
+        mEntry.setBackground(null);
+        mEntry.setTextColor(Color.TRANSPARENT);
+        mEntry.setHintTextColor(Color.TRANSPARENT);
+        mEntry.setHighlightColor(Color.TRANSPARENT);
+        mEntry.setContentDescription(field);
+        mEntry.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
         addView(entry);
-        mDots = new Dots();
-        addView(mDots);
         mRules = rules;
+        // Policy text follows the reading direction of the language, unlike the keys.
+        rules.setLayoutDirection(LAYOUT_DIRECTION_LOCALE);
+        rules.setTextDirection(TEXT_DIRECTION_LOCALE);
         addView(rules);
         for (int digit = 0; digit <= 9; ++digit) {
             TextView key = ui.text(Integer.toString(digit), 24, INK, Gravity.CENTER);
@@ -57,6 +73,7 @@ final class TakuPinPad extends FrameLayout {
         mKeys[index] = key;
         key.setFocusable(true);
         key.setFilterTouchesWhenObscured(true);
+        TakuCredentialUi.button(key);
         key.setOnClickListener(v -> {
             if (!mCanInput || !isAttachedToWindow() || !hasWindowFocus()) return;
             v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
@@ -96,18 +113,29 @@ final class TakuPinPad extends FrameLayout {
 
     @Override protected void onMeasure(int widthSpec, int heightSpec) {
         int w = MeasureSpec.getSize(widthSpec);
-        int h = MeasureSpec.getSize(heightSpec);
-        setMeasuredDimension(w, h);
-        int dots = mUi.dp(52);
-        int top = Math.min(mUi.dp(110), Math.max(mUi.dp(88), h - mUi.dp(324)));
+        // Without a height the pad reports its smallest usable size: the page then scrolls.
+        boolean free = MeasureSpec.getMode(heightSpec) == MeasureSpec.UNSPECIFIED;
         int gap = mUi.dp(12);
-        int keyW = Math.min(mUi.dp(100), (w - 2 * mUi.dp(24) - 2 * gap) / 3);
-        int keyH = Math.min(mUi.dp(72), Math.max(0, h - top - 3 * gap) / 4);
+        int dots = mUi.dp(52);
+        mRules.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), FREE);
+        mKeys[0].measure(FREE, FREE);
+        int keyMin = Math.max(mUi.dp(56), mKeys[0].getMeasuredHeight() + mUi.dp(16));
+        int rules = Math.max(mUi.dp(36), mRules.getMeasuredHeight());
+        int h = free ? 0 : MeasureSpec.getSize(heightSpec);
+        // Figma 10.x: the keys start 88 to 110 dp below the dots row.
+        int top = free ? dots + rules : Math.max(dots + rules,
+                Math.min(mUi.dp(110), Math.max(mUi.dp(88), h - mUi.dp(324))));
+        int keyH = free ? keyMin : TakuCredentialLayout.keyHeight((h - top - 3 * gap) / 4,
+                Math.max(mUi.dp(72), keyMin), keyMin);
+        int keyW = Math.max(mUi.dp(48), Math.min(mUi.dp(100), (w - 2 * mUi.dp(24) - 2 * gap) / 3));
+        setMeasuredDimension(w, free ? top + 4 * keyH + 3 * gap : Math.max(h, top + 4 * keyH + 3 * gap));
         measureAt(mDots, w, dots);
-        measureAt(mEntry, 1, 1);
+        measureAt(mEntry, Math.max(1, w - 2 * mUi.dp(24)), dots);
         measureAt(mRules, w, top - dots);
         for (View key : mKeys) if (key != null) measureAt(key, keyW, keyH);
     }
+
+    private static final int FREE = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
 
     private static void measureAt(View child, int w, int h) {
         child.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
@@ -118,7 +146,8 @@ final class TakuPinPad extends FrameLayout {
         int w = getWidth();
         int dots = mDots.getMeasuredHeight();
         int top = dots + mRules.getMeasuredHeight();
-        mEntry.layout(w / 2, 0, w / 2 + 1, 1);
+        int field = mEntry.getMeasuredWidth();
+        mEntry.layout((w - field) / 2, 0, (w + field) / 2, dots);
         mDots.layout(0, 0, w, dots);
         mRules.layout(0, dots, w, top);
         int gap = mUi.dp(12);

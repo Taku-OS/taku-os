@@ -22,9 +22,12 @@ enrollment there, so the layer stays dormant.
 | D.11 | An enrollment error ends the native session and shows D.11 instead of the stock dialog. Try again finishes enrolling with a retry flag; Education starts a new session with the same token. Do it later is the native skip. |
 
 The stock screens stay whenever the gate fails or a rule needs them: no verified marker, no
-handle (confirm lock runs first), parental consent, a keyguard policy that disables face, the
-enrollment cap, posture guidance, split screen, landscape, large fonts, small windows or touch
-exploration. Accessibility users therefore keep Education and its accessibility option. A token
+handle (the confirm-lock screen, styled by the credential layer, runs first), parental consent,
+a keyguard policy that disables face, the enrollment cap, posture guidance, split screen or
+landscape (the camera framing is portrait). Large fonts, small windows, right-to-left languages
+and TalkBack keep these screens; the column scrolls once the portrait would shrink below half
+size. With TalkBack, Education stays on screen in the setup style with Settings' own
+accessibility-setup switch (same text, same native toggle) and its Start and skip handlers. A token
 request that fails clears the handle and recreates the introduction, which then confirms the lock.
 If the device also has an unusable fingerprint sensor, the wizard opens `FACE_ENROLL` with the
 handle; that route keeps the stock screens and the wizard revokes the handle when leaving 11.
