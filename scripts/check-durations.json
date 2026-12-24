@@ -48,6 +48,7 @@
  "python3 -B tests/go2-recording.test.py": 0.3,
  "python3 -B tests/go2-simulator.test.py": 3.5,
  "python3 -B tests/lineage-emulator.test.py": 0.2,
+ "python3 -B tests/recovery-branding.test.py": 23.1,
  "python3 -B tests/soong-deps.test.py": 2.8,
  "python3 scripts/check_structure.py": 0.7,
  "python3 scripts/validate_capability_inventory.py": 0.1,

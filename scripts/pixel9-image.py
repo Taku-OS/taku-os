@@ -35,6 +35,7 @@ PER_RUN_OUTPUTS = (
     'credential-setup-integration.json',
     'seedvault-setup-integration.json',
     'emergency-dialer-integration.json',
+    'recovery-branding-integration.json',
 )
 RUN_EVIDENCE = (
     'build.log', 'status.json', 'run-input.json', 'resolved-manifest.xml',

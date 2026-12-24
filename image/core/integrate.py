@@ -27,6 +27,7 @@ PATCHES = (
     'apply-credential-setup.py',
     'apply-seedvault-setup.py',
     'apply-emergency-dialer.py',
+    'apply-recovery-branding.py',
 )
 
 

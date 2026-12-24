@@ -88,6 +88,9 @@ def verify(old_root, new_root, source_root, results):
     emergency = 'image/emergency-dialer/manifest.json'
     if emergency in previous and previous[emergency] != current.get(emergency):
         raise ValueError('Changed TeleService emergency dialer integration requires a cold build')
+    recovery = 'image/recovery/manifest.json'
+    if recovery in previous and previous[recovery] != current.get(recovery):
+        raise ValueError('Changed recovery branding integration requires a cold build')
     for name in ['resolved-manifest.xml', 'resolved-kernel-manifest.xml', 'kernel-artifacts.json']:
         if not (results / name).is_file():
             raise ValueError('Missing source/kernel checkpoint: ' + name)

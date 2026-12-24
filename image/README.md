@@ -110,6 +110,48 @@ Commit the generator and archive together. Lineage's genrule copies by path and 
 automatically invalidate mismatched ZIPs in the genrule and prebuilt module before compilation.
 The artifact verifier still checks that the installed ZIP matches the sealed input byte for byte.
 
+### Recovery branding
+
+[apply-recovery-branding.py](apply-recovery-branding.py) (in `core/integrate.py`) restyles the pinned
+`bootable/recovery` (LineageOS `c0d862b4`) for Taku. Recovery and fastbootd run from the same binary, so both change.
+Install, OTA signature verification, wipe, menu actions, key handling and the OTA trust store
+(`otacerts.zip`, checked by `sign-release.py`) stay as they are.
+
+| Lineage branding | Taku replacement |
+|---|---|
+| `logo_image`, `logo_image_switch`, `fastbootd` (Lineage mark, purple or orange pill, "RECOVERY"/"FASTBOOTD") | Taku's open eyes over "Taku Recovery", or over a Recovery / Fastboot switch with the active half selected |
+| `loop00000`–`loop00029` (teal Lineage mark) | Open eyes in a dot ring; a brand-orange dot orbits once a second and the eyes follow it |
+| `icon_error` (broken Android robot, used for errors and "No command") | Closed eyes in a still, red dot ring |
+| `ic_back`, `ic_back_sel` (purple circle) | Taku chevron on a control circle, brand-orange when selected |
+| `progress_*`, `stage_*` | Rounded track with a brand-orange fill; neutral stage dots |
+| Purple/pink (recovery) and orange/yellow (fastbootd) `SetColor()` palette, black background | One palette from the dark design tokens over Taku's `#0C0C0E` background; `#FF5A1F` only marks the selected item |
+| Title line `Version <ro.lineage.build.version> (date)` | `<ro.taku.product.name> <ro.taku.product.version> (date)`, e.g. `TakuOS 1.4.4 (20261224)` |
+
+The menu text, the localized "Installing system update"/"Erasing"/"Error!"/"No command" images and the bitmap
+fonts carry no Lineage branding and are kept. The text images are tinted with `labels.primary`.
+Missing images are tolerated, as upstream: minui draws nothing for an image it cannot load. Every image keeps
+its upstream name, and the 30 progress frames keep their count, so the animation loader has nothing to abort on.
+
+`image/recovery/` holds `recovery.patch`, `manifest.json` (upstream and Taku SHA-256 for the 3 sources and 200
+images), the images in `res/`, and their generator. The script refuses a different pin, local edits and partial
+integration. It is idempotent, and `--verify-only` never writes. A changed manifest needs a cold build (`check-incremental.py`).
+To change the look:
+
+```sh
+python3 image/recovery/generate.py              # standard library only; --check compares the pixels
+/tmp/venv/bin/python image/recovery/labels.py   # only after changing a label (needs Pillow)
+python3 image/recovery/update-patch.py <pinned bootable/recovery> <edited copy>   # after editing the sources
+python3 -B tests/recovery-branding.test.py
+```
+
+`tests/recovery-branding.test.py` applies the real patch to the pinned sources in `tests/fixtures/recovery-branding`.
+It checks the palette against `system/design-system/tokens`, checks for remaining Lineage text, and re-renders every image.
+On a device or emulator, check `adb reboot recovery` (main menu, logo, title, battery, back button);
+Apply update → Apply from ADB, then `adb sideload <ota.zip>` with a real signed OTA (progress
+screen, install succeeds). Also check Factory reset → Format data/factory reset (confirmation, erasing screen),
+an unsigned package (signature error, red error icon and log text), Advanced → Enter fastboot (fastbootd logo),
+and a non-English locale with `Run locale test`.
+
 Default navigation is gesture navigation (the single horizontal gesture bar in Figma 1-6): `taku-core.mk` sets `ro.boot.vendor.overlay.theme=com.android.internal.systemui.navbar.gestural`. OverlayManager enables it at boot only when the navigation-bar category has no enabled overlay. Fresh flashes and OTA devices without a manually selected mode therefore switch; three-button navigation selected in Settings is preserved. Development devices that previously selected three buttons can switch with `adb shell cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural`. [verify-artifacts.py](verify-artifacts.py) requires gesture navigation in product properties and both `NavigationBarModeGesturalOverlay` and `TakuGestureOverlay` in the image. This proves artifact contents only; actual navigation mode still needs device verification with the next complete build.
 
 Assistant gestures: double-tap the system navigation handle to open Taku's text composer and focus the keyboard; long-press for temporary voice, release to send, slide to Cancel and release to cancel, or slide to Keep talking and release to continue the same recording. Patches in [launcher/](launcher/) for pinned Launcher3 `818f72b7` replace the `NavHandleLongPressInputConsumer` ContextualSearch branch only when Taku is the default assistant. Directional movement beyond slop, multiple pointers, lock screen, default-assistant changes, and consumer changes cancel it. If long press is not recognized, input continues to the original navigation consumer. Double-tap remains passive observation and does not consume navigation events.

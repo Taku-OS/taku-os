@@ -126,6 +126,9 @@ class Checkpoint(unittest.TestCase):
     def test_emergency_dialer_requires_cold_build_on_change_or_removal(self):
         self.check_settings_layer('emergency-dialer', 'TeleService emergency dialer')
 
+    def test_recovery_branding_requires_cold_build_on_change_or_removal(self):
+        self.check_settings_layer('recovery', 'recovery branding')
+
     def check_settings_layer(self, layer, label):
         name = f'image/{layer}/manifest.json'
         self.record(self.new, name, b'first integration')
