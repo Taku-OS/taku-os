@@ -67,15 +67,21 @@ final class NotebookCatalog {
     }
 
     void requireOriginals(File directory) throws IOException {
+        byte[] buffer = new byte[64 * 1024];
         try (Cursor rows = database.rawQuery(
-                "SELECT id,size_bytes FROM entries WHERE mime_type LIKE 'image/%' OR kind='screenshot'", null)) {
+                "SELECT id,size_bytes,sha256 FROM entries WHERE mime_type LIKE 'image/%' OR kind='screenshot'", null)) {
             while (rows.moveToNext()) {
                 String id = rows.getString(0);
                 long bytes = rows.getLong(1);
                 if (!NotebookStore.validId(id)) throw new IOException("NOTEBOOK_INVALID_IMAGE_ID");
                 File original = new File(new File(directory, id), "original");
-                if (!original.isFile() || bytes <= 0 || original.length() != bytes)
+                if (!original.isFile() || bytes <= 0 || original.length() != bytes
+                        || !NotebookStore.matchesDigest(original, rows.getString(2), buffer)) {
+                    // Only this unpublished copy may be discarded. A retry otherwise
+                    // reuses a corrupt file when the repaired source has the same size.
+                    if (original.isFile()) java.nio.file.Files.delete(original.toPath());
                     throw new IOException("NOTEBOOK_ORIGINAL_INCOMPLETE");
+                }
             }
         }
     }

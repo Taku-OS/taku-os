@@ -51,21 +51,26 @@ def main():
     shell("am force-stop org.agentos.notebook")
     original = "/data/local/tmp/transfer-test.png"
     size = shell(f"screencap -p {original}; stat -c %s {original}")
+    digest = shell(f"sha256sum {original}").split()[0]
     sql = ("INSERT INTO entries(id,title,source_package,source_label,captured_at,sha256,mime_type,"
            "size_bytes,summary,list_id,description,saved_at) VALUES "
-           f"('{IMAGE}','Screen','','Screenshot',1,'{IMAGE}','image/png',{size},'','inbox','',1)")
+           f"('{IMAGE}','Screen','','Screenshot',1,'{digest}','image/png',{size},'','inbox','',1)")
     shell(f"cd {SOURCE}; sqlite3 catalog.db " + shlex.quote(sql))
     install("system/notebook/out/transfer/TakuNotebookTransfer.apk")
     install("system/memory/out/TakuMemory.apk")
-    for length in [120, size]:
+    for length, corrupt in [(120, False), (size, True), (size, False)]:
         assert wait()["error"] == "NOTEBOOK_ORIGINAL_INCOMPLETE"
         assert not call("list")["ok"]
         shell(f"cd {SOURCE}; mkdir -p {IMAGE}; cp {original} {IMAGE}/original; "
               f"truncate -s {length} {IMAGE}/original; chown -R $(stat -c %u catalog.db) {IMAGE}; "
               f"restorecon -RF {IMAGE}")
-        if length == 120:
+        if corrupt:
+            shell(f"cd {SOURCE}; printf X | dd of={IMAGE}/original bs=1 conv=notrunc 2>/dev/null")
+            assert shell(f"stat -c %s {SOURCE}/{IMAGE}/original") == size
+            assert shell(f"sha256sum {SOURCE}/{IMAGE}/original").split()[0] != digest
+        if length == 120 or corrupt:
             call("retryTransfer")
-    print("PASS missing and truncated originals block acknowledgement")
+    print("PASS missing, truncated and same-size corrupt originals block acknowledgement")
     # Simulate process death just after rename, with an unreadable pending SQLite copy.
     shell(f"am force-stop org.agentos.memory; cd {DEST}; mv notebook-transfer notebook; "
           "echo broken > notebook/catalog.db")
@@ -83,6 +88,7 @@ def main():
     rows = {entry["id"]: entry for entry in call("list")["result"]["items"]}
     assert rows[note["id"]]["summary"] == "Text survives" and rows[IMAGE]["hasImage"]
     assert shell(f"stat -c %s {DEST}/notebook/{IMAGE}/original") == size
+    assert shell(f"sha256sum {DEST}/notebook/{IMAGE}/original").split()[0] == digest
     shell(f"rm {original}; am force-stop org.agentos.memory")
     assert wait()["state"] == "complete" and len(call("list")["result"]["items"]) == 2
     print("PASS concurrent reads, interrupted installation, mixed library and restart")
