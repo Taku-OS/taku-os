@@ -282,7 +282,7 @@ class TakuNetguardTests(unittest.TestCase):
             for port in (3425, 3427, 3430):
                 self.assertIn(f'{tool} -w 2 -I OUTPUT -o lo -p tcp --sport {port} -j oem_taku_magpie_srv', lines)
             self.assertIn(f'{tool} -w 2 -A oem_taku_broker_srv -m owner --uid-owner 1000 -j RETURN', lines)
-            for port in (3426, 3428):
+            for port in (3426, 3428, 3429, 3431):
                 self.assertIn(f'{tool} -w 2 -I OUTPUT -o lo -p tcp --sport {port} -j oem_taku_broker_srv', lines)
 
     def test_mcp_bridge_and_worker_relay_ports_admit_only_their_callers(self):
@@ -304,11 +304,12 @@ class TakuNetguardTests(unittest.TestCase):
 
                     self.assertEqual(admitted(f'--dport {mcp}'), {0, 1000, host} if installed else {0, 1000})
                     self.assertEqual(admitted(f'--dport {relay}'), {0, 1000})
-                    # The runtime host gets the phone tools and no other Taku loopback service.
+                    self.assertEqual(admitted('--dport 3431'), {0, 1000, host} if installed else {0, 1000})
+                    # Neither the Magpie listeners nor the worker relay are exposed.
                     for port in (3425, 3426, 3427, 3430):
                         self.assertNotIn(host, admitted(f'--dport {port}'))
-                    # Only the broker may answer on either port, the runtime host included.
-                    for port in (relay, mcp):
+                    # Only the broker may answer on these ports, the runtime host included.
+                    for port in (relay, mcp, 3431):
                         self.assertEqual(admitted(f'--sport {port}'), {0, 1000})
 
     def assert_app_access(self, lines, mcp_uids, agent_web_uids, flclash_port_uids):

@@ -23,7 +23,7 @@ final class PhoneNativeTools {
     .put("fields",new JSONObject().put("type","array").put("minItems",1).put("maxItems",8).put("items",field))
     .put("confirmLabel",string(40))
     .put("returnTo",new JSONObject().put("type","string").put("maxLength",300))));
-  tools.put(tool("prepare_foreground_draft","Only when the user explicitly requested an unsent reply draft: set text in the already open original conversation on display 0. Exact foreground package and visible conversation title must match; an existing different draft is preserved. This does not navigate, click Send, press Enter, invoke an IME action, or send a message. Report success only when draftPrepared is true and sent is false. If the conversation cannot be verified, ask the user to open it; do not work around the check.",new JSONObject()
+  tools.put(tool("prepare_foreground_draft","Only when the user explicitly requested an unsent reply draft: set text in the already open original conversation on display 0. Exact foreground package and visible conversation title must match; an existing different draft is preserved. This does not navigate, click Send, press Enter, invoke an IME action, or send a message. Report success only when draftPrepared is true and sent is false. If the conversation cannot be verified, ask the user to open it; do not work around the check. Only for an unsent chat reply: never use it to search or to type into any other screen of an app; for that use request_apps, open_app and type_text on the background screen.",new JSONObject()
     .put("packageName",string(200)).put("conversationTitle",string(160)).put("text",string(4000))));
   tools.put(tool("video_provider_status","Read cloud video provider configuration status without accessing API keys.",new JSONObject()));
   JSONObject understandVideo=tool("understand_video","Analyze a public TikTok, YouTube, Instagram, X or Facebook video using Supadata or configured Gemini for YouTube. Availability and supported duration depend on the provider. If status is pending, wait retryAfterMs and repeat the same call in this conversation to check the existing Supadata job. Never saves local gallery files. Use transcript for speech and extract/auto for visual and audio questions.",new JSONObject()
@@ -232,6 +232,7 @@ final class PhoneNativeTools {
   tools.put(FoodDeliveryBridge.definition());
   tools.put(MatterBridge.definition());
   tools.put(ProactiveEvents.definition());
+  tools.put(FeedAgent.definition());
   tools.put(tool("content_wellbeing","Daily app usage reminders for the current Android user. Call set_budget or clear_budget once per change. Each has built-in native approval even in full mode. Never call confirm_action before or after either. Success means the change is already applied. Stop on denial. Resolve packageName with apps. set_budget requires dailyLimitMinutes. Taku reminds once a day at the cumulative foreground limit on the unlocked main screen, even after chat closes. Never blocks the app. evaluate reads progress. Blocking app access pauses monitoring and allows only clear_budget. See taku-open-access.",
     new JSONObject().put("action",new JSONObject().put("type","string").put("enum",new JSONArray().put("set_budget").put("clear_budget").put("evaluate")))
     .put("packageName",string(120)).put("dailyLimitMinutes",new JSONObject().put("type","integer").put("minimum",1).put("maximum",1440))
@@ -516,6 +517,12 @@ final class PhoneNativeTools {
   if(name.equals("memory_get"))return text(MemoryBridge.provider("get",new JSONObject()
       .put("id",args.getString("id")).put("view",args.optString("view","current"))).toString());
   if(name.equals("matter"))return text(MatterBridge.control(new JSONObject(args.toString()).put("threadId",p.getString("threadId"))).toString());
+  if(name.equals("feed")){
+   FeedAgent agent=FeedAgent.shared();
+   if(agent==null)return failure("FEED_UNAVAILABLE: automatic reminders are not running");
+   try{return text(agent.tool(p.getString("threadId"),args).toString());}
+   catch(SecurityException|IOException|IllegalStateException refused){return failure(refused.getMessage()==null?"FEED_REQUEST_REJECTED":refused.getMessage());}
+  }
   if(name.equals("events")){
    try{return text(ProactiveEvents.shared().tool(p.getString("threadId"),args).toString());}
    catch(IllegalArgumentException|IllegalStateException|SecurityException|IOException refused){return failure(refused.getMessage()==null?"EVENT_REQUEST_REJECTED":refused.getMessage());}
@@ -524,7 +531,12 @@ final class PhoneNativeTools {
   if(name.equals("prepare_foreground_draft")){
    if (booking != null) throw new IOException("BOOKING_UNSAFE_INPUT");
    PhoneTextInput.AUTOMATION_LOCK.lockInterruptibly();
-   try {String pkg=args.getString("packageName");WorkspacePolicy.requireAppAllowed(pkg);DiningPollInput.requireAutomationAvailable();if(Thread.currentThread().isInterrupted())throw new InterruptedException();PhoneGestures.requireIdle();return text(PhoneDraftHandoff.prepare(pkg,args.getString("conversationTitle"),args.getString("text")).toString());}
+   try {String pkg=args.getString("packageName");WorkspacePolicy.requireAppAllowed(pkg);DiningPollInput.requireAutomationAvailable();if(Thread.currentThread().isInterrupted())throw new InterruptedException();PhoneGestures.requireIdle();try{return text(PhoneDraftHandoff.prepare(pkg,args.getString("conversationTitle"),args.getString("text")).toString());}
+    catch(IOException limit){
+     // A screen too large to check is not a conversation to open again: say what it is and where typing goes instead.
+     if(!"FOREGROUND_UI_TREE_LIMIT".equals(limit.getMessage()))throw limit;
+     return failure("FOREGROUND_UI_TREE_LIMIT: the foreground window has more than "+PhoneDraftHandoff.NODE_LIMIT+" accessibility nodes, so its conversation could not be checked. This tool only fills an unsent chat reply; do not ask the user to reopen the app. To search or type in an app, use request_apps, open_app and type_text on the background screen.");
+    }}
    finally {PhoneTextInput.AUTOMATION_LOCK.unlock();}
   }
   if(name.equals("video_provider_status"))return text(VideoUnderstandClient.configStatus().toString());

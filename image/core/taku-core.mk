@@ -31,8 +31,8 @@ _taku_core_packages := \
     TakuSetupWizard \
     TakuSurfaces \
     TakuArrival \
+    TakuNotebook \
     TakuSurf \
-    TakuSurfBrowserOverlay \
     TakuVault \
     TakuActionRecorder \
     TakuMemory \

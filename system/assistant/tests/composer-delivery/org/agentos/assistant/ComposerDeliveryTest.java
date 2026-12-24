@@ -20,6 +20,7 @@ public final class ComposerDeliveryTest {
             testMoveLeavesFromTheNamedDraft(files);
             testScreenshotStagedOutsideComposerLock(files);
             for (boolean granted : new boolean[]{false, true}) testSwitchTurnedOffWhileScreenshotStaged(files, granted);
+            testReceiptKeepsFailureBeforeTurn(files);
         } finally {
             try (var paths = Files.walk(files)) {
                 for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
@@ -219,6 +220,61 @@ public final class ComposerDeliveryTest {
             check(!options.getBoolean("includeScreenshot") && !options.has("invocationScreenshot") && !Files.exists(target),
                     "a screenshot only the switch asked for is not sent once the switch is off");
         }
+    }
+
+    /** A task that failed before any turn started stays failed in its request's receipt after its card is closed. */
+    private static void testReceiptKeepsFailureBeforeTurn(Path files) throws Exception {
+        Context context = new Context(files.toFile());
+        SharedPreferences prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE);
+        check(prefs.edit().putString("modelConnectionMode", "magpie").putBoolean("includeScreenshot", false).commit(), "select the Magpie connection");
+        String thread = UUID.randomUUID().toString(), requestId = UUID.randomUUID().toString(), prompt = "Check the screen";
+        String revision = ComposerState.write(prefs, thread, "", prompt).getString("revision");
+        NativeClient.transport = request -> {
+            if ("state".equals(request.getString("op"))) return new JSONObject().put("ready", true).put("activeTurnId", "");
+            return switch (request.getString("method")) {
+                case "model/list" -> new JSONObject().put("data", new JSONArray().put(new JSONObject().put("model", "group/current")));
+                case "thread/read" -> new JSONObject().put("thread", new JSONObject().put("id", thread));
+                default -> throw new AssertionError(request);
+            };
+        };
+        JSONObject submission = new JSONObject().put("action", "sendMessage").put("threadId", thread)
+                .put("requestId", requestId).put("revision", revision).put("attachmentIds", new JSONArray());
+        JSONObject sent = ComposerDelivery.call(context, AgentGatewayProtocol.COMPOSER_SUBMIT, submission, true);
+        String taskId = sent.getString("taskId");
+        check("queued".equals(sent.getString("state")) && !sent.has("taskFailure"), "the message is queued");
+
+        Path task = Files.createDirectories(TaskRuntime.TASKS.toPath().resolve(taskId));
+        Files.writeString(task.resolve("request.json"), new JSONObject().put("id", taskId).put("conversationId", thread)
+                .put("prompt", prompt).put("composerRequestId", requestId).toString());
+        Files.writeString(task.resolve("ready"), "1");
+        JSONObject request = new JSONObject().put("threadId", thread).put("requestId", requestId);
+        try {
+            writeState(task, "running", "Working", null);
+            check(!ComposerDelivery.call(context, AgentGatewayProtocol.COMPOSER_RECEIPT, request).has("taskFailure"), "a running task has not failed");
+            writeState(task, "failed", "Not installed.", "RUNTIME_NOT_INSTALLED");
+            ComposerDelivery.dismissTask(context, new JSONObject().put("threadId", thread).put("taskId", taskId));
+            check(TaskPointers.shown(prefs, thread).isEmpty(), "the conversation no longer shows the task");
+            JSONObject expected = new JSONObject().put("messageCode", "RUNTIME_NOT_INSTALLED").put("message", "Not installed.");
+            for (String method : new String[]{AgentGatewayProtocol.COMPOSER_RECEIPT, AgentGatewayProtocol.COMPOSER_SETTLE}) {
+                JSONObject receipt = ComposerDelivery.call(context, method, request);
+                check("queued".equals(receipt.getString("state")) && expected.similar(receipt.opt("taskFailure")), method + " keeps the failure: " + receipt);
+            }
+            check(expected.similar(ComposerDelivery.call(context, AgentGatewayProtocol.COMPOSER_SUBMIT, submission, true).opt("taskFailure")),
+                    "a replayed submission keeps the failure");
+            writeState(task, "failed", "Provider text", null);
+            check(!ComposerDelivery.call(context, AgentGatewayProtocol.COMPOSER_RECEIPT, request).has("taskFailure"), "an uncoded message stays in the task's record");
+            writeState(task, "failed", "This turn failed. Please retry.", "TURN_FAILED");
+            Files.writeString(task.resolve("runtime-info.json"), new JSONObject().put("turnStarted", true).toString());
+            check(!ComposerDelivery.call(context, AgentGatewayProtocol.COMPOSER_RECEIPT, request).has("taskFailure"), "a turn that started is told by its own records");
+        } finally {
+            try (var paths = Files.walk(task)) {
+                for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
+            }
+        }
+    }
+
+    private static void writeState(Path task, String state, String message, String code) throws Exception {
+        Files.writeString(task.resolve("state.json"), new JSONObject().put("state", state).put("message", message).putOpt("messageCode", code).toString());
     }
 
     private static void check(boolean condition, String message) {

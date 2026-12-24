@@ -481,10 +481,99 @@ public final class DiningBrokerTest {
         }
         check("TURN_FAILED".equals(TaskBroker.messageCode("This turn failed. Please retry.")),
                 "The existing generic error still has its own code");
+        for (RuntimeStartFailure failure : RuntimeStartFailure.values()) {
+            check(failure.name().equals(TaskBroker.messageCode(failure.message)), "A runtime that cannot start keeps its code");
+        }
+        check("BACKGROUND_FAILED".equals(TaskBroker.messageCode("Background execution failed. Check the results before retrying.")),
+                "Any other background failure keeps the generic code");
+    }
+
+    private static void rejectsSurf(JSONObject input, String detail) {
+        try {
+            PhoneSurf.validate(input);
+        } catch (Exception expected) {
+            check("INVALID_ARGUMENT".equals(expected.getMessage()), detail + ": " + expected.getMessage());
+            return;
+        }
+        throw new AssertionError("FAIL: " + detail);
+    }
+
+    /**
+     * The scoped Surf model tool carries the provider's tab operations: list filters and pages,
+     * groups and cleanup. Mutations are writes (readOnly refuses them, ask asks), and each call goes
+     * out with its own allocation's lease, so two allocations list, update and clean up only their own.
+     */
+    private static void surfToolSessionsAndCleanup() throws Exception {
+        for (PhoneSurf.Action write : List.of(PhoneSurf.Action.session_update, PhoneSurf.Action.sessions_deduplicate,
+                PhoneSurf.Action.sessions_close_group, PhoneSurf.Action.sessions_close_inactive, PhoneSurf.Action.sessions_close_all,
+                PhoneSurf.Action.session_create)) {
+            check(write.write && write.scoped, "Surf tab change is a scoped write: " + write);
+        }
+        check(!PhoneSurf.Action.session_groups.write && PhoneSurf.Action.session_groups.scoped, "Group summary is a scoped read");
+        check(!PhoneSurf.Action.sessions_list.write && PhoneSurf.Action.sessions_list.scoped, "Session list is a scoped read");
+
+        JSONObject definition = PhoneSurf.definition();
+        JSONObject properties = definition.getJSONObject("inputSchema").getJSONObject("properties");
+        List<Object> actions = properties.getJSONObject("action").getJSONArray("enum").toList();
+        for (String name : List.of("session_update", "session_groups", "sessions_deduplicate", "sessions_close_group", "sessions_close_inactive"))
+            check(actions.contains(name), "The Surf tool offers " + name);
+        for (String field : List.of("limit", "offset", "query", "group", "pinnedOnly", "pinned", "includePinned", "olderThanMs"))
+            check(properties.has(field), "The Surf tool schema declares " + field);
+        check(properties.getJSONObject("limit").getInt("maximum") == 500, "Pages hold at most 500 sessions");
+        String description = definition.getString("description");
+        check(description.contains("sessions_list(limit?,offset?,query?,group?,pinnedOnly?)")
+                && description.contains("session_create(url?,group?,pinned?)") && description.contains("nextOffset"),
+                "The tool describes paging and the new fields: " + description);
+
+        PhoneSurf.Request list = PhoneSurf.validate(new JSONObject().put("action", "sessions_list").put("limit", 50)
+                .put("offset", 100).put("query", "docs").put("group", " Research ").put("pinnedOnly", false));
+        JSONObject listArgs = new JSONObject(list.arguments());
+        check(listArgs.getInt("offset") == 100 && listArgs.getInt("limit") == 50 && "Research".equals(listArgs.getString("group"))
+                && !listArgs.getBoolean("pinnedOnly"), "List filters and paging pass through: " + listArgs);
+        PhoneSurf.validate(new JSONObject().put("action", "session_create").put("url", "https://example.org/").put("group", "Work").put("pinned", true));
+        PhoneSurf.validate(new JSONObject().put("action", "session_update").put("sessionId", "s").put("group", JSONObject.NULL));
+        PhoneSurf.validate(new JSONObject().put("action", "sessions_close_group").put("group", "Work").put("includePinned", true));
+        PhoneSurf.validate(new JSONObject().put("action", "sessions_close_inactive").put("olderThanMs", 604800000L));
+        PhoneSurf.validate(new JSONObject().put("action", "sessions_close_all").put("includePinned", false));
+        PhoneSurf.validate(new JSONObject().put("action", "sessions_deduplicate"));
+        PhoneSurf.validate(new JSONObject().put("action", "session_groups"));
+
+        rejectsSurf(new JSONObject().put("action", "sessions_list").put("limit", 0), "limit below 1");
+        rejectsSurf(new JSONObject().put("action", "sessions_list").put("limit", 501), "limit above 500");
+        rejectsSurf(new JSONObject().put("action", "sessions_list").put("offset", -1), "negative offset");
+        rejectsSurf(new JSONObject().put("action", "sessions_list").put("pinnedOnly", "yes"), "non-boolean flag");
+        rejectsSurf(new JSONObject().put("action", "sessions_list").put("group", JSONObject.NULL), "null group outside update");
+        rejectsSurf(new JSONObject().put("action", "sessions_list").put("query", "q".repeat(513)), "query too long");
+        rejectsSurf(new JSONObject().put("action", "session_create").put("group", "g".repeat(41)), "group too long");
+        rejectsSurf(new JSONObject().put("action", "session_create").put("group", "bad\nname"), "control character in group");
+        rejectsSurf(new JSONObject().put("action", "session_update").put("sessionId", "s"), "update without a change");
+        rejectsSurf(new JSONObject().put("action", "sessions_close_group"), "close group without a group");
+        rejectsSurf(new JSONObject().put("action", "sessions_close_inactive").put("olderThanMs", 1.5), "fractional age");
+        rejectsSurf(new JSONObject().put("action", "session_groups").put("group", "Work"), "unexpected field");
+        rejectsSurf(new JSONObject().put("action", "sessions_close_all").put("sessionId", "s"), "close all takes no session");
+
+        // Two allocations: each call carries its own lease, so Surf scopes list, update and cleanup to it.
+        PhoneSurf.Lease first = new PhoneSurf.Lease("thread-a", "turn-a", "screen-a", "g1", "alloc-a", 3, 7, 0);
+        PhoneSurf.Lease second = new PhoneSurf.Lease("thread-b", "turn-b", "screen-b", "g1", "alloc-b", 5, 8, 0);
+        for (PhoneSurf.Request request : List.of(list,
+                PhoneSurf.validate(new JSONObject().put("action", "session_update").put("sessionId", "s").put("pinned", true)),
+                PhoneSurf.validate(new JSONObject().put("action", "sessions_close_group").put("group", "Work")))) {
+            JSONObject a = PhoneSurf.providerCall(request, first, 0), b = PhoneSurf.providerCall(request, second, 0);
+            check("agent/execute".equals(a.getString("method")) && "agent/execute".equals(b.getString("method")),
+                    "Scoped Surf calls go through the Broker lease: " + request.action());
+            check(request.action().method.equals(a.getJSONObject("args").getString("method"))
+                    && new JSONObject(request.arguments()).similar(a.getJSONObject("args").getJSONObject("args")),
+                    "The provider receives the validated arguments: " + a);
+            check("alloc-a".equals(a.getJSONObject("args").getJSONObject("lease").getString("allocationId"))
+                    && "alloc-b".equals(b.getJSONObject("args").getJSONObject("lease").getString("allocationId"))
+                    && b.getJSONObject("args").getJSONObject("lease").getInt("displayId") == 8,
+                    "Each allocation's call carries its own lease: " + a + " " + b);
+        }
     }
 
     public static void main(String[] args) throws Exception {
         check(PhoneSurf.Action.webapp_inspect.write, "Surf manifest/icon preview requires write permission");
+        surfToolSessionsAndCleanup();
         for(PhoneSurf.Action local : List.of(PhoneSurf.Action.settings_read, PhoneSurf.Action.sessions_list,
                 PhoneSurf.Action.navigation_history, PhoneSurf.Action.webapps_list, PhoneSurf.Action.webapps_layout)){
             check(!local.write,"Local Surf observation remains a read: "+local);

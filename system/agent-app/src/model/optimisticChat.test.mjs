@@ -90,6 +90,77 @@ test('a coded broker failure reaches the reply row with its code, so it is shown
   assert.equal(block.responseErrorCode, 'TURN_FAILED');
 });
 
+test('an uninstalled runtime reaches both the failure card and the reply row with its code', () => {
+  const request = {...begin(), state: 'accepted', taskId: 'current'};
+  const failed = session([], {task: {id: 'current', state: 'failed', message: 'Runtime is not installed.', messageCode: 'RUNTIME_NOT_INSTALLED'}, request: {prompt}});
+  assert.equal(failed.taskFailure.messageCode, 'RUNTIME_NOT_INSTALLED');
+  assert.equal(visible(failed, reconcileOptimisticSubmission(request, failed, 200))[1].responseErrorCode, 'RUNTIME_NOT_INSTALLED');
+});
+
+for (const code of ['RUNTIME_NOT_INSTALLED', 'RUNTIME_NOT_FOUND', 'RUNTIME_UNAVAILABLE']) {
+  const startFailure = extra => session([], {task: {id: 'first', state: 'failed', message: 'Cannot start.', messageCode: code, ...extra}, request: {prompt}});
+  const answered = text => session([turn([user('u', text), reply()], 'completed')],
+    {task: {id: 'second', state: 'completed'}, request: {prompt: text}, runtime: {turnId: 'turn', turnStarted: true}});
+
+  for (const [name, text] of [['an edited', 'Check the screen again'], ['the same', prompt]]) {
+    test(`${code}: ${name} message sent after the runtime is back gets the reply alone`, () => {
+      const failed = startFailure();
+      const first = reconcileOptimisticSubmission({...begin(), state: 'accepted', taskId: 'first'}, failed, 200);
+      assert.equal(first.state, 'failed');
+      assert.equal(first.nonDeliverable, true);
+      assert.equal(reconcileOptimisticSubmission(first, failed, 300), first);
+      const view = answered(text);
+      const second = reconcileOptimisticSubmission({...begin(failed, {requestId: 'r2', text}), state: 'accepted', taskId: 'second'}, view, 400);
+      assert.equal(reconcileOptimisticSubmission(first, view, 400), first);
+      assert.equal(second.userBlockId, 'turn/u');
+      assert.equal(second.state, 'settled');
+      assert.deepEqual(chatPresentation(view.blocks, [first, second]).map(block => [block.id, block.text, block.responseErrorCode]), [
+        ['optimistic/r/user', prompt, undefined], ['optimistic/r/assistant', '', code],
+        ['optimistic/r2/user', text, undefined], ['optimistic/r2/assistant', 'Hello', undefined],
+      ]);
+    });
+  }
+
+  test(`${code}: retrying the unsettled receipt of the failed task fails again instead of waiting for a reply`, () => {
+    const failed = startFailure();
+    const first = reconcileOptimisticSubmission({...begin(), state: 'accepted', taskId: 'first'}, failed, 200);
+    const retried = acceptOptimisticReceipt({...first, state: 'sending'}, {taskId: 'first'});
+    assert.deepEqual(reconcileOptimisticSubmission(retried, failed, 300), first);
+  });
+
+  test(`${code}: retrying that receipt after the failure card was closed keeps the failure and its reason`, () => {
+    const first = reconcileOptimisticSubmission({...begin(), state: 'accepted', taskId: 'first'}, startFailure(), 200);
+    const closed = session();
+    assert.equal(closed.taskFailure, null);
+    const resending = {...first, state: 'sending', startedAt: 300, error: undefined, errorCode: undefined, errorKey: undefined};
+    const retried = reconcileOptimisticSubmission(acceptOptimisticReceipt(resending, {taskId: 'first'}), closed, 300);
+    assert.deepEqual(retried, {...first, startedAt: 300});
+    assert.equal(reconcileOptimisticSubmission(retried, closed, 300 + FIRST_RESPONSE_TIMEOUT_MS), retried);
+  });
+
+  test(`${code}: the receipt alone restores the failure of a request reopened after its card was closed`, () => {
+    const reopened = {...begin(), state: 'sending'};
+    const receipt = {taskId: 'first', taskFailure: {messageCode: code, message: 'Cannot start.'}};
+    const retried = reconcileOptimisticSubmission(acceptOptimisticReceipt(reopened, receipt), session(), 200);
+    assert.deepEqual([retried.state, retried.nonDeliverable, retried.errorCode, retried.error], ['failed', true, code, 'Cannot start.']);
+    assert.equal(reconcileOptimisticSubmission(retried, session(), 200 + FIRST_RESPONSE_TIMEOUT_MS), retried);
+  });
+
+  test(`${code}: only this request's own task that never started makes it undeliverable`, () => {
+    const request = {...begin(), state: 'accepted', taskId: 'first'};
+    assert.equal(reconcileOptimisticSubmission({...request, taskId: 'other'}, startFailure(), 200).state, 'accepted');
+    const started = reconcileOptimisticSubmission(request, startFailure({turnStarted: true}), 200);
+    assert.equal(started.state, 'failed');
+    assert.equal(started.nonDeliverable, undefined);
+  });
+}
+
+test('a receipt with any other failure leaves the outcome to the native records', () => {
+  const receipt = {taskId: 'first', taskFailure: {messageCode: 'BACKGROUND_FAILED', message: 'Failed.'}};
+  const request = reconcileOptimisticSubmission(acceptOptimisticReceipt(begin(), receipt), session(), 200);
+  assert.deepEqual([request.state, request.nonDeliverable, request.startFailure], ['accepted', undefined, undefined]);
+});
+
 test('completed empty native output cannot leave a spinner', () => {
   const view = session([turn([user()], 'completed')]);
   const request = reconcileOptimisticSubmission(begin(), view, 200);

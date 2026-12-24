@@ -21,6 +21,11 @@ const tools: [name: string, risk: ConnectorTool['risk']][] = [
   ['SEND_ITEM', 'high_risk'], ['DELETE_ITEM', 'high_risk'],
 ];
 
+/** How automatic reminders follow each app (Connectors.DEFAULT_TRIGGERS and Connectors.POLLS in the broker). */
+const triggerApps = new Set(['gmail', 'slack', 'notion', 'google-calendar', 'google-drive', 'google-tasks', 'zoom', 'github']);
+const polledApps = new Set(['google-sheets', 'google-docs', 'google-meet', 'instagram', 'reddit']);
+const remindersSource = (id: string): 'triggers' | 'polling' | 'none' => triggerApps.has(id) ? 'triggers' : polledApps.has(id) ? 'polling' : 'none';
+
 export type FixtureConnectorVariant = 'connected' | 'single' | 'many' | 'new' | 'signed-out' | 'unavailable';
 
 /**
@@ -28,10 +33,10 @@ export type FixtureConnectorVariant = 'connected' | 'single' | 'many' | 'new' | 
  * `single`: only Gmail connected; `many`: the first nine apps connected, more than the strip holds;
  * `new`: signed in with nothing connected; `signed-out`: no Taku account; `unavailable`: signed in
  * while the connector service fails, so nothing is known about the connections.
- * [faults] makes connect or permit fail with the error it returns, to show how a failure reads.
+ * [faults] makes connect, permit or the reminders switch fail with the error it returns, to show how a failure reads.
  */
 export function createFixtureConnectorGateway(variant: FixtureConnectorVariant = 'connected',
-  faults: {connect?: () => Error; permit?: () => Error} = {}): ConnectorGateway {
+  faults: {connect?: () => Error; permit?: () => Error; reminders?: () => Error} = {}): ConnectorGateway {
   const apps: ConnectorApp[] = catalog.map(([id, name, category]) => ({id, name, category, state: 'available'}));
   const find = (id: string) => apps.find(app => app.id === id);
   if (variant === 'connected') {
@@ -44,10 +49,11 @@ export function createFixtureConnectorGateway(variant: FixtureConnectorVariant =
   if (variant === 'many') apps.slice(0, 9).forEach(app => Object.assign(app, {state: 'connected', accountLabel: 'ada@example.com'}));
   const signedIn = variant !== 'signed-out';
   const permissions: Record<string, Partial<Record<ConnectorRisk, ConnectorPolicy>>> = {};
+  const remindersOff = new Set<string>();
   return {
     async list(): Promise<ConnectorList> {
       return {signedIn, ...(signedIn ? {} : {code: 'SIGN_IN_REQUIRED'}), ...(variant === 'unavailable' ? {code: 'GATEWAY_ERROR', statesKnown: false} : {}),
-        apps: apps.map(app => ({...app}))};
+        apps: apps.map(app => ({...app, ...(app.state === 'connected' ? {reminders: remindersSource(app.id) !== 'none' && !remindersOff.has(app.id)} : {}), remindersSource: remindersSource(app.id)}))};
     },
     async connect(id) {
       if (faults.connect) throw faults.connect();
@@ -74,6 +80,11 @@ export function createFixtureConnectorGateway(variant: FixtureConnectorVariant =
     async permit(id, risk, policy) {
       if (faults.permit) throw faults.permit();
       permissions[id] = {...permissions[id], [risk]: policy};
+    },
+    async setReminders(id, enabled) {
+      if (faults.reminders) throw faults.reminders();
+      if (enabled) remindersOff.delete(id);
+      else remindersOff.add(id);
     },
   };
 }
