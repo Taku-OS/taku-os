@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
@@ -66,6 +67,8 @@ import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
@@ -78,6 +81,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import org.agentos.agent.home.assistant.AssistantSession
 import org.agentos.agent.home.assistant.AssistantState
 import org.agentos.agent.home.assistant.RetainedVoiceResult
@@ -139,16 +144,17 @@ fun BoxScope.TextComposer(scene: GraphicsLayer, open: Boolean, state: AssistantS
   val focus = remember { FocusRequester() }
   val keyboard = LocalSoftwareKeyboardController.current
   LaunchedEffect(open) { if (open) { runCatching { focus.requestFocus() }; keyboard?.show() } else keyboard?.hide() }
-  // Closing the keyboard (back / swipe) closes the input. Only in the focused window: a window
-  // that loses focus loses the keyboard with it, which is not the user closing it (BUG-0047).
-  var imeSeen by remember { mutableStateOf(false) }
+  // Closing the keyboard (back / swipe) closes the input.
+  val dismissal = remember { KeyboardDismissal() }
+  val view = LocalView.current
   val imeVisible = WindowInsets.isImeVisible
-  val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
-  LaunchedEffect(imeVisible, open, focused) {
-    if (!open) { imeSeen = false; return@LaunchedEffect }
-    if (!focused) { imeSeen = false; return@LaunchedEffect }
-    if (imeVisible) imeSeen = true
-    else if (imeSeen && !voice.listening) { imeSeen = false; session.closeEntry() }
+  val imeTarget = WindowInsets.imeAnimationTarget.getBottom(density)
+  val focused = LocalWindowInfo.current.isWindowFocused
+  LaunchedEffect(imeVisible, imeTarget, open, focused) {
+    // The root insets hold the state animations head to. The target's height cannot stand in for
+    // it: a floating or hardware-keyboard IME is shown at height 0.
+    val settlesShown = ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+    if (dismissal.observe(open && focused, imeVisible, settlesShown, voice.listening)) session.closeEntry()
   }
 
   var value by remember { mutableStateOf(TextFieldValue(state.draft, TextRange(state.draft.length))) }
