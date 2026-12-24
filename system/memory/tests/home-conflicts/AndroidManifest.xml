@@ -1,0 +1,11 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.agentos.memoryhomechecks">
+  <uses-permission android:name="org.agentos.memory.READ_INVITATION_FEED" />
+ <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36"/>
+ <queries><provider android:authorities="org.agentos.memory.open-access"/></queries>
+ <application android:allowBackup="false" android:label="Memory Home checks">
+  <activity android:name="android.app.Activity" android:exported="false"/>
+  <activity-alias android:name="org.agentos.agent.MainActivity" android:targetActivity="android.app.Activity" android:exported="false"/>
+  <provider android:name="org.agentos.agent.home.feed.HomeFeedProvider" android:authorities="org.agentos.memoryhomechecks.feed" android:exported="true"/>
+ </application>
+ <instrumentation android:name="org.agentos.agent.home.feed.HomeChecks" android:targetPackage="org.agentos.memoryhomechecks"/>
+</manifest>

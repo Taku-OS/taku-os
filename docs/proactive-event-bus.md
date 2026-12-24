@@ -19,6 +19,8 @@ The Broker runs `ProactiveDecisionCoordinator` alongside the event bus. The firs
 
 If the gateway is unavailable, Memory retains one outstanding change, including the final transition to an empty set. Retries start after 250 ms and double up to 30 seconds while the process lives. Changes during a send share a single follow-up. No message contents are queued for retry. When Memory starts with an invitation app selected, it requests one fresh read so a surviving Broker can retire old decisions.
 
+For users who separately enable [schedule conflicts on Home](schedule-decisions.md#home-reminders), Memory owns the live delivery choice for the notification version. This diagnostic has no role in authorization. Explicit event subscriptions still follow their existing bindings.
+
 A trusted caller can inspect the projection on an unlocked device.
 
 ```sh

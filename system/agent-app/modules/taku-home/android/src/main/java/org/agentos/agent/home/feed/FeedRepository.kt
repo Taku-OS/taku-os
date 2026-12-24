@@ -2,6 +2,7 @@ package org.agentos.agent.home.feed
 
 import android.content.Context
 import android.os.CancellationSignal
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
@@ -49,7 +50,11 @@ object FeedWelcome {
 /** Removal requested while the card may be on screen; the state is already committed while the UI animates. */
 data class LeaveRequest(val cardId: String, val origin: FeedOrigin)
 
-class FeedRepository private constructor(context: Context, private val sources: List<FeedSource>) {
+class FeedRepository internal constructor(
+  context: Context,
+  private val sources: List<FeedSource>,
+  readInvitations: (suspend () -> JSONObject)? = null,
+) {
   private val lock = Object()
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val store = FeedStore(context)
@@ -63,6 +68,10 @@ class FeedRepository private constructor(context: Context, private val sources: 
   private val leaving = LinkedHashSet<String>()
   private val heights = HashMap<String, Float>()
   private var loading = false
+  private var memoryLoading = true
+  private var memoryError = false
+  // An ID that was visible can still be dismissed while its text is hidden for refresh.
+  private val knownInvitations = mutableSetOf<String>()
   /** Bumped by [reset]; a page load started under an older generation discards its result. */
   private var generation = 0L
   private var error: String? = null
@@ -79,6 +88,8 @@ class FeedRepository private constructor(context: Context, private val sources: 
   /** Set by the shell while a feed page is visible; committed removals then animate. */
   @Volatile var animator: ((String) -> Boolean)? = null
 
+  private val memory = MemoryFeed(context, ::replaceInvitations, readInvitations)
+
   init {
     try {
       preferences = store.restore(published)
@@ -86,8 +97,8 @@ class FeedRepository private constructor(context: Context, private val sources: 
       if (sources.isEmpty()) {
         // Push-only live Feed: retire legacy sample preferences without touching published cards.
         val next = preferences.copy(
-          pins = preferences.pins.filter { it in published },
-          removed = LinkedHashSet(preferences.removed.filter { it in published }), defaultsApplied = true,
+          pins = preferences.pins.filter { it in published || it.startsWith(MemoryFeed.PREFIX) },
+          removed = LinkedHashSet(preferences.removed.filter { it in published || it.startsWith(MemoryFeed.PREFIX) }), defaultsApplied = true,
         )
         store.applyDefaults(next)
         preferences = next
@@ -98,9 +109,60 @@ class FeedRepository private constructor(context: Context, private val sources: 
       throw FeedException("STATE_READ_FAILED", "Could not restore Feed state")
     }
     publish()
+    memory.start()
   }
 
-  fun card(id: String): FeedCard? = synchronized(lock) { published[id] ?: loaded[id] }
+  fun onHomeResume() = memory.invalidate()
+
+  private fun replaceInvitations(request: Long, cards: List<FeedCard>, retained: Set<String>?, pending: Boolean) {
+    val changed = synchronized(lock) {
+      if (!memory.current(request)) return
+      memoryLoading = pending
+      memoryError = !pending && retained == null
+      val previous = loaded.keys.filter { it.startsWith(MemoryFeed.PREFIX) }
+      if (retained != null) knownInvitations.retainAll(retained)
+      knownInvitations.addAll(cards.map { it.id })
+      previous.forEach { loaded.remove(it) }
+      cards.forEach { loaded[it.id] = it }
+      val ids = cards.map { it.id }
+      for (id in previous) if (id !in ids) {
+        leaving.remove(id)
+        heights.remove(id)
+      }
+      // An absent, disabled or provisional source is not proof a user choice expired.
+      if (retained != null) {
+        fun keep(id: String) = !id.startsWith(MemoryFeed.PREFIX) || id in retained
+        val next = preferences.copy(pins = preferences.pins.filter(::keep),
+          removed = preferences.removed.filterTo(linkedSetOf(), ::keep))
+        if (next != preferences) {
+          store.applyDefaults(next)
+          preferences = next
+        }
+      }
+      revision++
+      _state.value = computeState()
+      if (!pending) lock.notifyAll()
+      (previous + ids).distinct()
+    }
+    changed.forEach { _changes.tryEmit(it) }
+  }
+
+  // A trusted provider caller may know the ID before Home has read its first
+  // snapshot. Wait only on Binder workers, never on the UI that installs it.
+  internal fun awaitInvitations() = synchronized(lock) {
+    val deadline = SystemClock.elapsedRealtime() + 5_000
+    while (memoryLoading && Looper.myLooper() != Looper.getMainLooper()) {
+      val remaining = deadline - SystemClock.elapsedRealtime()
+      if (remaining <= 0) break
+      lock.wait(remaining)
+    }
+    if (memoryLoading || memoryError)
+      throw FeedException("FEED_UNAVAILABLE", "Memory has not supplied a current snapshot")
+  }
+
+  fun card(id: String): FeedCard? = synchronized(lock) {
+    (published[id] ?: loaded[id])?.takeUnless { id.startsWith(MemoryFeed.PREFIX) && it.expired(System.currentTimeMillis()) }
+  }
 
   fun isRemoved(id: String): Boolean = synchronized(lock) { id in preferences.removed }
 
@@ -123,9 +185,9 @@ class FeedRepository private constructor(context: Context, private val sources: 
       .put("pins", JSONArray(s.pins.map { summary(it) }))
       .put("emptyState", s.emptyState?.toJson() ?: JSONObject.NULL)
       .put("removed", JSONArray(preferences.removed.toList()))
-      .put("loading", loading)
+      .put("loading", s.loading)
       .put("endReached", s.endReached)
-      .put("error", error ?: JSONObject.NULL)
+      .put("error", s.error ?: JSONObject.NULL)
       .put("sources", JSONArray(sources.map { src ->
         JSONObject().put("id", src.id).put("exhausted", src.id in exhausted).put("cursor", cursors[src.id] ?: JSONObject.NULL)
       }))
@@ -217,7 +279,7 @@ class FeedRepository private constructor(context: Context, private val sources: 
     val wasVisible: Boolean
     synchronized(lock) {
       if (id in preferences.removed) return JSONObject().put("id", id).put("removed", true).put("changed", false)
-      if (published[id] == null && loaded[id] == null) notFound(id)
+      if (published[id] == null && loaded[id] == null && id !in knownInvitations) notFound(id)
       wasVisible = computeState().cards.any { it.id == id }
       val next = preferences.removing(id)
       commit(FeedEvent.mutation(origin, FeedOperation.REMOVE, id), next)
@@ -308,6 +370,7 @@ class FeedRepository private constructor(context: Context, private val sources: 
 
   fun publishCard(cardJson: JSONObject, origin: FeedOrigin): JSONObject {
     val card = FeedCard.parse(cardJson, forcedSource = "agent")
+    if (card.id.startsWith(MemoryFeed.PREFIX)) throw FeedException("ID_CONFLICT", "Reserved Memory invitation")
     val replaced: Boolean
     synchronized(lock) {
       if (loaded.containsKey(card.id)) throw FeedException("ID_CONFLICT", "${card.id} belongs to source ${loaded[card.id]?.sourceId}")
@@ -364,6 +427,10 @@ class FeedRepository private constructor(context: Context, private val sources: 
       val next = FeedPreferences(defaultsApplied = sources.isEmpty())
       commit(FeedEvent.mutation(origin, FeedOperation.RESET, null), next, FeedCardWrite.Reset)
       generation++
+      memoryLoading = true
+      memoryError = false
+      knownInvitations.clear()
+      memory.reset()
       published.clear(); loaded.clear(); cursors.clear(); exhausted.clear(); leaving.clear()
       loading = false; error = null
       revision++
@@ -373,8 +440,31 @@ class FeedRepository private constructor(context: Context, private val sources: 
     return JSONObject().put("reset", true)
   }
 
-  internal fun acceptAction(request: FeedActionRequest, origin: FeedOrigin): AcceptedFeedAction = synchronized(lock) {
+  // A stale summary must never enter the composer through the generic long-press path.
+  // Check with Memory outside the monitor, then recheck the displayed version under the lock.
+  internal suspend fun validateAsk(card: FeedCard) {
+    if (!card.id.startsWith(MemoryFeed.PREFIX)) return
+    memory.checkCurrent(card)
+    synchronized(lock) {
+      if (card.id in preferences.removed || !memory.matches(card, loaded[card.id]))
+        throw FeedException("CARD_CHANGED", "The invitation changed while opening the conversation")
+    }
+  }
+
+  internal suspend fun acceptAction(request: FeedActionRequest, origin: FeedOrigin): AcceptedFeedAction {
+    val expected = if (request is FeedActionRequest.AskAbout && request.cardId.startsWith(MemoryFeed.PREFIX)) {
+      val local = card(request.cardId) ?: notFound(request.cardId)
+      validateAsk(local)
+      local
+    } else null
+    return acceptCurrent(request, origin, expected)
+  }
+
+  private fun acceptCurrent(request: FeedActionRequest, origin: FeedOrigin, expected: FeedCard?): AcceptedFeedAction = synchronized(lock) {
     val card = published[request.cardId] ?: loaded[request.cardId] ?: notFound(request.cardId)
+    if (expected != null && !memory.matches(expected, card)) throw FeedException("CARD_CHANGED", "The invitation changed")
+    if (request.cardId.startsWith(MemoryFeed.PREFIX) &&
+      (request.cardId in preferences.removed || card.expired(System.currentTimeMillis()))) notFound(request.cardId)
     val action: CardAction
     val values: FeedSelectionValues
     when (request) {
@@ -384,7 +474,11 @@ class FeedRepository private constructor(context: Context, private val sources: 
         values = request.values
       }
       is FeedActionRequest.AskAbout -> {
-        action = CardAction("ask-taku", "Ask Taku", Intent.AskTaku("About this ${card.app} card from my home feed: ${card.summary}\n\n"))
+        // Memory supplies a localized, self-contained time range. Hand off
+        // exactly the summary we checked, without any private quote or padding.
+        val prompt = if (card.id.startsWith(MemoryFeed.PREFIX)) card.summary
+          else "About this ${card.app} card from my home feed: ${card.summary}\n\n"
+        action = CardAction("ask-taku", "Ask Taku", Intent.AskTaku(prompt))
         values = FeedSelectionValues.EMPTY
       }
     }
@@ -423,7 +517,7 @@ class FeedRepository private constructor(context: Context, private val sources: 
     val now = System.currentTimeMillis()
     val next = requested.copy(pins = requested.pins.filterNot { id ->
       val card = if (cards is FeedCardWrite.Put && cards.card.id == id) cards.card else published[id] ?: loaded[id]
-      card?.expired(now) == true
+      !id.startsWith(MemoryFeed.PREFIX) && card?.expired(now) == true
     })
     val cursor = store.commit(event, next, cards)
     this.preferences = next
@@ -521,7 +615,9 @@ class FeedRepository private constructor(context: Context, private val sources: 
     // brought in (publishing only rejects ids already loaded). Rows are keyed by id.
     val all = (published.values + loaded.values.filter { it.id !in published }).filterNot { it.expired(now) }
     val presentation = projectFeedCards(all, preferences, leaving)
-    return FeedState(presentation.cards, presentation.pins, presentation.leaving, HashMap(heights), loading, sources.all { it.id in exhausted }, error, revision)
+    return FeedState(presentation.cards, presentation.pins, presentation.leaving, HashMap(heights),
+      loading || memoryLoading, sources.all { it.id in exhausted },
+      error ?: if (memoryError) "MEMORY_UNAVAILABLE" else null, revision)
   }
 
   private fun publish() {

@@ -18,17 +18,25 @@
 
 在聊天里说“请记住，12 月 25 日 19:00 到 20:00 有产品评审”，核对日期、时区和时段。只保存时不用于比对，允许使用后可立即比对，无需用户卡。记录只存在 Taku。改期需要再次确认新时段，直接编辑文本会清除旧时段。
 
-在记忆设置的“邀请冲突比对”中选择一个应用，并在 Android 中授权通知访问。每次只比对这个来源。若存在有效安排，符合条件的通知正文可能发给所选模型，消耗模型额度。比对不会开启自动采集，已独立开启的采集、消息提醒与事件订阅照常生效。发送通知正文前，Taku 会重新检查通知版本、授权和日程是否仍在记忆保留期内。系统不修改日历、不发消息、不创建首页卡片。
+在记忆设置的“邀请冲突比对”中选择一个应用，并在 Android 中授权通知访问。每次只比对这个来源。若存在有效安排，符合条件的通知正文可能发给所选模型，消耗模型额度。比对不会开启自动采集，已独立开启的采集、消息提醒与事件订阅照常生效。发送通知正文前，Taku 会重新检查通知版本、授权和日程是否仍在记忆保留期内。日历和消息由你自己管理。
+
+请配套更新 Memory 和 Taku Home，再单独打开“首页日程冲突提醒”。开关默认关闭，只对开启后的新通知版本生效。关闭后已有卡片和操作入口立即失效。普通提醒先准备好时，最多等两秒看是否有冲突。若普通提醒已经投递，迟到的冲突不会再发卡。用户建立的事件订阅保持独立。
+
+打开后，开关下方会提示还缺哪一步。受信命令 `invitationStatus` 返回的 `home.state` 与页面共用判断逻辑。`ready` 只表示本机设置已完成，模型调用和实际展示仍取决于新通知、可用额度和比对结果。[设置截图与联调步骤](../../docs/reviews/memory-schedule-conflicts/README.md)
+
+同一邀请命中多条安排时，首页只显示一张卡片，重合的分钟只计算一次。点击“查看安排”可逐条核对已授权的记忆原文。点击“纠正记忆”可一起修改原文和起止时间。改完后若时间不再重叠，卡片会撤回。“忽略这次冲突”只影响当前版本，原记忆和授权保持不变。“拟回复”根据邀请时间在本机生成可编辑的草稿，点击复制后由你决定是否发送。
 
 模型识别邀请对象和时间，设备按时区计算重叠。时区缺失、夏令时歧义、相接时段和他人的安排均不产生冲突。活动通知仅在当前进程内关联版本，通知移除、来源关闭或监听服务断开后失效。[预装接口说明](../assistant/assets/skills/taku-open-access/references/assistant.md#confirmed-plans-and-invitation-checks)列出读取和复核方式。
 
-冲突以稳定的决策 ID 和递增版本交付。上层可订阅更新，在展示和操作前复核权限与版本。只持久化不含正文的状态变化，进程重启会撤回原有决策。Live Mode 和 Skydive 已预留受会话授权约束的[结构化事件接口](../../docs/schedule-decisions.md)，尚未接入真实通话或屏幕采集。
+冲突以稳定的决策 ID 和递增版本交付。上层可订阅更新，在展示和操作前复核权限与版本。Home 按授权读取临时卡片，数据库仅保留置顶和移除选择使用的标识，进程重启会撤回原有决策。Live Mode 和 Skydive 已预留受会话授权约束的[结构化事件接口](../../docs/schedule-decisions.md)，尚未接入真实通话或屏幕采集。
 
-在初始权限模式为拒绝、测试应用未授权的隔离模拟器上，安装 Memory、Assistant 和测试 APK，启动 Broker 后运行 `python3 system/memory/tests/test-invitation-access.py --serial emulator-5594`（替换为实际序列号）。脚本临时选用模拟器短信应用，验证普通应用即使获得记忆读写权限也无法调用四个邀请接口，并恢复测试设置。
+在初始权限模式为拒绝、测试应用未授权的隔离模拟器上，安装 Memory、Assistant 和测试 APK，启动 Broker 后运行 `python3 system/memory/tests/test-invitation-access.py --serial emulator-5594`（替换为实际序列号）。脚本临时选用模拟器短信应用，验证普通应用即使获得记忆读写权限也无法调用六个邀请接口，并恢复测试设置。
 
-### 通知触发的普通提醒
+用 `bash system/memory/tests/home-conflicts/run.sh emulator-5594` 在隔离模拟器上运行 Home 组合回归。脚本用项目已有的 SDK、Kotlin 编译器和开发签名，把实际 Feed 代码编入独立的测试 APK。测试检查显示层状态、旧数据迁移、联动撤回、迟到的响应、重试、置顶、过期和移除后重启。将示例序列号替换为实际模拟器序列号。要联调通知监听器，请在未安装正式 Home 或 Feed 替身的隔离模拟器上追加 `--live-feed`，由测试包提供首页 Feed 的实际地址。
 
 普通提醒跟踪每条 Android 通知的版本，未参与日程比对的应用也能在通知移除或替换后取消排队任务。同一版本重发时，原任务等回执确认后继续一次。没有可比对的日程、比对模型变更或短期防重放记录到期，都不会单独取消普通提醒。撤销来源权限会使原任务永久失效，重新授权仅对新采集生效。系统提示、Android 通知和首页卡片在发布前复核资格，发现发布期间失效时请求撤回。
+
+先安装同一版本、同一开发签名的 Memory。Home 组合回归通过真实跨进程回调读取快照，并模拟冷启动、重置、部分过期和草稿交接期间撤权。Ask Taku 草稿只预填含时区的卡片摘要。测试用 Assistant 的请求校验和草稿存储代码写入测试包私有目录，再从新进程核对文本和版本。会话创建和聊天网关传输由测试控制，不发送消息。
 
 在没有安装完整 Home 的隔离模拟器上，先运行 `bash system/memory/build.sh` 和 `bash system/memory/build-tests.sh`，安装本次构建的 Memory 后再运行 `bash system/memory/tests/notification-delivery/run.sh emulator-5594`。脚本安装占用 Home 同一地址的测试 Provider，在固定布局和生成式卡片写入前后分别撤回来源，核对实际投递与回撤。
 
@@ -378,7 +386,7 @@ Authority：`content://org.agentos.memory`，状态版本 `taku.memory/2`。调�
 | `status` | `{}` | 签名调用方可读状态 |
 | `search` | `query`、可选 `limit`（1–50，默认 10）、`from`/`to`（`YYYY-MM-DD`，含当天，只查记录不查图节点）、`takuReplies`（true/false，不传则按问题判断） | 签名调用方且用户开启 Agent 查询 |
 | `get` | `id`、可选 `history` | 同上 |
-| `configure` | `enabled`、`takuChats`、`analysisEnabled`、`queryEnabled`、`proactive`、`sources`、`model`、`followSystem`、`retentionDays`（0 为永久）、`userName`、`autoOrganize`、`organizeModel`（空为推荐，`system` 跟随 Taku AI，或模型名）、`agentBoard`、`agentProfile`、`nudges`、`feedCards`、`feedDescribe`；调试构建另有 `testNow`（仅 root） | 本应用或受控 root 开发环境 |
+| `configure` | `enabled`、`takuChats`、`analysisEnabled`、`queryEnabled`、`proactive`、`sources`、`model`、`followSystem`、`retentionDays`（0 为永久）、`userName`、`autoOrganize`、`organizeModel`（空为推荐，`system` 跟随 Taku AI，或模型名）、`agentBoard`、`agentProfile`、`nudges`、`feedCards`、`feedDescribe`、`invitationCards`；调试构建另有 `testNow`（仅 root） | 本应用或受控 root 开发环境 |
 | `update` | `id`、当前 `revision`、`title`、`body` | 本应用或受控 root；旧版本拒绝 |
 | `forget` | `id` | 本应用或受控 root |
 | `nudges` | 可选 `days`（1–7）、`limit`（1–30） | 签名调用方且用户开启 Agent 查询；返回主动开口说过的话、首页卡片 id、`feedback` 和 `reactions` |

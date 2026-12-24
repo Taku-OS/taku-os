@@ -330,9 +330,24 @@ public final class MemoryActivity extends Activity {
    settingRow(shared,s(R.string.explicit_shared_settings),s(R.string.explicit_settings_help),()->{screen="explicit";render();});
   }
   String invitationApp=store.invitations.source();
+  boolean listener=notificationAccess();
+  var setup=store.conflictCards.setup(invitationApp,listener);
   LinearLayout compare=card(body);
   settingRow(compare,s(R.string.invitation_title),invitationApp.isEmpty()?s(R.string.invitation_off):
-          source(invitationApp)+" · "+s(notificationAccess()?R.string.invitation_active:R.string.notification_off),this::chooseInvitationSource);
+          source(invitationApp)+" · "+s(listener?R.string.invitation_active:R.string.notification_off),this::chooseInvitationSource);
+  if(setup.enabled() || setup.supported()){
+   rule(compare);
+   int help=switch(setup.state()){
+    case HOME_UPDATE_REQUIRED -> R.string.invitation_cards_update;
+    case NOTIFICATION_ACCESS_REQUIRED -> R.string.invitation_cards_access;
+    case SOURCE_REQUIRED -> R.string.invitation_cards_source;
+    case SOURCE_UNAVAILABLE -> R.string.invitation_cards_missing;
+    case PLAN_REQUIRED -> R.string.invitation_cards_plan;
+    case READY -> R.string.invitation_cards_ready;
+    case DISABLED -> R.string.invitation_cards_help;
+   };
+   toggle(compare,s(R.string.invitation_cards),s(help),"invitationCards",setup.enabled());
+  }
   section(s(R.string.analysis_section));LinearLayout analyze=card(body);toggle(analyze,s(R.string.model_analysis),s(R.string.analysis_summary),"analysisEnabled",cfg.getBoolean("analysisEnabled"));add(analyze,ui.text(s(R.string.queue_counts,cfg.getInt("analysisQueued"),cfg.getInt("analysisInFlight")),12,cfg.getInt("analysisQueued")>0?ORANGE:MUTED),0,12);rule(analyze);settingRow(analyze,s(R.string.analysis_model),cfg.optBoolean("followsSystem")?s(R.string.follow_system_model,modelName(cfg.getString("model"))):modelName(cfg.getString("model")),this::models);rule(analyze);toggle(analyze,s(R.string.agent_access),s(R.string.agent_access_summary),"queryEnabled",cfg.getBoolean("queryEnabled"));rule(analyze);toggle(analyze,s(R.string.proactive),s(R.string.proactive_summary),"proactive",cfg.getBoolean("proactive"));
   settingRow(analyze,s(R.string.system_ai),s(R.string.system_ai_summary),this::systemAi);
   organizeSection(cfg);

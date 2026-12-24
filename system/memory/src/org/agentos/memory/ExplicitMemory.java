@@ -133,11 +133,9 @@ final class ExplicitMemory {
         db.beginTransaction();
         try {
             claimCapture(db, command, command.digest());
-            JSONObject receipt = manage(p, false);
-            if ("edit".equals(p.getString("action")) && p.has("schedule")) {
-                ScheduleMemory.attach(db,p.getString("id"),ScheduleMemory.Slot.parse(p.getJSONObject("schedule")));
-                receipt=get(p.getString("id"),true,false);
-            }
+            ScheduleMemory.Slot correction = "edit".equals(p.getString("action")) && p.has("schedule")
+                    ? ScheduleMemory.Slot.parse(p.getJSONObject("schedule")) : null;
+            JSONObject receipt = manage(p, false, correction);
             db.setTransactionSuccessful();
             return receipt;
         } finally {
@@ -238,6 +236,11 @@ final class ExplicitMemory {
     }
 
     JSONObject manage(JSONObject p, boolean local) throws Exception {
+        return manage(p,local,null);
+    }
+
+    // Broker-confirmed edits and card corrections both replace the slot in the text-edit transaction.
+    JSONObject manage(JSONObject p, boolean local, ScheduleMemory.Slot correction) throws Exception {
         String id = p.getString("id");
         JSONObject current = get(id, local, false);
         int revision = p.getInt("revision");
@@ -265,6 +268,7 @@ final class ExplicitMemory {
         try {
             if (action.equals("forget")) store.forgotten.forget(get(id, local, true).getString("body"), id, null);
             db.update(TABLE, fields, "id=?", new String[]{id});
+            if (correction != null) ScheduleMemory.attach(db,id,correction);
             store.markRevoked();
             db.setTransactionSuccessful();
         } finally {
