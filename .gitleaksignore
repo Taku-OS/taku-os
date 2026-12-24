@@ -50,3 +50,18 @@ f37c05bddb159c34abd076eac34016254b79d2d7:image/credential-setup/manifest.json:ge
 f37c05bddb159c34abd076eac34016254b79d2d7:image/credential-setup/manifest.json:generic-api-key:44
 f37c05bddb159c34abd076eac34016254b79d2d7:image/credential-setup/manifest.json:generic-api-key:45
 f37c05bddb159c34abd076eac34016254b79d2d7:image/seedvault-setup/manifest.json:generic-api-key:23
+# SHA-256 digests verified against the corresponding credential setup XML and Java blobs in 80fd7bb3.
+80fd7bb300ec7c41356106b8e70e6494f924dbe0:image/credential-setup/manifest.json:generic-api-key:44
+80fd7bb300ec7c41356106b8e70e6494f924dbe0:image/credential-setup/manifest.json:generic-api-key:46
+80fd7bb300ec7c41356106b8e70e6494f924dbe0:image/credential-setup/manifest.json:generic-api-key:48
+80fd7bb300ec7c41356106b8e70e6494f924dbe0:image/credential-setup/manifest.json:generic-api-key:50
+80fd7bb300ec7c41356106b8e70e6494f924dbe0:image/credential-setup/manifest.json:generic-api-key:52
+80fd7bb300ec7c41356106b8e70e6494f924dbe0:image/credential-setup/manifest.json:generic-api-key:54
+80fd7bb300ec7c41356106b8e70e6494f924dbe0:image/credential-setup/manifest.json:generic-api-key:56
+80fd7bb300ec7c41356106b8e70e6494f924dbe0:image/credential-setup/manifest.json:generic-api-key:59
+80fd7bb300ec7c41356106b8e70e6494f924dbe0:image/credential-setup/manifest.json:generic-api-key:60
+80fd7bb300ec7c41356106b8e70e6494f924dbe0:image/credential-setup/manifest.json:generic-api-key:61
+80fd7bb300ec7c41356106b8e70e6494f924dbe0:image/credential-setup/manifest.json:generic-api-key:62
+# SHA-256 digests verified against the corresponding credential setup sources in 39ec60728.
+39ec60728b367c8a152772d2bb11ab3addc73197:image/credential-setup/manifest.json:generic-api-key:44
+39ec60728b367c8a152772d2bb11ab3addc73197:image/credential-setup/manifest.json:generic-api-key:45
