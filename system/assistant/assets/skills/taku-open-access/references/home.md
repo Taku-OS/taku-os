@@ -106,8 +106,14 @@ user's `user_setup_complete=1`, user unlocked). Anything uncertain keeps it hidd
 is still loading, verifying or unreachable, or a readiness value Home cannot read. Once a
 settled answer exists, a failed or unsettled account read keeps it for up to 15 s, so a single
 busy call or a broker restart does not hide a card the user is working in; after that the status
-is unknown again. While it is pending, Home re-checks every 3 s in the foreground (backing off to
-1 min while the account cannot be read), so the card appears once everything is confirmed. The AI, Google, greeting and suggestion steps stay available through changes in account status
+is unknown again. While it is pending, Home re-checks in the foreground only: every 0.5 s for the
+first 10 s while the account answer is still unknown, then every 3 s (backing off to 12 s while
+that answer is still unknown and the account cannot be read, or to 48 s once it is known), so the card appears once everything is
+confirmed. A fresh Home process waits at most 0.8 s for that answer, showing only the wallpaper
+(TalkBack: "Taku Home is loading"); then it shows the normal desktop, and a card confirmed later
+replaces it with the intro entrance. An unready phone shows the normal desktop at once (`hiddenReason`
+`phone_not_ready`, or `ai_unknown` while the account is unsettled). Stored progress at `connect_ai` or later, `completed`,
+`dismissed` and test mode never wait. The AI, Google, greeting and suggestion steps stay available through changes in account status
 while the phone is ready. **Continue** requires working AI. **Set up later** defers it. Both go
 to the optional Google step. Android handles account selection and authentication. The system
 Google authenticator must be installed. Choosing an account grants no Gmail or Calendar scopes.

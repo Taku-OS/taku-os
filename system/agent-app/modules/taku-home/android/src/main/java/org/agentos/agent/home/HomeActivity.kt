@@ -19,6 +19,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.DisposableEffect
@@ -129,6 +131,8 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
     pool = ReactCardPool(this)
     ContextCompat.registerReceiver(this, screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
     val repo = FeedRepository.get(this)
+    // Start the first account read now rather than at the first composition.
+    org.agentos.agent.home.onboarding.OnboardingRepository.get(this)
     requestPanel(intent)
     requestMyProjects(intent)
     if (savedInstanceState == null) requestAssistant(intent)
@@ -141,7 +145,10 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
       LaunchedEffect(controller) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { controller.watchWorkspaceScreens() }
       }
-      // Resolve the first-run route before exposing either launcher page. Component builds
+      // The first-run route comes from local state (stored step, test mode, setup flags). Only
+      // "is AI already available?" needs the broker: a quick answer routes straight into the
+      // intro, whose entrance starts from the wallpaper. Past the short bound the normal desktop
+      // shows and a card confirmed later takes over with its own entrance. Component builds
       // without the assistant have no onboarding decision to wait for.
       val onboarding by controller.onboarding.state.collectAsStateWithLifecycle()
       val hasAccountSource = remember {
@@ -152,9 +159,9 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
       }
       var routeTimedOut by remember { mutableStateOf(false) }
       LaunchedEffect(routeResolved) {
-        // A missing or hung account RPC cannot strand an existing user on the wallpaper.
+        // A slow, missing or hung account RPC never holds Home on the wallpaper for long.
         if (!routeResolved) {
-          delay(INITIAL_ROUTE_WAIT_MS)
+          delay(OnboardingRules.INITIAL_ROUTE_WAIT_MS)
           routeTimedOut = true
         }
       }
@@ -188,6 +195,21 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
         // "You’re all set" keeps Home on the Feed until onboarding is done.
         val home = if (OnboardingRules.overFeed(controller.onboarding.state.value.step)) org.agentos.agent.home.ui.PAGE_FEED else PAGE_HOME
         if (pager.currentPage != home) pager.animateScrollToPage(home) else homeScroll.animateScrollTo(0)
+      }
+      // A card confirmed once the desktop is already on screen (a broker slower than the route
+      // wait, or an Agent reset) takes over from a clean desktop: no menu, folder, drag, edit mode
+      // or AI input stays above its entrance.
+      val takesOver = OnboardingRules.takesOverHome(onboarding.step)
+      var tookOver by remember { mutableStateOf(takesOver) }
+      LaunchedEffect(takesOver) {
+        if (takesOver && !tookOver) {
+          controller.closeMenu(); controller.editingPins = false; controller.assistantExpanded = false
+          controller.assistant.closeEntry()
+          controller.drag.menu = null; controller.openFolderId = null
+          controller.dismissWorkspaceTakeover()
+          controller.setHomeEditing(false)
+        }
+        tookOver = takesOver
       }
       LaunchedEffect(panelRequest, controller.panelsLoaded, controller.directoryReads) {
         val request = panelRequest ?: return@LaunchedEffect
@@ -273,8 +295,9 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
           }
           FirstRunMotion { HomeScreen(controller, backdrop, pager, feedList, homeScroll, gestures) }
         } else {
+          // At most INITIAL_ROUTE_WAIT_MS: the intro's first frame, still announced to TalkBack.
           val canvas = TakuTheme.colors.canvas
-          Canvas(Modifier.fillMaxSize()) {
+          Canvas(Modifier.fillMaxSize().semantics { contentDescription = "Taku Home is loading" }) {
             backdrop?.let { drawImage(it.sharp, dstSize = IntSize(size.width.toInt(), size.height.toInt())) }
               ?: drawRect(canvas)
           }
@@ -467,7 +490,6 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
 
   private companion object {
     const val TAG = "TakuHomePanels"
-    const val INITIAL_ROUTE_WAIT_MS = 20_000L
     const val RETURN_FROM_WORKSPACE = "org.agentos.agent.home.extra.RETURN_FROM_WORKSPACE"
   }
 }
