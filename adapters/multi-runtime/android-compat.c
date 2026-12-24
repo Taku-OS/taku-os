@@ -50,7 +50,7 @@ int execve(const char *path, char *const argv[], char *const envp[]) {
     if (path && (!strcmp(path, "/system_ext/bin/ld-musl") || !strcmp(path, "/system/system_ext/bin/ld-musl")) &&
             argv && argv[0] && argv[1] && !strcmp(argv[1], "serve") &&
             argv[2] && !strcmp(argv[2], "--stdio") && argv[3] && !strcmp(argv[3], "--port") &&
-            argv[4] && !strcmp(argv[4], "0") && !argv[5] && getenv("TAKU_OC_KEY")) {
+            argv[4] && !strcmp(argv[4], "0") && !argv[5] && getenv("TAKU_OC_PROCESS")) {
         char *args[] = {"/system_ext/bin/taku-acp-run", "--taku-opencode", "serve", "--stdio", "--port", "0", NULL};
         return next(args[0], args, envp);
     }

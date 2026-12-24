@@ -31,6 +31,7 @@ object MultiRuntimeHostTest {
         if ("--mock-only" !in args) testRuntimeRegistry()
         testSelectionSurvivesMissingDownload()
         testHostedOpenCode()
+        testOpenCodeAccounts()
         testAcpTaskOwnership()
         testRuntimeDownloads()
         testPromptAndRegistry()
@@ -135,7 +136,7 @@ object MultiRuntimeHostTest {
                 managed = { it.id == "opencode" }, hostInstalled = { false })
             val profile = registry.profile("opencode")!!
             check(profile.builtIn && profile.command == "/system_ext/bin/opencode-acp" && profile.args.isEmpty())
-            check(profile.useMagpie && registry.accountStatus("opencode").getBoolean("magpieOnly"))
+            check(profile.useMagpie && registry.accountStatus("opencode").getBoolean("supportsSubscription"))
             check(runCatching { registry.setActive("opencode") }.exceptionOrNull()?.message == "RUNTIME_NOT_INSTALLED")
             check(runCatching { registry.remove("opencode") }.isFailure)
             val tcp = JSONObject().put("id", "acp:opencode").put("transport", "acp_tcp").put("endpoint", "127.0.0.1:3435")
@@ -144,6 +145,64 @@ object MultiRuntimeHostTest {
             check(registry.profile("opencode")!!.command == profile.command)
             check(runCatching { registry.configure(JSONObject().put("id", "acp:alias")
                 .put("transport", "acp_stdio").put("command", profile.command), null) }.isFailure)
+        } finally { root.deleteRecursively() }
+    }
+
+    private fun testOpenCodeAccounts() {
+        val root = Files.createTempDirectory("oc-accounts").toFile()
+        try {
+            val registry = RuntimeRegistry(root, File(root, "keys"), hosted = true, hasOpenCodeLauncher = true)
+            val oc = "opencode"
+            val profile = registry.profile(oc)!!
+            check(registry.accountStatus(oc).getJSONObject("subscription").getString("phase") == "idle")
+            val base = "https://example.org/v1"
+            val direct = JSONObject().put("connectionMode", "direct").put("authKind", "api_key")
+                .put("directModel", "my/model").put("baseUrl", base)
+            val saved = registry.saveAccount(oc, JSONObject(direct.toString()).put("apiKey", "fixture"))
+            check(saved.getString("directModel") == "my/model" && !saved.toString().contains("fixture"))
+            check(runCatching { registry.saveAccount(oc, "direct", "api_key", "", "https://other.org", null) }.isFailure)
+            val pending = OpenCodeAccount(registry) { _, _, _ -> ProcessBuilder("sleep", "5").start() }
+            pending.login(profile)
+            check(pending.busy(oc))
+            pending.cancel(oc)
+            check(!pending.busy(oc) && pending.status(oc).getString("authKind") == "api_key")
+            val challenge = OpenCodeAccount.Challenge()
+            check(!challenge.accept("● Enter code: ABCD-1234"))
+            check(!challenge.accept("https://opencode.ai.evil.test/"))
+            check(challenge.accept("● https://opencode.ai/device?user_code=ABCD-1234"))
+            val auth = OpenCodeAccount(registry) { _, method, _ ->
+                val text = when (method) {
+                    "login" -> "● Enter code: ABCD-1234\n● https://opencode.ai/device?user_code=ABCD-1234\n"
+                    "models" -> "other/free\nopencode-go/other\nopencode-go/kimi-k3\n"
+                    else -> error(method)
+                }
+                ProcessBuilder("printf", "%s", text).start()
+            }
+            auth.login(profile)
+            val deadline = System.nanoTime() + 5_000_000_000L
+            while (auth.busy(oc) && System.nanoTime() < deadline) Thread.sleep(10)
+            val go = auth.status(oc)
+            check(go.getJSONArray("goModels").length() == 2 && !go.toString().contains("ABCD-1234"))
+            check(go.getString("goModel") == "kimi-k3" && go.getString("authKind") == "subscription")
+            val magpie = registry.saveAccount(oc, "magpie", "none", "group/route-assistant", "", null)
+            check(magpie.getString("connectionMode") == "magpie" && magpie.getJSONObject("subscription").getBoolean("connected"))
+            check(magpie.getString("baseUrl") == base && magpie.getString("keyMasked").isNotEmpty())
+            check(registry.saveAccount(oc, direct).getString("authKind") == "api_key")
+            val selectGo = JSONObject().put("connectionMode", "direct").put("authKind", "subscription")
+            check(runCatching { registry.saveAccount(oc, selectGo.put("goModel", "unknown")) }.isFailure)
+            check(registry.saveAccount(oc, selectGo.put("goModel", "other")).getString("goModel") == "other")
+            check(registry.readApiKey(oc) == "fixture")
+            val actions = mutableListOf<String>()
+            val login = OpenCodeAccount(registry) { _, method, credential ->
+                actions.add(method)
+                if (method == "logout") check(credential == "cred_one")
+                val text = if (method == "status") """[{"id":"opencode","connections":[{"method":"oauth","id":"cred_one"}]}]""" else ""
+                ProcessBuilder("printf", "%s", text).start()
+            }
+            login.logout(profile)
+            check(actions == listOf("status", "logout"))
+            registry.clearAccount(oc)
+            check(registry.readApiKey(oc).isEmpty() && runCatching { registry.saveAccount(oc, selectGo) }.isFailure)
         } finally { root.deleteRecursively() }
     }
 
@@ -649,7 +708,7 @@ object MultiRuntimeHostTest {
             // Registration leaves the account untouched. The launcher supplies the default model.
             val metadata = File(secrets, "acp_opencode.account.json")
             val initial = registry.accountStatus(oc)
-            check(initial.getBoolean("configured") && initial.getBoolean("magpieOnly"))
+            check(initial.getBoolean("configured") && initial.getBoolean("openCode") && !initial.getBoolean("magpieOnly"))
             check(initial.getString("magpieModel").isEmpty() && !metadata.exists())
             val route = "group/route-assistant"
             val saved = registry.saveAccount(oc, "magpie", "none", route, "", null)
@@ -658,10 +717,11 @@ object MultiRuntimeHostTest {
                 check(runCatching(attempt).exceptionOrNull()?.message == code)
                 check(metadata.readText() == before && registry.readApiKey(oc).isEmpty())
             }
-            reject("UNSUPPORTED_RUNTIME_CAPABILITY") {
-                registry.saveAccount(oc, "direct", "api_key", "", "", "fixture")
+            reject("INVALID_CREDENTIAL") { registry.saveAccount(oc, "direct", "subscription", "", "", null) }
+            for (bad in listOf("http://127.0.0.1:3425/v1", "https://user@host.example", "https://host.example/a?key=x")) {
+                reject("INVALID_ARGUMENT") { registry.saveAccount(oc, "direct", "api_key", "", bad, "fixture") }
             }
-            reject("UNSUPPORTED_RUNTIME_CAPABILITY") { registry.saveAccount(oc, "api_key", "", "fixture") }
+            reject("INVALID_ARGUMENT") { registry.saveAccount(oc, "direct", "api_key", "", "", "fixture", "bad model") }
             reject("UNSUPPORTED_RUNTIME_CAPABILITY") { registry.saveAccount(oc, "magpie", "", "fixture") }
             fun legacyMagpie() = JSONObject().put("authMode", "magpie")
             reject("UNSUPPORTED_RUNTIME_CAPABILITY") {
@@ -683,7 +743,7 @@ object MultiRuntimeHostTest {
             for (invalid in listOf("bad:model", "bad model", "bad\"model", "x".repeat(161))) {
                 reject("INVALID_ARGUMENT") { registry.saveAccount(oc, "magpie", "none", invalid, "", null) }
             }
-            check(saved.getBoolean("magpieOnly") && saved.getString("magpieModel") == route)
+            check(saved.getBoolean("openCode") && saved.getString("magpieModel") == route)
             check(!savedDsh.optBoolean("magpieOnly") && !claudeMagpie.optBoolean("magpieOnly"))
             val tcp = JSONObject().put("id", oc).put("transport", "acp_tcp").put("endpoint", "127.0.0.1:31992")
             reject("INVALID_RUNTIME_CONFIG") { registry.configure(tcp, null) }

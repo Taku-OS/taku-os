@@ -120,6 +120,10 @@ export type RuntimeAccount = {
   configured?: boolean;
   magpieModel?: string;
   magpieOnly?: boolean;
+  openCode?: boolean;
+  directModel?: string;
+  goModel?: string;
+  goModels?: string[];
   keyMasked?: string;
   baseUrl?: string;
   supportsSubscription?: boolean;
@@ -271,7 +275,7 @@ const signingInPhases = ['starting', 'pending', 'verifying'];
 
 /** The bundled adapter accepts automatic routing and a restricted model ID alphabet. */
 export function runtimeMagpieModels(account: RuntimeAccount, models: SystemAiModel[], t: SettingsText) {
-  if (!account.magpieOnly) return models;
+  if (!account.magpieOnly && !account.openCode) return models;
   const valid = (id: string) => /^[A-Za-z0-9._/-]{1,160}$/.test(id);
   const choices = models.filter(model => valid(model.id));
   const saved = account.magpieModel;
@@ -282,7 +286,11 @@ export function runtimeMagpieModels(account: RuntimeAccount, models: SystemAiMod
 }
 
 export function magpieAccountParams(account: RuntimeAccount, id: string, magpieModel: string) {
-  return {id, connectionMode: 'magpie', authKind: 'none', magpieModel, baseUrl: account.magpieOnly ? '' : account.baseUrl ?? ''};
+  return {id, connectionMode: 'magpie', authKind: 'none', magpieModel, baseUrl: account.magpieOnly || account.openCode ? '' : account.baseUrl ?? ''};
+}
+
+export function goAccountParams(id: string, goModel: string) {
+  return {id, connectionMode: 'direct', authKind: 'subscription', goModel};
 }
 
 /** How a runtime is connected, for its row in Account. */
@@ -293,8 +301,9 @@ export function runtimeStatus(runtime: AgentRuntime, t: SettingsText): RuntimeSt
   if (signingIn) return {label: t('runtimeSigningIn'), tone: 'idle', signingIn, connected: false};
   if (!runtime.installed && runtime.id !== CODEX) return {label: t('runtimeNotInstalled'), tone: 'idle', signingIn, connected: false};
   if (account.magpieOnly && !account.configured) return {label: t('rtSetupMagpie'), tone: 'error', signingIn, connected: false};
+  if (account.openCode && !account.configured) return {label: t('rtSetup'), tone: 'idle', signingIn, connected: false};
   if (account.connectionMode === 'magpie') return {label: t('runtimeViaMagpie'), tone: 'active', signingIn, connected: true};
-  if (subscription.connected) {
+  if (subscription.connected && (!account.openCode || account.authKind === 'subscription')) {
     const plan = planName(subscription.plan ?? '');
     return {label: plan ? t('runtimeSignedInPlan', {plan}) : t('runtimeSignedIn'), tone: 'active', signingIn, connected: true};
   }
@@ -310,7 +319,7 @@ export function runtimeEntry(runtime: AgentRuntime, active: boolean, t: Settings
   const status = runtimeStatus(runtime, t);
   const files = runtimeDownload(runtime, active, t);
   const missing = runtime.id !== CODEX && !runtime.installed;
-  const bridge = runtime.builtIn === false && !runtime.account?.magpieOnly;
+  const bridge = runtime.builtIn === false && !runtime.account?.magpieOnly && !runtime.account?.openCode;
   const setup = runtime.id !== CODEX && !bridge && !status.connected;
   const state = runtime.download?.state;
   const unavailable = missing && (!files || state === 'unavailable' || state === 'installed');

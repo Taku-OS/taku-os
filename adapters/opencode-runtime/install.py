@@ -206,8 +206,8 @@ def register(device):
     if profile.get('hasToken') or any(profile.get(k) != v for k, v in PROFILE.items()):
         raise ValueError('Conflicting OpenCode profile. Existing profile left unchanged.')
     account = call('account/read', key)
-    if account.get('connectionMode') != 'magpie' or account.get('keyMasked') or account.get('baseUrl'):
-        raise ValueError('Existing account settings conflict with Magpie. No account changes made.')
+    if account.get('connectionMode') != 'magpie' and not (account.get('openCode') and account.get('configured')):
+        raise ValueError('Existing OpenCode account needs configuration. No account changes made.')
     # The launcher routes an empty model automatically. A write here could
     # overwrite a selection made in Settings since account/read.
     result = call('test', key)
@@ -222,7 +222,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--serial', required=True, help='ADB serial of the development device')
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--register', action='store_true', help='Configure Taku via Magpie and test ACP after installation')
+    mode.add_argument('--register', action='store_true', help='Register the OpenCode runtime and test ACP after installation')
     mode.add_argument('--check', action='store_true', help='Only verify files, links and OpenCode version')
     args = parser.parse_args()
     try:

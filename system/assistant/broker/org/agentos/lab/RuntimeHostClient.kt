@@ -96,7 +96,8 @@ internal object RuntimeHostClient {
             val args = Bundle().apply {
                 putBinder("owner", host.token)
                 for ((key, value) in env) {
-                    if (key.startsWith("OPENAI_") || key.startsWith("ANTHROPIC_") || key.startsWith("DEEPSEEK_"))
+                    if ((id == "opencode" && key in setOf("TAKU_OC_ROUTE", "TAKU_OC_CREDENTIAL")) ||
+                        key.startsWith("OPENAI_") || key.startsWith("ANTHROPIC_") || key.startsWith("DEEPSEEK_"))
                         putString(key, value)
                 }
             }

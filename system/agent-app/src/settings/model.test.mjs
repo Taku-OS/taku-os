@@ -2,12 +2,31 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {settingsTextFor} from '../i18n/settings.ts';
 import {
-  acceptsRuntimeQuote, activeRuntime, bindingView, callReason, callSections, chatGptChoices, choicePressable, compatible, createCreditsRefresh, directCredential, groupName, initials, latestCredits, limitWindows, magpieAccountParams, modelName, move,
+  acceptsRuntimeQuote, activeRuntime, bindingView, callReason, callSections, chatGptChoices, choicePressable, compatible, createCreditsRefresh, directCredential, goAccountParams, groupName, initials, latestCredits, limitWindows, magpieAccountParams, modelName, move,
   officialPage, preferredName, readingLanguages, runtimeDownload, runtimeEntry, runtimeMagpieModels, runtimeName, runtimeStatus, settingsScrollPosition, settingsStack, tokenRows, validBridgeId, validGroupId, validSceneId, windowLabel,
 } from './model.ts';
 
 const t = settingsTextFor('en');
 const zh = settingsTextFor('zh');
+
+test('OpenCode switches between Go, key and Magpie without treating a saved login as the active route', () => {
+  const id = 'opencode';
+  const account = {openCode: true, configured: true, keyMasked: '***', baseUrl: 'https://example.org/v1',
+    subscription: {connected: true, phase: 'connected', plan: 'OpenCode Go'}};
+  const runtime = {id, installed: true, account: {...account, ...goAccountParams(id, 'kimi-k3')}};
+  assert.equal(directCredential(runtime), 'subscription');
+  assert.match(runtimeStatus(runtime, t).label, /OpenCode Go/);
+  const key = {...runtime, account: {...runtime.account, authKind: 'api_key'}};
+  assert.equal(directCredential(key), 'api_key');
+  assert.equal(runtimeStatus(key, t).label, t('runtimeApiKey'));
+  const magpie = magpieAccountParams(account, id, '');
+  assert.equal(magpie.baseUrl, '');
+  assert.equal(runtimeStatus({...runtime, account: {...account, ...magpie}}, t).label, t('runtimeViaMagpie'));
+  const pending = {...runtime, account: {...account, subscription: {phase: 'pending'}}};
+  assert.equal(runtimeEntry(pending, false, t).poll, true);
+  assert.equal(runtimeEntry(pending, false, t).target, 'runtime');
+  assert.equal(runtimeStatus({...runtime, account: {...account, ...magpie, configured: false}}, t).connected, false);
+});
 
 test('ChatGPT shows only catalog models and checks the effective choice, including a non-first default', () => {
   const models = [{model: 'one'}, {model: 'two', displayName: 'Second', isDefault: true}];

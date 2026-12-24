@@ -205,6 +205,13 @@ class AdapterTest(unittest.TestCase):
         self.assertNotIn('account/save', broker.methods)
         self.assertIn('test', broker.methods)
 
+    def test_registration_keeps_configured_direct_account(self):
+        broker = FakeBroker()
+        broker.account.update(openCode=True, configured=True, connectionMode="direct", authKind="subscription")
+        install.register(broker)
+        self.assertNotIn("account/save", broker.methods)
+        self.assertIn("test", broker.methods)
+
     def test_conflicting_profile_or_direct_account_is_never_overwritten(self):
         for conflict in ('command', 'hasToken', 'account'):
             broker = FakeBroker()
@@ -240,7 +247,9 @@ class AdapterTest(unittest.TestCase):
                                 .replace('/system/bin:/system_ext/bin', '/usr/bin:/bin'))
             stub = Path(tmp) / 'run'
             stub.write_text('#!/bin/sh\n[ "$*" = "--taku-opencode acp --log-level none" ] || exit 1\n'
-                            '[ "$TAKU_OC_KEY" = test-only ] && [ -z "$OPENAI_API_KEY" ] || exit 2\n'
+                            '[ -z "$OPENAI_API_KEY" ] && [ -z "$OPENAI_BASE_URL" ] || exit 2\n'
+                            'if [ "$TAKU_OC_ROUTE" = subscription ]; then [ -z "$TAKU_OC_KEY" ] || exit 3; '
+                            'else [ "$TAKU_OC_KEY" = test-only ] || exit 4; fi\n'
                             'printf "%s" "$OPENCODE_CONFIG_CONTENT"\n')
             stub.chmod(0o700)
             for port, code in ((3425, 78), (3431, 0)):
@@ -252,6 +261,24 @@ class AdapterTest(unittest.TestCase):
                 if not code:
                     self.assertEqual(json.loads(child.stdout)['providers']['taku']['settings']['baseURL'], url)
                     self.assertNotIn(b'test-only', child.stdout)
+
+            direct = dict(HOME=tmp, TAKU_OC_ROUTE='api_key', OPENAI_MODEL='org/example',
+                          OPENAI_BASE_URL='https://example.org/v1', OPENAI_API_KEY='test-only')
+            cmd = ['/bin/sh', str(launcher)]
+            key_config = subprocess.check_output(cmd, env=direct)
+            self.assertNotIn(b'test-only', key_config)
+            provider = json.loads(key_config)['providers']['taku']
+            self.assertEqual(provider['settings']['baseURL'], 'https://example.org/v1')
+            self.assertEqual(provider['models']['assistant']['modelID'], 'org/example')
+            self.assertTrue(provider['package'].endswith('/openai-compatible'))
+            for env in (dict(direct, OPENAI_BASE_URL='http://example.org'),
+                        dict(direct, TAKU_OC_ROUTE='subscription')):
+                self.assertEqual(subprocess.run(cmd, env=env).returncode, 78)
+            go = dict(HOME=tmp, TAKU_OC_ROUTE='subscription', OPENAI_MODEL='kimi-k3')
+            config = json.loads(subprocess.check_output(cmd, env=go))
+            self.assertEqual(config['model'], 'opencode-go/kimi-k3')
+            self.assertNotIn('providers', config)
+            self.assertEqual(config['policies'][-1]['resource'], 'opencode-go')
 
     def test_bad_inputs_fail_before_runtime_launch(self):
         launcher = Path(__file__).with_name('opencode')

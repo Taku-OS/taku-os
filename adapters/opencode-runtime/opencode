@@ -1,11 +1,10 @@
 #!/system/bin/sh
-# The ROM host receives only a revocable relay token. Developer installs use local Magpie.
+# Route only the selected credentials into the pinned adapter.
 set -eu
 umask 077
 if [ "$0" = /system_ext/bin/opencode-acp ]; then
     base=http://127.0.0.1:3431/v1
-    [ "$#" -eq 0 ] || exit 64
-    set -- acp
+    [ "$#" -gt 0 ] || set -- acp
 else
     base=http://127.0.0.1:3425/v1
     bin=/data/local/agentos/runtimes/opencode-2.6.6
@@ -17,24 +16,58 @@ export PATH=/system/bin:/system_ext/bin
 export OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_DISABLE_CLAUDE_CODE=1
 export OPENCODE_DISABLE_PROJECT_CONFIG=1 OPENCODE_DISABLE_FILEWATCHER=1 OPENCODE_DISABLE_FFF=1
 export OPENCODE_FLAGS=-full_codemode
-case "${1-}" in
-  --version) exec "$bin/opencode" --version ;;
-  acp) [ "$#" -eq 1 ] || exit 64 ;;
-  *) exit 64 ;;
+export TAKU_OC_PROCESS=1 SSL_CERT_FILE=/system_ext/etc/codex/cacert.pem
+run_oc() {
+    if [ "$0" = /system_ext/bin/opencode-acp ]; then
+        exec /system_ext/bin/taku-acp-run --taku-opencode "$@"
+    fi
+    exec "$bin/opencode" "$@"
+}
+[ "$#" -eq 1 ] || exit 64
+case "$1" in
+    --version) run_oc --version ;;
+    acp|login|models|status|logout) ;;
+    *) exit 64 ;;
 esac
-# Direct credentials must never be forwarded to the local gateway.
 [ -z "${TAKU_RUNTIME_API_KEY-}" ] || exit 78
-[ "${OPENAI_BASE_URL-}" = "$base" ] && [ -n "${OPENAI_API_KEY-}" ] || exit 78
-OPENAI_MODEL=${OPENAI_MODEL:-group/route-assistant}
-case "$OPENAI_MODEL" in ''|*[!a-zA-Z0-9._/-]*) exit 78 ;; esac
+case "$1" in
+    acp)
+        model=${OPENAI_MODEL:-group/route-assistant}
+        case "$model" in ''|*[!a-zA-Z0-9._/-]*) exit 78 ;; esac
+        case "${TAKU_OC_ROUTE:-magpie}" in
+            magpie)
+                [ "${OPENAI_BASE_URL-}" = "$base" ] && [ -n "${OPENAI_API_KEY-}" ] || exit 78
+                package=openai-compatible/responses ;;
+            api_key)
+                base=${OPENAI_BASE_URL:-https://api.openai.com/v1}
+                [ -n "${OPENAI_MODEL-}" ] && [ -n "${OPENAI_API_KEY-}" ] || exit 78
+                case "$base" in *[!a-zA-Z0-9._~:/-]*|https://127.*|https://localhost*) exit 78 ;; https://?*) ;; *) exit 78 ;; esac
+                package=openai-compatible ;;
+            subscription)
+                [ -n "${OPENAI_MODEL-}" ] && [ -z "${OPENAI_BASE_URL-}${OPENAI_API_KEY-}" ] || exit 78 ;;
+            *) exit 78 ;;
+        esac ;;
+esac
 mkdir -p "$HOME" "$TMPDIR" "$XDG_STATE_HOME" "$HOME/work"
 cd "$HOME/work"
-export TAKU_OC_KEY="$OPENAI_API_KEY"
-unset ANTHROPIC_API_KEY ANTHROPIC_BASE_URL ANTHROPIC_MODEL DEEPSEEK_API_KEY DEEPSEEK_BASE_URL OPENAI_API_KEY OPENAI_BASE_URL
-# Only the four authenticated phone RPCs may reach the broker. NativeBridge
-# checks the current turn and owns Ask / Read-only for the actual arguments.
-export OPENCODE_CONFIG_CONTENT='{"model":"taku/assistant","providers":{"taku":{"name":"Taku Magpie","env":["TAKU_OC_KEY"],"package":"@opencode/ai/providers/openai-compatible/responses","settings":{"baseURL":"'"$base"'"},"models":{"assistant":{"name":"Assistant","modelID":"'"$OPENAI_MODEL"'"}}}},"policies":[{"action":"provider.use","resource":"*","effect":"deny"},{"action":"provider.use","resource":"taku","effect":"allow"}],"permissions":[{"action":"*","resource":"*","effect":"deny"},{"action":"taku-phone_apps","resource":"*","effect":"allow"},{"action":"taku-phone_request_apps","resource":"*","effect":"allow"},{"action":"taku-phone_release_apps","resource":"*","effect":"allow"},{"action":"taku-phone_device_info","resource":"*","effect":"allow"}]}'
-if [ "$0" = /system_ext/bin/opencode-acp ]; then
-    exec /system_ext/bin/taku-acp-run --taku-opencode acp --log-level none 2>/dev/null
+# Only fixed CLI operations may run. Device credentials stay in this runtime's private home.
+case "$1" in
+    login) run_oc auth login opencode --method device --standalone ;;
+    models) run_oc models --standalone ;;
+    status) run_oc auth list --format json --standalone ;;
+    logout)
+        case "${TAKU_OC_CREDENTIAL-}" in cred_?*) ;; *) exit 64 ;; esac
+        run_oc auth logout opencode "$TAKU_OC_CREDENTIAL" --standalone ;;
+esac
+if [ "${TAKU_OC_ROUTE-}" = subscription ]; then
+    provider=opencode-go
+    config='"model":"opencode-go/'"$model"'"'
+else
+    provider=taku
+    export TAKU_OC_KEY="$OPENAI_API_KEY"
+    config='"model":"taku/assistant","providers":{"taku":{"name":"Taku","env":["TAKU_OC_KEY"],"package":"@opencode/ai/providers/'"$package"'","settings":{"baseURL":"'"$base"'"},"models":{"assistant":{"name":"Assistant","modelID":"'"$model"'"}}}}'
 fi
-exec "$bin/opencode" acp --log-level none 2>/dev/null
+unset ANTHROPIC_API_KEY ANTHROPIC_BASE_URL ANTHROPIC_MODEL DEEPSEEK_API_KEY DEEPSEEK_BASE_URL OPENAI_API_KEY OPENAI_BASE_URL
+# Keep native approval and the same four phone RPCs on every route.
+export OPENCODE_CONFIG_CONTENT='{'"$config"',"policies":[{"action":"provider.use","resource":"*","effect":"deny"},{"action":"provider.use","resource":"'"$provider"'","effect":"allow"}],"permissions":[{"action":"*","resource":"*","effect":"deny"},{"action":"taku-phone_apps","resource":"*","effect":"allow"},{"action":"taku-phone_request_apps","resource":"*","effect":"allow"},{"action":"taku-phone_release_apps","resource":"*","effect":"allow"},{"action":"taku-phone_device_info","resource":"*","effect":"allow"}]}'
+run_oc acp --log-level none 2>/dev/null

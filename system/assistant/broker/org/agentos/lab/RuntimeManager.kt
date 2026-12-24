@@ -23,6 +23,7 @@ import org.json.JSONObject
  */
 internal object RuntimeManager {
     private val registry = RuntimeRegistry()
+    private val openCodeAccount = OpenCodeAccount(registry)
     private val acpInstances = ConcurrentHashMap<String, AcpAgentRuntime>()
     private val mcpBridge = TakuMcpBridge()
     @Volatile private var activeAcpTurn: ActiveAcpTurn? = null
@@ -101,7 +102,7 @@ internal object RuntimeManager {
     // Never hold the monitor across the prompt or the queue's control callbacks.
     internal fun <T> usingRuntime(id: String, work: () -> T): T {
         synchronized(this) {
-            if (reservedRuntime != null) throw IOException("TASKS_RUNNING")
+            if (reservedRuntime != null || openCodeAccount.busy(id)) throw IOException("TASKS_RUNNING")
             reservedRuntime = id
         }
         try {
@@ -126,6 +127,9 @@ internal object RuntimeManager {
         val action = input.optString("action", "list")
         if ((action == "configure" || action == "remove" || action.startsWith("account") && action != "accountRead")
                 && reservedRuntime == input.optString("id").trim()) throw IOException("TASKS_RUNNING")
+        val targetId = input.optString("id").trim()
+        if (action in setOf("configure", "remove", "accountSave", "accountClear", "test") &&
+            openCodeAccount.busy(targetId)) throw IOException("TASKS_RUNNING")
         return when (action) {
             "list" -> listRuntimes()
             "read" -> readRuntime(input.getString("id"))
@@ -137,7 +141,7 @@ internal object RuntimeManager {
                 if (!downloads.manages(profile)) throw IOException("RUNTIME_DOWNLOAD_UNAVAILABLE")
                 if (action == "uninstall") {
                     if (activeRuntimeId() == id) throw IOException("RUNTIME_ACTIVE")
-                    if (reservedRuntime == id || activeAcpTurn?.runtimeId == id ||
+                    if (reservedRuntime == id || openCodeAccount.busy(id) || activeAcpTurn?.runtimeId == id ||
                         (id == RuntimeRegistry.CLAUDE_ID && claudeLoginProcess != null)
                     ) throw IOException("TASKS_RUNNING")
                     closeInstance(id)
@@ -179,6 +183,7 @@ internal object RuntimeManager {
                     resolveAccountStatus(registry.profile(id)!!)
                 } else {
                     val saved = registry.saveAccount(id, input)
+                    openCodeAccount.cancel(id)
                     closeInstance(id)
                     saved
                 }
@@ -199,6 +204,7 @@ internal object RuntimeManager {
                             if (bin != null) claudeAuth(bin, "logout")
                         }
                     }
+                    registry.profile(id)?.takeIf { it.isLocalOpenCode }?.let { openCodeAccount.logout(it) }
                     val cleared = registry.clearAccount(id)
                     closeInstance(id)
                     cleared
@@ -546,6 +552,11 @@ internal object RuntimeManager {
 
     private fun startSubscriptionLogin(id: String, methodId: String): JSONObject {
         val profile = registry.profile(id) ?: throw IOException("RUNTIME_NOT_FOUND")
+        if (profile.isLocalOpenCode) {
+            if (!registry.isInstalled(profile)) throw IOException("RUNTIME_NOT_INSTALLED")
+            closeInstance(id)
+            return openCodeAccount.login(profile)
+        }
         if (!RuntimeRegistry.supportsSubscription(id)) throw IOException("UNSUPPORTED_RUNTIME_CAPABILITY")
         if (id == RuntimeRegistry.CODEX_ID) {
             if (ModelConnection.local()) {
@@ -749,6 +760,10 @@ internal object RuntimeManager {
 
     private fun cancelSubscriptionLogin(id: String): JSONObject {
         val profile = registry.profile(id) ?: throw IOException("RUNTIME_NOT_FOUND")
+        if (profile.isLocalOpenCode) {
+            openCodeAccount.cancel(id)
+            return registry.accountStatus(id)
+        }
         if (!RuntimeRegistry.supportsSubscription(id)) throw IOException("UNSUPPORTED_RUNTIME_CAPABILITY")
         if (id == RuntimeRegistry.CODEX_ID) {
             val loginId = AgentAccount.loginId()
@@ -765,6 +780,7 @@ internal object RuntimeManager {
     }
 
     private fun resolveAccountStatus(profile: RuntimeProfile): JSONObject {
+        if (profile.isLocalOpenCode) return openCodeAccount.status(profile.id)
         if (profile.id != RuntimeRegistry.CODEX_ID) {
             return registry.accountStatus(profile.id)
         }
@@ -807,17 +823,24 @@ internal object RuntimeManager {
     private fun buildAccountEnv(profile: RuntimeProfile): Map<String, String> {
         val status = if (profile.isLocalOpenCode) registry.accountStatus(profile.id)
             else runCatching { registry.accountStatus(profile.id) }.getOrNull() ?: return emptyMap()
-        // A legacy Direct account requires an explicit route choice before launch.
-        if (status.optBoolean("magpieOnly") && !status.optBoolean("configured")) {
-            throw IOException("UNSUPPORTED_RUNTIME_CAPABILITY")
-        }
+        if (profile.isLocalOpenCode && !status.optBoolean("configured")) throw IOException("INVALID_CREDENTIAL")
         val connMode = status.optString("connectionMode", "direct")
         val authKind = status.optString("authKind", "none")
         val magpieModel = status.optString("magpieModel")
-        // A host launch gets a disposable Responses relay token, never the gateway key.
-        if (profile.id == RuntimeRegistry.HOSTED_OPENCODE_ID) return mapOf("OPENAI_MODEL" to magpieModel)
+        if (profile.isLocalOpenCode) {
+            if (connMode == "direct") {
+                if (authKind == "subscription") return mapOf("TAKU_OC_ROUTE" to "subscription", "OPENAI_MODEL" to status.getString("goModel"))
+                val key = registry.readApiKey(profile.id)
+                if (authKind != "api_key" || key.isBlank()) throw IOException("INVALID_CREDENTIAL")
+                return mapOf("TAKU_OC_ROUTE" to "api_key", "OPENAI_API_KEY" to key,
+                    "OPENAI_BASE_URL" to status.optString("baseUrl"), "OPENAI_MODEL" to status.getString("directModel"))
+            }
+            // The host gets only the revocable Responses token on this route.
+            if (profile.builtIn) return mapOf("TAKU_OC_ROUTE" to "magpie", "OPENAI_MODEL" to magpieModel)
+        }
         val baseUrl = status.optString("baseUrl")
         val env = LinkedHashMap<String, String>()
+        if (profile.isLocalOpenCode) env["TAKU_OC_ROUTE"] = "magpie"
         when {
             connMode == "magpie" -> {
                 val gwKeyFile = File(ModelConnection.ROOT, "gateway.key")
@@ -886,7 +909,7 @@ internal object RuntimeManager {
             running = inst != null && inst.isReady
             ready = running
             version = inst?.runtimeVersion.orEmpty()
-            caps = inst?.capabilities ?: RuntimeCapabilities(supportsSubscription = RuntimeRegistry.supportsSubscription(profile.id))
+            caps = inst?.capabilities ?: RuntimeCapabilities(supportsSubscription = profile.isLocalOpenCode || RuntimeRegistry.supportsSubscription(profile.id))
             authMethods = inst?.authMethods() ?: JSONArray()
         }
         return profile.toJson()

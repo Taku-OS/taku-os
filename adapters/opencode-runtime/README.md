@@ -1,6 +1,6 @@
 # OpenCode on Taku OS
 
-This adapter runs OpenCode 2.6.6 on the phone over ACP stdio. It sends model requests through the phone's existing Magpie gateway. Inference needs a working Magpie model route.
+This adapter runs OpenCode 2.6.6 on the phone over ACP stdio. Magpie is the default. OpenCode Go and independent API keys work without a Magpie route.
 
 ## Pixel Nightly with on-demand runtimes
 
@@ -20,7 +20,7 @@ and [runtime commands](../../system/assistant/assets/skills/taku-open-access/ref
 
 ## Manual installation on development builds
 
-Use an ARM64 userdebug development build with root adbd, a running **root** Taku broker, compatible Taku Assistant and Taku Agent components, and an already connected Magpie assistant route. The Pixel test used TakuOS 1.4.4 with locally updated components and compatibility changes for that build. The broker must include the loopback, tool discovery and permission changes in this branch. The installer does not replace the OS or the broker.
+Use an ARM64 userdebug development build with root adbd, a running **root** Taku broker, compatible Taku Assistant and Taku Agent components and a working model connection for inference. The Pixel test used TakuOS 1.4.4 with locally updated components and compatibility changes for that build. The broker must include the loopback, tool discovery and permission changes in this branch. The installer does not replace the OS or the broker.
 
 The manual installer refuses installation when the broker runs as the system user. Use the built-in download on supported images. Keep the existing broker identity and SELinux enforcement.
 
@@ -41,13 +41,17 @@ Installation stages new files under `/data/local/agentos`, verifies device hashe
 
 If installation stops mid-transfer or during publication, reconnect the same device and rerun the same install command. The installer can resume from the verified runtime directory alone or the directory and loader together. It transfers only missing components and refuses conflicting files. `--check` reports incomplete installations without modifying them. The executable and library directories must be owned by root, with no group or other write access. Check any ownership, mode or hash mismatch before retrying. If a disconnect prevents cleanup, a private staging directory may remain at the exact path printed in the warning.
 
-With `--register`, the installer uses the assistant's runtime API to register `acp:opencode`, use the Magpie route and check ACP initialization. It leaves the selected runtime unchanged. Registration never writes the account. An empty model uses the launcher default `group/route-assistant`. Direct provider keys and remote bridges are outside this adapter. The launcher only accepts the local Magpie endpoint and obtains its credential from the broker at startup. Never pass credentials on the command line or include the private state in a report.
+With `--register`, the installer registers `acp:opencode` and checks ACP initialization. It preserves the selected runtime and any configured account.
 
 ## Connection and recovery
 
-Open **Settings → Account → OpenCode → Magpie** in Taku Agent. Choose **Automatic (Magpie)** or a model from the Magpie catalog. The local adapter uses Magpie only. Existing remote bridge profiles keep their own connection options.
+Open **Settings → Account → Agent runtimes → OpenCode** and choose a connection. **Agent → Model** also lets you switch between saved options.
 
-If a previous build saved a Direct connection or an invalid model, the card shows **Set up Magpie**. Tap **Magpie** and choose a route. Selecting a route preserves any old key in local storage without sending it to OpenCode. **Reset connection** removes that key and restores automatic routing. The broker rejects unsupported saves before writing any changes. A successful connection test checks local ACP startup only. Send a short prompt to verify model access.
+- **OpenCode Go**. Sign in with your [OpenCode account](https://opencode.ai/docs/console/go/) using the device code and browser. The CLI stores the session in its private home. Choose from the returned Go models. Login and model discovery do not confirm available quota.
+- **API key**. Enter an independent key, an HTTPS OpenAI-compatible Chat Completions base URL and a model ID. Defaults are `https://api.openai.com/v1` and `gpt-4.1-mini`. Re-enter the key when changing the endpoint.
+- **Magpie**. Choose automatic routing (`group/route-assistant`) or a model from the catalog.
+
+Switching routes preserves credentials. **Reset connection** signs out of OpenCode, removes the key and restores automatic Magpie. A successful connection test checks local ACP startup only. Send a short prompt to verify model access.
 
 The earlier Kotlin settings [setup prompt](screenshots/setup-required.png) and [active profile](screenshots/active.png) show the same development adapter before and after choosing Magpie on an isolated Android 16 emulator. Other runtimes were absent on that emulator.
 
@@ -66,7 +70,7 @@ Opening an empty local OpenCode chat checks installation and account settings wi
 
 ### Permission and timeout behavior
 
-The broker exposes four authenticated RPCs to OpenCode. The ROM launcher is reserved for `opencode` and the development launcher for `acp:opencode`. The launcher receives its Magpie route from the broker without inheriting other providers’ credentials. A malformed argument container or an undeclared field in a closed schema returns `INVALID_TOOL_ARGUMENTS`. The broker checks the turn again before returning tool results. If it has already been revoked, the response reports `TURN_CHANGED`. The native Taku broker owns per-call approval of the actual workspace arguments. In **Ask** mode the card shows the apps and any task title. A one-time grant is consumed by exactly one request. Releasing a workspace is a separate operation. In **Read-only** mode app discovery can succeed while reservation and release return a tool error. An explicit refusal or read-only denial can be explained in the conversation without cancelling the whole turn.
+The broker exposes four authenticated RPCs to OpenCode. The ROM launcher is reserved for `opencode` and the development launcher for `acp:opencode`. The broker issues a Magpie relay token only on the hosted Magpie route. Direct connections use the selected key or the CLI login. A malformed argument container or an undeclared field in a closed schema returns `INVALID_TOOL_ARGUMENTS`. The broker checks the turn again before returning tool results. If it has already been revoked, the response reports `TURN_CHANGED`. The native Taku broker owns per-call approval of the actual workspace arguments. In **Ask** mode the card shows the apps and any task title. A one-time grant is consumed by exactly one request. Releasing a workspace is a separate operation. In **Read-only** mode app discovery can succeed while reservation and release return a tool error. An explicit refusal or read-only denial can be explained in the conversation without cancelling the whole turn.
 
 OpenCode through Magpie has a 60-second limit for the first meaningful progress after a prompt is sent. Text, reasoning, tool activity or an approval request ends that initial wait. Later execution uses the normal turn budget. A timeout closes the stalled transport. Check the outcome before retrying a task that could have side effects. No user action is replayed automatically.
 

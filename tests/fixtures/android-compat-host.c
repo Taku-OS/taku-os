@@ -80,8 +80,8 @@ int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "io-uring")) {
         result = shim_syscall(425, 0, 0, 0, 0, 0, 0);
     } else if (argc == 5 && !strcmp(argv[1], "exec")) {
-        if (!strcmp(argv[3], "yes")) setenv("TAKU_OC_KEY", "fixture", 1);
-        else unsetenv("TAKU_OC_KEY");
+        if (!strcmp(argv[3], "yes")) setenv("TAKU_OC_PROCESS", "fixture", 1);
+        else unsetenv("TAKU_OC_PROCESS");
         char *args[] = {argv[2], "serve", "--stdio", "--port", argv[4], NULL};
         char *env[] = {"fixture", NULL};
         result = shim_execve(argv[2], args, env);

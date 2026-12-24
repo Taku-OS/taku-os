@@ -412,7 +412,7 @@ internal class AcpAgentRuntime(
                 }
                 val started = if (usesHost) {
                     if (profile.args.isNotEmpty()) throw IOException("INVALID_RUNTIME_CONFIG")
-                    if (profile.isLocalOpenCode) {
+                    if (profile.isLocalOpenCode && env["TAKU_OC_ROUTE"] == "magpie") {
                         val relay = MagpieWorkerRelay.openCode()
                         modelRelay = relay
                         env["OPENAI_BASE_URL"] = MagpieWorkerRelay.OPENCODE_BASE_URL
@@ -714,7 +714,7 @@ internal class AcpAgentRuntime(
             mcpTools = mcpCaps.optBoolean("http", true),
             magpieCompatible = profile.useMagpie || profile.transport == RuntimeProfile.TRANSPORT_ACP_STDIO,
             imageAttachments = promptCaps.optBoolean("image", false),
-            supportsSubscription = RuntimeRegistry.supportsSubscription(profile.id) || (initResult.optJSONArray("authMethods")?.length() ?: 0) > 0,
+            supportsSubscription = profile.isLocalOpenCode || RuntimeRegistry.supportsSubscription(profile.id) || (initResult.optJSONArray("authMethods")?.length() ?: 0) > 0,
         )
     }
 
@@ -789,7 +789,8 @@ internal class AcpAgentRuntime(
             // Only the broker queue owner waits for session/prompt. Let that same
             // thread drain controls, never the socket reader or another poller.
             val pump = serviceControls
-            val watchFirst = RuntimeRegistry.isOpenCode(runtimeId) && profile.useMagpie
+            val watchFirst = RuntimeRegistry.isOpenCode(runtimeId) && profile.useMagpie &&
+                (accountEnv["TAKU_OC_ROUTE"] ?: "magpie") == "magpie"
             if (prompt == null || (pump == null && !watchFirst)) return future.get(timeoutMs, TimeUnit.MILLISECONDS)
             val started = promptClockNanos()
             val deadline = started + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
@@ -834,7 +835,7 @@ internal class AcpAgentRuntime(
     }
 
     companion object {
-        private val OPENCODE_ROUTE_ENV = setOf("OPENAI_BASE_URL", "OPENAI_API_KEY", "OPENAI_MODEL")
+        private val OPENCODE_ROUTE_ENV = setOf("TAKU_OC_ROUTE", "OPENAI_BASE_URL", "OPENAI_API_KEY", "OPENAI_MODEL")
         private const val HANDSHAKE_TIMEOUT_MS = 10_000L
         private const val SESSION_TIMEOUT_MS = 20_000L
         private const val PROMPT_TIMEOUT_MS = 15 * 60 * 1000L
