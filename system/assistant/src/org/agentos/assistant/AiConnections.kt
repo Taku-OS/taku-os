@@ -269,25 +269,16 @@ internal object AiConnections {
     @JvmStatic
     @Synchronized
     fun enableJev(context: Context): JSONObject {
-        val models = try {
-            JevApiClient().models().getJSONArray("models")
-        } catch (e: Exception) {
-            Log.w(TAG, "decision catalog unavailable: ${e.message}")
-            throw IOException("MAGPIE_UNAVAILABLE")
-        }
+        val models = JevSettings.models()
         val bound = SceneRoutes.get(context, "jev")
-        val listed = (0 until models.length()).map { models.getJSONObject(it).getString("id") }
-        val model = bound.takeIf { it.isNotEmpty() && it in listed }
-            ?: listed.firstOrNull { it.lowercase().endsWith("jev-latest") }
-            ?: listed.firstOrNull { it.contains("jev", ignoreCase = true) }
-            ?: throw IOException("NO_DECISION_MODEL")
+        val listed = (0 until models.length()).any { models.getJSONObject(it).getString("id") == bound }
+        val model = if (listed) bound else JevSettings.preferredModel(models) ?: throw IOException("NO_DECISION_MODEL")
         return enable(context, model)
     }
 
     private fun enable(context: Context, model: String): JSONObject {
         SceneRoutes.bind(context, "jev", model, true)
-        if (!context.getSharedPreferences("agent-settings", 0).edit().putBoolean("jevEnabled", true).commit())
-            throw IOException("SETTINGS_WRITE_FAILED")
+        JevSettings.saveEnabled(context, true)
         return jevStatus(context)
     }
 }

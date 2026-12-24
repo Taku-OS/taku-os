@@ -22,9 +22,9 @@ final class SceneRoutes {
   String rawConfig=Settings.Global.getString(context.getContentResolver(),"taku_system_ai_config");
   if(rawConfig!=null){
    JSONObject config=new JSONObject(rawConfig);String result=bindUnified(config,scene,model,overwrite);
-   if(!rawConfig.equals(Settings.Global.getString(context.getContentResolver(),"taku_system_ai_config")))throw new IllegalStateException("Configuration changed. Retry");
+   if(!rawConfig.equals(Settings.Global.getString(context.getContentResolver(),"taku_system_ai_config")))throw new IllegalStateException("SETTINGS_CHANGED");
    config.put("updated_at",System.currentTimeMillis()).put("updated_by","taku");
-   if(!Settings.Global.putString(context.getContentResolver(),"taku_system_ai_config",config.toString()))throw new IllegalStateException("Could not save scene binding");
+   if(!Settings.Global.putString(context.getContentResolver(),"taku_system_ai_config",config.toString()))throw new IllegalStateException("SETTINGS_WRITE_FAILED");
    return result;
   }
   String raw=Settings.Global.getString(context.getContentResolver(),"taku_magpie_scene_bindings");
@@ -38,11 +38,11 @@ final class SceneRoutes {
     if(found==null){groups.put(new JSONObject().put("id",id).put("name",scene.equals("jev")?"Jev route":id).put("members",new JSONArray().put(model)).put("routing","order"));break;}
     JSONArray members=found.optJSONArray("members");if(members!=null&&members.length()==1&&model.equals(members.optString(0)))break;id=base+"-"+suffix++;
    }
-   if(!Settings.Global.putString(context.getContentResolver(),"taku_magpie_groups",groups.toString()))throw new IllegalStateException("Could not save routing group");
+   if(!Settings.Global.putString(context.getContentResolver(),"taku_magpie_groups",groups.toString()))throw new IllegalStateException("SETTINGS_WRITE_FAILED");
    target="group/"+id;
   }
   raw=Settings.Global.getString(context.getContentResolver(),"taku_magpie_scene_bindings");bindings=new JSONObject(raw==null?"{}":raw);
-  if(overwrite||!bindings.has(scene)){bindings.put(scene,target);if(!Settings.Global.putString(context.getContentResolver(),"taku_magpie_scene_bindings",bindings.toString()))throw new IllegalStateException("Could not save scene binding");}
+  if(overwrite||!bindings.has(scene)){bindings.put(scene,target);if(!Settings.Global.putString(context.getContentResolver(),"taku_magpie_scene_bindings",bindings.toString()))throw new IllegalStateException("SETTINGS_WRITE_FAILED");}
   return bindings.getString(scene);
  }
  static String bindUnified(JSONObject config,String scene,String model,boolean overwrite)throws Exception{

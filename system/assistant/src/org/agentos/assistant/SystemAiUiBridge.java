@@ -107,7 +107,7 @@ final class SystemAiUiBridge {
         JSONObject state = NativeClient.exchange(
             new JSONObject().put("op", "systemAi").put("action", "read"));
         if (!SystemAiCompatibility.supports(scene, "group/" + id, state.optJSONArray("models")))
-          throw new IOException("Model group is unavailable or does not support this feature");
+          throw new IOException("MODEL_UNAVAILABLE");
         JSONObject bindings = new JSONObject(value(c, SCENES, "{}"));
         String before = bindings.optString(scene, "");
         bindings.put(scene, "group/" + id);
@@ -138,7 +138,7 @@ final class SystemAiUiBridge {
         if (selected == null)
           throw new IOException("MODEL_NOT_FOUND");
         if (!SystemAiCompatibility.supports(scene, model, catalog))
-          throw new IOException("Model is unavailable or does not support this feature");
+          throw new IOException("MODEL_UNAVAILABLE");
         JSONArray groups = new JSONArray(value(c, GROUPS, "[]"));
         String id = null;
         for (int i = 0; i < groups.length(); i++) {
@@ -149,17 +149,14 @@ final class SystemAiUiBridge {
             break;
           }
         }
-        if (id == null)
-          throw new IOException("MODEL_GROUP_NOT_FOUND");
-        JSONObject bindings = new JSONObject(value(c, SCENES, "{}"));
-        String before = bindings.optString(scene, "");
-        bindings.put(scene, "group/" + id);
-        put(c, SCENES, bindings.toString());
+        String before = new JSONObject(value(c, SCENES, "{}")).optString(scene, "");
+        // A model that no group serves alone, such as Taku Credits' jev-latest, gets the scene's own route group.
+        String after = SceneRoutes.bind(c, scene, id == null ? model : "group/" + id, true);
         return receipt(new JSONObject()
                            .put("kind", "binding")
                            .put("scene", scene)
                            .put("before", before)
-                           .put("after", "group/" + id));
+                           .put("after", after));
       }
       case "reorderSystemAi": {
         JSONArray groups = new JSONArray(value(c, GROUPS, "[]"));
@@ -450,13 +447,13 @@ final class SystemAiUiBridge {
       }
       case "readJev":
         fields(input);
-        return jev(c, operation, false);
+        return JevSettings.read(c);
       case "setJev":
         fields(input, "enabled");
-        return jev(c, operation, bool(input, "enabled"));
+        return JevSettings.setEnabled(c, bool(input, "enabled"));
       case "testJev":
         fields(input);
-        return jev(c, operation, false);
+        return JevSettings.testConnection(c);
       case "openFeature": {
         fields(input, "feature");
         Intent intent;
@@ -499,30 +496,6 @@ final class SystemAiUiBridge {
         if (child instanceof JSONObject || child instanceof JSONArray) metrics(child, label, output);
         else if (METRIC_FIELDS.contains(key) && child != JSONObject.NULL)
           output.put(new JSONObject().put("key", key).put("label", label).put("value", child));
-      }
-    }
-  }
-  private static JSONObject jev(Context c, String operation, boolean enabled) throws Exception {
-    java.util.concurrent.CompletableFuture<JSONObject> result = new java.util.concurrent.CompletableFuture<>();
-    try (AgentRepository repository = new AgentRepository(c)) {
-      AgentRepository.Callback<JSONObject> callback = new AgentRepository.Callback<JSONObject>() {
-        public void ready(JSONObject value) { result.complete(value); }
-        public void failed(String message) { result.completeExceptionally(new IOException(message)); }
-      };
-      if (operation.equals("readJev")) repository.jevConfig(callback);
-      else if (operation.equals("testJev")) repository.testJev(callback);
-      else repository.saveJevConfig(SceneRoutes.get(c, "jev"), enabled, new AgentRepository.Callback<Boolean>() {
-        public void ready(Boolean value) {
-          try { result.complete(new JSONObject().put("enabled", value)); }
-          catch (Exception error) { result.completeExceptionally(error); }
-        }
-        public void failed(String message) { result.completeExceptionally(new IOException(message)); }
-      });
-      try {
-        JSONObject value = result.get(90, java.util.concurrent.TimeUnit.SECONDS);
-        return operation.equals("testJev") ? new JSONObject().put("connected", true) : value;
-      } catch (java.util.concurrent.ExecutionException error) {
-        throw new IOException(error.getCause().getMessage());
       }
     }
   }
