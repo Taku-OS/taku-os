@@ -1,5 +1,62 @@
 package org.agentos.agent.home.ui.assistant
 
+import android.content.Context
+import android.view.View
+import android.view.WindowInsets
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowInsetsCompat
+import androidx.compose.foundation.layout.WindowInsets as ComposeWindowInsets
+
+/** Calls [onDismiss] when the user closes the keyboard under a field that is being edited. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun KeyboardDismissalEffect(editing: Boolean, listening: Boolean, onDismiss: () -> Unit) {
+  val dismissal = remember { KeyboardDismissal() }
+  var settlesShown by remember { mutableStateOf(false) }
+  AndroidView(factory = { ImeTargetObserver(it) { shown -> settlesShown = shown } }, modifier = Modifier.size(0.dp))
+  val drawn = ComposeWindowInsets.isImeVisible
+  val focused = LocalWindowInfo.current.isWindowFocused
+  LaunchedEffect(drawn, settlesShown, editing, focused) {
+    if (dismissal.observe(editing && focused, drawn, settlesShown, listening)) onDismiss()
+  }
+}
+
+/**
+ * Reports whether the keyboard is shown once any running animation ends.
+ *
+ * While an animation runs, Compose publishes only the target's height, which stays 0 for a floating
+ * or hardware-keyboard IME. The insets dispatched to views always carry the target's visibility. A
+ * view of its own receives them without replacing the one insets listener Compose has on its view.
+ */
+private class ImeTargetObserver(context: Context, private val onChange: (Boolean) -> Unit) : View(context) {
+  init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
+
+  override fun onAttachedToWindow() {
+    super.onAttachedToWindow()
+    rootWindowInsets?.let(::report)
+  }
+
+  override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
+    report(insets)
+    return insets
+  }
+
+  private fun report(insets: WindowInsets) =
+    onChange(WindowInsetsCompat.toWindowInsetsCompat(insets).isVisible(WindowInsetsCompat.Type.ime()))
+}
+
 /**
  * Tells the user closing the keyboard from the keyboard not being drawn at the moment.
  *
