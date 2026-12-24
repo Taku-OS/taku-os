@@ -24,22 +24,54 @@ explicit skip or a completed result with confirmed enrollment.
 The per-user Secure setting `taku_setup_step` stores only the current page ID. The wizard
 rebuilds the page from system settings after process death, locale change or reboot. SIM and
 biometric steps depend on available hardware, card state, policy and an existing screen lock.
-On supported builds a protected dialog takes a WPA2/WPA3 Personal passphrase. The network is
-saved like one added in Settings, so the phone reconnects after a reboot. The field is cleared on
-submission or dismissal, and the wizard never keeps or logs passwords. If the join is cancelled
-or fails, the wizard removes the profile it created (never one another app created or saved). A
-wrong password is reported within about a second from the network's own authentication status,
-instead of waiting for the 30 s timeout. The join belongs to the process, not the page: rotating
-or recreating the Activity while "Connecting…" keeps it. Leaving the page, Cancel or turning
-Wi-Fi off ends it. Every Wi-Fi service call (scan results, connection info, saved networks,
-enabling, scanning, disconnecting) runs off the main thread; the list shows "Scanning…" until
-the first read returns. Existing, enterprise and complex
-profiles go to Android Wi-Fi Settings without passing credentials. A matching Wi-Fi connection
-with an IP address shows the connected heading and Continue even while internet
-validation is pending. In that case the hint explains the limitation and Continue
-checks validation again before offering offline setup. Agents can inspect the current state
-with `cmd wifi status` and `cmd wifi list-scan-results`. Use Android's Wi-Fi controls for
-system-owned profiles. The platform handles backup restore,
+Every Wi-Fi flow stays in the wizard (Figma 02C, handoff 03.x); nothing opens Android's Wi-Fi
+Settings. Nearby networks are listed per name and security family, like the platform picker
+(PSK/SAE, Open/OWE and EAP/WPA3-Enterprise each share one saved profile). Open and Enhanced Open
+(OWE) networks join directly. WPA/WPA2/WPA3 Personal and WEP (only where `isWepSupported()` and
+the platform's "Allow WEP networks" switch permit it; otherwise an in-wizard explanation) take
+their key in a protected FLAG_SECURE dialog. Enterprise networks open the wizard's enterprise
+sheet: PEAP (phase 2 MSCHAPV2 or GTC) and TTLS (PAP, MSCHAP, MSCHAPV2 or GTC) with identity,
+anonymous identity and password. Server validation follows the pinned Settings dialog
+(WifiConfigController2): "Use system certificates" (`/system/etc/security/cacerts`) requires a
+domain, and "Trust on first use" appears only where `isTrustOnFirstUseSupported()`. Settings has no
+"Don't validate" option, so neither does setup, and a profile without validation is never saved.
+EAP-TLS, WPA3-Enterprise 192-bit, EAP-SIM/AKA (the wizard has no phone-state access to pick the
+subscription), WAPI, Passpoint and DPP are explained in the wizard; they can be added after setup.
+"Add network", the last row of Available networks (also under "No networks found"), takes a name, security (None, Enhanced Open, WEP where allowed, WPA/WPA2-Personal,
+WPA3-Personal, WPA2/WPA3-Enterprise), credentials and the hidden-network flag.
+
+A new network is saved like one added in Settings, so the phone reconnects after a reboot. A
+network that already has a saved profile of the same family (restored, or saved in Settings) is
+joined by its network ID and never overwritten silently: if the saved credentials fail, "Re-enter
+password" updates that profile in place, and "Add network" for a saved name asks whether to use the
+saved settings or update them. Fields are cleared on submission or dismissal, are excluded from
+saved state, autofill and content capture, and the wizard never keeps or logs credentials. If a new
+join is cancelled or fails, the wizard removes the profile it created (never one another app created
+or saved, and never a profile that existed before the attempt). A wrong password is reported within
+about a second from the network's own authentication status, instead of waiting for the 30 s
+timeout. The join belongs to the process, not the page: rotating or recreating the Activity while
+"Connecting…" (03.8: the header reads "Connecting…", "Joining <network>. This may take a moment."
+and Cancel is the primary action) keeps it. Leaving the page, Cancel or turning Wi-Fi off ends it. Every Wi-Fi service
+call (scan results, connection info, saved networks, adding, updating, enabling, scanning,
+disconnecting) runs off the main thread; the list shows "Scanning…" until the first read returns.
+A failed Wi-Fi toggle, scan or disconnect, an unreadable saved-network list, and a missing
+NETWORK_SETTINGS grant each show an in-wizard message with Try again (or Close).
+
+A matching Wi-Fi connection with an IP address shows the connected heading and Continue even while
+internet validation is pending. When the network reports NET_CAPABILITY_CAPTIVE_PORTAL the row says
+"Sign-in required" and "Sign in to network" opens a Taku sheet with a WebView, as AOSP
+CaptivePortalLogin does: the process is bound to the portal network (its private-DNS-bypassing copy)
+only while the sheet is open, the session starts and ends with no cookies, storage or cache, SSL
+errors are never bypassed, downloads and non-web links are refused, the sheet is FLAG_SECURE and out
+of autofill, and `reportNetworkConnectivity` asks for a new probe after each page and every 5 s. The
+sheet closes once the network validates. If WebView isn't available (no provider, user not yet
+unlocked) the wizard offers "Continue offline" instead. For this sheet only, the wizard holds INTERNET
+(WebView and `reportNetworkConnectivity` need it) and allows cleartext like CaptivePortalLogin, since
+portals intercept plain HTTP; it has no other network client. It runs under its own app UID, where
+WebView is allowed (WebView refuses only root, system, phone, NFC and Bluetooth UIDs).
+Agents can inspect the current state with `cmd wifi status`, `cmd wifi list-scan-results` and
+`cmd wifi list-networks`.
+The platform handles backup restore,
 [initial screen lock creation in Settings](../credential-setup/README.md) and biometric
 enrollment. The wizard never reads backup keys or lock credentials. A return
 code alone cannot prove enrollment or restore success. Diagnostic opt-in defaults to off and

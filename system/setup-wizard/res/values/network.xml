@@ -6,14 +6,13 @@
     <string name="network_connect_hint">Choose a network or continue offline.</string>
     <string name="network_online">You’re connected</string>
     <string name="network_online_hint">You can restore a backup or set up Taku online.</string>
-    <string name="network_toggle_failed">Couldn’t change Wi-Fi. Try again in Settings.</string>
     <string name="network_wifi_off">Wi-Fi is off</string>
     <string name="network_wifi_off_hint">Turn it on to see nearby networks.</string>
     <string name="network_scan_hint">Check that your router is nearby.</string>
     <string name="network_nearby">Available networks</string>
     <string name="network_connected">Connected</string>
     <string name="network_disconnect">Disconnect</string>
-    <string name="network_disconnect_hint">Disconnect from this Wi-Fi network?</string>
+    <string name="network_disconnect_hint">This phone is connected to %1$s. Disconnect to choose a different network.</string>
     <string name="network_open">Open</string>
     <string name="network_secure">Secured</string>
     <string name="network_join_title">Join %1$s</string>
@@ -21,7 +20,7 @@
     <string name="network_password_invalid">Check the Wi-Fi password.</string>
     <string name="network_join">Join</string>
     <string name="network_connecting">Connecting…</string>
-    <string name="network_connecting_hint">Joining %1$s.</string>
+    <string name="network_connecting_hint">Joining %1$s. This may take a moment.</string>
     <string name="network_join_failed">Couldn’t join %1$s</string>
     <string name="network_join_failed_hint">Check the password or try a different Wi-Fi network.</string>
     <string name="network_list">Networks</string>
@@ -29,13 +28,77 @@
     <string name="network_no_scan">Can’t see nearby networks</string>
     <string name="network_scan">Scan again</string>
     <string name="network_scanning">Scanning for Wi-Fi networks…</string>
-    <string name="network_all">Wi-Fi settings</string>
     <string name="network_changing">Changing Wi-Fi settings…</string>
-    <string name="network_settings_missing">Couldn’t open Wi-Fi settings. Try again or continue offline.</string>
     <string name="network_no_internet">Internet access hasn’t been confirmed. Check if this network requires sign-in.</string>
     <string name="network_offline">Continue offline</string>
     <string name="network_offline_title">Continue offline?</string>
     <string name="network_offline_hint">You’ll need a connection to restore an online backup.</string>
+    <string name="network_add">Add network</string>
+    <string name="network_add_title">Add network</string>
+    <string name="network_toggle_failed">Couldn’t change Wi-Fi</string>
+    <string name="network_try_later">Try again in a moment.</string>
+    <string name="network_try_again">Try again</string>
+    <string name="network_scan_failed">Couldn’t scan for networks</string>
+    <string name="network_scan_failed_hint">Try again, or add a network by name.</string>
+    <string name="network_disconnect_failed">Couldn’t disconnect</string>
+    <string name="network_setup_unavailable">Can’t set up Wi-Fi here</string>
+    <string name="network_setup_unavailable_hint">Continue offline and connect to Wi-Fi after setup.</string>
+    <string name="network_saved_read_failed">Couldn’t check saved networks</string>
+    <string name="network_cant_join">Can’t join %1$s here</string>
+    <string name="network_wep_unsupported_hint">This phone doesn’t support WEP networks. Choose a different network.</string>
+    <string name="network_wep_off_hint">WEP networks are turned off on this phone. Choose a different network, or allow WEP after setup.</string>
+    <string name="network_certificate_hint">This network needs a certificate on the phone. You can add it after setup.</string>
+    <string name="network_unsupported_hint">This type of network can’t be added during setup. You can add it after setup.</string>
+    <string name="network_saved_title">%1$s is already saved</string>
+    <string name="network_saved_hint">Use the saved settings, or update them with what you entered.</string>
+    <string name="network_use_saved">Use saved</string>
+    <string name="network_update">Update</string>
+    <string name="network_saved_wrong_hint">The saved password didn’t work. Enter the current one to update it.</string>
+    <string name="network_reenter">Re-enter password</string>
+    <string name="network_security">Security</string>
+    <string name="network_security_none">None</string>
+    <string name="network_security_owe">Enhanced Open</string>
+    <string name="network_security_wpa2">WPA/WPA2-Personal</string>
+    <string name="network_security_wpa3">WPA3-Personal</string>
+    <string name="network_security_eap">WPA2/WPA3-Enterprise</string>
+    <string name="network_security_wpa3_eap">WPA3-Enterprise</string>
+    <string name="network_ssid">Network name</string>
+    <string name="network_ssid_invalid">Enter a valid network name.</string>
+    <string name="network_hidden">Hidden network</string>
+    <string name="network_hidden_hint">Turn on if the network doesn’t show its name.</string>
+    <string name="network_eap_method">EAP method</string>
+    <string name="network_phase2">Phase 2 authentication</string>
+    <string name="network_ca">CA certificate</string>
+    <string name="network_ca_system">Use system certificates</string>
+    <string name="network_ca_tofu">Trust on first use</string>
+    <string name="network_ca_hint">To use your own CA certificate, add this network after setup.</string>
+    <string name="network_eap_sim_hint">SIM sign-in isn’t available during setup. You can add this network after setup.</string>
+    <string name="network_domain">Domain</string>
+    <string name="network_domain_invalid">Enter the server’s domain, like example.com.</string>
+    <string name="network_identity">Identity</string>
+    <string name="network_identity_invalid">Enter your identity.</string>
+    <string name="network_anonymous">Anonymous identity (optional)</string>
+    <string name="network_validation_unavailable">The phone can’t verify this network’s server right now, so it won’t connect.</string>
+    <string name="network_sign_in">Sign in to network</string>
+    <string name="network_sign_in_title">Sign in to %1$s</string>
+    <string name="network_sign_in_hint">This network needs you to sign in before you can go online.</string>
+    <string name="network_sign_in_required">Sign-in required</string>
+    <string name="network_portal_unavailable">Can’t open the sign-in page</string>
+    <string name="network_portal_unavailable_hint">Continue offline now and sign in to this network after setup.</string>
+    <string name="network_portal_insecure">This page’s certificate isn’t valid, so it was blocked.</string>
+    <string name="network_portal_link_blocked">This link can’t open during setup.</string>
+    <string name="network_portal_download_blocked">Downloads aren’t available during setup.</string>
+    <string name="network_portal_lost">The network disconnected.</string>
+    <string name="network_security_wep" translatable="false">WEP</string>
+    <string name="network_eap_peap" translatable="false">PEAP</string>
+    <string name="network_eap_ttls" translatable="false">TTLS</string>
+    <string name="network_eap_tls" translatable="false">TLS</string>
+    <string name="network_eap_sim" translatable="false">SIM</string>
+    <string name="network_phase2_mschapv2" translatable="false">MSCHAPV2</string>
+    <string name="network_phase2_gtc" translatable="false">GTC</string>
+    <string name="network_phase2_pap" translatable="false">PAP</string>
+    <string name="network_phase2_mschap" translatable="false">MSCHAP</string>
+
     <string name="network_wrong_password">Wrong password for %1$s</string>
     <string name="network_wrong_password_hint">Check the password and try again.</string>
 </resources>

@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.wifi.SupplicantState
 import android.net.wifi.WifiManager
 import android.os.Handler
@@ -53,26 +54,33 @@ private data class Connections(
     val networkId: Int? = null,
     /** The first background read hasn't returned yet. */
     val loading: Boolean = false,
+    /** The connected Wi-Fi network while it waits for sign-in (a captive portal). */
+    val portal: Network? = null,
 )
 
 private fun ConnectivityManager?.online(): Boolean = this != null &&
     getNetworkCapabilities(activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
 
-private fun WizardUi.continueFromNetwork(cm: ConnectivityManager?, connected: Boolean) {
-    action(text(if (connected) R.string.setup_continue else R.string.network_offline)) {
-        if (cm.online()) next()
-        else confirm(text(R.string.network_offline_title), text(R.string.network_offline_hint),
-            text(R.string.setup_continue), negative = text(R.string.setup_go_back)) { next() }
-    }
+private fun WizardUi.continueOffline(cm: ConnectivityManager?) {
+    if (cm.online()) next()
+    else confirm(text(R.string.network_offline_title), text(R.string.network_offline_hint),
+        text(R.string.setup_continue), negative = text(R.string.setup_go_back)) { next() }
 }
+
+private fun WizardUi.continueFromNetwork(cm: ConnectivityManager?, connected: Boolean) {
+    action(text(if (connected) R.string.setup_continue else R.string.network_offline)) { continueOffline(cm) }
+}
+
+private class WifiLink(val ip: Boolean, val network: Network?)
 
 // On Lineage 24 the primary Wi-Fi Network becomes current in ClientModeImpl.registerConnected
 // after IP provisioning. Checking the default network would miss Wi-Fi behind cellular or a VPN.
 @Suppress("DEPRECATION")
-private fun WifiManager.hasIpConnection(cm: ConnectivityManager): Boolean = runCatching {
-    WifiManager::class.java.getMethod("getCurrentNetwork").invoke(this) is Network
+private fun WifiManager.link(cm: ConnectivityManager): WifiLink = runCatching {
+    val network = WifiManager::class.java.getMethod("getCurrentNetwork").invoke(this) as? Network
+    WifiLink(network != null, network)
 }.getOrElse {
-    runCatching { cm.getNetworkInfo(ConnectivityManager.TYPE_WIFI)?.isConnected == true }.getOrDefault(false)
+    WifiLink(runCatching { cm.getNetworkInfo(ConnectivityManager.TYPE_WIFI)?.isConnected == true }.getOrDefault(false), null)
 }
 
 // The platform-signed setup app can read scans without requesting location from the user.
@@ -83,30 +91,30 @@ private fun WifiManager.connections(cm: ConnectivityManager): Connections {
     val state = runCatching { wifiState }.getOrDefault(WifiManager.WIFI_STATE_UNKNOWN)
     if (state != WifiManager.WIFI_STATE_ENABLED) return Connections(online, state, null, null)
     val info = runCatching { connectionInfo }.getOrNull()
-    val current = connectedWifiSsid(info?.ssid, info?.supplicantState == SupplicantState.COMPLETED,
-        hasIpConnection(cm))
+    val link = link(cm)
+    val current = connectedWifiSsid(info?.ssid, info?.supplicantState == SupplicantState.COMPLETED, link.ip)
+    val portal = link.network?.takeIf { current != null }?.let { network ->
+        val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull()
+        network.takeIf {
+            needsSignIn(caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) == true,
+                caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true)
+        }
+    }
     val sae = runCatching { isWpa3SaeSupported }.getOrDefault(false)
+    val owe = runCatching { isEnhancedOpenSupported }.getOrDefault(false)
     val nearby = runCatching {
-        scanResults.sortedByDescending { it.level }.mapNotNull { result ->
+        accessPoints(scanResults.sortedByDescending { it.level }.mapNotNull { result ->
             val name = runCatching {
                 result.wifiSsid?.bytes?.decodeToString(throwOnInvalidSequence = true)
             }.getOrNull()?.takeIf { it.isNotBlank() && it != current } ?: return@mapNotNull null
-            name to result.securityTypes
-        }.groupBy({ it.first }, { it.second }).map { (name, radios) ->
-            AccessPoint(name, wifiSecurity(radios.flatMap { it.toList() }.toSet(), sae))
-        }
+            name to result.securityTypes.toList()
+        }, sae, owe)
     }.getOrNull()
-    return Connections(online, state, current, nearby, info?.networkId)
+    return Connections(online, state, current, nearby, info?.networkId, portal = portal)
 }
 
-// On the Taku Android 17 image NETWORK_PROVIDER_SETUP crashes in showPinnedHeader.
-// Use the platform Wi-Fi screen for complex profiles. Returning focus triggers the same
-// state comparison as a service callback, so a successful handoff can also play O06.
-private fun WizardUi.openNetworks(ssid: String? = null) {
-    val intent = Intent(Settings.ACTION_WIFI_SETTINGS).setPackage("com.android.settings")
-    if (ssid != null) intent.putExtra("wifi_start_connect_ssid", ssid)
-    if (!launch(intent) {}) message(text(R.string.network_settings_missing))
-}
+private fun sameNetwork(a: AccessPoint, b: AccessPoint?) =
+    b != null && a.ssid == b.ssid && a.security.family == b.security.family
 
 @Suppress("DEPRECATION") // WifiManager still permits these operations for system applications.
 internal fun WizardUi.wifiPage() {
@@ -164,7 +172,7 @@ internal fun WizardUi.wifiPage() {
         pending = connecting
         body.removeAllViews()
         footer.removeAllViews()
-        checkmark = networkRows(wifi, cm, state, join, connecting, ::changed, ::openNetworks)
+        checkmark = networkRows(wifi, cm, state, join, connecting, ::changed, ::read)
         // A scan or validation update may replace the row midway through O06. Transfer the
         // current frame to the new glyph without restarting the animation or fading the label.
         if (animate) fade.start()
@@ -173,22 +181,48 @@ internal fun WizardUi.wifiPage() {
     }
     update = Runnable { if (activity.hasWindowFocus()) read() }
     // A new pending state (Connecting…, Cancel) draws at once; the service state follows.
-    join = WifiJoin(this, wifi, { render(state, true); read() }, ::openNetworks)
+    join = WifiJoin(this, wifi) { render(state, true); read() }
     render(state, true)
     read()
     val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = changed()
         override fun onLost(network: Network) = changed()
     }
+    // Wi-Fi behind cellular isn't the default network: watch it too, for portal sign-in and validation.
+    val wifiCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = changed()
+        override fun onLost(network: Network) = changed()
+    }
     cm.registerDefaultNetworkCallback(callback, handler)
+    val watchingWifi = runCatching {
+        cm.registerNetworkCallback(NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(),
+            wifiCallback, handler)
+    }.isSuccess
     onDispose {
         fade.cancel()
         cm.unregisterNetworkCallback(callback)
+        if (watchingWifi) runCatching { cm.unregisterNetworkCallback(wifiCallback) }
         handler.removeCallbacks(update)
     }
     // Supplicant changes report an authentication failure sooner than the network state does.
     observe(WifiManager.WIFI_STATE_CHANGED_ACTION, WifiManager.NETWORK_STATE_CHANGED_ACTION,
         WifiManager.SCAN_RESULTS_AVAILABLE_ACTION, WifiManager.SUPPLICANT_STATE_CHANGED_ACTION) { changed() }
+}
+
+/** Runs a Wi-Fi service write off the main thread; [failed] explains a refusal in the wizard. */
+private fun WizardUi.wifiWrite(write: () -> Boolean, failed: () -> Unit, done: () -> Unit) {
+    wifiWrites.execute {
+        val ok = runCatching(write).getOrDefault(false)
+        activity.runOnUiThread {
+            if (!active) return@runOnUiThread
+            if (ok) done() else failed()
+        }
+    }
+}
+
+/** The last row of Available networks: unobtrusive, like a nearby network (no full-width button). */
+private fun WizardGroup.addNetworkRow(label: String, join: WifiJoin) {
+    row(label) { join.add() }
 }
 
 @Suppress("DEPRECATION")
@@ -199,17 +233,20 @@ private fun WizardUi.networkRows(
     join: WifiJoin,
     pending: AccessPoint?,
     changed: () -> Unit,
-    openNetworks: () -> Unit,
+    read: () -> Unit,
 ): ImageView? {
     var checkmark: ImageView? = null
     val access = networkAccess(state.online, state.connected)
     val connected = access != NetworkAccess.DISCONNECTED
-    val hint = when (access) {
-        NetworkAccess.INTERNET -> R.string.network_online_hint
-        NetworkAccess.WIFI_ONLY -> R.string.network_no_internet
-        NetworkAccess.DISCONNECTED -> R.string.network_connect_hint
+    val hint = when {
+        access == NetworkAccess.INTERNET -> R.string.network_online_hint
+        state.portal != null -> R.string.network_sign_in_hint
+        access == NetworkAccess.WIFI_ONLY -> R.string.network_no_internet
+        else -> R.string.network_connect_hint
     }
-    header(text(if (connected) R.string.network_online else R.string.network_connect), text(hint))
+    // 03.8: a pending join owns the header until it connects, fails or is cancelled.
+    if (pending != null) header(text(R.string.network_connecting), text(R.string.network_connecting_hint, pending.ssid))
+    else header(text(if (connected) R.string.network_online else R.string.network_connect), text(hint))
     val enabled = state.wifiState == WifiManager.WIFI_STATE_ENABLED
     val disabled = state.wifiState == WifiManager.WIFI_STATE_DISABLED
     val empty = enabled && !state.loading && state.connected == null && state.nearby.isNullOrEmpty() && pending == null
@@ -219,35 +256,31 @@ private fun WizardUi.networkRows(
         enabled -> 30
         else -> 36
     }
+    fun switchWifi(on: Boolean) {
+        wifiWrite({ wifi.setWifiEnabled(on) }, failed = {
+            wifiNotice(text(R.string.network_toggle_failed), text(R.string.network_try_later)) { switchWifi(on) }
+            changed()
+        }, done = changed)
+    }
+    fun scan() {
+        // A scan that can't start, or results the service won't return, is explained here.
+        wifiWrite({ wifi.startScan() }, failed = {
+            wifiNotice(text(R.string.network_scan_failed), text(R.string.network_scan_failed_hint)) { scan() }
+        }, done = {
+            message(text(R.string.network_scanning))
+            read()
+        })
+    }
     group(bottomGap = if (tallScreen) spacing else minOf(spacing, 28)) {
         toggle(text(R.string.network_wifi), enabled || state.wifiState == WifiManager.WIFI_STATE_ENABLING,
-            enabled = pending == null && (enabled || disabled)) { checked ->
-            wifiWrites.execute {
-                val switched = runCatching { wifi.setWifiEnabled(checked) }.getOrDefault(false)
-                activity.runOnUiThread {
-                    if (!active) return@runOnUiThread
-                    if (switched) changed() else {
-                        message(text(R.string.network_toggle_failed))
-                        openNetworks()
-                    }
-                }
-            }
-        }
+            enabled = pending == null && (enabled || disabled)) { checked -> switchWifi(checked) }
     }
     when {
         disabled -> wifiEmptyState(R.string.network_wifi_off, R.string.network_wifi_off_hint)
         empty -> {
             wifiEmptyState(if (state.nearby == null) R.string.network_no_scan else R.string.network_empty,
-                R.string.network_scan_hint) {
-                if (state.nearby == null) return@wifiEmptyState openNetworks()
-                wifiReads.execute {
-                    val started = runCatching { wifi.startScan() }.getOrDefault(false)
-                    activity.runOnUiThread {
-                        if (!active) return@runOnUiThread
-                        if (started) message(text(R.string.network_scanning)) else openNetworks()
-                    }
-                }
-            }
+                R.string.network_scan_hint) { scan() }
+            group(bottomGap = 8) { addNetworkRow(text(R.string.network_add), join) }
         }
         enabled && state.loading && state.connected == null && pending == null -> {
             caption(text(R.string.network_nearby), after = 10)
@@ -257,31 +290,35 @@ private fun WizardUi.networkRows(
             caption(text(R.string.network_nearby), after = 10)
             group(bottomGap = 8) {
                 state.connected?.let { ssid ->
-                    val row = WifiRow(this@networkRows, ssid, R.string.network_connected,
+                    val status = if (state.portal != null) R.string.network_sign_in_required else R.string.network_connected
+                    val row = WifiRow(this@networkRows, ssid, status,
                         TakuIcon.CHECK, selected = true, enabled = pending == null) {
-                        confirm(ssid, text(R.string.network_disconnect_hint), text(R.string.network_disconnect),
+                        confirm(ssid, text(R.string.network_disconnect_hint, ssid), text(R.string.network_disconnect),
                             negative = text(R.string.setup_close), adaptiveActions = true) {
-                            wifiReads.execute {
-                                val current = runCatching { wifi.connections(cm).connected }.getOrNull()
-                                val done = current != ssid || runCatching { wifi.disconnect() }.getOrDefault(false)
-                                activity.runOnUiThread {
-                                    if (!active) return@runOnUiThread
-                                    if (!done) openNetworks()
+                            fun disconnect() {
+                                wifiWrite({
+                                    val current = runCatching { wifi.connections(cm).connected }.getOrNull()
+                                    current != ssid || wifi.disconnect()
+                                }, failed = {
+                                    wifiNotice(text(R.string.network_disconnect_failed), text(R.string.network_try_later)) {
+                                        disconnect()
+                                    }
                                     changed()
-                                }
+                                }, done = changed)
                             }
+                            disconnect()
                         }
                     }
                     checkmark = row.icon
                     custom(row)
                 }
                 val nearby = state.nearby.orEmpty()
-                val shown = if (pending != null && nearby.none { it.ssid == pending.ssid } &&
+                val shown = if (pending != null && nearby.none { sameNetwork(it, pending) } &&
                     pending.ssid != state.connected) listOf(pending) + nearby else nearby
                 shown.forEach { ap ->
-                    val open = ap.security == WifiSecurity.OPEN
+                    val open = ap.security.open
                     val status = when {
-                        ap.ssid == pending?.ssid -> R.string.network_connecting
+                        sameNetwork(ap, pending) -> R.string.network_connecting
                         open -> R.string.network_open
                         else -> R.string.network_secure
                     }
@@ -289,6 +326,8 @@ private fun WizardUi.networkRows(
                         if (open) TakuIcon.CHEVRON_RIGHT else TakuIcon.LOCK,
                         enabled = pending == null) { join.join(ap) })
                 }
+                // Hidden, enterprise and any other network; replaces the old Wi-Fi settings button.
+                if (pending == null) addNetworkRow(text(R.string.network_add), join)
             }
         }
         state.wifiState == WifiManager.WIFI_STATE_UNKNOWN -> Unit
@@ -297,13 +336,16 @@ private fun WizardUi.networkRows(
     if (pending != null) {
         action(text(R.string.setup_cancel)) { join.cancel() }
     } else {
-        if (enabled || state.wifiState == WifiManager.WIFI_STATE_UNKNOWN) {
+        val portal = state.portal
+        if (portal != null && state.connected != null) {
             body.addView(TakuButton(context).apply {
-                hierarchy = TakuButtonHierarchy.TERTIARY
+                hierarchy = TakuButtonHierarchy.SECONDARY
                 size = TakuButtonSize.COMFORTABLE
-                text = this@networkRows.text(R.string.network_all)
-                setOnClickListener { openNetworks() }
-            }, MATCH_PARENT, WRAP_CONTENT)
+                text = this@networkRows.text(R.string.network_sign_in)
+                setOnClickListener {
+                    if (active) signInToNetwork(portal, state.connected, { continueOffline(cm) }) { if (active) read() }
+                }
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(8) })
         }
         continueFromNetwork(cm, connected)
     }
