@@ -1,9 +1,5 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <resources>
-    <string name="device_title">Configuración del dispositivo</string>
-    <string name="device_hint">Revisa las opciones disponibles en este teléfono. Puedes cambiarlas después en Configuración.</string>
-    <string name="device_preferences">Preferencias del dispositivo</string>
-    <string name="device_defaults">Mantener los valores predeterminados actuales</string>
     <string name="recovery_title">Actualizaciones de Recovery</string>
     <string name="recovery_hint">Elige si quieres actualizar Taku Recovery junto con el sistema operativo.</string>
     <string name="recovery_name">Taku Recovery</string>

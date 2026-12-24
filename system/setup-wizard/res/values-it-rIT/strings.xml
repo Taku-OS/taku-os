@@ -21,7 +21,6 @@
     <string name="setup_emergency">Chiamata di emergenza</string>
     <string name="setup_access">Accessibilità</string>
     <string name="setup_access_note">Personalizza la visualizzazione durante la configurazione.</string>
-    <string name="setup_access_more">Altre impostazioni di accessibilità</string>
     <string name="setup_large">Testo più grande</string>
     <string name="setup_info">Informazioni sul dispositivo</string>
     <string name="setup_model">Dispositivo</string>
@@ -74,4 +73,9 @@
     <string name="frp_body">Questo telefono è stato ripristinato senza rimuovere il suo account Google. Per continuare, accedi con quell’account. Questa versione di Taku non può verificarlo: installa Taku con i servizi Google, poi accedi.</string>
     <string name="setup_call_failed">Il telefono non risponde</string>
     <string name="setup_call_failed_hint">La chiamata di emergenza non è partita. Torna alla schermata di benvenuto e riprova.</string>
+    <string name="setup_access_magnify">Ingrandimento</string>
+    <string name="setup_access_bold">Testo in grassetto</string>
+    <string name="setup_access_contrast">Testo ad alto contrasto</string>
+    <string name="setup_access_invert">Inversione dei colori</string>
+    <string name="setup_access_animations">Rimuovi animazioni</string>
 </resources>

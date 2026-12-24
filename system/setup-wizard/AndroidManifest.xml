@@ -33,9 +33,6 @@
         <package android:name="com.google.android.setupwizard" />
         <package android:name="com.stevesoltys.seedvault" />
         <package android:name="org.lineageos.updater" />
-        <intent>
-            <action android:name="org.lineageos.settings.device.SUW_SETTINGS" />
-        </intent>
         <provider android:authorities="lineagesettings" />
         <intent>
             <action android:name="android.service.euicc.action.PROVISION_EMBEDDED_SUBSCRIPTION" />

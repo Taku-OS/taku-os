@@ -63,7 +63,9 @@ internal fun WizardUi.languagePage() {
     // Render the selection and its labels from the same committed system locale.
     val localized = if (context.resources.configuration.locales[0] == current) context
         else context.createConfigurationContext(Configuration().apply { setLocale(current) })
-    val languages = listOf("en-US", "en-GB", "zh-CN", "es-US", "fr-FR", "de-DE", "it-IT", "pt-BR")
+    // Only languages Taku OS supports end to end (Home, onboarding, Agent, Memory, Surf, Settings).
+    // Add a language here once all of them are translated.
+    val languages = listOf("en-US", "en-GB", "zh-CN")
         .map(Locale::forLanguageTag)
     fun applyLanguage(locale: Locale) {
         if (!active || current == locale) return
@@ -77,7 +79,7 @@ internal fun WizardUi.languagePage() {
     }
 
     header(localized.getString(R.string.setup_lang), localized.getString(R.string.setup_lang_note))
-    // Keep the eight choices even when the active system locale is outside this list.
+    // Keep these choices even when the active system locale is outside this list.
     // Only an explicit selection changes that locale.
     group(bottomGap = 0) {
         languages.forEach { locale ->

@@ -79,22 +79,23 @@ protection, so the wizard explains that the phone is protected and offers Check 
 Emergency call instead of a retry that can never succeed. Finish setup on the plain screen
 can't bypass protection either.
 
-After diagnostics the owner sees D.1 only if a trusted, exported system activity resolves
-`org.lineageos.settings.device.SUW_SETTINGS`. Cancel returns to D.1. Set up later goes to
-lock. D.2 (Taku Recovery) requires the vendor recovery installer and an enabled system Updater
+D.1 (device-specific settings) is not offered: its only action opened a vendor activity
+(`org.lineageos.settings.device.SUW_SETTINGS`), a non-Taku screen. Those settings stay in
+Settings after setup. A step saved as D.1 by an earlier build resumes at D.2 or lock.
+After diagnostics, D.2 (Taku Recovery) requires the vendor recovery installer and an enabled system Updater
 that does not hide the option. Update with OS and Keep current recovery write and verify
 `persist.vendor.recovery_update` (true and false respectively). Lineage lets only system_app and
 the Updater set it, so `image/sepolicy/platform_app.te` grants the same property to
 platform_app_all. Neither runs the installer.
 A failed readback offers a retry or continuing without confirmation. Unsupported devices
-omit the corresponding page. Back on either optional screen returns to lock.
+omit the page. Back on D.2 returns to lock.
 On 05 the time zone, date and time rows are always editable. A manual choice turns the matching
 automatic setting off first, as Settings does; the two automatic toggles below the design groups
 switch it back. Date and time pickers preserve the unedited fields at confirmation. Changing the
 12/24-hour setting also asks TakuAssistant (system UID) to re-announce it with the system-only
 ACTION_TIME_CHANGED and EXTRA_TIME_PREF_24_HOUR_FORMAT, as Settings does after a change.
 An explicit theme choice replaces an automatic or scheduled dark mode. An appearance retry
-reads back the active mode first. The language page offers eight choices, including Chinese.
+reads back the active mode first. The language page offers only the languages Taku OS supports end to end: English (US), English (UK) and Chinese (zh-CN).
 
 On a dual-SIM device a NOT_READY port can be an empty eSIM. The wizard uses
 READ_BASIC_PHONE_STATE to match the active embedded port to the logical slot.
@@ -197,10 +198,10 @@ sets `persist.sys.timezone` from `vendor.qemu.timezone` on boot, even with autom
    in gesture mode. Check both flags, resolved HOME and foreground activity. Confirm Home
    and Recents work again, then reboot and check again. An upgrade with both flags already
    set must hand off without prompting.
-5. Check that Discover Trust remains in the notification shade without a heads-up banner
-   over the first Home card. The [Trust integration](../../image/apply-trust-onboarding.py)
-   silences only the introduction. Do not mark it as read or change warning preferences.
-   On the LineageOS 24 image, inspect notification 89 in `dumpsys notification` and confirm
-   that the shared TrustInterface channel retains its original high importance.
+5. Check that no Discover Trust notification appears in the shade after setup
+   (`dumpsys notification --noredact | grep -i trust` lists only Trust security warnings, if any).
+   The pinned lineage-sdk no longer posts the introduction; the
+   [Trust integration](../../image/apply-trust-onboarding.py) verifies that, and removes the
+   notify call if an older source still has it. Trust's SELinux and public-key warnings stay.
 6. On a protected test device, verification must remain mandatory. A host state-machine test or
    a competing Google HOME on an unprotected emulator cannot validate real account verification.

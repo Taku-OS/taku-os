@@ -53,7 +53,7 @@ internal class WizardUi(
     // Only v0.6 screens with a settings list directly below the heading use .where.
     private val listPage = when (page) {
         Page.INFO, Page.ACCESS, Page.LANGUAGE, Page.WIFI, Page.TIME,
-        Page.LOCATION, Page.DIAGNOSTICS, Page.DEVICE_SETTINGS, Page.RECOVERY_UPDATES,
+        Page.LOCATION, Page.DIAGNOSTICS, Page.RECOVERY_UPDATES,
         Page.LOCK, Page.NO_BIOMETRIC -> true
         else -> false
     }

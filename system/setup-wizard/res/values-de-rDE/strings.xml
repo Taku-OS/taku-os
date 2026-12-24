@@ -21,7 +21,6 @@
     <string name="setup_emergency">Notruf</string>
     <string name="setup_access">Bedienungshilfen</string>
     <string name="setup_access_note">Passe die Anzeige für die Einrichtung an.</string>
-    <string name="setup_access_more">Weitere Bedienungshilfen</string>
     <string name="setup_large">Größerer Text</string>
     <string name="setup_info">Geräteinformationen</string>
     <string name="setup_model">Gerät</string>
@@ -74,4 +73,9 @@
     <string name="frp_body">Dieses Smartphone wurde zurückgesetzt, ohne das Google-Konto zu entfernen. Melde dich zum Fortfahren mit diesem Konto an. Diese Taku-Version kann das nicht prüfen: Installiere Taku mit Google-Diensten und melde dich dann an.</string>
     <string name="setup_call_failed">Telefon reagiert nicht</string>
     <string name="setup_call_failed_hint">Der Notruf wurde nicht gestartet. Kehre zum Startbildschirm zurück und versuche es noch einmal.</string>
+    <string name="setup_access_magnify">Vergrößerung</string>
+    <string name="setup_access_bold">Fettdruck</string>
+    <string name="setup_access_contrast">Text mit hohem Kontrast</string>
+    <string name="setup_access_invert">Farbumkehr</string>
+    <string name="setup_access_animations">Animationen entfernen</string>
 </resources>

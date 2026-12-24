@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Only the Trust introduction should lose its heads-up alert."""
+"""The Trust introduction is never posted; Trust's security warnings stay."""
 import hashlib
 import runpy
 import tempfile
@@ -28,17 +28,18 @@ class TrustOnboardingTest(unittest.TestCase):
         self.path.parent.mkdir(parents=True)
         self.path.write_bytes(SERVICE)
 
-    def test_only_onboarding_is_silent(self):
+    def test_only_onboarding_is_removed(self):
         self.assertIn(PATCH, runpy.run_path(str(IMAGE / 'core/integrate.py'))['PATCHES'])
-        with self.assertRaisesRegex(ValueError, 'not silent'):
+        with self.assertRaisesRegex(ValueError, 'still posted'):
             self.apply(self.root, None, verify_only=True)
         self.assertEqual(self.path.read_bytes(), SERVICE)
         self.apply(self.root, None)
         self.apply(self.root, None)
         self.apply(self.root, None, verify_only=True)
-        self.assertEqual(self.path.read_bytes(), SERVICE.replace(
-            b'        mNotificationManager.notify(ONBOARDING',
-            b'        notification.setSilent(true);\n        mNotificationManager.notify(ONBOARDING'))
+        patched = self.path.read_bytes()
+        self.assertNotIn(b'notify(ONBOARDING', patched)
+        self.assertIn(b'mNotificationManager.notify(feature, notification.build());', patched)
+        self.assertIn(b'Discover Trust introduction is never posted', patched)
 
     def test_drift_and_duplicate_targets_are_not_overwritten(self):
         for changed in (SERVICE + b'// drift', SERVICE * 2, SERVICE.replace(b'feature', b'other')):

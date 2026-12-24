@@ -52,21 +52,22 @@ internal enum class Page(val id: String, val section: Int = -1) {
     ESIM("D.4", 1), ESIM_ACTIVATING("D.5", 1), ESIM_READY("D.6", 1),
     TIME("05", 1),
     RESTORE("06", 2), LOCATION("07", 2), DIAGNOSTICS("08", 2),
-    DEVICE_SETTINGS("D.1", 3), RECOVERY_UPDATES("D.2", 3),
+    // D.1 (vendor device settings) is not offered: it could only open a non-Taku vendor screen.
+    RECOVERY_UPDATES("D.2", 3),
     LOCK("09", 3), NO_BIOMETRIC("D.3", 3), BIOMETRIC("11", 3), THEME("12", 4), NAVIGATION("13", 4), READY("14");
 
     fun move(forward: Boolean, available: (Page) -> Boolean): Page {
         if (this == INFO || this == ACCESS) return WELCOME
         // Back from the eSIM detour returns to the SIM page (or what precedes it once a SIM is ready).
         if (!forward && this in DETOUR) return if (available(SIM)) SIM else SIM.move(false, available)
-        // Both optional device screens have a return-to-lock action. Back from lock
-        // bypasses them, so the user can still get back to diagnostics.
-        if (!forward && (this == DEVICE_SETTINGS || this == RECOVERY_UPDATES)) return LOCK
+        // The optional device screen has a return-to-lock action. Back from lock
+        // bypasses it, so the user can still get back to diagnostics.
+        if (!forward && this == RECOVERY_UPDATES) return LOCK
         val direction = if (forward) 1 else -1
         var index = ordinal + direction
         while (index in entries.indices) {
             val page = entries[index]
-            val optional = page == DEVICE_SETTINGS || page == RECOVERY_UPDATES || page == NO_BIOMETRIC
+            val optional = page == RECOVERY_UPDATES || page == NO_BIOMETRIC
             if (page != INFO && page != ACCESS && page !in DETOUR && (forward || !optional) && available(page)) return page
             index += direction
         }
@@ -77,6 +78,8 @@ internal enum class Page(val id: String, val section: Int = -1) {
         val DETOUR = setOf(ESIM, ESIM_ACTIVATING, ESIM_READY)
 
         fun restore(id: String?, available: (Page) -> Boolean): Page {
+            // A step saved by an earlier build as D.1 resumes where D.1 used to lead.
+            if (id == "D.1") return RECOVERY_UPDATES.takeIf(available) ?: LOCK
             val saved = entries.find { it.id == id } ?: return WELCOME
             if (available(saved)) return saved
             // A lock may have been removed while the confirmation wasn't visible.

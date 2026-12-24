@@ -287,7 +287,6 @@ class SetupWizardActivity : Activity() {
     private fun available(page: Page) = when (page) {
         Page.SIM -> shouldShowSim(this)
         Page.ESIM, Page.ESIM_ACTIVATING, Page.ESIM_READY -> canProvision(this)
-        Page.DEVICE_SETTINGS -> deviceSetupIntent() != null
         Page.RECOVERY_UPDATES -> supportsRecoveryUpdates()
         Page.NO_BIOMETRIC -> shouldConfirmLock(this)
         Page.BIOMETRIC -> shouldShowBiometrics(this)
@@ -323,7 +322,6 @@ class SetupWizardActivity : Activity() {
                     Page.RESTORE -> restorePage()
                     Page.LOCATION -> locationPage()
                     Page.DIAGNOSTICS -> diagnosticsPage()
-                    Page.DEVICE_SETTINGS -> deviceSettingsPage()
                     Page.RECOVERY_UPDATES -> recoveryUpdatesPage()
                     Page.LOCK -> lockPage()
                     Page.NO_BIOMETRIC -> lockConfirmationPage()

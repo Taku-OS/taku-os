@@ -122,15 +122,14 @@ private fun checkNavigationHandoff() {
 }
 
 private fun checkPages() {
-    val optional = setOf(Page.DEVICE_SETTINGS, Page.RECOVERY_UPDATES, Page.NO_BIOMETRIC)
+    val optional = setOf(Page.RECOVERY_UPDATES, Page.NO_BIOMETRIC)
     val noExtras: (Page) -> Boolean = { it !in optional && it != Page.SIM && it != Page.BIOMETRIC }
     check(Page.entries.distinctBy { it.id }.size == Page.entries.size)
-    for (device in listOf(false, true)) for (recovery in listOf(false, true)) {
+    for (recovery in listOf(false, true)) {
         // An unlocked device, a real lock with biometrics, and a lock without biometrics.
         for (afterLock in listOf(null, Page.BIOMETRIC, Page.NO_BIOMETRIC)) {
             val available: (Page) -> Boolean = {
                 when (it) {
-                    Page.DEVICE_SETTINGS -> device
                     Page.RECOVERY_UPDATES -> recovery
                     Page.BIOMETRIC, Page.NO_BIOMETRIC -> it == afterLock
                     else -> true
@@ -144,11 +143,7 @@ private fun checkPages() {
                     else flow.take(i).lastOrNull { it !in optional } ?: page
                 check(page.move(false, available) == back)
             }
-            check(Page.restore("D.1", available) == when {
-                device -> Page.DEVICE_SETTINGS
-                recovery -> Page.RECOVERY_UPDATES
-                else -> Page.LOCK
-            })
+            check(Page.restore("D.1", available) == if (recovery) Page.RECOVERY_UPDATES else Page.LOCK)
             check(Page.restore("D.2", available) == if (recovery) Page.RECOVERY_UPDATES else Page.LOCK)
             check(Page.restore("D.3", available) == if (afterLock == Page.NO_BIOMETRIC) afterLock else Page.LOCK)
         }

@@ -21,7 +21,6 @@
     <string name="setup_emergency">Chamada de emergência</string>
     <string name="setup_access">Acessibilidade</string>
     <string name="setup_access_note">Ajuste a exibição durante a configuração.</string>
-    <string name="setup_access_more">Mais opções de acessibilidade</string>
     <string name="setup_large">Texto maior</string>
     <string name="setup_info">Informações do dispositivo</string>
     <string name="setup_model">Dispositivo</string>
@@ -74,4 +73,9 @@
     <string name="frp_body">Este smartphone foi redefinido sem remover a Conta do Google. Para continuar, faça login com essa conta. Esta versão do Taku não consegue verificar: instale o Taku com os serviços do Google e faça login.</string>
     <string name="setup_call_failed">O telefone não está respondendo</string>
     <string name="setup_call_failed_hint">A chamada de emergência não começou. Volte para a tela de boas-vindas e tente de novo.</string>
+    <string name="setup_access_magnify">Ampliação</string>
+    <string name="setup_access_bold">Texto em negrito</string>
+    <string name="setup_access_contrast">Texto em alto contraste</string>
+    <string name="setup_access_invert">Inversão de cores</string>
+    <string name="setup_access_animations">Remover animações</string>
 </resources>
