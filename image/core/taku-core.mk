@@ -33,7 +33,6 @@ _taku_core_packages := \
     TakuArrival \
     TakuNotebook \
     TakuSurf \
-    TakuSurfBrowserOverlay \
     TakuVault \
     TakuActionRecorder \
     TakuMemory \

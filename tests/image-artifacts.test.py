@@ -157,11 +157,14 @@ class ArtifactBoundary(unittest.TestCase):
         pins = 'SYSTEM_EXT/etc/taku-acp/downloads.txt'
         entries[pins] = (f"node {'1'*64} 10 https://nightly.taku.ai/runtimes/sha256/{'1'*64}/node\n"
                          f"modules.tar.gz {'2'*64} 20 https://nightly.taku.ai/runtimes/sha256/{'2'*64}/modules.tar.gz\n"
-                         f"claude {'3'*64} 30 https://downloads.claude.ai/fixture\n").encode()
+                         f"claude {'3'*64} 30 https://downloads.claude.ai/fixture\n"
+                         f"opencode {'4'*64} 40 https://nightly.taku.ai/runtimes/sha256/{'4'*64}/opencode\n").encode()
         options = dict(omit='preinstalled-acp', extra_entries=entries,
                        signers={'TakuAcpHost': apk_signing_fixture.OTHER_CERTIFICATE})
         p, _ = self.invoke(**options)
         self.assertEqual(p.returncode, 0, p.stderr)
+        p, _ = self.invoke(**{**options, 'extra_entries': {**entries, 'SYSTEM_EXT/bin/opencode': b'payload'}})
+        self.assertIn('OpenCode must be downloaded on demand', p.stderr)
         p, _ = self.invoke(extra_entries=entries)
         self.assertIn('Duplicate preinstalled ACP', p.stderr)
         p, _ = self.invoke(**{**options, 'signers': {'TakuAcpHost': AOSP_TEST_CERTIFICATE}})

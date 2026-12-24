@@ -643,6 +643,14 @@ public final class MainReplyHostTest {
         MainReplyStream spanned=stream();
         spanned.push("@taku.reply/1\n"+begin()+module(2,"a","checklist",todo,"half",null));
         check(code(spanned).equals("INVALID_REPLY_RECORD"),"Only Panel modules take a span");
+        // The reply keeps why its record was refused, and what came before it (TAKU-583 P1·03).
+        MainReplyStream untagged=stream();
+        untagged.push("@taku.reply/1\n"+begin()+"{\"n\":2,\"type\":\"block\",\"id\":\"note\",\"kind\":\"text\",\"text\":\"Three new emails.\"}\n"
+            +"{\"n\":3,\"type\":\"block\",\"id\":\"count\",\"kind\":\"metric\",\"value\":3}\n");
+        JSONObject refused=untagged.snapshot().getJSONObject("lifecycle");
+        check(refused.getString("code").equals("INVALID_REPLY_RECORD") && refused.getString("detail").startsWith("record 3 (block): ")
+            && refused.getString("detail").contains("value") && refused.getString("detail").length()<=MainReplyStream.DETAIL_CHARS,"The cause stays with the failed reply: "+refused);
+        check(untagged.snapshot().getString("readableText").contains("Three new emails."),"What was accepted before stays readable");
     }
 
     private static void groupMembership() {

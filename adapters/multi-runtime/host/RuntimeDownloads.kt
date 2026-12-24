@@ -189,7 +189,7 @@ internal class RuntimeDownloads(
     private val transport: Transport = CheckedTransport(),
 ) {
     private data class Asset(val name: String, val hash: String, val size: Long, val url: URL)
-    private val ids = setOf("claude", "dsh")
+    private val ids = setOf("claude", "dsh", "opencode")
     val enabled = pins.isFile
     private val assets by lazy {
         runCatching {
@@ -201,7 +201,8 @@ internal class RuntimeDownloads(
                     else address == "https://nightly.taku.ai/runtimes/sha256/$hash/$name")
                 Asset(name, hash, bytes.toLong(), url)
             }
-            require(all.map { it.name } == listOf("node", "modules.tar.gz", "claude"))
+            val legacy = listOf("node", "modules.tar.gz", "claude")
+            require(all.map { it.name } in listOf(legacy, legacy + "opencode"))
             all
         }.getOrDefault(emptyList())
     }
@@ -215,7 +216,13 @@ internal class RuntimeDownloads(
     private val noResume = mutableSetOf<String>()
     private var reconciled = false
 
-    private fun required(id: String) = assets.filter { id == "claude" || it.name != "claude" }
+    private fun required(id: String) = assets.filter {
+        when (it.name) {
+            "node", "modules.tar.gz" -> id == "claude" || id == "dsh"
+            "claude", "opencode" -> id == it.name
+            else -> false
+        }
+    }
     private fun receipt(id: String) = File(cache, "$id.installed")
     private fun pending(id: String) = File(cache, "$id.pending")
     private fun version(id: String) = required(id).joinToString(" ") { it.hash }
@@ -230,7 +237,7 @@ internal class RuntimeDownloads(
         else -> part().length().coerceAtMost(size)
     }
 
-    fun installed(id: String): Boolean = enabled && id in ids && assets.isNotEmpty() &&
+    fun installed(id: String): Boolean = enabled && id in ids && required(id).isNotEmpty() &&
         runCatching { receipt(id).readText() == version(id) }.getOrDefault(false) && required(id).all { it.ready() }
 
     @Synchronized
@@ -244,7 +251,7 @@ internal class RuntimeDownloads(
         val bytes = if (done) total else needed.sumOf { it.reusable() }
         val error = errors[id]
         val state = when {
-            assets.isEmpty() -> "unavailable"
+            needed.isEmpty() -> "unavailable"
             working == id && removing -> "removing"
             working == id -> if (cancelled) "pausing" else "downloading"
             error == "RUNTIME_COST_CHANGED" -> "paused"
@@ -257,12 +264,12 @@ internal class RuntimeDownloads(
         return JSONObject().put("state", state).put("totalBytes", total).put("downloadedBytes", bytes)
             .put("remainingBytes", total - bytes).put("busy", working != null && working != VERIFYING)
             .put("costConfirmed", unchecked.isEmpty())
-            .put("error", error ?: if (assets.isEmpty()) "RUNTIME_INVALID_MANIFEST" else "")
+            .put("error", error ?: if (needed.isEmpty()) "RUNTIME_INVALID_MANIFEST" else "")
     }
 
     @Synchronized
     fun change(id: String, action: String) {
-        if (!enabled || id !in ids || assets.isEmpty()) throw IOException("RUNTIME_DOWNLOAD_UNAVAILABLE")
+        if (!enabled || id !in ids || required(id).isEmpty()) throw IOException("RUNTIME_DOWNLOAD_UNAVAILABLE")
         if (action == "cancelInstall") {
             if (working == id) cancelled = true
             return
@@ -274,15 +281,15 @@ internal class RuntimeDownloads(
         if (action == "uninstall") {
             remove(receipt(id))
             remove(pending(id))
-            val other = ids.first { it != id }
-            val keep = if (installed(other) || pending(other).isFile) required(other) else emptyList()
-            for (asset in required(id) - keep.toSet()) {
+            val keep = (ids - id).filter { installed(it) || pending(it).isFile }.flatMap(::required).toSet()
+            val removed = required(id) - keep
+            for (asset in removed) {
                 remove(asset.file())
                 remove(asset.part())
                 checked.remove(asset.hash)
                 noResume.remove(asset.hash)
             }
-            if (keep.isEmpty()) {
+            if (removed.any { it.name == "modules.tar.gz" }) {
                 removing = true
                 working = id
                 kotlin.concurrent.thread(name = "acp-clean", isDaemon = true) {
@@ -321,7 +328,7 @@ internal class RuntimeDownloads(
                     allowance -= download(asset, allowance - files.drop(index + 1).sumOf { it.size - it.reusable() })
                 }
                 checkCancelled()
-                prepare()
+                if (files.any { it.name == "modules.tar.gz" }) prepare()
                 synchronized(this) {
                     checkCancelled()
                     if (!pending(id).renameTo(receipt(id))) throw IOException("RUNTIME_STORAGE_ERROR")
