@@ -119,7 +119,7 @@ public final class NotebookStore {
             system = INBOX_ID.equals(id);
         }
 
-        JSONObject toJson() throws JSONException {
+        public JSONObject toJson() throws JSONException {
             return new JSONObject().put("id", id).put("name", name).put("rule", rule)
                     .put("count", count).put("system", system);
         }
@@ -202,7 +202,7 @@ public final class NotebookStore {
             imageUri = URI.buildUpon().appendPath("images").appendPath(id).build();
         }
 
-        boolean hasImage() { return mimeType.startsWith("image/"); }
+        public boolean hasImage() { return mimeType.startsWith("image/"); }
 
         boolean needsSourceEvidence() {
             if (!hasImage()) return false;
@@ -211,7 +211,7 @@ public final class NotebookStore {
                             NotebookPostEvidence.platform(sourcePackage, sourceUrl));
         }
 
-        JSONObject toJson() throws JSONException {
+        public JSONObject toJson() throws JSONException {
             return new JSONObject().put("id", id).put("title", title)
                     .put("category", filingPending ? JSONObject.NULL : category)
                     .put("sourcePackage", sourcePackage).put("sourceLabel", sourceLabel)
@@ -226,7 +226,24 @@ public final class NotebookStore {
         }
     }
 
-    Entry saveNote(JSONObject input) throws IOException {
+    public Entry updateNote(String id, JSONObject input) throws IOException {
+        requireEntryId(id);
+        NotebookNoteRequest note = NotebookNoteRequest.parse(input);
+        return withCatalog(catalog -> {
+            Entry entry = requireEntry(catalog, id);
+            if (!"knowledge".equals(entry.kind)) throw new IllegalArgumentException("NOT_A_TEXT_NOTE");
+            ContentValues values = new ContentValues();
+            values.put("title", note.title());
+            values.put("summary", note.summary());
+            if (note.sourceUrl().isEmpty()) values.putNull("source_url");
+            else values.put("source_url", note.sourceUrl());
+            catalog.updateEntries(List.of(id), values);
+            notifyEntryChanges(List.of(id), false);
+            return catalog.getEntry(id);
+        });
+    }
+
+    public Entry saveNote(JSONObject input) throws IOException {
         NotebookNoteRequest note = NotebookNoteRequest.parse(input);
         return withCatalog(catalog -> {
             String listId = note.listId();
@@ -540,7 +557,7 @@ public final class NotebookStore {
                 || (entry.sourceUrl != null && entry.sourceUrl.toLowerCase(Locale.ROOT).contains(phrase));
     }
 
-    List<Entry> queryEntries(String query, String source, String listId, Long from, Long to,
+    public List<Entry> queryEntries(String query, String source, String listId, Long from, Long to,
             String sort, int limit, int offset) throws IOException {
         requirePage(limit, offset);
         if ((from != null && from < 0) || (to != null && to < 0)
@@ -690,7 +707,7 @@ public final class NotebookStore {
         });
     }
 
-    List<Entry> removeEntries(List<String> ids) throws IOException {
+    public List<Entry> removeEntries(List<String> ids) throws IOException {
         List<String> batch = requireBatch(ids);
         List<Entry> removed = withCatalog(catalog -> {
             List<Entry> entries = requireEntries(catalog, batch);
@@ -852,12 +869,19 @@ public final class NotebookStore {
         synchronized (STORE_LOCK) {
             try {
                 if (!directory.equals(catalogDirectory)) {
+                    NotebookTransfer.prepare(context,directory);
                     Files.createDirectories(directory.toPath());
                     NotebookCatalog opened = NotebookCatalog.open(directory, this::importLegacyEntries);
                     if (sharedCatalog != null) sharedCatalog.close();
+                    try {
+                        recoverFolders(opened);
+                        NotebookTransfer.finish(context,directory);
+                    } catch (IOException | RuntimeException failure) {
+                        opened.close();
+                        throw failure;
+                    }
                     sharedCatalog = opened;
                     catalogDirectory = directory;
-                    recoverFolders(opened);
                 }
                 return work.run(sharedCatalog);
             } catch (SQLiteException failure) {

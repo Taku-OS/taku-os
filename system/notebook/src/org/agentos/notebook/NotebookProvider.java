@@ -197,6 +197,12 @@ public final class NotebookProvider extends ContentProvider {
                     data = NotebookAppearance.read(getContext());
                     break;
                 }
+                case "updateNote": {
+                    String id = requireString(input,"id");
+                    input.remove("id");
+                    data = store.updateNote(id,input).toJson();
+                    break;
+                }
                 case "saveNote": {
                     data = store.saveNote(input).toJson();
                     break;

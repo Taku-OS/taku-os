@@ -38,9 +38,9 @@ COMPONENTS = {
     "audio-engine": Component("org.agentos.audio", ("system/audio-engine/build.sh",),
                               "system/audio-engine/out/TakuAudioEngine.apk"),
     "memory": Component("org.agentos.memory", ("system/memory/build.sh",),
-                        "system/memory/out/TakuMemory.apk"),
-    "notebook": Component("org.agentos.notebook", ("system/notebook/build.sh",),
-                          "system/notebook/out/TakuNotebook.apk", version_env="TAKU_NOTEBOOK_VERSION_CODE"),
+                        "system/memory/out/TakuMemory.apk", version_env="TAKU_MEMORY_VERSION_CODE"),
+    "notebook": Component("org.agentos.memory", ("system/memory/build.sh",),
+                          "system/memory/out/TakuMemory.apk", version_env="TAKU_MEMORY_VERSION_CODE"),
     # The ROM variant relies on /system_ext JNI sidecars; a data update must carry
     # its own extractable libraries, so push the standalone packaging.
     "inputmethod": Component("org.agentos.inputmethod", ("system/inputmethod/build.sh", "arm64-v8a"),

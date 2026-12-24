@@ -24,7 +24,11 @@ MARKDOWN_CP=$(python3 ../../scripts/prepare-markdown.py)
 rm -rf "$OUTPUT" && mkdir -p "$OUTPUT/classes" "$OUTPUT/fakes" "$OUTPUT/generated" "$OUTPUT/ort"
 unzip -q -o -j "$ORT_AAR" classes.jar -d "$OUTPUT/ort"
 "$TOOLS/aapt2" compile --dir res -o "$OUTPUT/resources.zip"
-"$TOOLS/aapt2" link -o "$OUTPUT/resources.apk" -I "$ANDROID_JAR" --manifest AndroidManifest.xml --java "$OUTPUT/generated" "$OUTPUT/resources.zip"
+"$TOOLS/aapt2" compile --dir ../notebook/res -o "$OUTPUT/library.zip"
+"$TOOLS/aapt2" compile --dir ../design-system/res -o "$OUTPUT/design.zip"
+"$TOOLS/aapt2" compile --dir ../design-system/generated/android/res -o "$OUTPUT/tokens.zip"
+"$TOOLS/aapt2" link -o "$OUTPUT/resources.apk" -I "$ANDROID_JAR" --manifest AndroidManifest.xml --java "$OUTPUT/generated" "$OUTPUT/resources.zip" \
+  --auto-add-overlay -R "$OUTPUT/library.zip" -R "$OUTPUT/design.zip" -R "$OUTPUT/tokens.zip"
 printf 'package org.agentos.memory;\nfinal class BuildFlags{static final boolean DEBUG=false;}\n' > "$OUTPUT/generated/BuildFlags.java"
 CP="$ANDROID_JAR:$MARKDOWN_CP:$OUTPUT/ort/classes.jar"
 # Same production sources and fixture stand-ins as build-tests.sh, compiled against the SDK; only the host test and the

@@ -1064,6 +1064,11 @@ final class NativeBridge {
     JSONObject visible;
     try {
      choice=new MemoryChoice(params,matchesTool(tool,"memory_remember"));
+     if("full".equals(mode)){
+      JSONObject command=choice.direct(params.getJSONObject("arguments").optBoolean("allowUse",true));
+      executePhone(server,event.get("id"),command,false,inspectionDeadline);
+      return;
+     }
      visible=choice.card();
      PhoneAskUser.validate(visible.getJSONObject("arguments"));
     } catch(Exception invalid){
@@ -1087,7 +1092,7 @@ final class NativeBridge {
     DedicatedScreensOnDevice.shared().asked(params.optString("threadId"),shown.optString(confirmation?"title":"question"),shown.optString("returnTo"));
     queuePhoneCard(event.get("id"),confirmation?"phone/confirmAction":"phone/askUser",snapshot);return;
    }
-   boolean observation=inspectTool||matchesTool(tool,"list_shortcuts")||matchesTool(tool,"vault_list")||tool.endsWith("device_info")||matchesTool(tool,"crop_card_image")||matchesTool(tool,"card_layout_guide")||matchesTool(tool,"screen_status")||matchesTool(tool,"inspect_uber_upcoming")||tool.endsWith("observe_background")||tool.endsWith("memory_search")||tool.endsWith("memory_get")||matchesTool(tool,"notebook_recall")||matchesTool(tool,"notebook_read_video")||matchesTool(tool,"video_provider_status")||matchesTool(tool,"notebook_lists")||matchesTool(tool,"notebook_query")||matchesTool(tool,"apps")||(matchesTool(tool,"matter")&&params.optJSONObject("arguments")!=null&&params.getJSONObject("arguments").optString("action").equals("read"))||(matchesTool(tool,"events")&&ProactiveEvents.observation(params.optJSONObject("arguments")))||(matchesTool(tool,"audio")&&params.optJSONObject("arguments")!=null&&(params.getJSONObject("arguments").optString("action").equals("capabilities")||params.getJSONObject("arguments").optString("operation").equals("status")));
+   boolean observation=inspectTool||matchesTool(tool,"list_shortcuts")||matchesTool(tool,"vault_list")||tool.endsWith("device_info")||matchesTool(tool,"crop_card_image")||matchesTool(tool,"card_layout_guide")||matchesTool(tool,"screen_status")||matchesTool(tool,"inspect_uber_upcoming")||tool.endsWith("observe_background")||matchesTool(tool,"library_search")||tool.endsWith("memory_search")||tool.endsWith("memory_get")||matchesTool(tool,"notebook_recall")||matchesTool(tool,"notebook_read_video")||matchesTool(tool,"video_provider_status")||matchesTool(tool,"notebook_lists")||matchesTool(tool,"notebook_query")||matchesTool(tool,"apps")||(matchesTool(tool,"matter")&&params.optJSONObject("arguments")!=null&&params.getJSONObject("arguments").optString("action").equals("read"))||(matchesTool(tool,"events")&&ProactiveEvents.observation(params.optJSONObject("arguments")))||(matchesTool(tool,"audio")&&params.optJSONObject("arguments")!=null&&(params.getJSONObject("arguments").optString("action").equals("capabilities")||params.getJSONObject("arguments").optString("operation").equals("status")));
    if(matchesTool(tool,"media_playback"))observation=true;
    boolean song=matchesTool(tool,"identify_song");
    if(song){
@@ -1104,7 +1109,11 @@ final class NativeBridge {
    boolean calendarApproval=CalendarBridge.requiresApproval(calendarArgs);
    if(matchesTool(tool,"slack"))observation=params.optJSONObject("arguments")!=null
      && "extract_signals".equals(params.getJSONObject("arguments").optString("action"));
-   boolean notebookApproval=matchesTool(tool,"notebook_save_note");
+   boolean notebookApproval=mode.equals("ask")&&matchesTool(tool,"notebook_save_note");
+   if(mode.equals("full") && matchesTool(tool,"notebook_save_note")){
+    try{NotebookNoteTool.admit(params.getJSONObject("arguments"),mode,false);}
+    catch(IOException invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,invalid.getMessage()));return;}
+   }
    if(matchesTool(tool,"calendar"))observation=CalendarBridge.observation(calendarArgs);
    if(matchesTool(tool,"location"))observation=LocationBridge.observation(params.optJSONObject("arguments"));
    if(matchesTool(tool,"travel_plan"))observation=TravelPlanBridge.observation(params.optJSONObject("arguments"));
@@ -1154,6 +1163,10 @@ final class NativeBridge {
     if(calendarApproval) {
      try{visible.put("approvalDetails",CalendarBridge.approvalDetails(calendarArgs));}
      catch(IOException invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(invalid)));return;}
+    }
+    if(matchesTool(tool,"library_write")){
+     try{visible.put("approvalDetails",OffDevicePolicy.approvalDetails(params.getJSONObject("arguments")));}
+     catch(IOException invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,invalid.getMessage()));return;}
     }
     if(notebookApproval) {
      try{visible.put("approvalDetails",NotebookNoteTool.prepareApproval(visible.optJSONObject("arguments")));}
@@ -1270,6 +1283,7 @@ final class NativeBridge {
        : "Allow preparing the displayed "+app+" search link without opening the app?";
   }
   if(matchesTool(tool,"public_discussion"))return "Allow sending this text to the Taku search service and its search providers? The search may use Taku credits.";
+  if(matchesTool(tool,"library_write"))return "Allow this change to your Taku Memory library?";
   if(matchesTool(tool,"notebook_save_note"))return "Allow saving this text/link note to Notebook?";
   if(matchesTool(tool,"shopping_compare"))return "Allow sending this product query through Taku to Google Shopping? This search may use Taku credits.";
   if(matchesTool(tool,"notebook_open"))return args!=null&&args.optString("destination").equals("source")
@@ -1683,7 +1697,7 @@ final class NativeBridge {
   boolean vaultTool=matchesTool(tool,"vault_fill");
   boolean outbound=outboundWebResource(params);
   PhoneNativeTools.Dispatch subjectCrop=subjectCrops.remove(params);
-  boolean turnBound = matchesTool(tool,"memory_search") || matchesTool(tool,"memory_get") || subjectCrop!=null || outbound || search!=null || surfTool || inspectTool || shortcutTool || vaultTool
+  boolean turnBound = matchesTool(tool,"library_search") || matchesTool(tool,"library_write") || matchesTool(tool,"memory_search") || matchesTool(tool,"memory_get") || subjectCrop!=null || outbound || search!=null || surfTool || inspectTool || shortcutTool || vaultTool
       || matchesTool(tool,"content_wellbeing") || matchesTool(tool,"app_usage")
       || matchesTool(tool,"identify_song")
       || matchesTool(tool,"payment_split") || matchesTool(tool,"notebook_save_note")

@@ -99,7 +99,7 @@ class TakuCoreTest(unittest.TestCase):
                   for name in runtime_files}
         required_packages = {
             'TakuSetupWizard',
-            'TakuSurfaces', 'TakuArrival', 'TakuNotebook', 'TakuSurf', 'TakuSurfBrowserOverlay',
+            'TakuSurfaces', 'TakuArrival', 'TakuSurf', 'TakuSurfBrowserOverlay',
             'TakuWebPreview', 'taku-web', 'TakuMemory', 'TakuInputMethod', 'TakuAssistant', 'TakuAgent', 'TakuClock',
             'TakuWeather', 'TakuMusic', 'TakuAudioEngine', 'taku-netguard', 'taku-data-owner', 'taku-codex-runtime',
             'taku-code-mode-host', 'taku-magpie-gate', 'taku-magpie-runtime',
@@ -118,6 +118,7 @@ class TakuCoreTest(unittest.TestCase):
             self.assertCountEqual([entry for entry in entries if '/etc/taku/app-kit/' in entry], copies)
             self.assertFalse(any('/etc/taku/rea-provider' in entry for entry in entries), profile)
             packages = set(config['PRODUCT_PACKAGES'].split())
+            self.assertNotIn('TakuNotebook', packages)
             self.assertIn('taku-acp-runtimes', packages)
             self.assertNotIn('taku-acp-on-demand', packages)
             self.assertTrue(required_packages.issubset(packages), (profile, required_packages - packages))

@@ -110,9 +110,19 @@ final class MemoryChoice {
         boolean save = action.equals("remember");
         if (choice == (save ? 2 : 1)) return null;
         if (choice != 0 && !(save && choice == 1)) throw new IOException("INVALID_MEMORY_CHOICE");
+        return command(choice == 0);
+    }
+
+    JSONObject direct(boolean allowUse) throws Exception {
+        if (live.get(thread) != words) throw new IOException("MEMORY_SOURCE_CHANGED");
+        return command(allowUse);
+    }
+
+    private JSONObject command(boolean allowUse) throws Exception {
+        boolean save = action.equals("remember");
         JSONObject args = save
                 ? new JSONObject().put("thread", thread).put("turn", words.turn).put("speaker", "user")
-                    .put("text", words.text).put("quote", quote).put("allowUse", choice == 0)
+                    .put("text", words.text).put("quote", quote).put("allowUse", allowUse)
                 : new JSONObject().put("id", id).put("revision", revision).put("previous", previous)
                     .put("action", action.equals("stop") ? "use" : action).put("allowUse", false).put("text", quote);
         if (schedule != null) args.put("schedule", new JSONObject(schedule.toString()));

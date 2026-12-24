@@ -190,6 +190,7 @@ final class MemoryStore extends SQLiteOpenHelper {
     return switch (method) {
         case "explicitRevokeAll" -> new JSONObject().put("revoked", explicit.revokeAll());
         case "remember" -> explicit.fromTurn(p);
+        case "agentSave" -> explicit.agent(p);
         case "explicitSave" -> {
             // Trusted management callers may save privately. A new grant requires
             // the local editor or the separate Broker-confirmed conversation path.

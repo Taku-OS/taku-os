@@ -6,7 +6,7 @@ sys.path.insert(0,str(ROOT/'tests'))
 import apk_signing_fixture
 BUILD_NUMBER='20261020010000'
 BUILD_TIMESTAMP='1792458000'
-PLATFORM_APKS = ('TakuAssistant', 'TakuSetupWizard', 'TakuNotebook', 'TakuClock', 'TakuMusic', 'TakuGestureOverlay')
+PLATFORM_APKS = ('TakuAssistant', 'TakuSetupWizard', 'TakuMemory', 'TakuClock', 'TakuMusic', 'TakuGestureOverlay')
 WIZARD_APK = 'SYSTEM_EXT/priv-app/TakuSetupWizard/TakuSetupWizard.apk'
 WIZARD_POLICY = 'SYSTEM_EXT/etc/permissions/TakuSetupWizard.xml'
 BOOT_ANIMATION = 'PRODUCT/media/bootanimation.zip'
@@ -123,7 +123,7 @@ class ArtifactBoundary(unittest.TestCase):
             assistant_permissions='SYSTEM_EXT/etc/default-permissions/taku-assistant.xml'
             if omit!=assistant_permissions:
                 z.writestr(assistant_permissions,(ROOT/'system/assistant/default-permissions.xml').read_bytes())
-            for name in ['SYSTEM_EXT/app/TakuNotebook/TakuNotebook.apk','SYSTEM_EXT/etc/default-permissions/taku-notebook.xml','SYSTEM_EXT/app/TakuClock/TakuClock.apk','SYSTEM_EXT/app/TakuMusic/TakuMusic.apk']:
+            for name in ['SYSTEM_EXT/priv-app/TakuMemory/TakuMemory.apk','SYSTEM_EXT/etc/default-permissions/taku-memory.xml','SYSTEM_EXT/app/TakuClock/TakuClock.apk','SYSTEM_EXT/app/TakuMusic/TakuMusic.apk']:
                 if omit!=name:z.writestr(name,b'contract fixture only')
             for name in (ROOT / 'image/app-kit-files.txt').read_text().splitlines():
                 entry = 'SYSTEM_EXT/etc/taku/app-kit/' + name
@@ -255,7 +255,7 @@ class ArtifactBoundary(unittest.TestCase):
         self.assertIn('Missing or stale Menu App image file: ' + entry, result.stderr)
 
     def test_notebook_and_default_permissions_are_part_of_the_image(self):
-        for entry in ['SYSTEM_EXT/app/TakuNotebook/TakuNotebook.apk','SYSTEM_EXT/etc/default-permissions/taku-notebook.xml']:
+        for entry in ['SYSTEM_EXT/priv-app/TakuMemory/TakuMemory.apk','SYSTEM_EXT/etc/default-permissions/taku-memory.xml']:
             with self.subTest(entry=entry):
                 result,results=self.invoke(omit=entry)
                 self.assertNotEqual(result.returncode,0)

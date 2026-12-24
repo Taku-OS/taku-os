@@ -1,0 +1,196 @@
+package org.agentos.memory;
+
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.graphics.Color;
+import android.text.InputFilter;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.*;
+import org.agentos.notebook.NotebookLibraryActivity;
+import org.agentos.notebook.NotebookStore;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import static org.agentos.memory.MemoryUi.*;
+
+/** Saved references and private notes remain in their original catalog. */
+final class LibraryPage {
+    private final MemoryActivity a;
+    private final MemoryUi ui;
+    private final NotebookStore notebook;
+    private int generation;
+    private Runnable queued;
+
+    LibraryPage(MemoryActivity activity){
+        a=activity;
+        ui=a.ui;
+        notebook=new NotebookStore(a);
+    }
+
+    void settings(){
+        a.startActivity(NotebookLibraryActivity.settingsIntent(a));
+    }
+
+    private void open(String id){
+        a.hideKeyboard();
+        a.startActivity(NotebookLibraryActivity.detailIntent(a,id));
+    }
+
+    void show(LinearLayout parent,boolean savedTab,int captured){
+        int request=++generation;
+        if(queued!=null)a.main.removeCallbacks(queued);
+        if(savedTab){
+            LinearLayout actions=ui.row();
+            actions.addView(ui.action(a.s(R.string.new_note),true,()->edit(null)),new LinearLayout.LayoutParams(0,-2,1));
+            actions.addView(new View(a),new LinearLayout.LayoutParams(ui.dp(10),1));
+            actions.addView(ui.action(a.s(R.string.open_lists),false,()->
+                    a.startActivity(new Intent(a,NotebookLibraryActivity.class))),new LinearLayout.LayoutParams(0,-2,1));
+            a.add(parent,actions,0,14);
+        }
+        LinearLayout results=ui.col();
+        parent.addView(results);
+        String query=a.query.strip();
+        queued=()->load(results,request,query,savedTab,captured,0);
+        a.main.postDelayed(queued,query.isEmpty()?0:140);
+    }
+
+    private void load(LinearLayout results,int request,String query,boolean savedTab,int captured,int offset){
+        int limit=savedTab?20:5;
+        a.io.execute(()->{
+            try{
+                JSONArray saved=new PersonalLibrary(a.store).saved(query,limit+1,offset);
+                JSONArray explicit=new JSONArray();
+                if(!savedTab && offset==0){
+                    synchronized(a.store){
+                        a.store.prune();
+                        explicit=a.store.explicit.list(true,query,Recall.Scope.AUTO,5,0);
+                    }
+                }
+                JSONArray memories=explicit;
+                a.main.post(()->{
+                    if(request!=generation || a.isDestroyed() || !results.isAttachedToWindow())return;
+                    if(memories.length()>0){
+                        a.add(results,a.label(a.s(R.string.explicit_title)),4,10);
+                        for(int i=0;i<memories.length();i++){
+                            JSONObject item=memories.optJSONObject(i);
+                            LinearLayout panel=a.card(results);
+                            panel.setFocusable(true);
+                            panel.setBackground(ui.touch(Color.WHITE,20,LINE));
+                            panel.setOnClickListener(v->a.explicitEditor(item));
+                            TextView text=ui.bold(item.optString("body"),16,INK);
+                            text.setMaxLines(3);
+                            text.setEllipsize(TextUtils.TruncateAt.END);
+                            panel.addView(text);
+                            String state=a.s(item.optBoolean("allowUse")?R.string.explicit_shared:R.string.explicit_private);
+                            if("agent".equals(item.optString("source")))state=a.s(R.string.agent_source)+"  ·  "+state;
+                            a.add(panel,ui.text(state,12,MUTED),8,0);
+                        }
+                    }
+                    if(saved.length()>0 && offset==0)
+                        a.add(results,a.label(a.s(query.isEmpty()?R.string.recent_saved:R.string.tab_saved)),4,10);
+                    for(int i=0;i<Math.min(saved.length(),limit);i++)row(results,saved.optJSONObject(i));
+                    if(saved.length()>limit){
+                        TextView more=ui.action(a.s(R.string.saved_more),false,null);
+                        more.setOnClickListener(v->{
+                            results.removeView(more);
+                            load(results,request,query,savedTab,captured,offset+limit);
+                        });
+                        a.add(results,more,0,14);
+                    }
+                    if(captured>0)a.add(results,a.label(a.s(R.string.tab_memory)),4,10);
+                    else if(offset==0 && memories.length()==0 && saved.length()==0)
+                        a.empty(results,"saved",a.s(query.isEmpty()?R.string.saved_empty:R.string.no_results),
+                                a.s(query.isEmpty()?R.string.saved_help:R.string.search_help),null,null);
+                });
+            }catch(Exception error){
+                a.main.post(()->{
+                    if(request==generation && results.isAttachedToWindow())
+                        a.add(results,ui.text(a.s(R.string.saved_unavailable),14,MUTED),8,14);
+                });
+            }
+        });
+    }
+
+    private void row(LinearLayout results,JSONObject item){
+        boolean note="knowledge".equals(item.optString("kind"));
+        String id=item.optString("id");
+        LinearLayout panel=a.card(results);
+        panel.setBackground(ui.touch(Color.WHITE,20,LINE));
+        panel.setFocusable(true);
+        panel.setOnClickListener(v->open(id));
+        LinearLayout line=ui.row();
+        line.addView(ui.icon(note?"document":"saved",note?GREEN:ORANGE,18));
+        String type=note?a.s(R.string.text_note):item.optString("source");
+        TextView meta=ui.text(type+"  ·  "+a.time(item.optLong("savedAt")),12,MUTED);
+        meta.setPadding(ui.dp(8),0,0,0);
+        line.addView(meta,new LinearLayout.LayoutParams(0,-2,1));
+        if(note)line.addView(ui.iconButton("edit",a.s(R.string.edit_note),()->edit(item)));
+        else line.addView(ui.icon("chevron",MUTED,18));
+        panel.addView(line);
+        a.add(panel,ui.bold(item.optString("title"),17,INK),note?0:10,0);
+        String preview=item.optString("summary");
+        if(preview.isBlank())preview=item.optString("description");
+        if(!preview.isBlank()){
+            TextView text=ui.text(preview,14,MUTED);
+            text.setMaxLines(3);
+            text.setEllipsize(TextUtils.TruncateAt.END);
+            a.add(panel,text,8,0);
+        }
+    }
+
+    private EditText field(LinearLayout content,int label,int length,String value,int type){
+        EditText field=new EditText(a);
+        field.setHint(a.s(label));
+        field.setContentDescription(a.s(label));
+        field.setTextSize(16);
+        field.setGravity(Gravity.TOP);
+        field.setInputType(InputType.TYPE_CLASS_TEXT|type);
+        field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(length)});
+        field.setText(value);
+        a.add(content,field,6,2);
+        return field;
+    }
+
+    private void edit(JSONObject item){
+        boolean create=item==null;
+        LinearLayout content=ui.col();
+        content.setPadding(ui.dp(20),0,ui.dp(20),ui.dp(8));
+        EditText title=field(content,R.string.note_title,300,create?"":item.optString("title"),0);
+        EditText summary=field(content,R.string.note_body,4000,create?"":item.optString("summary"),InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        summary.setMinLines(4);
+        EditText url=field(content,R.string.note_url,2048,create?"":item.optString("sourceUrl"),InputType.TYPE_TEXT_VARIATION_URI);
+        a.add(content,ui.text(a.s(R.string.note_access),13,MUTED),8,2);
+        ScrollView scroll=new ScrollView(a);
+        scroll.addView(content);
+        AlertDialog dialog=new AlertDialog.Builder(a).setTitle(create?R.string.new_note:R.string.edit_note)
+                .setView(scroll).setNegativeButton(R.string.cancel,null).setPositiveButton(R.string.save,null).create();
+        dialog.setOnShowListener(event->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button->{
+            String name=title.getText().toString().strip(),body=summary.getText().toString(),link=url.getText().toString().strip();
+            if(name.isEmpty()){title.setError(a.s(R.string.note_title));return;}
+            button.setEnabled(false);
+            a.io.execute(()->{
+                try{
+                    JSONObject note=new JSONObject().put("title",name).put("summary",body).put("sourceUrl",link);
+                    if(create)notebook.saveNote(note);
+                    else notebook.updateNote(item.getString("id"),note);
+                    a.main.post(()->{
+                        if(a.isDestroyed())return;
+                        dialog.dismiss();
+                        if(create){a.query="";a.render();}
+                        a.message(a.s(R.string.note_saved));
+                    });
+                }catch(Exception error){
+                    a.main.post(()->{
+                        if(a.isDestroyed())return;
+                        button.setEnabled(true);
+                        if(error instanceof IllegalArgumentException)url.setError(a.s(R.string.note_invalid_url));
+                        else a.message(a.s(R.string.saved_unavailable));
+                    });
+                }
+            });
+        }));
+        dialog.show();
+    }
+}

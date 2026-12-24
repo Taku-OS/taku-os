@@ -1,4 +1,11 @@
-# Taku Memory 0.18.0
+# Taku Memory 0.19.0
+
+## 0.19.0 · Memories and saved items
+
+Taku Memory now includes Notebook collections, screenshots, source links, notes and arrival reminders. Search both stores in Memories. Create and edit notes in Saved, manage folders and open original posts in Manage lists. Configure screenshot capture and arrival reminders separately. Saved items do not expire with automatic memories.
+
+Full access permits direct Agent reads and writes. Ask mode requires approval for writes and read-only mode blocks them. Private memories remain local. The UI labels Agent-created memories. [Agent operations](../assistant/assets/skills/taku-open-access/references/assistant.md#personal-library) · [Upgrade from separate apps](../notebook/transfer/README.md)
+
 
 [中文](README.md) · [Content-aware titles and suggestions](../../docs/reviews/taku-memory-content-2026-10-22/README.en.md) · [Daily-app acceptance](../../docs/reviews/taku-memory-daily-apps-2026-10-22/README.md)
 
@@ -10,15 +17,15 @@ Across `0.8.0`–`0.16.0`, Taku Memory adds quantized on-device vector search (~
 
 Open **Saved memories** from the library or run `adb shell am start -n org.agentos.memory/.MemoryActivity --es page explicit`. Manual entries start private by default. You can edit, allow use, stop use or forget an entry. Forgetting removes the body and keeps identifiers to prevent replay. Original conversations and previous answers stay in the chat app. The configured retention period applies to saved memories.
 
-In chat, try “Please remember that I prefer quiet restaurants.” The `memory_remember` tool takes an exact excerpt from your current message, up to 96 UTF-16 units. Choose **Save and allow use**, **Save privately** or **Cancel** in the conversation. A successful receipt contains `id`, `revision`, `source` and `allowUse`. Retrying the same request returns the existing entry. The `memory_manage` tool asks before editing, stopping use or forgetting a shared entry. Manage private entries and longer text in the local editor. The chat flow requires a matching Assistant and Broker.
+In chat, try “Please remember that I prefer quiet restaurants.” The `memory_remember` tool takes an exact excerpt from your current message, up to 96 UTF-16 units. In ask mode, choose **Save and allow use**, **Save privately** or **Cancel** in the conversation. A successful receipt contains `id`, `revision`, `source` and `allowUse`. Retrying the same request returns the existing entry. In ask mode, `memory_manage` asks before editing, stopping use or forgetting a shared entry. Manage private entries and longer text in the local editor. The chat flow requires a matching Assistant and Broker.
 
-You can confirm several distinct excerpts from one message and choose a different permission for each. Saves and edits preserve internal spaces. Trusted manual `explicitSave` calls require `allowUse:false`. Granting access requires a choice in chat or in the local editor. Trusted callers can use `explicitRevokeAll` to withdraw all individual grants in one operation. It returns the count and preserves local entries and the general history setting.
+You can confirm several distinct excerpts from one message and choose a different permission for each. Saves and edits preserve internal spaces. Trusted manual `explicitSave` calls require `allowUse:false`. Manual entries can be shared in the local editor. Trusted callers can use `explicitRevokeAll` to withdraw all individual grants in one operation. It returns the count and preserves local entries and the general history setting.
 
 Individual consent allows first-party Agent retrieval and may share that entry with your chosen model for relevant answers. It leaves automatic capture, conversation recording and general history access unchanged. Switching off general access also revokes current individual grants. Switching it on keeps private entries private. Saved entries stay outside automatic organization. First-party search returns literal matches first and adds semantically related shared entries. The [preinstalled Agent guide](../assistant/assets/skills/taku-open-access/references/assistant.md#memory) documents commands, parameters and errors.
 
 ### Confirmed plans and incoming invitations
 
-Ask Taku to remember your timed commitment and verify the date, interval and time zone on the native prompt. Sharing a plan lets it participate immediately, even without a profile. Private entries stay out. A reschedule requires a new confirmation. Editing just the text clears the time. Calendar remains unchanged.
+Ask Taku to remember your timed commitment and specify the date, interval and time zone. Sharing a plan lets it participate immediately, even without a profile. Private entries stay out. A reschedule requires an explicit new interval. Editing just the text clears the time. Calendar remains unchanged.
 
 Under Memory settings choose one app for **Compare invitations** and grant Android notification access. When a shared plan is active, eligible notification text may go to the selected model and use quota. This permission does not enable recording. Existing capture settings, message reminders and independent event subscriptions continue to apply. Before sending notification text, Taku checks the current version, access and whether any shared plan is still within the memory retention period.
 

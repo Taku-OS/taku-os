@@ -1,0 +1,74 @@
+package org.agentos.memory;
+
+import java.util.List;
+import org.agentos.notebook.NotebookStore;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/** One first-party interface over two stores. A saved reference never becomes a user assertion. */
+final class PersonalLibrary {
+    private final MemoryStore memory;
+    private final NotebookStore notebook;
+
+    PersonalLibrary(MemoryStore memory){
+        this.memory=memory;
+        notebook=new NotebookStore(memory.context);
+    }
+
+    JSONArray saved(String query,int limit,int offset)throws Exception{
+        JSONArray result=new JSONArray();
+        for(var item:notebook.queryEntries(query,null,null,null,null,"newest",limit,offset)){
+            result.put(new JSONObject().put("id",item.id).put("kind",item.kind).put("title",item.title)
+                    .put("summary",item.summary).put("description",item.description)
+                    .put("listId",item.listId).put("savedAt",item.savedAt).put("source",item.sourceLabel)
+                    .put("sourceUrl",item.sourceUrl).put("hasImage",item.hasImage()));
+        }
+        return result;
+    }
+
+    JSONObject search(JSONObject request)throws Exception{
+        String query=request.getString("query").strip();
+        if(query.length()>500)throw new IllegalArgumentException("QUERY_TOO_LONG");
+        int limit=Math.max(1,Math.min(request.optInt("limit",8),20));
+        JSONArray saved=saved(query,limit,0);
+        JSONObject result=new JSONObject().put("saved",saved);
+        synchronized(memory){
+            boolean enabled=memory.prefs.getBoolean("queryEnabled",false);
+            boolean shared=memory.explicit.shared();
+            result.put("memoryScope",enabled?"all_authorized":shared?"shared_only":"disabled");
+            JSONArray items=new JSONArray();
+            if(enabled||shared){
+                JSONObject args=new JSONObject().put("query",query).put("limit",limit);
+                for(String key:List.of("excludeThread","excludeTurn"))if(request.has(key))args.put(key,request.getString(key));
+                items=memory.agentQuery("search",args).getJSONArray("items");
+            }
+            return result.put("memories",items);
+        }
+    }
+
+    JSONObject write(JSONObject request)throws Exception{
+        String kind=request.getString("kind"),op=request.getString("action");
+        if(!List.of("create","edit","delete").contains(op))throw new IllegalArgumentException("INVALID_LIBRARY_ACTION");
+        if("note".equals(kind)){
+            if("delete".equals(op)){
+                String id=request.getString("id");
+                var existing=notebook.get(id);
+                if(existing==null)throw new IllegalArgumentException("ENTRY_NOT_FOUND");
+                if(!"knowledge".equals(existing.kind))throw new IllegalArgumentException("NOT_A_TEXT_NOTE");
+                notebook.removeEntries(List.of(id));
+                return new JSONObject().put("id",id).put("deleted",true);
+            }
+            JSONObject note=new JSONObject().put("title",request.getString("title"));
+            for(String key:List.of("summary","sourceUrl"))if(request.has(key))note.put(key,request.getString(key));
+            return ("create".equals(op)?notebook.saveNote(note):notebook.updateNote(request.getString("id"),note)).toJson();
+        }
+        if(!"memory".equals(kind))throw new IllegalArgumentException("INVALID_LIBRARY_KIND");
+        synchronized(memory){
+            if("create".equals(op))return memory.explicitAction("agentSave",request,false);
+            JSONObject change=new JSONObject().put("id",request.getString("id")).put("revision",request.getInt("revision"))
+                    .put("action","delete".equals(op)?"forget":"edit");
+            if("edit".equals(op))change.put("text",request.getString("text")).put("editor","agent");
+            return memory.explicitAction("explicitManage",change,false);
+        }
+    }
+}

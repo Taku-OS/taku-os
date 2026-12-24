@@ -7,7 +7,7 @@
  <string name="suggestions_subtitle">Turn what you remember into a next step</string>
  <string name="settings_subtitle">Choose what to remember and how to use it</string>
  <string name="memories_subtitle">Find the things you have seen, whenever you need them</string>
- <string name="search_hint">Search memories</string>
+ <string name="search_hint">Search memories and saved items</string>
  <string name="clear_search">Clear search</string>
  <string name="all_categories">All</string>
  <string name="category_filter">Category: %1$s</string>
@@ -410,4 +410,26 @@
  <string name="invitation_active">Compare with shared plans</string>
  <string name="invitation_consent">Allow Taku to send new notification text from this app to your selected AI to check for invitations that overlap your shared plans? This uses model quota. Comparison does not turn on capture, save notification text, change your calendar or send replies.</string>
  <string name="plan_edit_hint">Editing the text clears the confirmed time. To reschedule, confirm the new time in chat.</string>
+ <string name="library_screenshots">Taku Memory screenshots</string>
+ <string name="tab_saved">Saved</string>
+ <string name="saved_subtitle">Your notes, screenshots and original links</string>
+ <string name="new_note">New note</string>
+ <string name="edit_note">Edit note</string>
+ <string name="open_lists">Manage lists</string>
+ <string name="recent_saved">Recently saved</string>
+ <string name="text_note">Note</string>
+ <string name="note_title">Title</string>
+ <string name="note_body">Write a note</string>
+ <string name="note_url">Source URL (optional)</string>
+ <string name="note_invalid_url">Enter a valid web link</string>
+ <string name="note_saved">Note saved</string>
+ <string name="note_access">Taku can find and edit this note. Saved items have no automatic expiry.</string>
+ <string name="saved_more">Show more saved items</string>
+ <string name="saved_empty">Nothing saved yet</string>
+ <string name="saved_help">Write a note or enable screenshot actions in Settings.</string>
+ <string name="saved_unavailable">Could not open your saved items. Check the library and try again.</string>
+ <string name="saved_search">Search notes and screenshots</string>
+ <string name="agent_source">Saved by Taku</string>
+ <string name="library_settings">Collection settings</string>
+ <string name="library_settings_help">Screenshot actions, arrival reminders and appearance</string>
 </resources>

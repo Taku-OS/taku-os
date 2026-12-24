@@ -38,6 +38,7 @@ final class MemoryUi {
    switch(kind){
     case "search":c.drawCircle(10.5f,10.5f,6.5f,p);line(c,15.5f,15.5f,21,21);break;
     case "memory":c.drawRoundRect(5,3,20,21,3,3,p);line(c,2,8,7,8);line(c,2,16,7,16);path(c,11,8,16,8,16,13);line(c,11,13,16,13);break;
+    case "saved":path(c,5,21,5,4,6,3,18,3,19,4,19,21,12,16,5,21);break;
     case "spark":path(c,12,2,15,9,22,12,15,15,12,22,9,15,2,12,9,9,12,2);break;
     case "settings":c.drawCircle(12,12,4,p);for(int n=0;n<8;n++){double a=n*Math.PI/4;line(c,12+(float)Math.cos(a)*8,12+(float)Math.sin(a)*8,12+(float)Math.cos(a)*10,12+(float)Math.sin(a)*10);}c.drawCircle(12,12,8,p);break;
     case "back":path(c,14,5,7,12,14,19);break;
