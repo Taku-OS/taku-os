@@ -18,7 +18,8 @@ public final class WeatherData {
     public static synchronized JSONObject read(Context c) throws JSONException {
         SharedPreferences p=prefs(c);
         JSONObject o=new JSONObject().put("city",p.getString("city","Guangzhou")).put("latitude",Double.parseDouble(p.getString("latitude","23.1291")))
-          .put("longitude",Double.parseDouble(p.getString("longitude","113.2644"))).put("source","Open-Meteo").put("attribution","Weather data by Open-Meteo.com")
+          .put("longitude",Double.parseDouble(p.getString("longitude","113.2644"))).put("locationVersion",p.getLong("locationVersion",0L))
+          .put("source","Open-Meteo").put("attribution","Weather data by Open-Meteo.com")
           .put("fetching",fetching).put("refreshScheduled",refreshScheduled)
           .put("refreshRetryAfterMs",REFRESH_INTERVAL.remaining(android.os.SystemClock.elapsedRealtime()))
           .put("searchRetryAfterMs",SEARCH_INTERVAL.remaining(android.os.SystemClock.elapsedRealtime()))
@@ -31,7 +32,8 @@ public final class WeatherData {
     public static synchronized JSONObject location(Context c,JSONObject data) throws JSONException {
         String city=data.getString("city").trim();double lat=data.getDouble("latitude"),lon=data.getDouble("longitude");
         if(city.isEmpty()||city.length()>100||!Double.isFinite(lat)||!Double.isFinite(lon)||lat < -90||lat>90||lon < -180||lon>180)throw new IllegalArgumentException("INVALID_ARGUMENT: city and valid latitude/longitude are required");
-        if(!prefs(c).edit().putString("city",city).putString("latitude",Double.toString(lat)).putString("longitude",Double.toString(lon)).remove("current").remove("fetchedAt").remove("error").commit())throw new IllegalStateException("STATE_WRITE_FAILED");
+        long nextVersion=prefs(c).getLong("locationVersion",0L)+1L;
+        if(!prefs(c).edit().putString("city",city).putString("latitude",Double.toString(lat)).putString("longitude",Double.toString(lon)).putLong("locationVersion",nextVersion).remove("current").remove("fetchedAt").remove("error").commit())throw new IllegalStateException("STATE_WRITE_FAILED");
         WeatherWidget.update(c);refresh(c);return read(c);
     }
     private static JSONObject fetch(String url) throws Exception {
@@ -47,7 +49,36 @@ public final class WeatherData {
         JSONObject r=fetch("https://geocoding-api.open-meteo.com/v1/search?name="+URLEncoder.encode(name,"UTF-8")+"&count=8&language=en&format=json");
         return r.optJSONArray("results")==null?new JSONArray():r.getJSONArray("results");
     }
-    public static synchronized void refresh(Context c) {
+    public static synchronized void refresh(Context c) { refresh(c, null); }
+    public static synchronized void refresh(Context c, JSONObject expected) {
+        if(expected!=null&&(expected.has("expectedLocationVersion")||expected.has("expectedCity")
+                ||expected.has("expectedLatitude")||expected.has("expectedLongitude"))){
+            SharedPreferences p=prefs(c);
+            long liveVersion=p.getLong("locationVersion",0L);
+            String liveCity=p.getString("city","Guangzhou");
+            double liveLat=Double.parseDouble(p.getString("latitude","23.1291"));
+            double liveLon=Double.parseDouble(p.getString("longitude","113.2644"));
+            if(expected.has("expectedLocationVersion")){
+                Object v=expected.opt("expectedLocationVersion");
+                if(!(v instanceof Integer||v instanceof Long)||((Number)v).longValue()!=liveVersion)
+                    throw new IllegalStateException("WEATHER_LOCATION_CHANGED: saved weather location changed after approval");
+            }
+            if(expected.has("expectedCity")){
+                Object v=expected.opt("expectedCity");
+                if(!(v instanceof String)||!liveCity.equals(v))
+                    throw new IllegalStateException("WEATHER_LOCATION_CHANGED: saved weather location changed after approval");
+            }
+            if(expected.has("expectedLatitude")){
+                Object v=expected.opt("expectedLatitude");
+                if(!(v instanceof Number)||Double.compare(((Number)v).doubleValue(),liveLat)!=0)
+                    throw new IllegalStateException("WEATHER_LOCATION_CHANGED: saved weather location changed after approval");
+            }
+            if(expected.has("expectedLongitude")){
+                Object v=expected.opt("expectedLongitude");
+                if(!(v instanceof Number)||Double.compare(((Number)v).doubleValue(),liveLon)!=0)
+                    throw new IllegalStateException("WEATHER_LOCATION_CHANGED: saved weather location changed after approval");
+            }
+        }
         if(fetching||refreshScheduled)return;
         if(!REFRESH_INTERVAL.acquire(android.os.SystemClock.elapsedRealtime())) {
             refreshScheduled=true;Context app=c.getApplicationContext();

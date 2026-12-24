@@ -1,21 +1,139 @@
 package org.agentos.assistant;
 
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import org.agentos.lab.OneTimeCodeFilter;
 import org.agentos.lab.SmsConfirmation;
 
-/** Active-notification semantics. Sensitive content never survives the record boundary. */
+/** Active-notification semantics. Sensitive content and metadata never survive the record boundary. */
 final class NotificationsLogic {
     static final Set<String> ERRORS = Set.of("NOTIFICATIONS_PERMISSION_DENIED", "NOTIFICATIONS_PROVIDER_ERROR",
-            "NOTIFICATIONS_ACTION_UNSUPPORTED", "NOTIFICATION_ACCESS_DISABLED", "NOTIFICATION_LISTENER_DISCONNECTED",
-            "NOTIFICATION_NOT_FOUND", "NOTIFICATION_NOT_CLEARABLE", "NOTIFICATION_OTP_REDACTED",
-            "INVALID_ACTION_INDEX", "ACTION_IS_AI_ACTION", "ACTION_REQUIRES_REPLY", "ACTION_NOT_INVOCABLE",
-            "ACTION_NOT_REPLYABLE", "ACTION_CANCELED", "INVALID_REPLY_TEXT", "INVALID_KEY", "INVALID_ARGUMENT",
-            "INVALID_LIMIT", "INVALID_OFFSET", "INVALID_JSON", "REQUEST_TOO_LARGE", "RESULT_TOO_LARGE_NARROW_QUERY");
+            "NOTIFICATIONS_ACTION_UNSUPPORTED", "NOTIFICATIONS_CONFIRMATION_REQUIRED", "NOTIFICATION_ACCESS_DISABLED",
+            "NOTIFICATION_LISTENER_DISCONNECTED", "NOTIFICATION_NOT_FOUND", "NOTIFICATION_CHANGED",
+            "NOTIFICATION_NOT_CLEARABLE", "NOTIFICATION_OTP_REDACTED", "INVALID_ACTION_INDEX", "ACTION_IS_AI_ACTION",
+            "ACTION_REQUIRES_REPLY", "ACTION_NOT_INVOCABLE", "ACTION_NOT_REPLYABLE", "ACTION_CANCELED",
+            "INVALID_REPLY_TEXT", "INVALID_KEY", "INVALID_ARGUMENT", "INVALID_LIMIT", "INVALID_OFFSET",
+            "INVALID_JSON", "REQUEST_TOO_LARGE", "RESULT_TOO_LARGE_NARROW_QUERY");
+
+    enum LockPolicy { UNLOCKED, LOCKED_PUBLIC, LOCKED_PUBLIC_VERSION, LOCKED_REDACTED }
+
+    /** Fail-closed lockscreen visibility classification matching Android Notification.VISIBILITY_* constants. */
+    static LockPolicy lockPolicy(boolean deviceLocked, boolean showOnLockScreen, int visibility, boolean hasPublicVersion) {
+        if (!deviceLocked) return LockPolicy.UNLOCKED;
+        if (!showOnLockScreen) return LockPolicy.LOCKED_REDACTED;
+        if (visibility == 1) return LockPolicy.LOCKED_PUBLIC;
+        if (visibility == 0) return hasPublicVersion ? LockPolicy.LOCKED_PUBLIC_VERSION : LockPolicy.LOCKED_REDACTED;
+        return LockPolicy.LOCKED_REDACTED;
+    }
+
+    /** Check raw framework key and app metadata for OTPs before constructing an Item. */
+    static boolean matchesSensitiveMetadata(String... values) {
+        List<String> parts = new ArrayList<>();
+        if (values != null) {
+            for (String value : values) {
+                String cleaned = clean(value);
+                if (cleaned.isEmpty()) continue;
+                if (OneTimeCodeFilter.matches(cleaned)) return true;
+                parts.add(cleaned);
+            }
+        }
+        return !parts.isEmpty() && OneTimeCodeFilter.matches(String.join(" ", parts));
+    }
+
+    /** Irreversible random opaque handles + monotonically increasing per-update generations. */
+    static final class HandleRegistry {
+        record ActiveSnapshot(String rawKey, String fingerprint) {}
+        record Live(String handle, String rawKey, long generation) {}
+        private static final class Entry {
+            final String handle, rawKey;
+            long generation;
+            String fingerprint;
+            Entry(String handle, String rawKey, long generation, String fingerprint) {
+                this.handle = handle; this.rawKey = rawKey;
+                this.generation = generation; this.fingerprint = fingerprint;
+            }
+        }
+        private final SecureRandom rng = new SecureRandom();
+        private final Map<String, Entry> byRawKey = new HashMap<>();
+        private final Map<String, Entry> byHandle = new HashMap<>();
+        private long nextGeneration = 1;
+
+        synchronized Live posted(String rawKey, String fingerprint) {
+            String key = clean(rawKey), fp = clean(fingerprint);
+            Entry existing = byRawKey.get(key);
+            if (existing != null) {
+                existing.generation = nextGeneration++;
+                existing.fingerprint = fp;
+                return new Live(existing.handle, existing.rawKey, existing.generation);
+            }
+            Entry created = new Entry(newHandle(), key, nextGeneration++, fp);
+            byRawKey.put(key, created);
+            byHandle.put(created.handle, created);
+            return new Live(created.handle, created.rawKey, created.generation);
+        }
+
+        synchronized void removed(String rawKey) {
+            Entry existing = byRawKey.remove(clean(rawKey));
+            if (existing != null) byHandle.remove(existing.handle);
+        }
+
+        synchronized void clear() {
+            byRawKey.clear();
+            byHandle.clear();
+        }
+
+        synchronized List<Live> syncActive(List<ActiveSnapshot> active) {
+            Set<String> present = new HashSet<>();
+            for (ActiveSnapshot snapshot : active) present.add(clean(snapshot.rawKey()));
+            byRawKey.entrySet().removeIf(entry -> {
+                if (present.contains(entry.getKey())) return false;
+                byHandle.remove(entry.getValue().handle);
+                return true;
+            });
+            List<Live> result = new ArrayList<>(active.size());
+            for (ActiveSnapshot snapshot : active) {
+                String key = clean(snapshot.rawKey()), fp = clean(snapshot.fingerprint());
+                Entry entry = byRawKey.get(key);
+                if (entry == null) {
+                    entry = new Entry(newHandle(), key, nextGeneration++, fp);
+                    byRawKey.put(key, entry);
+                    byHandle.put(entry.handle, entry);
+                } else if (!entry.fingerprint.equals(fp)) {
+                    entry.generation = nextGeneration++;
+                    entry.fingerprint = fp;
+                }
+                result.add(new Live(entry.handle, entry.rawKey, entry.generation));
+            }
+            return result;
+        }
+
+        synchronized Live lookupByHandle(String handle) {
+            Entry entry = byHandle.get(clean(handle));
+            return entry == null ? null : new Live(entry.handle, entry.rawKey, entry.generation);
+        }
+
+        private String newHandle() {
+            byte[] raw = new byte[16];
+            String handle;
+            do {
+                rng.nextBytes(raw);
+                StringBuilder sb = new StringBuilder(34).append("n_");
+                for (byte b : raw) {
+                    sb.append(Character.forDigit((b >>> 4) & 15, 16)).append(Character.forDigit(b & 15, 16));
+                }
+                handle = sb.toString();
+            } while (byHandle.containsKey(handle));
+            return handle;
+        }
+    }
+
     record Message(String sender, String text, long timeMs) {
         Message { sender = clean(sender); text = clean(text); }
     }
@@ -23,7 +141,7 @@ final class NotificationsLogic {
                   boolean invocable, boolean textReplyable) {
         Action { title = clean(title); replyLabel = clean(replyLabel); }
     }
-    record Item(String key, String packageName, String appName, int id, String tag, long postTimeMs,
+    record Item(String key, long generation, String packageName, String appName, int id, String tag, long postTimeMs,
                 String category, String channelId, String groupKey, boolean ongoing, boolean clearable,
                 boolean groupSummary, String title, String text, String bigText, String subText,
                 String conversationTitle, String tickerText, List<Message> messages, boolean otpRedacted,
@@ -36,14 +154,16 @@ final class NotificationsLogic {
             messages = messages == null ? List.of() : List.copyOf(messages);
             actions = actions == null ? List.of() : List.copyOf(actions);
             extraText = extraText == null ? List.of() : List.copyOf(extraText);
-            List<String> content = new ArrayList<>(List.of(title, text, bigText, subText, conversationTitle, tickerText));
+            List<String> content = new ArrayList<>(List.of(title, text, bigText, subText, conversationTitle, tickerText,
+                    tag, channelId, groupKey));
             for (Message message : messages) { content.add(message.sender()); content.add(message.text()); }
             for (Action action : actions) { content.add(action.title()); content.add(action.replyLabel()); }
             content.addAll(extraText);
-            // Check each field and the combined text: a code word and token can occupy different fields.
+            // Check each field (including app-controlled metadata) and the combined text.
             otpRedacted |= content.stream().anyMatch(OneTimeCodeFilter::matches)
                     || OneTimeCodeFilter.matches(String.join(" ", content));
             if (otpRedacted) {
+                tag = ""; category = ""; channelId = ""; groupKey = "";
                 title = ""; text = ""; bigText = ""; subText = ""; conversationTitle = ""; tickerText = "";
                 messages = List.of(); actions = List.of(); extraText = List.of();
             }

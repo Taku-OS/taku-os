@@ -19,6 +19,9 @@ final class RecorderBridge {
     static boolean requiresApproval(JSONObject args) {
         return args != null && Set.of("start", "trash").contains(args.optString("action"));
     }
+    static boolean requiresVoucher(JSONObject args) {
+        return args != null && "start".equals(args.optString("action"));
+    }
     static String approvalReason(JSONObject args) {
         return switch (args.optString("action")) {
             case "start" -> "Open the microphone and start a voice recording? A visible notification will remain active until stopped.";
@@ -112,9 +115,19 @@ final class RecorderBridge {
         if (!(value instanceof String text) || text.length() > max) throw new IOException(code);
         return text;
     }
-    static JSONObject control(JSONObject input) throws Exception {
+    static JSONObject control(JSONObject input) throws Exception { return control(input, null); }
+
+    /** Confirmation travels separately from model arguments, only from NativeBridge's pending-card table. */
+    static JSONObject control(JSONObject input, JSONObject confirmation) throws Exception {
         JSONObject args = payload(input);
         String action = args.getString("action"); args.remove("action");
+        if (action.equals("start")) {
+            if (confirmation == null || confirmation.optString("voucher").isEmpty()
+                    || !args.has("title") || !args.has("maxDurationSeconds")) {
+                throw new IOException("RECORDER_CONFIRMATION_REQUIRED");
+            }
+            args.put("confirmation", new JSONObject(confirmation.toString()));
+        }
         return callProvider(action, args);
     }
     private static JSONObject callProvider(String method, JSONObject args) throws Exception {
@@ -136,7 +149,7 @@ final class RecorderBridge {
                 .put("limit", new JSONObject().put("type", "integer").put("minimum", 1).put("maximum", 50).put("default", 20))
                 .put("offset", new JSONObject().put("type", "integer").put("minimum", 0).put("maximum", Integer.MAX_VALUE).put("default", 0));
         return new JSONObject().put("type", "function").put("name", "recorder")
-                .put("description", "Record voice memos and manage the authoritative MediaStore Recordings/ library shared with LineageOS Recorder. Use this tool or CLI instead of tapping Recorder. status reports recording, activeSession (including elapsedMs), recordingsCount excluding trash and micPermissionGranted. list supports query over title/displayName/relativePath, includeTrashed=false, limit=20 (1..50), offset=0, newest modified first then id descending; returns items,total,nextOffset. get/trash/restore need recordingId >0; get includes trash. Items expose id,title,displayName,relativePath,mimeType,durationMs,sizeBytes,dateAddedMs,dateModifiedMs,isTrashed,contentUri. start takes optional title <=100 chars and maxDurationSeconds=300 (1..3600), captures AAC-LC in M4A up to 64 MiB, posts a visible microphone notification with Stop, and automatically stops/saves at the deadline. stop optionally matches sessionId and returns stopped,sessionId,recording. start and trash ALWAYS need native approval, including full mode; stop/restore ask in ask mode. All writes are blocked read-only. Do not call confirm_action separately. Trash/restore are idempotent verified MediaStore changes; no permanent delete. Never touches Music/Ringtones/Alarms/Notifications. Only this tool's active session is stoppable; external Recorder sessions are not exposed by upstream. Permission/source failures are not empty results.")
+                .put("description", "Record voice memos and manage the authoritative MediaStore Recordings/ library shared with LineageOS Recorder. Use this tool or CLI instead of tapping Recorder. status reports recording, activeSession (including elapsedMs), recordingsCount excluding trash and micPermissionGranted. list supports query over title/displayName/relativePath, includeTrashed=false, limit=20 (1..50), offset=0, newest modified first then id descending; returns items,total,nextOffset. get/trash/restore need recordingId >0; get includes trash. Items expose id,title,displayName,relativePath,mimeType,durationMs,sizeBytes,dateAddedMs,dateModifiedMs,isTrashed,contentUri. start takes optional title <=100 chars and maxDurationSeconds=300 (1..3600), captures AAC-LC in M4A up to 64 MiB, posts a visible microphone notification with Stop, and automatically stops/saves at the deadline. stop optionally matches sessionId and returns stopped,sessionId,recording. start ALWAYS requires a live, single-use UI confirmation voucher bound to the exact title and maxDurationSeconds (CLI cannot bypass approval), and trash ALWAYS needs native approval, including full mode; stop/restore ask in ask mode. All writes are blocked read-only. Do not call confirm_action separately. Trash/restore are idempotent verified MediaStore changes; no permanent delete. Never touches Music/Ringtones/Alarms/Notifications. Only this tool's active session is stoppable; external Recorder sessions are not exposed by upstream. Permission/source failures are not empty results.")
                 .put("inputSchema", new JSONObject().put("type", "object").put("properties", fields)
                         .put("required", new JSONArray().put("action")).put("additionalProperties", false));
     }

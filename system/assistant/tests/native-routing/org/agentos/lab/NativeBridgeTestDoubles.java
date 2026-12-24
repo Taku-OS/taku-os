@@ -23,7 +23,7 @@ final class PhoneNativeTools {
     static void actionTurnEnded(String thread,String turn) {}
     static void clearActionReceipts() {}
     static JSONObject rejected(JSONObject call,String reason) throws Exception {return failure(reason);}
-    static Dispatch bindForDispatch(JSONObject call,boolean approved,JSONObject spotifyHandoff,JSONObject smsConfirmation) {
+    static Dispatch bindForDispatch(JSONObject call,boolean approved,JSONObject spotifyHandoff,JSONObject actionConfirmation) {
         if (NativeBridge.matchesTool(call.optString("tool"), "weather")) {
             String frozen = call.getJSONObject("arguments").toString();
             return () -> {
@@ -35,14 +35,14 @@ final class PhoneNativeTools {
             String frozen = call.getJSONObject("arguments").toString();
             return () -> {
                 executions.incrementAndGet();
-                return text(RecorderBridge.control(new JSONObject(frozen)).toString());
+                return text(RecorderBridge.control(new JSONObject(frozen), actionConfirmation).toString());
             };
         }
         if (NativeBridge.matchesTool(call.optString("tool"), "camera")) {
             String frozen = call.getJSONObject("arguments").toString();
             return () -> {
                 executions.incrementAndGet();
-                return text(CameraBridge.control(new JSONObject(frozen)).toString());
+                return text(CameraBridge.control(new JSONObject(frozen), actionConfirmation).toString());
             };
         }
         if (NativeBridge.matchesTool(call.optString("tool"), "media")) {
@@ -56,12 +56,12 @@ final class PhoneNativeTools {
             String frozen = call.getJSONObject("arguments").toString();
             return () -> {
                 executions.incrementAndGet();
-                return text(NotificationsBridge.control(new JSONObject(frozen)).toString());
+                return text(NotificationsBridge.control(new JSONObject(frozen), actionConfirmation).toString());
             };
         }
         if (NativeBridge.matchesTool(call.optString("tool"), "sms")) return () -> {
             executions.incrementAndGet();
-            return text(SmsBridge.control(call.getJSONObject("arguments"), smsConfirmation).toString());
+            return text(SmsBridge.control(call.getJSONObject("arguments"), actionConfirmation).toString());
         };
         return bindForDispatch(call, approved, spotifyHandoff);
     }
@@ -229,7 +229,7 @@ final class MemoryBridge {
     static String command(String... args) throws Exception {
         if (args.length == 10 && args[5].equals("content://org.taku.weather.data")) {
             if (args[7].equals("get")) return new JSONObject().put("ok", true).put("result", new JSONObject()
-                    .put("city", "Guangzhou").put("latitude", 23.1291).put("longitude", 113.2644)
+                    .put("city", "Guangzhou").put("latitude", 23.1291).put("longitude", 113.2644).put("locationVersion", 3L)
                     .put("available", false).put("stale", true).put("fetchedAt", 0).put("source", "Open-Meteo")).toString();
             lastWeatherRequest = new JSONObject(args[9]); lastWeatherMethod = args[7]; weatherWrites++;
             return new JSONObject().put("ok", true).put("result", new JSONObject().put("command", args[7])).toString();
@@ -239,7 +239,11 @@ final class MemoryBridge {
                     .put("cameraPermissionGranted",true).put("cameras",new JSONArray()
                             .put(new JSONObject().put("cameraId","0").put("facing","back").put("flashAvailable",true))
                             .put(new JSONObject().put("cameraId","1").put("facing","front").put("flashAvailable",false)))).toString();
-            lastCameraRequest=new JSONObject(args[9]);lastCameraMethod=args[7];cameraWrites++;
+            JSONObject input = new JSONObject(args[9]);
+            lastCameraRequest=input;lastCameraMethod=args[7];
+            if (args[7].equals("capture_photo") && !"real-ui-voucher".equals(input.optJSONObject("confirmation") == null ? "" : input.getJSONObject("confirmation").optString("voucher")))
+                return new JSONObject().put("ok", false).put("code", "CAMERA_CONFIRMATION_REQUIRED").toString();
+            cameraWrites++;
             return new JSONObject().put("ok",true).put("result",new JSONObject().put("command",args[7])).toString();
         }
         if (args.length == 10 && args[5].equals("content://org.agentos.assistant.recorder")) {
@@ -251,6 +255,8 @@ final class MemoryBridge {
                     .put("activeSession",new JSONObject().put("sessionId","session-1").put("title","Active memo")
                             .put("startedAtMs",100).put("elapsedMs",200).put("maxDurationSeconds",300))).toString();
             lastRecorderRequest=input;lastRecorderMethod=args[7];
+            if (args[7].equals("start") && !"real-ui-voucher".equals(input.optJSONObject("confirmation") == null ? "" : input.getJSONObject("confirmation").optString("voucher")))
+                return new JSONObject().put("ok", false).put("code", "RECORDER_CONFIRMATION_REQUIRED").toString();
             if (java.util.Set.of("start","stop","trash","restore").contains(args[7])) recorderWrites++;
             return new JSONObject().put("ok",true).put("result",new JSONObject().put("command",args[7])).toString();
         }
@@ -270,12 +276,16 @@ final class MemoryBridge {
         if (args.length == 10 && args[5].equals("content://org.agentos.assistant.notifications")) {
             JSONObject input = new JSONObject(args[9]);
             if (args[7].equals("resolve_action")) return new JSONObject().put("ok", true).put("result", new JSONObject()
-                    .put("key", input.getString("key")).put("packageName", "org.chat").put("appName", "Chat")
+                    .put("key", input.getString("key")).put("generation", 7L).put("packageName", "org.chat").put("appName", "Chat")
                     .put("title", "Lunch plan").put("otpRedacted", false).put("clearable", true)
                     .put("actionIndex", input.optInt("actionIndex", -1)).put("actionTitle", "reply".equals(input.optString("action")) ? "Send reply" : "Mark read")
                     .put("hasReply", "reply".equals(input.optString("action"))).put("isAiAction", false)).toString();
             lastNotificationsRequest = input; lastNotificationsMethod = args[7];
-            if (java.util.Set.of("dismiss", "act", "reply").contains(args[7])) notificationWrites++;
+            if (java.util.Set.of("dismiss", "act", "reply").contains(args[7])) {
+                if (!"real-ui-voucher".equals(input.optJSONObject("confirmation") == null ? "" : input.getJSONObject("confirmation").optString("voucher")))
+                    return new JSONObject().put("ok", false).put("code", "NOTIFICATIONS_CONFIRMATION_REQUIRED").toString();
+                notificationWrites++;
+            }
             return new JSONObject().put("ok", true).put("result", new JSONObject().put("key", input.optString("key"))).toString();
         }
         if (args.length == 10 && args[5].equals("content://org.agentos.assistant.sms")) {

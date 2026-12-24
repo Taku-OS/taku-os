@@ -46,8 +46,12 @@ public final class RecorderBridgeTest {
         check(approval.arguments().getString("title").equals("  Exact title😀  ")&&approval.details().toString().contains("Exact title😀"),"Freeze/show exact title");
         check(approval.details().toString().contains("microphone")&&approval.details().toString().contains("Recordings/")&&approval.details().toString().contains("300"),"Microphone notice, folder, duration");
         start.put("title","changed").put("maxDurationSeconds",3600);
-        RecorderBridge.control(approval.arguments());
-        check(new JSONObject(MemoryBridge.command[9]).getInt("maxDurationSeconds")==300,"Execute frozen duration");
+        JSONObject startFrozen=approval.arguments();
+        fails("RECORDER_CONFIRMATION_REQUIRED",()->RecorderBridge.control(startFrozen));
+        JSONObject confirm=new JSONObject().put("key","card-1").put("threadId","t-1").put("turnId","turn-1").put("voucher","ui-voucher");
+        RecorderBridge.control(startFrozen,confirm);
+        check(new JSONObject(MemoryBridge.command[9]).getInt("maxDurationSeconds")==300
+                &&new JSONObject(MemoryBridge.command[9]).getJSONObject("confirmation").getString("voucher").equals("ui-voucher"),"Execute frozen duration with UI confirmation");
         check(RecorderBridge.prepareApproval(args("start")).arguments().getString("title").startsWith("Recording_"),"Freeze automatic title");
         check(RecorderBridge.approvalDetails(args("start").put("title","bad\u202e\nname")).toString().contains("\\\\u202e"),"Escape card controls");
         for (String action : new String[]{"trash","restore"}) {
@@ -68,9 +72,9 @@ public final class RecorderBridgeTest {
                 &&approval.details().toString().contains("Active memo"),"Stop pins current session and metadata");
         fails("RECORDING_SESSION_MISMATCH",()->RecorderBridge.prepareApproval(args("stop").put("sessionId","other")));
         response(new JSONObject().put("recording",false).put("activeSession",JSONObject.NULL));fails("NO_ACTIVE_RECORDING",()->RecorderBridge.prepareApproval(args("stop")));
-        for (String code : new String[]{"MICROPHONE_PERMISSION_DENIED","RECORDING_ALREADY_ACTIVE","RECORDING_NOT_FOUND","RECORDER_UPDATE_NOT_VERIFIED"}) {
+        for (String code : new String[]{"MICROPHONE_PERMISSION_DENIED","RECORDING_ALREADY_ACTIVE","RECORDING_NOT_FOUND","RECORDER_UPDATE_NOT_VERIFIED","RECORDER_CONFIRMATION_REQUIRED"}) {
             MemoryBridge.result=new JSONObject().put("ok",false).put("code",code);
-            fails(code,()->RecorderBridge.control(args("start")));
+            fails(code,()->RecorderBridge.control(args("start").put("title","Memo").put("maxDurationSeconds",60),confirm));
         }
         MemoryBridge.result=null;fails("RECORDER_SOURCE_UNAVAILABLE",()->RecorderBridge.control(args("status")));
         MemoryBridge.command=null;

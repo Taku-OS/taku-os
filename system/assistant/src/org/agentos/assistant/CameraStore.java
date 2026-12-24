@@ -28,13 +28,14 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.agentos.lab.SensitiveActionConfirmation;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 /** CameraManager owns hardware state; MediaStore owns every published image. */
 final class CameraStore {
     private static final Map<String, Set<String>> FIELDS = Map.of("status", Set.of(),
-            "torch", Set.of("enabled", "cameraId"), "capture_photo", Set.of("lens", "flashMode", "saveTo"));
+            "torch", Set.of("enabled", "cameraId"), "capture_photo", Set.of("lens", "flashMode", "saveTo", "confirmation"));
     private static final AtomicBoolean CAPTURING = new AtomicBoolean();
     private static final Map<String, Boolean> TORCH_STATES = new ConcurrentHashMap<>();
     private static CameraManager.TorchCallback torchCallback;
@@ -43,6 +44,7 @@ final class CameraStore {
         Set<String> fields = FIELDS.get(method == null ? "" : method);
         if (fields == null) throw new IllegalArgumentException("CAMERA_ACTION_UNSUPPORTED");
         for (var keys = input.keys(); keys.hasNext();) if (!fields.contains(keys.next())) throw new IllegalArgumentException("INVALID_ARGUMENT");
+        if (method.equals("capture_photo")) requireConfirmation(input); // Fail closed before CameraManager lookup.
         CameraManager manager = context.getSystemService(CameraManager.class);
         if (manager == null) throw new IOException("CAMERA_SOURCE_UNAVAILABLE");
         try {
@@ -105,8 +107,13 @@ final class CameraStore {
         return new JSONObject().put("cameraId", camera.cameraId()).put("facing", camera.facing()).put("enabled", enabled).put("applied", true);
     }
     private static JSONObject capture(Context context, CameraManager manager, JSONObject input) throws Exception {
+        requireConfirmation(input);
+        if (!input.has("lens") || !input.has("flashMode") || !input.has("saveTo")) {
+            throw new IllegalArgumentException("CAMERA_CONFIRMATION_REQUIRED");
+        }
         String lens = CameraLogic.lens(input.opt("lens")), flash = CameraLogic.flashMode(input.opt("flashMode"));
         String destination = CameraLogic.saveTo(input.opt("saveTo"));
+        consumeConfirmation(input, lens, flash, destination);
         if (!cameraGranted(context)) throw new SecurityException("CAMERA_PERMISSION_DENIED");
         if (!CAPTURING.compareAndSet(false, true)) throw new IOException("CAMERA_BUSY");
         try {
@@ -177,6 +184,27 @@ final class CameraStore {
             catch (Exception cleanup) { android.util.Log.w("TakuCamera", "Failed to remove an unpublished photo", cleanup); }
         }
     }
+    static void requireConfirmation(JSONObject input) {
+        JSONObject confirmation = input.optJSONObject("confirmation");
+        if (confirmation == null) throw new IllegalArgumentException("CAMERA_CONFIRMATION_REQUIRED");
+        for (String field : new String[]{"key", "threadId", "turnId", "voucher"}) {
+            if (!(confirmation.opt(field) instanceof String value) || value.isEmpty()) {
+                throw new IllegalArgumentException("CAMERA_CONFIRMATION_REQUIRED");
+            }
+        }
+    }
+
+    static void consumeConfirmation(JSONObject input, String lens, String flashMode, String saveTo) {
+        requireConfirmation(input);
+        JSONObject confirmation = input.optJSONObject("confirmation");
+        if (!UiConfirmationVouchers.consume(confirmation.optString("key"), confirmation.optString("threadId"),
+                confirmation.optString("turnId"),
+                SensitiveActionConfirmation.cameraCaptureDecision(lens, flashMode, saveTo),
+                confirmation.optString("voucher"))) {
+            throw new IllegalArgumentException("CAMERA_CONFIRMATION_REQUIRED");
+        }
+    }
+
     private static boolean cameraGranted(Context context) {
         return context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
     }

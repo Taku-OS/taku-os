@@ -110,6 +110,26 @@ public final class CameraStoreTest {
             Resolver resolver = new Resolver(); fails("CAMERA_CAPTURE_FAILED", () -> CameraStore.publish(resolver, invalid, "DCIM/Camera", 123456L));
             check(resolver.inserts == 0, "Bad JPEG rejected before MediaStore mutation");
         }
+        // Provider-side single-use UI confirmation voucher checks for capture_photo.
+        JSONObject camParams = new JSONObject().put("tool", "taku_phone.camera")
+                .put("arguments", new JSONObject().put("action", "capture_photo").put("lens", "front").put("flashMode", "off").put("saveTo", "taku"));
+        String decision = UiConfirmationVouchers.phoneApprovalDecision(camParams);
+        String voucher = UiConfirmationVouchers.issue("cam-card", "cam-thread", "cam-turn", decision);
+        JSONObject valid = new JSONObject().put("lens", "front").put("flashMode", "off").put("saveTo", "taku")
+                .put("confirmation", new JSONObject().put("key", "cam-card").put("threadId", "cam-thread").put("turnId", "cam-turn").put("voucher", voucher));
+        for (Work bad : new Work[]{
+                () -> CameraStore.call(null, "capture_photo", new JSONObject().put("lens", "front").put("flashMode", "off").put("saveTo", "taku")),
+                () -> CameraStore.consumeConfirmation(new JSONObject(), "front", "off", "taku"),
+                () -> CameraStore.consumeConfirmation(valid, "back", "off", "taku"),
+                () -> CameraStore.consumeConfirmation(valid, "front", "on", "taku"),
+                () -> CameraStore.consumeConfirmation(valid, "front", "off", "camera")
+        }) {
+            try { bad.run(); throw new AssertionError("Expected CAMERA_CONFIRMATION_REQUIRED"); }
+            catch (IllegalArgumentException expected) { check("CAMERA_CONFIRMATION_REQUIRED".equals(expected.getMessage()), expected.toString()); }
+        }
+        CameraStore.consumeConfirmation(valid, "front", "off", "taku");
+        try { CameraStore.consumeConfirmation(valid, "front", "off", "taku"); throw new AssertionError("Expected replay denial"); }
+        catch (IllegalArgumentException expected) { check("CAMERA_CONFIRMATION_REQUIRED".equals(expected.getMessage()), "Voucher single-use"); }
         System.out.println("CameraStoreTest: " + checks + " checks passed");
     }
 }

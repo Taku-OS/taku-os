@@ -45,7 +45,7 @@ compile_jvm out/classes "$ANDROID_JAR:$AUDIO_CP" out/generated/org/agentos/assis
  src/org/agentos/assistant/*.java src/org/agentos/assistant/*.kt broker/org/agentos/lab/UiCardRequest.kt \
  ../design-system/android/src/org/agentos/design/*.kt ../design-system/android/glass/org/agentos/design/glass/*.kt \
  ../design-system/generated/android/src/org/agentos/design/*.kt \
- broker/org/agentos/lab/ComposerInput.java broker/org/agentos/lab/MailArgumentPrivacy.java broker/org/agentos/lab/SensitiveAppPolicy.java broker/org/agentos/lab/OneTimeCodeFilter.java broker/org/agentos/lab/SmsConfirmation.java \
+ broker/org/agentos/lab/ComposerInput.java broker/org/agentos/lab/MailArgumentPrivacy.java broker/org/agentos/lab/SensitiveAppPolicy.java broker/org/agentos/lab/OneTimeCodeFilter.java broker/org/agentos/lab/SmsConfirmation.java broker/org/agentos/lab/SensitiveActionConfirmation.java \
  broker/org/agentos/lab/{WorkspaceAccess,AppBudgetStore,ContentWellbeingPolicy,ContentSignals,AppUsageWindow,AppUsageProbe}.java \
  broker/org/agentos/lab/LiveTaskProgress.java broker/org/agentos/lab/LocalAppUpload.java \
  ../../tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java \

@@ -44,8 +44,12 @@ public final class CameraBridgeTest {
         for (String exact : new String[]{"Open the camera and capture a photo? The image will be saved to your photo library.", "Lens: back", "Flash mode: auto", "DCIM/Camera"})
             check(approval.details().toString().contains(exact), "Exact privacy details " + exact);
         input.put("lens", "front").put("flashMode", "off").put("saveTo", "taku");
-        CameraBridge.control(approval.arguments());
-        check(MemoryBridge.command[7].equals("capture_photo") && new JSONObject(MemoryBridge.command[9]).getString("lens").equals("back"), "Execute frozen capture");
+        JSONObject captureFrozen = approval.arguments();
+        fails("CAMERA_CONFIRMATION_REQUIRED", () -> CameraBridge.control(captureFrozen));
+        JSONObject confirm = new JSONObject().put("key", "cam-1").put("threadId", "t-1").put("turnId", "turn-1").put("voucher", "ui-voucher");
+        CameraBridge.control(captureFrozen, confirm);
+        check(MemoryBridge.command[7].equals("capture_photo") && new JSONObject(MemoryBridge.command[9]).getString("lens").equals("back")
+                && new JSONObject(MemoryBridge.command[9]).getJSONObject("confirmation").getString("voucher").equals("ui-voucher"), "Execute frozen capture with UI confirmation");
         approval = CameraBridge.prepareApproval(input);
         check(approval.details().toString().contains("Lens: front") && approval.details().toString().contains("Flash mode: off")
                 && approval.details().toString().contains("Pictures/Taku"), "Exact alternate capture");
@@ -68,9 +72,9 @@ public final class CameraBridgeTest {
         fails("CAMERA_NOT_FOUND", () -> CameraBridge.prepareApproval(args("capture_photo")));
         response(status(new JSONArray())); fails("TORCH_UNAVAILABLE", () -> CameraBridge.prepareApproval(args("torch").put("enabled", true)));
         response(status(cameras).put("cameraPermissionGranted", false)); fails("CAMERA_PERMISSION_DENIED", () -> CameraBridge.prepareApproval(args("capture_photo")));
-        for (String code : new String[]{"CAMERA_PERMISSION_DENIED", "CAMERA_IN_USE", "CAMERA_DISABLED", "CAMERA_BUSY", "CAMERA_CAPTURE_TIMEOUT", "CAMERA_SAVE_NOT_VERIFIED"}) {
+        for (String code : new String[]{"CAMERA_PERMISSION_DENIED", "CAMERA_CONFIRMATION_REQUIRED", "CAMERA_IN_USE", "CAMERA_DISABLED", "CAMERA_BUSY", "CAMERA_CAPTURE_TIMEOUT", "CAMERA_SAVE_NOT_VERIFIED"}) {
             MemoryBridge.result = new JSONObject().put("ok", false).put("code", code);
-            fails(code, () -> CameraBridge.control(args("capture_photo")));
+            fails(code, () -> CameraBridge.control(args("capture_photo"), confirm));
         }
         MemoryBridge.result = null; fails("CAMERA_SOURCE_UNAVAILABLE", () -> CameraBridge.control(args("status")));
         MemoryBridge.command = null;

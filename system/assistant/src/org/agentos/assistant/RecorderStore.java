@@ -26,6 +26,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import org.agentos.lab.SensitiveActionConfirmation;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -36,7 +37,7 @@ final class RecorderStore {
             "duration", "_size", "date_added", "date_modified", "is_trashed", "is_pending"};
     private static final Map<String, Set<String>> FIELDS = Map.of("status", Set.of(),
             "list", Set.of("query", "includeTrashed", "limit", "offset"), "get", Set.of("recordingId"),
-            "resolve_item", Set.of("recordingId"), "start", Set.of("title", "maxDurationSeconds"),
+            "resolve_item", Set.of("recordingId"), "start", Set.of("title", "maxDurationSeconds", "confirmation"),
             "stop", Set.of("sessionId"), "trash", Set.of("recordingId"), "restore", Set.of("recordingId"));
     private static final ScheduledExecutorService TIMER = Executors.newSingleThreadScheduledExecutor(work -> {
         Thread thread = new Thread(work, "voice-recorder-deadline"); thread.setDaemon(true); return thread;
@@ -122,9 +123,15 @@ final class RecorderStore {
     }
 
     private static synchronized JSONObject start(Context context, JSONObject input) throws Exception {
-        String title = RecorderLogic.sanitizeTitle(text(input, "title", null, 100, "INVALID_TITLE"));
-        long seconds = input.has("maxDurationSeconds") ? NativeAppAccess.integer(input.opt("maxDurationSeconds"), "INVALID_MAX_DURATION") : 300;
+        requireConfirmation(input); // A raw CLI call fails before any mic/service/filesystem access.
+        if (!input.has("title") || !input.has("maxDurationSeconds")) {
+            throw new IllegalArgumentException("RECORDER_CONFIRMATION_REQUIRED");
+        }
+        String rawTitle = text(input, "title", null, 100, "INVALID_TITLE");
+        long seconds = NativeAppAccess.integer(input.opt("maxDurationSeconds"), "INVALID_MAX_DURATION");
         if (seconds < 1 || seconds > 3600) throw new IllegalArgumentException("INVALID_MAX_DURATION");
+        consumeConfirmation(input, rawTitle, (int) seconds);
+        String title = RecorderLogic.sanitizeTitle(rawTitle);
         if (!micGranted(context)) throw new SecurityException("MICROPHONE_PERMISSION_DENIED");
         if (active != null) throw new IllegalStateException("RECORDING_ALREADY_ACTIVE");
         Session pending = new Session(title, (int) seconds, File.createTempFile("voice-memo-", ".m4a", context.getCacheDir()));
@@ -254,6 +261,27 @@ final class RecorderStore {
         return new JSONObject().put("sessionId", pending.info.sessionId()).put("title", pending.info.title())
                 .put("startedAtMs", pending.info.startedAtMs()).put("maxDurationSeconds", pending.info.maxDurationSeconds());
     }
+    static void requireConfirmation(JSONObject input) {
+        JSONObject confirmation = input.optJSONObject("confirmation");
+        if (confirmation == null) throw new IllegalArgumentException("RECORDER_CONFIRMATION_REQUIRED");
+        for (String field : new String[]{"key", "threadId", "turnId", "voucher"}) {
+            if (!(confirmation.opt(field) instanceof String value) || value.isEmpty()) {
+                throw new IllegalArgumentException("RECORDER_CONFIRMATION_REQUIRED");
+            }
+        }
+    }
+
+    static void consumeConfirmation(JSONObject input, String rawTitle, int maxDurationSeconds) {
+        requireConfirmation(input);
+        JSONObject confirmation = input.optJSONObject("confirmation");
+        if (!UiConfirmationVouchers.consume(confirmation.optString("key"), confirmation.optString("threadId"),
+                confirmation.optString("turnId"),
+                SensitiveActionConfirmation.recorderStartDecision(rawTitle, maxDurationSeconds),
+                confirmation.optString("voucher"))) {
+            throw new IllegalArgumentException("RECORDER_CONFIRMATION_REQUIRED");
+        }
+    }
+
     private static boolean micGranted(Context context) {
         return context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
     }

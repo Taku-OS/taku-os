@@ -1,5 +1,6 @@
 package org.agentos.assistant;
 
+import android.app.KeyguardManager;
 import android.app.Notification;
 import android.app.RemoteInput;
 import android.content.Context;
@@ -7,20 +8,26 @@ import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.os.Parcelable;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.service.notification.StatusBarNotification;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.agentos.lab.SensitiveActionConfirmation;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 /** Adapts live framework notifications to redacted records; never persists notification content. */
 final class NotificationsStore {
     private static final Map<String, Set<String>> FIELDS = Map.of(
-            "status", Set.of(), "list", Set.of("packageName", "query", "includeOngoing", "includeGroupSummary", "clearableOnly", "limit", "offset"),
-            "get", Set.of("key"), "dismiss", Set.of("key"), "act", Set.of("key", "actionIndex"),
-            "reply", Set.of("key", "actionIndex", "text"), "resolve_action", Set.of("action", "key", "actionIndex", "text"));
+            "status", Set.of(),
+            "list", Set.of("packageName", "query", "includeOngoing", "includeGroupSummary", "clearableOnly", "limit", "offset"),
+            "get", Set.of("key"),
+            "dismiss", Set.of("key", "generation", "confirmation"),
+            "act", Set.of("key", "generation", "actionIndex", "actionTitle", "confirmation"),
+            "reply", Set.of("key", "generation", "actionIndex", "actionTitle", "text", "confirmation"),
+            "resolve_action", Set.of("action", "key", "actionIndex", "text"));
 
     static JSONObject call(Context context, String method, JSONObject input) throws Exception {
         if (method == null || !FIELDS.containsKey(method)) throw new IllegalArgumentException("NOTIFICATIONS_ACTION_UNSUPPORTED");
@@ -33,44 +40,85 @@ final class NotificationsStore {
             boolean ongoing = flag(input, "includeOngoing", true), summary = flag(input, "includeGroupSummary", false),
                     clearable = flag(input, "clearableOnly", false);
             List<NotificationsLogic.Item> rows = new ArrayList<>();
-            for (StatusBarNotification notification : NotificationAccessService.active(context)) rows.add(record(context, notification));
+            for (NotificationAccessService.ActiveNotification active : NotificationAccessService.active(context)) {
+                rows.add(record(context, active.handle(), active.generation(), active.sbn()));
+            }
             NotificationsLogic.Page page = NotificationsLogic.list(rows, packageName, query, ongoing, summary, clearable, limit, offset);
             JSONArray items = new JSONArray();
             for (NotificationsLogic.Item item : page.items()) items.put(json(item));
             return new JSONObject().put("items", items).put("total", page.total())
                     .put("nextOffset", page.nextOffset() == null ? JSONObject.NULL : page.nextOffset());
         }
-        String key = requiredKey(input);
         String operation = method.equals("resolve_action") ? optionalString(input, "action", 32) : method;
         if (!Set.of("get", "dismiss", "act", "reply").contains(operation) || method.equals("resolve_action") && operation.equals("get"))
             throw new IllegalArgumentException("NOTIFICATIONS_ACTION_UNSUPPORTED");
-        if (operation.equals("dismiss") && (input.has("actionIndex") || input.has("text"))
+        if (operation.equals("dismiss") && (input.has("actionIndex") || input.has("actionTitle") || input.has("text"))
                 || operation.equals("act") && input.has("text")) throw new IllegalArgumentException("INVALID_ARGUMENT");
+        boolean executingWrite = !method.equals("resolve_action") && !operation.equals("get");
+        // Fail closed before inspecting notifications or invoking PendingIntents.
+        if (executingWrite) requireConfirmation(input);
+        String key = requiredKey(input);
         int index = Set.of("act", "reply").contains(operation) ? actionIndex(input) : -1;
         String reply = operation.equals("reply") ? NotificationsLogic.replyText(input.opt("text")) : null;
-        StatusBarNotification source = find(context, key);
-        NotificationsLogic.Item item = record(context, source);
+        long expectedGeneration = executingWrite ? requiredGeneration(input) : -1;
+        String expectedActionTitle = executingWrite && !operation.equals("dismiss") ? requiredActionTitle(input) : null;
+        if (executingWrite) {
+            String decision = switch (operation) {
+                case "dismiss" -> SensitiveActionConfirmation.notificationDismissDecision(key, expectedGeneration);
+                case "act" -> SensitiveActionConfirmation.notificationActDecision(key, expectedGeneration, index, expectedActionTitle);
+                case "reply" -> SensitiveActionConfirmation.notificationReplyDecision(key, expectedGeneration, index, expectedActionTitle, reply);
+                default -> throw new IllegalArgumentException("NOTIFICATIONS_ACTION_UNSUPPORTED");
+            };
+            consumeConfirmation(input, decision);
+        }
+        NotificationAccessService.ActiveNotification live = find(context, key);
+        if (executingWrite && live.generation() != expectedGeneration) throw new IllegalStateException("NOTIFICATION_CHANGED");
+        NotificationsLogic.Item item = record(context, live.handle(), live.generation(), live.sbn());
         if (operation.equals("get")) return json(item);
         NotificationsLogic.Action action = NotificationsLogic.resolve(item, operation, index);
-        if (method.equals("resolve_action")) return new JSONObject().put("key", item.key()).put("packageName", item.packageName())
-                .put("appName", item.appName()).put("title", item.title()).put("otpRedacted", item.otpRedacted())
-                .put("clearable", item.clearable()).put("actionIndex", action == null ? JSONObject.NULL : action.index())
+        if (method.equals("resolve_action")) return new JSONObject().put("key", item.key()).put("generation", item.generation())
+                .put("packageName", item.packageName()).put("appName", item.appName()).put("title", item.title())
+                .put("otpRedacted", item.otpRedacted()).put("clearable", item.clearable())
+                .put("actionIndex", action == null ? JSONObject.NULL : action.index())
                 .put("actionTitle", action == null ? "" : action.title()).put("hasReply", action != null && action.hasReply())
                 .put("isAiAction", action != null && action.isAiAction());
-        if (operation.equals("dismiss")) {
-            NotificationAccessService.dismiss(context, key);
-            return new JSONObject().put("key", key).put("dismissed", true).put("verified", awaitRemoval(context, key));
+        if (!operation.equals("dismiss") && !action.title().equals(expectedActionTitle)) {
+            throw new IllegalStateException("NOTIFICATION_CHANGED");
         }
-        NotificationAccessService.invoke(context, source.getNotification().actions[index], reply);
-        return new JSONObject().put("key", key).put("actionIndex", index).put("actionTitle", action.title())
-                .put(operation.equals("reply") ? "replied" : "invoked", true);
+        if (operation.equals("dismiss")) {
+            NotificationAccessService.dismiss(context, live.sbn().getKey());
+            return new JSONObject().put("key", key).put("generation", expectedGeneration)
+                    .put("dismissed", true).put("verified", awaitRemoval(context, key, expectedGeneration));
+        }
+        NotificationAccessService.invoke(context, live.sbn().getNotification().actions[index], reply);
+        return new JSONObject().put("key", key).put("generation", expectedGeneration).put("actionIndex", index)
+                .put("actionTitle", action.title()).put(operation.equals("reply") ? "replied" : "invoked", true);
+    }
+
+    static void requireConfirmation(JSONObject input) {
+        JSONObject confirmation = input.optJSONObject("confirmation");
+        if (confirmation == null) throw new IllegalArgumentException("NOTIFICATIONS_CONFIRMATION_REQUIRED");
+        for (String field : new String[]{"key", "threadId", "turnId", "voucher"}) {
+            if (!(confirmation.opt(field) instanceof String value) || value.isEmpty()) {
+                throw new IllegalArgumentException("NOTIFICATIONS_CONFIRMATION_REQUIRED");
+            }
+        }
+    }
+
+    static void consumeConfirmation(JSONObject input, String decision) {
+        requireConfirmation(input);
+        JSONObject confirmation = input.optJSONObject("confirmation");
+        if (!UiConfirmationVouchers.consume(confirmation.optString("key"), confirmation.optString("threadId"),
+                confirmation.optString("turnId"), decision, confirmation.optString("voucher"))) {
+            throw new IllegalArgumentException("NOTIFICATIONS_CONFIRMATION_REQUIRED");
+        }
     }
 
     private static JSONObject status(Context context) throws Exception {
         boolean granted = NotificationAccessService.granted(context), connected = granted && NotificationAccessService.connected();
         Object count = JSONObject.NULL;
         if (connected) {
-            try { count = NotificationAccessService.active(context).length; }
+            try { count = NotificationAccessService.active(context).size(); }
             catch (IllegalStateException unavailable) {
                 if (!Set.of("NOTIFICATION_ACCESS_DISABLED", "NOTIFICATION_LISTENER_DISCONNECTED").contains(unavailable.getMessage())) throw unavailable;
                 granted = NotificationAccessService.granted(context); connected = false;
@@ -79,16 +127,22 @@ final class NotificationsStore {
         if (granted && !connected) NotificationAccessService.rebind(context);
         return new JSONObject().put("listenerGranted", granted).put("listenerConnected", connected).put("activeCount", count);
     }
-    private static StatusBarNotification find(Context context, String key) {
-        for (StatusBarNotification item : NotificationAccessService.active(context)) if (key.equals(item.getKey())) return item;
+
+    private static NotificationAccessService.ActiveNotification find(Context context, String handle) {
+        for (NotificationAccessService.ActiveNotification item : NotificationAccessService.active(context)) {
+            if (handle.equals(item.handle())) return item;
+        }
         throw new IllegalArgumentException("NOTIFICATION_NOT_FOUND");
     }
-    private static boolean awaitRemoval(Context context, String key) {
+
+    private static boolean awaitRemoval(Context context, String handle, long generation) {
         long deadline = SystemClock.elapsedRealtime() + 1500;
         do {
             try {
                 boolean found = false;
-                for (StatusBarNotification item : NotificationAccessService.active(context)) if (key.equals(item.getKey())) { found = true; break; }
+                for (NotificationAccessService.ActiveNotification item : NotificationAccessService.active(context)) {
+                    if (handle.equals(item.handle()) && item.generation() == generation) { found = true; break; }
+                }
                 if (!found) return true;
             } catch (IllegalStateException unavailable) {
                 if (!Set.of("NOTIFICATION_ACCESS_DISABLED", "NOTIFICATION_LISTENER_DISCONNECTED").contains(unavailable.getMessage())) throw unavailable;
@@ -99,13 +153,47 @@ final class NotificationsStore {
         } while (true);
     }
 
-    private static NotificationsLogic.Item record(Context context, StatusBarNotification source) {
+    private static boolean isDeviceLocked(Context context) {
+        try {
+            KeyguardManager manager = context.getSystemService(KeyguardManager.class);
+            if (manager == null) return true; // Fail closed when lock state cannot be determined.
+            return manager.isDeviceLocked() || manager.isKeyguardLocked();
+        } catch (RuntimeException failClosed) {
+            return true;
+        }
+    }
+
+    private static boolean showOnLockScreen(Context context) {
+        try {
+            return Settings.Secure.getInt(context.getContentResolver(), "lock_screen_show_notifications", 1) != 0;
+        } catch (RuntimeException failClosed) {
+            return false;
+        }
+    }
+
+    private static NotificationsLogic.Item record(
+            Context context, String handle, long generation, StatusBarNotification source) {
         Notification n = source.getNotification();
-        Bundle extras = n.extras == null ? Bundle.EMPTY : n.extras;
         String appName = source.getPackageName();
         try { appName = context.getPackageManager().getApplicationInfo(source.getPackageName(), 0)
                 .loadLabel(context.getPackageManager()).toString(); }
         catch (PackageManager.NameNotFoundException uninstalled) { /* Keep the authoritative package name. */ }
+        boolean locked = isDeviceLocked(context);
+        NotificationsLogic.LockPolicy policy = NotificationsLogic.lockPolicy(
+                locked, !locked || showOnLockScreen(context), n.visibility, n.publicVersion != null);
+        boolean metadataSensitive = NotificationsLogic.matchesSensitiveMetadata(
+                source.getKey(), source.getTag(), n.getChannelId(), source.getGroupKey());
+        boolean forceRedacted = metadataSensitive || n.visibility == Notification.VISIBILITY_SECRET
+                || policy == NotificationsLogic.LockPolicy.LOCKED_REDACTED;
+        if (forceRedacted) {
+            return new NotificationsLogic.Item(handle, generation, source.getPackageName(), appName, source.getId(),
+                    "", source.getPostTime(), "", "", "", source.isOngoing(), source.isClearable(),
+                    (n.flags & Notification.FLAG_GROUP_SUMMARY) != 0, "", "", "", "", "", "",
+                    List.of(), true, List.of(), List.of());
+        }
+        boolean publicOnly = policy == NotificationsLogic.LockPolicy.LOCKED_PUBLIC_VERSION;
+        Notification visible = publicOnly ? n.publicVersion : n;
+        Bundle extras = visible.extras == null ? Bundle.EMPTY : visible.extras;
         List<NotificationsLogic.Message> messages = new ArrayList<>();
         for (String field : List.of(Notification.EXTRA_MESSAGES, Notification.EXTRA_HISTORIC_MESSAGES)) {
             Parcelable[] bundles = extras.getParcelableArray(field);
@@ -117,8 +205,9 @@ final class NotificationsStore {
         }
         List<NotificationsLogic.Action> actions = new ArrayList<>();
         List<String> extraText = new ArrayList<>();
-        if (n.actions != null) for (int i = 0; i < n.actions.length; i++) {
-            Notification.Action action = n.actions[i];
+        // Never expose or invoke private PendingIntents when projecting a lockscreen publicVersion.
+        if (!publicOnly && visible.actions != null) for (int i = 0; i < visible.actions.length; i++) {
+            Notification.Action action = visible.actions[i];
             if (action == null) continue;
             RemoteInput[] inputs = action.getRemoteInputs();
             RemoteInput[] dataInputs = action.getDataOnlyRemoteInputs();
@@ -140,12 +229,16 @@ final class NotificationsStore {
             CharSequence[] lines = extras.getCharSequenceArray(field);
             if (lines != null) for (CharSequence line : lines) extraText.add(string(line));
         }
-        return new NotificationsLogic.Item(source.getKey(), source.getPackageName(), appName, source.getId(), source.getTag(),
-                source.getPostTime(), n.category, n.getChannelId(), source.getGroupKey(), source.isOngoing(), source.isClearable(),
-                (n.flags & Notification.FLAG_GROUP_SUMMARY) != 0, string(extras.getCharSequence(Notification.EXTRA_TITLE)),
-                string(extras.getCharSequence(Notification.EXTRA_TEXT)), string(extras.getCharSequence(Notification.EXTRA_BIG_TEXT)),
-                string(extras.getCharSequence(Notification.EXTRA_SUB_TEXT)), string(extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)),
-                string(n.tickerText), messages, n.visibility == Notification.VISIBILITY_SECRET, actions, extraText);
+        return new NotificationsLogic.Item(handle, generation, source.getPackageName(), appName, source.getId(),
+                publicOnly ? "" : source.getTag(), source.getPostTime(),
+                publicOnly ? "" : n.category, publicOnly ? "" : n.getChannelId(), publicOnly ? "" : source.getGroupKey(),
+                source.isOngoing(), source.isClearable(), (n.flags & Notification.FLAG_GROUP_SUMMARY) != 0,
+                string(extras.getCharSequence(Notification.EXTRA_TITLE)),
+                string(extras.getCharSequence(Notification.EXTRA_TEXT)),
+                string(extras.getCharSequence(Notification.EXTRA_BIG_TEXT)),
+                string(extras.getCharSequence(Notification.EXTRA_SUB_TEXT)),
+                string(extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)),
+                string(visible.tickerText), messages, false, actions, extraText);
     }
 
     static JSONObject json(NotificationsLogic.Item n) throws Exception {
@@ -154,17 +247,34 @@ final class NotificationsStore {
                 .put("text", message.text()).put("timeMs", message.timeMs()));
         for (NotificationsLogic.Action action : n.actions()) actions.put(new JSONObject().put("index", action.index())
                 .put("title", action.title()).put("hasReply", action.hasReply()).put("replyLabel", action.replyLabel()).put("isAiAction", action.isAiAction()));
-        return new JSONObject().put("key", n.key()).put("packageName", n.packageName()).put("appName", n.appName())
-                .put("id", n.id()).put("tag", n.tag()).put("postTimeMs", n.postTimeMs()).put("category", n.category())
-                .put("channelId", n.channelId()).put("groupKey", n.groupKey()).put("ongoing", n.ongoing()).put("clearable", n.clearable())
-                .put("groupSummary", n.groupSummary()).put("title", n.title()).put("text", n.bigText().isEmpty() ? n.text() : n.bigText())
-                .put("subText", n.subText()).put("conversationTitle", n.conversationTitle()).put("messages", messages)
-                .put("otpRedacted", n.otpRedacted()).put("actions", actions);
+        JSONObject out = new JSONObject().put("key", n.key()).put("generation", n.generation())
+                .put("packageName", n.packageName()).put("appName", n.appName()).put("id", n.id())
+                .put("postTimeMs", n.postTimeMs()).put("ongoing", n.ongoing()).put("clearable", n.clearable())
+                .put("groupSummary", n.groupSummary()).put("title", n.title())
+                .put("text", n.bigText().isEmpty() ? n.text() : n.bigText())
+                .put("subText", n.subText()).put("conversationTitle", n.conversationTitle())
+                .put("messages", messages).put("otpRedacted", n.otpRedacted()).put("actions", actions);
+        if (!n.otpRedacted()) {
+            out.put("tag", n.tag()).put("category", n.category())
+                    .put("channelId", n.channelId()).put("groupKey", n.groupKey());
+        }
+        return out;
     }
+
     private static String requiredKey(JSONObject input) {
-        if (!(input.opt("key") instanceof String key) || key.isBlank() || key.length() > 8192 || key.indexOf(0) >= 0)
+        if (!(input.opt("key") instanceof String key) || key.isBlank() || key.length() > 128 || key.indexOf(0) >= 0)
             throw new IllegalArgumentException("INVALID_KEY");
         return key;
+    }
+    private static long requiredGeneration(JSONObject input) {
+        long generation = NativeAppAccess.integer(input.opt("generation"), "INVALID_ARGUMENT");
+        if (generation <= 0) throw new IllegalArgumentException("INVALID_ARGUMENT");
+        return generation;
+    }
+    private static String requiredActionTitle(JSONObject input) {
+        if (!(input.opt("actionTitle") instanceof String title) || title.length() > 2000 || title.indexOf(0) >= 0)
+            throw new IllegalArgumentException("INVALID_ARGUMENT");
+        return title;
     }
     private static int actionIndex(JSONObject input) {
         long value = NativeAppAccess.integer(input.opt("actionIndex"), "INVALID_ACTION_INDEX");

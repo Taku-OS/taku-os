@@ -2,7 +2,7 @@
 
 Use `taku_phone.recorder` or `content://org.agentos.assistant.recorder` for voice memos. Do not open, scroll or screenshot Recorder to discover recordings. The source of truth is Android MediaStore Audio under `Recordings/`, shared with `org.lineageos.recorder` (including `Recordings/Sound records/`). Music, Ringtones, Alarms, Notifications and unpublished files are excluded. No private app database or separate recording catalog is maintained.
 
-`start` and `trash` always request a native approval card, including in `full` conversations. Starting opens the microphone; approval shows the exact requested title, maximum duration and target folder. Trashing shows the authoritative title, filename, path, duration and byte size. Do not call `confirm_action` separately. All writes (`start`, `stop`, `trash`, `restore`) are blocked in `readOnly`. `stop` and `restore` ask in `ask`, run directly in `full`; stop approval binds the current session ID. Cancelled approvals perform no write. Trusted direct CLI callers are privileged and must obtain the user's approval before starting the microphone or trashing; use the tool for the native conversation approval flow.
+`start` and `trash` always request a native approval card, including in `full` conversations. Starting opens the microphone and requires a live, single-use UI confirmation voucher bound (SHA-256) to the exact title and maximum duration; direct CLI calls to `start` cannot bypass approval and fail with `RECORDER_CONFIRMATION_REQUIRED`. Trashing shows the authoritative title, filename, path, duration and byte size. Do not call `confirm_action` separately. All writes (`start`, `stop`, `trash`, `restore`) are blocked in `readOnly`. `stop` and `restore` ask in `ask`, run directly in `full`; stop approval binds the current session ID. Cancelled approvals perform no write. Use `taku_phone.recorder` for the native conversation approval flow.
 
 | Action | Arguments | Result |
 | --- | --- | --- |
@@ -28,8 +28,7 @@ The provider admits root/system/shell (UID 0/1000/2000) and platform-signed comp
 content call --uri content://org.agentos.assistant.recorder --method status
 content call --uri content://org.agentos.assistant.recorder --method list --arg '{"query":"memo","limit":20,"offset":0}'
 content call --uri content://org.agentos.assistant.recorder --method get --arg '{"recordingId":42}'
-# Only after approval of this exact title/duration and microphone use:
-content call --uri content://org.agentos.assistant.recorder --method start --arg '{"title":"Voice memo","maxDurationSeconds":60}'
+# `start` requires a UI confirmation voucher from `taku_phone.recorder`; direct CLI calls return RECORDER_CONFIRMATION_REQUIRED.
 content call --uri content://org.agentos.assistant.recorder --method stop --arg '{"sessionId":"<returned-session-id>"}'
 # Only after approval to trash this exact item:
 content call --uri content://org.agentos.assistant.recorder --method trash --arg '{"recordingId":42}'

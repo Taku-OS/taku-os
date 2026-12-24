@@ -20,6 +20,9 @@ mkdir -p "$task_out/classes"
 printf '%s\n' 'package org.agentos.assistant; final class R { static final class drawable { static final int taku_ic_camera=1; } static final class color { static final int taku_brand=2; } }' > "$task_out/R.java"
 "$JDK/bin/javac" --release 17 -cp "$task_out/classes:$task_out/json.jar:$ANDROID_JAR" -d "$task_out/classes" \
  "$task_out/R.java" \
+ system/assistant/broker/org/agentos/lab/SmsConfirmation.java \
+ system/assistant/broker/org/agentos/lab/SensitiveActionConfirmation.java \
+ system/assistant/src/org/agentos/assistant/UiConfirmationVouchers.java \
  system/assistant/src/org/agentos/assistant/{NativeAppAccess,CameraStore,CameraProvider,CameraPhotoCapture,CameraCaptureService}.java \
  system/assistant/tests/calls/org/agentos/assistant/NativeAppTestDoubles.java
 "$JDK/bin/javac" --release 17 -cp "$task_out/classes:$task_out/json.jar:$ANDROID_JAR" -d "$task_out/classes" \

@@ -1088,10 +1088,25 @@ public final class NativeBridgeRoutingTest {
                 check(!server.replies.get(request).getBoolean("success")&&MemoryBridge.recorderWrites==writes,"Cancel never writes");
                 request=id++;NativeBridge.request(server,call(request,thread,turn,"taku_phone/recorder",args));
                 args.put("title","changed").put("recordingId",99).put("sessionId","changed").put("maxDurationSeconds",3600);
-                NativeBridge.respond(key(thread),new JSONObject().put("decision","accept").put("arguments",new JSONObject().put("recordingId",999)));
+                String card=key(thread);
+                if (action.equals("start")) {
+                    try { NativeBridge.respond(card,new JSONObject().put("decision","accept")); throw new AssertionError("Recorder start needs UI voucher"); }
+                    catch (java.io.IOException expected) { check(expected.getMessage().equals("RECORDER_CONFIRMATION_REQUIRED"),"CLI cannot fabricate recorder start confirmation"); }
+                    check(NativeBridge.hasPhoneQuestion(thread),"Missing voucher leaves recorder card pending");
+                    NativeBridge.respond(card,new JSONObject().put("decision","accept").put("arguments",new JSONObject().put("recordingId",999)),"real-ui-voucher");
+                } else {
+                    NativeBridge.respond(card,new JSONObject().put("decision","accept").put("arguments",new JSONObject().put("recordingId",999)));
+                }
                 awaitReply(server,request);writes++;
                 check(server.replies.get(request).getBoolean("success")&&MemoryBridge.recorderWrites==writes&&MemoryBridge.lastRecorderMethod.equals(action),"Accepted recorder operation");
-                if (action.equals("start")) check(MemoryBridge.lastRecorderRequest.getString("title").equals("Exact voice memo")&&MemoryBridge.lastRecorderRequest.getInt("maxDurationSeconds")==60,"Frozen capture arguments");
+                if (action.equals("start")) {
+                    check(MemoryBridge.lastRecorderRequest.getString("title").equals("Exact voice memo")&&MemoryBridge.lastRecorderRequest.getInt("maxDurationSeconds")==60,"Frozen capture arguments");
+                    JSONObject confirmation=MemoryBridge.lastRecorderRequest.getJSONObject("confirmation");
+                    check(confirmation.getString("key").equals(card)&&confirmation.getString("threadId").equals(thread)&&confirmation.getString("turnId").equals(turn),"Recorder voucher tied to card/thread/turn");
+                    int forged=id++;NativeBridge.request(server,call(forged,thread,turn,"recorder",recorderArgs("start")));
+                    NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"),"forged");
+                    awaitReply(server,forged);check(!server.replies.get(forged).getBoolean("success")&&MemoryBridge.recorderWrites==writes,"Provider rejects forged recorder voucher");
+                }
                 else if (action.equals("stop")) check(MemoryBridge.lastRecorderRequest.getString("sessionId").equals("session-1"),"Frozen active session");
                 else check(MemoryBridge.lastRecorderRequest.getLong("recordingId")==42,"Frozen recording ID");
                 direct=id++;NativeBridge.executePhone(server,direct,call(direct,thread,turn,"recorder",recorderArgs(action)).getJSONObject("params"));
@@ -1099,7 +1114,9 @@ public final class NativeBridgeRoutingTest {
             }
             NativeBridge.setPhonePermission(thread,"ask");
             request=id++;NativeBridge.request(server,call(request,thread,turn,"recorder",recorderArgs(action)));
-            NativeBridge.setPhonePermission(thread,"readOnly");NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+            NativeBridge.setPhonePermission(thread,"readOnly");
+            if (action.equals("start")) NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"),"real-ui-voucher");
+            else NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
             awaitReply(server,request);check(!server.replies.get(request).getBoolean("success")&&MemoryBridge.recorderWrites==writes,"Read-only transition blocks recorder writes");
         }
         awaitCleanup();complete(thread,turn);
@@ -1149,17 +1166,34 @@ public final class NativeBridgeRoutingTest {
                 check(!server.replies.get(request).getBoolean("success")&&MemoryBridge.cameraWrites==writes,"Cancel never writes");
                 request=id++;NativeBridge.request(server,call(request,thread,turn,"taku_phone/camera",args));
                 args.put("lens","back").put("flashMode","on").put("saveTo","camera").put("enabled",false).put("cameraId","999");
-                NativeBridge.respond(key(thread),new JSONObject().put("decision","accept").put("arguments",new JSONObject().put("lens","back").put("enabled",false)));
+                String card=key(thread);
+                if (action.equals("capture_photo")) {
+                    try { NativeBridge.respond(card,new JSONObject().put("decision","accept")); throw new AssertionError("Camera capture needs UI voucher"); }
+                    catch (java.io.IOException expected) { check(expected.getMessage().equals("CAMERA_CONFIRMATION_REQUIRED"),"CLI cannot fabricate camera capture confirmation"); }
+                    check(NativeBridge.hasPhoneQuestion(thread),"Missing voucher leaves camera card pending");
+                    NativeBridge.respond(card,new JSONObject().put("decision","accept").put("arguments",new JSONObject().put("lens","back").put("enabled",false)),"real-ui-voucher");
+                } else {
+                    NativeBridge.respond(card,new JSONObject().put("decision","accept").put("arguments",new JSONObject().put("lens","back").put("enabled",false)));
+                }
                 awaitReply(server,request);writes++;
                 check(server.replies.get(request).getBoolean("success")&&MemoryBridge.cameraWrites==writes&&MemoryBridge.lastCameraMethod.equals(action),"Accepted camera operation");
-                if (action.equals("capture_photo")) check(MemoryBridge.lastCameraRequest.getString("lens").equals("front")&&MemoryBridge.lastCameraRequest.getString("flashMode").equals("off")&&MemoryBridge.lastCameraRequest.getString("saveTo").equals("taku"),"Frozen capture arguments");
+                if (action.equals("capture_photo")) {
+                    check(MemoryBridge.lastCameraRequest.getString("lens").equals("front")&&MemoryBridge.lastCameraRequest.getString("flashMode").equals("off")&&MemoryBridge.lastCameraRequest.getString("saveTo").equals("taku"),"Frozen capture arguments");
+                    JSONObject confirmation=MemoryBridge.lastCameraRequest.getJSONObject("confirmation");
+                    check(confirmation.getString("key").equals(card)&&confirmation.getString("threadId").equals(thread)&&confirmation.getString("turnId").equals(turn),"Camera voucher tied to card/thread/turn");
+                    int forged=id++;NativeBridge.request(server,call(forged,thread,turn,"camera",cameraArgs("capture_photo")));
+                    NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"),"forged");
+                    awaitReply(server,forged);check(!server.replies.get(forged).getBoolean("success")&&MemoryBridge.cameraWrites==writes,"Provider rejects forged camera voucher");
+                }
                 else check(MemoryBridge.lastCameraRequest.getString("cameraId").equals("0")&&MemoryBridge.lastCameraRequest.getBoolean("enabled"),"Frozen flashlight target and state");
                 direct=id++;NativeBridge.executePhone(server,direct,call(direct,thread,turn,"camera",cameraArgs(action)).getJSONObject("params"));
                 awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success")&&MemoryBridge.cameraWrites==writes,"Direct dispatch cannot bypass camera approval");
             }
             NativeBridge.setPhonePermission(thread,"ask");
             request=id++;NativeBridge.request(server,call(request,thread,turn,"camera",cameraArgs(action)));
-            NativeBridge.setPhonePermission(thread,"readOnly");NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+            NativeBridge.setPhonePermission(thread,"readOnly");
+            if (action.equals("capture_photo")) NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"),"real-ui-voucher");
+            else NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
             awaitReply(server,request);check(!server.replies.get(request).getBoolean("success")&&MemoryBridge.cameraWrites==writes,"Read-only transition blocks camera writes");
         }
         awaitCleanup();complete(thread,turn);
@@ -1226,7 +1260,7 @@ public final class NativeBridgeRoutingTest {
 
     private static JSONObject weatherArgs(String action) {
         JSONObject args = new JSONObject().put("action", action);
-        if (action.equals("search_cities")) args.put("query", "  São Paulo 上海 " + "q".repeat(90));
+        if (action.equals("search_cities")) args.put("query", "  São Paulo 上海 " + "q".repeat(70));
         if (action.equals("set_location")) args.put("city", "上海").put("latitude", 31.23).put("longitude", 121.47);
         return args;
     }
@@ -1289,6 +1323,10 @@ public final class NativeBridgeRoutingTest {
             String method = action.equals("search_cities") ? "cities/search" : action.equals("set_location") ? "location/set" : "refresh";
             check(MemoryBridge.lastWeatherMethod.equals(method) && MemoryBridge.weatherWrites == writes, "Exactly one approved provider call");
             JSONObject original = weatherArgs(action); original.remove("action");
+            if (action.equals("refresh")) {
+                original.put("expectedCity", "Guangzhou").put("expectedLatitude", 23.1291)
+                        .put("expectedLongitude", 113.2644).put("expectedLocationVersion", 3L);
+            }
             check(MemoryBridge.lastWeatherRequest.similar(original), "Approval freezes exact arguments despite caller/reply mutations");
 
             NativeBridge.setPhonePermission(thread, "full");
@@ -1367,13 +1405,25 @@ public final class NativeBridgeRoutingTest {
                 request=id++;
                 NativeBridge.request(server,call(request,thread,turn,"taku_phone/notifications",args));
                 args.put("action","reply").put("key","changed").put("actionIndex",99).put("text","changed after approval shown");
-                NativeBridge.respond(key(thread),new JSONObject().put("decision","accept")
-                        .put("arguments",new JSONObject().put("key","injected")));
+                String card=key(thread);
+                try { NativeBridge.respond(card,new JSONObject().put("decision","accept")); throw new AssertionError("Notification write needs UI voucher"); }
+                catch (java.io.IOException expected) { check(expected.getMessage().equals("NOTIFICATIONS_CONFIRMATION_REQUIRED"),"CLI cannot fabricate notification confirmation"); }
+                check(NativeBridge.hasPhoneQuestion(thread),"Missing voucher leaves notification card pending");
+                NativeBridge.respond(card,new JSONObject().put("decision","accept")
+                        .put("arguments",new JSONObject().put("key","injected")),"real-ui-voucher");
                 awaitReply(server,request); writes++;
                 check(server.replies.get(request).getBoolean("success")&&MemoryBridge.notificationWrites==writes,"Only accepted write executes");
-                check(MemoryBridge.lastNotificationsMethod.equals(action)&&MemoryBridge.lastNotificationsRequest.getString("key").equals("notification-key"),"Approval freezes operation/key");
+                check(MemoryBridge.lastNotificationsMethod.equals(action)&&MemoryBridge.lastNotificationsRequest.getString("key").equals("notification-key")
+                        &&MemoryBridge.lastNotificationsRequest.getLong("generation")==7L,"Approval freezes operation/key/generation");
+                JSONObject confirmation=MemoryBridge.lastNotificationsRequest.getJSONObject("confirmation");
+                check(confirmation.getString("key").equals(card)&&confirmation.getString("threadId").equals(thread)&&confirmation.getString("turnId").equals(turn),"Notification voucher tied to card/thread/turn");
                 if (!action.equals("dismiss")) check(MemoryBridge.lastNotificationsRequest.getInt("actionIndex")==2,"Approval freezes index");
                 if (action.equals("reply")) check(MemoryBridge.lastNotificationsRequest.getString("text").equals("  Hello Alice\n😀  "),"Approval freezes full reply");
+                int forged=id++;
+                NativeBridge.request(server,call(forged,thread,turn,"notifications",notificationArgs(action)));
+                NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"),"forged");
+                awaitReply(server,forged);
+                check(!server.replies.get(forged).getBoolean("success")&&MemoryBridge.notificationWrites==writes,"Provider rejects forged notification voucher");
                 int direct=id++;
                 NativeBridge.executePhone(server,direct,call(direct,thread,turn,"notifications",notificationArgs(action)).getJSONObject("params"));
                 awaitReply(server,direct);
@@ -1385,7 +1435,7 @@ public final class NativeBridgeRoutingTest {
             int request=id++;
             NativeBridge.request(server,call(request,thread,turn,"notifications",notificationArgs(action)));
             NativeBridge.setPhonePermission(thread,"readOnly");
-            NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"),"real-ui-voucher");
             awaitReply(server,request);
             check(!server.replies.get(request).getBoolean("success")&&MemoryBridge.notificationWrites==writes,"Read-only transition blocks pending "+action);
         }
@@ -2684,7 +2734,8 @@ public final class NativeBridgeRoutingTest {
     private static void revokedBeforeDispatch(CodexAppServer server) throws Exception {
         String thread="queued-native-write",turn="queued-turn";
         String[][] mutations={{"calls","mark_read"},{"contacts","delete"},{"photos","delete"},
-                {"clock","delete_alarm"},{"files","delete"},{"device_settings","set"},{"sms","send"}};
+                {"clock","delete_alarm"},{"files","delete"},{"device_settings","set"},{"sms","send"},
+                {"notifications","dismiss"},{"media","play_track"},{"recorder","start"},{"camera","capture_photo"},{"weather","refresh"}};
         int id=32000;
         for (String[] mutation:mutations) for (boolean restore:new boolean[]{false,true}) {
             start(thread,turn); NativeBridge.setPhonePermission(thread,"full");
@@ -2698,7 +2749,9 @@ public final class NativeBridgeRoutingTest {
             }
             awaitReply(server,id); awaitCleanup();
             check(!server.replies.get(id).getBoolean("success")
-                    && server.replies.get(id).toString().contains("PERMISSION_DENIED"),"Queued write denied after revocation: "+mutation[0]);
+                    && (server.replies.get(id).toString().contains("PERMISSION_DENIED")
+                            || !restore && mutation[0].equals("weather") && server.replies.get(id).toString().contains("does not authorize")),
+                    "Queued write denied after revocation: "+mutation[0]);
             check(PhoneNativeTools.executions.get()==before,"Provider never invoked after revocation: "+mutation[0]);
             complete(thread,turn); id++;
         }

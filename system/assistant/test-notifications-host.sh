@@ -10,9 +10,11 @@ mkdir -p "$task_out/classes"
 "$JDK/bin/javac" --release 17 -d "$task_out/classes" \
  system/assistant/broker/org/agentos/lab/OneTimeCodeFilter.java \
  system/assistant/broker/org/agentos/lab/SmsConfirmation.java \
+ system/assistant/broker/org/agentos/lab/SensitiveActionConfirmation.java \
  system/assistant/src/org/agentos/assistant/NotificationsLogic.java
 "$JDK/bin/javac" --release 17 -cp "$task_out/classes:$task_out/json.jar:$ANDROID_JAR" -d "$task_out/classes" \
  system/assistant/src/org/agentos/assistant/NativeAppAccess.java \
+ system/assistant/src/org/agentos/assistant/UiConfirmationVouchers.java \
  system/assistant/src/org/agentos/assistant/NotificationAccessService.java \
  system/assistant/src/org/agentos/assistant/NotificationsStore.java \
  system/assistant/src/org/agentos/assistant/NotificationsProvider.java \

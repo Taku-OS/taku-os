@@ -45,6 +45,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/RecorderBridge.java \
  system/assistant/broker/org/agentos/lab/CameraBridge.java \
  system/assistant/broker/org/agentos/lab/SmsConfirmation.java \
+ system/assistant/broker/org/agentos/lab/SensitiveActionConfirmation.java \
  system/assistant/broker/org/agentos/lab/TurnStep.java \
  system/assistant/broker/org/agentos/lab/ImeReplyError.java \
  system/assistant/broker/org/agentos/lab/MagpieGatewayAuth.java \

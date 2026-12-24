@@ -14,6 +14,7 @@ final class CameraBridge {
 
     static boolean observation(JSONObject args) { return args != null && "status".equals(args.optString("action")); }
     static boolean requiresApproval(JSONObject args) { return args != null && "capture_photo".equals(args.optString("action")); }
+    static boolean requiresVoucher(JSONObject args) { return requiresApproval(args); }
     static String approvalReason(JSONObject args) {
         return requiresApproval(args) ? "Open the camera and capture a photo? The image will be saved to your photo library."
                 : "Change the phone flashlight?";
@@ -87,9 +88,18 @@ final class CameraBridge {
         }
         return new Approval(args, details);
     }
-    static JSONObject control(JSONObject input) throws Exception {
+    static JSONObject control(JSONObject input) throws Exception { return control(input, null); }
+
+    /** Confirmation travels separately from model arguments, only from NativeBridge's pending-card table. */
+    static JSONObject control(JSONObject input, JSONObject confirmation) throws Exception {
         JSONObject args = payload(input);
         String action = args.getString("action"); args.remove("action");
+        if (action.equals("capture_photo")) {
+            if (confirmation == null || confirmation.optString("voucher").isEmpty()) {
+                throw new IOException("CAMERA_CONFIRMATION_REQUIRED");
+            }
+            args.put("confirmation", new JSONObject(confirmation.toString()));
+        }
         return callProvider(action, args);
     }
     private static JSONObject callProvider(String method, JSONObject args) throws Exception {
@@ -108,7 +118,7 @@ final class CameraBridge {
                 .put("enabled", new JSONObject().put("type", "boolean"))
                 .put("cameraId", PhoneNativeTools.string(128).put("minLength", 1));
         return new JSONObject().put("type", "function").put("name", "camera")
-                .put("description", "Inspect cameras, set the flashlight, or take one native photo. status returns cameraPermissionGranted, cameras (cameraId,facing,flashAvailable,sensorOrientation,maxWidth,maxHeight,torchEnabled), hasBackCamera,hasFrontCamera,hasFlashlight. torchEnabled is an observed boolean or null when unknown/unavailable. torch requires boolean enabled; optional cameraId selects an exact flash-capable camera, otherwise first back flash camera then any flash camera. capture_photo takes lens=back|front (default back), flashMode=auto|on|off (default auto), saveTo=camera|taku (default camera, DCIM/Camera or Pictures/Taku). Capturing ALWAYS requires native approval before opening the sensor, even in full mode. Do not call confirm_action separately. All writes are blocked readOnly; torch asks in ask and runs in full. Capture uses a brief visible camera notification, a bounded portrait-oriented JPEG and a 10-second hardware deadline. Returns captured,lens,cameraId,flashMode,mediaId,displayName,relativePath,mimeType,sizeBytes,width,height,dateTakenMs,contentUri,readUri; mediaId/readUri work with taku_phone.photos. Images stay in the local MediaStore photo library. Only one capture at a time. No preview, video, upload, or private camera-app state. Permission and camera failures are errors, never empty success.")
+                .put("description", "Inspect cameras, set the flashlight, or take one native photo. status returns cameraPermissionGranted, cameras (cameraId,facing,flashAvailable,sensorOrientation,maxWidth,maxHeight,torchEnabled), hasBackCamera,hasFrontCamera,hasFlashlight. torchEnabled is an observed boolean or null when unknown/unavailable. torch requires boolean enabled; optional cameraId selects an exact flash-capable camera, otherwise first back flash camera then any flash camera. capture_photo takes lens=back|front (default back), flashMode=auto|on|off (default auto), saveTo=camera|taku (default camera, DCIM/Camera or Pictures/Taku). Capturing ALWAYS requires a live, single-use UI confirmation voucher bound to the exact lens, flashMode and saveTo before opening the sensor, even in full mode; CLI calls cannot bypass approval. Do not call confirm_action separately. All writes are blocked readOnly; torch asks in ask and runs in full. Capture uses a brief visible camera notification, a bounded portrait-oriented JPEG and a 10-second hardware deadline. Returns captured,lens,cameraId,flashMode,mediaId,displayName,relativePath,mimeType,sizeBytes,width,height,dateTakenMs,contentUri,readUri; mediaId/readUri work with taku_phone.photos. Images stay in the local MediaStore photo library. Only one capture at a time. No preview, video, upload, or private camera-app state. Permission and camera failures are errors, never empty success.")
                 .put("inputSchema", new JSONObject().put("type", "object").put("properties", fields)
                         .put("required", new JSONArray().put("action")).put("additionalProperties", false));
     }

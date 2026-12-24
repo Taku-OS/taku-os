@@ -98,6 +98,17 @@ public final class RecorderStoreTest {
             deletes++;rows.removeIf(r->(long)r[0]==ContentUris.parseId(uri));return 1;
         }
     }
+    private static int seq;
+    private static JSONObject startArgs(String title, int seconds) {
+        String key = "rec-card-" + (++seq);
+        JSONObject args = new JSONObject().put("title", title).put("maxDurationSeconds", seconds);
+        JSONObject params = new JSONObject().put("tool", "taku_phone.recorder")
+                .put("arguments", new JSONObject(args.toString()).put("action", "start"));
+        String decision = UiConfirmationVouchers.phoneApprovalDecision(params);
+        String voucher = UiConfirmationVouchers.issue(key, "rec-thread", "rec-turn", decision);
+        return args.put("confirmation", new JSONObject().put("key", key)
+                .put("threadId", "rec-thread").put("turnId", "rec-turn").put("voucher", voucher));
+    }
     private static JSONObject call(Context context,String method,JSONObject input) throws Exception { return RecorderStore.call(context,method,input); }
     private static JSONObject call(Context context,String method) throws Exception { return call(context,method,new JSONObject()); }
     private static void stopped(Context context) throws Exception {
@@ -125,13 +136,27 @@ public final class RecorderStoreTest {
         resolver.failReadback=true;fails("RECORDER_UPDATE_NOT_VERIFIED",()->call(context,"restore",new JSONObject().put("recordingId",2)));
         resolver.failReadback=false;resolver.nullCursor=false;
         resolver.nullCursor=true;fails("RECORDER_SOURCE_UNAVAILABLE",()->call(context,"list"));resolver.nullCursor=false;
-        context.micGranted=false;fails("MICROPHONE_PERMISSION_DENIED",()->call(context,"start"));context.micGranted=true;
+        // Provider-side voucher enforcement: raw CLI start fails BEFORE mic/service/cache access.
+        fails("RECORDER_CONFIRMATION_REQUIRED",()->call(context,"start",new JSONObject().put("title","Unconfirmed").put("maxDurationSeconds",60)));
+        fails("RECORDER_CONFIRMATION_REQUIRED",()->call(context,"start",new JSONObject().put("title","Forged").put("maxDurationSeconds",60)
+                .put("confirmation",new JSONObject().put("key","k").put("threadId","t").put("turnId","u").put("voucher","forged"))));
+        JSONObject mismatched=startArgs("Approved title",60);
+        mismatched.put("title","Swapped title");
+        fails("RECORDER_CONFIRMATION_REQUIRED",()->call(context,"start",mismatched));
+        JSONObject mismatchedDuration=startArgs("Approved title",60);
+        mismatchedDuration.put("maxDurationSeconds",300);
+        fails("RECORDER_CONFIRMATION_REQUIRED",()->call(context,"start",mismatchedDuration));
+        check(!VoiceRecorderService.visible&&cache.toFile().list().length==0,"Unconfirmed/forged start never touches mic or cache");
+
+        context.micGranted=false;fails("MICROPHONE_PERMISSION_DENIED",()->call(context,"start",startArgs("No mic",300)));context.micGranted=true;
         check(!VoiceRecorderService.visible&&cache.toFile().list().length==0,"No capture resource before permission");
-        VoiceRecorderService.failAcquire=true;fails("RECORDER_SERVICE_UNAVAILABLE",()->call(context,"start"));VoiceRecorderService.failAcquire=false;stopped(context);
-        RecorderCapture.failStart=true;fails("RECORDING_NOT_STARTED",()->call(context,"start"));RecorderCapture.failStart=false;stopped(context);
-        JSONObject started=call(context,"start",new JSONObject().put("title","../../Voice / memo"));
+        VoiceRecorderService.failAcquire=true;fails("RECORDER_SERVICE_UNAVAILABLE",()->call(context,"start",startArgs("No service",300)));VoiceRecorderService.failAcquire=false;stopped(context);
+        RecorderCapture.failStart=true;fails("RECORDING_NOT_STARTED",()->call(context,"start",startArgs("No capture",300)));RecorderCapture.failStart=false;stopped(context);
+        JSONObject validStart=startArgs("../../Voice / memo",300);
+        JSONObject started=call(context,"start",validStart);
         check(started.getString("title").equals("Voice memo")&&started.getInt("maxDurationSeconds")==300,"Sanitized title/default duration");
-        fails("RECORDING_ALREADY_ACTIVE",()->call(context,"start"));
+        fails("RECORDER_CONFIRMATION_REQUIRED",()->call(context,"start",validStart)); // Voucher cannot be replayed.
+        fails("RECORDING_ALREADY_ACTIVE",()->call(context,"start",startArgs("Second",300)));
         fails("RECORDING_SESSION_MISMATCH",()->call(context,"stop",new JSONObject().put("sessionId","different")));
         check(RecorderCapture.running,"Mismatched stop keeps current capture");
         JSONObject saved=call(context,"stop",new JSONObject().put("sessionId",started.getString("sessionId"))).getJSONObject("recording");
@@ -139,18 +164,18 @@ public final class RecorderStoreTest {
                 &&saved.getString("contentUri").endsWith("/100"),"Return exact published row and fallback file duration");
         check(MediaMetadataRetriever.reads==1,"Read published metadata when duration not scanned");stopped(context);
         fails("NO_ACTIVE_RECORDING",()->call(context,"stop"));
-        call(context,"start");RecorderCapture.failStop=true;fails("RECORDING_FINALIZE_FAILED",()->call(context,"stop"));RecorderCapture.failStop=false;stopped(context);
-        resolver.failPublish=true;call(context,"start");fails("RECORDER_SAVE_NOT_VERIFIED",()->call(context,"stop"));resolver.failPublish=false;stopped(context);
-        resolver.failOutput=true;call(context,"start");fails("RECORDER_SAVE_FAILED",()->call(context,"stop"));resolver.failOutput=false;stopped(context);
+        call(context,"start",startArgs("Fail stop",300));RecorderCapture.failStop=true;fails("RECORDING_FINALIZE_FAILED",()->call(context,"stop"));RecorderCapture.failStop=false;stopped(context);
+        resolver.failPublish=true;call(context,"start",startArgs("Fail pub",300));fails("RECORDER_SAVE_NOT_VERIFIED",()->call(context,"stop"));resolver.failPublish=false;stopped(context);
+        resolver.failOutput=true;call(context,"start",startArgs("Fail out",300));fails("RECORDER_SAVE_FAILED",()->call(context,"stop"));resolver.failOutput=false;stopped(context);
         check(resolver.deletes==2,"Failed publications rolled back");
-        int before=resolver.inserts;call(context,"start",new JSONObject().put("maxDurationSeconds",1));stopped(context);
+        int before=resolver.inserts;call(context,"start",startArgs("Deadline",1));stopped(context);
         check(resolver.inserts==before+1,"Deadline stops and publishes automatically");
-        call(context,"start");RecorderStore.stopFromNotification(context);stopped(context);
-        call(context,"start");RecorderStore.hostDestroyed(VoiceRecorderService.last);stopped(context);
-        call(context,"start");RecorderCapture.failed.accept("RECORDING_SIZE_LIMIT");stopped(context);
+        call(context,"start",startArgs("Notif",300));RecorderStore.stopFromNotification(context);stopped(context);
+        call(context,"start",startArgs("Host",300));RecorderStore.hostDestroyed(VoiceRecorderService.last);stopped(context);
+        call(context,"start",startArgs("Limit",300));RecorderCapture.failed.accept("RECORDING_SIZE_LIMIT");stopped(context);
         check(resolver.inserts==before+4,"Notification, destroyed host and size limit all publish finalized data");
         var oldFailure=RecorderCapture.failed;
-        call(context,"start");oldFailure.accept("RECORDING_FAILED");
+        call(context,"start",startArgs("Fresh",300));oldFailure.accept("RECORDING_FAILED");
         check(call(context,"status").getBoolean("recording"),"Old callback cannot stop a new session");
         call(context,"stop");stopped(context);
         Files.delete(cache);

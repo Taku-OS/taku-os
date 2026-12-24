@@ -16,7 +16,7 @@ public final class WeatherBridgeTest {
     private static JSONObject args(String action) { return new JSONObject().put("action", action); }
     private static JSONObject location() { return args("set_location").put("city", "上海").put("latitude", 31.23).put("longitude", 121.47); }
     private static JSONObject state() {
-        return new JSONObject().put("city", "Guangzhou").put("latitude", 23.1291).put("longitude", 113.2644)
+        return new JSONObject().put("city", "Guangzhou").put("latitude", 23.1291).put("longitude", 113.2644).put("locationVersion", 3L)
                 .put("available", true).put("stale", true).put("fetchedAt", 123456).put("source", "Open-Meteo")
                 .put("fetching", false).put("refreshScheduled", true).put("refreshRetryAfterMs", 15000).put("searchRetryAfterMs", 1000)
                 .put("error", "HTTP_503").put("current", new JSONObject().put("temperature_2m", 24.5)
@@ -25,9 +25,10 @@ public final class WeatherBridgeTest {
     }
     private static void response(JSONObject result) { MemoryBridge.result = new JSONObject().put("ok", true).put("result", result); }
     private static void command(String method, JSONObject payload) {
-        check(Arrays.equals(Arrays.copyOf(MemoryBridge.command, 9), new String[]{"/system/bin/content", "call", "--user", "10",
-                "--uri", "content://org.taku.weather.data", "--method", method, "--arg"}), "Existing provider, current Android user and method");
-        check(new JSONObject(MemoryBridge.command[9]).similar(payload), "Exact provider arguments");
+        check(Arrays.equals(Arrays.copyOf(MemoryBridge.command, 9), new String[]{"/system/bin/content", "call", "--user",
+                Integer.toString(PhoneAppCatalog.user), "--uri", "content://org.taku.weather.data", "--method", method, "--arg"}),
+                "Existing provider, current Android user and method");
+        check(new JSONObject(MemoryBridge.command[9]).similar(payload), "Exact provider arguments: " + MemoryBridge.command[9]);
     }
     public static void main(String[] ignored) throws Exception {
         for (String action : new String[]{"get", "refresh", "search_cities", "set_location", "cities/search", "open", "unknown", ""})
@@ -39,7 +40,10 @@ public final class WeatherBridgeTest {
         JSONObject schema = WeatherBridge.definition().getJSONObject("inputSchema"), fields = schema.getJSONObject("properties");
         check(!schema.getBoolean("additionalProperties") && schema.getJSONArray("required").toString().equals("[\"action\"]"), "Strict schema");
         check(fields.getJSONObject("action").getJSONArray("enum").length() == 4 && fields.length() == 5, "Only the four requested actions");
-        check(fields.getJSONObject("query").getInt("maxLength") == 120 && fields.getJSONObject("city").getInt("maxLength") == 120, "Text bounds");
+        // P2 #8: Schema bounds aligned with WeatherData provider limits (query 2..100, city 1..100).
+        check(fields.getJSONObject("query").getInt("minLength") == 2 && fields.getJSONObject("query").getInt("maxLength") == 100
+                && fields.getJSONObject("city").getInt("minLength") == 1 && fields.getJSONObject("city").getInt("maxLength") == 100,
+                "Text bounds aligned with provider");
         check(fields.getJSONObject("latitude").getInt("minimum") == -90 && fields.getJSONObject("longitude").getInt("maximum") == 180, "Coordinate bounds");
 
         response(state());
@@ -71,8 +75,8 @@ public final class WeatherBridgeTest {
         search.put("query", "changed");
         WeatherBridge.control(approval.arguments());
         command("cities/search", new JSONObject().put("query", query));
-        String longest = "x".repeat(120);
-        check(WeatherBridge.approvalDetails(args("search_cities").put("query", longest)).getString(1).contains(longest), "No truncation at bridge limit");
+        String longest = "x".repeat(100);
+        check(WeatherBridge.approvalDetails(args("search_cities").put("query", longest)).getString(1).contains(longest), "No truncation at aligned 100-char limit");
         JSONObject proposed = location();
         approval = WeatherBridge.prepareApproval(proposed);
         command("get", new JSONObject());
@@ -82,10 +86,28 @@ public final class WeatherBridgeTest {
         proposed.put("city", "changed").put("latitude", 0);
         WeatherBridge.control(approval.arguments());
         command("location/set", new JSONObject().put("city", "上海").put("latitude", 31.23).put("longitude", 121.47));
-        details = WeatherBridge.approvalDetails(args("refresh")).toString();
+
+        // P1 #6: Refresh approval snapshots city, coordinates, locationVersion, and Android user.
+        var refreshApproval = WeatherBridge.prepareApproval(args("refresh"));
         command("get", new JSONObject());
+        details = refreshApproval.details().toString();
         check(details.contains("Guangzhou") && details.contains("23.1291") && details.contains("113.2644")
-                && details.contains("Open-Meteo") && details.contains("externally"), "Refresh disclosure uses local configured city");
+                && details.contains("version 3") && details.contains("user 10")
+                && details.contains("Open-Meteo") && details.contains("externally"), "Refresh disclosure includes snapshot version and user");
+        WeatherBridge.control(refreshApproval.arguments());
+        command("refresh", new JSONObject().put("expectedCity", "Guangzhou").put("expectedLatitude", 23.1291)
+                .put("expectedLongitude", 113.2644).put("expectedLocationVersion", 3L));
+        // Switching Android user before refresh executes fails closed before contacting provider.
+        MemoryBridge.command = null;
+        PhoneAppCatalog.user = 11;
+        try {
+            fails("WEATHER_LOCATION_CHANGED: active Android user changed after approval",
+                    () -> WeatherBridge.control(refreshApproval.arguments()));
+            check(MemoryBridge.command == null, "User mismatch stops before provider call");
+        } finally { PhoneAppCatalog.user = 10; }
+        // Model cannot inject snapshot fields into prepareApproval.
+        fails("INVALID_ARGUMENT", () -> WeatherBridge.prepareApproval(args("refresh").put("expectedLocationVersion", 0)));
+
         check(WeatherBridge.approvalDetails(location().put("city", "bad\u202e\ncity")).toString().contains("\\\\u202e"), "Escape city formatting controls");
         check(!WeatherBridge.approvalDetails(location().put("city", "bad\u2028city")).getString(0).contains("\u2028"), "City separators cannot reshape approval");
         MemoryBridge.result = null;
@@ -100,9 +122,14 @@ public final class WeatherBridgeTest {
         fails("WEATHER_ACTION_UNSUPPORTED", () -> WeatherBridge.prepareApproval(args("get")));
         fails("INVALID_ARGUMENT", () -> WeatherBridge.control(args("get").put("query", "leak")));
         fails("INVALID_ARGUMENT", () -> WeatherBridge.control(location().put("approved", true)));
-        for (Object invalid : new Object[]{JSONObject.NULL, 1, true, "", "  ", "\u2003", "x".repeat(121)}) {
+        // P2 #8: Pre-validation rejects 1-char queries and >100-char queries/cities BEFORE approval or provider.
+        for (Object invalid : new Object[]{JSONObject.NULL, 1, true, "", "  ", "\u2003", "a", " a ", "x".repeat(101)}) {
             fails("INVALID_QUERY", () -> WeatherBridge.control(args("search_cities").put("query", invalid)));
+            fails("INVALID_QUERY", () -> WeatherBridge.prepareApproval(args("search_cities").put("query", invalid)));
+        }
+        for (Object invalid : new Object[]{JSONObject.NULL, 1, true, "", "  ", "x".repeat(101)}) {
             fails("INVALID_CITY", () -> WeatherBridge.control(location().put("city", invalid)));
+            fails("INVALID_CITY", () -> WeatherBridge.prepareApproval(location().put("city", invalid)));
         }
         for (String invalid : new String[]{"a\nb", "a\tb", "a\u0000b", "a\u007fb", "a\u0085b", "a\u202eb", "a\u2028b"})
             fails("INVALID_QUERY", () -> WeatherBridge.prepareApproval(args("search_cities").put("query", invalid)));
@@ -122,9 +149,10 @@ public final class WeatherBridgeTest {
         }
         check(MemoryBridge.command == null, "Invalid arguments never reach provider");
         for (String error : new String[]{"RATE_LIMITED: wait before searching again; see get.searchRetryAfterMs",
+                "WEATHER_LOCATION_CHANGED: saved weather location changed after approval",
                 "INVALID_ARGUMENT: city query needs 2–100 characters", "STATE_WRITE_FAILED", "HTTP_503"}) {
             MemoryBridge.result = new JSONObject().put("ok", false).put("error", error);
-            fails(error, () -> WeatherBridge.control(args("search_cities").put("query", "x".repeat(120))));
+            fails(error, () -> WeatherBridge.control(args("search_cities").put("query", "x".repeat(100))));
         }
         MemoryBridge.result = new JSONObject().put("ok", false).put("code", "PERMISSION_DENIED");
         fails("PERMISSION_DENIED", () -> WeatherBridge.control(args("get")));
@@ -148,7 +176,10 @@ final class MemoryBridge {
     static String command(String... args) { command = args; return "unused"; }
     static JSONObject contentResult(String output) { return result; }
 }
-final class PhoneAppCatalog { static int currentUser() { return 10; } }
+final class PhoneAppCatalog {
+    static int user = 10;
+    static int currentUser() { return user; }
+}
 final class PhoneNativeTools {
     static JSONObject string(int max) { return new JSONObject().put("type", "string").put("maxLength", max); }
 }

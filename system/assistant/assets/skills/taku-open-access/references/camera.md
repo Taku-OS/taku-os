@@ -22,14 +22,13 @@ JPEG output is bounded to an advertised size up to 4032 pixels on the long edge,
 
 Pass the returned `mediaId` to `taku_phone.photos` with `mediaType:"image"` to get/favorite/trash the image. `readUri` is `content://org.agentos.assistant.photos/images/<mediaId>`, the existing trusted read-only Photos image interface. `contentUri` is the underlying MediaStore image URI. `sizeBytes`, `width`, `height` and epoch-millisecond `dateTakenMs` are authoritative saved metadata; no base64 image is embedded in the tool result.
 
-The provider allows UID 0/1000/2000 and platform-signed components. Ordinary apps are denied on every entry point, even with broad App Permission Center grants, before parsing or clearing Binder identity. URI grants are disabled. `query`, `insert`, `update` and `delete` are unsupported; use `call`. Calls return a `result` string containing `{ok:true,result:<object>}` or `{ok:false,code,message}`. Trusted direct CLI callers are privileged: obtain approval for the exact capture parameters and sensor use before calling `capture_photo`; use the tool for the mandatory native conversation approval flow. A CLI call itself does not create a conversation approval card.
+The provider allows UID 0/1000/2000 and platform-signed components. Ordinary apps are denied on every entry point, even with broad App Permission Center grants, before parsing or clearing Binder identity. URI grants are disabled. `query`, `insert`, `update` and `delete` are unsupported; use `call`. Calls return a `result` string containing `{ok:true,result:<object>}` or `{ok:false,code,message}`. `capture_photo` requires a live, single-use UI confirmation voucher bound (SHA-256) to the exact `lens`, `flashMode`, and `saveTo` at the provider boundary; direct CLI calls cannot bypass approval and fail with `CAMERA_CONFIRMATION_REQUIRED`. Use `taku_phone.camera` for the mandatory native conversation approval flow.
 
 ```sh
 content call --uri content://org.agentos.assistant.camera --method status
 content call --uri content://org.agentos.assistant.camera --method torch --arg '{"enabled":true}'
 content call --uri content://org.agentos.assistant.camera --method torch --arg '{"enabled":false,"cameraId":"0"}'
-# Only after approval of this exact lens, flash mode and destination:
-content call --uri content://org.agentos.assistant.camera --method capture_photo --arg '{"lens":"back","flashMode":"auto","saveTo":"camera"}'
+# `capture_photo` requires a UI confirmation voucher from `taku_phone.camera`; direct CLI calls return CAMERA_CONFIRMATION_REQUIRED.
 content call --uri content://org.agentos.assistant.photos --method media/get --arg '{"mediaId":42,"mediaType":"image"}'
 ```
 
