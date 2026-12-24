@@ -23,7 +23,6 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
-import com.android.internal.widget.LockPatternUtils
 import org.agentos.design.TakuText
 
 private const val SETTINGS_PACKAGE = "com.android.settings"
@@ -45,7 +44,12 @@ private val credentialHandle = CredentialHandle(SystemClock::elapsedRealtime)
 
 private fun Context.revokeHandle(value: Long) {
     try {
-        LockPatternUtils(this).removeGatekeeperPasswordHandle(value)
+        // Hidden API: the development APK builds against the public android.jar.
+        val utils = Class.forName("com.android.internal.widget.LockPatternUtils")
+        utils.getMethod("removeGatekeeperPasswordHandle", Long::class.javaPrimitiveType)
+            .invoke(utils.getConstructor(Context::class.java).newInstance(this), value)
+    } catch (error: ReflectiveOperationException) {
+        Log.w("TakuSetupWizard", "Credential handle not revoked: " + error.javaClass.simpleName)
     } catch (error: RuntimeException) {
         // LockSettingsService also drops the handle 10 minutes after it was created.
         Log.w("TakuSetupWizard", "Credential handle not revoked: " + error.javaClass.simpleName)
