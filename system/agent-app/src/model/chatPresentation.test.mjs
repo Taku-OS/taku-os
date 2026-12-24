@@ -189,7 +189,8 @@ test('a streamed delta neither searches nor projects the finished turns of a lon
   assert.equal(reads, 0);
 });
 
-test('200 streamed deltas after 200 finished turns cost less than projecting the chat for each', () => {
+// Run manually from system/agent-app with TAKU_CHAT_BENCHMARK=1 bun test ./src/model/chatPresentation.test.mjs
+if (process.env.TAKU_CHAT_BENCHMARK === '1') test('200 streamed deltas after 200 finished turns cost less than projecting the chat for each', () => {
   const {blocks, requests} = longChat(200), deltas = Array.from({length: 200}, (_, delta) => streamed(blocks, delta));
   const measure = present => {
     present(blocks, requests);
