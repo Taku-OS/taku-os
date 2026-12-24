@@ -1,0 +1,35 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="network_sim_missing">未检测到 SIM 卡</string>
+    <string name="network_sim_checking">正在检测 SIM 卡…</string>
+    <string name="network_sim_error">无法读取 SIM 卡</string>
+    <string name="network_sim_hint">插入 SIM 卡即可使用移动数据和通话功能。也可以稍后设置。</string>
+    <string name="network_sim_ready">已检测到 SIM 卡</string>
+    <string name="network_sim_ready_hint">SIM 卡已就绪。你可以在设置中管理移动数据。</string>
+    <string name="network_sim_locked">SIM 卡已锁定</string>
+    <string name="network_sim_locked_hint">解锁 SIM 卡后才能使用移动网络。你可以通过 Wi-Fi 继续设置。</string>
+    <string name="network_esim">添加 eSIM</string>
+    <string name="network_esim_hint">请准备好激活信息，连接 Wi-Fi 以激活运营商套餐。</string>
+    <string name="network_check">重新检测</string>
+    <string name="network_still_missing">仍未检测到 SIM 卡</string>
+    <string name="network_still_hint">请检查 SIM 卡是否已正确插入，或暂时跳过此步骤。</string>
+    <string name="network_skip">暂时跳过</string>
+    <string name="network_skip_title">跳过移动网络设置吗？</string>
+    <string name="network_skip_hint">添加 SIM 卡之前，你需要通过 Wi-Fi 上网。</string>
+    <string name="esim_title">添加 eSIM</string>
+    <string name="esim_hint">通过 Wi-Fi 激活运营商提供的套餐。请准备好激活信息。</string>
+    <string name="esim_carrier">运营商激活</string>
+    <string name="esim_carrier_hint">继续使用运营商提供的套餐</string>
+    <string name="esim_add">添加移动套餐</string>
+    <string name="esim_later">稍后设置</string>
+    <string name="esim_activating">正在激活 eSIM</string>
+    <string name="esim_activating_hint">运营商激活此套餐期间，请保持 Wi-Fi 连接。</string>
+    <string name="esim_plan">移动套餐</string>
+    <string name="esim_connecting">正在连接运营商…</string>
+    <string name="esim_ready">eSIM 已激活</string>
+    <string name="esim_ready_hint">你的移动套餐已可以使用。</string>
+    <string name="esim_active">已启用</string>
+    <string name="esim_failed">无法激活 eSIM</string>
+    <string name="esim_failed_hint">请检查网络连接后重试，或稍后在“设置”中添加移动套餐。</string>
+    <string name="esim_retry">重试</string>
+</resources>
