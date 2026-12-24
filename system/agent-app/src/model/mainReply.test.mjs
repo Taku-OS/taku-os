@@ -96,6 +96,15 @@ test('primary prefixes may omit component coverage until sealed without client r
   for (const phase of ['sealed', 'completed']) assert.equal(parseMainReply({...reply, lifecycle: {phase}}, 'thread', 'turn'), null);
 });
 
+test('a failed reply keeps why its record was refused (TAKU-583 P1·03)', () => {
+  const reply = mainReply('thread', 'refused');
+  const failed = {...reply, lifecycle: {phase: 'failed', code: 'INVALID_REPLY_RECORD', detail: 'record 3 (block): request.blocks[1].value must be a tagged {type,value,...} object'}};
+  assert.equal(parseMainReply(failed, 'thread', 'turn'), failed);
+  assert.equal(parseMainReply({...failed, lifecycle: {...failed.lifecycle, detail: 'x'.repeat(301)}}, 'thread', 'turn'), null);
+  assert.equal(parseMainReply({...failed, lifecycle: {...failed.lifecycle, detail: 3}}, 'thread', 'turn'), null);
+  assert.equal(parseMainReply({...failed, lifecycle: {...failed.lifecycle, other: 'x'}}, 'thread', 'turn'), null);
+});
+
 test('failed, interrupted and unavailable views remain honest and never expose framed wire text', () => {
   for (const phase of ['failed', 'interrupted']) {
     const reply = mainReply('thread', phase, 2, phase);

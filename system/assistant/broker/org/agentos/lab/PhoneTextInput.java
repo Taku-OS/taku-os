@@ -195,14 +195,24 @@ public final class PhoneTextInput {
             if (root == null) throw new IOException("BACKGROUND_WINDOW_UNAVAILABLE");
             queue.add(root);
         }
+        // The field with input focus is the target: ask each window for it before walking the whole
+        // tree, which on a large native screen (a search page with long result lists, screens kept
+        // behind it) passes any fixed node cap. One focus per window keeps the ambiguity rule.
+        AccessibilityNodeInfo focusedField = null;
+        int focusedFields = 0;
+        for (AccessibilityNodeInfo root : queue) {
+            AccessibilityNodeInfo focus = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            if (focus != null && focus.isFocused() && usable(focus, web)) { focusedField = focus; focusedFields++; }
+        }
+        if (focusedFields == 1) return focusedField;
+        if (focusedFields > 1) throw new IOException("AMBIGUOUS_BACKGROUND_INPUT");
         AccessibilityNodeInfo singleEditable = null, focused = null;
         int editableCount = 0, focusedCount = 0;
         while (!queue.isEmpty()) {
             AccessibilityNodeInfo node = queue.removeFirst();
             if (!seen.add(node)) continue;
-            if (seen.size() > 512) throw new IOException("BACKGROUND_INPUT_TREE_LIMIT");
-            if (node.isEditable() && node.isVisibleToUser() && node.isEnabled()
-                    && (!web || node.isFocused() && !node.isPassword() && isWebEditor(node))) {
+            if (seen.size() > MAX_NODES) throw new IOException("BACKGROUND_INPUT_TREE_LIMIT");
+            if (usable(node, web)) {
                 if (node.isFocused()) { focused = node; focusedCount++; }
                 singleEditable = node; editableCount++;
             }
@@ -214,6 +224,14 @@ public final class PhoneTextInput {
         if (focusedCount == 1) return focused;
         if (focusedCount > 1 || editableCount > 1) throw new IOException("AMBIGUOUS_BACKGROUND_INPUT");
         return !web && editableCount == 1 ? singleEditable : null;
+    }
+
+    /** At most this many nodes are walked to find an unfocused field; a focused one is found without walking. */
+    static final int MAX_NODES = 2000;
+
+    private static boolean usable(AccessibilityNodeInfo node, boolean web) {
+        return node.isEditable() && node.isVisibleToUser() && node.isEnabled()
+                && (!web || node.isFocused() && !node.isPassword() && isWebEditor(node));
     }
 
     private static boolean isWebEditor(AccessibilityNodeInfo node) {

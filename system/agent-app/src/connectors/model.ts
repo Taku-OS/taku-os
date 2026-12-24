@@ -6,9 +6,15 @@
 export type ConnectorState = 'connected' | 'authorizing' | 'available';
 
 /** One app as the broker lists it (`Connectors.list`). */
+/**
+ * [reminders]: a connected app's automatic reminders switch (on unless the user switched it off);
+ * [remindersSource]: how Taku follows the app's activity: its triggers, reading it every ten
+ * minutes, or not at all yet.
+ */
 export type ConnectorApp = {
   id: string; name: string; category: string; state: ConnectorState;
   readOnly?: boolean; needsAttention?: boolean; accountLabel?: string;
+  reminders?: boolean; remindersSource?: 'triggers' | 'polling' | 'none';
 };
 
 /**
@@ -115,6 +121,8 @@ export function parseConnectorList(value: unknown): ConnectorList {
       ...(item.readOnly === true ? {readOnly: true} : {}),
       ...(item.needsAttention === true ? {needsAttention: true} : {}),
       ...(typeof item.accountLabel === 'string' && item.accountLabel ? {accountLabel: item.accountLabel} : {}),
+      ...(typeof item.reminders === 'boolean' ? {reminders: item.reminders} : {}),
+      ...(item.remindersSource === 'triggers' || item.remindersSource === 'polling' || item.remindersSource === 'none' ? {remindersSource: item.remindersSource} : {}),
     }];
   });
   return {signedIn: record.signedIn === true, ...(typeof record.code === 'string' ? {code: record.code} : {}),
@@ -176,6 +184,14 @@ export function parseConnectorDetail(value: unknown): ConnectorDetail {
     counts: each(risk => typeof counted[risk] === 'number' ? counted[risk] as number : tools.filter(tool => tool.risk === risk).length),
     tools, ...(typeof record.toolsCode === 'string' ? {toolsCode: record.toolsCode} : {}),
   };
+}
+
+/**
+ * The message key for an automatic reminders switch that did not take. Limits at the service
+ * (twenty triggers, thirty changes an hour) do not fail the switch: the broker finishes the change later.
+ */
+export function connectorRemindersErrorKey(code: string): 'connectorOffline' | 'connectorRemindersFailed' {
+  return code === 'OFFLINE' ? 'connectorOffline' : 'connectorRemindersFailed';
 }
 
 /**

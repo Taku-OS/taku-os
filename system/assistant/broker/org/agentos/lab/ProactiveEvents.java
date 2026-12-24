@@ -362,6 +362,21 @@ final class ProactiveEvents {
         return new JSONObject().put("enabled", bus.hasActiveBinding(ProactiveEventSources.ALBUM_PHOTO));
     }
 
+    /** Whether a switched-on binding listens to {@code source}. */
+    boolean bound(String source) throws Exception {
+        JSONArray bindings = bus.listBindings(ProactiveEventBus.Caller.user(), null);
+        for (int index = 0; index < bindings.length(); index++) {
+            JSONObject binding = bindings.getJSONObject(index);
+            if (source.equals(binding.optString("source")) && binding.optBoolean("enabled")) return true;
+        }
+        return false;
+    }
+
+    /** An event of a connected app, read by the task service itself from the account's queue ({@link ConnectorEvents}). */
+    JSONObject connectorEvent(JSONObject fields) throws Exception {
+        return ProactiveEventSources.publish(bus, ProactiveEventSources.BROKER, ProactiveEventSources.CONNECTOR, fields, clock.getAsLong());
+    }
+
     /** A TaskBroker task reached a terminal state: publish a `subagent` event (loop guards in ProactiveEventSources). */
     JSONObject taskFinished(File directory, String outcome) throws Exception {
         long now = clock.getAsLong();
@@ -386,6 +401,8 @@ final class ProactiveEvents {
     JSONObject context(JSONObject request) throws Exception {
         String thread = request.optString("conversationId");
         if (!thread.matches("[a-f0-9-]{36}")) return null;
+        // A Feed turn reads its events with the feed tool on every runtime; here they would leave the buffer unseen by it.
+        if (request.optBoolean("feedAgent")) return null;
         JSONObject wake = null;
         JSONObject marker = request.optJSONObject("eventWake");
         if (marker != null) {
