@@ -41,7 +41,7 @@ final class NotificationsStore {
                     clearable = flag(input, "clearableOnly", false);
             List<NotificationsLogic.Item> rows = new ArrayList<>();
             for (NotificationAccessService.ActiveNotification active : NotificationAccessService.active(context)) {
-                rows.add(record(context, active.handle(), active.generation(), active.sbn()));
+                rows.add(record(context, active.handle(), active.generation(), active.sbn(), active.channelLockscreenVisibility()));
             }
             NotificationsLogic.Page page = NotificationsLogic.list(rows, packageName, query, ongoing, summary, clearable, limit, offset);
             JSONArray items = new JSONArray();
@@ -73,7 +73,7 @@ final class NotificationsStore {
         }
         NotificationAccessService.ActiveNotification live = find(context, key);
         if (executingWrite && live.generation() != expectedGeneration) throw new IllegalStateException("NOTIFICATION_CHANGED");
-        NotificationsLogic.Item item = record(context, live.handle(), live.generation(), live.sbn());
+        NotificationsLogic.Item item = record(context, live.handle(), live.generation(), live.sbn(), live.channelLockscreenVisibility());
         if (operation.equals("get")) return json(item);
         NotificationsLogic.Action action = NotificationsLogic.resolve(item, operation, index);
         if (method.equals("resolve_action")) return new JSONObject().put("key", item.key()).put("generation", item.generation())
@@ -172,15 +172,16 @@ final class NotificationsStore {
     }
 
     private static NotificationsLogic.Item record(
-            Context context, String handle, long generation, StatusBarNotification source) {
+            Context context, String handle, long generation, StatusBarNotification source, int channelLockscreenVisibility) {
         Notification n = source.getNotification();
         String appName = source.getPackageName();
         try { appName = context.getPackageManager().getApplicationInfo(source.getPackageName(), 0)
                 .loadLabel(context.getPackageManager()).toString(); }
         catch (PackageManager.NameNotFoundException uninstalled) { /* Keep the authoritative package name. */ }
         boolean locked = isDeviceLocked(context);
+        int effectiveVisibility = NotificationsLogic.effectiveVisibility(n.visibility, channelLockscreenVisibility);
         NotificationsLogic.LockPolicy policy = NotificationsLogic.lockPolicy(
-                locked, !locked || showOnLockScreen(context), n.visibility, n.publicVersion != null);
+                locked, !locked || showOnLockScreen(context), effectiveVisibility, n.publicVersion != null);
         boolean metadataSensitive = NotificationsLogic.matchesSensitiveMetadata(
                 source.getKey(), source.getTag(), n.getChannelId(), source.getGroupKey());
         boolean forceRedacted = metadataSensitive || n.visibility == Notification.VISIBILITY_SECRET

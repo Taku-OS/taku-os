@@ -2,18 +2,21 @@ package org.agentos.assistant;
 
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import org.agentos.lab.OneTimeCodeFilter;
 import org.agentos.lab.SmsConfirmation;
 
 /** Active-notification semantics. Sensitive content and metadata never survive the record boundary. */
 final class NotificationsLogic {
+    static final int VISIBILITY_NO_OVERRIDE = -1000;
     static final Set<String> ERRORS = Set.of("NOTIFICATIONS_PERMISSION_DENIED", "NOTIFICATIONS_PROVIDER_ERROR",
             "NOTIFICATIONS_ACTION_UNSUPPORTED", "NOTIFICATIONS_CONFIRMATION_REQUIRED", "NOTIFICATION_ACCESS_DISABLED",
             "NOTIFICATION_LISTENER_DISCONNECTED", "NOTIFICATION_NOT_FOUND", "NOTIFICATION_CHANGED",
@@ -23,6 +26,14 @@ final class NotificationsLogic {
             "INVALID_JSON", "REQUEST_TOO_LARGE", "RESULT_TOO_LARGE_NARROW_QUERY");
 
     enum LockPolicy { UNLOCKED, LOCKED_PUBLIC, LOCKED_PUBLIC_VERSION, LOCKED_REDACTED }
+
+    /** Combine notification visibility with any user-configured channel lockscreen override (fail-closed, most restrictive wins). */
+    static int effectiveVisibility(int notificationVisibility, int channelLockscreenVisibility) {
+        if (notificationVisibility < -1 || notificationVisibility > 1) return -1;
+        if (channelLockscreenVisibility == VISIBILITY_NO_OVERRIDE) return notificationVisibility;
+        if (channelLockscreenVisibility < -1 || channelLockscreenVisibility > 1) return -1;
+        return Math.min(notificationVisibility, channelLockscreenVisibility);
+    }
 
     /** Fail-closed lockscreen visibility classification matching Android Notification.VISIBILITY_* constants. */
     static LockPolicy lockPolicy(boolean deviceLocked, boolean showOnLockScreen, int visibility, boolean hasPublicVersion) {
@@ -49,15 +60,19 @@ final class NotificationsLogic {
 
     /** Irreversible random opaque handles + monotonically increasing per-update generations. */
     static final class HandleRegistry {
-        record ActiveSnapshot(String rawKey, String fingerprint) {}
+        record ActiveSnapshot(String rawKey, String fingerprint, List<?> actionTokens) {
+            ActiveSnapshot(String rawKey, String fingerprint) { this(rawKey, fingerprint, List.of()); }
+        }
         record Live(String handle, String rawKey, long generation) {}
         private static final class Entry {
             final String handle, rawKey;
             long generation;
             String fingerprint;
-            Entry(String handle, String rawKey, long generation, String fingerprint) {
+            List<?> actionTokens;
+            Entry(String handle, String rawKey, long generation, String fingerprint, List<?> actionTokens) {
                 this.handle = handle; this.rawKey = rawKey;
                 this.generation = generation; this.fingerprint = fingerprint;
+                this.actionTokens = actionTokens;
             }
         }
         private final SecureRandom rng = new SecureRandom();
@@ -66,14 +81,20 @@ final class NotificationsLogic {
         private long nextGeneration = 1;
 
         synchronized Live posted(String rawKey, String fingerprint) {
+            return posted(rawKey, fingerprint, List.of());
+        }
+
+        synchronized Live posted(String rawKey, String fingerprint, List<?> actionTokens) {
             String key = clean(rawKey), fp = clean(fingerprint);
+            List<?> tokens = copyTokens(actionTokens);
             Entry existing = byRawKey.get(key);
             if (existing != null) {
                 existing.generation = nextGeneration++;
                 existing.fingerprint = fp;
+                existing.actionTokens = tokens;
                 return new Live(existing.handle, existing.rawKey, existing.generation);
             }
-            Entry created = new Entry(newHandle(), key, nextGeneration++, fp);
+            Entry created = new Entry(newHandle(), key, nextGeneration++, fp, tokens);
             byRawKey.put(key, created);
             byHandle.put(created.handle, created);
             return new Live(created.handle, created.rawKey, created.generation);
@@ -100,18 +121,24 @@ final class NotificationsLogic {
             List<Live> result = new ArrayList<>(active.size());
             for (ActiveSnapshot snapshot : active) {
                 String key = clean(snapshot.rawKey()), fp = clean(snapshot.fingerprint());
+                List<?> tokens = copyTokens(snapshot.actionTokens());
                 Entry entry = byRawKey.get(key);
                 if (entry == null) {
-                    entry = new Entry(newHandle(), key, nextGeneration++, fp);
+                    entry = new Entry(newHandle(), key, nextGeneration++, fp, tokens);
                     byRawKey.put(key, entry);
                     byHandle.put(entry.handle, entry);
-                } else if (!entry.fingerprint.equals(fp)) {
+                } else if (!entry.fingerprint.equals(fp) || !Objects.equals(entry.actionTokens, tokens)) {
                     entry.generation = nextGeneration++;
                     entry.fingerprint = fp;
+                    entry.actionTokens = tokens;
                 }
                 result.add(new Live(entry.handle, entry.rawKey, entry.generation));
             }
             return result;
+        }
+
+        private static List<?> copyTokens(List<?> tokens) {
+            return tokens == null || tokens.isEmpty() ? List.of() : Collections.unmodifiableList(new ArrayList<>(tokens));
         }
 
         synchronized Live lookupByHandle(String handle) {

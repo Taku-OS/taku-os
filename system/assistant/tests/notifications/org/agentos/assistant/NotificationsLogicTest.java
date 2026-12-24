@@ -91,14 +91,36 @@ public final class NotificationsLogicTest {
         check(syncedSame.size() == 1 && syncedSame.get(0).handle().equals(live1.handle()) && syncedSame.get(0).generation() == 2, "Unchanged snapshot keeps generation");
         var syncedChanged = registry.syncActive(List.of(new NotificationsLogic.HandleRegistry.ActiveSnapshot(rawFrameworkKey, "fp-3")));
         check(syncedChanged.get(0).generation() == 3, "Changed fingerprint during active scan bumps generation");
+        // Action-token equality: distinct wrapper instances with value equality keep generation; swapped target bumps generation; null entries safe.
+        List<Object> tokens1 = new ArrayList<>(); tokens1.add(new String("pi-alice")); tokens1.add(null);
+        List<Object> tokens1Unparceled = new ArrayList<>(); tokens1Unparceled.add(new String("pi-alice")); tokens1Unparceled.add(null);
+        List<Object> tokensSwapped = new ArrayList<>(); tokensSwapped.add(new String("pi-bob")); tokensSwapped.add(null);
+        var postedWithTokens = registry.posted(rawFrameworkKey, "fp-tok", tokens1);
+        long tokGen = postedWithTokens.generation();
+        var syncedSameTokens = registry.syncActive(List.of(new NotificationsLogic.HandleRegistry.ActiveSnapshot(rawFrameworkKey, "fp-tok", tokens1Unparceled)));
+        check(syncedSameTokens.get(0).generation() == tokGen, "Fresh unparceled value-equal PendingIntent keeps generation stable");
+        var syncedSwappedTokens = registry.syncActive(List.of(new NotificationsLogic.HandleRegistry.ActiveSnapshot(rawFrameworkKey, "fp-tok", tokensSwapped)));
+        check(syncedSwappedTokens.get(0).generation() == tokGen + 1, "Swapped PendingIntent with identical title/fingerprint bumps generation");
         registry.removed(rawFrameworkKey);
         check(registry.lookupByHandle(live1.handle()) == null, "Removed notification invalidates old handle");
         var reposted = registry.posted(rawFrameworkKey, "fp-4");
-        check(!reposted.handle().equals(live1.handle()) && reposted.generation() == 4, "Re-posted notification mints fresh handle and higher generation");
+        check(!reposted.handle().equals(live1.handle()) && reposted.generation() == tokGen + 2, "Re-posted notification mints fresh handle and higher generation");
         registry.clear();
         check(registry.lookupByHandle(reposted.handle()) == null, "Disconnect clears registry");
 
-        // P0 #3: Fail-closed lockscreen VISIBILITY_PRIVATE / VISIBILITY_SECRET policy.
+        // P0 #3 & P2-2: Fail-closed lockscreen VISIBILITY_PRIVATE / VISIBILITY_SECRET + channel lockscreen overrides.
+        check(NotificationsLogic.effectiveVisibility(1, NotificationsLogic.VISIBILITY_NO_OVERRIDE) == 1, "No channel override keeps public");
+        check(NotificationsLogic.effectiveVisibility(0, NotificationsLogic.VISIBILITY_NO_OVERRIDE) == 0, "No channel override keeps private");
+        check(NotificationsLogic.effectiveVisibility(1, 0) == 0, "Channel private override tightens public");
+        check(NotificationsLogic.effectiveVisibility(1, -1) == -1, "Channel secret override tightens public");
+        check(NotificationsLogic.effectiveVisibility(0, 1) == 0, "Channel public never weakens private notification");
+        check(NotificationsLogic.effectiveVisibility(-1, 1) == -1, "Channel public never weakens secret notification");
+        check(NotificationsLogic.effectiveVisibility(1, 99) == -1, "Unknown channel visibility fails closed");
+        check(NotificationsLogic.effectiveVisibility(99, 1) == -1, "Unknown notification visibility fails closed");
+        check(NotificationsLogic.lockPolicy(false, true, NotificationsLogic.effectiveVisibility(1, -1), false) == NotificationsLogic.LockPolicy.UNLOCKED, "Unlocked ignores channel lockscreen override");
+        check(NotificationsLogic.lockPolicy(true, true, NotificationsLogic.effectiveVisibility(1, 0), false) == NotificationsLogic.LockPolicy.LOCKED_REDACTED, "Locked enforces channel private override without publicVersion");
+        check(NotificationsLogic.lockPolicy(true, true, NotificationsLogic.effectiveVisibility(1, 0), true) == NotificationsLogic.LockPolicy.LOCKED_PUBLIC_VERSION, "Locked enforces channel private override with publicVersion");
+        check(NotificationsLogic.lockPolicy(true, true, NotificationsLogic.effectiveVisibility(1, -1), true) == NotificationsLogic.LockPolicy.LOCKED_REDACTED, "Locked enforces channel secret override");
         check(NotificationsLogic.lockPolicy(false, true, 0, false) == NotificationsLogic.LockPolicy.UNLOCKED, "Unlocked private allowed");
         check(NotificationsLogic.lockPolicy(true, true, 1, false) == NotificationsLogic.LockPolicy.LOCKED_PUBLIC, "Locked public allowed");
         check(NotificationsLogic.lockPolicy(true, true, 0, true) == NotificationsLogic.LockPolicy.LOCKED_PUBLIC_VERSION, "Locked private uses publicVersion");

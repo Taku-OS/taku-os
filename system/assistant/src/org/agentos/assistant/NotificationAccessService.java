@@ -1,6 +1,7 @@
 package org.agentos.assistant;
 
 import android.app.Notification;
+import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.RemoteInput;
@@ -18,7 +19,7 @@ import java.util.List;
 
 /** Public SDK listener; exposes only irreversible opaque handles and update generations. */
 public final class NotificationAccessService extends NotificationListenerService {
-    record ActiveNotification(String handle, long generation, StatusBarNotification sbn) {}
+    record ActiveNotification(String handle, long generation, StatusBarNotification sbn, int channelLockscreenVisibility) {}
 
     private static final NotificationsLogic.HandleRegistry HANDLES = new NotificationsLogic.HandleRegistry();
     private static volatile NotificationAccessService connectedService;
@@ -31,7 +32,7 @@ public final class NotificationAccessService extends NotificationListenerService
     }
     @Override public void onNotificationPosted(StatusBarNotification sbn) {
         super.onNotificationPosted(sbn);
-        if (sbn != null) HANDLES.posted(sbn.getKey(), fingerprint(sbn));
+        if (sbn != null) HANDLES.posted(sbn.getKey(), fingerprint(sbn), actionIntents(sbn));
     }
     @Override public void onNotificationRemoved(StatusBarNotification sbn) {
         super.onNotificationRemoved(sbn);
@@ -69,13 +70,32 @@ public final class NotificationAccessService extends NotificationListenerService
         NotificationAccessService service = require(context);
         StatusBarNotification[] active = service.getActiveNotifications();
         if (active == null || connectedService != service) throw new IllegalStateException("NOTIFICATION_LISTENER_DISCONNECTED");
+        RankingMap rankingMap;
+        boolean rankingFailed = false;
+        try { rankingMap = service.getCurrentRanking(); }
+        catch (RuntimeException failClosed) { rankingMap = null; rankingFailed = true; }
         List<NotificationsLogic.HandleRegistry.Live> live = syncSnapshots(active);
         List<ActiveNotification> result = new ArrayList<>(active.length);
         for (int i = 0; i < active.length; i++) {
             NotificationsLogic.HandleRegistry.Live entry = live.get(i);
-            result.add(new ActiveNotification(entry.handle(), entry.generation(), active[i]));
+            int channelVisibility = rankingFailed
+                    ? Notification.VISIBILITY_SECRET
+                    : channelLockscreenVisibility(rankingMap, active[i].getKey());
+            result.add(new ActiveNotification(entry.handle(), entry.generation(), active[i], channelVisibility));
         }
         return result;
+    }
+
+    private static int channelLockscreenVisibility(RankingMap rankingMap, String rawKey) {
+        if (rankingMap == null || rawKey == null) return NotificationsLogic.VISIBILITY_NO_OVERRIDE;
+        try {
+            Ranking ranking = new Ranking();
+            if (!rankingMap.getRanking(rawKey, ranking)) return NotificationsLogic.VISIBILITY_NO_OVERRIDE;
+            NotificationChannel channel = ranking.getChannel();
+            return channel == null ? NotificationsLogic.VISIBILITY_NO_OVERRIDE : channel.getLockscreenVisibility();
+        } catch (RuntimeException failClosed) {
+            return Notification.VISIBILITY_SECRET;
+        }
     }
     static void dismiss(Context context, String rawKey) { require(context).cancelNotification(rawKey); }
     static void invoke(Context context, Notification.Action action, String reply) {
@@ -98,9 +118,19 @@ public final class NotificationAccessService extends NotificationListenerService
     private static List<NotificationsLogic.HandleRegistry.Live> syncSnapshots(StatusBarNotification[] active) {
         List<NotificationsLogic.HandleRegistry.ActiveSnapshot> snapshots = new ArrayList<>(active.length);
         for (StatusBarNotification sbn : active) {
-            snapshots.add(new NotificationsLogic.HandleRegistry.ActiveSnapshot(sbn.getKey(), fingerprint(sbn)));
+            snapshots.add(new NotificationsLogic.HandleRegistry.ActiveSnapshot(
+                    sbn.getKey(), fingerprint(sbn), actionIntents(sbn)));
         }
         return HANDLES.syncActive(snapshots);
+    }
+
+    /** Pin active action PendingIntents so PendingIntent.equals() detects swaps without unparcel identity churn. */
+    private static List<PendingIntent> actionIntents(StatusBarNotification sbn) {
+        Notification n = sbn.getNotification();
+        if (n == null || n.actions == null || n.actions.length == 0) return List.of();
+        List<PendingIntent> intents = new ArrayList<>(n.actions.length);
+        for (Notification.Action action : n.actions) intents.add(action == null ? null : action.actionIntent);
+        return intents;
     }
 
     /** Hash-only snapshot fingerprint for update detection; never stores notification text. */
@@ -134,7 +164,11 @@ public final class NotificationAccessService extends NotificationListenerService
                     for (Notification.Action action : n.actions) {
                         if (action == null) { feed(md, "null"); continue; }
                         feed(md, text(action.title));
-                        feed(md, Integer.toString(System.identityHashCode(action.actionIntent)));
+                        feed(md, Boolean.toString(action.actionIntent != null));
+                        if (action.actionIntent != null) {
+                            feed(md, action.actionIntent.getCreatorPackage());
+                            feed(md, Integer.toString(action.actionIntent.getCreatorUid()));
+                        }
                         feed(md, Boolean.toString(action.getExtras().containsKey("org.agentos.taku.AGENT_PROMPT")));
                         RemoteInput[] inputs = action.getRemoteInputs();
                         feed(md, Integer.toString(inputs == null ? 0 : inputs.length));
