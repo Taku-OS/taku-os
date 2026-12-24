@@ -400,6 +400,7 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
 
   override fun onResume() {
     super.onResume()
+    FeedRepository.get(this).onHomeResume()
     pool.host?.onHostResume(this, this)
     org.agentos.agent.home.onboarding.OnboardingRepository.get(this).setForeground(true)
     // Invalidation is only a hint; a resume reads the revision again.

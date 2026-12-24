@@ -166,6 +166,33 @@ taku_call "$M" invitationSource '{"packageName":""}'
 
 For a card, use the stable `decisionId` and current `decisionRevision` from `conflicts`. The interval includes `overlapMinutes` and a validity deadline `expiresAt`. The original four-field check still works. Revalidate before display and again before action. On reconnect reconcile the full snapshot. Observe `content://org.agentos.memory/invitation-decisions` for changes. Read `invitationChanges` with the last returned `cursor` in `after` (initially 0) and continue while `hasMore`. A negative cursor is invalid. Each page contains up to 100 latest transitions, one per decision. Hide `pending`, `cancelled`, `withdrawn` and `expired` entries. An identical repost can restore `active` at the same decision revision after a temporary `pending` state. Follow the cursor and update the same card by decision ID. After process restart, prior active handles are withdrawn. Inactive transition metadata is pruned after one day.
 
+**Schedule conflicts on Home** is a separate opt-in for notification decisions. Check `status.invitationCards` and change it with `configure` only at the user's request. Home reads one live card per invitation revision. A compatible Home must hold `org.agentos.memory.READ_INVITATION_FEED`. Enabling applies to new notification versions. Disabling hides current cards and revokes their actions. An ordinary reminder already claimed for the same version prevents a second card. The conflict can still appear in `invitationStatus`. Do not publish duplicates. The trusted `invitationHome` snapshot returns `cards` and opaque `retained` IDs for placement and dismissal. A retained ID alone never authorizes display. Observe `content://org.agentos.memory.open-access/invitation-home` to refresh. Cards show the times on Home. The invitation text, saved quote and draft stay out of the card.
+
+To explain missing reminders, read `invitationStatus.home`. Its `enabled` field reflects the switch and `supported` reflects the installed Home provider. The same check supplies the hint under the switch in Settings. Read `state` again after a change.
+
+| State | Meaning and next step |
+| --- | --- |
+| `disabled` | The user has not enabled Home cards. |
+| `home_update_required` | The installed Home lacks live invitation support. Update Home with Memory. |
+| `notification_access_required` | The user can grant notification access to Memory in Android settings. |
+| `source_required` | Choose one notification app with the user's consent. |
+| `source_unavailable` | The chosen app is disabled or missing. Enable it or choose a different app. |
+| `plan_required` | No shared, unexpired plan with a confirmed interval is available. Confirm a plan with the user. |
+| `ready` | Setup is complete for new posts. This says nothing about model availability, quota or whether a card was displayed. |
+
+```bash
+taku_call "$M" status '{}'
+taku_call "$M" configure '{"invitationCards":true}'
+taku_call "$M" invitationHome '{}'
+taku_call "$M" invitationAction '{"decisionId":"d-ID","decisionRevision":1,"action":"detail"}'
+taku_call "$M" invitationAction '{"decisionId":"d-ID","decisionRevision":1,"action":"draft"}'
+taku_call "$M" invitationAction '{"decisionId":"d-ID","decisionRevision":1,"action":"correct","text":"Review from 19:00 to 19:30","schedule":{"start":"2026-12-25T19:00","end":"2026-12-25T19:30","zone":"America/Los_Angeles"}}'
+taku_call "$M" invitationAction '{"decisionId":"d-ID","decisionRevision":1,"action":"ignore"}'
+taku_call "$M" configure '{"invitationCards":false}'
+```
+
+These are independent examples. Use the latest handle for each action. Each `invitationHome` snapshot has a `revision`. For each card, `ui.state.decisions[0]` contains one decision ID and revision for opening the group. Check `decisionCount` for the total and compare the opaque `groupRevision` across reads to detect changes to any citation. Use `invitationAction` with `action` set to `detail` to read the complete list in `matches`. To require the same group on a subsequent action, pass `expectedMatches` as an array of `decisionId/decisionRevision` strings in that order. A mismatch returns `unavailable`. Discard cached actions if a citation changes. Read `invitationHome` again after permission changes or a Memory restart. Only a trusted caller can use `invitationAction`. A `current` detail supplies the authorized `memory`, `source` package, `conflict` and `invitation` interval. An invitation is not a confirmed commitment. Use `matches` to inspect all overlapping plans and `overlapMinutes` for their union. For a correction use the selected match’s exact decision ID and revision. Ignoring applies to this whole invitation version. A `current` draft is editable text for the user. This operation cannot send a reply. Ignore only on request. It returns `ignored` for this revision and leaves the plan intact. Correct only after the user confirms the exact text, local times and zone. A correction returns `corrected` with the new memory receipt or `unchanged` for identical values. The target and grant come from the current decision. Invalid or ambiguous times fail. Refresh after a correction. If disabled, ignored, expired, withdrawn or stale, the action returns `unavailable`. Discard any cached quote or draft. Ordinary app grants cannot access these operations and return `PERMISSION_DENIED`. The detail and draft activities require the signed Home permission. Use `invitationAction` for trusted command-line reads and writes.
+
 The trusted live adapters use `invitationOpen`, `invitationUpdate` and `invitationClose` on the signature-protected Memory provider. These require the session owner's live Binder, which the CLI cannot supply. Do not infer consent from a notification grant. Live Mode and Skydive are interface-only in this release. No raw transcript, screen capture or voice stream is available through these operations.
 
 #### Saving a specific memory

@@ -1,6 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.agentos.memory" android:versionCode="22" android:versionName="0.18.0">
  <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36"/>
  <permission android:name="org.agentos.memory.ACCESS_MEMORY" android:protectionLevel="signature"/>
+ <permission android:name="org.agentos.memory.READ_INVITATION_FEED" android:protectionLevel="signature"/>
+ <uses-permission android:name="org.agentos.memory.READ_INVITATION_FEED"/>
  <uses-permission android:name="org.agentos.memory.ACCESS_MEMORY"/>
  <uses-permission android:name="org.agentos.assistant.permission.USE_AI"/>
  <uses-permission android:name="android.permission.DUMP"/>
@@ -10,10 +12,20 @@
  <queries><package android:name="org.agentos.agent"/><provider android:authorities="org.agentos.assistant.memory-gateway;org.agentos.assistant.event-sources;org.agentos.assistant.permissions;org.agentos.ai;org.agentos.agent.home-feed"/><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent></queries>
  <application android:label="@string/app_name" android:localeConfig="@xml/locales_config" android:icon="@drawable/taku_brand_mark" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:largeHeap="true" android:usesCleartextTraffic="false">
   <activity android:name=".MemoryActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
+  <!-- Home opens a new task. Back must return there even when Memory Settings is already open. -->
+  <activity android:name=".ConflictActivity" android:exported="true" android:permission="org.agentos.memory.READ_INVITATION_FEED" android:taskAffinity=""
+    android:excludeFromRecents="true" android:windowSoftInputMode="adjustResize">
+   <intent-filter>
+    <action android:name="android.intent.action.VIEW"/>
+    <category android:name="android.intent.category.DEFAULT"/>
+    <data android:scheme="taku-memory" android:host="conflict"/>
+   </intent-filter>
+  </activity>
   <service android:name=".ObservationService" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:exported="true"><intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter><meta-data android:name="android.accessibilityservice" android:resource="@xml/observation"/></service>
   <service android:name=".NotificationTap" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE" android:exported="true"><intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter></service>
   <service android:name=".MemoryMaintenance" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true"/>
   <service android:name=".AnalysisJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true"/>
+  <receiver android:name=".InvitationFeedReceiver" android:exported="true" android:permission="org.agentos.memory.READ_INVITATION_FEED"/>
   <receiver android:name=".NudgeAction" android:exported="false"/>
   <provider android:name=".MemoryOpenAccessProvider" android:authorities="org.agentos.memory.open-access" android:exported="true"/>
   <provider android:name=".MemoryProvider" android:authorities="org.agentos.memory" android:exported="true" android:permission="org.agentos.memory.ACCESS_MEMORY"/>

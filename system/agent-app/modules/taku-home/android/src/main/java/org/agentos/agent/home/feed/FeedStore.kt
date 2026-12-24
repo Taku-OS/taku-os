@@ -92,13 +92,20 @@ internal class FeedStore(context: Context) : SQLiteOpenHelper(
         else -> throw IllegalArgumentException("invalid migration history marker")
       }
       val preferences = FeedPreferences.parse(JSONObject(requiredMeta(db, "preferences")))
+      // The earlier conflict publisher persisted time ranges. Retire only its own
+      // records, including pinned ones, before any restored card can be displayed.
+      val legacyInvites = mutableListOf<String>()
       db.rawQuery("SELECT id, json FROM published_cards ORDER BY ordinal", null).use { cursor ->
         while (cursor.moveToNext()) {
           val card = FeedCard.parse(JSONObject(cursor.getString(1)), forcedSource = "agent")
           require(card.id == cursor.getString(0)) { "stored card identity mismatch" }
-          published[card.id] = card
+          if (card.id.startsWith(MemoryFeed.PREFIX) &&
+              card.json.optJSONObject("source")?.optString("package") == MemoryFeed.PACKAGE) {
+            legacyInvites.add(card.id)
+          } else published[card.id] = card
         }
       }
+      for (id in legacyInvites) db.delete("published_cards", "id = ?", arrayOf(id))
       return preferences
     } catch (e: FeedException) {
       if (e.code == "STATE_WRITE_FAILED") throw e
