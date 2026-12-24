@@ -138,6 +138,14 @@ for (const code of ['RUNTIME_NOT_INSTALLED', 'RUNTIME_NOT_FOUND', 'RUNTIME_UNAVA
     assert.equal(reconcileOptimisticSubmission(retried, closed, 300 + FIRST_RESPONSE_TIMEOUT_MS), retried);
   });
 
+  test(`${code}: the receipt alone restores the failure of a request reopened after its card was closed`, () => {
+    const reopened = {...begin(), state: 'sending'};
+    const receipt = {taskId: 'first', taskFailure: {messageCode: code, message: 'Cannot start.'}};
+    const retried = reconcileOptimisticSubmission(acceptOptimisticReceipt(reopened, receipt), session(), 200);
+    assert.deepEqual([retried.state, retried.nonDeliverable, retried.errorCode, retried.error], ['failed', true, code, 'Cannot start.']);
+    assert.equal(reconcileOptimisticSubmission(retried, session(), 200 + FIRST_RESPONSE_TIMEOUT_MS), retried);
+  });
+
   test(`${code}: only this request's own task that never started makes it undeliverable`, () => {
     const request = {...begin(), state: 'accepted', taskId: 'first'};
     assert.equal(reconcileOptimisticSubmission({...request, taskId: 'other'}, startFailure(), 200).state, 'accepted');
@@ -146,6 +154,12 @@ for (const code of ['RUNTIME_NOT_INSTALLED', 'RUNTIME_NOT_FOUND', 'RUNTIME_UNAVA
     assert.equal(started.nonDeliverable, undefined);
   });
 }
+
+test('a receipt with any other failure leaves the outcome to the native records', () => {
+  const receipt = {taskId: 'first', taskFailure: {messageCode: 'BACKGROUND_FAILED', message: 'Failed.'}};
+  const request = reconcileOptimisticSubmission(acceptOptimisticReceipt(begin(), receipt), session(), 200);
+  assert.deepEqual([request.state, request.nonDeliverable, request.startFailure], ['accepted', undefined, undefined]);
+});
 
 test('completed empty native output cannot leave a spinner', () => {
   const view = session([turn([user()], 'completed')]);
