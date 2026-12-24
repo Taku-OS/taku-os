@@ -19,7 +19,7 @@ import java.util.stream.Stream;
 import org.agentos.ai.NotebookSocialSource;
 
 final class NotebookCatalog {
-    private static final int VERSION = 7;
+    private static final int VERSION = 8;
     private static final int FILING_EXAMPLES_PER_LIST = 2;
     private static final List<String> AUTOMATIC_SOURCE_PACKAGES = Arrays.stream(NotebookSocialSource.values())
             .flatMap(source -> source.packages().stream()).sorted().toList();
@@ -31,7 +31,7 @@ final class NotebookCatalog {
             SELECT e.id,e.title,l.name,e.source_package,e.source_label,e.source_url,
                    e.captured_at,e.sha256,e.mime_type,e.size_bytes,e.summary,e.list_id,
                    e.description,e.saved_at,e.title_edited,e.list_edited,
-                   e.source_resolution,e.source_attempts,e.source_zone,e.filing_pending,e.source_evidence,e.kind
+                   e.source_resolution,e.source_attempts,e.source_zone,e.filing_pending,e.source_evidence,e.kind,e.revision
             FROM entries e JOIN lists l ON l.id=e.list_id
             """;
     private static final String LIST_COLUMNS = """
@@ -66,6 +66,26 @@ final class NotebookCatalog {
         }
     }
 
+    void requireOriginals(File directory) throws IOException {
+        byte[] buffer = new byte[64 * 1024];
+        try (Cursor rows = database.rawQuery(
+                "SELECT id,size_bytes,sha256 FROM entries WHERE mime_type LIKE 'image/%' OR kind='screenshot'", null)) {
+            while (rows.moveToNext()) {
+                String id = rows.getString(0);
+                long bytes = rows.getLong(1);
+                if (!NotebookStore.validId(id)) throw new IOException("NOTEBOOK_INVALID_IMAGE_ID");
+                File original = new File(new File(directory, id), "original");
+                if (!original.isFile() || bytes <= 0 || original.length() != bytes
+                        || !NotebookStore.matchesDigest(original, rows.getString(2), buffer)) {
+                    // Only this unpublished copy may be discarded. A retry otherwise
+                    // reuses a corrupt file when the repaired source has the same size.
+                    if (original.isFile()) java.nio.file.Files.delete(original.toPath());
+                    throw new IOException("NOTEBOOK_ORIGINAL_INCOMPLETE");
+                }
+            }
+        }
+    }
+
     private void initialize(Importer importer) throws IOException {
         int version = database.getVersion();
         if (version == VERSION) return;
@@ -80,6 +100,16 @@ final class NotebookCatalog {
                 database.execSQL("ALTER TABLE entries ADD COLUMN source_evidence TEXT NOT NULL DEFAULT ''");
             }
             if (version < 7) database.execSQL("ALTER TABLE entries ADD COLUMN kind TEXT NOT NULL DEFAULT 'screenshot'");
+            if (version < 8) {
+                database.execSQL("ALTER TABLE entries ADD COLUMN revision INTEGER NOT NULL DEFAULT 1");
+                // Cover edits through the original catalog too. Moving between lists leaves content intact.
+                database.execSQL("""
+                        CREATE TRIGGER note_revision AFTER UPDATE OF title,summary,source_url,description ON entries
+                        WHEN OLD.kind='knowledge' AND (NEW.title IS NOT OLD.title OR NEW.summary IS NOT OLD.summary
+                            OR NEW.source_url IS NOT OLD.source_url OR NEW.description IS NOT OLD.description)
+                        BEGIN UPDATE entries SET revision=OLD.revision+1 WHERE id=OLD.id; END
+                        """);
+            }
             if (version == 0) importer.importEntries(this);
             if (version < 4) initializeSourceLookups();
             if (version < 5) migrateDefaultLists();
@@ -263,7 +293,7 @@ final class NotebookCatalog {
                 row.getString(7), row.getString(8), row.getLong(9), row.getString(10),
                 row.getString(11), row.getString(12), row.getLong(13),
                 row.getInt(14) != 0, row.getInt(15) != 0,
-                row.getString(16), row.getInt(17), row.getString(18), row.getInt(19) != 0, row.getString(20), row.getString(21));
+                row.getString(16), row.getInt(17), row.getString(18), row.getInt(19) != 0, row.getString(20), row.getString(21), row.getInt(22));
     }
 
     void insertEntry(NotebookStore.Entry entry) {

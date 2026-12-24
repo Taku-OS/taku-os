@@ -32,14 +32,16 @@ final class NotebookBridge {
 
     static JSONObject provider(int user, String method, JSONObject args) throws Exception {
         requireCurrentUser(user);
+        boolean library = method.equals("librarySearch") || method.equals("libraryWrite");
+        String authority = library ? "content://org.agentos.memory.open-access" : "content://org.agentos.notebook";
         String output = TaskBroker.command("/system/bin/timeout", "10", "/system/bin/content", "call",
-                "--user", Integer.toString(user), "--uri", "content://org.agentos.notebook",
+                "--user", Integer.toString(user), "--uri", authority,
                 "--method", method, "--arg", args.toString()).trim();
         requireCurrentUser(user);
         String prefix = "Result: Bundle[{result=";
         if (!output.startsWith(prefix) || !output.endsWith("}]")) throw new IOException("NOTEBOOK_UNAVAILABLE");
         JSONObject response = new JSONObject(output.substring(prefix.length(), output.length() - 2));
-        if (!response.optBoolean("ok")) throw new IOException(response.optString("error", "NOTEBOOK_UNAVAILABLE"));
+        if (!response.optBoolean("ok")) throw new IOException(response.optString(library ? "message" : "error", "NOTEBOOK_UNAVAILABLE"));
         return response.getJSONObject("result");
     }
 

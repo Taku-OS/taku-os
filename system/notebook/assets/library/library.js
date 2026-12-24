@@ -35,6 +35,19 @@ let sheetReturn;
 let scrollTimer;
 let statusTimer;
 let settingsModel = null;
+let libraryLanguage = globalThis.navigator?.language || 'en';
+const local = (en, zh) => libraryLanguage.startsWith('zh') ? zh : en;
+const listLabel = list => {
+  const defaults = {
+    'inbox': ['Temporary', '待整理'], 'places-to-go': ['Places to Go', '想去的地方'],
+    restaurants: ['Restaurant', '餐厅'], 'open-source': ['Open Source', '开源项目'],
+    wishlist: ['Wish List', '心愿清单'], 'watch-later': ['Watch Later', '稍后观看'],
+    'photo-studies': ['Photo Studies', '摄影参考'], 'weekend-recipes': ['Weekend Recipes', '周末食谱'],
+    'design-notes': ['Design Notes', '设计灵感'],
+  };
+  const pair = defaults[list.id];
+  return pair && pair[0] === list.name ? local(...pair) : list.name;
+};
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c =>
   ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
@@ -48,13 +61,13 @@ const asset = (entry, size) => `image/${size}/${entry.id}`;
 const image = (entry, size, alt = '') => entry.hasImage === false ? icon('saved-line') :
   `<img src="${asset(entry, size)}" alt="${esc(alt)}" ${size === 'thumb' ? 'loading="lazy"' : ''}>`;
 const count = (n, unit) => `${n} ${unit}${n === 1 ? '' : 's'}`;
-const date = time => new Date(time).toLocaleDateString('en-US', {month: 'short', day: 'numeric'});
+const date = time => new Date(time).toLocaleDateString(local('en-US', 'zh-CN'), {month: 'short', day: 'numeric'});
 const kind = 'Screenshot';
 const sourceByline = entry => entry.sourceHandle ? `${entry.source} · @${entry.sourceHandle}` : entry.source;
 const sourceLine = entry => {
-  const type = entry.hasImage === false ? 'Note' : kind;
+  const type = entry.hasImage === false ? local('Note', '文字笔记') : local(kind, '截图');
   const source = sourceByline(entry);
-  return !source || source === type ? type : `${source} · ${type}`;
+  return !source || source === type || (entry.hasImage === false && source === 'Note') ? type : `${source} · ${type}`;
 };
 const flow = (title, markup, action = '', footer = '') => {
   const heading = title ? `<h1>${esc(title)}</h1>` : '<span></span>';
@@ -82,16 +95,16 @@ function folder(list) {
   const [front, rear] = list.entries;
   const papers = (rear ? paper(rear, 'rear') : '') + (front ? paper(front, 'front') : '');
   return button(`${papers}<span class="pocket"></span>
-    ${icon(folderIcons.get(list.id) || 'folder')}<strong>${esc(list.name)}</strong>
+    ${icon(folderIcons.get(list.id) || 'folder')}<strong>${esc(listLabel(list))}</strong>
     <span class="folder-count" aria-label="${count(list.entries.length, 'save')}">${list.entries.length}</span>`,
   'folder', list.id, 'folder');
 }
 
 function home() {
-  return `<header class="bar">${iconButton('open-search', '', 'search', 'Search Notebook')}<h1>Taku Notebook</h1>
+  return `<header class="bar">${iconButton('close-library', '', 'arrow-left', local('Back', '返回'))}<h1>${local('Collections', '收藏夹')}</h1>
     ${iconButton('settings', '', 'settings', settingText('Settings', '设置'))}</header>
-  <main id="flow" aria-label="Notebook">
-    <header class="section-header"><h2>Lists</h2>${button(icon('plus', 14) + 'Add list', 'edit-list', '', 'button compact')}</header>
+  <main id="flow" aria-label="${local('Collections', '收藏夹')}">
+    <header class="section-header">${button(icon('search', 14) + local('Search', '搜索'), 'open-search', '', 'button compact')}${button(icon('plus', 14) + local('Add list', '新建收藏夹'), 'edit-list', '', 'button compact')}</header>
     <div class="folders">${[...groups.values()].map(folder).join('')}</div>
   </main>`;
 }
@@ -121,7 +134,7 @@ function folderPage() {
   const list = groups.get(page.value);
   if (!list) return missing();
   const [first] = list.entries;
-  const heading = `<div class="page-title"><h1>${esc(list.name)}</h1>
+  const heading = `<div class="page-title"><h1>${esc(listLabel(list))}</h1>
     ${first ? `<p>${count(list.entries.length, 'save')} · Updated ${date(first.savedAt)}</p>` : ''}
     ${list.rule ? `<p class="user-text">${esc(list.rule)}</p>` : ''}</div>`;
   const hasHero = first && first.hasImage !== false && !selected;
@@ -133,7 +146,7 @@ function folderPage() {
 }
 
 const item = () => entriesById.get(page.value);
-const missing = () => flow('Notebook', empty('Item unavailable', 'It may have been removed.', button('Back to Notebook', 'home', '', 'button')));
+const missing = () => flow(local('Saved', '收藏'), empty('Item unavailable', 'It may have been removed.', button(local('Back to collections', '返回收藏夹'), 'home', '', 'button')));
 
 function sourceResolutionHint(entry) {
   const platform = entry.automaticSource;
@@ -143,14 +156,14 @@ function sourceResolutionHint(entry) {
 }
 
 function sourceDetails(entry) {
-  let title = 'Source link';
+  let title = local('Source link', '来源链接');
   let hint = entry.sourceUrl;
   let action = '';
-  const addLink = button('Add link', 'attach-source', entry.id, 'button compact');
+  const addLink = button(local('Add link', '添加链接'), 'attach-source', entry.id, 'button compact');
   if (entry.sourceUrl) {
     action = iconButton('copy-source', entry.id, 'copy', 'Copy source link');
   } else if (entry.hasImage === false) {
-    title = 'No source link';
+    title = local('No source link', '未添加来源链接');
     action = addLink;
   } else if (entry.automaticSource) {
     hint = sourceResolutionHint(entry);
@@ -169,18 +182,18 @@ function detail() {
   const entry = item();
   if (!entry) return missing();
   const list = entry.filingPending ? `<p role="status">Organizing…</p>`
-    : button(`${icon('folder', 14)}<span>${esc(entry.category)}</span>`, 'folder', entry.listId, 'button compact');
+    : button(`${icon('folder', 14)}<span>${esc(listLabel({id: entry.listId, name: entry.category}))}</span>`, 'folder', entry.listId, 'button compact');
   const capture = entry.hasImage === false ? ''
     : `<button type="button" class="photo capture" data-action="frame" data-value="${esc(entry.id)}" aria-label="View captured frame">${image(entry, 'cover')}</button>`;
   const footer = entry.sourceUrl
-    ? button('View source' + icon('arrow-top-right'), 'open-source', entry.id, 'button primary comfortable')
+    ? button(local('View source', '查看来源') + icon('arrow-top-right'), 'open-source', entry.id, 'button primary comfortable')
     : entry.hasImage === false ? '' : button('View captured frame', 'frame', entry.id, 'button primary comfortable');
   const block = (title, text) => text
     ? `<section class="block"><h2>${title}</h2><p class="user-text">${esc(text)}</p></section>` : '';
   return flow('', `<div class="page-title">${list}<h1>${esc(entry.title)}</h1>
-      <p>${esc(sourceLine(entry))} · Saved ${date(entry.savedAt)}</p></div>
+      <p>${esc(sourceLine(entry))} · ${local("Saved", "保存于")} ${date(entry.savedAt)}</p></div>
     <div id="media">${capture}</div>
-    ${block('Summary', entry.summary)}${block('Your description', entry.description)}${sourceDetails(entry)}`,
+    ${block(local('Summary', entry.hasImage === false ? '笔记正文' : '摘要'), entry.summary)}${block(local('Your description', '备注'), entry.description)}${sourceDetails(entry)}`,
   iconButton('entry-options', entry.id, 'more', 'Manage'), footer);
 }
 
@@ -256,7 +269,7 @@ const menuSheet = (title, items) =>
   showSheet(title, `<div class="sheet-body menu">${items.join('')}</div>${cancelButton}`);
 
 const settingText = (english, chinese) =>
-  (settingsModel?.language || navigator.language).startsWith('zh') ? chinese : english;
+  (settingsModel?.language || libraryLanguage).startsWith('zh') ? chinese : english;
 const accessStatus = allowed => allowed ? settingText('Allowed', '已允许') : settingText('Not allowed', '未允许');
 const settingRow = (title, value, action, setting = '') => button(`<span class="row-text">${esc(title)}</span>`
   + `<span class="value">${esc(value)}</span>${icon('chevron-right')}`, action, setting, 'row');
@@ -286,8 +299,8 @@ function settingsContent() {
         'change-setting', 'open-reminder-android-settings');
     const serviceIssue = /^[A-Z_]+$/.test(state.arrivalHostStatus);
     // The one explanation kept: it says what the location is used for where the user grants it.
-    return `<p>${esc(t('Notebook uses your location to bring up relevant saves when you arrive somewhere.',
-      'Notebook 会使用你的位置，在你到达相关地点时提醒你查看以前的收藏。'))}</p>`
+    return `<p>${esc(t('Taku Memory uses your location to bring up relevant saves when you arrive somewhere.',
+      'Taku 记忆会使用你的位置，在你到达相关地点时提醒你查看以前的收藏。'))}</p>`
       + settingSection(t('Android settings', 'Android 设置'), permissions)
       + (serviceIssue ? `<p role="status">${esc(t('Taku Arrival is unavailable. Reminders will resume when it is available.',
         'Taku 到达服务暂不可用，恢复后会继续提醒。'))}</p>` : '');
@@ -419,8 +432,8 @@ function moveEntries(id) {
 function deleteEntries(id) {
   const ids = targetIds(id);
   if (!ids.length) return;
-  const text = id ? `“${esc(entriesById.get(id)?.title)}” will be removed from Notebook.`
-    : `${count(ids.length, 'saved item')} will be removed from Notebook.`;
+  const text = id ? `“${esc(entriesById.get(id)?.title)}” will be removed from Saved.`
+    : `${count(ids.length, 'saved item')} will be removed from Saved.`;
   showSheet(ids.length === 1 ? 'Delete saved item?' : 'Delete saved items?', mutationForm('batchEntries', hidden('operation', 'delete')
     + batchIds(ids) + `<p>${text}</p>`, 'Delete', {destructive: true}), 'dialog');
 }
@@ -516,7 +529,7 @@ function render() {
   if (!loaded) return;
   const request = ++poseRequest;
   const position = page.scroll || 0;
-  const body = error ? flow('Notebook', empty(error)) : pages[page.name]();
+  const body = error ? flow(local('Saved', '收藏'), empty(error)) : pages[page.name]();
   screen.innerHTML = body + (selected ? selectionBar() : '');
   updateSelectionBar();
   const main = screen.querySelector('#flow');
@@ -582,6 +595,7 @@ window.notebook = {
         history = saved.history.filter(visit => Object.hasOwn(pages, visit.name));
       }
     }
+    libraryLanguage = model.language || libraryLanguage;
     error = model.error || '';
     entries = model.entries.sort((a, b) => b.savedAt - a.savedAt || a.id.localeCompare(b.id));
     entriesById = new Map(entries.map(entry => [entry.id, entry]));
@@ -718,7 +732,8 @@ document.addEventListener('click', event => {
     return;
   }
   switch (action) {
-    case 'back': back(); break;
+    case 'close-library': Notebook.closeLibrary(); break;
+    case 'back': if (!back()) Notebook.closeLibrary(); break;
     case 'open-search':
       navigate('search');
       document.querySelector('#find input').focus();

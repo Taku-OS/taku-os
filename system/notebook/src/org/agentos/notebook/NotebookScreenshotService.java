@@ -40,7 +40,7 @@ public final class NotebookScreenshotService extends AccessibilityService {
             new NotebookScreenshotOverlay.Action("send", "Send to…"),
             new NotebookScreenshotOverlay.Action("edit", "Edit"));
     private static final List<NotebookScreenshotOverlay.Action> SAVED_ACTIONS = List.of(
-            new NotebookScreenshotOverlay.Action("go_to_notebook", "Go to Notebook"),
+            new NotebookScreenshotOverlay.Action("go_to_notebook", "View saved item"),
             new NotebookScreenshotOverlay.Action("change_list", "Change List"),
             new NotebookScreenshotOverlay.Action("add_note", "Add note"));
     private static final List<String> ACTION_IDS = ACTIONS.stream().map(NotebookScreenshotOverlay.Action::id).toList();

@@ -108,7 +108,7 @@ public final class NotebookLibraryActivity extends Activity {
     private String insets = "{}";
     private int refreshVersion;
 
-    static Intent detailIntent(Context context, String id) {
+    public static Intent detailIntent(Context context, String id) {
         return libraryIntent(context).putExtra(EXTRA_ENTRY_ID, id);
     }
 
@@ -116,7 +116,7 @@ public final class NotebookLibraryActivity extends Activity {
         return detailIntent(context, entryId).putExtra(EXTRA_SAVED_ACTION, action);
     }
 
-    static Intent settingsIntent(Context context) {
+    public static Intent settingsIntent(Context context) {
         return libraryIntent(context).putExtra(EXTRA_SETTINGS, true);
     }
 
@@ -402,7 +402,7 @@ public final class NotebookLibraryActivity extends Activity {
             }
             JSONArray folders = new JSONArray();
             for (NotebookStore.SavedList list : lists) folders.put(list.toJson());
-            return new JSONObject().put("entries", items).put("lists", folders).put("error", error).toString();
+            return new JSONObject().put("language", chineseLocale() ? "zh" : "en").put("entries", items).put("lists", folders).put("error", error).toString();
         } catch (JSONException impossible) {
             throw new AssertionError(impossible);
         }
@@ -581,6 +581,10 @@ public final class NotebookLibraryActivity extends Activity {
     }
 
     private final class Commands {
+        @JavascriptInterface public void closeLibrary() {
+            runOnUiThread(NotebookLibraryActivity.this::finish);
+        }
+
         @JavascriptInterface public void ready() {
             runOnUiThread(() -> {
                 if (isDestroyed()) return;

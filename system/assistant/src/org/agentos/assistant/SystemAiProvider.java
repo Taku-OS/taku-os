@@ -73,6 +73,8 @@ public final class SystemAiProvider extends ContentProvider {
     if(!consumer.equals("memory")&&!consumer.equals("ime")&&!AppPermissionProvider.isAllowedLocal(getContext(),uid,AppPermissionCatalog.SCOPE_TAKU_CONTROL))
      throw new SecurityException("PERMISSION_DENIED");
    }
+   // The unified app keeps the existing per-purpose Notebook model and AI setting.
+   if("memory".equals(consumer) && "image".equals(source.optString("role")))consumer=NOTEBOOK;
    JSONObject request=new JSONObject().put("op","systemAi").put("action",action).put("consumer",consumer);
    for(String key:new String[]{"role","model","prompt","image"})if(source.has(key))request.put(key,source.get(key));
    if(action.equals("configure"))request.put("patch",source.getJSONObject("patch"));
@@ -99,8 +101,8 @@ public final class SystemAiProvider extends ContentProvider {
   AppPermissionProvider.enforceLocal(getContext(), uid, AppPermissionCatalog.SCOPE_TAKU_CONTROL);
   PackageManager packages = getContext().getPackageManager();
   String[] names = packages.getPackagesForUid(uid);
-  if (names == null || names.length != 1 || !NOTEBOOK.equals(names[0])
-          || !AppPermissionCatalog.isPlatformSigned(packages, NOTEBOOK)) {
+  if (names == null || names.length != 1 || !Set.of(NOTEBOOK,"org.agentos.memory").contains(names[0])
+          || !AppPermissionCatalog.isPlatformSigned(packages, names[0])) {
    throw new SecurityException("Notebook AI requires the platform-signed Notebook caller");
   }
  }

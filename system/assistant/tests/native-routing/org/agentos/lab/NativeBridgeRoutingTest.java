@@ -84,6 +84,12 @@ public final class NativeBridgeRoutingTest {
         check(!server.replies.get(id++).optBoolean("success"),"no save in read-only mode");
         NativeBridge.setPhonePermission(thread,"full");
 
+        NativeBridge.request(server,call(id,thread,turn,"memory_remember",quote));
+        awaitReply(server,id);
+        JSONObject direct=new JSONObject(server.replies.get(id++).getString("text"));
+        check(direct.getBoolean("allowUse") && direct.getString("quote").equals("安静的餐厅")
+                && NativeBridge.state(thread).getJSONArray("requests").length()==0,"full mode binds the user quote directly");
+        NativeBridge.setPhonePermission(thread,"ask");
         var verifier=NativeBridge.uiVoucherVerifier;
         try {
             NativeBridge.uiVoucherVerifier=(key,t,v,decision,proof)->t.equals(thread)&&v.equals(turn)&&proof.equals(decision);
@@ -648,19 +654,19 @@ public final class NativeBridgeRoutingTest {
         NativeBridge.setPhonePermission(thread, "readOnly");
         int request = 820;
         int before = PhoneNativeTools.executions.get();
-        for (String tool : new String[]{"notebook_recall", "notebook_read_video", "notebook_query", "notebook_lists"}) {
+        for (String tool : new String[]{"notebook_recall", "notebook_read_video", "notebook_query", "notebook_lists", "library_search"}) {
             int id = request++;
             NativeBridge.request(server, call(id, thread, turn, "taku_phone__" + tool, new JSONObject()));
             awaitReply(server, id);
             check(server.replies.get(id).getBoolean("success"), tool + " can read without approval");
         }
-        for (String tool : new String[]{"notebook_open", "notebook_save_note", "notebook_create_list", "notebook_edit_list", "notebook_edit", "notebook_batch"}) {
+        for (String tool : new String[]{"library_write", "notebook_open", "notebook_save_note", "notebook_create_list", "notebook_edit_list", "notebook_edit", "notebook_batch"}) {
             int id = request++;
             NativeBridge.request(server, call(id, thread, turn, "taku_phone." + tool, new JSONObject()));
             check(!server.replies.get(id).getBoolean("success"), tool + " is blocked in read-only conversations");
         }
         awaitCleanup();
-        check(PhoneNativeTools.executions.get() == before + 4, "Only Notebook reads reached the runtime");
+        check(PhoneNativeTools.executions.get() == before + 5, "Only library reads reached the runtime");
         for (String permission : new String[]{"ask", "full"}) {
             NativeBridge.setPhonePermission(thread, permission);
             for (JSONObject invalid : new JSONObject[]{new JSONObject().put("title", "  "),
@@ -679,6 +685,17 @@ public final class NativeBridgeRoutingTest {
             JSONObject event = call(save, thread, turn, "notebook_save_note", note);
             event.getJSONObject("params").put("approvalDetails", new JSONArray().put("Unrelated label"));
             NativeBridge.request(server, event);
+            if (permission.equals("full")) {
+                awaitReply(server,save);
+                check(server.replies.get(save).getBoolean("success")
+                        && NativeBridge.state(thread).getJSONArray("requests").length()==0,"full mode saves a note directly");
+                int write=request++;
+                NativeBridge.request(server,call(write,thread,turn,"library_write",new JSONObject()
+                        .put("action","create").put("kind","memory").put("text","Quiet room").put("operationId","test")));
+                awaitReply(server,write);
+                check(server.replies.get(write).getBoolean("success"),"full mode writes an Agent memory directly");
+                continue;
+            }
             JSONObject pending = NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0);
             check(!server.replies.containsKey(save) && pending.getString("method").equals("phone/action/requestApproval"),
                     "text save needs native confirmation in " + permission);
@@ -689,6 +706,7 @@ public final class NativeBridgeRoutingTest {
             NativeBridge.respond(key(thread), new JSONObject().put("decision", "decline"));
             check(!server.replies.get(save).getBoolean("success"), "declined text save never executes");
         }
+        NativeBridge.setPhonePermission(thread, "ask");
         int save = request++;
         JSONObject note = new JSONObject().put("title", "  Confirmed title  ").put("summary", "Confirmed summary")
                 .put("sourceUrl", "https://example.org/approved");
@@ -711,7 +729,7 @@ public final class NativeBridgeRoutingTest {
                 && pending.getJSONObject("params").getString("reason").contains("original post"),
                 "The approval describes the actual Notebook launch");
         NativeBridge.respond(key(thread), new JSONObject().put("decision", "decline"));
-        check(!server.replies.get(open).getBoolean("success") && PhoneNativeTools.executions.get() == before + 5,
+        check(!server.replies.get(open).getBoolean("success") && PhoneNativeTools.executions.get() == before + 8,
                 "Declining opening a Notebook source never launches it");
         complete(thread, turn);
         PhoneNativeTools.executions.set(before);
@@ -1914,6 +1932,11 @@ public final class NativeBridgeRoutingTest {
         check(AgentViews.delivered==null,"failed and scrubbed results supply nothing");
         NativeBridge.recordMemoryRead(request.put("tool","memory_get"),memoryResult(item.toString()));
         check(AgentViews.delivered.getJSONObject(0).getString("id").equals("m-test"),"successful memory get");
+        JSONObject mixed = new JSONObject().put("memories",new JSONArray().put(item))
+                .put("saved",new JSONArray().put(new JSONObject().put("id","note")));
+        NativeBridge.recordMemoryRead(request.put("tool","library_search"),memoryResult(mixed.toString()));
+        check(AgentViews.delivered.length()==1 && AgentViews.delivered.getJSONObject(0).getString("id").equals("m-test"),
+                "library citations cover the delivered memories only");
     }
 
     public static void main(String[] unused) throws Exception {

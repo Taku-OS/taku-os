@@ -24,7 +24,7 @@ public final class MemoryChatTurn {
                 .put("createdAt",System.currentTimeMillis()/1000).put("updatedAt",System.currentTimeMillis()/1000)
                 .put("turns",new JSONArray().put(current));
         AgentViews.save(session);
-        NativeBridge.setPhonePermission(thread,"full");
+        NativeBridge.setPhonePermission(thread,"ask");
         JSONObject params = new JSONObject().put("threadId",thread);
         TakuChatMemory.taskTurn(new JSONObject().put("conversationId",thread).put("userWords",true).put("prompt",text),params);
         JSONObject event = new JSONObject().put("method","turn/started").put("params",params.put("turn",current));

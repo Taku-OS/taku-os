@@ -94,6 +94,12 @@ final class ExplicitMemory {
                 p.has("schedule") ? ScheduleMemory.Slot.parse(p.getJSONObject("schedule")) : null);
     }
 
+    JSONObject agent(JSONObject input) throws Exception {
+        String key=input.getString("operationId");
+        if(key.isBlank() || key.length()>128)throw new IllegalArgumentException("INVALID_OPERATION_ID");
+        return save("agent:"+key,null,null,checked(input.getString("text")),true,null);
+    }
+
     JSONObject manual(String operation, String text, boolean allowUse) throws Exception {
         if (operation.isBlank() || operation.length() > 128) throw new IllegalArgumentException("INVALID_OPERATION_ID");
         return save("manual:" + operation, null, null, checked(text), allowUse, null);
@@ -170,7 +176,7 @@ final class ExplicitMemory {
             values.put("operation", operation);
             values.put("turn_key", turn == null ? null : turn.key());
             values.put("body", text);
-            values.put("source", turn == null ? "manual" : "taku-chat");
+            values.put("source", turn != null ? "taku-chat" : operation.startsWith("agent:") ? "agent" : "manual");
             values.put("created", at);
             values.put("modified", at);
             values.put("revision", 1);
@@ -195,7 +201,7 @@ final class ExplicitMemory {
                 .put("updatedAt", c.getLong(6)).put("seenAt", MemoryStore.localTime(c.getLong(5)));
         ScheduleMemory.Slot slot=ScheduleMemory.slot(c,7);
         if (slot!=null) o.put("schedule",slot.json(store.now()));
-        if (includeText) o.put("body", c.getString(2)).put("speaker", "user");
+        if (includeText) o.put("body", c.getString(2)).put("speaker", "agent".equals(c.getString(4))?"assistant":"user");
         return o;
     }
 
@@ -249,7 +255,10 @@ final class ExplicitMemory {
         ContentValues fields = new ContentValues();
         String action = p.getString("action");
         switch (action) {
-            case "edit" -> fields.put("body", checked(p.getString("text")));
+            case "edit" -> {
+                fields.put("body", checked(p.getString("text")));
+                if ("agent".equals(p.optString("editor"))) fields.put("source","agent");
+            }
             case "use" -> {
                 boolean allow = p.getBoolean("allowUse");
                 if (allow && !local) throw new SecurityException("MEMORY_USER_CONFIRMATION_REQUIRED");

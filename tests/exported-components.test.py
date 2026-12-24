@@ -230,6 +230,10 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
         'kind': 'provider',
         'source': 'system/memory/src/org/agentos/memory/MemoryOpenAccessProvider.java',
     },
+    ('system/memory/AndroidManifest.xml', 'provider', 'org.agentos.notebook.NotebookProvider'): {
+        'kind': 'provider',
+        'source': 'system/notebook/src/org/agentos/notebook/NotebookProvider.java',
+    },
     ('system/notebook/AndroidManifest.xml', 'provider', '.NotebookProvider'): {
         'kind': 'provider',
         'source': 'system/notebook/src/org/agentos/notebook/NotebookProvider.java',
@@ -393,7 +397,7 @@ def copy_audited_tree(target_root: pathlib.Path):
 
 class ExportedComponentSecurityTests(unittest.TestCase):
     def test_repo_permissionless_exports_match_audited_registry_and_invariants(self):
-        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 38)
+        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 39)
         validate_exported_components(ROOT)
 
     def test_rejects_weakened_provider_permissions(self):
