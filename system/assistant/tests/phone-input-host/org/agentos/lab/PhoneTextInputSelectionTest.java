@@ -32,7 +32,15 @@ public final class PhoneTextInputSelectionTest {
   good.root.clazz="NativeContainer";check(select(true,good)==null);check(select(false,good)==n);
   n.focused=false;check(select(false,good)==n);
   rejects("AMBIGUOUS_BACKGROUND_INPUT",false,window(editor(false),editor(false)));
-  var huge=window();for(int i=0;i<513;i++)huge.root.add(new AccessibilityNodeInfo());
+  // A large native screen (OpenTable's search, TAKU-583 P1·04): its focused field is found without walking the tree.
+  var large=window();for(int i=0;i<3000;i++)large.root.add(new AccessibilityNodeInfo());
+  var field=editor(true);large.root.add(field);
+  check(select(false,large)==field);
+  var wide=window();for(int i=0;i<600;i++)wide.root.add(new AccessibilityNodeInfo());
+  var lone=editor(false);wide.root.add(lone);
+  check(select(false,wide)==lone);
+  rejects("AMBIGUOUS_BACKGROUND_INPUT",false,window(editor(true)),window(editor(true)));
+  var huge=window();for(int i=0;i<=PhoneTextInput.MAX_NODES;i++)huge.root.add(new AccessibilityNodeInfo());
   rejects("BACKGROUND_INPUT_TREE_LIMIT",true,huge);
   System.out.println("PhoneTextInputSelectionTest: "+checks+" checks passed");
  }

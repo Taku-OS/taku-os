@@ -2,6 +2,31 @@ package org.taku.surf
 
 import org.json.JSONObject
 
+/**
+ * Hides WebAuthn from a page where Surf does not serve passkeys ([SurfWebAuthn]): every frame, in
+ * the page's own world, before its scripts run. A page that sees `PublicKeyCredential` offers a
+ * passkey that then fails ("Error connecting to Web Authentication service") and leaves the sign-in
+ * stuck; without it, the page offers its other ways to sign in. Password and other credential
+ * requests still reach the browser.
+ */
+internal val SURF_NO_WEBAUTHN_SCRIPT = """
+    (() => {
+      const unsupported = () => Promise.reject(new DOMException('Passkeys are not available in this browser', 'NotSupportedError'));
+      if (!delete globalThis.PublicKeyCredential) {
+        try { Object.defineProperty(globalThis, 'PublicKeyCredential', {value: undefined, configurable: true, writable: true}); } catch (_) {}
+      }
+      const credentials = globalThis.navigator && globalThis.navigator.credentials;
+      if (!credentials) return;
+      for (const name of ['get', 'create']) {
+        const original = typeof credentials[name] === 'function' ? credentials[name].bind(credentials) : null;
+        const guarded = function (options) {
+          return options && options.publicKey ? unsupported() : original ? original(options) : unsupported();
+        };
+        try { Object.defineProperty(credentials, name, {value: guarded, configurable: true, writable: true}); } catch (_) {}
+      }
+    })();
+""".trimIndent()
+
 internal fun surfDocumentBootstrap(bridge: String, marker: String): String = """
     (() => {
       if (window !== window.top || !['http:', 'https:'].includes(location.protocol)) return;

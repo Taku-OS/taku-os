@@ -15,8 +15,9 @@ internal class RuntimeRegistry(
     private val secretRoot: File = File("/data/local/agentos/private/runtimes"),
     private val hosted: Boolean = RuntimeHostClient.enabled,
     /** Whether the on-demand host owns [RuntimeProfile]'s files, and whether they are installed (host tests replace both). */
-    private val managed: (RuntimeProfile) -> Boolean = RuntimeHostClient::manages,
+    internal val managed: (RuntimeProfile) -> Boolean = RuntimeHostClient::manages,
     private val hostInstalled: (String) -> Boolean = RuntimeHostClient::installed,
+    private val hasOpenCodeLauncher: Boolean = File(HOSTED_OPENCODE_COMMAND).canExecute(),
 ) {
     private val configFile = File(runtimeRoot, "agent-runtime.json")
     private val threadsDir = File(runtimeRoot, "threads")
@@ -28,7 +29,7 @@ internal class RuntimeRegistry(
         // The user's choice stands while its files are missing or the host does not answer: a new
         // task then fails with a runtime error the user can repair or switch from, and is never sent
         // to Codex, another provider and account, in its place.
-        return if (profile(active) != null) active else CODEX_ID
+        return if (active == HOSTED_OPENCODE_ID || profile(active) != null) active else CODEX_ID
     }
 
     @Synchronized
@@ -53,6 +54,22 @@ internal class RuntimeRegistry(
             } else {
                 result.add(base)
             }
+        }
+        // A separate id preserves existing acp:opencode TCP profiles, credentials and threads.
+        // A device restored or updated onto an image without the launcher keeps the user's
+        // OpenCode choice (activeRuntimeId), so keep listing it, as not installed, instead of
+        // reporting an active runtime that no row represents.
+        val chosen = state.optString("active") == HOSTED_OPENCODE_ID
+        if ((hosted && hasOpenCodeLauncher) || chosen) {
+            result.add(RuntimeProfile(
+                id = HOSTED_OPENCODE_ID,
+                name = if (custom.has(OPENCODE_ID)) "OpenCode (Nightly)" else "OpenCode",
+                transport = RuntimeProfile.TRANSPORT_ACP_STDIO,
+                command = HOSTED_OPENCODE_COMMAND,
+                args = emptyList(),
+                useMagpie = true,
+                builtIn = true,
+            ))
         }
         val customKeys = custom.keys()
         val sortedCustom = ArrayList<String>()
@@ -79,9 +96,18 @@ internal class RuntimeRegistry(
     }
 
     @Synchronized
+    internal fun requireSelectable(target: RuntimeProfile) {
+        if (!isInstalled(target)) throw IOException("RUNTIME_NOT_INSTALLED")
+        if (target.isLocalOpenCode) {
+            if (!target.useMagpie || !target.validOpenCodeArgs) throw IOException("INVALID_RUNTIME_CONFIG")
+            if (!accountStatus(target.id).optBoolean("configured")) throw IOException("UNSUPPORTED_RUNTIME_CAPABILITY")
+        }
+    }
+
+    @Synchronized
     fun setActive(id: String): RuntimeProfile {
         val target = profile(id) ?: throw IOException("RUNTIME_NOT_FOUND")
-        if (!isInstalled(target)) throw IOException("RUNTIME_NOT_INSTALLED")
+        requireSelectable(target)
         val state = readState()
         state.put("active", target.id).put("updatedAt", System.currentTimeMillis())
         writeState(state)
@@ -108,6 +134,20 @@ internal class RuntimeRegistry(
         val tlsPin = input.optString("tlsPin").trim()
         val useMagpie = input.optBoolean("useMagpie", false)
         val args = RuntimeProfile.arguments(input)
+
+        // Do not let the bridge editor replace the installed local adapter in place.
+        // Existing custom TCP bridges with the same id retain their own settings.
+        // The phone tool allowlist is keyed by runtime ID. Never register the same
+        // launcher under another name, including a path with redundant separators.
+        if (transport == RuntimeProfile.TRANSPORT_ACP_STDIO && isOpenCodeLauncher(command) &&
+            (id != OPENCODE_ID || command != OPENCODE_COMMAND)) {
+            throw IOException("INVALID_RUNTIME_CONFIG")
+        }
+        if (id == OPENCODE_ID && (profile(id)?.isLocalOpenCode == true || command == OPENCODE_COMMAND) &&
+            (transport != RuntimeProfile.TRANSPORT_ACP_STDIO || command != OPENCODE_COMMAND ||
+                args != listOf("acp") || !useMagpie || !token.isNullOrBlank())) {
+            throw IOException("INVALID_RUNTIME_CONFIG")
+        }
 
         if (transport == RuntimeProfile.TRANSPORT_ACP_STDIO) {
             if (!ALLOWED_BINARY_PREFIXES.any { command.startsWith(it) } || command.contains("..") || command.any(Char::isWhitespace)) {
@@ -156,7 +196,7 @@ internal class RuntimeRegistry(
 
     @Synchronized
     fun remove(id: String) {
-        if (id == CODEX_ID || id == CLAUDE_ID || id == DSH_ID) {
+        if (id == CODEX_ID || id == CLAUDE_ID || id == DSH_ID || id == HOSTED_OPENCODE_ID) {
             throw IOException("INVALID_RUNTIME_CONFIG")
         }
         if (id == activeRuntimeId()) {
@@ -261,7 +301,7 @@ internal class RuntimeRegistry(
     @Synchronized
     fun accountStatus(id: String): JSONObject {
         val target = profile(id) ?: throw IOException("RUNTIME_NOT_FOUND")
-        val subSupported = supportsSubscription(target.id)
+        val subSupported = target.isLocalOpenCode || supportsSubscription(target.id)
         if (target.id == CODEX_ID) {
             return JSONObject()
                 .put("id", CODEX_ID)
@@ -298,14 +338,24 @@ internal class RuntimeRegistry(
         }
         // A CLI login is bound to its Unix home. Never import the broker's private
         // credentials into the downloaded runtime or advertise a stale login.
-        val staleLogin = id == CLAUDE_ID && authKind == "subscription" &&
+        val staleLogin = ((id == CLAUDE_ID && authKind == "subscription") ||
+            (target.isLocalOpenCode && meta.optString("subscriptionPhase") == "connected")) &&
             meta.optBoolean("hostedLogin", false) != hosted
         val subPhase = if (staleLogin) "reauth_required" else
             meta.optString("subscriptionPhase", if (authKind == "subscription") "connected" else "idle")
-        val subConnected = authKind == "subscription" && subPhase == "connected"
-        val configured = when (connectionMode) {
-            "magpie" -> true
-            "direct" -> (authKind == "api_key" && hasKey) || subConnected
+        val goModels = if (target.isLocalOpenCode && !staleLogin) meta.optJSONArray("goModels") ?: JSONArray() else JSONArray()
+        val goModel = meta.optString("goModel")
+        val goConnected = target.isLocalOpenCode && subPhase == "connected" && goModel.isNotBlank() &&
+            (0 until goModels.length()).any { goModels.optString(it) == goModel }
+        val subConnected = if (target.isLocalOpenCode) goConnected else authKind == "subscription" && subPhase == "connected"
+        val model = meta.optString("magpieModel")
+        val configured = when {
+            target.isLocalOpenCode && connectionMode == "magpie" -> OPENCODE_MODEL.matches(model)
+            target.isLocalOpenCode && authKind == "api_key" -> connectionMode == "direct" && hasKey &&
+                validDirectModel(meta.optString("directModel")) && validDirectUrl(meta.optString("baseUrl"))
+            target.isLocalOpenCode -> connectionMode == "direct" && authKind == "subscription" && goConnected
+            connectionMode == "magpie" -> true
+            connectionMode == "direct" -> (authKind == "api_key" && hasKey) || subConnected
             else -> false
         }
         val compatAuthMode = when {
@@ -321,11 +371,15 @@ internal class RuntimeRegistry(
             .put("authMode", compatAuthMode)
             .put("authKind", if (configured || subPhase == "pending") authKind else "none")
             .put("configured", configured)
-            .put("magpieModel", meta.optString("magpieModel"))
-            .put("keyMasked", if (authKind == "api_key" && hasKey) meta.optString("keyMasked", "Configured") else "")
+            .put("openCode", target.isLocalOpenCode)
+            .put("directModel", meta.optString("directModel"))
+            .put("goModel", if (goConnected) goModel else "")
+            .put("goModels", goModels)
+            .put("magpieModel", model)
+            .put("keyMasked", if ((target.isLocalOpenCode || authKind == "api_key") && hasKey) meta.optString("keyMasked", "Configured") else "")
             .put("baseUrl", meta.optString("baseUrl"))
             .put("supportsSubscription", subSupported)
-            .put("subscriptionLabel", subscriptionLabelForRuntime(id))
+            .put("subscriptionLabel", if (target.isLocalOpenCode) "OpenCode Go" else subscriptionLabelForRuntime(id))
             .put(
                 "subscription",
                 JSONObject()
@@ -348,6 +402,29 @@ internal class RuntimeRegistry(
         return arr
     }
 
+    /** Keep all supplied fields until the local OpenCode policy has validated the route. */
+    @Synchronized
+    fun saveAccount(id: String, input: JSONObject): JSONObject {
+        val baseUrl = input.optString("baseUrl")
+        val apiKey = if (input.has("apiKey")) input.optString("apiKey") else null
+        val legacy = !input.has("connectionMode")
+        if (legacy || input.has("authMode")) {
+            val mode = input.getString("authMode")
+            if (profile(id)?.isLocalOpenCode == true) {
+                if (legacy && mode == "api_key" && !input.has("goModel") && !input.has("magpieModel") &&
+                    input.optString("authKind", "api_key") == "api_key")
+                    return saveAccount(id, "direct", "api_key", "", baseUrl, apiKey, input.optString("directModel"))
+                if (mode.trim() != "magpie" || input.optString("connectionMode", "magpie") != "magpie")
+                    throw IOException("UNSUPPORTED_RUNTIME_CAPABILITY")
+            } else if (legacy) {
+                return saveAccount(id, mode, baseUrl, apiKey)
+            }
+        }
+        return saveAccount(id, if (legacy) "magpie" else input.getString("connectionMode"),
+            input.optString("authKind"), input.optString("magpieModel"), baseUrl, apiKey,
+            input.optString("directModel"), input.optString("goModel"))
+    }
+
     @Synchronized
     fun saveAccount(
         id: String,
@@ -356,6 +433,8 @@ internal class RuntimeRegistry(
         magpieModel: String,
         baseUrl: String,
         apiKey: String?,
+        directModel: String = "",
+        goModel: String = "",
     ): JSONObject {
         val target = profile(id) ?: throw IOException("RUNTIME_NOT_FOUND")
         if (target.id == CODEX_ID) throw IOException("INVALID_RUNTIME_CONFIG")
@@ -365,11 +444,40 @@ internal class RuntimeRegistry(
         if (cleanBase.isNotEmpty() && !VALID_BASE_URL.matches(cleanBase)) throw IOException("INVALID_ARGUMENT")
         val cleanModel = magpieModel.trim()
         if (cleanModel.length > 160 || cleanModel.any(Char::isISOControl)) throw IOException("INVALID_ARGUMENT")
-
         val existingMeta = if (accountMetaFile(id).isFile) {
             runCatching { JSONObject(accountMetaFile(id).readText(StandardCharsets.UTF_8)) }.getOrDefault(JSONObject())
         } else JSONObject()
 
+        val oc = target.isLocalOpenCode
+        if ((!oc || connMode != "direct") && (directModel.isNotEmpty() || goModel.isNotEmpty()))
+            throw IOException("INVALID_ARGUMENT")
+        val directKey = connMode == "direct" && (authKind.trim() == "api_key" || (authKind.isBlank() && apiKey != null))
+        val savedBase = existingMeta.optString("baseUrl")
+        val keyModel = directModel.ifBlank { existingMeta.optString("directModel").ifBlank { "gpt-4.1-mini" } }
+        val requestedGo = goModel.ifBlank { existingMeta.optString("goModel") }
+        if (oc) {
+            when {
+                connMode == "magpie" -> {
+                    if (authKind.trim() !in setOf("", "none") || apiKey != null || cleanBase.isNotEmpty())
+                        throw IOException("UNSUPPORTED_RUNTIME_CAPABILITY")
+                    if (!OPENCODE_MODEL.matches(cleanModel)) throw IOException("INVALID_ARGUMENT")
+                }
+                directKey -> {
+                    if (goModel.isNotEmpty() || !validDirectUrl(cleanBase) || !validDirectModel(keyModel) || cleanModel.isNotEmpty())
+                        throw IOException("INVALID_ARGUMENT")
+                    // A new origin requires a new explicit credential.
+                    if (apiKey == null && cleanBase != savedBase) throw IOException("INVALID_CREDENTIAL")
+                }
+                authKind == "subscription" -> {
+                    val models = accountStatus(id).getJSONArray("goModels")
+                    if (apiKey != null || directModel.isNotEmpty() || cleanBase.isNotEmpty() || cleanModel.isNotEmpty() ||
+                        existingMeta.optString("subscriptionPhase") != "connected" ||
+                        (0 until models.length()).none { models.optString(it) == requestedGo })
+                        throw IOException("INVALID_CREDENTIAL")
+                }
+                else -> throw IOException("INVALID_ARGUMENT")
+            }
+        }
         val resolvedAuthKind: String
         var masked = existingMeta.optString("keyMasked")
         var subPhase = existingMeta.optString("subscriptionPhase", "idle")
@@ -379,7 +487,7 @@ internal class RuntimeRegistry(
         } else {
             val kind = authKind.trim().ifEmpty { if (apiKey != null) "api_key" else "subscription" }
             if (kind !in setOf("api_key", "subscription", "none")) throw IOException("INVALID_ARGUMENT")
-            if (kind == "subscription" && !supportsSubscription(id)) throw IOException("UNSUPPORTED_RUNTIME_CAPABILITY")
+            if (kind == "subscription" && !oc && !supportsSubscription(id)) throw IOException("UNSUPPORTED_RUNTIME_CAPABILITY")
             resolvedAuthKind = kind
             if (kind == "api_key") {
                 val raw = (apiKey ?: readApiKey(id)).trim()
@@ -388,7 +496,7 @@ internal class RuntimeRegistry(
                 }
                 writeSecretFile(apiKeyFile(id), raw)
                 masked = maskSecret(raw)
-                subPhase = "idle"
+                if (!oc) subPhase = "idle"
             } else if (kind == "subscription") {
                 subPhase = if (subPhase == "connected") "connected" else "idle"
             }
@@ -409,7 +517,10 @@ internal class RuntimeRegistry(
             .put("authKind", resolvedAuthKind)
             .put("magpieModel", cleanModel)
             .put("keyMasked", if (resolvedAuthKind == "api_key") masked else existingMeta.optString("keyMasked"))
-            .put("baseUrl", cleanBase)
+            .put("baseUrl", if (oc && !directKey) savedBase else cleanBase)
+            .put("directModel", if (oc && directKey) keyModel else existingMeta.optString("directModel"))
+            .put("goModel", if (oc && resolvedAuthKind == "subscription") requestedGo else existingMeta.optString("goModel"))
+            .put("goModels", existingMeta.optJSONArray("goModels"))
             .put("hostedLogin", existingMeta.optBoolean("hostedLogin", false))
             .put("subscriptionPhase", subPhase)
             .put("subscriptionPlan", existingMeta.optString("subscriptionPlan"))
@@ -423,11 +534,40 @@ internal class RuntimeRegistry(
     fun saveAccount(id: String, authMode: String, baseUrl: String, apiKey: String?): JSONObject {
         val m = authMode.trim()
         return when (m) {
-            "magpie" -> saveAccount(id, "magpie", "none", "", baseUrl, null)
+            "magpie" -> saveAccount(id, "magpie", "none", "", baseUrl, apiKey)
             "api_key" -> saveAccount(id, "direct", "api_key", "", baseUrl, apiKey)
             "acp_oauth", "subscription" -> saveAccount(id, "direct", "subscription", "", baseUrl, null)
             else -> throw IOException("INVALID_ARGUMENT")
         }
+    }
+
+    @Synchronized
+    fun connectGo(id: String, models: List<String>): JSONObject {
+        if (profile(id)?.isLocalOpenCode != true || models.isEmpty() || models.any { !validDirectModel(it) })
+            throw IOException("ACCOUNT_LOGIN_FAILED")
+        val file = accountMetaFile(id)
+        val meta = if (file.isFile) JSONObject(file.readText()) else JSONObject()
+        val chosen = meta.optString("goModel").takeIf { it in models } ?: "kimi-k3".takeIf { it in models } ?: models.first()
+        secretRoot.mkdirs()
+        writeSecretFile(file, meta.put("id", id).put("connectionMode", "direct").put("authKind", "subscription")
+            .put("authMode", "subscription").put("hostedLogin", hosted).put("subscriptionPhase", "connected")
+            .put("subscriptionPlan", "OpenCode Go").put("goModels", JSONArray(models)).put("goModel", chosen)
+            .put("updatedAt", System.currentTimeMillis()).toString())
+        return accountStatus(id)
+    }
+
+    /** Refresh the signed-in Go catalog. Keeps the selected route, auth kind and any direct key. */
+    @Synchronized
+    fun refreshGoModels(id: String, models: List<String>): JSONObject {
+        if (profile(id)?.isLocalOpenCode != true || models.isEmpty() || models.any { !validDirectModel(it) })
+            throw IOException("ACCOUNT_LOGIN_FAILED")
+        val file = accountMetaFile(id)
+        if (!file.isFile) throw IOException("ACCOUNT_LOGIN_FAILED")
+        val meta = JSONObject(file.readText())
+        val chosen = meta.optString("goModel").takeIf { it in models } ?: "kimi-k3".takeIf { it in models } ?: models.first()
+        writeSecretFile(file, meta.put("goModels", JSONArray(models)).put("goModel", chosen)
+            .put("updatedAt", System.currentTimeMillis()).toString())
+        return accountStatus(id)
     }
 
     @Synchronized
@@ -514,6 +654,66 @@ internal class RuntimeRegistry(
         const val CODEX_ID = "codex"
         const val CLAUDE_ID = "claude"
         const val DSH_ID = "dsh"
+        const val HOSTED_OPENCODE_ID = "opencode"
+        private const val HOSTED_OPENCODE_COMMAND = "/system_ext/bin/opencode-acp"
+        private const val OPENCODE_ID = "acp:opencode"
+        private const val OPENCODE_COMMAND = "/data/local/agentos/bin/opencode"
+        // Match the launcher's model alphabet. An empty model uses Magpie's default.
+        private val OPENCODE_MODEL = Regex("[A-Za-z0-9._/-]{0,160}")
+        internal fun validDirectModel(id: String) = id.isNotEmpty() && OPENCODE_MODEL.matches(id) &&
+            id.split('/').none { it.isBlank() || it == "." || it == ".." }
+        internal fun validDirectUrl(url: String): Boolean {
+            if (url.isEmpty()) return true
+            if (url.length > 512 || !Regex("https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[a-zA-Z0-9._~/-]*)?").matches(url)) return false
+            return runCatching {
+                val uri = java.net.URI(url)
+                !uri.host.isNullOrEmpty() && uri.host.contains('.') && uri.port != 0 && uri.port <= 65535 &&
+                    uri.normalize() == uri && !localHost(uri.host)
+            }.getOrDefault(false)
+        }
+
+        /**
+         * A key and prompts must never go to a listener on this phone. Besides 127.x, URL parsers
+         * (OpenCode's included) reach this host through 0.x, link-local and shorthand forms such as
+         * 0x7f.1 or 2130706433, and through localhost names. Names that merely resolve here are
+         * left to the network guard.
+         */
+        internal fun localHost(raw: String): Boolean {
+            val host = raw.lowercase().removeSuffix(".")
+            if (host == "localhost" || host.endsWith(".localhost")) return true
+            val address = looseIpv4(host) ?: return false
+            val first = (address ushr 24).toInt()
+            val second = ((address ushr 16) and 0xff).toInt()
+            return first == 127 || first == 0 || (first == 169 && second == 254)
+        }
+
+        /** WHATWG IPv4 parsing: 1–4 parts, each decimal, 0x hex or 0-prefixed octal. */
+        internal fun looseIpv4(host: String): Long? {
+            val parts = host.split('.')
+            if (parts.isEmpty() || parts.size > 4 || parts.any { it.isEmpty() }) return null
+            val values = parts.map { part ->
+                when {
+                    part.startsWith("0x") -> if (part.length == 2) 0L else part.substring(2).toLongOrNull(16)
+                    part.length > 1 && part.startsWith("0") -> part.substring(1).toLongOrNull(8)
+                    else -> part.toLongOrNull(10)
+                } ?: return null
+            }
+            if (values.dropLast(1).any { it > 255 }) return null
+            val last = values.last()
+            if (last >= 1L shl (8 * (5 - values.size))) return null
+            var address = 0L
+            values.dropLast(1).forEachIndexed { index, value -> address = address or (value shl (24 - 8 * index)) }
+            return address or last
+        }
+        internal fun isOpenCode(id: String) = id == OPENCODE_ID || id == HOSTED_OPENCODE_ID
+        internal fun isOpenCodeLauncher(command: String) =
+            File(command).normalize().path in setOf(OPENCODE_COMMAND, HOSTED_OPENCODE_COMMAND)
+        internal val RuntimeProfile.isLocalOpenCode: Boolean
+            get() = transport == RuntimeProfile.TRANSPORT_ACP_STDIO &&
+                ((id == OPENCODE_ID && command == OPENCODE_COMMAND) ||
+                    (builtIn && id == HOSTED_OPENCODE_ID && command == HOSTED_OPENCODE_COMMAND))
+        internal val RuntimeProfile.validOpenCodeArgs: Boolean
+            get() = if (id == HOSTED_OPENCODE_ID) args.isEmpty() else args == listOf("acp")
 
         private val CUSTOM_ID_PATTERN = Regex("acp:[a-z0-9][a-z0-9_-]{0,31}")
         private val THREAD_UUID = Regex("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")

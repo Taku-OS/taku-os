@@ -92,4 +92,19 @@
     <string name="surf_minutes_ago">%1$dm ago</string>
     <string name="surf_hours_ago">%1$dh ago</string>
     <string name="surf_days_ago">%1$dd ago</string>
+    <string name="surf_search_tabs">Search tabs by title, site, or group…</string>
+    <string name="surf_tab_cleanup">Clean up</string>
+    <string name="surf_tab_deduplicate">Close duplicate tabs</string>
+    <string name="surf_tab_close_inactive">Close tabs unused for 7+ days</string>
+    <string name="surf_tab_close_unpinned">Close unpinned tabs</string>
+    <string name="surf_tab_pin">Pin tab</string>
+    <string name="surf_tab_unpin">Unpin tab</string>
+    <string name="surf_tab_set_group">Move to group…</string>
+    <string name="surf_tab_group_prompt">Tab group name (leave empty to remove)</string>
+    <string name="surf_tab_pinned_label">Pinned</string>
+    <string name="surf_tab_all_label">All</string>
+    <string name="surf_tab_show_more">Show more tabs (%1$d remaining)</string>
+    <string name="surf_tab_dedup_done">Closed %1$d duplicate tab(s)</string>
+    <string name="surf_tab_inactive_done">Closed %1$d inactive tab(s)</string>
+    <string name="surf_tab_no_matches">No tabs match this filter</string>
 </resources>

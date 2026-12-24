@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {connectedApps, connectorButton, connectorSheetButton, connectorToolLabel, parseConnectorDetail, connectorDescriptions, connectorErrorKey, connectorSections, connectorServiceKey, connectorTileColor, parseConnectorList} from './model.ts';
+import {connectedApps, connectorButton, connectorSheetButton, connectorToolLabel, parseConnectorDetail, connectorDescriptions, connectorErrorKey, connectorSections, connectorServiceKey, connectorTileColor, parseConnectorList,
+  connectorRemindersErrorKey} from './model.ts';
 import {createFixtureConnectorGateway} from './fixtureGateway.ts';
 
 const app = (id, name, category, state = 'available', extra = {}) => ({id, name, category, state, ...extra});
@@ -138,4 +139,23 @@ test('the catalog fixture lists the broker catalog and walks the three states', 
   assert.equal(signedOut.signedIn, false);
   assert.equal(signedOut.code, 'SIGN_IN_REQUIRED');
   assert.deepEqual((await createFixtureConnectorGateway('connected').list()).apps.filter(item => item.state === 'connected').map(item => item.id), ['gmail', 'notion', 'google-calendar']);
+});
+
+test('each connected app carries its automatic reminders switch and how it is followed', async () => {
+  const list = parseConnectorList({signedIn: true, apps: [
+    {id: 'gmail', name: 'Gmail', category: 'communication', state: 'connected', reminders: true, remindersSource: 'triggers'},
+    {id: 'reddit', name: 'Reddit', category: 'social', state: 'connected', reminders: false, remindersSource: 'polling'},
+    {id: 'figma', name: 'Figma', category: 'creative', state: 'available', remindersSource: 'none'},
+    {id: 'odd', name: 'Odd', category: 'other', state: 'available', reminders: 'yes', remindersSource: 'carrier pigeon'},
+  ]});
+  assert.deepEqual(list.apps.map(app => [app.id, app.reminders, app.remindersSource]),
+    [['gmail', true, 'triggers'], ['reddit', false, 'polling'], ['figma', undefined, 'none'], ['odd', undefined, undefined]]);
+  assert.equal(connectorRemindersErrorKey('OFFLINE'), 'connectorOffline');
+  assert.equal(connectorRemindersErrorKey('GATEWAY_ERROR'), 'connectorRemindersFailed');
+  const gateway = createFixtureConnectorGateway('connected');
+  assert.equal((await gateway.list()).apps.find(app => app.id === 'gmail').reminders, true, 'on by default');
+  await gateway.setReminders('gmail', false);
+  const gmail = (await gateway.list()).apps.find(app => app.id === 'gmail');
+  assert.deepEqual([gmail.reminders, gmail.remindersSource], [false, 'triggers']);
+  assert.equal((await gateway.list()).apps.find(app => app.id === 'figma').remindersSource, 'none');
 });

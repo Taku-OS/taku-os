@@ -2239,8 +2239,12 @@ def _prepare_x86_64_agent_build(repo: Path, work_dir: Path, base_dir: Path,
 def publish_acp_downloads(r2: R2Client, stage: Path) -> None:
     """Publish the exact sealed inputs before exposing any image that pins them."""
     pins = (stage / "downloads.txt").read_text().splitlines()
-    require(len(pins) == 3, "Missing ACP download pins")
-    for name, row in zip(("node", "modules.tar.gz"), pins):
+    names = [row.partition(" ")[0] for row in pins]
+    legacy = ["node", "modules.tar.gz", "claude"]
+    require(names in (legacy, legacy + ["opencode"]), "Missing ACP download pins")
+    for name, row in zip(names, pins):
+        if name == "claude":  # Vendor-hosted. Never mirror the Claude binary.
+            continue
         path = stage / name
         digest = sha256_file(path)
         size = path.stat().st_size
