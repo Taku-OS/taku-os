@@ -74,9 +74,11 @@ public final class ProactiveEventSourcesTest {
     static void registry(File root) throws Exception {
         ProactiveEvents events = open(root);
         JSONArray sources = events.control(new JSONObject().put("action", "status")).getJSONArray("firstPartySources");
-        check(sources.length() == 12, "Twelve first-party sources are listed in events/status");
+        check(sources.length() == 13, "Thirteen first-party sources are listed in events/status");
         JSONObject byName = new JSONObject();
         for (int i = 0; i < sources.length(); i++) byName.put(sources.getJSONObject(i).getString("source"), sources.getJSONObject(i));
+        for (String source : new String[]{"connector", "live_tryon"})
+            check(byName.getJSONObject(source).getString("bindableBy").equals("user"), source + " requires a user grant");
         check(byName.getJSONObject("notification").getJSONArray("producers").getString(0).equals(MEMORY), "Notifications come only from Memory's listener");
         check(byName.getJSONObject("subagent").getString("bindableBy").equals("user_or_agent")
                 && byName.getJSONObject("calendar").getString("bindableBy").equals("user"), "Private sources are user-bound only");
