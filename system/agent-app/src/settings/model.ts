@@ -251,6 +251,26 @@ export function compatible(scene: string, group: ModelGroup, models: SystemAiMod
   return !!(scene === 'ime.vision' || scene === 'screen' ? model.imageInput : model.textInput);
 }
 
+export type JevChoice = {key: string; label: string; note: string; selected: boolean; bind: {action: 'bindSystemAi' | 'bindSystemAiModel'; params: {scene: 'jev'; group?: string; model?: string}}};
+
+/**
+ * What can decide for Jev: the compatible groups, then each decision model none of them serves alone
+ * (Taku Credits' jev-latest comes without a group); choosing such a model gives it one.
+ */
+export function jevChoices(state: Pick<SystemAiState, 'bindings' | 'groups' | 'models'>, t: SettingsText): JevChoice[] {
+  const bound = boundGroup(state, 'jev');
+  const groups = state.groups.filter(group => compatible('jev', group, state.models));
+  const servesOnly = (group: ModelGroup | undefined, id: string) => group?.members?.length === 1 && group.members[0] === id;
+  const models = state.models.filter(model => model.kind === 'decision' && model.textInput && !model.id.startsWith('group/')
+    && !groups.some(group => servesOnly(group, model.id)));
+  return [
+    ...groups.map((group): JevChoice => ({key: group.id, label: groupName(group, t), note: membersLine(group, state.models, t), selected: bound?.id === group.id,
+      bind: {action: 'bindSystemAi', params: {scene: 'jev', group: group.id}}})),
+    ...models.map((model): JevChoice => ({key: model.id, label: modelName(model.id, state.models, t), note: model.id, selected: servesOnly(bound, model.id),
+      bind: {action: 'bindSystemAiModel', params: {scene: 'jev', model: model.id}}})),
+  ];
+}
+
 export type BindingView = {value: string; unavailable: boolean};
 
 export function bindingView(state: Pick<SystemAiState, 'bindings' | 'groups'>, scene: string, t: SettingsText): BindingView {

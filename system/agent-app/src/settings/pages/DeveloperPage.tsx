@@ -2,7 +2,7 @@ import React, {useState} from 'react';
 import {ListGroup, ListRow, SkeletonRow} from '../../design-system';
 import {confirm, failureText, NotedGroup, Page, SelectSheet, useOperation, useOverlay, useSettings} from '../kit';
 import {useGatewayRead} from '../hooks';
-import {CODEX, boundGroup, compatible, groupName, membersLine, runtimeName, type Connection, type RuntimeList} from '../model';
+import {CODEX, bindingView, boundGroup, jevChoices, runtimeName, type Connection, type RuntimeList} from '../model';
 
 type Jev = {enabled: boolean; selected: string; models: {id: string; name: string}[]};
 type Receipt = {undo?: Record<string, unknown>};
@@ -21,7 +21,7 @@ export function DeveloperPage() {
   const runtimes = useGatewayRead<RuntimeList>('runtime/list');
   if (!system) return null;
 
-  const jevGroup = boundGroup(system, 'jev');
+  const jevReady = !!jev.value?.enabled && !!boundGroup(system, 'jev');
   const bridges = (runtimes.value?.runtimes ?? []).filter(runtime => runtime.id !== CODEX);
   const gatewayStatus = connection.value
     ? {tone: connection.value.running ? 'active' as const : 'error' as const,
@@ -32,7 +32,7 @@ export function DeveloperPage() {
     onConfirm: () => void run(async () => {
       await call('manageSystemAi', {operation: 'testJev'});
       toast(t('testJevPassed'));
-    }, () => t('testJevFailed')),
+    }),
   });
 
   return <Page title={t('developer')}>
@@ -49,9 +49,9 @@ export function DeveloperPage() {
           await jev.read();
           refreshSystem();
         })} /> : <SkeletonRow note />}
-      <ListRow label={t('jevModel')} value={jevGroup ? groupName(jevGroup, t) : t('noModelGroup')} disabled={busy || !jev.value?.enabled}
-        onPress={() => setJevSheet(true)} />
-      <ListRow type="action" label={t('testJev')} disabled={busy || !jev.value?.enabled} onPress={testJev} />
+      <ListRow label={t('jevModel')} value={bindingView(system, 'jev', t).value} disabled={busy || !jev.value}
+        onPress={() => { refreshSystem(); setJevSheet(true); }} />
+      <ListRow type="action" label={t('testJev')} disabled={busy || !jevReady} onPress={testJev} />
     </ListGroup>
     <ListGroup title={t('groupCustomRuntimes')}>
       {runtimes.value ? bridges.map(runtime => <ListRow key={runtime.id} label={runtimeName(runtime)}
@@ -66,10 +66,10 @@ export function DeveloperPage() {
       <ListRow label={t('skills')} onPress={() => route('/assistant-management?section=skills')} />
     </NotedGroup>
     <SelectSheet visible={jevSheet} title={t('jevModel')} empty={t('noCompatibleGroups')} onClose={() => setJevSheet(false)}
-      options={system.groups.filter(group => compatible('jev', group, system.models)).map(group => ({
-        key: group.id, label: groupName(group, t), note: membersLine(group, system.models, t), selected: jevGroup?.id === group.id,
+      options={jevChoices(system, t).map(({bind, ...choice}) => ({
+        ...choice,
         onSelect: () => void run(async () => {
-          const result = await call<Receipt>('bindSystemAi', {scene: 'jev', group: group.id});
+          const result = await call<Receipt>(bind.action, bind.params);
           refreshSystem();
           const receipt = result.undo;
           toast(t('updated'), 'success', receipt ? {label: t('undo'), onPress: () => void run(async () => {

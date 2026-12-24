@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {settingsTextFor} from '../i18n/settings.ts';
 import {
-  acceptsRuntimeQuote, activeRuntime, bindingView, callReason, callSections, chatGptChoices, choicePressable, compatible, createCreditsRefresh, directCredential, groupName, initials, latestCredits, limitWindows, modelName, move,
+  acceptsRuntimeQuote, activeRuntime, bindingView, callReason, callSections, chatGptChoices, choicePressable, compatible, createCreditsRefresh, directCredential, groupName, initials, jevChoices, latestCredits, limitWindows, modelName, move,
   officialPage, preferredName, readingLanguages, runtimeDownload, runtimeEntry, runtimeName, runtimeStatus, settingsScrollPosition, settingsStack, tokenRows, validBridgeId, validGroupId, validSceneId, windowLabel,
 } from './model.ts';
 
@@ -164,6 +164,21 @@ test('groups and models read as names, scenes as their binding', () => {
   assert.deepEqual(bindingView(state, 'screen', t), {value: 'Eyes', unavailable: false});
   assert.deepEqual(bindingView(state, 'jev', t), {value: 'Unavailable', unavailable: true});
   assert.deepEqual(bindingView(state, 'memory.text', t), {value: 'None selected', unavailable: false});
+});
+
+test('Jev choices list decision groups and the decision models that have no group of their own', () => {
+  const credits = {id: 'taku-credits/jev-latest', name: 'jev-latest', kind: 'decision', textInput: true};
+  const models = [credits, {id: 'group/text', name: 'Text', textInput: true}, {id: 'chat/model', name: 'Chat', textInput: true}];
+  const groups = [{id: 'text', name: 'Text', members: ['chat/model']}];
+  // Taku Credits on a new phone: a decision model and no group for it.
+  assert.deepEqual(jevChoices({bindings: {}, groups, models}, t), [{key: credits.id, label: 'jev-latest', note: credits.id, selected: false,
+    bind: {action: 'bindSystemAiModel', params: {scene: 'jev', model: credits.id}}}]);
+  // Once chosen it has a route group, which Magpie lists a moment later. Either way it shows once, checked.
+  const chosen = {bindings: {jev: 'group/route-jev'}, groups: [...groups, {id: 'route-jev', name: 'Jev route', members: [credits.id]}]};
+  assert.deepEqual(jevChoices({...chosen, models}, t).map(choice => [choice.key, choice.selected]), [[credits.id, true]]);
+  const listed = [...models, {id: 'group/route-jev', name: 'Jev route', kind: 'decision', textInput: true}];
+  assert.deepEqual(jevChoices({...chosen, models: listed}, t), [{key: 'route-jev', label: 'Jev model', note: 'jev-latest', selected: true,
+    bind: {action: 'bindSystemAi', params: {scene: 'jev', group: 'route-jev'}}}]);
 });
 
 test('calls split by the phone day and explain what did not complete', () => {

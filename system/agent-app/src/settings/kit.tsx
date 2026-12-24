@@ -90,6 +90,12 @@ const errorKeys: Record<string, SettingsTextKey> = {
   GROUP_NOT_FOUND: 'errorMissing',
   INVALID_SCENE: 'errorScene',
   SCENE_NOT_FOUND: 'errorScene',
+  MODEL_NOT_FOUND: 'errorModel',
+  MODEL_UNAVAILABLE: 'errorModel',
+  MAGPIE_UNAVAILABLE: 'errorGateway',
+  JEV_MODEL_REQUIRED: 'jevModelRequired',
+  JEV_MODEL_UNAVAILABLE: 'jevModelUnavailable',
+  JEV_TEST_FAILED: 'testJevFailed',
 };
 
 /** A failed gateway call, said for people. */
