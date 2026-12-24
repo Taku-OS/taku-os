@@ -244,6 +244,8 @@ final class PhoneNativeTools {
   tools.put(ContactsBridge.definition());
   tools.put(ClockBridge.definition());
 
+  tools.put(DeviceSettingsBridge.definition());
+
   tools.put(FilesBridge.definition());
   tools.put(SmsBridge.definition());
   tools.put(LocationBridge.definition());
@@ -442,6 +444,8 @@ final class PhoneNativeTools {
   if(name.equals("photos"))return text(PhotosBridge.control(args).toString());
   if(name.equals("contacts"))return text(ContactsBridge.control(args).toString());
   if(name.equals("clock"))return text(ClockBridge.control(args).toString());
+
+  if(name.equals("device_settings"))return text(DeviceSettingsBridge.control(args).toString());
 
   if(name.equals("files"))return text(FilesBridge.control(args).toString());
   if(name.equals("sms"))return text(SmsBridge.control(args).toString());

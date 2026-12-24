@@ -1,93 +1,78 @@
-# System quick settings through Android CLI
+# Native device quick settings
 
-Use standard on-device `settings`, `cmd` and `dumpsys` for everyday device controls and status. No additional `taku_phone` tool is needed. These commands reach the same settings/services as the GUI; read the value first and read it back after an authorized change. Run in the trusted device shell, with the active Android user for per-user settings. Do not treat a successful settings write as proof of hardware behavior.
+Use `taku_phone.device_settings` as the primary authoritative path for battery, storage, brightness, rotation, timeout, volume, DND, Wi-Fi, Bluetooth and airplane-mode status. It calls `content://org.agentos.assistant.device-settings` in the native system app, which reads the same Android APIs/settings as the GUI. NEVER guess battery or settings from a screenshot or scroll/tap Quick Settings to discover state.
 
-Ask for user confirmation before disabling connectivity (including Wi-Fi off or airplane mode on), disconnecting Bluetooth devices, silencing alarms, or unexpectedly turning DND off/changing its interruption policy. Explicit user authorization for that exact change already counts. Preserve unrelated settings; read-only conversations do not authorize writes. A disconnect can terminate the agent's own connection, so establish how the user will reconnect before applying it.
+The agent worker runs in SELinux domain `taku_agent_worker`. Raw `dumpsys`/`cmd` service discovery is blocked there (for example, `dumpsys battery` can say `Can't find service: battery` even when the phone has a battery). Use the native tool/provider, not shell retries or inferred values. The system app has the service access; no additional SELinux rules are needed.
 
-The command syntax below is checked against the platform source; hardware and GUI readback still need verification on the deployed Android 17 image. Service availability and shell permissions vary by image. `Unknown command`, `Permission Denial`, `SecurityException`, `null`, or nonzero exit status are not successful reads or writes. Use the service's `help` for capability discovery; never invent a setting or fall back to scrolling Quick Settings.
+## Actions and arguments
 
-## Battery and storage
+JSON types are strict: integers cannot be strings or decimals, booleans cannot be strings or 0/1, enums are case-sensitive, and unknown keys are errors. Each mutation returns its named section with authoritative readback. `status` returns named section objects; `section: "all"` returns all six sections. Missing services fail honestly; use a narrower section to read an independent service.
 
-```sh
-dumpsys battery
-df -h /data
+| Tool action | Provider method | Arguments |
+| --- | --- | --- |
+| `status` | `status` | Optional `section`: `all` (default), `battery`, `storage`, `display`, `volume`, `dnd`, `connectivity` |
+| `set_display` | `display/set` | At least one: `brightness` integer 0..255, `brightnessMode` `manual`/`auto`, `autoRotate` boolean, `screenTimeoutMs` integer 15000..1800000 |
+| `set_volume` | `volume/set` | Required `stream`: `media`/`ring`/`alarm`/`notification`, and integer `level` within the returned stream's `min`..`max` |
+| `set_dnd` | `dnd/set` | Required `mode`: `off`/`priority`/`alarms`/`none` |
+| `set_connectivity` | `connectivity/set` | At least one boolean `wifi` or `bluetooth`. `airplaneMode` is recognized but any write is unsupported, including false or an unchanged value. |
+
+Tool examples (independent requests, not a sequence):
+
+```json
+{"action":"status"}
+{"action":"status","section":"battery"}
+{"action":"set_display","brightness":128}
+{"action":"set_display","brightnessMode":"manual","brightness":128,"autoRotate":true,"screenTimeoutMs":60000}
+{"action":"set_volume","stream":"media","level":5}
+{"action":"set_dnd","mode":"priority"}
+{"action":"set_connectivity","wifi":true}
 ```
 
-Battery output supplies level/scale, status and AC/USB/wireless power flags. Status 2 means charging, 3 discharging, 4 not charging, 5 full; a connected power source alone does not prove active charging. Do not use `dumpsys battery set` or `unplug`: those simulate state for testing. `df` reports filesystem total/used/available space, not an inventory of downloaded documents; use [Files](files.md) to find those.
+Read the stream's range before choosing a volume index; 5 is only an example, not a portable percentage. Only request the fields the user wants changed.
 
-## Brightness, rotation and timeout
+## Approval and read-only behavior
 
-```sh
-U=$(am get-current-user)
-settings --user "$U" get system screen_brightness
-settings --user "$U" get system screen_brightness_mode
-settings --user "$U" get system accelerometer_rotation
-settings --user "$U" get system screen_off_timeout
+`status` is a local observation: it works read-only without approval. All mutations are blocked in read-only conversations. Ordinary mutations require native approval in `ask` mode. The following always require native approval, including in `full` mode: alarm `level: 0`, DND `mode: "none"`, Wi-Fi or Bluetooth `false`, and airplaneMode `true`. Prior conversational consent does not bypass this card; do not call `confirm_action` separately.
 
-# Independent examples; apply only the requested change.
-settings --user "$U" put system screen_brightness_mode 0
-settings --user "$U" put system screen_brightness 128
-settings --user "$U" put system screen_brightness_mode 1
-settings --user "$U" put system accelerometer_rotation 1
-settings --user "$U" put system accelerometer_rotation 0
-settings --user "$U" put system screen_off_timeout 60000
-```
+The confirmation card fetches the current section through the provider and shows both current state and requested fields. Disabling radios can drop the agent connection or disconnect accessories; reconnection may need the phone controls. Airplane-mode cards explicitly explain that the write is unsupported and no fields in that request will run. If the current section cannot be read, no confirmation is queued.
 
-Brightness mode 0 is manual and 1 automatic. `screen_brightness` is the legacy integer level (normally 0..255), not nits or a guaranteed percentage; automatic mode, display limits and thermal policy can alter actual brightness. Set manual mode only if the user requested manual brightness. Rotation 1 allows the sensor, 0 locks rotation; this does not specify a new orientation. Timeout is milliseconds (60000 = one minute); device policy or an app keeping the screen awake may change the observed behavior. A missing setting returns `null`, not zero.
+## Authoritative data and limitations
 
-## Volume
+Battery uses sticky `ACTION_BATTERY_CHANGED` and `PowerManager.isPowerSaveMode()`, never `dumpsys battery`. Fields: `level`, `scale`, `percentage`, `status` (`charging`, `discharging`, `not_charging`, `full`, `unknown`), `plugged` (Android power-source bitmask, 0 means unplugged), `charging`, `temperatureC`, `voltageMv`, `powerSaveMode`. Unavailable telemetry is JSON null. `charging` is true only for Android's CHARGING status; plugged or full alone does not assert active charging. Never use battery simulation commands (`set` or `unplug`) for real status.
 
-```sh
-cmd media_session volume --show --stream 3 --get
-cmd media_session volume --show --stream 2 --get
-cmd media_session volume --show --stream 4 --get
-cmd media_session volume --show --stream 5 --get
-# Example only: choose an index within the range returned for this stream/device.
-cmd media_session volume --show --stream 3 --set 5 --get
-```
+Storage uses `StatFs("/data")`: `path`, `totalBytes`, `availableBytes`, `usedBytes` (total minus available), `usedPercent`. This is filesystem availability, not a file inventory; use [Files](files.md) for downloaded documents.
 
-Streams are 3 media, 2 ring, 4 alarm, 5 notification. Substitute the stream in the `--set` form as requested. `--get` reports the current index and min/max; stream ranges are not percentages and are not interchangeable. `--show` displays UI during a change. DND, ringer mode, route-specific volume and linked ring/notification streams may affect audible output. Confirm before muting alarms. The command uses AudioService validation, not direct settings writes. [Platform volume command](https://raw.githubusercontent.com/aosp-mirror/platform_frameworks_base/master/services/core/java/com/android/server/media/VolumeCtrl.java).
+Display reads/writes `Settings.System` for the provider's Android user: `screen_brightness`, `screen_brightness_mode`, `accelerometer_rotation`, `screen_off_timeout`. Setting only `brightness` preserves the current mode; every display response includes both brightness and brightnessMode. The integer is a legacy level, not nits or a guaranteed percentage. Auto brightness and thermal policy can alter actual luminance. Auto-rotation permits the sensor or locks current rotation; it does not select an orientation. Timeout is milliseconds; device policy or an app keeping the screen awake can affect behavior. Missing settings are errors, not invented defaults. Writes check the platform return value and read back the requested settings.
 
-## Do Not Disturb
+Volume reads `AudioManager` stream `level`, `min`, `max`, `muted`, plus numeric `ringerMode` (0 silent, 1 vibrate, 2 normal). Status has four named streams. Mutation readback has `stream`, `level`, `min`, `max`, `muted`, `ringerMode` inside `volume`. Writes use `setStreamVolume(stream, level, 0)` with no volume UI or sound flags. DND, routing and linked ring/notification volumes can affect audible output; a verified index does not prove audibility.
+
+DND returns `mode`, `interruptionFilter`, raw `zenMode` (-1 if unavailable), and `policyAccessGranted`. `off` allows interruptions; `priority` uses configured exceptions; `alarms` allows alarms; `none` suppresses interruptions including alarms. These modes do not delete DeskClock records. Writes call `NotificationManager.setInterruptionFilter()` and verify the effective filter. Policy access failures return `SETTINGS_PERMISSION_DENIED`; automatic rules may subsequently change the mode. Never write `zen_mode` directly.
+
+Connectivity returns `wifi` from `WifiManager.isWifiEnabled()`, `wifiState` and `bluetooth` (`on`, `off`, `turning_on`, `turning_off`, `unknown`), and boolean `airplaneMode`. Unknown Bluetooth means the adapter is absent or inaccessible; it is not off. Wi-Fi enabled does not prove association or Internet access. Writes call public `WifiManager.setWifiEnabled()` / `BluetoothAdapter.enable()` / `disable()`, check their acceptance and wait up to three seconds for stable requested states. Transitional states are never reported as a completed change. Platform policy can reject these APIs even for a system component.
+
+Airplane mode is readable through `Settings.Global.AIRPLANE_MODE_ON`. There is no public SDK `ConnectivityManager.setAirplaneMode()` API; the provider returns `SETTINGS_WRITE_UNSUPPORTED` for any request containing `airplaneMode`, before changing Wi-Fi/Bluetooth. No reflection, hidden APIs or direct `airplane_mode_on` writes are used. Airplane mode may retain Wi-Fi/Bluetooth; read their actual states separately.
+
+## Direct provider and errors
+
+Trusted root/system/ADB shell (UID 0/1000/2000) and platform-signed callers may use the provider directly; ordinary third-party callers are denied before JSON parsing or identity changes. The native conversation bridge owns approvals and read-only enforcement; these cards are not implemented by direct provider calls. Agents must use `taku_phone.device_settings` for mutations to preserve those checks. Trusted diagnostic calls must respect the same user authorization.
 
 ```sh
-cmd notification help
-settings get global zen_mode
-# Only if this image's help advertises it:
-cmd notification get_dnd
-
-# Alternatives, not a sequence; apply only the requested policy.
-cmd notification set_dnd off
-cmd notification set_dnd priority
-cmd notification set_dnd alarms
-cmd notification set_dnd none
+# U is the active Android user ID supplied by the native broker/host.
+content call --user "$U" --uri content://org.agentos.assistant.device-settings --method status --arg '{}'
+content call --user "$U" --uri content://org.agentos.assistant.device-settings --method status --arg '{"section":"battery"}'
+# Authorized trusted-shell diagnostic examples only:
+content call --user "$U" --uri content://org.agentos.assistant.device-settings --method display/set --arg '{"brightness":128}'
+content call --user "$U" --uri content://org.agentos.assistant.device-settings --method volume/set --arg '{"stream":"media","level":5}'
+content call --user "$U" --uri content://org.agentos.assistant.device-settings --method dnd/set --arg '{"mode":"priority"}'
+content call --user "$U" --uri content://org.agentos.assistant.device-settings --method connectivity/set --arg '{"wifi":true}'
 ```
 
-The pinned platform implements `set_dnd` but does not implement `get_dnd`; do not report that optional read as verified on this image. Use `settings get global zen_mode`: 0 off, 1 priority, 2 none/total silence, 3 alarms-only. `off` permits interruptions, `priority` uses the user's configured exceptions, `alarms` allows alarms, and `none` suppresses interruptions including alarms. These modes do not delete or disable DeskClock alarm records. Never write `zen_mode` directly to replace the service operation. Automatic rules can subsequently change the effective mode; read back after setting it. The pinned notification shell command requires root or ADB shell identity; system UID alone is not accepted upstream. If denied, report it instead of claiming success. [Pinned NotificationShellCmd](https://raw.githubusercontent.com/LineageOS/android_frameworks_base/a13cf5bff16adc794aabde96c1855f2851fcbd4f/services/core/java/com/android/server/notification/NotificationShellCmd.java).
+`Bundle.result` is `{"ok":true,"result":{...}}` or `{"ok":false,"code":"...","message":"..."}`; caller rejection is `SecurityException: SETTINGS_PERMISSION_DENIED`. Requests are bounded to 32000 characters. Only `call` is supported; query/insert/update/delete authorize first, then throw `UnsupportedOperationException("Use call")`.
 
-## Wi-Fi, Bluetooth and airplane mode
+Errors: `SETTINGS_PERMISSION_DENIED`, `SETTINGS_ACTION_UNSUPPORTED`, `INVALID_JSON`, `REQUEST_TOO_LARGE`, `INVALID_SECTION`, `INVALID_ARGUMENT`, `INVALID_BRIGHTNESS`, `INVALID_TIMEOUT`, `INVALID_STREAM`, `INVALID_VOLUME_LEVEL`, `INVALID_DND_MODE`, `SETTINGS_WRITE_UNSUPPORTED`, `SETTINGS_UPDATE_NOT_VERIFIED`, `SETTINGS_SOURCE_UNAVAILABLE`, `SETTINGS_PROVIDER_ERROR`. Raw exception messages and stack traces are never returned. A failed multi-field write may leave earlier fields changed; there is no cross-service transaction or rollback. `SETTINGS_UPDATE_NOT_VERIFIED` or a lost reply can mean a pending transition or partial change. Read back before retrying; never report success from command exit alone.
 
-```sh
-cmd wifi status
-cmd wifi set-wifi-enabled enabled
-# After confirmation for this disconnect:
-cmd wifi set-wifi-enabled disabled
+## Remaining trusted-shell diagnostics
 
-settings get global bluetooth_on
-dumpsys bluetooth_manager
-cmd bluetooth_manager help
-cmd bluetooth_manager enable
-# After confirmation for this disconnect:
-cmd bluetooth_manager disable
+A host root/ADB shell outside `taku_agent_worker` may have service access. Discover capabilities through service help, and verify results; `Permission Denial`, `Can't find service`, `Unknown command`, null or nonzero exit are not valid state. `dumpsys battery` and `df -h /data` are diagnostic alternatives only in that trusted domain. Per-user `settings --user "$U" get system ...` reads the display keys above. `cmd media_session volume --stream 3 --get` reads media volume (2 ring, 4 alarm, 5 notification); avoid `--show`, which displays UI. The pinned notification shell supports `set_dnd` but not `get_dnd`; `settings get global zen_mode` is a raw diagnostic, and shell DND commands require root/ADB shell upstream, not merely system UID. `cmd connectivity airplane-mode` can read mode and its `enable`/`disable` forms use ConnectivityService only when the trusted shell is authorized. These are not fallbacks available to the worker. Never write airplane/bluetooth/zen backing settings to bypass service behavior.
 
-cmd connectivity airplane-mode
-# After confirmation for this disconnect:
-cmd connectivity airplane-mode enable
-cmd connectivity airplane-mode disable
-```
-
-Wi-Fi `status` reports enabled/connection state; enabling Wi-Fi does not prove association or Internet reachability. Use `enabled`/`disabled` exactly, not true/false. Read back with `cmd wifi status`. [Pinned Wi-Fi commands](https://raw.githubusercontent.com/LineageOS/android_packages_modules_Wifi/a037b186db71f3a2de964875925f026842c24d6f/service/java/com/android/server/wifi/WifiShellCommand.java).
-
-`bluetooth_on` is persisted preference (0 off, 1 on; some airplane-mode transitions use 2), not a connected-device inventory or a guarantee that the adapter has finished transitioning. Use `dumpsys bluetooth_manager` for actual adapter state and the service help before toggling; do not invent `cmd bluetooth_manager status` or write `bluetooth_on` directly. `enable` and `disable` use BluetoothManager. [Platform Bluetooth shell](https://android.googlesource.com/platform/packages/modules/Bluetooth/+/refs/heads/main/service/src/com/android/server/bluetooth/BluetoothShellCommand.java).
-
-The no-argument airplane-mode command returns enabled/disabled. Toggle through ConnectivityService, then read back. Airplane mode may retain user-enabled Wi-Fi/Bluetooth, so check their own services when relevant; do not assume all radios are off. Do not directly write `airplane_mode_on`, which bypasses service behavior. [Platform connectivity command](https://android.googlesource.com/platform/packages/modules/Connectivity/+/refs/heads/main/service/src/com/android/server/ConnectivityService.java).
+Host tests cover validation, service-source readback and native approval routing. Hardware/GUI verification is still required on an isolated Android image before claiming this implementation is device-verified.

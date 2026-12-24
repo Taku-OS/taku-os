@@ -1277,6 +1277,92 @@ public final class NativeBridgeRoutingTest {
         complete(thread,turn);
     }
 
+    private static void deviceSettingsPhonePermissions(CodexAppServer server) throws Exception {
+        String thread="settings-thread",turn="settings-turn";start(thread,turn);
+        int id=23000,before=PhoneNativeTools.executions.get(),expected=before;
+        JSONObject[] dangerous={
+            new JSONObject().put("action","set_volume").put("stream","alarm").put("level",0),
+            new JSONObject().put("action","set_dnd").put("mode","none"),
+            new JSONObject().put("action","set_connectivity").put("wifi",false),
+            new JSONObject().put("action","set_connectivity").put("bluetooth",false),
+            new JSONObject().put("action","set_connectivity").put("airplaneMode",true)
+        };
+        JSONObject[] ordinary={
+            new JSONObject().put("action","set_display").put("brightness",128),
+            new JSONObject().put("action","set_volume").put("stream","media").put("level",0),
+            new JSONObject().put("action","set_volume").put("stream","alarm").put("level",1),
+            new JSONObject().put("action","set_dnd").put("mode","priority"),
+            new JSONObject().put("action","set_dnd").put("mode","off"),
+            new JSONObject().put("action","set_connectivity").put("wifi",true).put("bluetooth",true)
+        };
+        for(String mode:new String[]{"readOnly","ask","full"}) {
+            NativeBridge.setPhonePermission(thread,mode);
+            for(String alias:new String[]{"device_settings","taku_phone.device_settings","taku_phone/device_settings","taku_phone__device_settings"}) {
+                int request=id++;
+                NativeBridge.request(server,call(request,thread,turn,alias,new JSONObject().put("action","status")));
+                awaitReply(server,request);check(server.replies.get(request).getBoolean("success")&&!NativeBridge.hasPhoneQuestion(thread),"Status without approval in "+mode+" via "+alias);
+                expected++;
+            }
+        }
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        java.util.List<JSONObject> writes=new java.util.ArrayList<>();
+        writes.addAll(java.util.Arrays.asList(dangerous));writes.addAll(java.util.Arrays.asList(ordinary));
+        writes.add(new JSONObject().put("action","unknown"));
+        for(JSONObject args:writes) {
+            int request=id++;
+            NativeBridge.request(server,call(request,thread,turn,"taku_phone.device_settings",args));
+            awaitReply(server,request);check(!server.replies.get(request).getBoolean("success"),"Read-only settings write rejected: "+args);
+            int direct=id++;
+            NativeBridge.executePhone(server,direct,call(direct,thread,turn,"device_settings",args).getJSONObject("params"));
+            awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Read-only direct write rejected");
+        }
+        for(String mode:new String[]{"ask","full"}) {
+            NativeBridge.setPhonePermission(thread,mode);
+            for(JSONObject args:dangerous) {
+                int request=id++;
+                NativeBridge.request(server,call(request,thread,turn,"taku_phone__device_settings",args));
+                check(!server.replies.containsKey(request)&&NativeBridge.hasPhoneQuestion(thread),"Dangerous settings always asks in "+mode);
+                String details=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params").getJSONArray("approvalDetails").toString();
+                check(details.contains("Current")&&details.contains("Requested"),"Settings shows authoritative current and requested state");
+                if(args.optString("action").equals("set_connectivity"))check(details.contains("on")&&details.contains("disconnect"),"Radio state and disconnect risk visible");
+                if(args.optString("action").equals("set_volume"))check(details.contains("5")&&details.contains("inaudible"),"Current alarm level and mute risk visible");
+                if(args.optString("action").equals("set_dnd"))check(details.contains("off")&&details.contains("including alarms"),"Current DND and alarm suppression visible");
+                NativeBridge.respond(key(thread),new JSONObject().put("decision","cancel"));
+                check(!server.replies.get(request).getBoolean("success"),"Cancelled settings never dispatch");
+                int direct=id++;
+                NativeBridge.executePhone(server,direct,call(direct,thread,turn,"device_settings",args).getJSONObject("params"));
+                awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Direct call cannot bypass mandatory approval");
+                request=id++;
+                NativeBridge.request(server,call(request,thread,turn,"taku_phone/device_settings",args));
+                NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+                awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Approved settings dispatched to endpoint");expected++;
+            }
+        }
+        for(JSONObject args:ordinary) {
+            NativeBridge.setPhonePermission(thread,"ask");
+            int direct=id++;
+            NativeBridge.executePhone(server,direct,call(direct,thread,turn,"device_settings",args).getJSONObject("params"));
+            awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Ask mode direct settings write rejected");
+            int request=id++;
+            NativeBridge.request(server,call(request,thread,turn,"device_settings",args));
+            check(!server.replies.containsKey(request)&&NativeBridge.hasPhoneQuestion(thread),"Ordinary settings asks in ask mode");
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+            awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Accepted ordinary setting dispatches");expected++;
+            NativeBridge.setPhonePermission(thread,"full");request=id++;
+            NativeBridge.request(server,call(request,thread,turn,"device_settings",args));
+            awaitReply(server,request);check(server.replies.get(request).getBoolean("success")&&!NativeBridge.hasPhoneQuestion(thread),"Ordinary setting runs in full mode");expected++;
+        }
+        for(JSONObject args:new JSONObject[]{dangerous[0],dangerous[1],dangerous[2],ordinary[0]}) {
+            NativeBridge.setPhonePermission(thread,"ask");int request=id++;
+            NativeBridge.request(server,call(request,thread,turn,"device_settings",args));
+            NativeBridge.setPhonePermission(thread,"readOnly");
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+            awaitReply(server,request);check(!server.replies.get(request).getBoolean("success"),"Read-only transition prevents queued settings write");
+        }
+        awaitCleanup();check(PhoneNativeTools.executions.get()==expected,"Only approved/authorized settings reach dispatch");
+        complete(thread,turn);
+    }
+
     private static void contactsPhonePermissions(CodexAppServer server) throws Exception {
         String thread="contacts-thread",turn="contacts-turn";start(thread,turn);
         int id=19900,before=PhoneNativeTools.executions.get();
@@ -2368,6 +2454,7 @@ public final class NativeBridgeRoutingTest {
             photosPhonePermissions(server);
             clockPhonePermissions(server);
             filesPhonePermissions(server);
+            deviceSettingsPhonePermissions(server);
             contactsPhonePermissions(server);
             smsPhonePermissions(server);
             System.out.println("NativeBridgeRoutingTest: "+checks+" checks passed (test doubles; no device actions)");

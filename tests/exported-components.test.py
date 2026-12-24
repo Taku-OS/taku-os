@@ -208,6 +208,19 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
             'finally { Binder.restoreCallingIdentity(identity); }',
         ),
     },
+    # Native device settings authorize every entry before parsing or clearing identity.
+    ('system/assistant/AndroidManifest.xml', 'provider', '.DeviceSettingsProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/DeviceSettingsProvider.java',
+        'authorities': 'org.agentos.assistant.device-settings',
+        'guards': (
+            'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "SETTINGS_PERMISSION_DENIED");',
+            'public Bundle call(String method, String arg, Bundle extras) { enforceCaller(); JSONObject answer;',
+            'JSONObject input = NativeAppAccess.parseRequest(arg, 32_000); long identity = Binder.clearCallingIdentity();',
+            'finally { Binder.restoreCallingIdentity(identity); }',
+            'enforceCaller(); throw new UnsupportedOperationException("Use call");',
+        ),
+    },
     # Shared files authorize before parsing/identity changes and export only private snapshots.
     ('system/assistant/AndroidManifest.xml', 'provider', '.FilesProvider'): {
         'kind': 'provider',
@@ -461,11 +474,13 @@ def copy_audited_tree(target_root: pathlib.Path):
 
 class ExportedComponentSecurityTests(unittest.TestCase):
     def test_repo_permissionless_exports_match_audited_registry_and_invariants(self):
-        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 43)
+        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 44)
         validate_exported_components(ROOT)
 
     def test_rejects_weakened_provider_permissions(self):
         for provider, before, after in (
+            ('DeviceSettingsProvider', 'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "SETTINGS_PERMISSION_DENIED");', 'Binder.getCallingUid();'),
+            ('DeviceSettingsProvider', 'finally { Binder.restoreCallingIdentity(identity); }', 'finally {}'),
             ('ClockProvider', 'NativeAppAccess.enforceTrustedCaller(context, Binder.getCallingUid(), "CLOCK_PERMISSION_DENIED");', 'Binder.getCallingUid();'),
             ('ClockProvider', 'finally { Binder.restoreCallingIdentity(identity); }', 'finally {}'),
             ('PreviewProvider', '&& "receipt".equals(method)', ''),

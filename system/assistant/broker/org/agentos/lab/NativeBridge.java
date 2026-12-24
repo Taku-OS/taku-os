@@ -1106,6 +1106,8 @@ final class NativeBridge {
    boolean callsApproval=CallsBridge.requiresApproval(callsArgs);
    JSONObject photosArgs=matchesTool(tool,"photos")?params.optJSONObject("arguments"):null;
    boolean photosApproval=PhotosBridge.requiresApproval(photosArgs);
+   JSONObject deviceSettingsArgs=matchesTool(tool,"device_settings")?params.optJSONObject("arguments"):null;
+   boolean deviceSettingsApproval=DeviceSettingsBridge.requiresApproval(deviceSettingsArgs);
    JSONObject clockArgs=matchesTool(tool,"clock")?params.optJSONObject("arguments"):null;
    boolean clockApproval=ClockBridge.requiresApproval(clockArgs);
    JSONObject filesArgs=matchesTool(tool,"files")?params.optJSONObject("arguments"):null;
@@ -1120,6 +1122,7 @@ final class NativeBridge {
    if(matchesTool(tool,"calendar"))observation=CalendarBridge.observation(calendarArgs);
    if(matchesTool(tool,"calls"))observation=CallsBridge.observation(callsArgs);
    if(matchesTool(tool,"photos"))observation=PhotosBridge.observation(photosArgs);
+   if(matchesTool(tool,"device_settings"))observation=DeviceSettingsBridge.observation(deviceSettingsArgs);
    if(matchesTool(tool,"clock"))observation=ClockBridge.observation(clockArgs);
    if(matchesTool(tool,"files"))observation=FilesBridge.observation(filesArgs);
    if(matchesTool(tool,"contacts"))observation=ContactsBridge.observation(contactsArgs);
@@ -1159,7 +1162,7 @@ final class NativeBridge {
     try{params=PhoneNativeTools.bindActionTarget(params);}
     catch(Exception denied){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(denied)));return;}
    }
-   if(!observation&&(mode.equals("ask")||calendarApproval||callsApproval||photosApproval||clockApproval||filesApproval||contactsApproval||smsApproval||notebookApproval||matchesTool(tool,"content_wellbeing"))){
+   if(!observation&&(mode.equals("ask")||calendarApproval||callsApproval||photosApproval||clockApproval||deviceSettingsApproval||filesApproval||contactsApproval||smsApproval||notebookApproval||matchesTool(tool,"content_wellbeing"))){
     JSONObject visible=new JSONObject(params.toString()).put("reason",phoneApprovalReason(tool,params.optJSONObject("arguments")));
     // Details are generated from the very arguments that will run on acceptance.
     visible.remove("approvalDetails");
@@ -1179,6 +1182,10 @@ final class NativeBridge {
     }
     if(photosArgs!=null) {
      try{visible.put("approvalDetails",PhotosBridge.approvalDetails(photosArgs));}
+     catch(Exception invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(invalid)));return;}
+    }
+    if(deviceSettingsArgs!=null) {
+     try{visible.put("approvalDetails",DeviceSettingsBridge.approvalDetails(deviceSettingsArgs));}
      catch(Exception invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(invalid)));return;}
     }
     if(clockArgs!=null) {
@@ -1300,6 +1307,7 @@ final class NativeBridge {
   if(matchesTool(tool,"calendar")&&args!=null)return CalendarBridge.approvalReason(args);
   if(matchesTool(tool,"calls")&&args!=null)return CallsBridge.approvalReason(args);
   if(matchesTool(tool,"photos")&&args!=null)return PhotosBridge.approvalReason(args);
+  if(matchesTool(tool,"device_settings")&&args!=null)return DeviceSettingsBridge.approvalReason(args);
   if(matchesTool(tool,"clock")&&args!=null)return ClockBridge.approvalReason(args);
   if(matchesTool(tool,"files")&&args!=null)return FilesBridge.approvalReason(args);
   if(matchesTool(tool,"contacts")&&args!=null)return ContactsBridge.approvalReason(args);
@@ -1745,6 +1753,13 @@ final class NativeBridge {
     return;
    }
   }
+  if(changes.isEmpty()&&matchesTool(tool,"device_settings")&&!DeviceSettingsBridge.observation(params.optJSONObject("arguments"))){
+   String mode=phonePermissions.getOrDefault(params.optString("threadId"),"full");
+   if("readOnly".equals(mode)||!approved&&("ask".equals(mode)||DeviceSettingsBridge.requiresApproval(params.optJSONObject("arguments")))){
+    try{server.nativeReply(id,PhoneNativeTools.rejected(params,"This settings operation requires a writable conversation and the applicable approval"));}catch(Exception ignored){}
+    return;
+   }
+  }
   if(changes.isEmpty()&&matchesTool(tool,"clock")&&!ClockBridge.observation(params.optJSONObject("arguments"))){
    String mode=phonePermissions.getOrDefault(params.optString("threadId"),"full");
    if("readOnly".equals(mode)||!approved&&("ask".equals(mode)||ClockBridge.requiresApproval(params.optJSONObject("arguments")))){
@@ -1776,7 +1791,7 @@ final class NativeBridge {
   PhoneNativeTools.Dispatch subjectCrop=subjectCrops.remove(params);
   boolean turnBound = matchesTool(tool,"memory_search") || matchesTool(tool,"memory_get") || subjectCrop!=null || outbound || search!=null || surfTool || inspectTool || shortcutTool || vaultTool
       || matchesTool(tool,"content_wellbeing") || matchesTool(tool,"app_usage")
-      || matchesTool(tool,"identify_song") || matchesTool(tool,"calls") || matchesTool(tool,"clock") || matchesTool(tool,"files") || matchesTool(tool,"photos") || matchesTool(tool,"contacts") || matchesTool(tool,"sms")
+      || matchesTool(tool,"identify_song") || matchesTool(tool,"calls") || matchesTool(tool,"clock") || matchesTool(tool,"device_settings") || matchesTool(tool,"files") || matchesTool(tool,"photos") || matchesTool(tool,"contacts") || matchesTool(tool,"sms")
       || matchesTool(tool,"payment_split") || matchesTool(tool,"notebook_save_note")
       || matchesTool(tool,"memory_remember") || matchesTool(tool,"memory_manage") || PhoneNativeTools.observedAction(params);
   PhoneNativeTools.Dispatch dispatch=PhoneNativeTools.bindForDispatch(params,approved,spotifyHandoff,smsConfirmation);

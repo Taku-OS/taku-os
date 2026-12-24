@@ -195,6 +195,17 @@ final class MemoryBridge {
             return new JSONObject().put("ok", true).put("result", new JSONObject().put("fileId", 42).put("displayName", "Invoice.pdf")
                     .put("relativePath", "Download/Receipts/").put("mimeType", "application/pdf").put("sizeBytes", 12345)).toString();
         }
+        if (args.length == 10 && args[5].equals("content://org.agentos.assistant.device-settings") && args[7].equals("status")) {
+            String section = new JSONObject(args[9]).getString("section");
+            JSONObject current = switch (section) {
+                case "display" -> new JSONObject().put("brightness", 123).put("brightnessMode", "auto").put("autoRotate", true).put("screenTimeoutMs", 60000);
+                case "volume" -> new JSONObject().put("alarm", new JSONObject().put("level", 5).put("min", 0).put("max", 10));
+                case "dnd" -> new JSONObject().put("mode", "off").put("zenMode", 0);
+                case "connectivity" -> new JSONObject().put("wifi", true).put("wifiState", "on").put("bluetooth", "on").put("airplaneMode", false);
+                default -> throw new AssertionError("Unexpected settings section " + section);
+            };
+            return new JSONObject().put("ok", true).put("result", new JSONObject().put(section, current)).toString();
+        }
         if (args.length == 10 && args[5].equals("content://org.agentos.assistant.clock") && args[7].equals("alarms/get")) {
             return new JSONObject().put("ok", true).put("result", new JSONObject().put("alarmId", 42).put("time", "07:30")
                     .put("days", new JSONArray().put("mon")).put("label", "Wake up").put("enabled", true).put("vibrate", true)).toString();

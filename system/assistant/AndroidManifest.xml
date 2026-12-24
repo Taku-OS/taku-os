@@ -28,6 +28,11 @@
  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
  <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+ <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
+ <uses-permission android:name="android.permission.CHANGE_WIFI_STATE"/>
+ <uses-permission android:name="android.permission.WRITE_SETTINGS"/>
+ <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+ <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY"/>
  <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
  <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
  <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
@@ -73,6 +78,7 @@
   <provider android:name=".SmsProvider" android:authorities="org.agentos.assistant.sms" android:exported="true" android:grantUriPermissions="false"/>
   <provider android:name=".ContactsProvider" android:authorities="org.agentos.assistant.contacts" android:exported="true" android:grantUriPermissions="false"/>
   <provider android:name=".ClockProvider" android:authorities="org.agentos.assistant.clock" android:exported="true" android:grantUriPermissions="false"/>
+  <provider android:name=".DeviceSettingsProvider" android:authorities="org.agentos.assistant.device-settings" android:exported="true" android:grantUriPermissions="false"/>
   <provider android:name=".FilesProvider" android:authorities="org.agentos.assistant.files" android:exported="true" android:grantUriPermissions="false"/>
   <provider android:name=".MediaDeliveryProvider" android:authorities="org.agentos.assistant.media-delivery" android:exported="true"/>
   <provider android:name=".EventSourceProvider" android:authorities="org.agentos.assistant.event-sources" android:exported="true"/>
