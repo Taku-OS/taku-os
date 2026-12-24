@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -35,7 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
@@ -70,7 +69,6 @@ import androidx.compose.foundation.background
  */
 @Composable
 internal fun BoxScope.AssistantEntry(scene: GraphicsLayer, controller: HomeController, pageCount: Int, page: Int, navInset: Dp, gestures: HomeGesturePolicy) {
-  val density = LocalDensity.current
   val haptics = LocalHapticFeedback.current
   val type = TakuTheme.type
   val entryState by controller.assistant.state.collectAsStateWithLifecycle()
@@ -79,40 +77,7 @@ internal fun BoxScope.AssistantEntry(scene: GraphicsLayer, controller: HomeContr
   // Losing window focus mid-hold (shade, recents, another window) cancels it; it never sends.
   val windowFocused = LocalWindowInfo.current.isWindowFocused
   LaunchedEffect(windowFocused) { if (!windowFocused) controller.abortVoiceHold() }
-  val visible = lerp(118.dp, 158.dp, e)
-  val region = rememberGraphicsLayer()
-  val fade = TakuTheme.colors.edgeFade
-  val effectKey = remember { arrayOfNulls<Any>(1) }
-
-  Canvas(
-    Modifier
-      .align(Alignment.BottomCenter)
-      .fillMaxWidth()
-      .height(visible),
-  ) {
-    val w = size.width
-    val h = size.height
-    val d = density.density
-    val ellipse = floatArrayOf(w / 2f, 126.5f * d, (240f + (206f - 240f) * e) * w / 412f, 78.5f * d)
-    val glows = arrayOf(
-      // Tuned against the 0-1 frame (README "Design notes"): yellow centre, blue left, red right, green.
-      floatArrayOf(205f * w / 412f, 172f * d, 42f * d, 34f * d),
-      floatArrayOf(128f * w / 412f, 168f * d, 62f * d, 36f * d),
-      floatArrayOf(300f * w / 412f, 178f * d, 62f * d, 34f * d),
-      floatArrayOf(244f * w / 412f, 182f * d, 46f * d, 34f * d),
-    )
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      val key = listOf(w, h, e, fade)
-      if (effectKey[0] != key) {
-        region.renderEffect = Shaders.bottomGlass(w, h, 158f * d, d, ellipse, e, glows, 12f * d, fade).asComposeRenderEffect()
-        effectKey[0] = key
-      }
-    }
-    region.clip = true
-    val screenTop = scene.size.height - h
-    region.record(IntSize(w.toInt(), h.toInt())) { translate(0f, -screenTop) { drawLayer(scene) } }
-    drawLayer(region)
-  }
+  AssistantGlass(scene, e)
 
   // Touch target: the visible part of the sphere. Tap shows the hint, double tap types (1-2),
   // press and hold talks (1-1); while held, the finger is tracked over the Cancel / Keep talking arcs.
@@ -198,12 +163,54 @@ internal fun BoxScope.AssistantEntry(scene: GraphicsLayer, controller: HomeContr
 
   BasicText(
     "Double tap to type or hold to talk",
-    style = type.bodyMd.copy(color = TakuTheme.colors.textPlaceholder, shadow = Shadow(TakuTheme.colors.textGlow, Offset(0f, with(density) { 2.dp.toPx() }), with(density) { 4.dp.toPx() })),
+    style = type.bodyMd.copy(color = TakuTheme.colors.onboardingHint, textAlign = TextAlign.Center),
     modifier = Modifier
       .align(Alignment.BottomCenter)
-      .offset(y = -(158.dp - 80.dp - 20.dp))
+      // The 20 dp hint ends 71 dp above the bottom on gesture navigation. Clear the
+      // page indicators even with a taller three-button navigation inset.
+      .padding(horizontal = 16.dp).padding(bottom = maxOf(71.dp, navInset + 32.dp))
       .graphicsLayer { alpha = e; translationY = (1f - e) * 12.dp.toPx() },
   )
 
   PageDots(pageCount, page, Modifier.align(Alignment.BottomCenter).padding(bottom = navInset + TakuSpacing.sm))
+}
+
+/** Visual surface only. The onboarding arc must never start a voice gesture. */
+@Composable
+internal fun BoxScope.AssistantGlass(scene: GraphicsLayer, e: Float, modifier: Modifier = Modifier) {
+  val density = LocalDensity.current
+  val visible = lerp(118.dp, 158.dp, e)
+  val region = rememberGraphicsLayer()
+  val fade = TakuTheme.colors.edgeFade
+  val effectKey = remember { arrayOfNulls<Any>(1) }
+
+  Canvas(
+    modifier
+      .align(Alignment.BottomCenter)
+      .fillMaxWidth()
+      .height(visible),
+  ) {
+    val w = size.width
+    val h = size.height
+    val d = density.density
+    val ellipse = floatArrayOf(w / 2f, 126.5f * d, (240f + (206f - 240f) * e) * w / 412f, 78.5f * d)
+    val glows = arrayOf(
+      // Tuned against the 0-1 frame (README "Design notes"): yellow centre, blue left, red right, green.
+      floatArrayOf(205f * w / 412f, 172f * d, 42f * d, 34f * d),
+      floatArrayOf(128f * w / 412f, 168f * d, 62f * d, 36f * d),
+      floatArrayOf(300f * w / 412f, 178f * d, 62f * d, 34f * d),
+      floatArrayOf(244f * w / 412f, 182f * d, 46f * d, 34f * d),
+    )
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      val key = listOf(w, h, e, fade)
+      if (effectKey[0] != key) {
+        region.renderEffect = Shaders.bottomGlass(w, h, 158f * d, d, ellipse, e, glows, 12f * d, fade).asComposeRenderEffect()
+        effectKey[0] = key
+      }
+    }
+    region.clip = true
+    val screenTop = scene.size.height - h
+    region.record(IntSize(w.toInt(), h.toInt())) { translate(0f, -screenTop) { drawLayer(scene) } }
+    drawLayer(region)
+  }
 }

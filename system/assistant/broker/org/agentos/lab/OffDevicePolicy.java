@@ -28,7 +28,7 @@ final class OffDevicePolicy {
             "memory_search", "memory_get", "notebook_recall", "notebook_read_video", "video_provider_status",
             "notebook_lists", "notebook_query", "apps", "matter", "events", "audio", "identify_song", "calendar", "calls", "contacts", "sms", "photos", "clock", "files", "device_settings", "location",
             "travel_plan", "surf", "run_shortcut", "payment_split", "media_playback", "slack", "mail",
-            "app_usage", "content_assess", "content_wellbeing");
+            "app_usage", "content_assess", "content_wellbeing", "feed");
     /**
      * Tools that can send their arguments to a server, including searches via Taku Workers or a
      * food delivery app. Their approval card shows every argument in full.

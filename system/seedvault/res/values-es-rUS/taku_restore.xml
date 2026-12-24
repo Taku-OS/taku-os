@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="taku_restore_title">Buscar una copia</string>
+    <string name="taku_restore_intro">Elige dónde guardaste tu copia de seguridad de Seedvault.</string>
+    <string name="taku_restore_back">Atrás</string>
+    <string name="taku_restore_stage">Paso 3 de 5</string>
+    <string name="taku_restore_device">Este dispositivo</string>
+    <string name="taku_restore_local">Almacenamiento local</string>
+    <string name="taku_restore_cloud">Almacenamiento en la nube</string>
+    <string name="taku_restore_usb">Unidad USB</string>
+    <string name="taku_restore_connected">Conectada</string>
+    <string name="taku_restore_disconnected">Sin conectar</string>
+    <string name="taku_restore_new">Configurar como nuevo</string>
+    <string name="taku_restore_empty">No se encontró ninguna copia</string>
+    <string name="taku_restore_empty_message">Elige otra fuente o configura el teléfono como nuevo.</string>
+    <string name="taku_restore_go_back">Volver</string>
+    <string name="taku_restore_continue">Continuar</string>
+    <string name="taku_restore_offline">Sin conexión</string>
+    <string name="taku_restore_offline_message">Conéctate a Wi-Fi para buscar una copia en WebDAV. También puedes elegir una copia local.</string>
+    <string name="taku_restore_wifi">Wi-Fi</string>
+    <string name="taku_restore_wifi_missing">La configuración de Wi-Fi no está disponible.</string>
+    <string name="taku_restore_confirm">¿Restaurar esta copia?</string>
+    <string name="taku_restore_summary">%1$s · %2$s\nEn el siguiente paso, elige qué restaurar.</string>
+    <string name="taku_restore_yes">Restaurar</string>
+    <string name="taku_restore_running">Restaurando tus datos</string>
+    <string name="taku_restore_stay">Mantén el teléfono conectado mientras se restauran las apps y la configuración.</string>
+    <string name="taku_restore_done">Copia restaurada</string>
+    <string name="taku_restore_done_message">Los datos seleccionados están listos. Continúa con los servicios de ubicación.</string>
+    <string name="taku_restore_warning">Se omitieron algunos elementos o no se pudieron restaurar.</string>
+    <string name="taku_restore_details">Ver detalles</string>
+    <string name="taku_restore_interrupted">Restauración interrumpida</string>
+    <string name="taku_restore_interrupted_message">Vuelve a conectar la fuente de la copia o prueba con otra ubicación.</string>
+    <string name="taku_restore_sources">Fuentes</string>
+    <string name="taku_restore_retry">Reintentar</string>
+    <string name="taku_restore_read_error">No se pudo leer esta copia</string>
+    <string name="taku_restore_check_source">Revisa la ubicación de la copia o elige otra fuente.</string>
+    <string name="taku_restore_checking">Buscando copias de seguridad…</string>
+</resources>

@@ -313,6 +313,7 @@ if [ -f /src/vendor/taku/pixel-camera-runtime/product.mk ]; then
     m -j"$jobs" system_ext_sepolicy.cil
     phase compile
 fi
+python3 /taku/image/bootanimation/invalidate.py --source-root /src
 m -j"$jobs" target-files-package bacon
 set -u
 

@@ -1,0 +1,17 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="appearance_theme_title">Scegli un tema</string>
+    <string name="appearance_theme_subtitle">Guarda l’anteprima sul telefono.</string>
+    <string name="appearance_dark">Scuro</string>
+    <string name="appearance_light">Chiaro</string>
+    <string name="appearance_black">Sfondo nero puro</string>
+    <string name="appearance_sunny">Sole a %1$s</string>
+    <string name="appearance_nav_title">Scegli come navigare</string>
+    <string name="appearance_gestures">Gesti</string>
+    <string name="appearance_buttons">3 pulsanti</string>
+    <string name="appearance_hide_hint">Nascondi la barra dei gesti</string>
+    <string name="appearance_swipe">Scorri verso l’alto per andare alla Home. Scorri da uno dei bordi laterali per tornare indietro.</string>
+    <string name="appearance_tap">Usa i pulsanti Indietro, Home e App recenti in basso sullo schermo.</string>
+    <string name="appearance_error">Alcune modifiche non sono state applicate</string>
+    <string name="appearance_error_detail">Riprova oppure salta questo passaggio e controlla le tue scelte in seguito nelle impostazioni.</string>
+</resources>

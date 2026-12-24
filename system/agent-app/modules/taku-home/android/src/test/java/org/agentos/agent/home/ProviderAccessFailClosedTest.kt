@@ -1,6 +1,7 @@
 package org.agentos.agent.home
 
 import android.content.ContentProvider
+import android.provider.Settings
 import org.agentos.agent.home.apps.HomeLayoutProvider
 import org.agentos.agent.home.assistant.HomeAssistantProvider
 import org.agentos.agent.home.feed.HomeFeedProvider
@@ -38,6 +39,30 @@ class ProviderAccessFailClosedTest {
     assertDenied(HomeAssistantProvider(), "assistant/get")
   }
 
+  @Test fun setupBlocksTrustedAssistantInvocationsButNeverOverridesCallerChecks() {
+    val provider = Robolectric.setupContentProvider(
+      HomeAssistantProvider::class.java,
+      "org.agentos.agent.home-assistant",
+    )
+    val resolver = provider.context!!.contentResolver
+    Settings.Global.putInt(resolver, Settings.Global.DEVICE_PROVISIONED, 1)
+    Settings.Secure.putInt(resolver, DeviceSetup.USER_SETUP_COMPLETE, 0)
+    ShadowBinder.setCallingUid(2000)
+    try {
+      for (method in listOf("system/open", "system/capture", "assistant/open", "assistant/voice-start",
+          "assistant/live-start", "gesture/event", "gesture/activate")) {
+        val json = JSONObject(provider.call(method, "{}", null).getString("result")!!)
+        assertFalse(method, json.optBoolean("ok", true))
+        assertEquals(method, "PHONE_NOT_READY", json.optString("code"))
+      }
+      assertDenied(provider, "assistant/live-wake")
+      ShadowBinder.setCallingUid(10099)
+      assertDenied(provider, "system/open")
+    } finally {
+      ShadowBinder.reset()
+    }
+  }
+
   @Test fun attachedProvidersDenyUntrustedThirdPartyUidWhenPermissionCenterDenies() {
     val onboarding = Robolectric.setupContentProvider(
       OnboardingProvider::class.java,
@@ -50,6 +75,11 @@ class ProviderAccessFailClosedTest {
     ShadowBinder.setCallingUid(10099)
     try {
       assertDenied(onboarding, "onboarding/get")
+      assertDenied(onboarding, "onboarding/google-connect")
+      assertDenied(onboarding, "onboarding/google-connected")
+      assertDenied(onboarding, "onboarding/suggest", """{"id":"plan_day"}""")
+      assertDenied(onboarding, "onboarding/acknowledge")
+      assertDenied(onboarding, "onboarding/close-completion")
       assertDenied(onboarding, "ai-setup/connect", """{"service":"fal","key":"secret"}""")
       assertDenied(layout, "apps/list")
       assertDenied(layout, "webapps/place")

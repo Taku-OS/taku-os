@@ -60,4 +60,22 @@
   <string name="home_dining_share_message">%1$s\n\nDid you send this reservation to the original WhatsApp group?</string>
   <string name="home_dining_share_confirm">I sent it</string>
   <string name="home_dining_share_unavailable">Could not record the share confirmation</string>
+  <string name="home_reply_title">Reply</string>
+  <string name="home_reply_to">To: %1$s</string>
+  <string name="home_reply_subject">Subject: %1$s</string>
+  <string name="home_reply_cc">Cc (optional)</string>
+  <string name="home_reply_body">Your reply</string>
+  <string name="home_reply_send">Send</string>
+  <string name="home_reply_sent">Reply sent</string>
+  <string name="home_reply_empty">Write a reply first.</string>
+  <string name="home_reply_too_long">A reply is at most %1$d characters.</string>
+  <string name="home_reply_cc_invalid">Enter up to 10 email addresses in Cc, separated by commas.</string>
+  <string name="home_reply_not_connected">Gmail isn\'t connected. Connect it in Connectors and try again.</string>
+  <string name="home_reply_gone">This card can no longer reply. Open the email to answer it.</string>
+  <string name="home_reply_failed">The reply wasn\'t sent. Try again.</string>
+  <string name="home_reply_already_sent">This reply was already sent.</string>
+  <string name="home_reply_uncertain">Gmail may have sent this reply, but Taku couldn\'t confirm it. Check your Sent mail before sending again.</string>
+  <string name="home_reply_was_sent">It was sent</string>
+  <string name="home_reply_not_sent">It wasn\'t sent</string>
+  <string name="home_reply_changed">This card changed. Check the reply and send again.</string>
 </resources>

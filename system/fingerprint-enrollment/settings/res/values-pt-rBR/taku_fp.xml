@@ -1,0 +1,31 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="taku_fp_touch_title">Toque no sensor</string>
+    <string name="taku_fp_touch_body">Coloque o dedo sobre o sensor.</string>
+    <string name="taku_fp_begin">Toque para começar</string>
+    <string name="taku_fp_lift_title">Levante o dedo e toque de novo</string>
+    <string name="taku_fp_lift_body">Toque no sensor de novo com outra parte do dedo.</string>
+    <string name="taku_fp_adjust_title">Falta pouco</string>
+    <string name="taku_fp_adjust_body">Mova o dedo um pouco para registrar as bordas da impressão digital.</string>
+    <string name="taku_fp_count">%1$d de %2$d</string>
+
+    <string name="taku_fp_added_title">Impressão digital adicionada</string>
+    <string name="taku_fp_added_body">Agora você pode desbloquear o smartphone com sua impressão digital.</string>
+    <string name="taku_fp_ready_body">Sua impressão digital está pronta.</string>
+
+    <string name="taku_fp_find_title">Localize o sensor</string>
+    <string name="taku_fp_find_rear">Procure o sensor de impressão digital na parte de trás do smartphone.</string>
+    <string name="taku_fp_find_display">O sensor de impressão digital fica sob a tela do smartphone.</string>
+    <string name="taku_fp_find_side">Procure o sensor de impressão digital na lateral do smartphone.</string>
+
+    <string name="taku_fp_help_title">Toque no sensor de novo</string>
+    <string name="taku_fp_help_body">Mantenha o dedo parado até o smartphone terminar de ler a impressão digital.</string>
+    <string name="taku_fp_error_title">Sensor indisponível</string>
+    <string name="taku_fp_error_body">Por enquanto, use o bloqueio de tela. Tente adicionar uma impressão digital de novo nas Configurações.</string>
+
+    <string name="taku_fp_continue">Continuar</string>
+    <string name="taku_fp_later">Fazer depois</string>
+    <string name="taku_fp_another">Adicionar outra</string>
+    <string name="taku_fp_retry">Tentar de novo</string>
+    <string name="taku_fp_back">Voltar</string>
+</resources>

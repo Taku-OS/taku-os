@@ -1,0 +1,17 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="appearance_theme_title">Elige un tema</string>
+    <string name="appearance_theme_subtitle">Obtén una vista previa del aspecto de tu teléfono.</string>
+    <string name="appearance_dark">Oscuro</string>
+    <string name="appearance_light">Claro</string>
+    <string name="appearance_black">Fondo negro puro</string>
+    <string name="appearance_sunny">Soleado en %1$s</string>
+    <string name="appearance_nav_title">Elige cómo navegar</string>
+    <string name="appearance_gestures">Gestos</string>
+    <string name="appearance_buttons">3 botones</string>
+    <string name="appearance_hide_hint">Ocultar la barra de gestos</string>
+    <string name="appearance_swipe">Desliza hacia arriba para ir al inicio. Desliza desde un borde lateral para volver.</string>
+    <string name="appearance_tap">Usa los botones Atrás, Inicio y Recientes en la parte inferior de la pantalla.</string>
+    <string name="appearance_error">No se aplicaron todos los cambios</string>
+    <string name="appearance_error_detail">Vuelve a intentarlo u omite este paso y revisa tus opciones más tarde en Configuración.</string>
+</resources>

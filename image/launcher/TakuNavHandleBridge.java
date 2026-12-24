@@ -10,6 +10,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.os.UserHandle;
+import android.os.UserManager;
+import android.provider.Settings;
 import android.util.Log;
 import android.view.MotionEvent;
 import android.widget.Toast;
@@ -33,7 +35,7 @@ public final class TakuNavHandleBridge {
     private final Runnable heartbeat = new Runnable() {
         @Override public void run() {
             if (closed || !started) return;
-            if (!isSelected(context) || locked(context)) { finish(true); return; }
+            if (!isSelected(context) || !canStart(context)) { finish(true); return; }
             send("heartbeat", null);
             MAIN.postDelayed(this, 500);
         }
@@ -50,9 +52,32 @@ public final class TakuNavHandleBridge {
         return keyguard == null || keyguard.isKeyguardLocked();
     }
 
+    /** A missing HOME role alone cannot distinguish initial setup from normal role repair. */
+    static boolean isSetupComplete(Context context) {
+        try {
+            return Settings.Global.getInt(context.getContentResolver(),
+                            Settings.Global.DEVICE_PROVISIONED, 0) == 1
+                    && Settings.Secure.getInt(context.getContentResolver(),
+                            "user_setup_complete", 0) == 1;
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    /** Check at dispatch, before requesting assist data or taking over a long press. */
+    public static boolean canStart(Context context) {
+        try {
+            if (locked(context)) return false;
+            UserManager users = context.getSystemService(UserManager.class);
+            return users != null && users.isUserUnlocked() && isSetupComplete(context);
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
     /** Called only after Quickstep has pilfered pointers and cancelled its navigation delegate. */
     public void begin() {
-        if (closed || started || !isSelected(context) || locked(context)) return;
+        if (closed || started || !isSelected(context) || !canStart(context)) return;
         started = true;
         final long time = SystemClock.uptimeMillis();
         IO.execute(() -> {
@@ -61,7 +86,7 @@ public final class TakuNavHandleBridge {
                         .put("source", "system").put("time", time);
                 call(request);
                 MAIN.post(() -> {
-                    if (closed || !isSelected(context) || locked(context)) { finish(true); return; }
+                    if (closed || !isSelected(context) || !canStart(context)) { finish(true); return; }
                     Bundle args = new Bundle();
                     args.putInt(AssistUtils.INVOCATION_TYPE_KEY, AssistUtils.INVOCATION_TYPE_GESTURE);
                     args.putString("org.agentos.assistant.extra.TRIGGER", "nav_handle_long_press");
@@ -114,6 +139,11 @@ public final class TakuNavHandleBridge {
     }
 
     private void unavailable(Exception failure) {
+        // Setup can change between the last local check and the provider call.
+        if ("PHONE_NOT_READY".equals(failure.getMessage())) {
+            MAIN.post(() -> finish(true));
+            return;
+        }
         Log.w("TakuNavHandle", "Taku voice entry unavailable", failure);
         MAIN.post(() -> {
             if (!closed) Toast.makeText(context, "Taku is unavailable. Please try again.", Toast.LENGTH_SHORT).show();
