@@ -3,17 +3,9 @@ package org.agentos.setupwizard
 
 import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
-import android.telephony.SubscriptionManager
-import android.telephony.TelephonyManager
 
 internal enum class WifiSecurity { OPEN, PSK, SAE, SETTINGS }
 internal data class AccessPoint(val ssid: String, val security: WifiSecurity)
-
-// Lineage 24 WifiConfiguration.getProfileKey(): unregistered, non-carrier profiles scoped
-// to our package cannot alias a saved profile, even during a concurrent Settings save.
-internal fun isolatedWifiProfile(privateKey: String, scopedKey: String, owner: String): Boolean =
-    owner.isNotBlank() && privateKey.isNotEmpty() &&
-        scopedKey == "${privateKey}_$owner-${TelephonyManager.UNKNOWN_CARRIER_ID}-${SubscriptionManager.INVALID_SUBSCRIPTION_ID}"
 
 // COMPLETED only means the supplicant handshake has finished. DHCP may still fail.
 // Captive portals are connected networks even before Internet validation.
@@ -32,17 +24,40 @@ internal fun networkAccess(validated: Boolean, connectedSsid: String?): NetworkA
     else -> NetworkAccess.DISCONNECTED
 }
 
-// A failed Binder call can still have run. Check for a saved profile again before retrying,
-// and do nothing destructive if the service cannot give a trustworthy answer.
-internal fun removeTemporaryNetwork(id: Int, isSaved: (Int) -> Boolean?, remove: (Int) -> Boolean) {
+// The wizard saves a network it joins, but removes one it created if the join is cancelled or
+// fails. A failed Binder call can still have run, so read again before retrying, never remove a
+// profile another app created or saved, and do nothing if the service can't answer.
+// [owned]: true = present and created by us, false = absent or someone else's, null = unknown.
+internal fun removeOwnNetwork(id: Int, owned: (Int) -> Boolean?, remove: (Int) -> Boolean) {
     if (id < 0) return
     repeat(2) {
-        when (runCatching { isSaved(id) }.getOrNull()) {
-            true -> return
-            false -> if (runCatching { remove(id) }.getOrDefault(false)) return
+        when (runCatching { owned(id) }.getOrNull()) {
+            false -> return
+            true -> if (runCatching { remove(id) }.getOrDefault(false)) return
             null -> Unit
         }
     }
+}
+
+internal enum class JoinFailure { WRONG_PASSWORD, AUTHENTICATION, NO_RESPONSE, REJECTED }
+
+/**
+ * WifiConfigManager marks a network that was rejected during authentication in its selection
+ * status. A network that never connected and is disabled for a wrong password, or has counted
+ * one, failed because of the password; other authentication failures still end the attempt.
+ */
+internal fun authenticationFailure(
+    disableReason: Int?,
+    wrongPasswordCount: Int,
+    authFailureCount: Int,
+    wrongPassword: Int?,
+    authFailure: Int?,
+    everConnected: Boolean,
+): JoinFailure? = when {
+    everConnected -> null
+    wrongPassword != null && (disableReason == wrongPassword || wrongPasswordCount > 0) -> JoinFailure.WRONG_PASSWORD
+    authFailure != null && (disableReason == authFailure || authFailureCount > 0) -> JoinFailure.AUTHENTICATION
+    else -> null
 }
 
 // Merge all radios with this SSID. Never treat a mixed or unknown advertisement as open.

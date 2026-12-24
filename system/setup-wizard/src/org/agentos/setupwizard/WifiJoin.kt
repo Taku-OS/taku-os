@@ -18,15 +18,19 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
 private const val JOIN_TIMEOUT_MS = 30_000L
+private const val AUTH_POLL_MS = 1_000L
 private const val WIFI_SERVICE_TIMEOUT_MS = 4_000L
 
-// Serialize even across Activity recreation: cleanup of a cancelled profile must finish before
-// a retry can reuse its ID. No thread is kept when idle.
-private val wifiWrites = ThreadPoolExecutor(0, 1, 5, TimeUnit.SECONDS, LinkedBlockingQueue())
+// Wi-Fi service calls can wait seconds on the Wi-Fi thread, especially on first boot. None of
+// them run on the main thread. Writes and cleanup are serialized even across Activity recreation:
+// cleanup of a cancelled profile must finish before a retry can reuse its ID. Reads have their
+// own thread so a slow connect can't hold up the list. No thread is kept when idle.
+internal val wifiWrites = ThreadPoolExecutor(0, 1, 5, TimeUnit.SECONDS, LinkedBlockingQueue())
+internal val wifiReads = ThreadPoolExecutor(0, 1, 5, TimeUnit.SECONDS, LinkedBlockingQueue())
 
 // Lineage 24 WifiThreadRunner returns an empty configuredNetworks list on timeout.
 // Treat a slow read as indeterminate, especially before removing a profile by ID.
-private fun WifiManager.savedNetworks(): List<WifiConfiguration>? {
+internal fun WifiManager.savedNetworks(): List<WifiConfiguration>? {
     val start = SystemClock.elapsedRealtime()
     return configuredNetworks.takeIf { SystemClock.elapsedRealtime() - start < WIFI_SERVICE_TIMEOUT_MS }
 }
@@ -35,7 +39,12 @@ private fun WifiManager.hasSavedNetwork(ssid: String) = savedNetworks()?.any {
     it.SSID?.removeSurrounding("\"") == ssid
 } != false
 
-private fun temporaryNetwork(ap: AccessPoint, owner: String): WifiConfiguration = WifiConfiguration().apply {
+// Hidden field; the development APK builds against the public android.jar.
+private val creatorField = runCatching { WifiConfiguration::class.java.getField("creatorUid") }.getOrNull()
+private fun WifiConfiguration.creator(): Int? = runCatching { creatorField?.getInt(this) }.getOrNull()
+
+/** A normal saved network, like one added in Settings, so the phone reconnects after a reboot. */
+private fun savedNetwork(ap: AccessPoint): WifiConfiguration = WifiConfiguration().apply {
     SSID = "\"${ap.ssid}\""
     setSecurityParams(when (ap.security) {
         WifiSecurity.OPEN -> WifiConfiguration.SECURITY_TYPE_OPEN
@@ -43,19 +52,43 @@ private fun temporaryNetwork(ap: AccessPoint, owner: String): WifiConfiguration 
         WifiSecurity.SAE -> WifiConfiguration.SECURITY_TYPE_SAE
         WifiSecurity.SETTINGS -> error("Requires Settings")
     })
-    // addNetworkPrivileged is an upsert. WifiConfigManager ignores a new ephemeral bit on
-    // update, so checking saved SSIDs alone cannot protect against a concurrent save.
-    // Use the platform's per-package profile key without registering a persistent suggestion.
-    // Verify it before requesting a password. Missing or changed platform APIs go to Settings.
-    val type = WifiConfiguration::class.java
-    type.getField("ephemeral").setBoolean(this, true)
-    type.getField("shared").setBoolean(this, false)
-    type.getField("creatorUid").setInt(this, Process.myUid())
-    type.getField("creatorName").set(this, owner)
-    val profileKey = type.getMethod("getProfileKey")
-    val privateKey = profileKey.invoke(this) as String
-    type.getField("fromWifiNetworkSuggestion").setBoolean(this, true)
-    check(isolatedWifiProfile(privateKey, profileKey.invoke(this) as String, owner))
+}
+
+// NetworkSelectionStatus is a system API. Resolve it once; a changed platform leaves only the timeout.
+private object SelectionStatus {
+    private val type = runCatching { Class.forName("android.net.wifi.WifiConfiguration\$NetworkSelectionStatus") }.getOrNull()
+    private fun constant(name: String) = runCatching { type?.getField(name)?.getInt(null) }.getOrNull()
+    val wrongPassword = constant("DISABLED_BY_WRONG_PASSWORD")
+    val authFailure = constant("DISABLED_AUTHENTICATION_FAILURE")
+    private val status = runCatching { WifiConfiguration::class.java.getMethod("getNetworkSelectionStatus") }.getOrNull()
+    private val reason = runCatching { type?.getMethod("getNetworkSelectionDisableReason") }.getOrNull()
+    private val counter = runCatching { type?.getMethod("getDisableReasonCounter", Int::class.javaPrimitiveType) }.getOrNull()
+    private val connected = runCatching { type?.getMethod("hasEverConnected") }.getOrNull()
+
+    fun failure(config: WifiConfiguration): JoinFailure? = runCatching {
+        val value = status?.invoke(config) ?: return null
+        fun count(code: Int?) = if (code == null) 0 else (counter?.invoke(value, code) as? Int ?: 0)
+        authenticationFailure(
+            disableReason = reason?.invoke(value) as? Int,
+            wrongPasswordCount = count(wrongPassword),
+            authFailureCount = count(authFailure),
+            wrongPassword = wrongPassword,
+            authFailure = authFailure,
+            everConnected = connected?.invoke(value) as? Boolean ?: false,
+        )
+    }.getOrNull()
+}
+
+/**
+ * The join in progress belongs to the process, not to a page: rotating or recreating the
+ * Activity while "Connecting…" keeps it, and the new page picks it up. Leaving the page,
+ * Cancel, a failure or turning Wi-Fi off ends it. Main thread only.
+ */
+private object JoinSession {
+    val state = WifiJoinState()
+    val main = Handler(Looper.getMainLooper())
+    var owner: WifiJoin? = null
+    var deadline = 0L
 }
 
 /** One request at a time. Binder writes and cleanup are serialized, even across a quick retry. */
@@ -65,21 +98,40 @@ internal class WifiJoin(
     private val redraw: () -> Unit,
     private val settings: (String) -> Unit,
 ) {
-    private val main = Handler(Looper.getMainLooper())
-    private val state = WifiJoinState()
+    private val state = JoinSession.state
+    private var checking = false
     val pending get() = state.current?.ap
 
-    init { ui.onDispose { stop() } }
+    init {
+        JoinSession.owner = this
+        state.current?.let { resume(it) }
+        ui.onDispose {
+            if (JoinSession.owner === this) JoinSession.owner = null
+            // A configuration change hands the attempt to the recreated page.
+            if (!ui.activity.isChangingConfigurations) stop()
+        }
+    }
 
     fun join(ap: AccessPoint): Unit = with(ui) {
-        if (!active || state.current != null) return
+        if (!active || state.current != null || checking) return
         if (ap.security == WifiSecurity.SETTINGS ||
-            context.checkSelfPermission("android.permission.NETWORK_SETTINGS") != PackageManager.PERMISSION_GRANTED ||
-            runCatching { wifi.hasSavedNetwork(ap.ssid) }.getOrDefault(true)) {
+            context.checkSelfPermission("android.permission.NETWORK_SETTINGS") != PackageManager.PERMISSION_GRANTED) {
             return settings(ap.ssid)
         }
-        val config = runCatching { temporaryNetwork(ap, context.packageName) }.getOrNull()
-            ?: return settings(ap.ssid)
+        // An existing profile (restored or saved in Settings) is never overwritten here.
+        checking = true
+        wifiReads.execute {
+            val saved = runCatching { wifi.hasSavedNetwork(ap.ssid) }.getOrDefault(true)
+            JoinSession.main.post {
+                checking = false
+                if (!active) return@post
+                if (saved) settings(ap.ssid) else ask(ap)
+            }
+        }
+    }
+
+    private fun ask(ap: AccessPoint): Unit = with(ui) {
+        val config = runCatching { savedNetwork(ap) }.getOrNull() ?: return settings(ap.ssid)
         if (ap.security == WifiSecurity.OPEN) return submit(ap, config)
 
         val prompt = newDialog()
@@ -120,12 +172,9 @@ internal class WifiJoin(
 
     private fun submit(ap: AccessPoint, config: WifiConfiguration) {
         val request = state.begin(ap)
+        JoinSession.deadline = SystemClock.elapsedRealtime() + JOIN_TIMEOUT_MS
+        schedule(request)
         redraw()
-        main.postDelayed({
-            // A final service read covers a lost or coalesced broadcast near the deadline.
-            if (state.current === request) redraw()
-            if (state.current === request) failed(ap)
-        }, JOIN_TIMEOUT_MS)
         wifiWrites.execute {
             // Network selection can wait for WifiService's connect callback. Keep Cancel responsive.
             val result = try {
@@ -142,13 +191,50 @@ internal class WifiJoin(
             val accepted = if (request.networkId >= 0 && !request.cancelled) {
                 runCatching { wifi.enableNetwork(request.networkId, true) }.getOrNull()
             } else null
-            if (!request.cancelled) main.post {
-                if (!ui.active || state.current !== request) return@post
+            // Cancelled meanwhile: the queued cleanup runs after this task and sees the new ID.
+            if (request.cancelled) return@execute
+            JoinSession.main.post {
+                if (state.current !== request) return@post
+                val owner = JoinSession.owner
                 when {
-                    accepted == null -> { cancel(); settings(ap.ssid) }
-                    !accepted -> failed(ap)
-                    else -> redraw() // Selection acknowledged. Only a real connection completes it.
+                    accepted == null -> { owner?.end(request) ?: abandon(request); owner?.settings?.invoke(ap.ssid) }
+                    !accepted -> owner?.failed(request, JoinFailure.REJECTED) ?: abandon(request)
+                    else -> owner?.redraw?.invoke() // Selection acknowledged. Only a real connection completes it.
                 }
+            }
+        }
+    }
+
+    // The timeout and the authentication check outlive any one page; they act on the live owner.
+    private fun schedule(request: WifiJoinState.Attempt) {
+        val main = JoinSession.main
+        main.removeCallbacksAndMessages(null)
+        val left = (JoinSession.deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0)
+        main.postDelayed({
+            if (state.current !== request) return@postDelayed
+            JoinSession.owner?.failed(request, JoinFailure.NO_RESPONSE) ?: abandon(request)
+        }, left)
+        val poll = object : Runnable {
+            override fun run() {
+                if (state.current !== request) return
+                checkAuthentication(request)
+                main.postDelayed(this, AUTH_POLL_MS)
+            }
+        }
+        main.postDelayed(poll, AUTH_POLL_MS)
+    }
+
+    private fun resume(request: WifiJoinState.Attempt) = schedule(request)
+
+    private fun checkAuthentication(request: WifiJoinState.Attempt) {
+        val id = request.networkId
+        if (id < 0) return
+        wifiReads.execute {
+            val config = runCatching { wifi.savedNetworks()?.firstOrNull { it.networkId == id } }.getOrNull()
+                ?: return@execute
+            val failure = SelectionStatus.failure(config) ?: return@execute
+            JoinSession.main.post {
+                if (state.current === request) JoinSession.owner?.failed(request, failure) ?: abandon(request)
             }
         }
     }
@@ -156,18 +242,31 @@ internal class WifiJoin(
     fun observe(wifiState: Int, id: Int?, ssid: String?) {
         val cancelled = state.cancelWhenRadioOff(wifiState)
         if (cancelled != null) cleanup(cancelled)
-        else if (state.connected(id, ssid)) main.removeCallbacksAndMessages(null)
+        else if (state.connected(id, ssid)) JoinSession.main.removeCallbacksAndMessages(null)
+        else state.current?.let(::checkAuthentication)
     }
 
     private fun stop() {
         state.cancel()?.let(::cleanup)
     }
 
+    private fun end(request: WifiJoinState.Attempt) {
+        if (state.current === request) stop()
+    }
+
+    private fun abandon(request: WifiJoinState.Attempt) {
+        if (state.current === request) state.cancel()?.let(::cleanup)
+    }
+
     private fun cleanup(request: WifiJoinState.Attempt) {
-        main.removeCallbacksAndMessages(null)
+        JoinSession.main.removeCallbacksAndMessages(null)
+        val uid = Process.myUid()
+        // Serialized after the add, so the ID is read once the service has assigned it.
         wifiWrites.execute {
-            removeTemporaryNetwork(request.networkId,
-                isSaved = { id -> wifi.savedNetworks()?.any { it.networkId == id } },
+            removeOwnNetwork(request.networkId,
+                owned = { networkId ->
+                    wifi.savedNetworks()?.let { saved -> saved.any { it.networkId == networkId && it.creator() == uid } }
+                },
                 remove = wifi::removeNetwork)
         }
     }
@@ -177,12 +276,20 @@ internal class WifiJoin(
         redraw()
     }
 
-    private fun failed(ap: AccessPoint) {
+    private fun failed(request: WifiJoinState.Attempt, failure: JoinFailure) {
+        if (state.current !== request) return
+        val ap = request.ap
         cancel()
         if (!ui.active) return
         val prompt = ui.newDialog()
-        val hint = if (ap.security == WifiSecurity.OPEN) null else ui.text(R.string.network_join_failed_hint)
-        prompt.setContent(ui.text(R.string.network_join_failed, ap.ssid), hint, ui.text(R.string.network_list),
+        val hint = when {
+            failure == JoinFailure.WRONG_PASSWORD -> ui.text(R.string.network_wrong_password_hint)
+            ap.security == WifiSecurity.OPEN -> null
+            else -> ui.text(R.string.network_join_failed_hint)
+        }
+        val title = if (failure == JoinFailure.WRONG_PASSWORD) ui.text(R.string.network_wrong_password, ap.ssid)
+            else ui.text(R.string.network_join_failed, ap.ssid)
+        prompt.setContent(title, hint, ui.text(R.string.network_list),
             ui.text(R.string.setup_retry_button), Runnable {
                 prompt.dismiss()
                 join(ap)

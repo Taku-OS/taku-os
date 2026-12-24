@@ -284,6 +284,7 @@ class SetupWizardActivity : Activity() {
 
     private fun available(page: Page) = when (page) {
         Page.SIM -> shouldShowSim(this)
+        Page.ESIM, Page.ESIM_ACTIVATING, Page.ESIM_READY -> canProvision(this)
         Page.DEVICE_SETTINGS -> deviceSetupIntent() != null
         Page.RECOVERY_UPDATES -> supportsRecoveryUpdates()
         Page.NO_BIOMETRIC -> shouldConfirmLock(this)
@@ -313,6 +314,9 @@ class SetupWizardActivity : Activity() {
                     Page.LANGUAGE -> languagePage()
                     Page.WIFI -> wifiPage()
                     Page.SIM -> simPage()
+                    Page.ESIM -> esimPage()
+                    Page.ESIM_ACTIVATING -> esimActivatingPage()
+                    Page.ESIM_READY -> esimReadyPage()
                     Page.TIME -> timePage()
                     Page.RESTORE -> restorePage()
                     Page.LOCATION -> locationPage()

@@ -47,13 +47,18 @@ internal fun SetupSystem.advance(confirmed: Boolean): SetupStep {
 // Stable handoff IDs, independent of enum ordinals. Android owns connection and credential substeps.
 internal enum class Page(val id: String, val section: Int = -1) {
     WELCOME("01"), INFO("01.1"), ACCESS("01.2"),
-    LANGUAGE("02", 0), WIFI("03", 1), SIM("04", 1), TIME("05", 1),
+    LANGUAGE("02", 0), WIFI("03", 1), SIM("04", 1),
+    // eSIM detour from 04: add a plan, wait for the carrier, plan ready. Entered only from SIM.
+    ESIM("D.4", 1), ESIM_ACTIVATING("D.5", 1), ESIM_READY("D.6", 1),
+    TIME("05", 1),
     RESTORE("06", 2), LOCATION("07", 2), DIAGNOSTICS("08", 2),
     DEVICE_SETTINGS("D.1", 3), RECOVERY_UPDATES("D.2", 3),
     LOCK("09", 3), NO_BIOMETRIC("D.3", 3), BIOMETRIC("11", 3), THEME("12", 4), NAVIGATION("13", 4), READY("14");
 
     fun move(forward: Boolean, available: (Page) -> Boolean): Page {
         if (this == INFO || this == ACCESS) return WELCOME
+        // Back from the eSIM detour returns to the SIM page (or what precedes it once a SIM is ready).
+        if (!forward && this in DETOUR) return if (available(SIM)) SIM else SIM.move(false, available)
         // Both optional device screens have a return-to-lock action. Back from lock
         // bypasses them, so the user can still get back to diagnostics.
         if (!forward && (this == DEVICE_SETTINGS || this == RECOVERY_UPDATES)) return LOCK
@@ -62,13 +67,15 @@ internal enum class Page(val id: String, val section: Int = -1) {
         while (index in entries.indices) {
             val page = entries[index]
             val optional = page == DEVICE_SETTINGS || page == RECOVERY_UPDATES || page == NO_BIOMETRIC
-            if (page != INFO && page != ACCESS && (forward || !optional) && available(page)) return page
+            if (page != INFO && page != ACCESS && page !in DETOUR && (forward || !optional) && available(page)) return page
             index += direction
         }
         return this
     }
 
     companion object {
+        val DETOUR = setOf(ESIM, ESIM_ACTIVATING, ESIM_READY)
+
         fun restore(id: String?, available: (Page) -> Boolean): Page {
             val saved = entries.find { it.id == id } ?: return WELCOME
             if (available(saved)) return saved

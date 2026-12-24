@@ -12,7 +12,7 @@ internal fun testWifiJoinRules() {
     check(networkAccess(false, connectedWifiSsid("Studio", true, false)) == NetworkAccess.DISCONNECTED)
     check(networkAccess(false, connectedWifiSsid("Studio", false, true)) == NetworkAccess.DISCONNECTED)
     check(networkAccess(false, null) == NetworkAccess.DISCONNECTED)
-    testTemporaryProfile()
+    testAuthenticationFailure()
     testWifiCancellation()
     testRadioLossDuringJoin()
     val psk = WifiInfo.SECURITY_TYPE_PSK
@@ -72,34 +72,35 @@ internal fun testWifiJoinRules() {
     check(WIFI_MARK_MS == 570L)
 }
 
-private fun testTemporaryProfile() {
-    val owner = "org.agentos.setupwizard"
-    for (type in listOf("NONE", "WPA_PSK", "SAE")) {
-        val key = "\"Home\"$type-0"
-        check(isolatedWifiProfile(key, "${key}_$owner--1--1", owner))
-        check(!isolatedWifiProfile(key, key, owner)) // API ignores suggestion flag
-        check(!isolatedWifiProfile(key, "${key}_other--1--1", owner))
-        check(!isolatedWifiProfile(key, "${key}_$owner-1-2", owner))
-        check(!isolatedWifiProfile(key, "${key}_--1--1", ""))
-    }
+private fun testAuthenticationFailure() {
+    val wrong = 13
+    val auth = 3
+    check(authenticationFailure(null, 0, 0, wrong, auth, false) == null)
+    check(authenticationFailure(wrong, 0, 0, wrong, auth, false) == JoinFailure.WRONG_PASSWORD)
+    check(authenticationFailure(0, 1, 0, wrong, auth, false) == JoinFailure.WRONG_PASSWORD)
+    check(authenticationFailure(auth, 0, 0, wrong, auth, false) == JoinFailure.AUTHENTICATION)
+    check(authenticationFailure(0, 0, 2, wrong, auth, false) == JoinFailure.AUTHENTICATION)
+    check(authenticationFailure(wrong, 1, 0, wrong, auth, true) == null) // worked before
+    // Unknown constants (a changed platform) fall back to the timeout, never a false error.
+    check(authenticationFailure(wrong, 1, 1, null, null, false) == null)
 }
 
 private fun testWifiCancellation() {
     val removals = mutableListOf<Int>()
     val remove: (Int) -> Boolean = { removals.add(it) }
-    removeTemporaryNetwork(-1, { error("No assigned ID") }, remove)
-    removeTemporaryNetwork(2, { true }, remove)
-    removeTemporaryNetwork(3, { null }, remove)
-    removeTemporaryNetwork(4, { throw SecurityException() }, remove)
+    removeOwnNetwork(-1, { error("No assigned ID") }, remove)
+    removeOwnNetwork(2, { false }, remove) // gone, or saved by another app
+    removeOwnNetwork(3, { null }, remove)
+    removeOwnNetwork(4, { throw SecurityException() }, remove)
     check(removals.isEmpty())
-    removeTemporaryNetwork(5, { false }, remove)
+    removeOwnNetwork(5, { true }, remove)
     check(removals == listOf(5))
     var reads = 0
-    removeTemporaryNetwork(6, { ++reads > 1 }) { removals.add(it); false }
-    check(reads == 2 && removals == listOf(5, 6)) // saved before retry
-    removeTemporaryNetwork(7, { false }) { removals.add(it); false }
+    removeOwnNetwork(6, { ++reads == 1 }) { removals.add(it); false }
+    check(reads == 2 && removals == listOf(5, 6)) // gone before retry
+    removeOwnNetwork(7, { true }) { removals.add(it); false }
     check(removals == listOf(5, 6, 7, 7)) // bounded retry
-    removeTemporaryNetwork(8, { false }) {
+    removeOwnNetwork(8, { true }) {
         removals.add(it)
         if (removals.count { id -> id == 8 } == 1) throw IllegalStateException()
         true
@@ -117,7 +118,7 @@ private fun testRadioLossDuringJoin() {
         check(join.cancelWhenRadioOff(radio) === attempt)
         check(attempt.cancelled && join.current == null)
         check(join.cancelWhenRadioOff(WifiManager.WIFI_STATE_DISABLED) == null)
-        // Binder may return the temporary profile after the radio callback. The cancelled
+        // Binder may return the new profile after the radio callback. The cancelled
         // attempt still carries its ID for serialized cleanup without completing a retry.
         attempt.networkId = 12
         val retry = join.begin(ap)

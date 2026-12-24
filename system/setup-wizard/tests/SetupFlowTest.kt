@@ -136,7 +136,7 @@ private fun checkPages() {
                     else -> true
                 }
             }
-            val flow = Page.entries.filter { available(it) && it != Page.INFO && it != Page.ACCESS }
+            val flow = Page.entries.filter { available(it) && it != Page.INFO && it != Page.ACCESS && it !in Page.DETOUR }
             flow.forEachIndexed { i, page ->
                 check(Page.restore(page.id, available) == page)
                 check(page.move(true, available) == (flow.getOrNull(i + 1) ?: page))
@@ -152,6 +152,16 @@ private fun checkPages() {
             check(Page.restore("D.2", available) == if (recovery) Page.RECOVERY_UPDATES else Page.LOCK)
             check(Page.restore("D.3", available) == if (afterLock == Page.NO_BIOMETRIC) afterLock else Page.LOCK)
         }
+    }
+    // The eSIM detour: never part of Back/Continue, resumes in place, returns to SIM.
+    val esim: (Page) -> Boolean = { true }
+    check(Page.SIM.move(true, esim) == Page.TIME && Page.TIME.move(false, esim) == Page.SIM)
+    for (page in Page.DETOUR) {
+        check(Page.restore(page.id, esim) == page)
+        check(page.move(false, esim) == Page.SIM)
+        check(page.move(false) { it != Page.SIM } == Page.WIFI)
+        check(page.move(true, esim) == Page.TIME)
+        check(Page.restore(page.id) { it !in Page.DETOUR } == Page.TIME)
     }
     check(Page.INFO.move(false, noExtras) == Page.WELCOME)
     check(Page.ACCESS.move(false, noExtras) == Page.WELCOME)

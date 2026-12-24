@@ -44,13 +44,15 @@ private fun WizardUi.observe(vararg actions: String, changed: () -> Unit) {
     val filter = IntentFilter().apply { actions.forEach(::addAction) }
     context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
     // Changes behind a confirmation dialog must not dismiss it or be lost on cancel.
-    val observer = activity.window.decorView.viewTreeObserver
     val focus = ViewTreeObserver.OnWindowFocusChangeListener { focused ->
         if (focused && active) changed()
     }
-    observer.addOnWindowFocusChangeListener(focus)
+    activity.window.decorView.viewTreeObserver.addOnWindowFocusChangeListener(focus)
     onDispose {
         context.unregisterReceiver(receiver)
+        // Before the window attaches, the observer is a temporary one that merges into the live
+        // observer. Remove the listener from whichever observer is live now.
+        val observer = activity.window.decorView.viewTreeObserver
         if (observer.isAlive) observer.removeOnWindowFocusChangeListener(focus)
     }
 }
@@ -61,6 +63,8 @@ private data class Connections(
     val connected: String?,
     val nearby: List<AccessPoint>?,
     val networkId: Int? = null,
+    /** The first background read hasn't returned yet. */
+    val loading: Boolean = false,
 )
 
 private fun ConnectivityManager?.online(): Boolean = this != null &&
@@ -125,7 +129,10 @@ internal fun WizardUi.wifiPage() {
         continueFromNetwork(cm, cm.online())
         return
     }
-    var state = wifi.connections(cm)
+    // Only cheap reads on the main thread. Scan results, connection info and saved networks can
+    // each wait seconds on the Wi-Fi thread, so they come from wifiReads.
+    var state = Connections(cm.online(), runCatching { wifi.wifiState }.getOrDefault(WifiManager.WIFI_STATE_UNKNOWN),
+        null, null, loading = true)
     var pending: AccessPoint? = null
     var checkmark: ImageView? = null
     val fade = ValueAnimator.ofFloat(0f, 1f).apply {
@@ -141,28 +148,46 @@ internal fun WizardUi.wifiPage() {
         handler.removeCallbacks(update)
         handler.postDelayed(update, 150)
     }
-    fun render(initial: Boolean = false) {
+    lateinit var render: (Connections, Boolean) -> Unit
+    var reading = false
+    var again = false
+    fun read() {
         if (!active) return
-        val latest = if (initial) state else wifi.connections(cm)
+        if (reading) { again = true; return }
+        reading = true
+        wifiReads.execute {
+            val latest = runCatching { wifi.connections(cm) }.getOrNull()
+            handler.post {
+                reading = false
+                if (!active) return@post
+                if (latest != null) render(latest, false)
+                if (again) { again = false; read() }
+            }
+        }
+    }
+    render = render@{ latest, initial ->
+        if (!active) return@render
         join.observe(latest.wifiState, latest.networkId, latest.connected)
         val connecting = join.pending
-        if (!initial && pending == connecting && (connecting != null || state == latest)) return
+        if (!initial && pending == connecting && (connecting != null || state == latest)) return@render
         val animate = fadeWifiMark(state.connected, latest.connected, motionEnabled)
         if (state.connected != latest.connected || connecting != null) fade.cancel()
         state = latest
         pending = connecting
         body.removeAllViews()
         footer.removeAllViews()
-        checkmark = networkRows(wifi, cm, state, join, connecting, ::changed)
+        checkmark = networkRows(wifi, cm, state, join, connecting, ::changed, ::openNetworks)
         // A scan or validation update may replace the row midway through O06. Transfer the
         // current frame to the new glyph without restarting the animation or fading the label.
         if (animate) fade.start()
         else if (fade.isRunning) checkmark?.alpha = fade.animatedFraction
-        if (state.nearby?.isEmpty() == true) runCatching { wifi.startScan() }
+        if (state.nearby?.isEmpty() == true) wifiReads.execute { runCatching { wifi.startScan() } }
     }
-    update = Runnable { if (activity.hasWindowFocus()) render() }
-    join = WifiJoin(this, wifi, { render() }, ::openNetworks)
-    render(initial = true)
+    update = Runnable { if (activity.hasWindowFocus()) read() }
+    // A new pending state (Connecting…, Cancel) draws at once; the service state follows.
+    join = WifiJoin(this, wifi, { render(state, true); read() }, ::openNetworks)
+    render(state, true)
+    read()
     val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = changed()
         override fun onLost(network: Network) = changed()
@@ -173,8 +198,9 @@ internal fun WizardUi.wifiPage() {
         cm.unregisterNetworkCallback(callback)
         handler.removeCallbacks(update)
     }
+    // Supplicant changes report an authentication failure sooner than the network state does.
     observe(WifiManager.WIFI_STATE_CHANGED_ACTION, WifiManager.NETWORK_STATE_CHANGED_ACTION,
-        WifiManager.SCAN_RESULTS_AVAILABLE_ACTION) { changed() }
+        WifiManager.SCAN_RESULTS_AVAILABLE_ACTION, WifiManager.SUPPLICANT_STATE_CHANGED_ACTION) { changed() }
 }
 
 @Suppress("DEPRECATION")
@@ -185,6 +211,7 @@ private fun WizardUi.networkRows(
     join: WifiJoin,
     pending: AccessPoint?,
     changed: () -> Unit,
+    openNetworks: () -> Unit,
 ): ImageView? {
     var checkmark: ImageView? = null
     val access = networkAccess(state.online, state.connected)
@@ -197,7 +224,7 @@ private fun WizardUi.networkRows(
     header(text(if (connected) R.string.network_online else R.string.network_connect), text(hint))
     val enabled = state.wifiState == WifiManager.WIFI_STATE_ENABLED
     val disabled = state.wifiState == WifiManager.WIFI_STATE_DISABLED
-    val empty = enabled && state.connected == null && state.nearby.isNullOrEmpty() && pending == null
+    val empty = enabled && !state.loading && state.connected == null && state.nearby.isNullOrEmpty() && pending == null
     val spacing = when {
         disabled -> 96
         empty -> 65
@@ -207,11 +234,15 @@ private fun WizardUi.networkRows(
     group(bottomGap = if (tallScreen) spacing else minOf(spacing, 28)) {
         toggle(text(R.string.network_wifi), enabled || state.wifiState == WifiManager.WIFI_STATE_ENABLING,
             enabled = pending == null && (enabled || disabled)) { checked ->
-            if (runCatching { wifi.setWifiEnabled(checked) }.getOrDefault(false)) {
-                changed()
-            } else {
-                message(text(R.string.network_toggle_failed))
-                openNetworks()
+            wifiWrites.execute {
+                val switched = runCatching { wifi.setWifiEnabled(checked) }.getOrDefault(false)
+                activity.runOnUiThread {
+                    if (!active) return@runOnUiThread
+                    if (switched) changed() else {
+                        message(text(R.string.network_toggle_failed))
+                        openNetworks()
+                    }
+                }
             }
         }
     }
@@ -220,10 +251,19 @@ private fun WizardUi.networkRows(
         empty -> {
             wifiEmptyState(if (state.nearby == null) R.string.network_no_scan else R.string.network_empty,
                 R.string.network_scan_hint) {
-                if (state.nearby == null || !runCatching { wifi.startScan() }.getOrDefault(false)) {
-                    openNetworks()
-                } else message(text(R.string.network_scanning))
+                if (state.nearby == null) return@wifiEmptyState openNetworks()
+                wifiReads.execute {
+                    val started = runCatching { wifi.startScan() }.getOrDefault(false)
+                    activity.runOnUiThread {
+                        if (!active) return@runOnUiThread
+                        if (started) message(text(R.string.network_scanning)) else openNetworks()
+                    }
+                }
             }
+        }
+        enabled && state.loading && state.connected == null && pending == null -> {
+            caption(text(R.string.network_nearby), after = 10)
+            note(text(R.string.network_scanning))
         }
         enabled -> {
             caption(text(R.string.network_nearby), after = 10)
@@ -233,9 +273,15 @@ private fun WizardUi.networkRows(
                         TakuIcon.CHECK, selected = true, enabled = pending == null) {
                         confirm(ssid, text(R.string.network_disconnect_hint), text(R.string.network_disconnect),
                             negative = text(R.string.setup_close), adaptiveActions = true) {
-                            if (ssid == wifi.connections(cm).connected &&
-                                !runCatching { wifi.disconnect() }.getOrDefault(false)) openNetworks()
-                            changed()
+                            wifiReads.execute {
+                                val current = runCatching { wifi.connections(cm).connected }.getOrNull()
+                                val done = current != ssid || runCatching { wifi.disconnect() }.getOrDefault(false)
+                                activity.runOnUiThread {
+                                    if (!active) return@runOnUiThread
+                                    if (!done) openNetworks()
+                                    changed()
+                                }
+                            }
                         }
                     }
                     checkmark = row.icon
@@ -320,7 +366,7 @@ internal fun shouldShowSim(context: Context): Boolean =
     context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY_SUBSCRIPTION) &&
         simState(context) != Sim.READY
 
-private fun canProvision(context: Context): Boolean {
+internal fun canProvision(context: Context): Boolean {
     // Match Settings' MobileNetworkUtils policy before offering a device-wide plan change.
     val users = context.getSystemService(UserManager::class.java) ?: return false
     if (!users.isAdminUser || users.hasUserRestriction(UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS)) return false
@@ -358,16 +404,7 @@ internal fun WizardUi.simPage() {
     if (canProvision(context)) {
         gap(36)
         group {
-            row(text(R.string.network_esim), text(R.string.network_esim_hint)) {
-                val intent = Intent(ESIM_SETUP).putExtra("android.telephony.euicc.extra.FORCE_PROVISION", true)
-                val launched = launch(intent) { code ->
-                    if (code != Activity.RESULT_CANCELED && simState(context) != Sim.READY) {
-                        message(text(R.string.network_esim_pending))
-                    }
-                    refresh()
-                }
-                if (!launched) message(text(R.string.network_esim_failed))
-            }
+            row(text(R.string.network_esim), text(R.string.network_esim_hint)) { activity.show(Page.ESIM) }
         }
     }
     action(text(R.string.network_check)) {
@@ -383,3 +420,103 @@ internal fun WizardUi.simPage() {
             text(R.string.setup_skip), negative = text(R.string.setup_go_back)) { next() }
     }
 }
+
+// --- eSIM detour (D.4–D.7) -----------------------------------------------------------------
+// Android's local profile assistant owns the carrier download and its own consent screens. The
+// wizard frames it: D.4 before, D.5 while the carrier activates the downloaded plan, D.6 when the
+// SIM reports ready, D.7 when it can't. Telephony reads run off the main thread.
+
+private const val ESIM_ACTIVATION_TIMEOUT_MS = 120_000L
+private const val ESIM_POLL_MS = 3_000L
+private val simReads = java.util.concurrent.ThreadPoolExecutor(0, 1, 5, java.util.concurrent.TimeUnit.SECONDS,
+    java.util.concurrent.LinkedBlockingQueue())
+
+internal fun WizardUi.esimPage() {
+    header(text(R.string.esim_title), text(R.string.esim_hint), firstContentY = 391)
+    body.addView(dots("signal"))
+    gap(36)
+    group { row(text(R.string.esim_carrier), text(R.string.esim_carrier_hint)) }
+    action(text(R.string.esim_add)) { startEsim() }
+    secondary(text(R.string.esim_later)) { next() }
+}
+
+private fun WizardUi.startEsim() {
+    val intent = Intent(ESIM_SETUP).putExtra("android.telephony.euicc.extra.FORCE_PROVISION", true)
+    val launched = launch(intent) { code ->
+        when (code) {
+            // The user backed out of the carrier flow: stay on D.4.
+            Activity.RESULT_CANCELED -> refresh()
+            Activity.RESULT_OK -> activity.show(Page.ESIM_ACTIVATING)
+            else -> esimFailed()
+        }
+    }
+    if (!launched) esimFailed()
+}
+
+/** D.7. Set up later continues to date and time; Try again returns to D.4. */
+private fun WizardUi.esimFailed() {
+    if (!active) return
+    val prompt = newDialog()
+    prompt.setContent(text(R.string.esim_failed), text(R.string.esim_failed_hint), text(R.string.esim_later),
+        text(R.string.esim_retry), Runnable {
+            prompt.dismiss()
+            if (active) activity.show(Page.ESIM)
+        })
+    prompt.cancelButton.setOnClickListener {
+        prompt.dismiss()
+        if (active) next()
+    }
+    dialog(prompt)
+}
+
+internal fun WizardUi.esimActivatingPage() {
+    header(text(R.string.esim_activating), text(R.string.esim_activating_hint), firstContentY = 391)
+    body.addView(dots("signal"))
+    gap(36)
+    group { row(text(R.string.esim_plan), text(R.string.esim_connecting)) }
+    body.addView(android.widget.ProgressBar(context).apply {
+        isIndeterminate = true
+        indeterminateTintList = android.content.res.ColorStateList.valueOf(colors.accentsBrand)
+        contentDescription = text(R.string.esim_connecting)
+    }, LinearLayout.LayoutParams(dp(32), dp(32)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(16) })
+    secondary(text(R.string.setup_cancel)) { activity.show(Page.ESIM) }
+
+    val handler = Handler(Looper.getMainLooper())
+    var finished = false
+    fun check() {
+        if (!active || finished) return
+        simReads.execute {
+            val ready = runCatching { simState(context) == Sim.READY }.getOrDefault(false)
+            handler.post {
+                if (!active || finished || !ready) return@post
+                finished = true
+                activity.show(Page.ESIM_READY)
+            }
+        }
+    }
+    val poll = object : Runnable {
+        override fun run() {
+            check()
+            handler.postDelayed(this, ESIM_POLL_MS)
+        }
+    }
+    // A restart during activation starts a fresh wait: the plan may still arrive.
+    handler.postDelayed({
+        if (!active || finished) return@postDelayed
+        finished = true
+        esimFailed()
+    }, ESIM_ACTIVATION_TIMEOUT_MS)
+    poll.run()
+    observe(SIM_CHANGED, SubscriptionManager.ACTION_DEFAULT_SUBSCRIPTION_CHANGED,
+        TelephonyManager.ACTION_MULTI_SIM_CONFIG_CHANGED) { check() }
+    onDispose { handler.removeCallbacksAndMessages(null) }
+}
+
+internal fun WizardUi.esimReadyPage() {
+    header(text(R.string.esim_ready), text(R.string.esim_ready_hint), firstContentY = 391)
+    body.addView(dots("signal"))
+    gap(36)
+    group { row(text(R.string.esim_plan), text(R.string.esim_active), selected = true) }
+    action(text(R.string.setup_continue)) { next() }
+}
+
