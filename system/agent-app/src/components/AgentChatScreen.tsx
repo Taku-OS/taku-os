@@ -90,6 +90,8 @@ export interface AgentChatScreenProps {
   busy: boolean;
   /** False until the conversation's saved draft is restored; draft actions wait for it (BUG-0058). */
   draftReady?: boolean;
+  /** The last message is still being sent, and the entry already takes the text of the next one. */
+  composingNext?: boolean;
   error?: string;
   historyError?: string;
   workspaceError?: string;
@@ -1024,7 +1026,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     style={({pressed}) => [styles.composerAction, pressed && styles.pressed]}>
     <ChromeIcon name="plus" size={18}/>
   </Pressable>;
-  const messageInput = <ComposerInput key={props.draftSessionId} ref={input} testID="message-input" accessibilityLabel={running ? t('addRequirement') : composerHint}
+  const messageInput = <ComposerInput key={props.conversationKey ?? props.draftSessionId} ref={input} testID="message-input" accessibilityLabel={running ? t('addRequirement') : composerHint}
     stacked={composerStacked} availableHeight={space.available - insets.top}
     placeholder={props.plugins.length ? '' : running ? t('addRequirement') : composerHint}
     placeholderTextColor={chatColors.placeholder} value={props.draft} onChangeText={props.onDraftChange} textAlignVertical={multilineComposer || composerStacked ? 'top' : 'center'}
@@ -1041,7 +1043,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       const last = props.plugins.at(-1);
       if (event.nativeEvent.key === 'Backspace' && last && range?.start === 0 && range.end === 0) props.onRemovePlugin(last.id);
     }}
-    editable={!composerHeld && draftReady} onFocus={() => { setInputFocused(true); void showKeyboard().catch(() => {}); }}
+    editable={props.composingNext || !composerHeld && draftReady} onFocus={() => { setInputFocused(true); void showKeyboard().catch(() => {}); }}
     onBlur={() => setInputFocused(false)}
     onLayout={event => {
       const height = event.nativeEvent.layout.height;
@@ -1070,7 +1072,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       {props.busy ? <ActivityIndicator size="small" color={homeColors.icon}/> : <ChatIcon name="arrowUp" color={homeColors.icon} size={18}/>}
     </Pressable>}
     {!hasDraft && <Pressable testID="live-talk-start" accessibilityRole="button" accessibilityLabel={ct('liveTalk')}
-      disabled={!voiceEnabled} onPress={() => {
+      disabled={!voiceEnabled || props.busy} onPress={() => {
         Keyboard.dismiss();
         beginLiveTalk();
       }} style={styles.composerAction}><ChromeIcon name="voice" size={18}/></Pressable>}
