@@ -18,7 +18,9 @@ import java.util.function.LongSupplier;
  *
  * <p>Every {@link #RECONCILE_MS} (at once after an app was connected or disconnected) it brings
  * each app's default triggers in line with its reminders switch ({@link Connectors#reconcile}) and
- * keeps the automatic reminders conversation and its subscriptions ({@link FeedAgent#ensure}).
+ * keeps the automatic reminders conversation, its sources and its subscriptions ({@link FeedAgent#ensure}).
+ * A reconcile that fails (offline, say, after a switch was saved on the phone) is tried again after
+ * {@link #POLL_MS}, then further apart each time, up to {@link #RECONCILE_MS}.
  * Every {@link #POLL_MS} it also tends the Feed cards: their time windows, the user's actions, and
  * tracked items due for another look.
  *
@@ -41,7 +43,7 @@ final class ConnectorEvents {
     /** When the queue was last read (or tried), the triggers last looked up, and reminders last reconciled; zero before the first. */
     private long polledAt, lookedAt, reconciledAt;
     private boolean expecting;
-    private int failures;
+    private int failures, reconcileFailures;
     /** Connected apps whose reminders are on, as of the last reconcile. */
     private Set<String> on = new TreeSet<>();
 
@@ -61,6 +63,7 @@ final class ConnectorEvents {
             FeedAgent agent = FeedAgentOnDevice.create(connectors);
             FeedAgent.install(agent);
             connectors.attach(agent);
+            agent.switchedOn(connectors::remindersOn);
             reader = new ConnectorEvents(connectors, ProactiveEvents.shared(), agent, System::currentTimeMillis);
         } catch (Exception unavailable) {
             System.err.println("Connector events unavailable: " + unavailable.getMessage());
@@ -82,10 +85,12 @@ final class ConnectorEvents {
             reconciledAt = now;
             try {
                 on = connectors.reconcile();
-                if (agent != null) agent.ensure(!on.isEmpty());
+                if (agent != null) agent.ensure(connectors.reminderSources());
+                reconcileFailures = 0;
             } catch (Throwable failure) {
-                // Tried again at the next interval; what was on stays on meanwhile.
-                reconciledAt = now - RECONCILE_MS + POLL_MS;
+                // Tried again further apart each time; what was on stays on meanwhile, and a switch saved off stays off on the phone.
+                reconcileFailures++;
+                reconciledAt = now - RECONCILE_MS + Math.min(RECONCILE_MS, POLL_MS << Math.min(reconcileFailures - 1, 4));
                 System.err.println("Automatic reminders not reconciled: " + message(failure));
             }
         }

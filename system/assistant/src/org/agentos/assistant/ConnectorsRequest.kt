@@ -11,22 +11,28 @@ internal object ConnectorsRequest {
     /**
      * What the Connector page does: the list, connecting, one app's sheet with its tool permissions,
      * the app's triggers (what it reports to Taku when it happens there) with their switches, and
-     * its automatic reminders switch. `reply` sends the user's reply from a Home Feed card's reply
-     * sheet: only the Taku app's own UI reaches it, and the broker takes the thread and the recipient
-     * from the card itself.
+     * its automatic reminders switch. `reply-target`, `reply` and `reply-resolve` are a Home Feed
+     * card's reply sheet: what it shows (with the broker's confirmation handle), the user's Send of
+     * exactly that, and the user's word on a send whose outcome is unknown. Only the Taku app's own UI
+     * reaches them, and the broker takes the thread and the recipient from the card itself.
      */
-    @JvmField val PAGE_OPERATIONS: Set<String> = setOf("list", "connect", "disconnect", "detail", "permit", "triggers", "trigger", "reminders", "reply")
+    @JvmField val PAGE_OPERATIONS: Set<String> = setOf("list", "connect", "disconnect", "detail", "permit", "triggers", "trigger", "reminders",
+        "reply-target", "reply", "reply-resolve")
+    /** The reply sheet's operations, which send (or settle a send) as the user confirmed. */
+    private val REPLY_OPERATIONS = setOf("reply-target", "reply", "reply-resolve")
     /**
      * What an Agent can also do: find a connected app's tools and run one, and read which Home Feed
      * cards were made from the apps' events (`feed`; the cards themselves are the Home Feed's). A
      * caller cannot say the user confirmed: a tool whose permission is `ask` runs only from a
-     * conversation, where the broker shows the confirmation card itself. So `reply`, which sends as
-     * the user confirmed, is the page's alone; an Agent replies with `execute`.
+     * conversation, where the broker shows the confirmation card itself. So the reply sheet's
+     * operations, which send as the user confirmed, are the page's alone; an Agent replies with `execute`.
      */
-    @JvmField val OPERATIONS: Set<String> = PAGE_OPERATIONS - "reply" + setOf("tools", "execute", "feed")
+    @JvmField val OPERATIONS: Set<String> = PAGE_OPERATIONS - REPLY_OPERATIONS + setOf("tools", "execute", "feed")
     /** The page's operations, including those an Agent cannot call. */
     @JvmField val ALL_OPERATIONS: Set<String> = PAGE_OPERATIONS + OPERATIONS
     private val CARD = Regex("rec\\.connector\\.[a-z][a-z0-9-]{1,39}\\.[0-9a-f]{20}")
+    private val ACTION = Regex("[A-Za-z0-9_-]{1,64}")
+    private val CONFIRMATION = Regex("[0-9a-f]{64}")
     private val ID = Regex("[a-z][a-z0-9-]{1,39}")
     private val TOOL = Regex("[A-Za-z0-9_]{2,160}")
     private val RISKS = setOf("read", "write", "high_risk")
@@ -45,7 +51,9 @@ internal object ConnectorsRequest {
             "reminders" -> setOf("id", "enabled")
             "permit" -> setOf("id", "risk", "policy")
             "tools" -> setOf("id", "query", "limit")
-            "reply" -> setOf("id", "cardId", "text", "cc")
+            "reply-target" -> setOf("id", "cardId", "actionId")
+            "reply" -> setOf("id", "cardId", "actionId", "confirmation", "text", "cc")
+            "reply-resolve" -> setOf("id", "cardId", "revision", "sent")
             else -> setOf("id", "tool", "arguments")
         }
         for (key in input.keys()) if (key !in allowed) throw IOException("UNSUPPORTED_PARAMETER")
@@ -77,11 +85,27 @@ internal object ConnectorsRequest {
                 request.put("config", config)
             }
         }
-        if (operation == "reply") {
+        if (operation in REPLY_OPERATIONS) {
             val card = input.opt("cardId") as? String ?: throw IOException("INVALID_ARGUMENT")
+            if (!CARD.matches(card)) throw IOException("INVALID_ARGUMENT")
+            request.put("cardId", card)
+        }
+        if (operation == "reply-target" || operation == "reply") {
+            val action = input.opt("actionId") as? String ?: throw IOException("INVALID_ARGUMENT")
+            if (!ACTION.matches(action)) throw IOException("INVALID_ARGUMENT")
+            request.put("actionId", action)
+        }
+        if (operation == "reply-resolve") {
+            val revision = (input.opt("revision") as? Number)?.toLong() ?: throw IOException("INVALID_ARGUMENT")
+            val sent = input.opt("sent") as? Boolean ?: throw IOException("INVALID_ARGUMENT")
+            if (revision < 1 || input.opt("revision") !is Int && input.opt("revision") !is Long) throw IOException("INVALID_ARGUMENT")
+            request.put("revision", revision).put("sent", sent)
+        }
+        if (operation == "reply") {
+            val confirmation = input.opt("confirmation") as? String ?: throw IOException("INVALID_ARGUMENT")
             val text = input.opt("text") as? String ?: throw IOException("INVALID_ARGUMENT")
-            if (!CARD.matches(card) || text.isBlank() || text.length > 4000) throw IOException("INVALID_ARGUMENT")
-            request.put("cardId", card).put("text", text)
+            if (!CONFIRMATION.matches(confirmation) || text.isBlank() || text.length > 4000) throw IOException("INVALID_ARGUMENT")
+            request.put("confirmation", confirmation).put("text", text)
             if (input.has("cc")) {
                 val cc = input.opt("cc") as? org.json.JSONArray ?: throw IOException("INVALID_ARGUMENT")
                 if (cc.length() > 10) throw IOException("INVALID_ARGUMENT")

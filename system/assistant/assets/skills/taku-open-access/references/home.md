@@ -190,7 +190,9 @@ node system/agent-app/modules/taku-home/scripts/read-feed-events.mjs --serial "$
 
 `feed/connector-actions` reads the same committed Feed events as the GUI stream, restricted to
 GUI operations on `rec.connector.` cards. Pass `after` as the string `"0"` or a returned
-`nextCursor`. Process `events` (up to 64, metadata only, no input values), then save
+`nextCursor`. Process `events` (up to 64, metadata only, no input values; each `remove`, `action` and
+`pin` names the card's publication `revision` it was taken on, which the task service compares
+with the card it holds, so an action on a card that was since replaced leaves the replacement alone), then save
 `nextCursor` even for an empty page. Continue while `hasMore`. Errors include
 `PERMISSION_DENIED`, `INVALID_ARGUMENT`, `INVALID_CURSOR`, `CURSOR_AHEAD`,
 `CURSOR_EPOCH_MISMATCH` (restart at 0 after database replacement), and `STATE_READ_FAILED`.

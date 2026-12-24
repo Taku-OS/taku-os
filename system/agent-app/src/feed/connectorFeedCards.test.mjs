@@ -27,6 +27,8 @@ for (const card of cards) {
     assert.ok(card.summary.length > 0 && card.summary.length <= 200);
     assert.ok(Number.isFinite(card.rank) && card.rank > 1 && card.rank < 1.5);
     assert.ok(card.createdAt > 0 && card.expiresAt > card.createdAt);
+    // The publication revision the Home's action frames and the reply sheet name (FeedEvent.revisionOf).
+    assert.ok(Number.isInteger(card.revision) && card.revision > 0);
     assert.ok(card.pin.label.length <= 24 && (card.pin.detail ?? '').length <= 32 && card.pin.icon.kind === 'pixel');
     assert.equal(card.ui.catalog, 'taku-feed-1');
     assert.deepEqual(validateFeedSpec(card.ui.spec, card.ui.state, new Set(Object.keys(card.actions))), []);

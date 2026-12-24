@@ -7,7 +7,9 @@
  * again. The button stays at the foot of the sheet: the content scrolls behind it, blurring and
  * fading away as it nears the sheet's end. Connected, it shows the account, the permission chosen for each kind of tool
  * with a menu to change it, every tool the app offers, and what the permissions mean; then the
- * app's automatic reminders switch, whose question mark explains it; More holds Disconnect. Both menus are the shared glass menu (Figma Popup Menu, 2004:11947), blurring the
+ * app's automatic reminders switch, whose question mark explains it, with a note while it is on that
+ * the app's activity goes to the selected AI model and that filtering sensitive content is best effort
+ * (switching it on also opens the explanation); More holds Disconnect. Both menus are the shared glass menu (Figma Popup Menu, 2004:11947), blurring the
  * sheet's content under them.
  */
 import React, {useEffect, useMemo, useRef, useState} from 'react';
@@ -218,7 +220,11 @@ export function ConnectorSheet({app, gateway, language, busy, connectError = '',
                   </View>
                   {followed && <Pressable testID="connector-reminders" accessibilityRole="switch" accessibilityLabel={t('connectorReminders')}
                     accessibilityState={{checked: reminders.on, disabled: reminders.saving}} disabled={reminders.saving}
-                    onPress={() => { void reminders.toggle(!reminders.on); }} style={({pressed}) => [pressed && styles.pressed]}>
+                    onPress={() => {
+                      // Switching on shows what it sends, and that the filter can miss things, before anything is read.
+                      if (!reminders.on && !aboutReminders) { revealAbout.current = true; setAboutReminders(true); }
+                      void reminders.toggle(!reminders.on);
+                    }} style={({pressed}) => [pressed && styles.pressed]}>
                     <View pointerEvents="none" importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
                       <Switch value={reminders.on} disabled={reminders.saving} trackColor={{false: chatColors.iconDisabled, true: chatColors.brand}}
                         thumbColor={reminders.on ? ATTENTION_INK : '#FFFFFF'} ios_backgroundColor={chatColors.iconDisabled}
@@ -230,6 +236,9 @@ export function ConnectorSheet({app, gateway, language, busy, connectError = '',
                   {t('connectorRemindersAbout')}
                 </Text>}
               </View>
+              {followed && reminders.on && !aboutReminders && <Text testID="connector-reminders-disclosure" style={[chatType.bodySm(language === 'zh'), styles.tertiary, styles.label]}>
+                {t('connectorRemindersDisclosure')}
+              </Text>}
               {!!reminders.error && <Text testID="connector-reminders-error" accessibilityLiveRegion="polite" style={[chatType.bodyMd(language === 'zh'), styles.error, styles.label]}>
                 {t(connectorRemindersErrorKey(reminders.error))}
               </Text>}

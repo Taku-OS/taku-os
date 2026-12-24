@@ -34,6 +34,9 @@ public final class ConnectorFeedTest {
     }
 
     private static final String MESSAGE = "composio.trigger.message";
+    /** The apps whose reminders are on in the Feed agent's tests, with their connections' pins. */
+    private static final java.util.Map<String, String> SOURCES = java.util.Map.of("gmail", "pin-gmail", "slack", "pin-slack",
+            "google-calendar", "pin-calendar", "google-drive", "pin-drive", "github", "pin-github");
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
     /** The gateway: one account's connections, trigger types, switched-on triggers, event queue and read tools. */
@@ -49,7 +52,9 @@ public final class ConnectorFeedTest {
         String expectedToken;
         long seq = 100, acked;
         int nextTrigger = 1;
-        boolean quotaExceeded, rateLimited, replyFails;
+        boolean quotaExceeded, rateLimited, replyFails, offline;
+        /** ok, or timeout: the provider took the mail but the gateway's answer timed out (504). */
+        String replyOutcome = "ok";
         /** Trigger slugs the gateway does not list (deprecated or blocked upstream). */
         final Set<String> missing = new java.util.HashSet<>();
 
@@ -122,6 +127,11 @@ public final class ConnectorFeedTest {
         }
 
         private void handle(HttpExchange exchange) throws java.io.IOException {
+            if (offline) {
+                // No network: the connection closes without an answer.
+                exchange.close();
+                return;
+            }
             String path = exchange.getRequestURI().toString().replace("/integrations/composio", ""), method = exchange.getRequestMethod();
             String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             try {
@@ -187,6 +197,8 @@ public final class ConnectorFeedTest {
                     } else if (path.equals("/v1/tools/execute") && new JSONObject(body).optString("toolSlug").startsWith("INSTAGRAM_")) {
                         boolean list = new JSONObject(body).getString("toolSlug").equals("INSTAGRAM_LIST_ALL_CONVERSATIONS");
                         answer = ok(new JSONObject().put("successful", true).put("data", new JSONObject().put("data", list ? conversations : messages)).put("error", JSONObject.NULL));
+                    } else if (path.equals("/v1/tools/execute") && new JSONObject(body).optString("toolSlug").equals("GMAIL_REPLY_TO_THREAD") && replyOutcome.equals("timeout")) {
+                        code = 504; answer = new JSONObject();
                     } else if (path.equals("/v1/tools/execute") && new JSONObject(body).optString("toolSlug").equals("GMAIL_REPLY_TO_THREAD")) {
                         answer = ok(replyFails ? new JSONObject().put("successful", false).put("error", "Thread not found")
                                 : new JSONObject().put("successful", true).put("data", new JSONObject().put("id", "msg_reply_1")).put("error", JSONObject.NULL));
@@ -272,10 +284,16 @@ public final class ConnectorFeedTest {
         /** The event stream queries, in order. */
         final List<String> queries = new ArrayList<>();
 
-        /** The user acts on a card in the Feed. */
+        /** The user acts on a card in the Feed, at the revision the Feed shows. */
         void user(String op, String cardId, String intentType, long at) throws Exception {
+            user(op, cardId, intentType, at, cards.containsKey(cardId) ? cards.get(cardId).getLong("revision") : -1);
+        }
+
+        /** The user acts on the card's publication {@code revision}, as the Home Feed's frame names it. */
+        void user(String op, String cardId, String intentType, long at, long revision) throws Exception {
             cursor++;
-            JSONObject frame = new JSONObject().put("type", "event").put("cursor", "db:" + cursor).put("at", at).put("origin", "gui").put("op", op).put("cardId", cardId);
+            JSONObject frame = new JSONObject().put("type", "event").put("cursor", "db:" + cursor).put("at", at).put("origin", "gui").put("op", op).put("cardId", cardId)
+                    .put("revision", revision);
             if (op.equals("action")) frame.put("actionId", "a").put("phase", "accepted").put("intentType", intentType);
             stream.add(frame);
             if (op.equals("remove") || "dismiss".equals(intentType)) cards.remove(cardId);
@@ -301,6 +319,19 @@ public final class ConnectorFeedTest {
 
     private interface ThrowingCall {
         void run() throws Exception;
+    }
+
+    /** What the Home's reply sheet asks for before it shows the reply. */
+    private static JSONObject replyTarget(Connectors connectors, String cardId, String actionId) throws Exception {
+        return connectors.control(new JSONObject().put("action", "reply-target").put("id", "gmail").put("cardId", cardId).put("actionId", actionId));
+    }
+
+    /** The sheet's Send: the text and Cc, with the handle of what it showed. */
+    private static JSONObject sendReply(Connectors connectors, JSONObject shown, String text, JSONArray cc) throws Exception {
+        JSONObject request = new JSONObject().put("action", "reply").put("id", "gmail").put("cardId", shown.getString("cardId"))
+                .put("actionId", shown.getString("actionId")).put("confirmation", shown.getString("confirmation")).put("text", text);
+        if (cc != null) request.put("cc", cc);
+        return connectors.control(request);
     }
 
     private static JSONObject row(JSONObject listed, String key, String field, String value) throws Exception {
@@ -371,6 +402,13 @@ public final class ConnectorFeedTest {
         try {
             reminders(new File(root, "reminders"));
             agent(new File(root, "agent"));
+            accountSwitch(new File(root, "account-switch"));
+            sourceSwitchedOff(new File(root, "source-off"));
+            digests(new File(root, "digests"));
+            wakePages(new File(root, "wake-pages"));
+            pendingChecks(new File(root, "checks"));
+            staleActions(new File(root, "stale-actions"));
+            fullStore(new File(root, "full-store"));
         } finally {
             delete(root);
         }
@@ -453,8 +491,10 @@ public final class ConnectorFeedTest {
         connectors.attach(new Connectors.Reminders() {
             @Override public void forget(String account, String app) { forgotten.add(app); }
             @Override public JSONObject status(String account) throws Exception { return new JSONObject().put("agent", new JSONObject().put("turnsToday", 3)); }
-            @Override public JSONObject replyTarget(String account, String cardId, String app) throws Exception { throw new Connectors.Failure("NO_REPLY", "none here"); }
-            @Override public void replied(String account, String cardId) { }
+            @Override public JSONObject replyTarget(String account, String cardId, String app, String actionId) throws Exception { throw new Connectors.Failure("NO_REPLY", "none here"); }
+            @Override public void replyAttempt(String account, String cardId, String app, long revision, String step) { }
+            @Override public JSONObject resolveReply(String account, String cardId, long revision, boolean sent) { return new JSONObject(); }
+            @Override public boolean replied(String account, String cardId, long revision) { return true; }
         });
         try {
             for (String[] pair : new String[][] {{"gmail", "cr_gmail"}, {"slack", "cr_slack"}, {"googlecalendar", "cr_cal"}, {"notion", "cr_notion"}, {"googledocs", "cr_docs"}})
@@ -625,6 +665,22 @@ public final class ConnectorFeedTest {
                     "without a conversation argument the event goes on without messages");
             gateway.bareMessagesSchema = false;
 
+            // Off while offline, with the connections due to be read again: complete on the phone at once, the gateway later.
+            forgotten.clear();
+            now[0] += Connectors.CONNECTED_CHECK_MS + 1;
+            gateway.offline = true;
+            JSONObject offline = connectors.control(new JSONObject().put("action", "reminders").put("id", "gmail").put("enabled", false));
+            check(!offline.getBoolean("reminders") && offline.getString("status").equals("pending_reconciliation") && offline.getJSONArray("pending").toString().contains("OFFLINE")
+                    && !offline.has("connected") && forgotten.contains("gmail") && gateway.on("cr_gmail", "GMAIL_NEW_GMAIL_MESSAGE"),
+                    "off without a network: saved, cards withdrawn, the gateway's trigger left for later: " + offline);
+            gateway.offline = false;
+            check(!row(connectors.control(new JSONObject().put("action", "list")), "apps", "id", "gmail").getBoolean("reminders"), "the saved setting is what the list reads");
+            check(!connectors.reconcile().contains("gmail") && !gateway.on("cr_gmail", "GMAIL_NEW_GMAIL_MESSAGE") && !connectors.reminderSources().containsKey("gmail"),
+                    "back online, the next reconcile switches the trigger off");
+            JSONObject applied = connectors.control(new JSONObject().put("action", "reminders").put("id", "gmail").put("enabled", true));
+            check(applied.getString("status").equals("applied") && applied.getBoolean("connected") && gateway.on("cr_gmail", "GMAIL_NEW_GMAIL_MESSAGE")
+                    && connectors.reconcile().contains("gmail") && connectors.reminderSources().get("gmail").matches("[0-9a-f]{64}"), "on again, applied at once");
+
             // Disconnecting: the gateway drops the triggers, the cards go, nothing is polled.
             connectors.control(new JSONObject().put("action", "disconnect").put("id", "google-docs"));
             check(forgotten.contains("google-docs") && !connectors.reconcile().contains("google-docs"), "a disconnected app's reminders end");
@@ -669,11 +725,11 @@ public final class ConnectorFeedTest {
         FeedAgent.install(agent);
 
         // Nothing on: no conversation, no subscription.
-        agent.ensure(false);
+        agent.ensure(java.util.Map.of());
         check(started.isEmpty() && bus.listBindings(ProactiveEventBus.Caller.user(), null).length() == 0, "no app on: nothing is created");
 
         // One app on: a hidden conversation with two subscriptions.
-        agent.ensure(true);
+        agent.ensure(SOURCES);
         String thread = started.get(0);
         JSONArray bindings = bus.listBindings(ProactiveEventBus.Caller.user(), thread);
         check(bindings.length() == 2, "two subscriptions: " + bindings);
@@ -685,7 +741,7 @@ public final class ConnectorFeedTest {
                 && subscription.getString("label").equals(FeedAgent.LABEL), "every app's events, batched, pre-authorized, read-only, quiet at night");
         check(schedule.getJSONObject("cron").getString("expr").equals("0 8 * * *") && schedule.getJSONObject("cron").getString("timeZone").equals("Asia/Shanghai")
                 && schedule.getString("authorization").equals("preauthorized") && schedule.getString("permissionMode").equals("readOnly"), "the daily digest at 08:00, local time");
-        agent.ensure(true);
+        agent.ensure(SOURCES);
         check(started.size() == 1 && bus.listBindings(ProactiveEventBus.Caller.user(), thread).length() == 2, "ensuring again changes nothing");
 
         // Hidden: not listed, not announced; the tool works only in it.
@@ -710,6 +766,9 @@ public final class ConnectorFeedTest {
                 && request.getString("permissionMode").equals("readOnly") && request.getString("prompt").contains("\"wake\":\"" + wake + "\"")
                 && !request.toString().contains("revised quote"), "the task record: the Feed prompt and marker, IDs only");
         check(FeedAgent.hiddenTask(new File(directory, "tasks"), wake), "its turn is never announced");
+        check(request.getJSONObject("feedBinding").getString("account").equals(account) && request.getJSONObject("feedBinding").getJSONObject("sources").has("gmail"),
+                "the wake is bound to the account and the sources' generations: " + request.optJSONObject("feedBinding"));
+        agent.turnStarted(request);
         JSONObject context = agent.tool(thread, new JSONObject().put("action", "context").put("wake", wake));
         JSONObject first = context.getJSONObject("events").getJSONArray("events").getJSONObject(0);
         check(first.getString("trust").equals("untrusted") && first.getString("payload").contains("revised quote") && context.getString("reason").equals("events")
@@ -858,11 +917,19 @@ public final class ConnectorFeedTest {
             String replyId = offered.getString("cardId");
             check(offered.getBoolean("shown") && feed.cards.get(replyId).getJSONObject("actions").getJSONObject("reply").getJSONObject("intent").getString("type").equals("reply-email"),
                     "a card offers a suggested reply");
-            JSONObject sent = connectors.control(new JSONObject().put("action", "reply").put("id", "gmail").put("cardId", replyId)
-                    .put("text", "Hi Ada, I'll send it by 4pm.").put("cc", new JSONArray().put("grace@example.com")));
+            // The sheet shows what the broker will send, with a handle for exactly that.
+            JSONObject shownReply = replyTarget(connectors, replyId, "reply");
+            check(shownReply.getBoolean("available") && shownReply.getString("to").equals("ada@example.com") && shownReply.getString("subject").equals("Re: The quote")
+                    && shownReply.getString("text").equals("Hi Ada, by 4pm today.") && shownReply.getLong("revision") == offered.getLong("revision")
+                    && shownReply.getString("confirmation").matches("[0-9a-f]{64}") && !shownReply.has("attempt") && !shownReply.has("threadId"),
+                    "reply-target: the recipient, subject, text, the card's revision and the confirmation handle: " + shownReply);
+            check(code(() -> replyTarget(connectors, replyId, "done")).equals("NO_REPLY"), "an action that is no reply offers none");
+            check(code(() -> sendReply(connectors, new JSONObject(shownReply.toString()).put("confirmation", "0".repeat(64)), "x", null)).equals("CONFIRMATION_STALE")
+                    && gateway.exact("POST /v1/tools/execute") == 0, "a handle that was never shown sends nothing");
+            JSONObject sent = sendReply(connectors, shownReply, "Hi Ada, I'll send it by 4pm.", new JSONArray().put("grace@example.com"));
             JSONObject executed = gateway.lastBody("/v1/tools/execute");
             JSONObject arguments = executed.getJSONObject("arguments");
-            check(sent.getBoolean("sent") && sent.getString("to").equals("ada@example.com") && executed.getString("toolSlug").equals("GMAIL_REPLY_TO_THREAD")
+            check(sent.getBoolean("sent") && sent.getBoolean("cardRemoved") && sent.getString("to").equals("ada@example.com") && executed.getString("toolSlug").equals("GMAIL_REPLY_TO_THREAD")
                     && executed.getString("connectionRef").equals("cr_gmail") && executed.getBoolean("confirm")
                     && arguments.getString("thread_id").equals("thread_77") && arguments.getString("recipient_email").equals("ada@example.com")
                     && arguments.getString("message_body").equals("Hi Ada, I'll send it by 4pm.") && arguments.getJSONArray("cc").getString(0).equals("grace@example.com")
@@ -870,23 +937,103 @@ public final class ConnectorFeedTest {
             check(!feed.cards.containsKey(replyId) && cards.actions(account, 1).getJSONObject(0).getString("action").equals("replied"), "replied: the card goes, and it is recorded");
             check(agent.tool(thread, withReply.apply("gmail:thread_77", replyIntent.apply("thread_77"))).getString("code").equals("REMOVED_BY_USER"),
                     "the same state does not come back after a reply");
-            check(code(() -> connectors.control(new JSONObject().put("action", "reply").put("id", "gmail").put("cardId", replyId).put("text", "again"))).equals("NO_REPLY"),
-                    "a card that has gone cannot reply again");
+            JSONObject afterSent = replyTarget(connectors, replyId, "reply");
+            check(!afterSent.getBoolean("available") && afterSent.getJSONObject("attempt").getString("state").equals("sent"),
+                    "a sheet that lost the answer learns the reply was sent: " + afterSent);
+            check(code(() -> sendReply(connectors, shownReply, "again", null)).equals("NO_REPLY"), "a card that has gone cannot reply again");
+            // A new message in the thread brings the card back: its own reply may be sent.
+            JSONObject newer = withReply.apply("gmail:thread_77", replyIntent.apply("thread_77")).put("state", "thread_77-m2");
+            agent.tool(thread, newer);
+            JSONObject renewed = replyTarget(connectors, replyId, "reply");
+            check(renewed.getBoolean("available") && !renewed.has("attempt") && sendReply(connectors, renewed, "And one more thing.", null).getBoolean("sent"),
+                    "a reply sent from an earlier publication does not block the new one's: " + renewed);
 
             // What the caller cannot change: the thread and recipient are the card's; Cc must be addresses.
             String other = agent.tool(thread, withReply.apply("gmail:thread_78", replyIntent.apply("thread_78"))).getString("cardId");
+            JSONObject otherReply = replyTarget(connectors, other, "reply");
             int executions = gateway.exact("POST /v1/tools/execute");
-            check(code(() -> connectors.control(new JSONObject().put("action", "reply").put("id", "gmail").put("cardId", other).put("text", "x")
-                    .put("cc", new JSONArray().put("not an address")))).equals("INVALID_ARGUMENT") && gateway.exact("POST /v1/tools/execute") == executions, "a wrong Cc sends nothing");
-            check(code(() -> connectors.control(new JSONObject().put("action", "reply").put("id", "slack").put("cardId", other).put("text", "x"))).equals("NO_REPLY"),
-                    "only the card's own app replies");
+            check(code(() -> sendReply(connectors, otherReply, "x", new JSONArray().put("not an address"))).equals("INVALID_ARGUMENT")
+                    && gateway.exact("POST /v1/tools/execute") == executions, "a wrong Cc sends nothing");
+            check(code(() -> connectors.control(new JSONObject().put("action", "reply").put("id", "slack").put("cardId", other).put("actionId", "reply")
+                    .put("confirmation", otherReply.getString("confirmation")).put("text", "x"))).equals("NO_REPLY"), "only the card's own app replies");
             gateway.replyFails = true;
-            check(code(() -> connectors.control(new JSONObject().put("action", "reply").put("id", "gmail").put("cardId", other).put("text", "x"))).equals("REPLY_FAILED")
-                    && feed.cards.containsKey(other), "a reply the app did not send keeps the card");
+            check(code(() -> sendReply(connectors, otherReply, "x", null)).equals("REPLY_FAILED") && feed.cards.containsKey(other)
+                    && !replyTarget(connectors, other, "reply").has("attempt"), "a reply the app did not send keeps the card, and may be sent again");
             gateway.replyFails = false;
-            check(code(() -> connectors.control(new JSONObject().put("action", "reply").put("id", "gmail").put("cardId", update.getString("cardId")).put("text", "x"))).equals("NO_REPLY"),
-                    "a card without a suggested reply offers none");
-            agent.tool(thread, new JSONObject().put("action", "retract").put("item", "gmail:thread_78"));
+            check(code(() -> replyTarget(connectors, update.getString("cardId"), "done")).equals("NO_REPLY"), "a card without a suggested reply offers none");
+
+            // The card is replaced while the sheet is open: the old handle sends nothing, to anyone.
+            JSONObject replaced = withReply.apply("gmail:thread_78", new JSONObject(replyIntent.apply("thread_78b").toString()).put("to", "eve@example.com")).put("state", "thread_78-m2");
+            agent.tool(thread, replaced);
+            executions = gateway.exact("POST /v1/tools/execute");
+            check(code(() -> sendReply(connectors, otherReply, "x", null)).equals("CONFIRMATION_STALE") && gateway.exact("POST /v1/tools/execute") == executions
+                    && feed.cards.containsKey(other), "a replaced card refuses the earlier sheet's Send");
+            JSONObject fresh = replyTarget(connectors, other, "reply");
+            check(fresh.getString("to").equals("eve@example.com") && fresh.getLong("revision") > otherReply.getLong("revision"), "the sheet shows the new reply again");
+            sendReply(connectors, fresh, "Hi Eve", null);
+            check(gateway.lastBody("/v1/tools/execute").getJSONObject("arguments").getString("recipient_email").equals("eve@example.com")
+                    && gateway.lastBody("/v1/tools/execute").getJSONObject("arguments").getString("thread_id").equals("thread_78b") && !feed.cards.containsKey(other),
+                    "and its Send goes to what it showed");
+
+            // Two reply actions on one card: each sheet sends its own.
+            JSONObject twoWays = withReply.apply("gmail:thread_80", replyIntent.apply("thread_80"));
+            twoWays.getJSONObject("actions").put("replyAll", new JSONObject().put("label", "Reply to Bob")
+                    .put("intent", new JSONObject(replyIntent.apply("thread_80").toString()).put("to", "bob@example.com").put("text", "Hi Bob")));
+            String twoId = agent.tool(thread, twoWays).getString("cardId");
+            JSONObject toBob = replyTarget(connectors, twoId, "replyAll"), toAda = replyTarget(connectors, twoId, "reply");
+            check(toBob.getString("to").equals("bob@example.com") && toAda.getString("to").equals("ada@example.com")
+                    && !toBob.getString("confirmation").equals(toAda.getString("confirmation")), "each reply action has its own recipient and handle");
+            check(code(() -> sendReply(connectors, new JSONObject(toAda.toString()).put("actionId", "replyAll"), "x", null)).equals("CONFIRMATION_STALE"),
+                    "one action's handle does not send another's");
+            sendReply(connectors, toBob, "Hi Bob, yes.", null);
+            check(gateway.lastBody("/v1/tools/execute").getJSONObject("arguments").getString("recipient_email").equals("bob@example.com"), "the second action's sheet sends to its recipient");
+
+            // The connection changed after the sheet was shown: refused, nothing sent.
+            String third = agent.tool(thread, withReply.apply("gmail:thread_81", replyIntent.apply("thread_81"))).getString("cardId");
+            JSONObject beforeSwitch = replyTarget(connectors, third, "reply");
+            gateway.items.getJSONObject(0).put("connectionRef", "cr_gmail_2");
+            clock.addAndGet(10 * ConnectorFeed.MINUTE);
+            executions = gateway.exact("POST /v1/tools/execute");
+            check(code(() -> sendReply(connectors, beforeSwitch, "x", null)).equals("CONFIRMATION_STALE") && gateway.exact("POST /v1/tools/execute") == executions,
+                    "another connection refuses the earlier sheet's Send");
+            JSONObject afterSwitch = replyTarget(connectors, third, "reply");
+            check(!afterSwitch.getString("confirmation").equals(beforeSwitch.getString("confirmation")), "the handle names the connection");
+
+            // The provider took the mail but the answer timed out: no second Send until the user says what happened.
+            gateway.replyOutcome = "timeout";
+            check(code(() -> sendReply(connectors, afterSwitch, "Hi Ada", null)).equals("REPLY_OUTCOME_UNKNOWN") && feed.cards.containsKey(third), "an uncertain send says so");
+            JSONObject uncertain = replyTarget(connectors, third, "reply");
+            check(uncertain.getJSONObject("attempt").getString("state").equals("unknown") && uncertain.getJSONObject("attempt").getLong("revision") == afterSwitch.getLong("revision"),
+                    "the sheet sees the uncertain send: " + uncertain);
+            gateway.replyOutcome = "ok";
+            executions = gateway.exact("POST /v1/tools/execute");
+            check(code(() -> sendReply(connectors, uncertain, "Hi Ada", null)).equals("REPLY_OUTCOME_UNKNOWN") && gateway.exact("POST /v1/tools/execute") == executions,
+                    "a second Send is refused while the first may have gone");
+            JSONObject notSent = connectors.control(new JSONObject().put("action", "reply-resolve").put("id", "gmail").put("cardId", third)
+                    .put("revision", afterSwitch.getLong("revision")).put("sent", false));
+            check(notSent.getBoolean("resolved") && !replyTarget(connectors, third, "reply").has("attempt"), "the user found it was not sent: Send is offered again");
+            gateway.replyOutcome = "timeout";
+            code(() -> sendReply(connectors, replyTarget(connectors, third, "reply"), "Hi Ada", null));
+            gateway.replyOutcome = "ok";
+            connectors.control(new JSONObject().put("action", "reply-resolve").put("id", "gmail").put("cardId", third).put("revision", afterSwitch.getLong("revision")).put("sent", true));
+            check(!feed.cards.containsKey(third) && replyTarget(connectors, third, "reply").getJSONObject("attempt").getString("state").equals("sent"),
+                    "the user found it in their sent mail: the card goes as after a reply");
+
+            // Sent, but the card could not be taken down: the reply is not a failure, and is never sent again.
+            String fourth = agent.tool(thread, withReply.apply("gmail:thread_82", replyIntent.apply("thread_82"))).getString("cardId");
+            JSONObject beforeCleanup = replyTarget(connectors, fourth, "reply");
+            feed.unavailable = true;
+            JSONObject sentAnyway = sendReply(connectors, beforeCleanup, "Hi Ada", null);
+            check(sentAnyway.getBoolean("sent") && !sentAnyway.getBoolean("cardRemoved"), "a sent reply whose card stays reports the send: " + sentAnyway);
+            executions = gateway.exact("POST /v1/tools/execute");
+            check(code(() -> sendReply(connectors, beforeCleanup, "Hi Ada", null)).equals("NO_REPLY") && gateway.exact("POST /v1/tools/execute") == executions,
+                    "and it is not sent twice");
+            feed.unavailable = false;
+            agent.tend(events);
+            check(!feed.cards.containsKey(fourth), "the card goes at the next tend");
+            gateway.items.getJSONObject(0).put("connectionRef", "cr_gmail");
+            clock.addAndGet(10 * ConnectorFeed.MINUTE);
+            agent.tool(thread, new JSONObject().put("action", "retract").put("item", "gmail:thread_80"));
 
             // The intent itself is checked when the card is published.
             JSONObject wrongApp = new JSONObject(replyIntent.apply("t1").toString()).put("app", "slack");
@@ -954,8 +1101,8 @@ public final class ConnectorFeedTest {
 
         // Waiting cards show when their time comes; expired ones go; all without the model.
         String meetingId = meeting.getString("cardId");
-        feed.user("action", meetingId, "ask-taku", clock.get());
-        feed.user("action", meetingId, "open-url", clock.get());
+        feed.user("action", meetingId, "ask-taku", clock.get(), meeting.getLong("revision"));
+        feed.user("action", meetingId, "open-url", clock.get(), meeting.getLong("revision"));
         feed.unavailable = true;
         check(agent.status(account).getJSONObject("counts").has("actionSyncError"), "a failed read is visible");
         feed.unavailable = false;
@@ -990,7 +1137,8 @@ public final class ConnectorFeedTest {
         check(feed.cards.containsKey(later.getString("cardId")), "shown at the next look");
 
         // Budget: past 100 turns today the events wait in the buffer; the next day the batch comes back.
-        for (int index = 0; index < FeedAgent.DAILY_TURNS; index++) agent.turnStarted(new JSONObject().put("feedAgent", true));
+        // The first wake's turn already counted one.
+        for (int index = 1; index < FeedAgent.DAILY_TURNS; index++) agent.turnStarted(new JSONObject().put("feedAgent", true));
         agent.turnStarted(new JSONObject().put("feedAgent", false));
         check(Support.subscription(bus, thread).getString("cadence").equals("silent_buffer"), "today's turns are used up: the subscription buffers");
         // 55 events wait. Each context answer carries what fits; only those leave the buffer, so none is lost.
@@ -1016,7 +1164,7 @@ public final class ConnectorFeedTest {
         JSONObject status = agent.status(account);
         check(status.getJSONObject("agent").getInt("turnsToday") == 100 && status.getJSONObject("counts").getInt("cardsShown") >= 2, "status: turns today and the cards");
         clock.set(Instant.parse("2026-12-18T02:00:00Z").toEpochMilli());
-        agent.ensure(true);
+        agent.ensure(SOURCES);
         check(Support.subscription(bus, thread).getString("cadence").equals("batch") && agent.status(account).getJSONObject("agent").getInt("turnsToday") == 0,
                 "a new day, a new budget");
 
@@ -1038,7 +1186,7 @@ public final class ConnectorFeedTest {
 
         // Another runtime: a new hidden conversation, the subscriptions move, the old one stays hidden.
         runtime[0] = "claude";
-        agent.ensure(true);
+        agent.ensure(SOURCES);
         String second = started.get(1);
         check(started.size() == 2 && bus.listBindings(ProactiveEventBus.Caller.user(), thread).length() == 0
                 && bus.listBindings(ProactiveEventBus.Caller.user(), second).length() == 2 && FeedAgent.hidden(thread) && FeedAgent.hidden(second),
@@ -1046,29 +1194,311 @@ public final class ConnectorFeedTest {
 
         // A conversation that never had a turn is gone after a restart: a new one takes the subscriptions.
         looked.clear();
-        agent.ensure(true);
+        agent.ensure(SOURCES);
         check(looked.contains(second) && started.size() == 2, "a conversation without a turn is looked at again, and kept while it is there");
         unsure[0] = true;
-        agent.ensure(true);
+        agent.ensure(SOURCES);
         check(started.size() == 2 && bus.listBindings(ProactiveEventBus.Caller.user(), second).length() == 2, "when it cannot be told, the conversation is kept");
         unsure[0] = false;
         gone.add(second);
-        agent.ensure(true);
+        agent.ensure(SOURCES);
         String third = started.get(2);
         check(started.size() == 3 && bus.listBindings(ProactiveEventBus.Caller.user(), second).length() == 0
                 && bus.listBindings(ProactiveEventBus.Caller.user(), third).length() == 2 && FeedAgent.hidden(third), "a gone conversation is replaced and the subscriptions move");
         agent.turnStarted(new JSONObject().put("feedAgent", true).put("conversationId", third));
         looked.clear();
-        agent.ensure(true);
-        agent.ensure(true);
+        agent.ensure(SOURCES);
+        agent.ensure(SOURCES);
         check(looked.size() <= 1, "once it has had a turn and was confirmed, it is not looked at every time: " + looked);
         second = third;
 
         // No app on: the subscriptions go. Another account: every card goes.
-        agent.ensure(false);
+        agent.ensure(java.util.Map.of());
         check(bus.listBindings(ProactiveEventBus.Caller.user(), second).length() == 0, "no app on: no subscription");
         check(!feed.cards.isEmpty() && cards.items("sub:user-2", 10).length() == 0 && feed.cards.isEmpty(), "another account sees nothing, and the cards are withdrawn");
         FeedAgent.install(null);
+    }
+
+    // ---------------------------------------------------------------- queued work, digests, checks, limits
+
+    /** One Feed agent on its own bus, Feed and files, with the given apps on. */
+    static final class Rig {
+        final AtomicLong clock = new AtomicLong(Instant.parse("2026-12-17T02:00:00Z").toEpochMilli());
+        final Feed feed = new Feed();
+        final String[] user = {"sub:user-1"};
+        final java.util.Map<String, String> on = new java.util.TreeMap<>();
+        final Set<String> off = new java.util.HashSet<>();
+        final List<String> started = new ArrayList<>();
+        final File tasks;
+        final ProactiveEventBus bus;
+        final ProactiveEvents events;
+        final ConnectorFeed cards;
+        final FeedAgent agent;
+
+        Rig(File directory, String... apps) throws Exception {
+            now = clock::get;
+            tasks = new File(directory, "tasks");
+            bus = new ProactiveEventBus(new ProactiveEventStore(new File(directory, "events")), clock::get, ZONE);
+            events = new ProactiveEvents(bus, new ProactiveEventJobs(tasks, id -> {}), clock::get);
+            cards = new ConnectorFeed(new File(directory, "connectors"), feed, clock::get, () -> ZONE);
+            agent = new FeedAgent(new File(directory, "connectors"), cards, new FeedAgent.Host() {
+                @Override public String activeRuntime() { return "codex"; }
+                @Override public String startThread() {
+                    String id = UUID.randomUUID().toString();
+                    started.add(id);
+                    return id;
+                }
+                @Override public boolean usable(String id) { return true; }
+            }, () -> bus, () -> user[0], () -> "en", clock::get, () -> ZONE);
+            agent.switchedOn((account, app) -> !off.contains(app));
+            FeedAgent.install(agent);
+            for (String app : apps) on.put(app, "pin-" + app);
+            agent.ensure(on);
+        }
+
+        String thread() {
+            return started.get(started.size() - 1);
+        }
+
+        /** A turn of the current conversation, bound as a wake made now would be. */
+        void turn() throws Exception {
+            agent.turnStarted(new JSONObject().put("feedAgent", true).put("conversationId", thread()).put("feedBinding", agent.binding()));
+        }
+
+        /** Events of {@code apps} wake the conversation; returns the wake's task record (its turn has not started). */
+        JSONObject wake(String... apps) throws Exception {
+            Set<String> before = tasks.isDirectory() ? Set.of(tasks.list()) : Set.of();
+            for (String app : apps)
+                events.connectorEvent(new JSONObject().put("app", app).put("appName", app).put("trigger", "NEW").put("eventId", "wh_" + app + "_" + clock.get())
+                        .put("eventType", MESSAGE).put("occurredAt", clock.get()).put("receivedAt", clock.get())
+                        .put("payload", new JSONObject().put("thread_id", app + "-thread").put("subject", "Hello from " + app)));
+            clock.addAndGet(FeedAgent.QUIET_MS + 1000);
+            events.tick();
+            for (File task : tasks.listFiles()) if (!before.contains(task.getName()))
+                return new JSONObject(new String(Files.readAllBytes(new File(task, "request.json").toPath()), StandardCharsets.UTF_8));
+            throw new AssertionError("no wake");
+        }
+
+        void close() {
+            FeedAgent.install(null);
+        }
+    }
+
+    /** A wake made for one account whose turn runs after another account signed in writes nothing. */
+    static void accountSwitch(File directory) throws Exception {
+        Rig rig = new Rig(directory, "gmail");
+        try {
+            String old = rig.thread();
+            JSONObject request = rig.wake("gmail");
+            check(request.getJSONObject("feedBinding").getString("account").equals("sub:user-1"), "the wake is bound to the account signed in");
+            // Another account signs in before the delayed turn runs; the next reconcile sees it.
+            rig.user[0] = "sub:user-2";
+            rig.agent.ensure(rig.on);
+            check(!rig.thread().equals(old) && rig.bus.listBindings(ProactiveEventBus.Caller.user(), old).length() == 0
+                    && rig.bus.listBindings(ProactiveEventBus.Caller.user(), rig.thread()).length() == 2, "another account moves the subscriptions to a new conversation");
+            rig.agent.turnStarted(request);
+            JSONObject refused = rig.agent.tool(old, card("gmail:old-account", 0.8, "Mail of the first account"));
+            check(refused.getString("code").equals("STALE_TURN") && rig.feed.cards.isEmpty() && rig.cards.items("sub:user-2", 10).length() == 0,
+                    "the delayed turn publishes nothing for the new account: " + refused);
+            check(rig.agent.tool(old, new JSONObject().put("action", "track").put("item", "gmail:old").put("disposition", "track")).getString("code").equals("STALE_TURN")
+                    && rig.agent.tool(old, new JSONObject().put("action", "retract").put("item", "gmail:old")).getString("code").equals("STALE_TURN"),
+                    "nor tracks or retracts anything");
+            // A turn of the new account writes as usual.
+            rig.turn();
+            check(rig.agent.tool(rig.thread(), card("gmail:new-account", 0.8, "Mail of the second account")).getBoolean("shown"), "the new account's own turn publishes");
+        } finally {
+            rig.close();
+        }
+    }
+
+    /** Switching one of two apps off: a turn woken before writes nothing for it, and still writes for the other. */
+    static void sourceSwitchedOff(File directory) throws Exception {
+        Rig rig = new Rig(directory, "gmail", "slack");
+        try {
+            JSONObject request = rig.wake("gmail", "slack");
+            check(request.getJSONObject("feedBinding").getJSONObject("sources").length() == 2, "the wake names both sources' generations");
+            // The user switches Slack off (setReminders: saved, then FeedAgent.forget) before the delayed turn runs.
+            rig.off.add("slack");
+            rig.agent.forget("sub:user-1", "slack");
+            rig.agent.turnStarted(request);
+            String thread = rig.thread();
+            JSONObject refused = rig.agent.tool(thread, card("slack:D024BE91L", 0.8, "Linus asks for the deploy window"));
+            check(refused.getString("code").equals("SOURCE_CHANGED") && rig.feed.cards.isEmpty(), "nothing is published for the app switched off: " + refused);
+            check(rig.agent.tool(thread, new JSONObject().put("action", "track").put("item", "slack:D024BE91L").put("disposition", "track")).getString("code").equals("SOURCE_CHANGED"),
+                    "nor tracked");
+            check(rig.agent.tool(thread, card("gmail:thread-1", 0.8, "Ada asks for the quote")).getBoolean("shown"), "the other app's card is published");
+            // Switched on again: a new generation, so the turn woken before still writes nothing for it.
+            rig.off.remove("slack");
+            rig.agent.ensure(rig.on);
+            check(rig.agent.tool(thread, card("slack:D024BE91L", 0.8, "Linus asks again")).getString("code").equals("SOURCE_CHANGED"),
+                    "a turn woken before the app went off stays refused after it comes back");
+            // Off in the switch alone (the forget not run yet) refuses as well.
+            rig.turn();
+            rig.off.add("slack");
+            check(rig.agent.tool(thread, card("slack:D024BE91L", 0.8, "Linus asks again")).getString("code").equals("SOURCE_CHANGED"), "the switch is read again at every write");
+            rig.off.remove("slack");
+            check(rig.agent.tool(thread, card("slack:D024BE91L", 0.8, "Linus asks again")).getBoolean("shown"), "a turn woken now writes for it");
+        } finally {
+            rig.close();
+        }
+    }
+
+    /** A digest goes when an app it covers is switched off or disconnected; the other apps' items come back to be judged. */
+    static void digests(File directory) throws Exception {
+        for (boolean mixed : new boolean[] {false, true}) {
+            Rig rig = new Rig(new File(directory, mixed ? "mixed" : "single"), "gmail", "slack");
+            try {
+                rig.turn();
+                String thread = rig.thread();
+                JSONArray covered = new JSONArray();
+                for (String item : mixed ? new String[] {"gmail:news_1", "slack:C01"} : new String[] {"gmail:news_1", "gmail:news_2"}) {
+                    rig.agent.tool(thread, new JSONObject().put("action", "track").put("item", item).put("disposition", "digest").put("title", item).put("summary", "worth a glance"));
+                    covered.put(item);
+                }
+                JSONObject digest = card("gmail:unused", 0.6, "Your newsletters").put("items", covered).put("action", "digest");
+                digest.remove("item");
+                digest.remove("expiresAt");
+                String digestId = rig.agent.tool(thread, digest).getString("cardId");
+                check(rig.feed.cards.containsKey(digestId), "the digest is on the Feed");
+                String gone = mixed ? "slack" : "gmail";
+                rig.off.add(gone);
+                rig.agent.forget("sub:user-1", gone);
+                check(!rig.feed.cards.containsKey(digestId) && rig.agent.tool(thread, new JSONObject().put("action", "cards")).getJSONArray("cards").length() == 0,
+                        (mixed ? "a mixed" : "a single-source") + " digest goes with an app it covers");
+                JSONArray items = rig.cards.items("sub:user-1", 10);
+                List<JSONObject> checks = new ArrayList<>();
+                rig.agent.tend(checks::add);
+                if (mixed) {
+                    check(items.length() == 1 && items.getJSONObject(0).getString("item").equals("gmail:news_1") && items.getJSONObject(0).getString("disposition").equals("digest"),
+                            "the other app's item stays tracked for the digest: " + items);
+                    check(checks.size() == 1 && checks.get(0).getJSONObject("payload").getString("item").equals("gmail:news_1"),
+                            "and comes back to be judged, so a digest of it can be made again: " + checks);
+                } else check(items.length() == 0 && checks.isEmpty(), "the app's items go with it");
+            } finally {
+                rig.close();
+            }
+        }
+    }
+
+    /** Every event a wake reserved reaches the turn, page by page, with no later event to push them along. */
+    static void wakePages(File directory) throws Exception {
+        Rig rig = new Rig(directory, "gmail");
+        try {
+            String long600 = "x".repeat(600);
+            for (int index = 0; index < ProactiveEventBus.MAX_EVENTS_PER_WAKE; index++)
+                rig.events.connectorEvent(new JSONObject().put("app", "gmail").put("appName", "Gmail").put("trigger", "GMAIL_NEW_GMAIL_MESSAGE").put("eventId", "wh_page_" + index)
+                        .put("eventType", MESSAGE).put("occurredAt", rig.clock.get()).put("receivedAt", rig.clock.get())
+                        .put("payload", gmail("1a" + String.format("%014d", index), "Subject " + index + " " + long600, "Sender " + long600, long600)));
+            rig.clock.addAndGet(FeedAgent.QUIET_MS + 1000);
+            check(rig.events.tick() == 1, "one wake");
+            File task = rig.tasks.listFiles()[0];
+            JSONObject request = new JSONObject(new String(Files.readAllBytes(new File(task, "request.json").toPath()), StandardCharsets.UTF_8));
+            check(request.getJSONObject("eventWake").getJSONArray("eventIds").length() == ProactiveEventBus.MAX_EVENTS_PER_WAKE
+                    && request.getString("prompt").contains("events.remaining"), "the wake holds all 50, and its prompt says how to read the rest");
+            rig.agent.turnStarted(request);
+            Set<String> read = new java.util.HashSet<>();
+            int pages = 0;
+            JSONObject page;
+            do {
+                page = rig.agent.tool(rig.thread(), new JSONObject().put("action", "context").put("wake", request.getString("id"))).getJSONObject("events");
+                JSONArray carried = page.getJSONArray("events");
+                for (int index = 0; index < carried.length(); index++) read.add(carried.getJSONObject(index).getString("eventId"));
+                check(carried.length() > 0 && !page.has("omitted"), "each page carries some: " + carried.length());
+                pages++;
+            } while (page.getInt("remaining") > 0 && pages < 10);
+            check(pages > 1 && read.size() == ProactiveEventBus.MAX_EVENTS_PER_WAKE, "all 50 events over " + pages + " pages, none twice: " + read.size());
+            JSONObject after = rig.agent.tool(rig.thread(), new JSONObject().put("action", "context").put("wake", request.getString("id"))).getJSONObject("events");
+            check(after.getJSONArray("events").length() == 0 && after.getInt("remaining") == 0, "a read past the last page is empty");
+        } finally {
+            rig.close();
+        }
+    }
+
+    /** A check the bus did not take stays pending and is offered again, with the same ID, until it is taken once. */
+    static void pendingChecks(File directory) throws Exception {
+        Rig rig = new Rig(directory, "gmail");
+        try {
+            rig.turn();
+            rig.agent.tool(rig.thread(), new JSONObject().put("action", "track").put("item", "gmail:t1").put("disposition", "track").put("title", "Invoice due")
+                    .put("nextCheckAt", rig.clock.get() + ConnectorFeed.HOUR));
+            rig.clock.addAndGet(ConnectorFeed.HOUR);
+            List<String> offered = new ArrayList<>();
+            rig.agent.tend(event -> {
+                offered.add(event.getString("eventId"));
+                throw new java.io.IOException("event bus busy");
+            });
+            java.util.function.IntSupplier checksOnBus = () -> {
+                try {
+                    JSONArray log = rig.bus.log(50, true);
+                    int count = 0;
+                    for (int index = 0; index < log.length(); index++) if (log.getJSONObject(index).toString().contains("TRACKED_ITEM_CHECK")) count++;
+                    return count;
+                } catch (Exception failure) {
+                    throw new IllegalStateException(failure);
+                }
+            };
+            check(offered.size() == 1 && checksOnBus.getAsInt() == 0 && rig.cards.items("sub:user-1", 5).getJSONObject(0).optString("nextCheckAt").isEmpty(),
+                    "the first enqueue failed: the check is pending, not lost");
+            rig.agent.tend(rig.events);
+            check(checksOnBus.getAsInt() == 0, "it waits a minute before the next try");
+            rig.clock.addAndGet(ConnectorFeed.CHECK_RETRY);
+            rig.agent.tend(event -> {
+                offered.add(event.getString("eventId"));
+                rig.events.connectorEvent(event);
+            });
+            check(offered.size() == 2 && offered.get(0).equals(offered.get(1)) && checksOnBus.getAsInt() == 1, "offered again with the same ID, without any new event: " + offered);
+            rig.clock.addAndGet(ConnectorFeed.MAX_CHECK_RETRY);
+            rig.agent.tend(rig.events);
+            check(checksOnBus.getAsInt() == 1, "taken once, it is not offered again");
+        } finally {
+            rig.close();
+        }
+    }
+
+    /** A dismissal of an earlier publication, read after the card was replaced, leaves the new card alone. */
+    static void staleActions(File directory) throws Exception {
+        Rig rig = new Rig(directory, "gmail");
+        try {
+            rig.turn();
+            String thread = rig.thread();
+            JSONObject first = rig.agent.tool(thread, card("gmail:t2", 0.8, "Ada asks for the quote").put("state", "m1"));
+            String id = first.getString("cardId");
+            check(rig.feed.cards.get(id).getLong("revision") == first.getLong("revision"), "the Feed's card carries its publication revision");
+            rig.feed.user("action", id, "dismiss", rig.clock.get());
+            JSONObject second = rig.agent.tool(thread, card("gmail:t2", 0.9, "Ada replied: by 6pm").put("state", "m2"));
+            check(second.getBoolean("replaced") && second.getLong("revision") > first.getLong("revision"), "replaced before the dismissal was read");
+            rig.agent.tend(rig.events);
+            JSONObject item = row(rig.agent.tool(thread, new JSONObject().put("action", "items")), "items", "item", "gmail:t2");
+            check(rig.feed.cards.containsKey(id) && item.getString("disposition").equals("card") && !item.has("removedByUserInStates") && item.getString("cardId").equals(id),
+                    "the replacement stays on the Feed, not marked done: " + item);
+            rig.feed.user("remove", id, null, rig.clock.get());
+            rig.agent.tend(rig.events);
+            check(rig.agent.tool(thread, card("gmail:t2", 0.9, "Again").put("state", "m2")).getString("code").equals("REMOVED_BY_USER"), "a removal of the card shown now applies");
+        } finally {
+            rig.close();
+        }
+    }
+
+    /** A store full of items with a check to come refuses a new item with a bounded error and still updates its own. */
+    static void fullStore(File directory) throws Exception {
+        long at = Instant.parse("2026-12-17T02:00:00Z").toEpochMilli();
+        JSONObject items = new JSONObject();
+        for (int index = 0; index < ConnectorFeed.MAX_ITEMS; index++) {
+            String key = "gmail:item-" + index;
+            items.put(key, new JSONObject().put("item", key).put("app", "gmail").put("disposition", "track").put("createdAt", at).put("updatedAt", at)
+                    .put("revision", 1).put("nextCheckAt", at + ConnectorFeed.DAY).put("removedStates", new JSONArray()));
+        }
+        Files.createDirectories(directory.toPath());
+        Files.writeString(new File(directory, "feed.json").toPath(), new JSONObject().put("account", "sub:user-1").put("items", items)
+                .put("cards", new JSONObject()).put("actions", new JSONArray()).toString());
+        ConnectorFeed cards = new ConnectorFeed(directory, new Feed(), () -> at, () -> ZONE);
+        ConnectorFeed.Guard open = app -> {};
+        check(code(() -> cards.track("sub:user-1", new JSONObject().put("item", "gmail:one-more").put("disposition", "track"), open)).equals("TOO_MANY_ITEMS"),
+                "a new item past the limit is refused");
+        JSONObject updated = cards.track("sub:user-1", new JSONObject().put("item", "gmail:item-7").put("disposition", "track").put("title", "Still open"), open);
+        JSONObject stored = new JSONObject(Files.readString(new File(directory, "feed.json").toPath()));
+        check(updated.getString("title").equals("Still open") && stored.getJSONObject("items").length() == ConnectorFeed.MAX_ITEMS && !stored.getJSONObject("items").has("gmail:one-more"),
+                "an item already tracked is still updated, and the store does not grow");
     }
 
     static void delete(File file) {

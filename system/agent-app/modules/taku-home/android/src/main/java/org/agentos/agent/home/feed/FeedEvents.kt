@@ -149,6 +149,17 @@ internal class FeedEvent private constructor(private val fields: JSONObject, val
   }
 
   fun indexString(key: String): String? = fields.opt(key) as? String
+
+  /**
+   * Names the publication of [card] the event is about (its `revision`, which the system assistant
+   * gives every automatic reminders card it publishes), so a reader can tell an action on a card
+   * from one on the card that replaced it. A card without a revision adds nothing.
+   */
+  fun revisionOf(card: FeedCard?): FeedEvent {
+    val revision = card?.json?.opt("revision") as? Number ?: return this
+    fields.put("revision", revision.toLong())
+    return this
+  }
   fun indexTime(): Long? = (fields.opt("at") as? Number)?.toLong()
 
   companion object {

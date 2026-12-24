@@ -83,7 +83,8 @@ class HomeFeedProvider : ContentProvider() {
     val after = p.opt("after") as? String ?: throw FeedException("INVALID_ARGUMENT", "after is required")
     val start = if (after == "0") FeedStart.Beginning else FeedStart.After(FeedCursor.parse(after))
     val filter = FeedEventFilter(FeedCardFilter.Prefix("rec.connector."), FeedOrigin.GUI)
-    val fields = arrayOf("cardId", "at", "op", "origin", "actionId", "phase", "intentType")
+    // revision: the card publication acted on, so an action on a card that was since replaced is not applied to the new one.
+    val fields = arrayOf("cardId", "at", "op", "origin", "actionId", "phase", "intentType", "revision")
     val events = JSONArray()
     fun page(cursor: String, more: Boolean) = JSONObject().put("events", events)
       .put("nextCursor", cursor).put("hasMore", more)

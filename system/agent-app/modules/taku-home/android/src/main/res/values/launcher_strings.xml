@@ -73,4 +73,9 @@
   <string name="home_reply_not_connected">Gmail isn\'t connected. Connect it in Connectors and try again.</string>
   <string name="home_reply_gone">This card can no longer reply. Open the email to answer it.</string>
   <string name="home_reply_failed">The reply wasn\'t sent. Try again.</string>
+  <string name="home_reply_already_sent">This reply was already sent.</string>
+  <string name="home_reply_uncertain">Gmail may have sent this reply, but Taku couldn\'t confirm it. Check your Sent mail before sending again.</string>
+  <string name="home_reply_was_sent">It was sent</string>
+  <string name="home_reply_not_sent">It wasn\'t sent</string>
+  <string name="home_reply_changed">This card changed. Check the reply and send again.</string>
 </resources>

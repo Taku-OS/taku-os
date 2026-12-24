@@ -179,14 +179,28 @@ final class Connectors {
         JSONObject status(String account) throws Exception;
 
         /**
-         * The reply {@code cardId} offers for {@code app} (its {@code reply-email} action as the card was
-         * published: {@code threadId}, {@code to}, {@code subject}); {@link Failure} {@code NO_REPLY} when
-         * the card is gone or offers none.
+         * The reply action {@code actionId} of {@code cardId} offers for {@code app} (its {@code reply-email}
+         * intent as the card was published: {@code threadId}, {@code to}, {@code subject}, {@code text}),
+         * with the card's {@code revision} and any recorded send {@code attempt}; {@code available:false}
+         * with the attempt for a card that is gone; {@link Failure} {@code NO_REPLY} otherwise.
          */
-        JSONObject replyTarget(String account, String cardId, String app) throws Exception;
+        JSONObject replyTarget(String account, String cardId, String app, String actionId) throws Exception;
 
-        /** The user replied from {@code cardId}: it goes, as when they mark it done. */
-        void replied(String account, String cardId) throws Exception;
+        /**
+         * Records a send of the reply of {@code cardId} at {@code revision} ({@code begin}, {@code sent},
+         * {@code unknown}, {@code failed}); {@code begin} fails with {@code REPLY_OUTCOME_UNKNOWN} or
+         * {@code REPLY_ALREADY_SENT} when the card's reply must not be sent again.
+         */
+        void replyAttempt(String account, String cardId, String app, long revision, String step) throws Exception;
+
+        /** The user says whether a send with no known outcome went out. */
+        JSONObject resolveReply(String account, String cardId, long revision, boolean sent) throws Exception;
+
+        /**
+         * The user replied from {@code cardId} at {@code revision}: that revision goes, as when they mark
+         * it done; false when the Feed could not be reached to take it down yet.
+         */
+        boolean replied(String account, String cardId, long revision) throws Exception;
     }
 
     /** The tool that replies in an app's thread, for the apps whose Feed cards may offer a reply ({@code reply-email}). */
@@ -197,6 +211,8 @@ final class Connectors {
     /** Set when the connected apps changed (or at start), so automatic reminders are brought in line at once. */
     private volatile boolean reconcileSoon = true;
     private volatile java.util.Set<String> lastConnected = java.util.Set.of();
+    /** As of the last {@link #reconcile}: each connected app whose reminders are on, with its connection's {@link Target#pin}. */
+    private volatile Map<String, String> reminderSources = Map.of();
 
     Connectors(String workerBase, TakuProxyRelay.TokenSupplier tokens, File directory, Clock clock) {
         this.base = workerBase.replaceAll("/+$", "") + GATEWAY_PATH;
@@ -225,8 +241,9 @@ final class Connectors {
     /**
      * {@code list [refresh]}, {@code connect id}, {@code disconnect id}, {@code tools id [query] [limit]},
      * {@code execute id tool arguments [confirmed] [target]}, {@code triggers id}, {@code trigger id trigger enabled [config]},
-     * {@code reminders id enabled}, {@code feed}, {@code reply id cardId text [cc]}. Failures are
-     * {@link Failure} with a code.
+     * {@code reminders id enabled}, {@code feed}, {@code reply-target id cardId actionId},
+     * {@code reply id cardId actionId confirmation text [cc]}, {@code reply-resolve id cardId revision sent}.
+     * Failures are {@link Failure} with a code.
      */
     JSONObject control(JSONObject input) throws Exception {
         String action = input.optString("action", "list");
@@ -241,7 +258,15 @@ final class Connectors {
             case "trigger": return trigger(find(input), text(input, "trigger", 160), input.optBoolean("enabled"), input.optJSONObject("config"));
             case "reminders": return setReminders(find(input), input.optBoolean("enabled", true));
             case "feed": return feedStatus();
-            case "reply": return reply(find(input), text(input, "cardId", 200), text(input, "text", MAX_REPLY_CHARS), input.optJSONArray("cc"));
+            case "reply-target": return replyTarget(find(input), text(input, "cardId", 200), text(input, "actionId", 64));
+            case "reply": return reply(find(input), text(input, "cardId", 200), text(input, "actionId", 64), text(input, "confirmation", 64),
+                    text(input, "text", MAX_REPLY_CHARS), input.optJSONArray("cc"));
+            case "reply-resolve": {
+                Reminders feed = reminders;
+                if (feed == null || !input.has("revision") || !input.has("sent")) throw new Failure("INVALID_ARGUMENT", "cardId, revision and sent are required");
+                find(input);
+                return feed.resolveReply(requireAccount(), text(input, "cardId", 200), input.getLong("revision"), input.getBoolean("sent"));
+            }
             case "execute": {
                 JSONObject arguments = input.optJSONObject("arguments");
                 return execute(find(input), text(input, "tool", 160), arguments == null ? new JSONObject() : arguments,
@@ -252,18 +277,52 @@ final class Connectors {
     }
 
     /**
+     * What the reply sheet of action {@code actionId} of Feed card {@code cardId} shows: the recipient,
+     * subject and suggested text as the card was published, the card's {@code revision}, any recorded
+     * send {@code attempt} ({@code sending}, {@code unknown}, {@code sent}), and the
+     * {@code confirmation} handle that {@link #reply} requires. The handle stands for the Taku account,
+     * the app's connection, the card's revision and the action, so a Send confirmed on this sheet
+     * cannot go to a recipient or thread it did not show.
+     */
+    private JSONObject replyTarget(App app, String cardId, String actionId) throws Exception {
+        Reminders feed = reminders;
+        if (REPLY_TOOLS.get(app.id) == null || feed == null) throw new Failure("NO_REPLY", app.name + " cards offer no reply");
+        String account = requireAccount();
+        JSONObject target = feed.replyTarget(account, cardId, app.id, actionId);
+        JSONObject answer = new JSONObject().put("id", app.id).put("cardId", cardId).put("available", target.optBoolean("available"));
+        if (target.has("attempt")) answer.put("attempt", target.getJSONObject("attempt"));
+        if (!target.optBoolean("available")) return answer;
+        String pin = target(app.id).pin;
+        return answer.put("actionId", actionId).put("revision", target.getLong("revision")).put("to", target.getString("to"))
+                .put("subject", target.getString("subject")).put("text", target.optString("text")).put("confirmation", confirmation(account, pin, cardId, target));
+    }
+
+    /** The handle of one reply as shown: account, connection, card, revision, action, thread, recipient and subject. */
+    private static String confirmation(String account, String pin, String cardId, JSONObject target) {
+        return sha256(String.join("\n", "reply", account, pin, cardId, String.valueOf(target.optLong("revision")), target.optString("actionId"),
+                target.optString("threadId"), target.optString("to"), target.optString("subject")));
+    }
+
+    /**
      * Sends the user's reply from a Feed card: the thread, the recipient and the subject come from the
      * card as it was published ({@link Reminders#replyTarget}), never from the caller, who gives only
-     * the text and any Cc. The Taku app sends this only when the user taps Send on its reply sheet,
-     * which shows all of it, so the reply runs as confirmed; agents reply through {@code execute},
-     * where the conversation asks them. The card then goes, as when the user marks it done.
+     * the text and any Cc with the {@code confirmation} of the sheet that showed it ({@link #replyTarget}).
+     * A card replaced, an action changed, or another account or connection since then is
+     * {@code CONFIRMATION_STALE}, and nothing is sent. The Taku app sends this only when the user taps
+     * Send on its reply sheet, so the reply runs as confirmed, pinned to the connection the user saw;
+     * agents reply through {@code execute}, where the conversation asks them.
+     *
+     * <p>Each send is recorded before it goes ({@link Reminders#replyAttempt}). One that was sent but
+     * got no clear answer ({@code REPLY_OUTCOME_UNKNOWN}) blocks another send of the card until the
+     * user says what happened ({@code reply-resolve}); one that was sent is never sent again. Taking
+     * the card down afterwards is separate: a failure there does not make the sent reply a failure
+     * ({@code cardRemoved:false}; the card goes at the next tend).
      */
-    private JSONObject reply(App app, String cardId, String text, JSONArray cc) throws Exception {
+    private JSONObject reply(App app, String cardId, String actionId, String confirmation, String text, JSONArray cc) throws Exception {
         String slug = REPLY_TOOLS.get(app.id);
         Reminders feed = reminders;
         if (slug == null || feed == null) throw new Failure("NO_REPLY", app.name + " cards offer no reply");
         String account = requireAccount();
-        JSONObject target = feed.replyTarget(account, cardId, app.id);
         JSONArray copies = new JSONArray();
         for (int index = 0; cc != null && index < cc.length(); index++) {
             String address = cc.optString(index).trim();
@@ -271,16 +330,58 @@ final class Connectors {
             copies.put(address);
         }
         if (copies.length() > MAX_REPLY_CC) throw new Failure("INVALID_ARGUMENT", "At most " + MAX_REPLY_CC + " Cc addresses");
+        JSONObject target = feed.replyTarget(account, cardId, app.id, actionId);
+        if (!target.optBoolean("available")) throw new Failure("NO_REPLY", "This card no longer offers a reply");
+        String pin = target(app.id).pin;
+        if (!confirmation(account, pin, cardId, target).equals(confirmation))
+            throw new Failure("CONFIRMATION_STALE", "The card, its reply, the Taku account or the " + app.name + " connection changed after the reply was shown. Nothing was sent; review it again");
+        long revision = target.getLong("revision");
         JSONObject arguments = new JSONObject().put("thread_id", target.getString("threadId")).put("recipient_email", target.getString("to"))
                 .put("message_body", text).put("is_html", false);
         if (copies.length() > 0) arguments.put("cc", copies);
-        JSONObject result = execute(app, slug, arguments, true, "");
-        if (!result.optBoolean("successful")) {
-            Failure failure = new Failure("REPLY_FAILED", app.name + " did not send the reply" + (result.has("error") ? ": " + clipped(result.optString("error"), 200) : ""));
-            throw failure;
+        feed.replyAttempt(account, cardId, app.id, revision, "begin");
+        JSONObject result;
+        try {
+            result = execute(app, slug, arguments, true, pin);
+        } catch (Failure failure) {
+            if (failure.code.equals("RESULT_TOO_LARGE")) {
+                result = new JSONObject().put("successful", true);
+            } else if (failure.code.equals("OUTCOME_UNKNOWN")) {
+                settle(feed, account, cardId, app.id, revision, "unknown");
+                throw new Failure("REPLY_OUTCOME_UNKNOWN", app.name + " may or may not have sent the reply. Check the sent mail before sending again");
+            } else {
+                // Refused before anything was sent (not connected, the connection changed, signed out, offline, blocked).
+                settle(feed, account, cardId, app.id, revision, "failed");
+                throw failure;
+            }
+        } catch (Exception unexpected) {
+            settle(feed, account, cardId, app.id, revision, "unknown");
+            throw new Failure("REPLY_OUTCOME_UNKNOWN", app.name + " may or may not have sent the reply. Check the sent mail before sending again");
         }
-        feed.replied(account, cardId);
-        return new JSONObject().put("sent", true).put("id", app.id).put("cardId", cardId).put("to", target.getString("to")).put("cc", copies);
+        if (!result.optBoolean("successful")) {
+            settle(feed, account, cardId, app.id, revision, "failed");
+            throw new Failure("REPLY_FAILED", app.name + " did not send the reply" + (result.has("error") ? ": " + clipped(result.optString("error"), 200) : ""));
+        }
+        settle(feed, account, cardId, app.id, revision, "sent");
+        boolean removed;
+        try {
+            removed = feed.replied(account, cardId, revision);
+        } catch (Exception cleanup) {
+            // The reply went; only the card's withdrawal is late, and the next tend retries it.
+            removed = false;
+            System.err.println("Replied card not withdrawn yet: " + cleanup.getMessage());
+        }
+        return new JSONObject().put("sent", true).put("id", app.id).put("cardId", cardId).put("revision", revision)
+                .put("to", target.getString("to")).put("cc", copies).put("cardRemoved", removed);
+    }
+
+    /** Records how a send ended; a record that cannot be written leaves the send blocked as unknown, never open. */
+    private static void settle(Reminders feed, String account, String cardId, String app, long revision, String step) {
+        try {
+            feed.replyAttempt(account, cardId, app, revision, step);
+        } catch (Exception unwritable) {
+            System.err.println("Reply attempt not recorded: " + unwritable.getMessage());
+        }
     }
 
     /** One email address as a person types it: no spaces, one @, a dot in the domain. */
@@ -1020,6 +1121,15 @@ final class Connectors {
         }
     }
 
+    /**
+     * As of the last {@link #reconcile}: each connected app whose reminders are on, with its
+     * connection's {@link Target#pin}, which changes when the app is connected again; the automatic
+     * reminders' sources ({@link FeedAgent#ensure}).
+     */
+    Map<String, String> reminderSources() {
+        return reminderSources;
+    }
+
     /** The Feed side of reminders; until then switching reminders off only changes triggers. */
     void attach(Reminders hooks) {
         reminders = hooks;
@@ -1054,21 +1164,31 @@ final class Connectors {
         }
         // The reader's view of which apps are on (polling, the Feed subscriptions) follows at its next look, not in a quarter hour.
         reconcileSoon = true;
-        String connection = connections().get(app.id);
-        JSONObject result = new JSONObject().put("id", app.id).put("reminders", followed(app) && enabled).put("connected", connection != null);
+        // Off is complete on this phone at once: the cards go before anything remote is asked.
+        if (!enabled) {
+            Reminders hooks = reminders;
+            if (hooks != null) hooks.forget(account, app.id);
+        }
+        JSONObject result = new JSONObject().put("id", app.id).put("reminders", followed(app) && enabled);
+        JSONArray failed = new JSONArray();
+        String connection;
+        try {
+            connection = connections().get(app.id);
+        } catch (Failure unknown) {
+            // The setting is saved; the gateway's triggers follow at the next reconcile (retried, further apart each time).
+            connection = null;
+            failed.put(unknown.code);
+        }
+        if (failed.length() == 0) result.put("connected", connection != null);
         if (connection != null) {
-            JSONArray failed = new JSONArray();
             try {
                 reconcileApp(account, app, enabled, connection, activeTriggers(account), failed);
             } catch (Failure unavailable) {
                 failed.put(unavailable.code);
             }
-            if (failed.length() > 0) result.put("pending", failed);
         }
-        if (!enabled) {
-            Reminders hooks = reminders;
-            if (hooks != null) hooks.forget(account, app.id);
-        }
+        if (failed.length() > 0) result.put("pending", failed).put("status", "pending_reconciliation");
+        else result.put("status", "applied");
         return result;
     }
 
@@ -1083,8 +1203,17 @@ final class Connectors {
     java.util.Set<String> reconcile() throws Exception {
         String account = account();
         java.util.Set<String> on = new java.util.TreeSet<>();
-        if (account == null) return on;
+        if (account == null) {
+            reminderSources = Map.of();
+            return on;
+        }
         Map<String, String> connections = connections();
+        Map<String, String> sources = new java.util.TreeMap<>();
+        for (App app : CATALOG) {
+            boolean want = connections.containsKey(app.id) && remindersOn(account, app.id);
+            if (want && followed(app)) sources.put(app.id, pin(account, connections.get(app.id)));
+        }
+        reminderSources = java.util.Collections.unmodifiableMap(sources);
         JSONArray active = null;
         for (App app : CATALOG) {
             boolean want = connections.containsKey(app.id) && remindersOn(account, app.id);

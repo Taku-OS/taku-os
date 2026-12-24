@@ -65,6 +65,16 @@ final class ConnectorFeed {
         }
     }
 
+    /**
+     * What a write of the Feed agent must still be bound to: called with the item's app (null for a
+     * retraction, which checks the account only) under this class's lock, before anything changes,
+     * and throws {@link Rejected} when the turn's account or that app's reminders changed since the
+     * turn was woken ({@link FeedAgent}).
+     */
+    interface Guard {
+        void check(String app);
+    }
+
     static final long MINUTE = 60_000L, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
     /** A card shows at most this far ahead, and no card stays longer than this. */
     static final long MAX_LIFE = 48 * HOUR;
@@ -77,7 +87,9 @@ final class ConnectorFeed {
             "FlightRoute", "Link", "Dots");
     static final Set<String> INTENTS = Set.of("ask-taku", "open-app", "open-url", "reply-email", "dismiss", "none");
     static final String PREFIX = "rec.connector.", ICON = "asset:feed/icons/sparkle-8.svg";
-    static final int MAX_ELEMENTS = 96, MAX_CARD_CHARS = 100_000, MAX_ACTIONS_KEPT = 500, MAX_ITEMS = 1000;
+    static final int MAX_ELEMENTS = 96, MAX_CARD_CHARS = 100_000, MAX_ACTIONS_KEPT = 500, MAX_ITEMS = 1000, MAX_REPLIES_KEPT = 200;
+    /** A tracked item's check that the event bus did not take is offered again after this, doubling up to {@link #MAX_CHECK_RETRY}. */
+    static final long CHECK_RETRY = MINUTE, MAX_CHECK_RETRY = HOUR;
     /** An item with no live card that has not changed for this long is forgotten. */
     static final long ITEM_RETENTION = 7 * DAY;
 
@@ -103,9 +115,10 @@ final class ConnectorFeed {
      * {@code ignore}), and optional {@code startsAt}, {@code endsAt}, {@code dueAt} and
      * {@code nextCheckAt} (when to judge it again, at most 30 days ahead).
      */
-    synchronized JSONObject track(String account, JSONObject args) throws Exception {
+    synchronized JSONObject track(String account, JSONObject args, Guard guard) throws Exception {
         long now = clock.now();
         JSONObject items = load(account).getJSONObject("items");
+        guard.check(appOf(itemKey(args.optString("item"))));
         JSONObject item = upsert(items, args, now);
         if (item.optString("disposition").equals("ignore") && !item.optString("cardId").isEmpty()) withdraw(item.getString("cardId"));
         save();
@@ -124,6 +137,9 @@ final class ConnectorFeed {
         JSONObject item = items.optJSONObject(key);
         if (item == null) {
             if (items.length() >= MAX_ITEMS) prune(items, now, true);
+            // Items with a card or a check to come are never pruned: a full store refuses new items, and still updates its own.
+            if (items.length() >= MAX_ITEMS)
+                throw new Rejected("TOO_MANY_ITEMS", "at most " + MAX_ITEMS + " items are tracked, all with a card or a check to come; retract cards or track items with disposition ignore first");
             item = new JSONObject().put("item", key).put("app", key.substring(0, key.indexOf(':'))).put("createdAt", now).put("revision", 0)
                     .put("removedStates", new JSONArray());
             items.put(key, item);
@@ -173,16 +189,17 @@ final class ConnectorFeed {
      * which {@link #window} checks. The item's own times ({@code startsAt}, {@code endsAt},
      * {@code dueAt}) are kept with it, and do not move the card.
      */
-    synchronized JSONObject publish(String account, JSONObject args) throws Exception {
+    synchronized JSONObject publish(String account, JSONObject args, Guard guard) throws Exception {
         long now = clock.now();
         JSONObject items = load(account).getJSONObject("items");
         String key = itemKey(args.optString("item"));
+        guard.check(appOf(key));
         JSONObject existing = items.optJSONObject(key);
         String stateValue = cut(args.optString("state", existing == null ? "" : existing.optString("state")), 200);
         if (existing != null && contains(existing.optJSONArray("removedStates"), stateValue))
             throw new Rejected("REMOVED_BY_USER", "the user removed this item's card in this state; publish again only when the item changes");
         long[] window = window(args, now);
-        String app = key.substring(0, key.indexOf(':'));
+        String app = appOf(key);
         JSONObject declared = args.optJSONObject("actions");
         for (Iterator<String> ids = declared == null ? java.util.Collections.emptyIterator() : declared.keys(); ids.hasNext(); ) {
             String id = ids.next();
@@ -196,7 +213,7 @@ final class ConnectorFeed {
         for (String field : new String[] {"spec", "uiState", "actions", "pin", "score", "showAt", "expiresAt"}) trackArgs.remove(field);
         JSONObject item = upsert(items, trackArgs, now);
         item.put("cardId", cardId);
-        return place(key, app, cardId, stateValue, card, window, now);
+        return place(key, app, cardId, stateValue, card, window, now, null);
     }
 
     /**
@@ -205,7 +222,7 @@ final class ConnectorFeed {
      * digest a day; publishing it again the same day replaces it. Its times are fixed: it shows now
      * and expires at the next 08:00 ({@link #digestWindow}).
      */
-    synchronized JSONObject digestCard(String account, JSONObject args) throws Exception {
+    synchronized JSONObject digestCard(String account, JSONObject args, Guard guard) throws Exception {
         long now = clock.now();
         JSONObject items = load(account).getJSONObject("items");
         JSONArray covered = args.optJSONArray("items");
@@ -213,10 +230,13 @@ final class ConnectorFeed {
         if (args.has("showAt") || args.has("expiresAt"))
             throw new Rejected("FIXED_TIMES", "the digest shows now and expires at the next 08:00; leave out showAt and expiresAt");
         List<String> keys = new ArrayList<>();
+        java.util.TreeSet<String> sources = new java.util.TreeSet<>();
         for (int index = 0; index < covered.length(); index++) {
             String key = itemKey(covered.optString(index));
             if (!items.has(key)) throw new Rejected("UNKNOWN_ITEM", key + " is not tracked; track it first");
+            guard.check(appOf(key));
             keys.add(key);
+            sources.add(appOf(key));
         }
         JSONObject declared = args.optJSONObject("actions");
         if (declared != null && declared.toString().contains("\"reply-email\""))
@@ -225,12 +245,15 @@ final class ConnectorFeed {
         String cardId = PREFIX + "digest." + day(now).replace("-", "");
         JSONObject card = envelope(cardId, "Taku", "list", args, window, now);
         for (String key : keys) items.getJSONObject(key).put("disposition", "digest").put("digestCard", cardId).put("updatedAt", now).put("judgedDay", day(now));
-        return place("digest:" + day(now), "digest", cardId, day(now), card, window, now).put("items", keys.size());
+        // The digest's member items and their apps, so switching an app off or disconnecting it takes the digest down too.
+        JSONObject members = new JSONObject().put("items", new JSONArray(keys)).put("sources", new JSONArray(sources));
+        return place("digest:" + day(now), "digest", cardId, day(now), card, window, now, members).put("items", keys.size());
     }
 
     /** Takes an item's card down ({@code item}), or one card by its ID ({@code cardId}). {@code ignore:true} also stops tracking the item. */
-    synchronized JSONObject retract(String account, JSONObject args) throws Exception {
+    synchronized JSONObject retract(String account, JSONObject args, Guard guard) throws Exception {
         JSONObject root = load(account);
+        guard.check(null);
         String cardId = args.optString("cardId");
         if (cardId.isEmpty()) {
             JSONObject item = root.getJSONObject("items").optJSONObject(itemKey(args.optString("item")));
@@ -265,29 +288,99 @@ final class ConnectorFeed {
     }
 
     /**
-     * The reply {@code cardId} offers, as the card was published: its {@code reply-email} intent
-     * ({@code app}, {@code threadId}, {@code to}, {@code subject}, {@code text}) when the card is still
-     * live and belongs to {@code app}; {@code NO_REPLY} otherwise.
+     * The reply that action {@code actionId} of {@code cardId} offers, as the card was published: its
+     * {@code reply-email} intent ({@code app}, {@code threadId}, {@code to}, {@code subject}, {@code text})
+     * and the card's publication {@code revision}, when the card is still live and belongs to
+     * {@code app}, with the send {@code attempt} recorded for the card ({@link #replyAttempt}), if any.
+     * A card that is gone but has a recorded attempt answers {@code available:false} with it, so a
+     * sheet whose send was cut off learns what happened; {@code NO_REPLY} otherwise.
      */
-    synchronized JSONObject replyTarget(String account, String cardId, String app) throws Exception {
-        long now = clock.now();
-        JSONObject entry = load(account).getJSONObject("cards").optJSONObject(cardId);
-        if (entry == null || entry.optString("pending").equals("retract") || entry.optLong("expiresAt") <= now || !entry.optString("app").equals(app))
-            throw new Rejected("NO_REPLY", "this card is gone or is not one of " + app + "'s");
-        JSONObject actions = entry.getJSONObject("card").optJSONObject("actions");
-        for (Iterator<String> ids = actions == null ? java.util.Collections.emptyIterator() : actions.keys(); ids.hasNext(); ) {
-            JSONObject intent = actions.getJSONObject(ids.next()).optJSONObject("intent");
-            if (intent != null && intent.optString("type").equals("reply-email") && intent.optString("app").equals(app)) return new JSONObject(intent.toString());
-        }
-        throw new Rejected("NO_REPLY", "this card offers no reply");
-    }
-
-    /** The user replied from {@code cardId}: recorded ({@code replied}), and the card goes as when they mark it done. */
-    synchronized void replied(String account, String cardId) throws Exception {
+    synchronized JSONObject replyTarget(String account, String cardId, String app, String actionId) throws Exception {
         long now = clock.now();
         JSONObject root = load(account), entry = root.getJSONObject("cards").optJSONObject(cardId);
-        if (entry == null) return;
+        JSONObject attempt = replies(root).optJSONObject(cardId);
+        if (entry == null || entry.optString("pending").equals("retract") || entry.optLong("expiresAt") <= now || !entry.optString("app").equals(app)) {
+            if (attempt != null && attempt.optString("app").equals(app))
+                return new JSONObject().put("cardId", cardId).put("available", false).put("attempt", attemptView(attempt));
+            throw new Rejected("NO_REPLY", "this card is gone or is not one of " + app + "'s");
+        }
+        JSONObject actions = entry.getJSONObject("card").optJSONObject("actions");
+        JSONObject action = actions == null ? null : actions.optJSONObject(actionId);
+        JSONObject intent = action == null ? null : action.optJSONObject("intent");
+        if (intent == null || !intent.optString("type").equals("reply-email") || !intent.optString("app").equals(app))
+            throw new Rejected("NO_REPLY", "this card offers no reply as " + actionId);
+        JSONObject target = new JSONObject(intent.toString()).put("cardId", cardId).put("actionId", actionId).put("revision", entry.optLong("revision")).put("available", true);
+        // A reply sent from an earlier publication of the card does not stand in the way of this one's.
+        if (attempt != null && (!attempt.optString("state").equals("sent") || attempt.optLong("revision") == entry.optLong("revision")))
+            target.put("attempt", attemptView(attempt));
+        return target;
+    }
+
+    /**
+     * Records one send of the reply of {@code cardId} at publication {@code revision}, durably and
+     * before anything is sent: {@code begin} (refused with {@code REPLY_OUTCOME_UNKNOWN} while an
+     * earlier send of the card, of any revision, has no known outcome, and {@code REPLY_ALREADY_SENT}
+     * after this revision's was sent), then {@code sent}, {@code unknown} (sent, but no clear answer came back) or
+     * {@code failed} (nothing was sent; the record goes, so the user may send again). An
+     * {@code unknown} send stays until the user says what happened ({@link #resolveReply}).
+     */
+    synchronized void replyAttempt(String account, String cardId, String app, long revision, String step) throws Exception {
+        long now = clock.now();
+        JSONObject root = load(account), replies = replies(root), attempt = replies.optJSONObject(cardId);
+        switch (step) {
+            case "begin" -> {
+                boolean sent = attempt != null && attempt.optString("state").equals("sent");
+                if (sent && attempt.optLong("revision") == revision) throw new Rejected("REPLY_ALREADY_SENT", "this card's reply was already sent");
+                // A send in doubt holds back every later revision of the card too: it may have answered the same thread.
+                if (attempt != null && !sent) throw new Rejected("REPLY_OUTCOME_UNKNOWN", "an earlier send of this reply has no known outcome; check the app's sent mail first");
+                replies.put(cardId, new JSONObject().put("app", app).put("revision", revision).put("state", "sending").put("at", now));
+            }
+            case "sent", "unknown" -> {
+                if (attempt == null || attempt.optLong("revision") != revision) return;
+                attempt.put("state", step).put("at", now);
+            }
+            case "failed" -> {
+                if (attempt == null || attempt.optLong("revision") != revision) return;
+                replies.remove(cardId);
+            }
+            default -> throw new IllegalArgumentException(step);
+        }
+        trimReplies(replies, now);
+        save();
+    }
+
+    /**
+     * The user says what became of a send whose outcome is unknown: {@code sent} (it is in their sent
+     * mail; the card goes as after a reply) or not (the record goes, and the reply may be sent again).
+     * Nothing to resolve is not an error.
+     */
+    synchronized JSONObject resolveReply(String account, String cardId, long revision, boolean sent) throws Exception {
+        JSONObject root = load(account), replies = replies(root), attempt = replies.optJSONObject(cardId);
+        if (attempt == null || attempt.optLong("revision") != revision || attempt.optString("state").equals("sent"))
+            return new JSONObject().put("cardId", cardId).put("resolved", false);
+        if (sent) {
+            attempt.put("state", "sent").put("at", clock.now());
+            replied(account, cardId, revision);
+        } else replies.remove(cardId);
+        save();
+        return new JSONObject().put("cardId", cardId).put("resolved", true).put("sent", sent);
+    }
+
+    /**
+     * The user replied from {@code cardId} at publication {@code revision}: recorded ({@code replied}),
+     * and that revision of the card goes as when they mark it done. A newer revision published
+     * meanwhile stays. Returns false when the card could not be taken down from the Feed yet (it is
+     * retried at the next tend).
+     */
+    synchronized boolean replied(String account, String cardId, long revision) throws Exception {
+        long now = clock.now();
+        JSONObject root = load(account), entry = root.getJSONObject("cards").optJSONObject(cardId);
+        if (entry == null) return true;
         record(now, cardId, entry.optString("item"), entry.optString("app"), "replied");
+        if (entry.optLong("revision") != revision) {
+            save();
+            return true;
+        }
         JSONObject item = root.getJSONObject("items").optJSONObject(entry.optString("item"));
         if (item != null) {
             JSONArray removed = item.optJSONArray("removedStates") == null ? new JSONArray() : item.getJSONArray("removedStates");
@@ -295,8 +388,29 @@ final class ConnectorFeed {
             while (removed.length() > 20) removed.remove(0);
             item.put("removedStates", removed).put("disposition", "ignore");
         }
-        withdraw(cardId);
+        boolean gone = withdraw(cardId);
         save();
+        return gone;
+    }
+
+    private static JSONObject replies(JSONObject root) throws Exception {
+        if (root.optJSONObject("replies") == null) root.put("replies", new JSONObject());
+        return root.getJSONObject("replies");
+    }
+
+    private static JSONObject attemptView(JSONObject attempt) throws Exception {
+        return new JSONObject().put("revision", attempt.optLong("revision")).put("state", attempt.optString("state")).put("at", attempt.optLong("at"));
+    }
+
+    /** Sends a week old are forgotten, then the oldest past {@link #MAX_REPLIES_KEPT}; one with no known outcome stays a week. */
+    private static void trimReplies(JSONObject replies, long now) throws Exception {
+        List<String> ids = keys(replies);
+        ids.sort((a, b) -> Long.compare(replies.optJSONObject(a).optLong("at"), replies.optJSONObject(b).optLong("at")));
+        int left = ids.size();
+        for (String id : ids) {
+            JSONObject attempt = replies.optJSONObject(id);
+            if (attempt == null || now - attempt.optLong("at") > ITEM_RETENTION || left > MAX_REPLIES_KEPT) { replies.remove(id); left--; }
+        }
     }
 
     /** What happened to the cards, newest first: {@code published}, {@code opened}, {@code asked}, {@code done}, {@code replied}, {@code removed}, {@code pinned}. */
@@ -307,13 +421,19 @@ final class ConnectorFeed {
         return out;
     }
 
-    private JSONObject place(String key, String app, String cardId, String stateValue, JSONObject card, long[] window, long now) throws Exception {
+    private JSONObject place(String key, String app, String cardId, String stateValue, JSONObject card, long[] window, long now, JSONObject members) throws Exception {
         JSONObject cards = state.getJSONObject("cards");
         JSONObject before = cards.optJSONObject(cardId);
-        JSONObject entry = new JSONObject().put("cardId", cardId).put("item", key).put("app", app).put("state", stateValue)
+        // Every publication has its own revision, never reused (not even after the card went), so the
+        // Home Feed's action frames and a reply sheet name the very card the user saw.
+        long revision = state.optLong("revision") + 1;
+        state.put("revision", revision);
+        card.put("revision", revision);
+        JSONObject entry = new JSONObject().put("cardId", cardId).put("item", key).put("app", app).put("state", stateValue).put("revision", revision)
                 .put("score", card.getDouble("score")).put("rank", card.getDouble("rank")).put("createdAt", now)
                 .put("showFrom", window[0]).put("expiresAt", window[1]).put("card", card)
                 .put("shown", before != null && before.optBoolean("shown")).put("pending", "");
+        if (members != null) entry.put("members", members);
         cards.put(cardId, entry);
         if (window[0] <= now) show(entry);
         else if (entry.optBoolean("shown")) {
@@ -325,7 +445,7 @@ final class ConnectorFeed {
         save();
         JSONObject answer = new JSONObject().put("cardId", cardId).put("showFrom", Instant.ofEpochMilli(window[0]).toString())
                 .put("expiresAt", Instant.ofEpochMilli(window[1]).toString()).put("shown", entry.optBoolean("shown"))
-                .put("waiting", window[0] > now).put("replaced", before != null).put("rank", entry.getDouble("rank"));
+                .put("waiting", window[0] > now).put("replaced", before != null).put("rank", entry.getDouble("rank")).put("revision", revision);
         if (!entry.optString("refused").isEmpty()) answer.put("refusedByFeed", entry.getString("refused"));
         return answer;
     }
@@ -544,15 +664,18 @@ final class ConnectorFeed {
         }
     }
 
-    /** Takes a card down from the Feed and forgets it; one the Feed could not be reached for is retried. */
-    private void withdraw(String cardId) throws Exception {
+    /** Takes a card down from the Feed and forgets it; one the Feed could not be reached for is retried (false). */
+    private boolean withdraw(String cardId) throws Exception {
         JSONObject cards = state.getJSONObject("cards");
         JSONObject entry = cards.optJSONObject(cardId);
-        if (entry == null) return;
+        if (entry == null) return true;
         if (withdrawFromFeed(entry)) {
             cards.remove(cardId);
             unlink(cardId);
-        } else entry.put("pending", "retract");
+            return true;
+        }
+        entry.put("pending", "retract");
+        return false;
     }
 
     private boolean withdrawFromFeed(JSONObject entry) {
@@ -580,7 +703,12 @@ final class ConnectorFeed {
     /**
      * Housekeeping, every few minutes: shows cards whose time came, withdraws expired ones, retries
      * what could not reach the Feed, reads back what the user did, and forgets old items. A null
-     * account changes nothing. Returns the items whose {@code nextCheckAt} came, which are cleared.
+     * account changes nothing.
+     *
+     * <p>Returns the checks to put on the event bus now: an item whose {@code nextCheckAt} came gets
+     * a pending check with a stable {@code checkId}, kept until the bus takes it ({@link #checkAccepted});
+     * one the bus did not take is offered again later ({@link #checkFailed}). Each returned row is the
+     * item's view with {@code checkId}.
      */
     synchronized JSONArray tend(String account) {
         JSONArray due = new JSONArray();
@@ -601,11 +729,15 @@ final class ConnectorFeed {
                 JSONObject item = items.getJSONObject(key);
                 long check = item.optLong("nextCheckAt");
                 if (check > 0 && check <= now) {
-                    item.put("nextCheckAt", 0);
-                    due.put(view(item, now));
+                    // A newer check takes the place of one the bus has not taken yet.
+                    item.put("pendingCheck", new JSONObject().put("id", "check:" + digest(key + "\n" + check)).put("revision", item.optLong("revision"))
+                            .put("retryAt", now).put("attempts", 0)).put("nextCheckAt", 0);
                 }
+                JSONObject pending = item.optJSONObject("pendingCheck");
+                if (pending != null && pending.optLong("retryAt") <= now) due.put(view(item, now).put("checkId", pending.getString("id")));
             }
             prune(items, now, false);
+            trimReplies(replies(root), now);
             save();
         } catch (Exception failure) {
             System.err.println("Feed cards not tended: " + failure.getMessage());
@@ -613,11 +745,62 @@ final class ConnectorFeed {
         return due;
     }
 
-    /** Withdraws every card of {@code app} and forgets its items (its reminders were switched off, or it was disconnected). */
+    /** The event bus took check {@code checkId} of {@code item}: it is no longer pending (a newer check of the item stays). */
+    synchronized void checkAccepted(String account, String item, String checkId) {
+        try {
+            JSONObject entry = load(account).getJSONObject("items").optJSONObject(item);
+            JSONObject pending = entry == null ? null : entry.optJSONObject("pendingCheck");
+            if (pending == null || !pending.optString("id").equals(checkId)) return;
+            entry.remove("pendingCheck");
+            save();
+        } catch (Exception failure) {
+            System.err.println("Tracked item check not cleared: " + failure.getMessage());
+        }
+    }
+
+    /**
+     * The event bus did not take check {@code checkId}: offered again after {@link #CHECK_RETRY},
+     * doubling up to {@link #MAX_CHECK_RETRY}; {@code permanent} (the event itself is malformed) drops it.
+     */
+    synchronized void checkFailed(String account, String item, String checkId, boolean permanent) {
+        try {
+            JSONObject entry = load(account).getJSONObject("items").optJSONObject(item);
+            JSONObject pending = entry == null ? null : entry.optJSONObject("pendingCheck");
+            if (pending == null || !pending.optString("id").equals(checkId)) return;
+            int attempts = pending.optInt("attempts") + 1;
+            if (permanent) entry.remove("pendingCheck");
+            else pending.put("attempts", attempts).put("retryAt", clock.now() + Math.min(MAX_CHECK_RETRY, CHECK_RETRY << Math.min(attempts - 1, 6)));
+            save();
+        } catch (Exception failure) {
+            System.err.println("Tracked item check not kept: " + failure.getMessage());
+        }
+    }
+
+    /**
+     * Withdraws every card of {@code app} and forgets its items (its reminders were switched off, or
+     * it was disconnected). A digest that covers one of its items goes too; the digest's items of
+     * other apps stay tracked for the digest and come back to be judged at once, so the Feed agent can
+     * make a digest of them again.
+     */
     synchronized void forget(String account, String app) {
         try {
+            long now = clock.now();
             JSONObject root = load(account), cards = root.getJSONObject("cards"), items = root.getJSONObject("items");
-            for (String id : keys(cards)) if (cards.getJSONObject(id).optString("app").equals(app)) withdraw(id);
+            for (String id : keys(cards)) {
+                JSONObject entry = cards.getJSONObject(id);
+                JSONObject members = entry.optJSONObject("members");
+                if (entry.optString("app").equals(app)) withdraw(id);
+                else if (members != null && contains(members.optJSONArray("sources"), app)) {
+                    JSONArray covered = members.optJSONArray("items");
+                    for (int index = 0; covered != null && index < covered.length(); index++) {
+                        JSONObject item = items.optJSONObject(covered.optString(index));
+                        if (item == null || item.optString("app").equals(app)) continue;
+                        item.remove("digestCard");
+                        if (item.optString("disposition").equals("digest")) item.put("nextCheckAt", now);
+                    }
+                    withdraw(id);
+                }
+            }
             for (String key : keys(items)) if (items.getJSONObject(key).optString("app").equals(app) && items.getJSONObject(key).optString("cardId").isEmpty()) items.remove(key);
             save();
         } catch (Exception failure) {
@@ -696,6 +879,9 @@ final class ConnectorFeed {
             String cardId = frame.optString("cardId"), op = frame.optString("op");
             JSONObject entry = cards.optJSONObject(cardId);
             if (entry == null) continue;
+            // The user acted on the card they saw: a frame of an earlier publication (the card was
+            // replaced before this read) neither records against nor removes the card shown now.
+            if (!(frame.opt("revision") instanceof Number seen) || seen.longValue() != entry.optLong("revision")) continue;
             String action = switch (op) {
                 case "remove" -> "removed";
                 case "action" -> switch (frame.optString("intentType")) {
@@ -737,7 +923,7 @@ final class ConnectorFeed {
     private void prune(JSONObject items, long now, boolean hard) throws Exception {
         for (String key : keys(items)) {
             JSONObject item = items.getJSONObject(key);
-            boolean idle = item.optString("cardId").isEmpty() && item.optLong("nextCheckAt") == 0;
+            boolean idle = item.optString("cardId").isEmpty() && item.optLong("nextCheckAt") == 0 && item.optJSONObject("pendingCheck") == null;
             if (idle && (hard || now - item.optLong("updatedAt") > ITEM_RETENTION)) items.remove(key);
         }
     }
@@ -749,6 +935,11 @@ final class ConnectorFeed {
         String key = value == null ? "" : value.trim();
         if (!key.matches("[a-z][a-z0-9-]{1,39}:[^\\p{Cntrl}]{1,200}")) throw new Rejected("INVALID_ITEM", "item is \"<app id>:<the app's own ID>\", e.g. gmail:18f0a1b2c3d4e5f6");
         return key;
+    }
+
+    /** The app of an item key ({@link #itemKey}). */
+    static String appOf(String key) {
+        return key.substring(0, key.indexOf(':'));
     }
 
     /** Epoch ms from a number or an ISO 8601 time (an offset time, an instant, a local time or a date in the device's zone). */
@@ -811,7 +1002,9 @@ final class ConnectorFeed {
             JSONObject cards = state.getJSONObject("cards");
             for (String id : keys(cards)) withdraw(id);
             // What could not be withdrawn stays listed for withdrawal only; nothing else is carried over.
-            state = new JSONObject().put("account", account).put("items", new JSONObject()).put("cards", cards).put("actions", new JSONArray());
+            // The revision counter carries on, so no revision is ever used twice.
+            state = new JSONObject().put("account", account).put("items", new JSONObject()).put("cards", cards).put("actions", new JSONArray())
+                    .put("revision", state.optLong("revision"));
             save();
         }
         return state;

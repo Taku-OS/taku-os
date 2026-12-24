@@ -2,12 +2,19 @@
   {
     "schema": "taku.feed-card/1",
     "summary": "Ada asks for the revised quote before 5pm.",
+    "pinned": false,
+    "source": {
+      "app": "Gmail",
+      "icon": "asset:feed/icons/sparkle-8.svg",
+      "id": "agent"
+    },
+    "expiresAt": 1797505200000,
+    "revision": 3,
     "layout": {
       "surface": "card",
       "span": "full"
     },
     "createdAt": 1797472861000,
-    "pinned": false,
     "pin": {
       "icon": {
         "glyph": "bolt",
@@ -152,11 +159,6 @@
       }
     },
     "rank": 1.33797472861,
-    "source": {
-      "app": "Gmail",
-      "icon": "asset:feed/icons/sparkle-8.svg",
-      "id": "agent"
-    },
     "id": "rec.connector.gmail.646473819d1a75e989ac",
     "actions": {
       "go": {
@@ -181,18 +183,24 @@
           "url": "https://mail.google.com/mail/#all/18f0a1b2c3d4e5f6"
         }
       }
-    },
-    "expiresAt": 1797505200000
+    }
   },
   {
     "schema": "taku.feed-card/1",
     "summary": "Acme needs the revised quote today, because it matters now.",
+    "pinned": false,
+    "source": {
+      "app": "Gmail",
+      "icon": "asset:feed/icons/sparkle-8.svg",
+      "id": "agent"
+    },
+    "expiresAt": 1797505200000,
+    "revision": 4,
     "layout": {
       "surface": "card",
       "span": "full"
     },
     "createdAt": 1797472861000,
-    "pinned": false,
     "pin": {
       "icon": {
         "glyph": "bolt",
@@ -250,16 +258,10 @@
       }
     },
     "rank": 1.33797472861,
-    "source": {
-      "app": "Gmail",
-      "icon": "asset:feed/icons/sparkle-8.svg",
-      "id": "agent"
-    },
     "id": "rec.connector.gmail.8428edd2c25cbf9ade16",
     "actions": {"done": {
       "label": "Done",
       "intent": {"type": "dismiss"}
-    }},
-    "expiresAt": 1797505200000
+    }}
   }
 ]

@@ -202,14 +202,31 @@ public final class AgentGatewayProtocolTest {
     /** A Feed card's reply: the Taku app's page may send it; an Agent's open access may not. */
     private static void connectorReplies() throws Exception {
         String card = "rec.connector.gmail.0123456789abcdef0123";
-        JSONObject reply = new JSONObject().put("id", "gmail").put("cardId", card).put("text", "Thanks, will do.")
+        String handle = "ab".repeat(32);
+        JSONObject reply = new JSONObject().put("id", "gmail").put("cardId", card).put("actionId", "reply").put("confirmation", handle).put("text", "Thanks, will do.")
                 .put("cc", new JSONArray().put("grace@example.com"));
         JSONObject request = ConnectorsRequest.request("reply", reply, true);
         check(request.getString("action").equals("reply") && request.getString("cardId").equals(card) && request.getString("text").equals("Thanks, will do.")
+                && request.getString("actionId").equals("reply") && request.getString("confirmation").equals(handle)
                 && request.getJSONArray("cc").length() == 1 && !request.has("to") && !request.has("threadId"));
-        // An Agent cannot send as the user confirmed: open access has no reply.
+        // An Agent cannot send as the user confirmed: open access has no reply sheet.
         rejectsWithCode("UNSUPPORTED_CONNECTOR_ACTION", () -> ConnectorsRequest.request("reply", reply));
-        check(!ConnectorsRequest.OPERATIONS.contains("reply") && ConnectorsRequest.PAGE_OPERATIONS.contains("reply"));
+        for (String op : new String[] {"reply-target", "reply", "reply-resolve"})
+            check(!ConnectorsRequest.OPERATIONS.contains(op) && ConnectorsRequest.PAGE_OPERATIONS.contains(op));
+        // Send names the sheet it was confirmed on.
+        rejectsWithCode("INVALID_ARGUMENT", () -> ConnectorsRequest.request("reply", new JSONObject(reply.toString()).put("confirmation", "shown"), true));
+        JSONObject noHandle = new JSONObject(reply.toString());
+        noHandle.remove("confirmation");
+        rejectsWithCode("INVALID_ARGUMENT", () -> ConnectorsRequest.request("reply", noHandle, true));
+        rejectsWithCode("INVALID_ARGUMENT", () -> ConnectorsRequest.request("reply", new JSONObject(reply.toString()).put("actionId", "a b"), true));
+        JSONObject target = ConnectorsRequest.request("reply-target", new JSONObject().put("id", "gmail").put("cardId", card).put("actionId", "reply"), true);
+        check(target.getString("action").equals("reply-target") && target.getString("actionId").equals("reply") && !target.has("text"));
+        rejectsWithCode("UNSUPPORTED_PARAMETER", () -> ConnectorsRequest.request("reply-target", new JSONObject().put("id", "gmail").put("cardId", card).put("actionId", "reply").put("text", "x"), true));
+        JSONObject resolve = ConnectorsRequest.request("reply-resolve", new JSONObject().put("id", "gmail").put("cardId", card).put("revision", 7).put("sent", false), true);
+        check(resolve.getLong("revision") == 7 && !resolve.getBoolean("sent"));
+        rejectsWithCode("INVALID_ARGUMENT", () -> ConnectorsRequest.request("reply-resolve", new JSONObject().put("id", "gmail").put("cardId", card).put("revision", 0).put("sent", true), true));
+        rejectsWithCode("INVALID_ARGUMENT", () -> ConnectorsRequest.request("reply-resolve", new JSONObject().put("id", "gmail").put("cardId", card).put("revision", 1.5).put("sent", true), true));
+        rejectsWithCode("INVALID_ARGUMENT", () -> ConnectorsRequest.request("reply-resolve", new JSONObject().put("id", "gmail").put("cardId", card).put("revision", 3), true));
         // The thread and the recipient come from the card in the broker, never from the caller.
         rejectsWithCode("UNSUPPORTED_PARAMETER", () -> ConnectorsRequest.request("reply", new JSONObject(reply.toString()).put("to", "eve@example.com"), true));
         rejectsWithCode("UNSUPPORTED_PARAMETER", () -> ConnectorsRequest.request("reply", new JSONObject(reply.toString()).put("threadId", "x"), true));
@@ -225,6 +242,8 @@ public final class AgentGatewayProtocolTest {
         // Exercise the outer gateway as well: only a reply carries text.
         for (String op : ConnectorsRequest.PAGE_OPERATIONS) {
             JSONObject input = op.equals("reply") ? new JSONObject(reply.toString()) : new JSONObject();
+            if (op.equals("reply-target")) input.put("cardId", card).put("actionId", "reply");
+            if (op.equals("reply-resolve")) input.put("cardId", card).put("revision", 2).put("sent", true);
             input.put("operation", op);
             if (!op.equals("list")) input.put("id", "gmail");
             if (op.equals("permit")) input.put("risk", "read").put("policy", "ask");
