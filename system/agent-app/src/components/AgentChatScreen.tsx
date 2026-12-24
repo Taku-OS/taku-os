@@ -91,6 +91,10 @@ export interface AgentChatScreenProps {
   busy: boolean;
   /** False until the conversation's saved draft is restored; draft actions wait for it (BUG-0058). */
   draftReady?: boolean;
+  /** A message is on its way, whatever is opened meanwhile. */
+  sending?: boolean;
+  /** The entry takes the text of the next message although an action runs. */
+  acceptsNext?: boolean;
   error?: string;
   historyError?: string;
   workspaceError?: string;
@@ -104,7 +108,10 @@ export interface AgentChatScreenProps {
   onRemoveAttachment: (id: string) => void;
   /** Plugins attached to the next message with `@` (Figma 1-3); the native draft owns them. */
   plugins: readonly ComposerPlugin[];
-  onAddPlugin: (pluginId: string) => void;
+  /** Adds a plugin; the `@query` it was picked with ([mention]: the text with and without it) goes once the draft took the plugin. Resolves whether it did. */
+  onAddPlugin: (pluginId: string, mention?: {text: string; without: string}) => Promise<boolean>;
+  /** Whether the draft takes attachments, plugins or a quote now; if not, the user is told why. */
+  canChangeExtras?: () => boolean;
   onRemovePlugin: (pluginId: string) => void;
   /** What the next message replies to (long press → Quote); the native draft owns it. */
   quote?: ComposerQuote | null;
@@ -935,27 +942,30 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const caret = insertedCaret?.threadId === props.draftSessionId && insertedCaret.text === props.draft ? insertedCaret.caret : null;
   // Figma 1-2: an `@` at a word start in the focused composer opens the plugin suggestions.
   const caretNow = caretAt?.threadId === props.draftSessionId ? Math.min(caretAt.caret, props.draft.length) : props.draft.length;
-  const typedMention = inputFocused && !dictating && !live.fullscreen && !composerHeld ? mentionAt(props.draft, caretNow) : null;
+  const typedMention = inputFocused && !dictating && !live.fullscreen && !composerHeld && !pendingSubmission ? mentionAt(props.draft, caretNow) : null;
   const mentionKey = typedMention ? `${props.draftSessionId}/${typedMention.start}` : null;
   const mention = typedMention && mentionKey !== dismissedMention ? typedMention : null;
   const placeCaret = (text: string, at: number) => {
     setInsertedCaret({threadId: props.draftSessionId, text, caret: at});
     setCaretAt({threadId: props.draftSessionId, caret: at});
   };
-  // Picking a plugin replaces the typed `@query` with the plugin's chip (Figma 1-3).
+  // Picking a plugin replaces the typed `@query` with the plugin's chip (Figma 1-3), once the draft took it.
   const pickPlugin = (pluginId: string) => {
-    if (mention) {
-      const next = removeMention(props.draft, mention);
-      props.onDraftChange(next.text);
-      placeCaret(next.text, next.caret);
-    }
-    props.onAddPlugin(pluginId);
+    if (!mention) return;
+    const next = removeMention(props.draft, mention);
+    setDismissedMention(mentionKey);
+    void props.onAddPlugin(pluginId, {text: props.draft, without: next.text}).then(added => {
+      if (added) placeCaret(next.text, next.caret);
+      setDismissedMention(null);
+    });
     // Picking keeps the user writing: the composer stays focused with its keyboard (issue #52 item 2).
     input.current?.focus();
   };
+  const canChangeExtras = () => props.canChangeExtras?.() ?? true;
   const chooseAttachment = (choice: AttachChoice) => {
     setAttachMenu(null);
     if (choice !== 'plugins') { props.onPickAttachment(choice); return; }
+    if (!canChangeExtras()) return;
     // Plugins types the `@` itself, so the suggestions open where the user was writing.
     const cursor = selection.current?.threadId === props.draftSessionId
       ? Math.min(selection.current.range.end, props.draft.length) : caretNow;
@@ -1077,11 +1087,11 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   };
   const plusButton = <Pressable testID="composer-tools" accessibilityRole="button" accessibilityLabel={ct('attachMenu')}
     accessibilityState={{expanded: attachMenu === props.draftSessionId, disabled: composerHeld}}
-    disabled={composerHeld} onPress={() => setAttachMenu(attachMenu === props.draftSessionId ? null : props.draftSessionId)}
+    disabled={composerHeld} onPress={() => setAttachMenu(attachMenu !== props.draftSessionId && canChangeExtras() ? props.draftSessionId : null)}
     style={({pressed}) => [styles.composerAction, pressed && styles.pressed]}>
     <ChromeIcon name="plus" size={18}/>
   </Pressable>;
-  const messageInput = <ComposerInput key={props.draftSessionId} ref={input} testID="message-input" accessibilityLabel={running ? t('addRequirement') : composerHint}
+  const messageInput = <ComposerInput key={props.conversationKey ?? props.draftSessionId} ref={input} testID="message-input" accessibilityLabel={running ? t('addRequirement') : composerHint}
     stacked={composerStacked} availableHeight={space.available - insets.top}
     placeholder={props.plugins.length ? '' : running ? t('addRequirement') : composerHint}
     placeholderTextColor={chatColors.placeholder} value={props.draft} onChangeText={value => {
@@ -1101,7 +1111,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       const last = props.plugins.at(-1);
       if (event.nativeEvent.key === 'Backspace' && last && range?.start === 0 && range.end === 0) props.onRemovePlugin(last.id);
     }}
-    editable={!composerHeld && draftReady} onFocus={() => { setInputFocused(true); void showKeyboard().catch(() => {}); }}
+    editable={props.acceptsNext || !composerHeld && draftReady} onFocus={() => { setInputFocused(true); void showKeyboard().catch(() => {}); }}
     onBlur={() => setInputFocused(false)}
     onLayout={event => {
       const height = event.nativeEvent.layout.height;
@@ -1129,8 +1139,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       {/* Figma 1-3 send (node 1:3663): #1B1B1B arrow on Main/Brand (issue #32 C3). */}
       {props.busy ? <ActivityIndicator size="small" color={homeColors.icon}/> : <ChatIcon name="arrowUp" color={homeColors.icon} size={18}/>}
     </Pressable>}
-    {!hasDraft && <Pressable testID="live-talk-start" accessibilityRole="button" accessibilityLabel={ct('liveTalk')}
-      disabled={!voiceEnabled} onPress={() => {
+    {!hasDraft && !props.sending && <Pressable testID="live-talk-start" accessibilityRole="button" accessibilityLabel={ct('liveTalk')}
+      disabled={!voiceEnabled || props.busy} onPress={() => {
         Keyboard.dismiss();
         beginLiveTalk();
       }} style={styles.composerAction}><ChromeIcon name="voice" size={18}/></Pressable>}

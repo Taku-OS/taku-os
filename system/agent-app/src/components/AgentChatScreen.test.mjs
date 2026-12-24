@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import React, {act, createElement} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
 import {installHeadlessDocument} from '../testing/headlessDocument.mjs';
 import {replaceModules} from '../testing/replaceModules.mjs';
 
@@ -9,13 +10,14 @@ const document = installHeadlessDocument();
 const runtime = {React, renders: new Map(), pressables: new Map(), routes: []};
 globalThis[Symbol.for('taku.agent-chat-screen.test')] = runtime;
 const mock = source => `data:text/javascript,${encodeURIComponent(`const runtime = globalThis[Symbol.for('taku.agent-chat-screen.test')], {React} = runtime;
-const box = ({children}) => React.createElement('div', null, typeof children === 'function' ? children({pressed: false}) : children);
+const box = ({children, testID}) => React.createElement('div', {'data-testid': testID}, typeof children === 'function' ? children({pressed: false}) : children);
 const none = () => null, subscription = () => ({remove() {}});
 ${source}`)}`;
 await replaceModules(import.meta.url, [
   ['react-native', mock(`
     export const View = box, Text = box, ScrollView = box, KeyboardAvoidingView = box, Modal = box;
-    export const Image = none, ActivityIndicator = none, TextInput = none;
+    export const Image = none, ActivityIndicator = none;
+    export const TextInput = ({testID, editable}) => React.createElement('textarea', {'data-testid': testID, readOnly: editable === false});
     export const Pressable = props => {
       const name = props.testID ?? props.accessibilityLabel?.split(', ')[0];
       runtime.renders.set(name, (runtime.renders.get(name) ?? 0) + 1);
@@ -35,7 +37,8 @@ await replaceModules(import.meta.url, [
     export const AppState = {currentState: 'active', addEventListener: subscription}, BackHandler = {addEventListener: subscription};
     export const Keyboard = {addListener: subscription, dismiss() {}, isVisible: () => false};
     export const AccessibilityInfo = {addEventListener: subscription, isReduceMotionEnabled: async () => true};
-    export const PanResponder = {create: () => ({panHandlers: {}})}, Alert = {alert() {}}, ToastAndroid = {show() {}};
+    export const PanResponder = {create: () => ({panHandlers: {}})}, Alert = {alert() {}};
+    export const ToastAndroid = {SHORT: 0, show() {}};
     export const useWindowDimensions = () => ({width: 412, height: 915, scale: 1, fontScale: 1}), useColorScheme = () => 'dark';
   `)],
   ['react-native-svg', mock(`
@@ -119,4 +122,24 @@ test('a quick start fills the draft through the callback of the conversation now
   assert.equal(drafts.length, 1);
   assert.equal(drafts[0][0], 'next');
   assert.ok(drafts[0][1]);
+});
+
+const idle = {session: null, threads: [], workspaces: [], loading: false, busy: false, draft: '', draftSessionId: 'thread-a', draftRevision: 'draft-1',
+  attachments: [], recovery: [], plugins: []};
+const composerActions = props => ['live-talk-start', 'send-message', 'message-input'].filter(id =>
+  renderToStaticMarkup(createElement(AgentChatScreen, {...idle, ...props})).includes(`data-testid="${id}"`));
+
+test('Live Talk leaves the composer while a message is being sent and returns once it ended', () => {
+  assert.deepEqual(composerActions({}), ['live-talk-start', 'message-input']);
+  assert.deepEqual(composerActions({busy: true, sending: true, acceptsNext: true}), ['message-input']);
+  assert.deepEqual(composerActions({busy: true, sending: true, acceptsNext: true, draft: 'Next'}), ['send-message', 'message-input']);
+  assert.deepEqual(composerActions({draft: 'Next'}), ['send-message', 'message-input']);
+  assert.deepEqual(composerActions({}), ['live-talk-start', 'message-input']);
+});
+
+test('a page left during its first send shows no Live Talk and takes no text', () => {
+  const inputOf = props => /<(?:input|textarea)[^>]*data-testid="message-input"[^>]*>/.exec(renderToStaticMarkup(createElement(AgentChatScreen, {...idle, ...props})))[0];
+  assert.deepEqual(composerActions({busy: true, sending: true, acceptsNext: false}), ['message-input']);
+  assert.match(inputOf({busy: true, sending: true, acceptsNext: false}), /readonly/i);
+  assert.doesNotMatch(inputOf({busy: true, sending: true, acceptsNext: true}), /readonly/i);
 });
