@@ -260,9 +260,8 @@ class TakuAgentModule : Module() {
   private val BACKDROP_FLAGS = WindowManager.LayoutParams.FLAG_BLUR_BEHIND or WindowManager.LayoutParams.FLAG_DIM_BEHIND
 
   private class Backdrop(val spec: BackdropSpec) {
-    var originalFlags = 0
-    var originalDim = 0f
-    var originalBlurRadius = 0
+    /** What the window had before any backdrop; [releaseBackdrop] gives it back. */
+    var original = WindowBlur(0, 0f, 0)
     var appliedRadius = 0
     var listener: Consumer<Boolean>? = null
     /** Where [listener] is registered; unregistering must not depend on the current activity. */
@@ -270,21 +269,36 @@ class TakuAgentModule : Module() {
     var activity: android.app.Activity? = null
   }
 
+  @android.annotation.TargetApi(Build.VERSION_CODES.S)
+  private fun windowBlur(window: android.view.Window): WindowBlur =
+    window.attributes.let { WindowBlur(it.flags and BACKDROP_FLAGS, it.dimAmount, it.blurBehindRadius) }
+
+  @android.annotation.TargetApi(Build.VERSION_CODES.S)
+  private fun WindowManager.LayoutParams.put(blur: WindowBlur) = apply {
+    flags = (flags and BACKDROP_FLAGS.inv()) or blur.flags
+    dimAmount = blur.dim
+    blurBehindRadius = blur.radius
+  }
+
+  /** Has the system show [blur], or throws with the window's attributes as they were. */
+  @android.annotation.TargetApi(Build.VERSION_CODES.S)
+  private fun changeWindowBlur(window: android.view.Window, blur: WindowBlur) = changeOrPutBack(
+    before = windowBlur(window),
+    after = blur,
+    change = { window.attributes = window.attributes.put(it) },
+    // In place: the system never took the change, so there is nothing to send it.
+    putBack = { window.attributes.put(it) },
+  )
+
+  /** Gives the window back; when that throws, [previous] still holds it, listener included. */
   private fun releaseBackdrop(previous: Backdrop?) {
+    val window = previous?.activity?.window ?: return
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-      previous?.listener?.let { listener -> previous.windowManager?.removeCrossWindowBlurEnabledListener(listener) }
-      previous?.activity?.window?.let { window ->
-        window.attributes = window.attributes.apply {
-          flags = (flags and BACKDROP_FLAGS.inv()) or previous.originalFlags
-          dimAmount = previous.originalDim
-          blurBehindRadius = previous.originalBlurRadius
-        }
-      }
+      changeWindowBlur(window, previous.original)
+      unfollowBlur(previous)
     }
-    previous?.activity?.window?.setBackgroundDrawableResource(R.color.taku_conversation_background)
-    previous?.listener = null
-    previous?.windowManager = null
-    previous?.activity = null
+    previous.activity = null
+    window.setBackgroundDrawableResource(R.color.taku_conversation_background)
   }
 
   /**
@@ -306,7 +320,8 @@ class TakuAgentModule : Module() {
     )
     when (action) {
       BackdropAction.NOOP -> {
-        // Keep the pending spec when no conversation activity is resumed yet.
+        // JS can mount before ReactActivity resumes. Keep the request and attach on foreground;
+        // never tint HomeActivity merely because it is still ReactHost's current activity.
         if (next != null && activity == null) backdrop = next
         return
       }
@@ -315,40 +330,49 @@ class TakuAgentModule : Module() {
         return
       }
       BackdropAction.RELEASE -> {
-        backdrop = null
         releaseBackdrop(previous)
         backdrop = next
         return
       }
       BackdropAction.ATTACH -> Unit
     }
-    backdrop = null
     releaseBackdrop(previous)
-    // JS can mount before ReactActivity resumes. Keep the request and attach on foreground;
-    // never tint HomeActivity merely because it is still ReactHost's current activity.
-    backdrop = next
-    if (next == null || activity == null) return
-    val window = activity.window
-    next.activity = activity
-    showRecentsColor(next, activity)
+    backdrop = null
+    attachBackdrop(next!!, activity!!)
+  }
+
+  private fun attachBackdrop(next: Backdrop, activity: android.app.Activity) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-      window.setBackgroundDrawable(ColorDrawable(next.spec.fallback))
-      return
-    }
-    val radius = blurRadius(next, activity)
-    next.appliedRadius = radius
-    // The blur belongs behind the task. A window background blur samples black during
-    // task-only capture and bakes opaque grey into the saved light snapshot (#308).
-    window.attributes = window.attributes.apply {
-      next.originalFlags = flags and BACKDROP_FLAGS
-      next.originalDim = dimAmount
-      next.originalBlurRadius = blurBehindRadius
+      activity.window.setBackgroundDrawable(ColorDrawable(next.spec.fallback))
+      next.activity = activity
+      backdrop = next
+    } else {
+      next.original = windowBlur(activity.window)
+      // The blur belongs behind the task. A window background blur samples black during
+      // task-only capture and bakes opaque grey into the saved light snapshot (#308).
       // On Android 17 a zero-alpha task dim layer may be culled even with a blur radius.
-      flags = flags or BACKDROP_FLAGS
-      dimAmount = 0.01f
-      blurBehindRadius = radius
+      showBackdrop(next, activity) { radius -> changeWindowBlur(activity.window, WindowBlur(BACKDROP_FLAGS, 0.01f, radius)) }
     }
-    followBlur(next, activity, radius)
+    showRecentsColor(next, activity)
+  }
+
+  /**
+   * Makes [next] the backdrop on [activity] once [change] has given the window its blur radius. When
+   * it throws, [backdrop] is as before and nothing of [next] stays registered, so JS can try again.
+   */
+  @android.annotation.TargetApi(Build.VERSION_CODES.S)
+  private fun showBackdrop(next: Backdrop, activity: android.app.Activity, change: (radius: Int) -> Unit) {
+    val radius = blurRadius(next, activity)
+    commitAfterChange(
+      follow = { followBlur(next, activity, radius) },
+      change = { change(radius) },
+      unfollow = { unfollowBlur(next) },
+      commit = {
+        next.appliedRadius = radius
+        next.activity = activity
+        backdrop = next
+      },
+    )
   }
 
   /**
@@ -369,8 +393,8 @@ class TakuAgentModule : Module() {
 
   /**
    * Paints [next]'s tint while the system can blur and its opaque fallback while it cannot, for as
-   * long as [next] is the backdrop on [activity]. Android dispatches the current blur state to a
-   * newly registered listener.
+   * long as [next] is the backdrop on [activity]. Android posts the current blur state to a newly
+   * registered listener on the main thread, so it arrives after [showBackdrop] has committed [next].
    */
   @android.annotation.TargetApi(Build.VERSION_CODES.S)
   private fun followBlur(next: Backdrop, activity: android.app.Activity, radius: Int) {
@@ -380,9 +404,16 @@ class TakuAgentModule : Module() {
       window.setBackgroundDrawable(ColorDrawable(if (enabled) next.spec.tint else next.spec.fallback))
       android.util.Log.d("TakuBackdrop", "blur=$enabled radius=${if (enabled) radius else 0} window=${activity.javaClass.simpleName}")
     }
+    activity.windowManager.addCrossWindowBlurEnabledListener(listener)
     next.listener = listener
     next.windowManager = activity.windowManager
-    activity.windowManager.addCrossWindowBlurEnabledListener(listener)
+  }
+
+  @android.annotation.TargetApi(Build.VERSION_CODES.S)
+  private fun unfollowBlur(previous: Backdrop) {
+    previous.listener?.let { listener -> previous.windowManager?.removeCrossWindowBlurEnabledListener(listener) }
+    previous.listener = null
+    previous.windowManager = null
   }
 
   /**
@@ -393,24 +424,17 @@ class TakuAgentModule : Module() {
    */
   @android.annotation.TargetApi(Build.VERSION_CODES.S)
   private fun retintBackdrop(previous: Backdrop, next: Backdrop, activity: android.app.Activity) {
-    previous.listener?.let { listener -> previous.windowManager?.removeCrossWindowBlurEnabledListener(listener) }
-    next.originalFlags = previous.originalFlags
-    next.originalDim = previous.originalDim
-    next.originalBlurRadius = previous.originalBlurRadius
-    next.activity = activity
-    previous.listener = null
-    previous.windowManager = null
+    next.original = previous.original
+    showBackdrop(next, activity) { radius ->
+      if (shouldUpdateBlurRadius(previous.appliedRadius, radius)) {
+        changeWindowBlur(activity.window, windowBlur(activity.window).copy(radius = radius))
+      }
+    }
+    unfollowBlur(previous)
     previous.activity = null
-    backdrop = next
     if (shouldUpdateRecentsColor(previous.spec.fallback, next.spec.fallback)) {
       showRecentsColor(next, activity)
     }
-    val radius = blurRadius(next, activity)
-    next.appliedRadius = radius
-    if (shouldUpdateBlurRadius(previous.appliedRadius, radius)) {
-      activity.window.attributes = activity.window.attributes.apply { blurBehindRadius = radius }
-    }
-    followBlur(next, activity, radius)
   }
 
   /**

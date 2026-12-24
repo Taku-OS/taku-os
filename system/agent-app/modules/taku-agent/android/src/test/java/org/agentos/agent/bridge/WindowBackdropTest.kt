@@ -2,6 +2,7 @@ package org.agentos.agent.bridge
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -120,5 +121,91 @@ class WindowBackdropTest {
     assertTrue(shouldUpdateBlurRadius(54, 290))
     assertFalse(shouldUpdateRecentsColor(dark.fallback, dark.fallback))
     assertTrue(shouldUpdateRecentsColor(dark.fallback, light.fallback))
+  }
+
+  /** Like an Android window: it keeps the attributes it was given even when the window manager refuses them. */
+  private class FakeWindow {
+    val untouched = WindowBlur(flags = 0, dim = 0.5f, radius = 0)
+    var attributes = untouched
+    var shown = untouched
+    var refuses = false
+    var refusesListener = false
+    val listeners = mutableListOf<BackdropSpec>()
+    var committed: BackdropSpec? = null
+
+    /** The step of TakuAgentModule.showBackdrop, from the backdrop now committed to [next]. */
+    fun show(next: BackdropSpec) {
+      val previous = committed
+      commitAfterChange(
+        follow = {
+          if (refusesListener) throw IllegalStateException("listener refused")
+          listeners += next
+        },
+        change = {
+          changeOrPutBack(
+            before = attributes,
+            after = WindowBlur(flags = 6, dim = 0.01f, radius = blurRadiusPx(next.sigmaDp, 2.625f)),
+            change = {
+              attributes = it
+              if (refuses) throw IllegalArgumentException("window refused")
+              shown = it
+            },
+            putBack = { attributes = it },
+          )
+        },
+        unfollow = { listeners -= next },
+        commit = { committed = next },
+      )
+      previous?.let { listeners -= it }
+    }
+
+    fun actionFor(next: BackdropSpec) = decideBackdropTransition(
+      previousSpec = committed,
+      previousAttachedToTarget = committed != null,
+      previousAttachedAnywhere = committed != null,
+      nextSpec = next,
+      hasTargetActivity = true,
+      supportsCrossWindowBlur = true,
+    )
+  }
+
+  @Test fun refusedAttachLeavesNothingBehindAndTheRetryAttaches() {
+    val window = FakeWindow().apply { refuses = true }
+    assertThrows(IllegalArgumentException::class.java) { window.show(dark) }
+    assertEquals(null, window.committed)
+    assertEquals(emptyList<BackdropSpec>(), window.listeners)
+    // Otherwise the retry would take the refused blur for the window's originals.
+    assertEquals(window.untouched, window.attributes)
+
+    window.refuses = false
+    assertEquals(BackdropAction.ATTACH, window.actionFor(dark))
+    window.show(dark)
+    assertEquals(BackdropAction.NOOP, window.actionFor(dark))
+    assertEquals(listOf(dark), window.listeners)
+    assertEquals(54, window.shown.radius)
+  }
+
+  @Test fun refusedRetintKeepsThePreviousBackdropAndTheRetryRetints() {
+    val window = FakeWindow().apply { show(dark) }
+    val before = window.attributes
+    window.refuses = true
+    assertThrows(IllegalArgumentException::class.java) { window.show(light) }
+    assertEquals(dark, window.committed)
+    assertEquals(listOf(dark), window.listeners)
+    assertEquals(before, window.attributes)
+
+    window.refuses = false
+    assertEquals(BackdropAction.RETINT, window.actionFor(light))
+    window.show(light)
+    assertEquals(BackdropAction.NOOP, window.actionFor(light))
+    assertEquals(listOf(light), window.listeners)
+  }
+
+  @Test fun refusedListenerLeavesTheWindowUntouched() {
+    val window = FakeWindow().apply { refusesListener = true }
+    assertThrows(IllegalStateException::class.java) { window.show(dark) }
+    assertEquals(null, window.committed)
+    assertEquals(window.untouched, window.attributes)
+    assertEquals(BackdropAction.ATTACH, window.actionFor(dark))
   }
 }

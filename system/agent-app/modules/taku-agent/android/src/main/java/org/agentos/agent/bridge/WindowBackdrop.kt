@@ -3,6 +3,9 @@ package org.agentos.agent.bridge
 /** Immutable window backdrop parameters; compared by value so duplicate JS calls never churn WindowManager. */
 internal data class BackdropSpec(val sigmaDp: Double, val tint: Int, val fallback: Int)
 
+/** The window attributes a backdrop changes: its blur and dim flags, the dim amount and the blur radius. */
+internal data class WindowBlur(val flags: Int, val dim: Float, val radius: Int)
+
 internal enum class BackdropAction {
   NOOP,
   RELEASE,
@@ -47,3 +50,31 @@ internal fun shouldUpdateBlurRadius(previousRadius: Int, nextRadius: Int): Boole
 
 internal fun shouldUpdateRecentsColor(previousFallback: Int, nextFallback: Int): Boolean =
   previousFallback != nextFallback
+
+/**
+ * Runs [change] with [after]. A window keeps the attributes it was given even when the window manager
+ * refuses them; [putBack] then restores [before], so the next try does not take them for its originals.
+ */
+internal inline fun <T> changeOrPutBack(before: T, after: T, change: (T) -> Unit, putBack: (T) -> Unit) {
+  try {
+    change(after)
+  } catch (failure: Throwable) {
+    putBack(before)
+    throw failure
+  }
+}
+
+/**
+ * Commits a backdrop only after the window took its [change]. The listener is registered first, so a
+ * failure of either call leaves nothing registered and nothing committed.
+ */
+internal inline fun commitAfterChange(follow: () -> Unit, change: () -> Unit, unfollow: () -> Unit, commit: () -> Unit) {
+  follow()
+  try {
+    change()
+  } catch (failure: Throwable) {
+    unfollow()
+    throw failure
+  }
+  commit()
+}
