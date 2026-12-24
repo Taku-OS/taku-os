@@ -224,6 +224,8 @@ public final class ProactiveNativeSourcesTest {
                 "G-482913 is your verification code.",
                 "Use 5521 as your one-time passcode",
                 "Your OTP is 7712",
+                "Your verification\u00a0code: 7 3 9 4 8 2", "您的驗\u200b證\u200b碼是 7 3 9 4 8 2",
+                "登入碼 123 456", "Code: 12-34-56",
                 "Your PIN code: 4F7K2Q",
                 "Code 4471 for sign in",
                 "Bearer " + "x".repeat(24)};

@@ -16,7 +16,7 @@ public final class SmsProvider extends ContentProvider {
 
     @Override public Bundle call(String method, String arg, Bundle extras) {
         Context context = getContext();
-        NativeAppAccess.enforceTrustedCaller(context, Binder.getCallingUid(), "SMS_PERMISSION_DENIED");
+        enforceCaller();
         JSONObject answer;
         try {
             JSONObject input = NativeAppAccess.parseRequest(arg, 32_000);
@@ -37,9 +37,11 @@ public final class SmsProvider extends ContentProvider {
         Bundle out = new Bundle(); out.putString("result", answer.toString()); return out;
     }
 
-    @Override public Cursor query(Uri u, String[] p, String s, String[] a, String sort) { throw new UnsupportedOperationException("Use call"); }
-    @Override public String getType(Uri u) { return "application/vnd.taku.sms+json"; }
-    @Override public Uri insert(Uri u, ContentValues v) { throw new UnsupportedOperationException("Use call"); }
-    @Override public int update(Uri u, ContentValues v, String s, String[] a) { throw new UnsupportedOperationException("Use call"); }
-    @Override public int delete(Uri u, String s, String[] a) { throw new UnsupportedOperationException("Use call"); }
+    private void enforceCaller() { NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "SMS_PERMISSION_DENIED"); }
+
+    @Override public Cursor query(Uri u, String[] p, String s, String[] a, String sort) { enforceCaller(); throw new UnsupportedOperationException("Use call"); }
+    @Override public String getType(Uri u) { enforceCaller(); return "application/vnd.taku.sms+json"; }
+    @Override public Uri insert(Uri u, ContentValues v) { enforceCaller(); throw new UnsupportedOperationException("Use call"); }
+    @Override public int update(Uri u, ContentValues v, String s, String[] a) { enforceCaller(); throw new UnsupportedOperationException("Use call"); }
+    @Override public int delete(Uri u, String s, String[] a) { enforceCaller(); throw new UnsupportedOperationException("Use call"); }
 }

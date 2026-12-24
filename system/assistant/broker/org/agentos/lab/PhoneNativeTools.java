@@ -338,6 +338,10 @@ final class PhoneNativeTools {
   return bindForDispatch(call,approved,spotifyHandoff,null);
  }
  static Dispatch bindForDispatch(JSONObject call,boolean approved,JSONObject spotifyHandoff,JSONObject smsConfirmation) {
+  try { return bindSnapshotForDispatch(new JSONObject(call.toString()),approved,spotifyHandoff,smsConfirmation); }
+  catch(Exception invalid) { return () -> failure("INVALID_ARGUMENT"); }
+ }
+ private static Dispatch bindSnapshotForDispatch(JSONObject call,boolean approved,JSONObject spotifyHandoff,JSONObject smsConfirmation) {
   if(toolName(call).equals("sms")) {
    String snapshot=call.optJSONObject("arguments")==null?"{}":call.optJSONObject("arguments").toString();
    return () -> {

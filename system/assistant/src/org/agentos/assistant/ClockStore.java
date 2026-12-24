@@ -2,7 +2,6 @@ package org.agentos.assistant;
 
 import android.app.AlarmManager;
 import android.content.ActivityNotFoundException;
-import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.ContentValues;
@@ -11,6 +10,7 @@ import android.content.Intent;
 import android.database.Cursor;
 import android.media.RingtoneManager;
 import android.net.Uri;
+import android.os.Bundle;
 import android.provider.AlarmClock;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -33,10 +33,8 @@ final class ClockStore {
     interface Source {
         List<ClockLogic.Alarm> read(Long id);
         long insert(ClockLogic.Settings settings);
-        void update(long id, ClockLogic.Settings settings);
+        void update(long id, Map<String, Object> patch, boolean toggle);
         void remove(long id);
-        void deleteInstances(long id);
-        void sync();
         void requireAlarmHandler();
         void schedule(ClockLogic.Settings settings);
         void setTimer(ClockLogic.Timer timer);
@@ -130,32 +128,8 @@ final class ClockStore {
         ClockLogic.Alarm old = get(source, id);
         Map<String, Object> patch = toggle ? Map.of("enabled", ClockLogic.flag(input.opt("enabled"))) : values(input);
         ClockLogic.Settings settings = ClockLogic.update(old.settings(), patch);
-        if (!settings.enabled()) {
-            source.update(id, settings); source.deleteInstances(id); source.sync();
-            return item(verify(source, id, settings, "ALARM_UPDATE_NOT_VERIFIED"));
-        }
-        source.requireAlarmHandler();
-        ClockLogic.Alarm saved;
-        if (toggle) {
-            // ACTION_SET_ALARM usually reuses the matching row. Do not lose a disabled alarm first.
-            saved = schedule(source, settings, id, "ALARM_UPDATE_NOT_VERIFIED");
-            if (saved.alarmId() != id) {
-                ClockLogic.Alarm remaining = find(source, id);
-                if (remaining != null) {
-                    if (remaining.settings().enabled() || !remaining.settings().equals(old.settings()))
-                        throw new IllegalStateException("ALARM_CHANGED_RETRY");
-                    remove(source, id);
-                }
-                saved = verify(source, saved.alarmId(), settings, "ALARM_UPDATE_NOT_VERIFIED");
-            }
-        } else {
-            // TIME_SET alone cannot recreate instances after a direct edit of an enabled template.
-            remove(source, id);
-            saved = schedule(source, settings, null, "ALARM_UPDATE_NOT_VERIFIED");
-        }
-        JSONObject result = item(saved);
-        if (saved.alarmId() != id) result.put("previousAlarmId", id);
-        return result;
+        source.update(id, patch, toggle);
+        return item(verify(source, id, settings, "ALARM_UPDATE_NOT_VERIFIED"));
     }
 
     private static ClockLogic.Alarm schedule(Source source, ClockLogic.Settings settings, Long preferredId, String code) throws Exception {
@@ -191,7 +165,7 @@ final class ClockStore {
     }
 
     private static void remove(Source source, long id) throws Exception {
-        source.remove(id); source.deleteInstances(id); source.sync();
+        source.remove(id);
         long deadline = source.elapsedMs() + VERIFY_MS;
         do { if (find(source, id) == null) return; } while (pause(source, deadline));
         throw new IllegalStateException("ALARM_DELETE_NOT_VERIFIED");
@@ -266,11 +240,24 @@ final class ClockStore {
             values.put("ringtone", RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM).toString());
             Uri saved = resolver.insert(ALARMS, values); return saved == null ? -1 : ContentUris.parseId(saved);
         }
-        @Override public void update(long id, ClockLogic.Settings settings) { resolver.update(ContentUris.withAppendedId(ALARMS, id), fields(settings), null, null); }
-        @Override public void remove(long id) { resolver.delete(ContentUris.withAppendedId(ALARMS, id), null, null); }
-        @Override public void deleteInstances(long id) { resolver.delete(INSTANCES, "alarm_id=?", new String[]{Long.toString(id)}); }
-        @Override public void sync() {
-            context.sendBroadcast(new Intent(Intent.ACTION_TIME_CHANGED).setComponent(new ComponentName(PACKAGE, PACKAGE + ".AlarmInitReceiver")));
+        @Override public void update(long id, Map<String, Object> patch, boolean toggle) {
+            Bundle extras = new Bundle();
+            for (String key : ClockLogic.FIELDS) if (patch.containsKey(key)) {
+                Object value = patch.get(key);
+                switch (key) {
+                    case "hour", "minutes" -> extras.putInt(key, ((Number) value).intValue());
+                    case "days" -> extras.putInt("daysOfWeek", ClockLogic.daysMask(value));
+                    case "enabled", "vibrate" -> extras.putBoolean(key, (Boolean) value);
+                    case "label" -> extras.putString(key, (String) value);
+                    default -> throw new IllegalArgumentException("INVALID_ARGUMENT");
+                }
+            }
+            mutate(toggle ? "set_enabled" : "update_alarm", id, extras);
+        }
+        @Override public void remove(long id) { mutate("delete_alarm", id, null); }
+        private void mutate(String method, long id, Bundle extras) {
+            Bundle reply = resolver.call(ALARMS, method, Long.toString(id), extras);
+            if (reply == null || reply.getLong("alarmId", -1) != id) throw new IllegalStateException("CLOCK_SOURCE_UNAVAILABLE");
         }
         private static Intent intent(String action) { return new Intent(action).setPackage(PACKAGE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); }
         private void requireHandler(Intent intent) {

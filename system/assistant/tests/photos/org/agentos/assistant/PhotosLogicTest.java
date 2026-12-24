@@ -130,6 +130,40 @@ public final class PhotosLogicTest {
                 linkedFile.toString(), linkedParent.resolve("image.jpeg").toString(), sibling.resolve("image.png").toString(),
                 work.resolve("../tmp/image.jpeg").toString(), work.resolve("./image.png").toString(), work.resolve("missing.png").toString()})
             fails("PHOTO_INVALID_SOURCE", () -> PhotosSource.openWithin(path, roots));
+        Path folder = Files.createDirectories(work.resolve("pinned"));
+        Files.write(folder.resolve("photo.png"), png);
+        Path outside = Files.createDirectories(temp.resolve("outside"));
+        Files.writeString(outside.resolve("photo.png"), "outside secret");
+        android.system.Os.afterOpen = opened -> {
+            if (opened.endsWith("/pinned")) {
+                android.system.Os.afterOpen = null;
+                Files.move(folder, work.resolve("moved"));
+                Files.createSymbolicLink(folder, outside);
+            }
+        };
+        try (PhotosSource source = PhotosSource.openWithin(folder.resolve("photo.png").toString(), roots)) {
+            var out = new ByteArrayOutputStream(); source.copyTo(out);
+            check(java.util.Arrays.equals(out.toByteArray(), png), "Parent swap after open stays on pinned directory FD");
+        } finally { android.system.Os.afterOpen = null; }
+        fails("PHOTO_INVALID_SOURCE", () -> PhotosSource.openWithin(folder.resolve("photo.png").toString(), roots));
+        Files.delete(folder);
+        Files.move(work.resolve("moved"), folder);
+        android.system.Os.afterOpen = opened -> {
+            if (opened.endsWith("/work")) {
+                android.system.Os.afterOpen = null;
+                Files.move(folder, work.resolve("moved"));
+                Files.createSymbolicLink(folder, outside);
+            }
+        };
+        try { fails("PHOTO_INVALID_SOURCE", () -> PhotosSource.openWithin(folder.resolve("photo.png").toString(), roots)); }
+        finally { android.system.Os.afterOpen = null; }
+        try (PhotosSource source = PhotosSource.openWithin(image.toString(), roots)) {
+            Files.move(image, work.resolve("original.png"));
+            Files.createSymbolicLink(image, outside.resolve("photo.png"));
+            var out = new ByteArrayOutputStream(); source.copyTo(out);
+            check(java.util.Arrays.equals(out.toByteArray(), png), "Read stays on opened file FD after final path swap");
+        }
+        Files.delete(image); Files.move(work.resolve("original.png"), image);
         Path empty = Files.createFile(work.resolve("empty"));
         fails("PHOTO_SIZE_LIMIT", () -> PhotosSource.openWithin(empty.toString(), roots));
         try (RandomAccessFile large = new RandomAccessFile(empty.toFile(), "rw")) { large.setLength(PhotosLogic.MAX_BYTES + 1); }

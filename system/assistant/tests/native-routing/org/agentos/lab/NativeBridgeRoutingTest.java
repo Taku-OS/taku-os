@@ -2325,6 +2325,30 @@ public final class NativeBridgeRoutingTest {
         check(AgentViews.delivered.getJSONObject(0).getString("id").equals("m-test"),"successful memory get");
     }
 
+    private static void revokedBeforeDispatch(CodexAppServer server) throws Exception {
+        String thread="queued-native-write",turn="queued-turn";
+        String[][] mutations={{"calls","mark_read"},{"contacts","delete"},{"photos","delete"},
+                {"clock","delete_alarm"},{"files","delete"},{"device_settings","set"},{"sms","send"}};
+        int id=32000;
+        for (String[] mutation:mutations) for (boolean restore:new boolean[]{false,true}) {
+            start(thread,turn); NativeBridge.setPhonePermission(thread,"full");
+            int before=PhoneNativeTools.executions.get();
+            // The worker must acquire this lock at dispatch. Hold it until approval has been revoked.
+            try (CleanupWork.Held gate=NativeBridge.lock()) {
+                NativeBridge.executePhone(server::nativeReply,id,call(id,thread,turn,mutation[0],new JSONObject()
+                        .put("action",mutation[1]).put("contactId",42).put("alarmId",42)).getJSONObject("params"),true);
+                NativeBridge.setPhonePermission(thread,"readOnly");
+                if(restore)NativeBridge.setPhonePermission(thread,"full");
+            }
+            awaitReply(server,id); awaitCleanup();
+            check(!server.replies.get(id).getBoolean("success")
+                    && server.replies.get(id).toString().contains("PERMISSION_DENIED"),"Queued write denied after revocation: "+mutation[0]);
+            check(PhoneNativeTools.executions.get()==before,"Provider never invoked after revocation: "+mutation[0]);
+            complete(thread,turn); id++;
+        }
+        NativeBridge.closed();server.replies.clear();PhoneNativeTools.executions.set(0);
+    }
+
     public static void main(String[] unused) throws Exception {
         memoryReadReceipts();
         steerRejectionClassification();
@@ -2512,6 +2536,7 @@ public final class NativeBridgeRoutingTest {
             deviceSettingsPhonePermissions(server);
             contactsPhonePermissions(server);
             smsPhonePermissions(server);
+            revokedBeforeDispatch(server);
             System.out.println("NativeBridgeRoutingTest: "+checks+" checks passed (test doubles; no device actions)");
         } finally { NativeBridge.closed(); }
     }

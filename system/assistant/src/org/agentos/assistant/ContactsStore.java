@@ -26,7 +26,7 @@ import org.json.JSONObject;
 /** The Contacts app's authoritative store. No private address book or sync-adapter impersonation. */
 final class ContactsStore {
     private static final String DATA_ORDER = Data.IS_SUPER_PRIMARY + " DESC, " + Data.IS_PRIMARY + " DESC, " + Data._ID + " ASC";
-    private record Raw(long id, long version) {}
+    private record Raw(long id, long version, String accountType, String accountName, boolean readOnly) {}
 
     static JSONObject call(Context context, String method, JSONObject input) throws Exception {
         try {
@@ -113,12 +113,45 @@ final class ContactsStore {
     private static List<Raw> raws(ContentResolver resolver, long id) {
         List<Raw> rows = new ArrayList<>();
         try (Cursor cursor = resolver.query(RawContacts.CONTENT_URI,
-                new String[]{RawContacts._ID, RawContacts.VERSION},
+                new String[]{RawContacts._ID, RawContacts.VERSION, RawContacts.ACCOUNT_TYPE, RawContacts.ACCOUNT_NAME},
                 RawContacts.CONTACT_ID + "=? AND " + RawContacts.DELETED + "=0", new String[]{Long.toString(id)}, RawContacts._ID + " ASC")) {
             requireCursor(cursor);
-            while (cursor.moveToNext()) rows.add(new Raw(cursor.getLong(0), cursor.getLong(1)));
+            while (cursor.moveToNext()) rows.add(new Raw(cursor.getLong(0), cursor.getLong(1), text(cursor, 2), text(cursor, 3), false));
         }
-        return rows;
+        Map<Long, Boolean> flags = readOnlyFlags(resolver, RawContacts.CONTENT_URI, RawContacts._ID,
+                RawContacts.RAW_CONTACT_IS_READ_ONLY, RawContacts.CONTACT_ID + "=?", new String[]{Long.toString(id)});
+        return rows.stream().map(raw -> new Raw(raw.id(), raw.version(), raw.accountType(), raw.accountName(),
+                Boolean.TRUE.equals(flags.get(raw.id())))).toList();
+    }
+
+    /** Android 17 rejects these sync-adapter-only columns for ordinary provider clients.
+     * Unknown is not a writable guarantee: provider enforcement and readback remain authoritative. */
+    private static Map<Long, Boolean> readOnlyFlags(ContentResolver resolver, android.net.Uri uri,
+            String idColumn, String flagColumn, String selection, String[] args) {
+        Map<Long, Boolean> flags = new HashMap<>();
+        try (Cursor cursor = resolver.query(uri, new String[]{idColumn, flagColumn}, selection, args, null)) {
+            requireCursor(cursor);
+            while (cursor.moveToNext()) flags.put(cursor.getLong(0), cursor.getInt(1) != 0);
+        } catch (IllegalArgumentException unsupportedColumn) {
+            // Do not impersonate a sync adapter or make optional metadata a mandatory projection.
+        }
+        return flags;
+    }
+
+    private static void requireWritableData(ContentResolver resolver, long id, List<Raw> raws,
+            List<String> mimes, boolean all) {
+        Map<Long, Boolean> flags = readOnlyFlags(resolver, Data.CONTENT_URI, Data._ID, Data.IS_READ_ONLY,
+                Data.CONTACT_ID + "=?", new String[]{Long.toString(id)});
+        try (Cursor cursor = resolver.query(Data.CONTENT_URI, new String[]{Data._ID, Data.RAW_CONTACT_ID, Data.MIMETYPE},
+                Data.CONTACT_ID + "=?", new String[]{Long.toString(id)}, null)) {
+            requireCursor(cursor);
+            while (cursor.moveToNext()) if (all || mimes.contains(cursor.getString(2))) {
+                long rawId = cursor.getLong(1);
+                if (Boolean.TRUE.equals(flags.get(cursor.getLong(0)))
+                        || raws.stream().anyMatch(raw -> raw.id() == rawId && raw.readOnly()))
+                    throw new IllegalArgumentException("CONTACT_NOT_WRITABLE");
+            }
+        }
     }
 
     private static JSONObject create(ContentResolver resolver, Map<String, Object> patch) throws Exception {
@@ -149,11 +182,16 @@ final class ContactsStore {
         get(resolver, id);
         List<Raw> raws = raws(resolver, id);
         if (raws.isEmpty()) throw new IllegalArgumentException("CONTACT_NOT_WRITABLE");
-        Raw target = raws.get(0);
+        Raw target = raws.stream().filter(raw -> !raw.readOnly()).sorted(java.util.Comparator.comparing(
+                raw -> !raw.accountType().isEmpty() || !raw.accountName().isEmpty())).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("CONTACT_NOT_WRITABLE"));
+        if (patch.containsKey("starred") && raws.stream().anyMatch(Raw::readOnly))
+            throw new IllegalArgumentException("CONTACT_NOT_WRITABLE");
         List<String> mimes = new ArrayList<>();
         for (String field : patch.keySet()) if (!field.equals("starred")) {
             String mime = mime(field); if (!mimes.contains(mime)) mimes.add(mime);
         }
+        requireWritableData(resolver, id, raws, mimes, false);
         boolean hasOrganization = false;
         try (Cursor cursor = resolver.query(Data.CONTENT_URI, new String[]{Data.MIMETYPE},
                 Data.CONTACT_ID + "=? AND " + Data.MIMETYPE + "=?",
@@ -190,7 +228,8 @@ final class ContactsStore {
     private static JSONObject delete(ContentResolver resolver, long id) throws Exception {
         ContactsLogic.Contact existing = get(resolver, id);
         List<Raw> raws = raws(resolver, id);
-        if (raws.isEmpty()) throw new IllegalArgumentException("CONTACT_NOT_WRITABLE");
+        if (raws.isEmpty() || raws.stream().anyMatch(Raw::readOnly)) throw new IllegalArgumentException("CONTACT_NOT_WRITABLE");
+        requireWritableData(resolver, id, raws, List.of(), true);
         ArrayList<ContentProviderOperation> ops = assertions(raws);
         for (Raw raw : raws) ops.add(ContentProviderOperation.newDelete(ContentUris.withAppendedId(RawContacts.CONTENT_URI, raw.id()))
                 .withExpectedCount(1).build());
