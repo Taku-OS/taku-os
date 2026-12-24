@@ -28,6 +28,8 @@ internal class MainReplyStream(
     private var terminal = false
     private var phase = "streaming"
     private var code: String? = null
+    /** Why the reply failed, for a record the contract refused: which record and the field the validator named. */
+    private var detail: String? = null
     private val id = "reply-" + hash("$threadId\n$turnId\n$anchorOrdinal").take(32)
     private val provenance = JSONObject().put("kind", "primary-assistant-reply").put("threadId", threadId).put("turnId", turnId)
         .put("anchorOrdinal", anchorOrdinal).put("anchorHash", anchorHash).put("sourceItemIds", JSONArray())
@@ -120,13 +122,15 @@ internal class MainReplyStream(
         publish()
     }
 
-    fun fail(reason: String) {
+    @JvmOverloads
+    fun fail(reason: String, cause: String? = null) {
         if (terminal && (phase != "completed" || reason != "SOURCE_CHANGED")) return
         if (frame == Frame.Plain || frame == Frame.Probe && total == 0 && reason in setOf("TURN_INTERRUPTED", "USER_ANCHOR_CHANGED", "RUNTIME_LOST")) return
         frame = Frame.Records
         terminal = true
         phase = if (reason in setOf("TURN_INTERRUPTED", "USER_ANCHOR_CHANGED", "RUNTIME_LOST")) "interrupted" else "failed"
         code = reason
+        detail = cause?.replace(Regex("\\p{Cntrl}+"), " ")?.trim()?.take(DETAIL_CHARS)?.ifEmpty { null }
         settle(fields, true)
         publish()
     }
@@ -302,7 +306,8 @@ internal class MainReplyStream(
             if (type == "done") { sealed = true; phase = "sealed" }
             publish()
         } catch (error: Exception) {
-            fail(if (error is LimitExceeded) "REPLY_LIMIT_EXCEEDED" else if (recordType == "element" || recordType == "done") "INVALID_REPLY_VIEW" else "INVALID_REPLY_RECORD")
+            fail(if (error is LimitExceeded) "REPLY_LIMIT_EXCEEDED" else if (recordType == "element" || recordType == "done") "INVALID_REPLY_VIEW" else "INVALID_REPLY_RECORD",
+                "record ${records.size + 1} ($recordType): ${error.message ?: error.javaClass.simpleName}")
         }
     }
 
@@ -467,9 +472,9 @@ internal class MainReplyStream(
 
     private fun validateRequest(value: JSONObject) {
         val schema = UiCardRequest.schema()
-        for (key in arrayOf("version", "key", "mode", "title", "summary", "actions")) UiCardRequest.validateSchema(value.get(key), schema.getJSONObject(key))
+        for (key in arrayOf("version", "key", "mode", "title", "summary", "actions")) UiCardRequest.validateSchema(value.get(key), schema.getJSONObject(key), "request.$key")
         if (value.getJSONArray("blocks").length() > 0) {
-            UiCardRequest.validateSchema(value.getJSONArray("blocks"), schema.getJSONObject("blocks"))
+            UiCardRequest.validateSchema(value.getJSONArray("blocks"), schema.getJSONObject("blocks"), "request.blocks")
             UiCardRequest.validate(value)
         }
     }
@@ -671,6 +676,7 @@ internal class MainReplyStream(
     private fun snapshotValue(currentPhase: String): JSONObject {
         val lifecycle = JSONObject().put("phase", currentPhase)
         if (code != null) lifecycle.put("code", code)
+        if (detail != null) lifecycle.put("detail", detail)
         val value = JSONObject().put("schema", "taku.main-reply/1").put("id", id).put("key", id).put("revision", 0)
             .put("readableText", readable(request)).put("provenance", copy(provenance)).put("lifecycle", lifecycle).put("card", JSONObject.NULL)
         val tree = shown
@@ -701,6 +707,8 @@ internal class MainReplyStream(
     }
 
     companion object {
+        /** At most this much of a failure's cause is kept with the reply ([detail]). */
+        const val DETAIL_CHARS = 300
         private val RECORD_TYPES = setOf("begin", "card", "block", "item", "action", "element", "preset", "done")
         private val RECORD_TYPE = Regex("\"type\"\\s*:\\s*\"(?:begin|card|block|item|action|element|preset|done)\"")
         private val RECORD_NUMBER = Regex("\"n\"\\s*:\\s*[1-9][0-9]*")

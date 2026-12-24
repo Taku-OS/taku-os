@@ -865,6 +865,10 @@ object MultiRuntimeHostTest {
                     JSONObject().put("name", "apps")
                         .put("parameters", JSONObject().put("type", "object")
                             .put("properties", JSONObject().put("query", JSONObject().put("type", "string")))),
+                ).put(
+                    JSONObject().put("name", "feed").put("description", "Automatic reminders")
+                        .put("inputSchema", JSONObject().put("type", "object")
+                            .put("properties", JSONObject().put("action", JSONObject().put("type", "string")))),
                 )
                 JSONArray().put(
                     JSONObject().put("type", "namespace").put("name", "taku_phone").put("tools", phone),
@@ -918,7 +922,8 @@ object MultiRuntimeHostTest {
             check(listed.first == 200) { "expected 200, got ${listed.first}" }
             val tools = JSONObject(listed.second).getJSONObject("result").getJSONArray("tools")
             check((0 until tools.length()).map { tools.getJSONObject(it).getString("name") } ==
-                listOf("device_info", "apps", "flat_tool"))
+                listOf("device_info", "apps", "feed", "flat_tool"))
+            check(tools.getJSONObject(2).getJSONObject("inputSchema").getJSONObject("properties").has("action"))
             check(tools.getJSONObject(0).getString("description") == "Read device model")
             check(tools.getJSONObject(1).getJSONObject("inputSchema").getJSONObject("properties")
                 .getJSONObject("query").getString("type") == "string")
@@ -930,7 +935,7 @@ object MultiRuntimeHostTest {
             val ocTools = JSONObject(ocList.second).getJSONObject("result").getJSONArray("tools")
             check((0 until ocTools.length()).map { ocTools.getJSONObject(it).getString("name") } ==
                 listOf("device_info", "apps"))
-            for ((binding, tool) in listOf(openCode to "flat_tool", token to "unknown_tool")) {
+            for ((binding, tool) in listOf(openCode to "flat_tool", openCode to "feed", token to "unknown_tool")) {
                 val denied = postJson(url, "Bearer $binding", JSONObject().put("jsonrpc", "2.0")
                     .put("id", 11).put("method", "tools/call")
                     .put("params", JSONObject().put("name", tool).put("arguments", JSONObject())))
