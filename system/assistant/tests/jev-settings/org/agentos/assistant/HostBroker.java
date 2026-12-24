@@ -23,7 +23,7 @@ final class HostBroker implements LocalSocket.Broker {
     final List<String> received = new CopyOnWriteArrayList<>();
     volatile String duringOperation = "";
     volatile Hook during = () -> {};
-    private final HostMagpie magpie;
+    final HostMagpie magpie;
 
     HostBroker() throws Exception { magpie = new HostMagpie(); }
 
@@ -47,6 +47,8 @@ final class HostBroker implements LocalSocket.Broker {
             if (text.contains("data:image")) received.add(operation + "+image");
             JSONObject result = operation.equals("decision/importLegacy")
                     ? magpie.importLegacy(request.getString("key"), () -> { if (operation.equals(duringOperation)) during.run(); })
+                    : operation.equals("decision/connect")
+                    ? new JSONObject().put("provider", magpie.connect(request.getString("key"))).put("model", catalog.getJSONObject(0).getString("id"))
                     : result(operation);
             if (operation.equals(duringOperation)) during.run();
             return new JSONObject().put("ok", true).put("result", result).toString();

@@ -164,10 +164,11 @@ public final class JevSettingsTest {
         aStalledModelGatewayHoldsUpNothingElse();
         changesAtTheSameTimeAreAllKept();
         changesDuringAKeyImportAreKept();
+        onboardingWithTheKeyBeingImportedAddsItOnce();
         aGroupTakenByDefaultIsStillTheOneChecked();
         everyStepSharesOneLimit();
         entryPointsGiveUpAfterTenSeconds();
-        System.out.println("PASS JevSettingsTest: default and explicit models, a group Magpie has yet to list, onboarding, image capability, choosing while off, undo, changes meanwhile and during a key import, a default group changed or deleted, a stalled gateway, time limits, error codes");
+        System.out.println("PASS JevSettingsTest: default and explicit models, a group Magpie has yet to list, onboarding, image capability, choosing while off, undo, changes meanwhile and during a key import, onboarding with the key being imported, a default group changed or deleted, a stalled gateway, time limits, error codes");
         System.exit(0); // The client's idle threads outlive the test.
     }
 
@@ -406,6 +407,21 @@ public final class JevSettingsTest {
             check(!providers.toString().contains("legacy"), "the key is in Settings");
             check(JevCredentialStore.key == null, "the private copy is removed");
         }
+    }
+
+    /** Onboarding is given the pre-Magpie key after the broker stored it and before its provider is in Settings. */
+    private static void onboardingWithTheKeyBeingImportedAddsItOnce() throws Exception {
+        phone("", decision(CREDITS));
+        JevCredentialStore.key = "legacy";
+        broker.during("decision/importLegacy", () -> {
+            if (broker.count("decision/importLegacy") == 1) AiConnections.connectJev(context, "legacy");
+        });
+        manage("readJev");
+        same(List.of("decision/importLegacy", "decision/connect", "decision/importLegacy", "decision/models"), List.copyOf(broker.received));
+        JSONArray providers = new JSONObject(Settings.Global.values.get(CONFIG)).getJSONArray("providers");
+        same(1, providers.length());
+        same(java.util.Set.of(providers.getJSONObject(0).getString("credentialRef")), broker.magpie.credentials());
+        check(enabled() && JevCredentialStore.key == null, "Jev is on and the private copy is removed");
     }
 
     /** A group taken because none was chosen, changed or deleted while the catalog was read, is not switched on. */

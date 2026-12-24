@@ -78,13 +78,17 @@ final class MagpieSettings {
  }
  static synchronized void sync()throws Exception{sync(SystemAi.SETTINGS,FILE,SECRETS);}
  static void sync(SystemAiSettings.Store store,File source,File secretFile)throws Exception{
-  migrate(store,source,secretFile);sanitizeConfig(store,secretFile);String snapshot=store.get(SystemAiSettings.CONFIG);JSONObject config=new JSONObject(snapshot);String fileHash=source.isFile()?hash(source):"";
+  migrate(store,source,secretFile);sanitizeConfig(store,secretFile);project(store,source,secretFile);
+ }
+ /** Writes Magpie's file from Settings, which it only reads: a TypeSafe endpoint still missing there is completed for Magpie alone. */
+ private static void project(SystemAiSettings.Store store,File source,File secretFile)throws Exception{
+  String snapshot=store.get(SystemAiSettings.CONFIG);JSONObject config=new JSONObject(snapshot);String fileHash=source.isFile()?hash(source):"";
   JSONArray providers=config.getJSONArray("providers"),groups=config.getJSONArray("groups");JSONObject models=config.getJSONObject("models"),bindings=config.getJSONObject("scenes"),secrets=file(secretFile),out=file(source);String before=out.toString();
   for(String scene:AiPolicy.keys(bindings)){String target=bindings.getString(scene);if(!target.startsWith("group/")||target.length()<=6)throw new IOException("invalid scene group");}
   JSONArray projected=new JSONArray();
   for(int i=0;i<providers.length();i++){
    JSONObject p=providers.getJSONObject(i);String id=p.getString("id"),ref=p.optString("credentialRef","");
-   requirePublicProvider(p);
+   requirePublicProvider(p);completeDecisionEndpoint(p);
    // Magpie runs as root and starts an acp provider's agent; Settings is shell-writable. Leave an
    // unsafe agent out of the projection instead of stopping every other provider's update.
    try{AgyAcpPolicy.requireSafe(p);}catch(IOException unsafe){System.err.println("Magpie Settings: provider "+id+" left out: "+unsafe.getMessage());continue;}
@@ -103,23 +107,24 @@ final class MagpieSettings {
  static synchronized JSONObject importLegacy(String key)throws Exception{return importLegacy(SystemAi.SETTINGS,FILE,SECRETS,key);}
  static JSONObject importLegacy(SystemAiSettings.Store store,File source,File secretFile,String key)throws Exception{
   migrate(store,source,secretFile);JSONArray providers=new JSONArray(store.get(PROVIDERS));String id=holding(providers,secretFile,"openrouter",key);
-  if(!id.isEmpty()){sync(store,source,secretFile);return new JSONObject().put("provider",id).put("imported",true);}
+  if(!id.isEmpty()){project(store,source,secretFile);return new JSONObject().put("provider",id).put("imported",true);}
   JSONObject provider=newProvider(providers,secretFile,"openrouter",key,"taku-jev-import","Taku Jev import");
   return new JSONObject().put("provider",provider.getString("id")).put("imported",false).put("add",provider);
  }
  /** A Jev key from onboarding: OpenRouter (`sk-or-v1-…`) or TypeSafe's own Jev API (`apikey_…`, Magpie preset `typesafe`). */
- static synchronized String addDecisionProvider(String preset,String key)throws Exception{
-  if("typesafe".equals(preset))return addProvider(preset,key,"taku-jev-typesafe","TypeSafe Jev");
-  if("openrouter".equals(preset))return addProvider(preset,key,"taku-jev-openrouter","Taku Jev (OpenRouter)");
+ static synchronized String addDecisionProvider(String preset,String key)throws Exception{return addDecisionProvider(SystemAi.SETTINGS,FILE,SECRETS,preset,key);}
+ static String addDecisionProvider(SystemAiSettings.Store store,File source,File secretFile,String preset,String key)throws Exception{
+  if("typesafe".equals(preset))return addProvider(store,source,secretFile,preset,key,"taku-jev-typesafe","TypeSafe Jev");
+  if("openrouter".equals(preset))return addProvider(store,source,secretFile,preset,key,"taku-jev-openrouter","Taku Jev (OpenRouter)");
   throw new IOException("unsupported decision provider");
  }
  /** Reuses a provider of [preset] that already holds [key]; otherwise adds one through Settings and its credential store. */
- private static String addProvider(String preset,String key,String baseId,String name)throws Exception{
-  migrate();JSONArray providers=new JSONArray(SystemAi.SETTINGS.get(PROVIDERS));String held=holding(providers,SECRETS,preset,key);
-  if(!held.isEmpty()){sync();return held;}
-  JSONObject provider=newProvider(providers,SECRETS,preset,key,baseId,name);String id=provider.getString("id");
-  SystemAi.SETTINGS.put(PROVIDERS,providers.put(provider).toString());sync();
-  JSONArray confirmed=new JSONArray(SystemAi.SETTINGS.get(PROVIDERS));for(int i=0;i<confirmed.length();i++){JSONObject p=confirmed.getJSONObject(i);if(id.equals(p.optString("id"))&&id.equals(p.optString("credentialRef")))return id;}
+ private static String addProvider(SystemAiSettings.Store store,File source,File secretFile,String preset,String key,String baseId,String name)throws Exception{
+  migrate(store,source,secretFile);JSONArray providers=new JSONArray(store.get(PROVIDERS));String held=holding(providers,secretFile,preset,key);
+  if(!held.isEmpty()){sync(store,source,secretFile);return held;}
+  JSONObject provider=newProvider(providers,secretFile,preset,key,baseId,name);String id=provider.getString("id");
+  store.put(PROVIDERS,providers.put(provider).toString());sync(store,source,secretFile);
+  JSONArray confirmed=new JSONArray(store.get(PROVIDERS));for(int i=0;i<confirmed.length();i++){JSONObject p=confirmed.getJSONObject(i);if(id.equals(p.optString("id"))&&id.equals(p.optString("credentialRef")))return id;}
   throw new IOException("Magpie settings changed; credentials were preserved");
  }
  /** The provider of [preset] that already holds [key], or "". */
@@ -130,19 +135,26 @@ final class MagpieSettings {
   }
   return "";
  }
- /** Stores [key] and returns the public provider that refers to it, for Settings. A key stored by an attempt that never reached Settings is used again. */
+ /** Stores [key] and returns the public provider that refers to it, for Settings. */
  private static JSONObject newProvider(JSONArray providers,File secretFile,String preset,String key,String baseId,String name)throws Exception{
-  JSONObject secrets=file(secretFile);String id=baseId;int suffix=2;
-  for(;;){JSONObject stored=secrets.optJSONObject(id);boolean used=secrets.has(id)&&(stored==null||!key.equals(stored.optString("key")));
-   for(int i=0;i<providers.length();i++)used|=id.equals(providers.getJSONObject(i).optString("id"));
-   if(!used)break;id=baseId+"-"+suffix++;
-  }
+  JSONObject secrets=file(secretFile);String id=awaitingProvider(providers,secrets,key);
+  if(id.isEmpty()){id=baseId;for(int suffix=2;secrets.has(id)||inUse(providers,id);suffix++)id=baseId+"-"+suffix;}
   secrets.put(id,new JSONObject().put("key",key));save(secretFile,secrets);
   JSONObject provider=new JSONObject().put("id",id).put("name",name).put("preset",preset);
   // A preset name alone does not expand endpoints when Magpie reads providers.json.
   completeDecisionEndpoint(provider);
   if("openrouter".equals(preset))provider.put("chat","https://openrouter.ai/api/v1").put("anthropic","https://openrouter.ai/api").put("decide","https://openrouter.ai/api/v1").put("catalog","openrouter");
   return provider.put("credentialRef",id);
+ }
+ /** The Jev credential that holds [key] while no provider in Settings refers to it yet, or "". An import and onboarding
+  * given the same key both find it here, so they agree on one provider whichever of them adds it. */
+ private static String awaitingProvider(JSONArray providers,JSONObject secrets,String key)throws Exception{
+  for(String id:AiPolicy.keys(secrets)){JSONObject secret=secrets.optJSONObject(id);if(id.startsWith("taku-jev-")&&secret!=null&&key.equals(secret.optString("key"))&&!inUse(providers,id))return id;}
+  return "";
+ }
+ private static boolean inUse(JSONArray providers,String id)throws Exception{
+  for(int i=0;i<providers.length();i++){JSONObject p=providers.getJSONObject(i);if(id.equals(p.optString("id"))||id.equals(p.optString("credentialRef")))return true;}
+  return false;
  }
  static synchronized String bindModel(String scene,String model,boolean overwrite)throws Exception{
   migrate();String snapshot=SystemAi.SETTINGS.get(SystemAiSettings.CONFIG);JSONObject config=new JSONObject(snapshot);JSONArray groups=config.getJSONArray("groups");JSONObject bindings=config.getJSONObject("scenes");

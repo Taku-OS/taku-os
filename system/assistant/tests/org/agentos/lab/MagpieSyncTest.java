@@ -70,6 +70,32 @@ public final class MagpieSyncTest {
   check(done.getBoolean("imported")&&done.getString("provider").equals("taku-jev-import")&&!done.has("add")&&store.writes==writes,"confirmed once Settings has the provider");
   check(new JSONObject(Files.readString(source.toPath())).getJSONArray("providers").toString().contains("old-key"),"Magpie has the key");
  }
+ /** An older TypeSafe provider still lacks its endpoint: confirming an import completes it for Magpie and leaves Settings to a later sync. */
+ private static void keyImportConfirmsWithoutRepairingSettings()throws Exception{
+  File dir=Files.createTempDirectory("magpie-import-repair").toFile(),source=new File(dir,"providers.json"),secrets=new File(dir,"secrets.json");Store store=new Store();
+  Files.writeString(secrets.toPath(),"{\"saved-key\":{\"key\":\"synthetic-key\"}}");
+  JSONObject config=base(System.currentTimeMillis());config.getJSONArray("providers").put(new JSONObject().put("id","taku-jev-typesafe").put("preset","typesafe").put("credentialRef","saved-key"));
+  SystemAiSettings.Store settings=SystemAiSettings.unified(store);set(store,config);
+  config.getJSONArray("providers").put(MagpieSettings.importLegacy(settings,source,secrets,"old-key").getJSONObject("add"));set(store,config);
+  int writes=store.writes;String before=store.get(SystemAiSettings.CONFIG);
+  check(MagpieSettings.importLegacy(settings,source,secrets,"old-key").getBoolean("imported"),"import confirmed");
+  check(store.writes==writes&&store.get(SystemAiSettings.CONFIG).equals(before),"confirming the import wrote Settings");
+  JSONObject projected=new JSONObject(Files.readString(source.toPath())).getJSONArray("providers").getJSONObject(1);
+  check(projected.getString("decide").equals("https://api.typesafe.ai/v1")&&projected.getString("key").equals("synthetic-key"),"Magpie got an incomplete TypeSafe provider");
+  MagpieSettings.sync(settings,source,secrets);
+  check(config(store).getJSONArray("providers").getJSONObject(1).has("decide"),"a later sync repairs Settings");
+ }
+ /** Onboarding is given the key that an import has stored but not yet added to Settings. */
+ private static void onboardingTakesOverAKeyBeingImported()throws Exception{
+  File dir=Files.createTempDirectory("magpie-import-connect").toFile(),source=new File(dir,"providers.json"),secrets=new File(dir,"secrets.json");Store store=new Store();
+  set(store,base(System.currentTimeMillis()));SystemAiSettings.Store settings=SystemAiSettings.unified(store);
+  String imported=MagpieSettings.importLegacy(settings,source,secrets,"same-key").getString("provider");
+  check(MagpieSettings.addDecisionProvider(settings,source,secrets,"openrouter","same-key").equals(imported),"onboarding added a provider of its own");
+  JSONObject done=MagpieSettings.importLegacy(settings,source,secrets,"same-key");
+  check(done.getBoolean("imported")&&done.getString("provider").equals(imported),"the import does not find onboarding's provider");
+  check(config(store).getJSONArray("providers").length()==2&&new JSONObject(Files.readString(secrets.toPath())).length()==1,"one key, one provider");
+  check(MagpieSettings.addDecisionProvider(settings,source,secrets,"openrouter","other-key").equals("taku-jev-openrouter"),"another key gets its own provider");
+ }
  public static void main(String[]args)throws Exception{
   File dir=Files.createTempDirectory("magpie-sync").toFile(),source=new File(dir,"providers.json"),secrets=new File(dir,"secrets.json");Store s=new Store();long now=System.currentTimeMillis();set(s,base(now));
   MagpieSettings.sync(s,source,secrets);JSONObject projected=new JSONObject(Files.readString(source.toPath()));check(projected.getJSONArray("providers").getJSONObject(0).getJSONArray("models").getString(0).equals("one"),"settings -> model");
@@ -83,6 +109,8 @@ public final class MagpieSyncTest {
   typeSafeEndpointRepair();
   unsafeAgentLeftOut();
   keyImportLeavesSettingsToTheAssistant();
+  keyImportConfirmsWithoutRepairingSettings();
+  onboardingTakesOverAKeyBeingImported();
   System.out.println("Magpie bidirectional, loop suppression, offline LWW, restart, TypeSafe endpoint repair, key import and acp agent safety tests passed");
  }
 }
