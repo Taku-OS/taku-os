@@ -405,7 +405,6 @@ class SurfActivity : Activity() {
                 id = s.id,
                 title = title,
                 url = trustedUrl,
-                preview = browser.previewFor(s.id, this),
                 group = s.group,
                 pinned = s.pinned,
                 live = browser.isLive(s.id),
@@ -420,6 +419,8 @@ class SurfActivity : Activity() {
             selectedId = selectedId,
             liveCount = browser.liveTargetCount(),
             maxLive = browser.maxLiveTargetCount(),
+            // Metadata only above: the grid decodes previews, off the UI thread, for the cards on screen.
+            previews = { id, receive -> browser.loadPreview(id, this, receive) },
             open = ::showSession,
             create = { grp -> newSession(null, grp) },
             close = { id, updated ->

@@ -13,8 +13,6 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.webkit.WebSettingsCompat
-import androidx.webkit.WebViewFeature
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -67,15 +65,9 @@ internal class SurfTarget(
             builtInZoomControls = true
             displayZoomControls = false
             textZoom = initialTextZoom.coerceIn(75, 175)
-            if (host.displayId == android.view.Display.DEFAULT_DISPLAY && webAuthenticationSupported()) {
-                runCatching {
-                    WebSettingsCompat.setWebAuthenticationSupport(
-                        this,
-                        WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_FOR_BROWSER,
-                    )
-                }
-            }
         }
+        // Before the first page: passkeys are served by Credential Manager, or hidden where they cannot be.
+        browser.webAuthnConfigured(SurfWebAuthn.apply(view, host, host.displayId))
         page = SurfPage(view)
         view.webViewClient = Client()
         view.webChromeClient = object : WebChromeClient() {
@@ -164,14 +156,24 @@ internal class SurfTarget(
      * Restores a hibernated WebView back/forward navigation stack from [tabCache] when available,
      * falling back cleanly to loading [fallbackUrl].
      */
-    fun restoreOrLoad(tabCache: SurfTabCache, fallbackUrl: String?) {
-        if (fallbackUrl != null && tabCache.restoreWebViewState(sessionId, view)) {
-            val restoredUrl = httpSurfUrl(view.copyBackForwardList().currentItem?.url) ?: fallbackUrl
-            begin(restoredUrl)
-            pendingGet = restoredUrl
+    fun restoreOrLoad(tabCache: SurfTabCache, snapshot: String?, fallbackUrl: String?) {
+        val restored = if (fallbackUrl != null) tabCache.restoreWebViewState(sessionId, snapshot, view) else null
+        if (restored == null) {
+            tabCache.dropSnapshot(sessionId)
+            load(fallbackUrl)
             return
         }
-        load(fallbackUrl)
+        val history = view.copyBackForwardList()
+        val restoredUrl = httpSurfUrl(history.currentItem?.url) ?: fallbackUrl
+        begin(restoredUrl)
+        // Only an entry the snapshot recorded as the confirmed GET may become the recovery address again.
+        pendingGet = surfRestoredPendingGet(restoredUrl, history.currentIndex, restored.confirmedGet)
+    }
+
+    /** The confirmed GET shown now, with its history index, for a hibernation snapshot. */
+    fun confirmedGet(): SurfConfirmedGet? {
+        val get = currentGet?.takeIf { status == "ready" && it == url } ?: return null
+        return SurfConfirmedGet(get, view.copyBackForwardList().currentIndex)
     }
 
     fun go(offset: Int) {
@@ -234,7 +236,7 @@ internal class SurfTarget(
         documentId = document
         status = "ready"
         failedBefore = null
-        currentGet = pendingGet?.takeIf { it == committed }
+        currentGet = surfConfirmedGet(pendingGet, committed)
         loadingUrl = null
         pendingGet = null
         if (committed != null) {
@@ -372,8 +374,4 @@ internal class SurfTarget(
         }
     }
 
-    companion object {
-        fun webAuthenticationSupported(): Boolean =
-            runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.WEB_AUTHENTICATION) }.getOrDefault(false)
-    }
 }

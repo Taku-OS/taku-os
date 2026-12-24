@@ -277,6 +277,13 @@ internal data class SurfSession(
     val group: String? = null,
     /** Whether this tab is pinned (protected from accidental bulk cleanup). */
     val pinned: Boolean = false,
+    /**
+     * The token of the one hibernation snapshot this session may restore ([SurfSnapshotStore]).
+     * Cleared when the tab goes live again, so a snapshot never outlives the navigation after it.
+     */
+    val snapshot: String? = null,
+    /** Created by an ordinary app: it keeps using the apps' capacity after Surf forgets [creatorUid]. */
+    val appCreated: Boolean = creatorUid != null,
 )
 
 internal data class SurfState(
@@ -314,6 +321,8 @@ internal class SurfStore(context: Context, private val main: Handler = Handler(L
                         value.nullableString("agentAllocationId"),
                         group = value.nullableString("group")?.trim()?.takeIf { it.isNotEmpty() && it.length <= 40 },
                         pinned = value.optBoolean("pinned", false),
+                        snapshot = value.nullableString("webStateToken"),
+                        appCreated = value.optBoolean("appCreated", false),
                     )
                 }.filterNotNull()
                 val rawActive = root.nullableString("activeSessionId")
@@ -365,7 +374,9 @@ internal class SurfStore(context: Context, private val main: Handler = Handler(L
                         .put("browserChrome", it.browserChrome).putNullable("agentAllocationId", it.agentAllocation)
                         .put("ephemeral", it.ephemeralDisplayId != null)
                         .putNullable("group", it.group)
-                        .put("pinned", it.pinned))
+                        .put("pinned", it.pinned)
+                        .putNullable("webStateToken", it.snapshot)
+                        .put("appCreated", it.appCreated || it.creatorUid != null))
                 }
                 val bookmarks = JSONArray()
                 state.bookmarks.forEach { bookmarks.put(it.json()) }

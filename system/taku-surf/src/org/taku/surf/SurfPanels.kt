@@ -40,7 +40,6 @@ internal class SurfPanels(
         val id: String,
         val title: String?,
         val url: String?,
-        val preview: Bitmap? = null,
         val group: String? = null,
         val pinned: Boolean = false,
         val live: Boolean = false,
@@ -63,6 +62,7 @@ internal class SurfPanels(
         chrome.isFocusableInTouchMode = true
         current.previousFocus?.requestFocus()
         sheet = null
+        tabSheet?.releasePreviews()
         tabSheet = null
         return true
     }
@@ -80,6 +80,7 @@ internal class SurfPanels(
         selectedId: String?,
         liveCount: Int,
         maxLive: Int,
+        previews: (String, (Bitmap?) -> Unit) -> Unit,
         open: (String) -> Unit,
         create: (String?) -> Unit,
         close: (String, (List<Tab>) -> Unit) -> Unit,
@@ -89,7 +90,7 @@ internal class SurfPanels(
         onCloseInactive: ((Int, List<Tab>) -> Unit) -> Unit,
     ) {
         dismiss()
-        val tabs = TabSheet(selectedId, liveCount, maxLive, open, create, close, closeAll, onUpdateTab, onDeduplicate, onCloseInactive)
+        val tabs = TabSheet(selectedId, liveCount, maxLive, previews, open, create, close, closeAll, onUpdateTab, onDeduplicate, onCloseInactive)
         tabSheet = tabs
         tabs.show(entries)
     }
@@ -779,6 +780,7 @@ internal class SurfPanels(
         private var selectedId: String?,
         private var liveCount: Int,
         private var maxLive: Int,
+        private val previews: (String, (Bitmap?) -> Unit) -> Unit,
         private val open: (String) -> Unit,
         private val create: (String?) -> Unit,
         private val close: (String, (List<Tab>) -> Unit) -> Unit,
@@ -792,8 +794,12 @@ internal class SurfPanels(
         private val cards = mutableMapOf<String, TabCard>()
         private var currentTabs: List<Tab> = emptyList()
         private var filterQuery: String = ""
-        private var selectedGroup: String? = null // null = All, "__pinned__" = Pinned, else group name
+        private var filter: SurfTabFilter = SurfTabFilter.All
+        private var groupCounts: List<SurfGroupCount> = emptyList()
         private var visibleLimit: Int = 40
+        // Previews are decoded only for the cards on screen and dropped when they leave it.
+        private val planner = SurfPreviewPlanner(SurfTabCache.MAX_MEM_PREVIEWS)
+        private val gridRows = mutableListOf<Pair<View, List<String>>>()
         private var nextOrdinal = 1
         private val ordinals = mutableMapOf<String, Int>()
 
@@ -812,6 +818,7 @@ internal class SurfPanels(
                 override fun afterTextChanged(s: Editable?) {
                     filterQuery = s?.toString()?.trim()?.lowercase(Locale.ROOT).orEmpty()
                     visibleLimit = 40
+                    updateSearchVisibility()
                     renderFiltered()
                 }
             })
@@ -869,9 +876,9 @@ internal class SurfPanels(
             isFocusable = true
             contentDescription = activity.getText(R.string.surf_new_tab)
             setOnClickListener {
-                val activeGrp = selectedGroup?.takeUnless { it == "__pinned__" }
+                val activeGroup = (filter as? SurfTabFilter.Group)?.let { selected -> groupCounts.firstOrNull { it.key == selected.key }?.name }
                 dismiss()
-                create(activeGrp)
+                create(activeGroup)
             }
             val plus = ImageView(activity).apply {
                 setImageResource(SurfGlyph.ADD.resource)
@@ -893,6 +900,31 @@ internal class SurfPanels(
                 bottomMargin = style.dp(10)
             })
             sheet.column.addView(newTab, LinearLayout.LayoutParams(MATCH_PARENT, style.dp(46)).apply { topMargin = style.dp(12) })
+            sheet.scroll.setOnScrollChangeListener { _, _, _, _, _ -> bindVisiblePreviews() }
+            sheet.rows.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> sheet.rows.post { bindVisiblePreviews() } }
+        }
+
+        /** Binds previews to the cards on screen and releases those that left it. */
+        private fun bindVisiblePreviews() {
+            if (tabSheet !== this) return
+            val top = sheet.scroll.scrollY
+            val rows = surfVisibleRows(gridRows.map { (row, _) -> row.top until row.bottom }, top, top + sheet.scroll.height)
+            val plan = planner.update(rows.flatMap { gridRows[it].second })
+            plan.release.forEach { cards[it]?.releasePreview() }
+            for (id in plan.load) {
+                previews(id) { bitmap ->
+                    if (tabSheet === this && id in planner.boundIds) cards[id]?.showPreview(bitmap)
+                }
+            }
+        }
+
+        fun releasePreviews() {
+            planner.clear().forEach { cards[it]?.releasePreview() }
+        }
+
+        private fun updateSearchVisibility() {
+            // While a search is active the field stays, so the filter can always be cleared.
+            searchInput.visibility = if (surfTabSearchVisible(currentTabs.size, filterQuery)) View.VISIBLE else View.GONE
         }
 
         fun show(tabs: List<Tab>) {
@@ -911,7 +943,7 @@ internal class SurfPanels(
             currentTabs = tabs
             liveCount = tabs.count { it.live }.coerceAtLeast(if (tabs.isEmpty()) 0 else 1)
             cleanupBtn.visibility = if (tabs.isEmpty()) View.GONE else View.VISIBLE
-            searchInput.visibility = if (tabs.size >= 4) View.VISIBLE else View.GONE
+            updateSearchVisibility()
             renderGroupPills()
             renderFiltered()
         }
@@ -919,25 +951,20 @@ internal class SurfPanels(
         private fun renderGroupPills() {
             groupRow.removeAllViews()
             val pinnedCount = currentTabs.count { it.pinned }
-            val groups = LinkedHashMap<String, Int>()
-            currentTabs.forEach { t ->
-                val g = t.group ?: return@forEach
-                groups[g] = (groups[g] ?: 0) + 1
-            }
-            if (pinnedCount == 0 && groups.isEmpty()) {
+            // One identity per group: names that differ only in case count, filter and close together.
+            groupCounts = surfGroupCounts(currentTabs.map { it.group to it.pinned })
+            if (pinnedCount == 0 && groupCounts.isEmpty()) {
                 groupScroller.visibility = View.GONE
-                selectedGroup = null
+                filter = SurfTabFilter.All
                 return
             }
-            if (selectedGroup == "__pinned__" && pinnedCount == 0) selectedGroup = null
-            if (selectedGroup != null && selectedGroup != "__pinned__" && groups.keys.none { it.equals(selectedGroup, ignoreCase = true) }) {
-                selectedGroup = null
-            }
+            val current = filter
+            if (current == SurfTabFilter.Pinned && pinnedCount == 0) filter = SurfTabFilter.All
+            if (current is SurfTabFilter.Group && groupCounts.none { it.key == current.key }) filter = SurfTabFilter.All
             groupScroller.visibility = View.VISIBLE
 
-            fun addChip(label: String, key: String?) {
-                val active = (key == null && selectedGroup == null) ||
-                    (key != null && selectedGroup != null && key.equals(selectedGroup, ignoreCase = true))
+            fun addChip(label: String, key: SurfTabFilter) {
+                val active = key == filter
                 val chip = TextView(activity).apply {
                     text = label
                     textSize = 12.5f
@@ -948,8 +975,8 @@ internal class SurfPanels(
                     isClickable = true
                     isFocusable = true
                     setOnClickListener {
-                        if (selectedGroup != key) {
-                            selectedGroup = key
+                        if (filter != key) {
+                            filter = key
                             visibleLimit = 40
                             renderGroupPills()
                             renderFiltered()
@@ -959,27 +986,15 @@ internal class SurfPanels(
                 groupRow.addView(chip, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = style.dp(6) })
             }
 
-            addChip("${activity.getString(R.string.surf_tab_all_label)} · ${currentTabs.size}", null)
+            addChip("${activity.getString(R.string.surf_tab_all_label)} · ${currentTabs.size}", SurfTabFilter.All)
             if (pinnedCount > 0) {
-                addChip("${activity.getString(R.string.surf_tab_pinned_label)} · $pinnedCount", "__pinned__")
+                addChip("${activity.getString(R.string.surf_tab_pinned_label)} · $pinnedCount", SurfTabFilter.Pinned)
             }
-            groups.forEach { (name, cnt) -> addChip("$name · $cnt", name) }
+            groupCounts.forEach { addChip("${it.name} · ${it.count}", SurfTabFilter.Group(it.key)) }
         }
 
         private fun renderFiltered() {
-            val filtered = currentTabs.filter { tab ->
-                val groupOk = when (selectedGroup) {
-                    null -> true
-                    "__pinned__" -> tab.pinned
-                    else -> tab.group.equals(selectedGroup, ignoreCase = true)
-                }
-                if (!groupOk) return@filter false
-                if (filterQuery.isEmpty()) return@filter true
-                val title = tab.title.orEmpty().lowercase(Locale.ROOT)
-                val url = tab.url.orEmpty().lowercase(Locale.ROOT)
-                val grp = tab.group.orEmpty().lowercase(Locale.ROOT)
-                title.contains(filterQuery) || url.contains(filterQuery) || grp.contains(filterQuery)
-            }
+            val filtered = currentTabs.filter { surfTabMatches(filter, filterQuery, it.group, it.pinned, it.title, it.url) }
 
             val baseCount = activity.resources.getQuantityString(R.plurals.surf_tab_count, currentTabs.size, currentTabs.size)
             count.text = if (filtered.size != currentTabs.size) {
@@ -990,8 +1005,10 @@ internal class SurfPanels(
                 baseCount
             }
 
+            releasePreviews()
             sheet.rows.removeAllViews()
             cards.clear()
+            gridRows.clear()
 
             if (currentTabs.isEmpty()) {
                 sheet.rows.addView(emptyCard(R.string.surf_no_tabs))
@@ -1033,6 +1050,7 @@ internal class SurfPanels(
                 sheet.rows.addView(rowLayout, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
                     if (rowIdx > 0) topMargin = style.dp(10)
                 })
+                gridRows.add(rowLayout to pair.map { it.id })
             }
 
             val remaining = filtered.size - shown.size
@@ -1097,6 +1115,53 @@ internal class SurfPanels(
         private inner class TabCard(val tab: Tab, val displayLabel: String, current: Boolean) {
             private val currentLabel = activity.getText(R.string.surf_current_tab)
             private val host = style.displayHost(tab.url)
+            private val placeholder = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(style.dp(10), style.dp(10), style.dp(10), style.dp(10))
+                addView(style.siteIconBadge(displayLabel, tab.url, sizeDp = 46, radiusDp = 14),
+                    LinearLayout.LayoutParams(style.dp(46), style.dp(46)))
+                if (host.isNotEmpty()) {
+                    addView(style.text(host, 11.5f, style.muted).apply {
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                        gravity = Gravity.CENTER
+                    }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(8) })
+                }
+            }
+            // Holds a decoded preview only while the card is on screen (bindVisiblePreviews).
+            private val previewImage = object : ImageView(activity) {
+                override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+                    super.onSizeChanged(w, h, oldw, oldh)
+                    fitWidth()
+                }
+            }.apply {
+                scaleType = ImageView.ScaleType.MATRIX
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                visibility = View.GONE
+            }
+
+            private fun ImageView.fitWidth() {
+                val bitmap = (drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap ?: return
+                if (width > 0 && bitmap.width > 0) {
+                    val scale = width.toFloat() / bitmap.width.toFloat()
+                    imageMatrix = android.graphics.Matrix().apply { setScale(scale, scale) }
+                }
+            }
+
+            fun showPreview(bitmap: Bitmap?) {
+                if (bitmap == null || bitmap.isRecycled) return releasePreview()
+                previewImage.setImageBitmap(bitmap)
+                previewImage.fitWidth()
+                previewImage.visibility = View.VISIBLE
+                placeholder.visibility = View.GONE
+            }
+
+            fun releasePreview() {
+                previewImage.setImageDrawable(null)
+                previewImage.visibility = View.GONE
+                placeholder.visibility = View.VISIBLE
+            }
             private val activeDot = View(activity).apply {
                 background = style.shape(style.orange, 4)
                 visibility = if (current) View.VISIBLE else View.GONE
@@ -1155,39 +1220,8 @@ internal class SurfPanels(
                 // Visual Preview Body
                 val previewFrame = FrameLayout(activity).apply {
                     setBackgroundColor(style.wall)
-                    if (tab.preview != null && !tab.preview.isRecycled) {
-                        val bmp = tab.preview
-                        val iv = object : ImageView(activity) {
-                            override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-                                super.onSizeChanged(w, h, oldw, oldh)
-                                if (w > 0 && bmp.width > 0) {
-                                    val s = w.toFloat() / bmp.width.toFloat()
-                                    imageMatrix = android.graphics.Matrix().apply { setScale(s, s) }
-                                }
-                            }
-                        }.apply {
-                            setImageBitmap(bmp)
-                            scaleType = ImageView.ScaleType.MATRIX
-                            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                        }
-                        addView(iv, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-                    } else {
-                        val placeholder = LinearLayout(activity).apply {
-                            orientation = LinearLayout.VERTICAL
-                            gravity = Gravity.CENTER
-                            setPadding(style.dp(10), style.dp(10), style.dp(10), style.dp(10))
-                            addView(style.siteIconBadge(displayLabel, tab.url, sizeDp = 46, radiusDp = 14),
-                                LinearLayout.LayoutParams(style.dp(46), style.dp(46)))
-                            if (host.isNotEmpty()) {
-                                addView(style.text(host, 11.5f, style.muted).apply {
-                                    maxLines = 1
-                                    ellipsize = TextUtils.TruncateAt.END
-                                    gravity = Gravity.CENTER
-                                }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(8) })
-                            }
-                        }
-                        addView(placeholder, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-                    }
+                    addView(placeholder, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+                    addView(previewImage, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
                     if (!tab.group.isNullOrEmpty()) {
                         val groupBadge = TextView(activity).apply {
                             text = tab.group
