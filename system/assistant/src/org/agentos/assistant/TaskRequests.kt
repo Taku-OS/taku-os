@@ -20,6 +20,12 @@ internal object TaskRequests {
         fun persist(taskId: String)
     }
 
+    /**
+     * [BeforePublish] refused the task before recording its id anywhere, so its files are removed. After any
+     * other failure they stay: a receipt may already name them (DiningBookingRide audits unpublished tasks).
+     */
+    class Withdrawn(cause: Exception) : IOException(cause.message, cause)
+
     @JvmStatic
     @Throws(IOException::class)
     fun write(file: File, value: String) {
@@ -127,8 +133,13 @@ internal object TaskRequests {
                 .put("prompt", prompt)
                 .put("message", "Queued for background execution")
                 .toString())
+            try {
+                beforePublish?.persist(id)
+            } catch (withdrawn: Withdrawn) {
+                directory.deleteRecursively()
+                throw withdrawn
+            }
             write(File(TaskRuntime.ROOT, "latest.id"), id)
-            beforePublish?.persist(id)
             write(File(directory, "ready"), "1")
             id
         }

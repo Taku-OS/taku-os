@@ -394,8 +394,14 @@ internal object RuntimeManager {
         }
     }
 
-    private fun runReserved(directory: File, request: JSONObject, requestedThread: String, runtimeId: String) {
-        val runtime = acquireAcp(runtimeId)
+    internal fun runReserved(directory: File, request: JSONObject, requestedThread: String, runtimeId: String) {
+        val runtime = try {
+            acquireAcp(runtimeId)
+        } catch (error: IOException) {
+            val failure = RuntimeStartFailure.fromCode(error.message) ?: throw error
+            finish(directory, request, "failed", failure.message)
+            return
+        }
         val threadId: String
         var remoteSessionId: String
         if (requestedThread.isNotEmpty()) {

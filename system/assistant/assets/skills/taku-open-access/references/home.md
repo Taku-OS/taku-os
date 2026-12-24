@@ -234,6 +234,7 @@ key. Errors are `{ok:false,code,message}`:
 | `INVALID_SERVICE` | `service` is not `chatgpt`, `jev` or `fal` |
 | `INVALID_KEY` | A blank key, over 4096 characters, or with whitespace or commas; for Jev, not a TypeSafe (`apikey_…`) or OpenRouter (`sk-or-v1-…`) key |
 | `KEY_NOT_SAVED`, `MAGPIE_UNAVAILABLE`, `NO_DECISION_MODEL`, `AUDIO_UNAVAILABLE` | The key store rejected or could not take the key. With a Jev `key`, `NO_DECISION_MODEL` and `MAGPIE_UNAVAILABLE` are not errors: the key is saved, `services.jev` reads `saved_pending`, and onboarding keeps retrying `jev/enable` every 5 s for up to 3 minutes (then a card notice, still `saved_pending`). Without a key, `NO_DECISION_MODEL` means a key is needed |
+| `JEV_MODEL_UNAVAILABLE`, `JEV_IMAGE_MODEL_REQUIRED`, `SETTINGS_CHANGED` | Jev without a key: the chosen model is no longer served (it is kept; choose another with `bindSystemAi` or `bindSystemAiModel`), no listed Jev accepts images, or the Jev settings changed meanwhile |
 | `TASK_RUNNING`, `LOGIN_UNAVAILABLE`, `ACCOUNT_UNAVAILABLE` | ChatGPT sign-in could not start (see `account/login/start`) |
 | `PERMISSION_DENIED` | A third-party app without a `taku.control` grant, or one calling a credential method (`connect`) |
 | `UNKNOWN_METHOD` | Not one of the methods above |
@@ -509,7 +510,11 @@ taku_call "$D" account/status '{}'
 taku_call "$D" account/login/start '{"type":"chatgpt","open":false}'
 taku_call "$D" account/login/cancel '{}'
 # Jev decision model: {enabled, model, ready}. Jev always runs through the phone's Magpie.
-# jev/enable switches Jev on with a Jev model Magpie already serves (NO_DECISION_MODEL: no Jev model is listed).
+# jev/enable switches Jev on with a Jev model Magpie already serves, within 10 s, exactly as the Jev settings' switch
+# (manageSystemAi setJev): a chosen model is kept and a new group waited for, or JEV_MODEL_UNAVAILABLE; only with none
+# chosen it takes a Jev that accepts text and images. Codes: NO_DECISION_MODEL (none chosen, no Jev listed),
+# JEV_IMAGE_MODEL_REQUIRED (none chosen, no listed Jev accepts images), SETTINGS_CHANGED (another model chosen, Jev
+# switched off, or the group taken by default deleted or changed meanwhile; kept), MAGPIE_UNAVAILABLE, KEY_NOT_SAVED, SETTINGS_WRITE_FAILED.
 # TypeSafe providers include decide=https://api.typesafe.ai/v1. Broker startup/config sync repairs
 # older preset-only entries in the shared Settings store without replacing keys or explicit endpoints.
 # After updating the Broker, retry jev/enable; an already saved key does not need to be entered again.
