@@ -27,8 +27,15 @@ const composerActions = props => ['live-talk-start', 'send-message', 'message-in
 
 test('Live Talk leaves the composer while a message is being sent and returns once it ended', () => {
   assert.deepEqual(composerActions({}), ['live-talk-start', 'message-input']);
-  assert.deepEqual(composerActions({busy: true, composingNext: true}), ['message-input']);
-  assert.deepEqual(composerActions({busy: true, composingNext: true, draft: 'Next'}), ['send-message', 'message-input']);
+  assert.deepEqual(composerActions({busy: true, sending: true, acceptsNext: true}), ['message-input']);
+  assert.deepEqual(composerActions({busy: true, sending: true, acceptsNext: true, draft: 'Next'}), ['send-message', 'message-input']);
   assert.deepEqual(composerActions({draft: 'Next'}), ['send-message', 'message-input']);
   assert.deepEqual(composerActions({}), ['live-talk-start', 'message-input']);
+});
+
+test('a page left during its first send shows no Live Talk and takes no text', () => {
+  const inputOf = props => /<(?:input|textarea)[^>]*data-testid="message-input"[^>]*>/.exec(renderToStaticMarkup(createElement(AgentChatScreen, {...idle, ...props})))[0];
+  assert.deepEqual(composerActions({busy: true, sending: true, acceptsNext: false}), ['message-input']);
+  assert.match(inputOf({busy: true, sending: true, acceptsNext: false}), /readonly/i);
+  assert.doesNotMatch(inputOf({busy: true, sending: true, acceptsNext: true}), /readonly/i);
 });
