@@ -191,8 +191,10 @@ export class ComposerDraft {
   private saving?: Promise<void>;
   /** The draft that [takeOver] continued this one in, for good: the page it belonged to starts over with a new one. */
   private successor?: ComposerDraft;
-  /** The draft taken over from, while its key and not this one's is where [next] is kept: until [claimNext] has the newest edit stored here. */
-  private predecessor?: ComposerDraft;
+  /** The [next] this draft's own key was last confirmed to hold. */
+  private stored?: Next;
+  /** The move [takeOver] continued, until [releaseNext] ends it: so long the source's key keeps every edit this one's has not confirmed. */
+  private arrival?: {source: ComposerDraft; move: FirstMove};
   private claiming?: Promise<void>;
 
   readonly threadId: string;
@@ -310,20 +312,22 @@ export class ComposerDraft {
    * Continues what [source] holds in memory, once its saved draft moved here as [moved]. Its page may
    * stay open while [claimNext] stores that here, so from now on this is the [holder] of what is typed there.
    */
-  takeOver(source: ComposerDraft, moved: ComposerSnapshot, {handoffId}: FirstMove): void {
+  takeOver(source: ComposerDraft, moved: ComposerSnapshot, move: FirstMove): void {
+    this.arrival = {source, move};
     this.saved = moved;
     this.edit ??= source.edit;
     this.owner ??= source.owner;
     if (this.owner?.state === 'sending') this.owner.slot = this;
-    this.resumeNext(source.next && {...source.next, handoffId});
+    this.resumeNext(source.next && {...source.next, handoffId: move.handoffId});
     source.saved = source.edit = source.owner = source.next = undefined;
     source.successor = this;
   }
 
   /**
-   * Makes the next message kept for [source] this draft's, then forgets [move]. The source's copy
-   * follows every edit until the newest one is stored here, so a restart at any point, or a write here
-   * that hangs or fails, finds what was typed last. Repeating it after an interruption changes nothing.
+   * Makes the next message kept for [source] this draft's, then forgets [move]. That is over only when
+   * the newest edit is stored here with nothing left at the source, so one typed while the source is
+   * being cleared goes round again. A restart at any point, or a write here that hangs or fails, finds
+   * what was typed last. Repeating it after an interruption changes nothing.
    */
   claimNext(source: ComposerDraft, move: FirstMove): Promise<void> {
     this.claiming ??= this.claim(source, move).finally(() => { this.claiming = undefined; });
@@ -331,17 +335,12 @@ export class ComposerDraft {
   }
 
   private async claim(source: ComposerDraft, move: FirstMove): Promise<void> {
-    this.predecessor = source;
     if (!this.next) {
       await source.nextWrites;
       const [left, claimed] = await Promise.all([readNext(source.threadId), readNext(this.threadId)]);
       this.resumeNext(left && (!claimed || left.version > claimed.version) ? {...left, handoffId: move.handoffId} : claimed);
     }
-    let stored = 0;
-    while (this.next && stored < this.next.version) stored = await this.writeNext();
-    this.predecessor = undefined;
-    await source.dropNext();
-    await forgetFirstMove(move);
+    do await this.writeNext(); while (!await source.releaseNext(this, move));
   }
 
   mutate(operation: (snapshot: ComposerSnapshot) => Promise<ComposerSnapshot | null>): Promise<boolean> {
@@ -467,18 +466,22 @@ export class ComposerDraft {
   /** Only without an owner: puts the next message in the draft's place, then saves what was typed since. */
   private async saveEdits(): Promise<ComposerSnapshot> {
     if (!this.next) return this.writeEdits();
-    await this.handOverNext(this.next);
+    await this.handOverNext();
     const snapshot = await this.writeEdits();
     await this.storeNext();
     return snapshot;
   }
 
   /** The native side keeps the draft displaced here, attachments included, for recovery. */
-  private async handOverNext(next: Next): Promise<void> {
+  private async handOverNext(): Promise<void> {
     // Until a move is over a copy may be stored at either end, so not even an emptied message is let go.
     if (await findFirstMove(this.threadId)) throw new AgentGatewayError('The draft may be in another thread', 'DRAFT_SAVE_UNAVAILABLE');
+    // Its record goes before the move is over: an edit typed meanwhile may still have to be stored here.
+    if (this.arrival) await this.claimNext(this.arrival.source, this.arrival.move);
+    // Read only now, as it may have been typed anew while the move was looked up.
+    const {next} = this;
     // Emptied again before it was saved: nothing takes the place of the message not sent.
-    if (next.text.trim()) {
+    if (next?.text.trim()) {
       if (this.edit) {
         const {text, recoveryId = newRequestId()} = this.edit;
         this.edit.recoveryId = recoveryId;
@@ -516,20 +519,48 @@ export class ComposerDraft {
     return this.saved;
   }
 
-  /** Stores the next message, or its absence, where a restart looks for its newest edit. */
-  private storeNext(): Promise<number> { return (this.predecessor ?? this).writeNext(); }
+  /** Stores the next message, or its absence, where a restart looks for its newest edit: during a move either end will do. */
+  private async storeNext(): Promise<void> {
+    if (!this.arrival) return this.writeNext();
+    const {source, move} = this.arrival;
+    await Promise.any([source.retainNext(this, move), this.writeNext()]);
+  }
 
-  /** Writes the next message under this draft's key as its [holder] has it when the write's turn comes. Resolves the version stored. */
-  private writeNext(): Promise<number> {
+  /** Writes the next message under this draft's key as its [holder] has it when the write's turn comes. */
+  private writeNext(): Promise<void> {
     return this.enqueueNextWrite(async () => {
-      const {next} = this.holder;
-      if (!next) { await AsyncStorage.removeItem(nextTextKey(this.threadId)); return 0; }
-      await AsyncStorage.setItem(nextTextKey(this.threadId), JSON.stringify(next));
-      return next.version;
+      const {next} = this.holder, key = nextTextKey(this.threadId);
+      await (next ? AsyncStorage.setItem(key, JSON.stringify(next)) : AsyncStorage.removeItem(key));
+      this.stored = next;
     });
   }
 
-  private dropNext(): Promise<void> { return this.enqueueNextWrite(() => AsyncStorage.removeItem(nextTextKey(this.threadId))); }
+  /**
+   * Keeps [target]'s next message under this draft's key while [target]'s own lacks it. [move] goes
+   * with it in one write, as without that record a restart would not look here.
+   */
+  private retainNext(target: ComposerDraft, move: FirstMove): Promise<void> {
+    return this.enqueueNextWrite(async () => {
+      const {next} = target;
+      if (!next || next === target.stored || target.arrival?.source !== this) return;
+      await AsyncStorage.multiSet([[nextTextKey(this.threadId), JSON.stringify(next)], [firstMoveKey(move.source), JSON.stringify(move)]]);
+    });
+  }
+
+  /**
+   * Clears what a restart would find here of [move], and ends it, unless [target] has an edit its own
+   * key lacks. Resolves whether it ended. One typed during the removal is kept here again by the
+   * [retainNext] waiting behind it.
+   */
+  private releaseNext(target: ComposerDraft, move: FirstMove): Promise<boolean> {
+    return this.enqueueNextWrite(async () => {
+      if (target.next !== target.stored) return false;
+      await AsyncStorage.multiRemove([nextTextKey(this.threadId), firstMoveKey(move.source)]);
+      if (target.next !== target.stored) return false;
+      target.arrival = undefined;
+      return true;
+    });
+  }
 
   private enqueueNextWrite<T>(operation: () => Promise<T>): Promise<T> {
     const write = this.nextWrites.then(operation);

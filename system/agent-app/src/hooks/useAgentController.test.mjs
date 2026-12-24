@@ -20,10 +20,20 @@ await replaceModules(import.meta.url, [
       return {remove() {runtime.attachmentListeners.delete(listener);}};
     };`)],
   ['@react-native-async-storage/async-storage', mock(`export default {
-    getItem: async key => runtime.storage.get(key) || null, // as the library: an empty string reads back as null
+    getItem: async key => {await runtime.heldReads.get(key); return runtime.storage.get(key) || null;}, // as the library: an empty string reads back as null
     getAllKeys: async () => {runtime.keyScans++; return [...runtime.storage.keys()];},
     setItem: async (key, value) => {await runtime.heldWrites.get(key); if (runtime.failWrite === key) throw new Error('disk full'); runtime.storage.set(key, value);},
     removeItem: async key => {await runtime.heldWrites.get(key); runtime.events.push(['remove', key]); runtime.storage.delete(key);},
+    // As the library: one transaction, whose keys change together or not at all.
+    multiSet: async pairs => {
+      for (const [key] of pairs) await runtime.heldWrites.get(key);
+      if (pairs.some(([key]) => runtime.failWrite === key)) throw new Error('disk full');
+      for (const [key, value] of pairs) runtime.storage.set(key, value);
+    },
+    multiRemove: async keys => {
+      for (const key of keys) await runtime.heldWrites.get(key);
+      for (const key of keys) {runtime.events.push(['remove', key]); runtime.storage.delete(key);}
+    },
   };`)],
   ['../native/agent', mock(`export const callAgent = (...args) => runtime.callAgent(...args);
     export const newRequestId = () => 'request-' + ++runtime.sequence;
@@ -72,7 +82,7 @@ const deferred = () => {let resolve; const promise = new Promise(yes => {resolve
 function reset(t) {
   Object.assign(runtime, {sequence: 0, route: 0, keyScans: 0, pick: null, storage: new Map(), drafts: new Map(), receipts: new Map(), pending: new Map(), handedOver: new Map(), consumed: new Set(),
     events: [], calls: [], lookups: [], completed: [], handoffs: [], subscribers: new Set(), openListeners: new Set(), attachmentListeners: new Set(), visibility: new Set(), target: {...target}, threadId: 'thread-a',
-    failConsumption: false, failWrite: null, heldWrites: new Map(), mounts: [], receipt: async (args, panelId) => accepted(args, panelId), panelVersion: undefined, panelUpdate: undefined});
+    failConsumption: false, failWrite: null, heldWrites: new Map(), heldReads: new Map(), mounts: [], receipt: async (args, panelId) => accepted(args, panelId), panelVersion: undefined, panelUpdate: undefined});
   runtime.callAgent = async (action, params = {}) => {
     const threadId = params.threadId;
     const snapshot = () => runtime.drafts.get(threadId) || {threadId, revision: '', text: '', attachments: []};
@@ -3353,7 +3363,7 @@ for (const [entry, main] of [['TAKU\'s empty conversation', ''], ['New task', 't
   });
 
   const reopen = async host => {
-    runtime.heldWrites.clear(); runtime.failWrite = null;
+    runtime.heldWrites.clear(); runtime.heldReads.clear(); runtime.failWrite = null;
     await restartProcess(host); runtime.threadId = ''; host = mount(); await flush(host);
     // TAKU opens in the thread its first message claimed.
     if (main) await newTask(host);
@@ -3405,6 +3415,67 @@ for (const [entry, main] of [['TAKU\'s empty conversation', ''], ['New task', 't
     assert.deepEqual([nextText(source), nextText('created-1'), moveStored(source)], ['For two at eight', 'For two', true]);
     assertLastInputRecovered(await reopen(host));
   });
+
+  for (const [what, typed] of [['typed', 'For two at eight'], ['emptied', '']]) {
+    for (const outcome of ['stalled', 'failed']) {
+      test(`the next message ${what} on ${entry} while its copy there is being removed survives a restart when storing it in the new thread ${outcome}`, async t => {
+        const {host, moving} = await sendFirst(t);
+        t.mock.timers.enable({apis: ['setTimeout', 'Date']});
+        await type(host, 'For two at');
+        const removingSource = holdNextText(source);
+        moving.resolve(); await flush(host);
+        assert.deepEqual([nextText(source), nextText('created-1')], ['For two at', 'For two at'], 'only the removal is left');
+        if (outcome === 'stalled') holdNextText('created-1');
+        else runtime.failWrite = 'taku.agent.nextText.v1.created-1';
+        await type(host, typed);
+        removingSource.resolve(); await flush(host);
+        assert.deepEqual([host.result.draft, runtime.calls], [typed, []], 'the first message waits for the move to end');
+        assert.deepEqual([nextText(source), nextText('created-1'), moveStored(source)], [typed, 'For two at', true]);
+        const reopened = await reopen(host);
+        if (typed) return assertLastInputRecovered(reopened);
+        // Nothing follows the message not sent, which is the draft again.
+        assert.deepEqual([reopened.result.draftSessionId, reopened.result.draft, savedDrafts('created-1')], ['created-1', 'Book a table', []]);
+        assert.deepEqual([moveStored(source), nextTextStored(source), nextTextStored('created-1')], [false, false, false]);
+      });
+    }
+
+    test(`the next message ${what} on ${entry} while its copy there is being removed goes on in the new thread, which leaves nothing behind`, async t => {
+      const {host, moving} = await sendFirst(t);
+      const submitting = hold('composer/submit'), removingSource = holdNextText(source);
+      moving.resolve(); await flush(host);
+      const storingTarget = holdNextText('created-1');
+      await type(host, typed);
+      removingSource.resolve(); await flush(host);
+      storingTarget.resolve(); await flush(host);
+      assert.deepEqual([host.result.draftSessionId, host.result.draft, nextText('created-1')], ['created-1', typed, typed]);
+      assert.deepEqual([moveStored(source), nextTextStored(source)], [false, false]);
+      submitting.resolve(); await flush(host);
+      assert.deepEqual(runtime.calls.map(call => [call.threadId, call.text]), [['created-1', 'Book a table']]);
+      assert.deepEqual([host.result.draft, words('created-1'), nextTextStored('created-1')], [typed, typed, false]);
+    });
+  }
+
+  for (const restarted of [false, true]) {
+    test(`text typed anew after a refused first send from ${entry} outlives the emptied text still being settled${restarted ? ', also across a restart' : ''}`, async t => {
+      const {host, moving} = await sendFirst(t);
+      const submitting = hold('composer/submit', refuse);
+      moving.resolve(); await flush(host);
+      await type(host, '');
+      const lookingUp = deferred();
+      runtime.heldReads.set('taku.agent.firstMove.v1.', lookingUp.promise);
+      submitting.resolve(); await flush(host);
+      await type(host, 'For two at eight');
+      assert.equal(nextText('created-1'), 'For two at eight');
+      if (!restarted) {
+        lookingUp.resolve(); await flush(host);
+        assertLastInputRecovered(host);
+      }
+      const reopened = await reopen(host);
+      // The move is over, so New task is another page by now.
+      reopened.result.onSelectThread('created-1'); await flush(reopened);
+      assertLastInputRecovered(reopened);
+    });
+  }
 }
 
 test('text that could not follow its message into the new thread yet is handed over by neither page', async t => {
