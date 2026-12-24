@@ -251,6 +251,9 @@ class SetupWizardActivity : Activity() {
             }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = pad / 3 })
         }
         setContentView(ScrollView(this).apply {
+            // SetupTheme provides dark text over a dark launch drawable until a page paints.
+            // Keep the recovery and protected-device screens independent of wizard artwork.
+            setBackgroundResource(android.R.color.background_light)
             isFillViewport = true
             fitsSystemWindows = true
             addView(column)

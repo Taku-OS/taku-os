@@ -276,5 +276,9 @@ sets `persist.sys.timezone` from `vendor.qemu.timezone` on boot, even with autom
    The pinned lineage-sdk no longer posts the introduction; the
    [Trust integration](../../image/apply-trust-onboarding.py) verifies that, and removes the
    notify call if an older source still has it. Trust's SELinux and public-key warnings stay.
-6. On a protected test device, verification must remain mandatory. A host state-machine test or
+6. On an isolated emulator before completion, record the current page ID, set
+   `taku_setup_failures` to that ID followed by `:1:5` in Secure settings and restart the wizard.
+   Check that the heading and explanation appear on an opaque light surface with no launch eyes
+   behind them. Retry must clear the failure count and return to the same page.
+7. On a protected test device, verification must remain mandatory. A host state-machine test or
    a competing Google HOME on an unprotected emulator cannot validate real account verification.
