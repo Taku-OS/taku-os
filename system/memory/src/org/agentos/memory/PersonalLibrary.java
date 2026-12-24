@@ -33,6 +33,7 @@ final class PersonalLibrary {
         JSONArray saved=saved(query,limit,0);
         JSONObject result=new JSONObject().put("saved",saved);
         synchronized(memory){
+            memory.prune();
             boolean enabled=memory.prefs.getBoolean("queryEnabled",false);
             boolean shared=memory.explicit.shared();
             result.put("memoryScope",enabled?"all_authorized":shared?"shared_only":"disabled");
@@ -43,6 +44,26 @@ final class PersonalLibrary {
                 items=memory.agentQuery("search",args).getJSONArray("items");
             }
             return result.put("memories",items);
+        }
+    }
+
+    static String normalized(String text) {
+        return text.strip().replaceAll("[\\r\\n\\t]+"," ");
+    }
+
+    JSONObject excerpt(JSONObject request,boolean local)throws Exception{
+        synchronized(memory){
+            memory.prune();
+            String id=request.getString("noteId");
+            int revision=request.getInt("noteRevision");
+            var item=notebook.get(id);
+            if(item==null || item.revision!=revision)throw new IllegalArgumentException("NOTE_CHANGED");
+            if(!"knowledge".equals(item.kind))throw new IllegalArgumentException("NOT_A_TEXT_NOTE");
+            String quote=normalized(request.getString("text"));
+            if(!normalized(item.summary).contains(quote) && !normalized(item.title).contains(quote))
+                throw new IllegalArgumentException("NOTE_EXCERPT_REQUIRED");
+            return memory.explicit.excerpt(request.getString("operationId"),quote,!local || request.getBoolean("allowUse"),
+                    new ExplicitMemory.Note(id,revision),!local);
         }
     }
 
@@ -61,6 +82,10 @@ final class PersonalLibrary {
         }
         if(!"memory".equals(kind))throw new IllegalArgumentException("INVALID_LIBRARY_KIND");
         synchronized(memory){
+            if(request.has("noteId") || request.has("noteRevision")){
+                if(!"create".equals(op))throw new IllegalArgumentException("INVALID_LIBRARY_ACTION");
+                return excerpt(request,false);
+            }
             if("create".equals(op))return memory.explicitAction("agentSave",request,false);
             JSONObject change=new JSONObject().put("id",request.getString("id")).put("revision",request.getInt("revision"))
                     .put("action","delete".equals(op)?"forget":"edit");

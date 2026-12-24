@@ -21,7 +21,7 @@ Update the Assistant and Task Broker alongside Memory for the new tools and Note
 
 ## Device checks
 
-After installing the merged APK on a disposable AVD, run the following from the repository root. The first script exercises both provider interfaces, including revocation of a synthetic private entry. It leaves that entry in the local editor on the disposable AVD. The second uses the built production Broker in a temporary process. It creates, retrieves and deletes synthetic items without contacting a model or a chat account.
+After installing the merged APK on a disposable AVD, run the following from the repository root. Use an isolated library without other shared hotel preferences. The first script exercises both providers, the bundled on-device retrieval model, linked-note corrections and revocation of a synthetic private entry. It leaves that private entry in the local editor. The second uses the built production Broker in a temporary process. It creates, retrieves and deletes synthetic items without contacting an online model or a chat account.
 
 ```bash
 python3 system/memory/tests/test-personal-library.py --serial "$ANDROID_SERIAL"

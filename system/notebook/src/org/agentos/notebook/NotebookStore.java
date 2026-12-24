@@ -504,7 +504,17 @@ public final class NotebookStore {
         }
     }
 
+    // Both providers share the same application process and catalog lock. A cold
+    // Memory process always reconciles persisted links before its first read.
+    private static volatile long catalogGeneration;
+    public static long generation() { return catalogGeneration; }
+
+    public java.util.Map<String,Integer> noteRevisions(List<String> ids) throws IOException {
+        return withCatalog(catalog -> catalog.noteRevisions(ids));
+    }
+
     private void notifyEntryChanges(List<String> ids, boolean listCountsChanged) {
+        catalogGeneration++;
         List<Uri> changed = new ArrayList<>();
         for (String id : ids) changed.add(ENTRIES_URI.buildUpon().appendPath(id).build());
         if (listCountsChanged) changed.add(LISTS_URI);

@@ -30,6 +30,7 @@ public final class MemoryActivity extends Activity {
  String tab="memory",screen="home",query="",category="",sourceFilter="",detailId="";
  String renderedKey="";
  int visible=20,explicitLimit=20;
+ Boolean showShared;
  boolean editing,infoExpanded,restoringScroll;
  int pendingScroll;
  final Map<String,Integer> positions=new HashMap<>();
@@ -43,10 +44,8 @@ public final class MemoryActivity extends Activity {
  @Override public void onCreate(Bundle saved){
   super.onCreate(saved);ui=new MemoryUi(this);copy=new MemoryCopy(this);store=MemoryStore.get(this);library=new LibraryPage(this);
   if(saved!=null){tab=saved.getString("tab","memory");query=saved.getString("query","");category=saved.getString("category","");sourceFilter=saved.getString("source","");screen=saved.getString("screen","home");detailId=saved.getString("id","");visible=saved.getInt("visible",20);positions.put(key(),saved.getInt("scroll",0));}
-  if(saved==null&&"explicit".equals(getIntent().getStringExtra("page")))screen="explicit";
-  if(saved==null&&"saved".equals(getIntent().getStringExtra("page")))tab="saved";
-  if(saved==null&&"settings".equals(getIntent().getStringExtra("page")))tab="settings";
-  if(saved==null&&"suggestions".equals(getIntent().getStringExtra("tab")))tab="suggestions";   // Opened from a proactive-reminder notification.
+  if(saved==null)destination(getIntent());
+  else if(saved.containsKey("showShared"))showShared=saved.getBoolean("showShared");
   tab=switch(tab){case "记忆"->"memory";case "建议"->"suggestions";case "设置"->"settings";default->tab;};
   MemoryMaintenance.schedule(this);AnalysisJob.schedule(this);
   getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(Color.WHITE);
@@ -56,8 +55,25 @@ public final class MemoryActivity extends Activity {
   getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,this::goBack);
   render();
  }
- @Override public void onSaveInstanceState(Bundle out){super.onSaveInstanceState(out);out.putString("tab",tab);out.putString("query",query);out.putString("category",category);out.putString("source",sourceFilter);out.putString("screen",screen);out.putString("id",detailId);out.putInt("visible",visible);out.putInt("scroll",scroll==null?0:scroll.getScrollY());}
- @Override public void onStart(){super.onStart();getContentResolver().registerContentObserver(MemoryStore.URI,true,observer);getContentResolver().registerContentObserver(android.net.Uri.parse("content://org.agentos.notebook"),true,observer);refreshContent();if(!screen.equals("explicit"))refreshSystemModel();main.post(refresh);
+ private void destination(Intent intent){
+  String page=intent.getStringExtra("page");
+  screen="explicit".equals(page)?"explicit":"home";
+  tab="saved".equals(page)?"saved":"settings".equals(page)?"settings":
+          "suggestions".equals(intent.getStringExtra("tab"))?"suggestions":"memory";
+ }
+ @Override protected void onNewIntent(Intent intent){
+  super.onNewIntent(intent);
+  if(editing || (!intent.hasExtra("page") && !intent.hasExtra("tab")))return;
+  setIntent(intent);
+  destination(intent);
+  showShared=null;
+  visible=explicitLimit=20;
+  query=category=sourceFilter=detailId="";
+  hideKeyboard();
+  render();
+ }
+ @Override public void onSaveInstanceState(Bundle out){super.onSaveInstanceState(out);if(showShared!=null)out.putBoolean("showShared",showShared);out.putString("tab",tab);out.putString("query",query);out.putString("category",category);out.putString("source",sourceFilter);out.putString("screen",screen);out.putString("id",detailId);out.putInt("visible",visible);out.putInt("scroll",scroll==null?0:scroll.getScrollY());}
+ @Override public void onStart(){super.onStart();getContentResolver().registerContentObserver(MemoryStore.URI,true,observer);getContentResolver().registerContentObserver(android.net.Uri.parse("content://org.agentos.notebook"),true,observer);refreshContent();if(!screen.equals("explicit") && !tab.equals("saved"))refreshSystemModel();main.post(refresh);
   if(store.feedOn()&&FeedCards.available(this)){Context app=getApplicationContext();ProactiveNotice.FEED.execute(()->ProactiveNotice.readBack(app,store,store.now()));}}   // Read back Home reactions; store changes notify the UI to refresh.
  @Override public void onStop(){main.removeCallbacks(refresh);getContentResolver().unregisterContentObserver(observer);super.onStop();}
  @Override public void onDestroy(){io.shutdownNow();super.onDestroy();}
@@ -158,7 +174,18 @@ public final class MemoryActivity extends Activity {
   }
   if(!filtered){
    LinearLayout entry=card(list);
-   settingRow(entry,s(R.string.explicit_title),s(R.string.explicit_entry),()->{screen="explicit";render();});
+   var totals=store.explicit.totals();
+   boolean hasPersonal=totals.shared()+totals.privateCount()>0;
+   settingRow(entry,s(R.string.explicit_title),hasPersonal?s(R.string.personal_totals,totals.shared(),totals.privateCount()):
+           s(R.string.explicit_entry),()->{screen="explicit";render();});
+   if(hasPersonal){
+    // Private text stays inside the editor and deliberate searches.
+    JSONArray recent=store.explicit.list(false,"",Recall.Scope.AUTO,2,0,true);
+    if(recent.length()>0)add(list,label(s(R.string.personal_recent)),4,10);
+    for(int i=0;i<recent.length();i++)memoryPanel(list,recent.getJSONObject(i));
+    if(total==0)return;
+    add(list,label(s(R.string.capture_recent)),4,10);
+   }
   }
   if(filtered&&(query.isBlank()||!category.isEmpty()||!sourceFilter.isEmpty())){resultCount=ui.text(s(R.string.results_count,query.isBlank()?s(R.string.filtered_results):s(R.string.search_results),total),12,MUTED);add(list,resultCount,0,16);}
   if(total==0){empty(list,"search",filtered?s(R.string.no_results):s(R.string.start_browsing),filtered?s(R.string.search_help):s(R.string.capture_help),filtered?s(R.string.clear_filters):s(R.string.setup_capture),()->{if(filtered){query="";category="";sourceFilter="";visible=20;}else tab="settings";render();});return;}
@@ -177,8 +204,24 @@ public final class MemoryActivity extends Activity {
  void empty(LinearLayout parent,String icon,String title,String description,String action,Runnable click){
   LinearLayout area=ui.col();area.setGravity(Gravity.CENTER);area.setPadding(dp(22),dp(44),dp(22),dp(30));FrameLayout circle=new FrameLayout(this);circle.setBackground(ui.shape(SOFT,25,0));circle.addView(ui.icon(icon,ORANGE,24),new FrameLayout.LayoutParams(dp(26),dp(26),Gravity.CENTER));area.addView(circle,new LinearLayout.LayoutParams(dp(64),dp(64)));TextView heading=ui.bold(title,20,INK);heading.setGravity(Gravity.CENTER);add(area,heading,22,10);TextView desc=ui.text(description,14,MUTED);desc.setGravity(Gravity.CENTER);add(area,desc,0,22);if(action!=null)area.addView(ui.action(action,false,click));parent.addView(area);
  }
+ String memorySource(JSONObject item){
+    return s(switch(item.optString("source")){
+        case "agent"->R.string.agent_source;
+        case "agent-note"->R.string.agent_excerpt;
+        case "note"->R.string.excerpt_source;
+        case "manual"->R.string.explicit_manual;
+        default->R.string.explicit_chat;
+    });
+ }
+
  void explicitPage() throws Exception {
-    JSONArray items = store.explicitPage(explicitLimit+1);
+    JSONArray items;
+    ExplicitMemory.Totals totals;
+    synchronized(store){
+        store.prune();
+        items=store.explicit.list(true,"",Recall.Scope.AUTO,explicitLimit+1,0,false,showShared);
+        totals=store.explicit.totals();
+    }
     add(body,ui.text(s(R.string.explicit_intro),14,MUTED),2,14);
     add(body,ui.action(s(R.string.explicit_add),true,()->explicitEditor(null)),0,16);
     if(store.explicit.shared()){
@@ -188,20 +231,49 @@ public final class MemoryActivity extends Activity {
                 .setPositiveButton(s(R.string.explicit_stop),(d,w)->async(
                         ()->store.explicitAction("explicitRevokeAll",new JSONObject(),true),r->render())).show()),0,16);
     }
-    if(items.length()==0)add(body,ui.text(s(R.string.explicit_empty),15,MUTED),16,0);
-    for(int i=0;i<Math.min(items.length(),explicitLimit);i++){
-        JSONObject item=items.getJSONObject(i);
-        boolean allowed=item.getBoolean("allowUse");
-        LinearLayout panel=card(body);
-        String source=s(switch(item.getString("source")){case "agent"->R.string.agent_source;case "manual"->R.string.explicit_manual;default->R.string.explicit_chat;});
-        add(panel,ui.text(s(R.string.explicit_meta,source,time(item.getLong("updatedAt")),
-                item.getInt("revision")),12,MUTED),0,10);
-        add(panel,ui.bold(item.getString("body"),17,INK),0,10);
+    int count=totals.shared()+totals.privateCount();
+    if(count>0 || showShared!=null){
+        LinearLayout groups=ui.row();
+        Boolean[] groupsByGrant={null,true,false};
+        int[] labels={R.string.personal_all,R.string.personal_shared,R.string.personal_private};
+        int[] sizes={count,totals.shared(),totals.privateCount()};
+        for(int i=0;i<3;i++){
+            Boolean filter=groupsByGrant[i];
+            var chip=ui.pill(s(labels[i])+"  "+sizes[i],java.util.Objects.equals(filter,showShared));
+            chip.setOnClickListener(v->{showShared=filter;explicitLimit=20;render();});
+            groups.addView(chip);
+        }
+        HorizontalScrollView filters=new HorizontalScrollView(this);
+        filters.setHorizontalScrollBarEnabled(false);
+        filters.addView(groups);
+        add(body,filters,0,14);
+    }
+    if(items.length()==0)add(body,ui.text(s(showShared==null?R.string.explicit_empty:R.string.personal_none),15,MUTED),16,0);
+    for(int i=0;i<Math.min(items.length(),explicitLimit);i++)memoryPanel(body,items.getJSONObject(i));
+    if(items.length()>explicitLimit)add(body,ui.action(s(R.string.explicit_more),false,()->{
+        explicitLimit+=20;render();
+    }),8,0);
+ }
+
+ void memoryPanel(LinearLayout parent,JSONObject item){
+        boolean allowed=item.optBoolean("allowUse");
+        LinearLayout panel=card(parent);
+        String source=memorySource(item);
+        add(panel,ui.text(s(R.string.explicit_meta,source,time(item.optLong("updatedAt")),
+                item.optInt("revision")),12,MUTED),0,10);
+        add(panel,ui.bold(item.optString("body"),17,INK),0,10);
         JSONObject plan=item.optJSONObject("schedule");
-        if(plan!=null)add(panel,ui.text(s(R.string.plan_time,plan.getString("start").replace('T',' '),
-                plan.getString("end").replace('T',' '),plan.getString("zone")),13,MUTED),0,10);
-        add(panel,ui.text(s(allowed?R.string.explicit_shared:R.string.explicit_private),13,
-                allowed?GREEN:MUTED),0,12);
+        if(plan!=null)add(panel,ui.text(s(R.string.plan_time,plan.optString("start").replace('T',' '),
+                plan.optString("end").replace('T',' '),plan.optString("zone")),13,MUTED),0,10);
+        LinearLayout status=ui.row();
+        status.addView(ui.text(s(allowed?R.string.explicit_shared:R.string.explicit_private),13,
+                allowed?GREEN:MUTED),new LinearLayout.LayoutParams(0,-2,1));
+        if(item.has("noteId")){
+            TextView open=ui.pill(s(R.string.excerpt_open),false);
+            open.setOnClickListener(v->library.open(item.optString("noteId")));
+            status.addView(open);
+        }
+        add(panel,status,0,10);
         rule(panel);
         LinearLayout actions=ui.row();
         for(String action:List.of("edit","use","forget")){
@@ -223,19 +295,14 @@ public final class MemoryActivity extends Activity {
                         .setMessage(item.optString("body")+"\n\n"+s(explanation))
                         .setNegativeButton(s(R.string.cancel),null)
                         .setPositiveButton(label,(d,w)->async(()->store.explicitAction("explicitManage",
-                                new JSONObject().put("action",action).put("id",item.getString("id"))
-                                        .put("revision",item.getInt("revision")).put("allowUse",!allowed),true),
+                                new JSONObject().put("action",action).put("id",item.optString("id"))
+                                        .put("revision",item.optInt("revision")).put("allowUse",!allowed),true),
                                 r->render())).show();
             });
             actions.addView(button,new LinearLayout.LayoutParams(0,-2,1));
         }
         add(panel,actions,4,0);
     }
-    if(items.length()>explicitLimit)add(body,ui.action(s(R.string.explicit_more),false,()->{
-        explicitLimit+=20;render();
-    }),8,0);
- }
-
  void explicitEditor(JSONObject item){
     boolean create=item==null;
     String operation=UUID.randomUUID().toString();
@@ -248,6 +315,7 @@ public final class MemoryActivity extends Activity {
     field.setGravity(Gravity.TOP);
     field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(ExplicitMemory.MAX_TEXT)});
     if(!create)field.setText(item.optString("body"));
+    if(!create && item.has("noteId"))add(content,ui.text(s(R.string.excerpt_edit),13,MUTED),0,8);
     add(content,field,0,10);
     CheckBox grant=new CheckBox(this);
     grant.setText(s(R.string.explicit_allow));

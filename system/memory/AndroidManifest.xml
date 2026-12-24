@@ -34,7 +34,7 @@
         </intent>
         <package android:name="org.agentos.agent"/><provider android:authorities="org.agentos.assistant.memory-gateway;org.agentos.assistant.event-sources;org.agentos.assistant.permissions;org.agentos.ai;org.agentos.agent.home-feed"/><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent></queries>
  <application android:label="@string/app_name" android:localeConfig="@xml/locales_config" android:icon="@drawable/taku_brand_mark" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:largeHeap="true" android:usesCleartextTraffic="false">
-  <activity android:name=".MemoryActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
+  <activity android:name=".MemoryActivity" android:launchMode="singleTop" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
   <!-- Home opens a new task. Back must return there even when Memory Settings is already open. -->
   <activity android:name=".ConflictActivity" android:exported="true" android:permission="org.agentos.memory.READ_INVITATION_FEED" android:taskAffinity=""
     android:excludeFromRecents="true" android:windowSoftInputMode="adjustResize">

@@ -91,6 +91,7 @@ M=content://org.agentos.memory.open-access
 taku_call "$M" librarySearch '{"query":"Kyoto","limit":5}'
 taku_call "$M" libraryWrite '{"action":"create","kind":"note","title":"Kyoto walk","summary":"Along the river"}'
 taku_call "$M" libraryWrite '{"action":"edit","kind":"note","id":"NOTE_ID","revision":1,"title":"Kyoto walk","summary":"Start at 8 am"}'
+taku_call "$M" libraryWrite '{"action":"create","kind":"memory","operationId":"trip-6","noteId":"NOTE_ID","noteRevision":2,"text":"Start at 8 am"}'
 taku_call "$M" libraryWrite '{"action":"create","kind":"memory","operationId":"trip-7","text":"Kyoto trip planning is in progress."}'
 taku_call "$M" libraryWrite '{"action":"edit","kind":"memory","id":"m-ID","revision":1,"text":"Kyoto trip planning is complete."}'
 taku_call "$M" libraryWrite '{"action":"delete","kind":"memory","id":"m-ID","revision":2}'
@@ -101,6 +102,10 @@ am start -n org.agentos.memory/.MemoryActivity --es page saved
 Invalid kinds, unavailable entries, invalid web links and mismatched revisions fail without creating a replacement. The open-access provider returns `ok:false` and a message. Ordinary applications cannot use the combined methods. Read and mutate screenshot and list records through the original Notebook operations below. Memory retention applies only to memory records.
 
 Read the current revision from `librarySearch` before editing or deleting either kind. On `NOTE_CHANGED`, read the latest note and reconcile the edits. The original Notebook `updateNote` method also requires `id`, `revision` and `title`. Missing `summary` and `sourceUrl` preserve their old values. Supply an empty string to clear one. Only eligible entries in `memories` can be cited as personal memories from this search.
+
+For a linked excerpt, use a current text note from `saved` and pass its ID and revision as `noteId` and `noteRevision`. Use up to 500 UTF-16 units from one continuous passage of its title or body. Line breaks and tabs are folded to spaces. `NOTE_CHANGED`, `NOT_A_TEXT_NOTE` or `NOTE_EXCERPT_REQUIRED` means the requested evidence is unavailable. Do not turn it into an independent assertion to bypass the error.
+
+The user can select an excerpt from Saved and decide whether to share it. Agent-created excerpts are shared under normal write permissions. `source=note` and `source=agent-note` identify reference material. Avoid quoting either as a user message. Source edits and deletion withdraw the linked memory on the next read. Editing the memory itself saves an independent correction. Forgetting or stopping the use of an excerpt leaves the saved original accessible through the collection tools. Open the user controls with `am start -n org.agentos.memory/.MemoryActivity --es page explicit`.
 
 ### Notebook
 

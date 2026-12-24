@@ -312,6 +312,7 @@ final class MemoryStore extends SQLiteOpenHelper {
   if(pruning)return;pruning=true;try{pruneOnce();}finally{pruning=false;}
  }
  void pruneOnce(){
+  explicit.reconcileNotes();
   SQLiteDatabase d=getWritableDatabase();d.delete("forgotten","until_at<?",new String[]{""+System.currentTimeMillis()});
   long until=retentionStartMillis();if(until==Long.MIN_VALUE)return;
   List<String> old=new ArrayList<>();
@@ -632,7 +633,7 @@ final class MemoryStore extends SQLiteOpenHelper {
   * Retention and expired forget marks before a search, at most once a minute: prune takes the store lock and a write
   * transaction, so on every search it queued reads behind ingestion. The 15-minute maintenance job prunes as well.
   */
- void pruneSoon(){long t=System.currentTimeMillis();if(t-lastPrune<60000L)return;lastPrune=t;prune();}
+ void pruneSoon(){long t=System.currentTimeMillis();if(t-lastPrune<60000L){explicit.reconcileNotes();return;}lastPrune=t;prune();}
  synchronized JSONObject evidenceItem(String id)throws Exception{
   try(Cursor c=getReadableDatabase().rawQuery("SELECT rowid,id,source,title,head,body,first_seen,last_seen,revision,category,speaker FROM memories WHERE id=?",new String[]{id})){
    if(!c.moveToFirst())throw new IllegalArgumentException(context.getString(R.string.error_memory_not_found));String title=c.getString(3),full=(c.getString(4).isEmpty()?"":c.getString(4)+"\n")+c.getString(5);

@@ -32,7 +32,7 @@ final class LibraryPage {
         a.startActivity(NotebookLibraryActivity.settingsIntent(a));
     }
 
-    private void open(String id){
+    void open(String id){
         a.hideKeyboard();
         a.startActivity(NotebookLibraryActivity.detailIntent(a,id));
     }
@@ -82,7 +82,7 @@ final class LibraryPage {
                 a.main.post(()->{
                     if(!active(section,request))return;
                     if(data.length()>0 && offset==0)a.add(section,a.label(a.s(R.string.explicit_title)),4,10);
-                    for(int i=0;i<Math.min(limit,data.length());i++)memoryRow(section,data.optJSONObject(i));
+                    for(int i=0;i<Math.min(limit,data.length());i++)a.memoryPanel(section,data.optJSONObject(i));
                     if(data.length()>limit)more(section,R.string.more_explicit,
                             ()->loadMemories(section,request,query,offset+limit));
                 });
@@ -92,20 +92,6 @@ final class LibraryPage {
                 });
             }
         });
-    }
-
-    private void memoryRow(LinearLayout section,JSONObject item){
-        LinearLayout panel=a.card(section);
-        panel.setFocusable(true);
-        panel.setBackground(ui.touch(Color.WHITE,20,LINE));
-        panel.setOnClickListener(v->a.explicitEditor(item));
-        TextView text=ui.bold(item.optString("body"),16,INK);
-        text.setMaxLines(3);
-        text.setEllipsize(TextUtils.TruncateAt.END);
-        panel.addView(text);
-        String state=a.s(item.optBoolean("allowUse")?R.string.explicit_shared:R.string.explicit_private);
-        if("agent".equals(item.optString("source")))state=a.s(R.string.agent_source)+"  ·  "+state;
-        a.add(panel,ui.text(state,12,MUTED),8,0);
     }
 
     private void more(LinearLayout section,int label,Runnable next){
@@ -165,6 +151,60 @@ final class LibraryPage {
             text.setEllipsize(TextUtils.TruncateAt.END);
             a.add(panel,text,8,0);
         }
+        if(note){
+            TextView remember=ui.pill(a.s(R.string.note_remember),false);
+            remember.setOnClickListener(v->excerpt(item));
+            a.add(panel,remember,12,0);
+        }
+    }
+
+    private void excerpt(JSONObject item){
+        String body=item.optString("summary");
+        String original=body.isBlank()?item.optString("title"):body;
+        LinearLayout content=ui.col();
+        content.setPadding(ui.dp(20),0,ui.dp(20),ui.dp(8));
+        a.add(content,ui.bold(a.s(R.string.excerpt_from,item.optString("title")),15,INK),6,8);
+        a.add(content,ui.text(a.s(R.string.excerpt_help),14,MUTED),0,8);
+        EditText text=field(content,R.string.note_body,4000,original,InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        text.setMaxLines(7);
+        CheckBox grant=new CheckBox(a);
+        grant.setText(R.string.explicit_allow);
+        a.add(content,grant,6,2);
+        a.add(content,ui.text(a.s(R.string.excerpt_access),13,MUTED),4,0);
+        String operation=java.util.UUID.randomUUID().toString();
+        ScrollView scroll=new ScrollView(a);
+        scroll.addView(content);
+        AlertDialog dialog=new AlertDialog.Builder(a).setTitle(R.string.note_remember)
+                .setView(scroll).setNegativeButton(R.string.cancel,null).setPositiveButton(R.string.save,null).create();
+        dialog.setOnShowListener(event->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button->{
+            String quote=PersonalLibrary.normalized(text.getText().toString());
+            if(quote.isEmpty() || (!PersonalLibrary.normalized(original).contains(quote) && !PersonalLibrary.normalized(item.optString("title")).contains(quote))){
+                text.setError(a.s(R.string.excerpt_invalid));return;
+            }
+            if(quote.length()>ExplicitMemory.MAX_TEXT){text.setError(a.s(R.string.excerpt_length));return;}
+            boolean allow=grant.isChecked();
+            button.setEnabled(false);
+            a.io.execute(()->{
+                try{
+                    JSONObject request=new JSONObject().put("noteId",item.getString("id"))
+                            .put("noteRevision",item.getInt("revision")).put("operationId",operation)
+                            .put("text",quote).put("allowUse",allow);
+                    new PersonalLibrary(a.store).excerpt(request,true);
+                    a.main.post(()->{
+                        if(a.isDestroyed())return;
+                        dialog.dismiss();
+                        a.message(a.s(allow?R.string.explicit_saved_shared:R.string.explicit_saved_private));
+                    });
+                }catch(Exception error){
+                    a.main.post(()->{
+                        if(!dialog.isShowing())return;
+                        button.setEnabled(true);
+                        text.setError("NOTE_CHANGED".equals(error.getMessage())?a.s(R.string.note_changed):error.getMessage());
+                    });
+                }
+            });
+        }));
+        dialog.show();
     }
 
     private EditText field(LinearLayout content,int label,int length,String value,int type){
