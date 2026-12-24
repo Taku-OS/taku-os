@@ -178,17 +178,31 @@ phony {
         "taku-acp-opencode-launcher",
         "taku-acp-opencode-notices",
         "TakuAcpHost",
-        "libtaku_acp_compat",
-        "taku-acp-run",
-        "taku-acp-verify-tree",
         "taku-acp-tree-pin",
-        "taku-acp-exec-path",
     ],
+}
+
+filegroup {
+    name: "taku-runtime-updates",
+    srcs: ["updates/*.kt"],
+}
+
+prebuilt_etc {
+    name: "taku-runtime-channel",
+    src: "runtime-channel.json",
+    filename_from_src: true,
+    sub_dir: "taku-acp",
+    system_ext_specific: true,
 }
 
 phony {
     name: "taku-acp-common",
     required: [
+        "taku-acp-run",
+        "taku-acp-verify-tree",
+        "taku-acp-exec-path",
+        "libtaku_acp_compat",
+        "taku-runtime-channel",
         "taku-acp-loader",
         "taku-acp-libgcc",
         "taku-acp-libstdcxx",
@@ -208,7 +222,7 @@ phony {
 android_app {
     name: "TakuAcpHost",
     manifest: "host/AndroidManifest.xml",
-    srcs: ["host/*.kt"],
+    srcs: ["host/*.kt", ":taku-runtime-updates"],
     sdk_version: "current",
     static_kotlin_stdlib: true,
     privileged: true,

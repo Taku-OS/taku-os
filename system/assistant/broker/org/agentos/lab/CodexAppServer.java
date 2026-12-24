@@ -36,6 +36,7 @@ public final class CodexAppServer implements AutoCloseable {
     private final Map<String, JSONObject> freshThreads = new HashMap<>();
     private static final class MissingThread extends IOException {}
     private volatile boolean closed;
+    private final String managedSlot;
     private final boolean magpie;
     private final String workerRelayId;
     private final Map<String, String> threadModels = new HashMap<>();
@@ -241,6 +242,8 @@ public final class CodexAppServer implements AutoCloseable {
         magpie = ModelConnection.local();
         ProcessBuilder builder = new ProcessBuilder(ModelConnection.command())
                 .redirectError(new File("/dev/null"));
+        managedSlot = RuntimeManager.runtimeSlot("codex");
+        RuntimeManager.bindUpdate("codex", builder);
         builder.environment().remove("TAKU_MAGPIE_KEY");
         String relayId = null;
         if (magpie) {
@@ -253,6 +256,7 @@ public final class CodexAppServer implements AutoCloseable {
         try {
             process = builder.start();
         } catch (Exception unavailable) {
+            RuntimeManager.bootFailed("codex", managedSlot);
             if (relayId != null) MagpieWorkerRelay.revokeShared(relayId);
             throw unavailable;
         }
@@ -669,7 +673,8 @@ public final class CodexAppServer implements AutoCloseable {
     }
 
     void initialize() throws Exception {
-        call(
+        try {
+            JSONObject hello = call(
                 "initialize",
                 new JSONObject()
                         .put(
@@ -679,7 +684,18 @@ public final class CodexAppServer implements AutoCloseable {
                                         .put("title", "Taku Android")
                                         .put("version", "0.1.0"))
                         .put("capabilities", new JSONObject().put("experimentalApi", true)));
-        send(new JSONObject().put("method", "initialized"));
+            if (managedSlot != null && !hello.has("userAgent")) throw new IOException("RUNTIME_UPDATE_HEALTH");
+            send(new JSONObject().put("method", "initialized"));
+        } catch (Exception error) {
+            // A provider's JSON-RPC business error is not a failed binary or protocol.
+            String reason = String.valueOf(error.getMessage());
+            if (!process.isAlive() || reason.equals("RUNTIME_UPDATE_HEALTH")
+                    || reason.equals("Assistant connection timed out: initialize")
+                    || reason.startsWith("Assistant connection failed: initialize（-3260"))
+                RuntimeManager.bootFailed("codex", managedSlot);
+            throw error;
+        }
+        RuntimeManager.watchExit("codex", managedSlot, process, () -> closed);
         // Complete the migration before any native session can load MCP tools. A conflicting
         // user edit causes a fresh attempt on the next app-server start.
         BuiltinMcpConfig.retireLegacyOffer(new File("/data/local/agentos/home/.codex"), this::call);
@@ -787,6 +803,17 @@ public final class CodexAppServer implements AutoCloseable {
     private static TurnFailure turnFailure;
 
     static CodexAppServer shared() throws Exception {
+        String before = RuntimeManager.runtimeSlot("codex");
+        try {
+            return startIfNeeded();
+        } catch (Exception error) {
+            // Restart before submitting any work, and only if this attempt rolled back.
+            if (before != null && !before.equals(RuntimeManager.runtimeSlot("codex"))) return startIfNeeded();
+            throw error;
+        }
+    }
+
+    private static CodexAppServer startIfNeeded() throws Exception {
         if (shared == null) {
             AgentViews.runtimeClosed();
             File diagnostics = new File(TaskBroker.ROOT, "agent-view");
@@ -820,6 +847,8 @@ public final class CodexAppServer implements AutoCloseable {
                                     JSONObject ended = params.getJSONObject("turn");
                                     if (activeTurn.equals(ended.getString("id"))) {
                                         completion = ended.getString("status");
+                                        if ("completed".equals(completion) && shared != null && shared.managedSlot != null)
+                                            RuntimeManager.stable("codex", shared.managedSlot);
                                         turnFailure = "failed".equals(completion) ? TurnFailure.from(ended.optJSONObject("error")) : null;
                                     }
                                 }
@@ -1125,7 +1154,7 @@ public final class CodexAppServer implements AutoCloseable {
                             .put("taskId", request.getString("id"))
                             .put("threadId", activeThread)
                             .put("turnId", activeTurn)
-                            .put("runtime", "codex-0.161.0")
+                            .put("runtime", "codex-" + RuntimeManager.codexVersion())
                             .put("model", result.getString("model"))
                             .put("turnStarted", true)
                             .put("harnessAuditComplete", !HarnessContext.auditIncomplete)

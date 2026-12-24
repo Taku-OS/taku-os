@@ -28,6 +28,7 @@ class MultiRuntimeContractTest(unittest.TestCase):
         bridge = (ROOT / "system/assistant/src/org/agentos/assistant/RuntimeUiBridge.kt").read_text(encoding="utf-8")
         reads = ("list", "read", "account/read")
         trusted = ("configure", "select", "remove", "install", "install/cancel", "uninstall",
+                   "update/check", "update", "update/auto",
                    "account/save", "account/clear", "account/login", "account/cancel", "account/auth")
         for action in (*reads, *trusted, "test"):
             self.assertIn(f'"runtime/{action}"', proto)
@@ -72,6 +73,9 @@ class MultiRuntimeContractTest(unittest.TestCase):
         # Agent picks the runtime and its model service; Account signs each one in; Developer edits bridges.
         self.assertIn("'runtime/select'", agent)
         self.assertIn("'runtime/account/save'", model)
+        for action in ("runtime/update/check", "runtime/update", "runtime/update/auto"):
+            self.assertIn(f"'{action}'", agent)
+            self.assertIn(f" {action} ", skill)
         self.assertIn("runtimeEntry(", agent)
         for action in ("runtime/install", "runtime/install/cancel", "runtime/uninstall", "runtime/read"):
             self.assertIn(f"'{action}'", runtime)

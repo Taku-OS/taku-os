@@ -108,7 +108,8 @@ class ArtifactBoundary(unittest.TestCase):
             for name in ('bin/claude', 'bin/claude-acp', 'bin/dsh', 'bin/dsh-acp', 'bin/taku-claude',
                          'bin/taku-node', 'bin/ld-musl', 'bin/taku-prepare-acp', 'etc/taku-acp/modules.tar.gz',
                          'etc/taku-acp/modules.sha256', 'etc/taku-acp/lib/libgcc_s.so.1',
-                         'etc/taku-acp/lib/libstdc++.so.6'):
+                         'etc/taku-acp/lib/libstdc++.so.6','lib64/libtaku_acp_compat.so','bin/taku-acp-run',
+                         'bin/taku-acp-verify-tree','etc/taku-acp/exec-path.cjs','etc/taku-acp/runtime-channel.json'):
                 if omit == 'preinstalled-acp' and name in ('bin/taku-node', 'bin/taku-claude', 'etc/taku-acp/modules.tar.gz'):
                     continue
                 z.writestr('SYSTEM_EXT/'+name, b'2'*64 if name == 'etc/taku-acp/modules.sha256' else b'contract fixture only')

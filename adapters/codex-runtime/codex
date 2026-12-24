@@ -1,7 +1,9 @@
 #!/system/bin/sh
-export HOME=/data/local/agentos/home
-export CODEX_HOME=/data/local/agentos/home/.codex
-export TMPDIR=/data/local/agentos/tmp
+if [ "${TAKU_RUNTIME_PROBE:-}" != 1 ] || [ -z "${TAKU_RUNTIME_SLOT:-}" ]; then
+  export HOME=/data/local/agentos/home
+  export CODEX_HOME=/data/local/agentos/home/.codex
+  export TMPDIR=/data/local/agentos/tmp
+fi
 export SSL_CERT_FILE=/system_ext/etc/codex/cacert.pem
 export CODEX_CA_CERTIFICATE=/system_ext/etc/codex/cacert.pem
 export SHELL=/system/bin/sh
@@ -26,6 +28,14 @@ if [ -r /data/local/agentos/network-proxy ]; then
   fi
 fi
 mkdir -p "$CODEX_HOME" "$TMPDIR"
+if [ -n "${TAKU_RUNTIME_SLOT:-}" ]; then
+  case "$TAKU_RUNTIME_SLOT" in *[!a-f0-9]*) exit 126 ;; esac
+  [ "${#TAKU_RUNTIME_SLOT}" -eq 64 ] || exit 126
+  slot="$agentos/runtime-updates/codex/$TAKU_RUNTIME_SLOT"
+  [ ! -L "$slot" ] && [ ! -L "$slot/codex-aarch64-unknown-linux-musl" ] || exit 126
+  unset TAKU_RUNTIME_SLOT TAKU_RUNTIME_PROBE
+  exec "$slot/codex-aarch64-unknown-linux-musl" "$@"
+fi
 if [ -x /system_ext/bin/codex-aarch64-unknown-linux-musl ]; then
   exec /system_ext/bin/codex-aarch64-unknown-linux-musl "$@"
 fi

@@ -35,6 +35,7 @@ object MultiRuntimeHostTest {
         testHostedModelRoutes()
         testAcpTaskOwnership()
         testRuntimeDownloads()
+        RuntimeUpdatesTest.run()
         testPromptAndRegistry()
         testMcpBridgeAuthAndTools()
         testMcpBridgeAndMagpieRelayShareBroker()

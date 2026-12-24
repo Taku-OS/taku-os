@@ -15,6 +15,8 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
+import org.taku.acphost.Release
+import org.taku.acphost.updateError
 
 /** The on-demand host is a separate, non-platform-signed ROM app. Pin its identity
  * before passing any account environment. Hold an AMS reference for each child. */
@@ -22,7 +24,7 @@ internal object RuntimeHostClient {
     private const val AUTHORITY = "org.taku.acphost"
     val enabled = File("/system_ext/etc/taku-acp/downloads.txt").isFile
     fun manages(profile: RuntimeProfile) = enabled && profile.builtIn &&
-        profile.id in setOf("claude", "dsh", RuntimeRegistry.HOSTED_OPENCODE_ID) && profile.transport == RuntimeProfile.TRANSPORT_ACP_STDIO &&
+        org.taku.acphost.runtimeLayouts[profile.id]?.acp == true && profile.transport == RuntimeProfile.TRANSPORT_ACP_STDIO &&
         profile.command == "/system_ext/bin/${profile.id}-acp"
 
     private class Host : AutoCloseable {
@@ -90,11 +92,40 @@ internal object RuntimeHostClient {
         }
     }
 
+    fun stage(release: Release, keep: Set<String>, progress: (Long) -> Unit) {
+        Host().use { host ->
+            host.request(release.id, "stage", Bundle().apply {
+                putString("catalog", release.envelope)
+                putStringArrayList("retain", ArrayList(keep))
+            })
+            var bytes = -1L
+            var lastProgress = System.nanoTime()
+            while (true) {
+                Thread.sleep(500)
+                val state = host.request(release.id, "progress")
+                if (state.getString("slot") != release.slot) updateError("DOWNLOAD_FAILED")
+                if (bytes != state.getLong("bytes")) {
+                    lastProgress = System.nanoTime()
+                    bytes = state.getLong("bytes")
+                    progress(bytes)
+                } else if (System.nanoTime() - lastProgress > java.util.concurrent.TimeUnit.MINUTES.toNanos(8)) {
+                    updateError("DOWNLOAD_FAILED")
+                }
+                when (val result = state.getString("result")) {
+                    "ready" -> return
+                    "busy" -> continue
+                    else -> throw IOException(result)
+                }
+            }
+        }
+    }
+
     fun start(id: String, method: String, env: Map<String, String> = emptyMap()): java.lang.Process {
         val host = Host()
         try {
             val args = Bundle().apply {
                 putBinder("owner", host.token)
+                RuntimeManager.updates.active(id)?.let { putString("catalog", it.envelope) }
                 for ((key, value) in env) {
                     if ((id == "opencode" && key in setOf("TAKU_OC_ROUTE", "TAKU_OC_CREDENTIAL")) ||
                         key.startsWith("OPENAI_") || key.startsWith("ANTHROPIC_") || key.startsWith("DEEPSEEK_"))
@@ -154,7 +185,7 @@ internal object RuntimeHostClient {
         override fun getOutputStream() = stdin
         override fun getErrorStream() = java.io.ByteArrayInputStream(ByteArray(0))
         override fun exitValue(): Int {
-            val value = runCatching { rpc(4) { it.readInt() } }.getOrDefault(1)
+            val value = runCatching { rpc(4) { it.readInt() } }.getOrDefault(255)
             if (value < 0) throw IllegalThreadStateException()
             host.close()
             return value

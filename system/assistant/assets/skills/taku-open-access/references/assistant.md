@@ -222,6 +222,9 @@ taku_call "$D" requests/submit '{"threadId":"THREAD_UUID","key":"REQUEST_UUID","
 taku_call "$D" requests/cancel '{"threadId":"THREAD_UUID","key":"REQUEST_UUID"}'
 taku_call "$D" runtime/list
 taku_call "$D" runtime/read '{"id":"codex"}'
+taku_call "$D" runtime/update/check '{}'
+taku_call "$D" runtime/update '{"id":"codex"}'
+taku_call "$D" runtime/update/auto '{"enabled":false}'
 taku_call "$D" runtime/install '{"id":"dsh"}'
 taku_call "$D" runtime/read '{"id":"dsh"}'
 taku_call "$D" runtime/install/cancel '{"id":"dsh"}'
@@ -296,6 +299,44 @@ Poll `runtime/read` for `download.state` (available, checking, downloading, paus
 The selected runtime stays selected while its files are missing or its host does not answer. New tasks then fail with `RUNTIME_NOT_INSTALLED` (install it again) or `RUNTIME_UNAVAILABLE` (retry). They are never sent to Codex instead. Switching to Codex with `runtime/select` is the user's choice.
 
 Errors include `RUNTIME_ACTIVE`, `TASKS_RUNNING`, `RUNTIME_DOWNLOAD_BUSY`, `RUNTIME_DOWNLOAD_UNAVAILABLE`, `RUNTIME_INVALID_MANIFEST`, `RUNTIME_DOWNLOAD_FAILED`, `RUNTIME_STORAGE_ERROR`, `RUNTIME_INTEGRITY_FAILED`, `RUNTIME_COST_CHANGED` and `RUNTIME_ADDRESS_REFUSED`. Check free space or connectivity and retry a failed download. An invalid manifest requires a corrected system image.
+
+#### Runtime updates
+
+Settings → Agent shares these controls with trusted callers (root, system, shell and
+platform-signed components). Ordinary apps get `PERMISSION_DENIED` on update commands,
+even with a `taku.root` grant. Reads follow the usual `runtime/list` and `runtime/read` policy.
+
+- `runtime/list` reports the device's `autoUpdate` preference. On supported images, inspect
+  each installed built-in runtime's `version` and `update` fields here or via `runtime/read`.
+  The current version stays in `version` during transfer. `update.version` identifies the offer.
+- `runtime/update/check` takes `{}` and checks the Taku channel. It never installs an absent runtime.
+  Use `runtime/install` for the first install on images with on-demand downloads.
+- `runtime/update` takes an installed `id` (`codex`, `claude`, `dsh` or hosted `opencode`) and an optional
+  `quote`. An ID alone requests the current offer. When confirming a specific download,
+  show the offered version and `update.totalBytes`, recommend Wi-Fi and include the exact
+  `update.quote` from that offer as `quote` (64 lowercase hexadecimal characters).
+  For example, send `{"id":"codex","quote":"<update.quote>"}` after substituting the value.
+  A changed offer returns `RUNTIME_UPDATE_CHANGED` even if the displayed version and size
+  are identical. Recheck and confirm again. Manual updates work with automatic updates off.
+- `runtime/update/auto` takes only `enabled` (JSON boolean). Enable background updates
+  on request with `{"enabled":true}`. Use `false` to opt out. Missing, extra or mistyped
+  arguments and custom runtime IDs return `INVALID_ARGUMENT`. Never send URLs or credentials.
+
+Poll `update.state` for `idle`, `checking`, `current`, `available`, `queued`, `downloading`,
+`pending`, `updated`, `failed`, `incompatible` or `rolled_back`. Track `downloadedBytes` and
+`totalBytes` inside `update` when present. The last byte can arrive before verification.
+While `pending`, let active tasks and approval requests finish. Check the resulting
+`version` after activation. Model availability also depends on the service and account.
+
+Read `update.error` on failure. Restore connectivity for `RUNTIME_DOWNLOAD_FAILED` or
+`RUNTIME_ADDRESS_REFUSED`, free space for `RUNTIME_STORAGE_ERROR` and wait for other
+transfers on `RUNTIME_UPDATE_BUSY`. Recheck the offer after `RUNTIME_UPDATE_CHANGED`.
+For `RUNTIME_UPDATE_UNAVAILABLE`, check channel support and connectivity before retrying.
+A package that fails `RUNTIME_INTEGRITY_FAILED` or `RUNTIME_UPDATE_SIGNATURE` must pass
+verification before use. Retry from the trusted channel and report persistent failures.
+For `RUNTIME_UPDATE_COMPATIBILITY`, explain the system upgrade in `update.requiredRom`
+when provided. For `RUNTIME_UPDATE_HEALTH` or `RUNTIME_UPDATE_ROLLED_BACK`, read the
+current version and wait for a corrected release. Never retry a quarantined release.
 
 The Settings account page is `/system-ai?section=account`; Codex's ChatGPT sign-in is under Account › Agent runtimes › Codex. `accounts/login` also accepts `type:"chatgpt"` for browser sign-in. Read/refresh/login/cancel return `{connected,phase,kind,plan,code,url}`; phase is disconnected, starting, pending, verifying, connected or failed. While pending, root/system/shell can read the official `url` (only auth.openai.com or chatgpt.com) and one-time device `code`; third-party callers never receive either. Open the URL, enter the code where requested, then poll `accounts/read` until authorization settles. Avoid logging the challenge. Failure codes: `ACCOUNT_LOGIN_FAILED`, `ACCOUNT_CANCEL_FAILED`.
 

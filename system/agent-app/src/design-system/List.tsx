@@ -60,6 +60,8 @@ export type ListRowType = 'nav' | 'info' | 'toggle' | 'select' | 'secret' | 'act
 export interface ListRowProps {
   type?: ListRowType;
   label: string;
+  /** Complete spoken label for the row, including its trailing value when present. */
+  accessibilityLabel?: string;
   /** Supporting text under the label; it wraps and grows the row. */
   note?: string;
   /** Trailing value (nav, info, secret). A secret's value is shown as given; mask it before passing it. */
@@ -84,7 +86,7 @@ export interface ListRowProps {
 
 /** One settings row: label (and note) on the left, the type's trailing content on the right. */
 export function ListRow({type = 'nav', label, note, value, selected = false, onPress, onValueChange, onReveal, revealed = false, disabled = false,
-  status, download, noteTone = 'secondary'}: ListRowProps) {
+  status, download, accessibilityLabel, noteTone = 'secondary'}: ListRowProps) {
   const {colors} = useTakuTheme();
   const caption = <>
     <TakuText variant="body/16-24" color={type === 'destructive' ? 'destructive' : 'primary'}>{label}</TakuText>
@@ -126,9 +128,9 @@ export function ListRow({type = 'nav', label, note, value, selected = false, onP
   })();
   const role = type === 'toggle' ? 'switch' : type === 'select' ? 'radio' : type === 'external' ? 'link' : type === 'info' ? 'text' : 'button';
   return (
-    <Pressable onPress={press ?? undefined} disabled={disabled || !press} accessibilityRole={role}
+    <Pressable onPress={press ?? undefined} disabled={disabled || !press} accessibilityRole={role} accessibilityLabel={accessibilityLabel}
       accessibilityState={{disabled, ...(type === 'toggle' ? {checked: selected} : type === 'select' ? {selected} : {})}}
-      accessibilityValue={value && (type !== 'secret' || revealed) ? {text: value} : undefined}
+      accessibilityValue={!accessibilityLabel && value && (type !== 'secret' || revealed) ? {text: value} : undefined}
       accessibilityHint={type === 'secret' ? (revealed ? 'Hides the value' : 'Shows the value') : undefined}
       style={({pressed}) => ({minHeight: size.listRow.minHeight, paddingVertical: space.standard, flexDirection: 'row',
         alignItems: 'center', gap: space.regular, opacity: disabled ? opacity.disabled : pressed && press ? opacity.pressed : 1})}>
