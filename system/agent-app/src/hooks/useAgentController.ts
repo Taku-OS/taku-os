@@ -12,7 +12,7 @@ import {ComposerDraft, isDraftRevisionConflict, isEmptyDraft, parseComposerSnaps
 import {readCurrent, restoreConversation, retryingRead, type RetryingRead} from './readLifecycle';
 import {sessionReadOptions} from './sessionRead';
 import {emptySessionStream, reduceSessionBatch, retainSessionBlocks, streamCursor, streamSessionRoot, sessionRootForDisplay, reconcileStreamHistory} from '../model/sessionStream';
-import {acceptOptimisticReceipt, beginOptimisticSubmission, reconcileOptimisticSubmission, recoverQueuedSubmission, FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
+import {acceptOptimisticReceipt, beginOptimisticSubmission, reconcileOptimisticSubmission, recordReceiptStartFailure, recoverQueuedSubmission, FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
 import {isMainConversation, NEW_TASK, resolveSingleChatStartup, shouldClaimPrimaryThread, threadOf, type SettleTaskThread} from '../model/singleChat';
 import {NO_PRIMARY_THREAD, PRIMARY_THREAD} from './primaryThread';
 import {appendHomeDrafts} from '../chat/homeDraft';
@@ -412,6 +412,9 @@ export function useAgentController() {
   const restoreDraft = useCallback(async (id: string, slot: ComposerDraft, ticket: number): Promise<boolean | {movedTo: string}> => {
     const isCurrent = () => mounted.current && generation.current === ticket;
     let restored: boolean | {movedTo: string} = false;
+    let acceptedReceipt: Json = {};
+    const withStartFailure = (request: OptimisticSubmission) =>
+      reconcileOptimisticSubmission(recordReceiptStartFailure(request, acceptedReceipt), null);
     setRestoring(true);
     await readCurrent({
       isCurrent,
@@ -435,6 +438,11 @@ export function useAgentController() {
           const pending = JSON.parse(pendingValue) as ComposerSubmission;
           if (pending.threadId !== id) return [draftRead, stored] as const;
           const receipt = await lookupPending(pending);
+          if (isAcceptedReceipt(pending, receipt)) {
+            // Before settling: once the pending record is gone, nothing reads this receipt again.
+            acceptedReceipt = receipt;
+            updateOptimistic(requests => requests.map(request => request.requestId === pending.requestId ? withStartFailure(request) : request));
+          }
           const remove = async () => {
             if (await AsyncStorage.getItem(pendingKey(id)) === stored) await AsyncStorage.removeItem(pendingKey(id));
           };
@@ -466,10 +474,10 @@ export function useAgentController() {
               if (gatewayPending?.requestId === pending.requestId) pending.text = gatewayPending.text;
               setPendingSubmission(pending);
               updateOptimistic(requests => requests.some(request => request.requestId === pending.requestId) ? requests
-                : [...requests, {...beginOptimisticSubmission(asChatSubmission(pending), null), startedAt: pending.startedAt || Date.now(),
+                : [...requests, withStartFailure({...beginOptimisticSubmission(asChatSubmission(pending), null), startedAt: pending.startedAt || Date.now(),
                   baselineBlockIds: pending.baselineBlockIds || [], baselineTurnIds: pending.baselineTurnIds || [],
                   correlationPending: !pending.baselineBlockIds, state: 'failed', errorKey: 'replyFailed',
-                  error: messageRef.current(new AgentGatewayError('Unconfirmed delivery', 'UNKNOWN_DELIVERY'))}]);
+                  error: messageRef.current(new AgentGatewayError('Unconfirmed delivery', 'UNKNOWN_DELIVERY'))})]);
               setError(messageRef.current(new AgentGatewayError('Unconfirmed delivery', 'UNKNOWN_DELIVERY')));
             }
           } catch { setError(messageRef.current(new AgentGatewayError('Unconfirmed delivery', 'UNKNOWN_DELIVERY'))); }

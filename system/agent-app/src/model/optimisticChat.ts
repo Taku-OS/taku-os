@@ -43,11 +43,15 @@ export function beginOptimisticSubmission(
 /** Reasoning counts: a model that is thinking has answered the request, so it never times out as unanswered. */
 export const hasResponse = (block: MessageBlock | undefined) => Boolean(block && (block.text.trim() || block.parts?.some(part => part.card || part.localApp || part.webApp || part.replyState) || block.activity.length || block.attachments.length || block.thinking));
 
-/** The receipt's own record of a task that failed before any turn started (ComposerDelivery.receipt), when its runtime never started. */
-function receiptStartFailure(taskId: string | undefined, receipt: Record<string, unknown>): StartFailure | undefined {
+/**
+ * Records why the runtime of the request's task never started, from the receipt's own copy of that task
+ * (ComposerDelivery.receipt). A receipt without such a failure changes nothing.
+ */
+export function recordReceiptStartFailure(request: OptimisticSubmission, receipt: Record<string, unknown>): OptimisticSubmission {
+  const taskId = typeof receipt.taskId === 'string' && receipt.taskId ? receipt.taskId : request.taskId;
   const {messageCode, message} = (receipt.taskFailure ?? {}) as Record<string, unknown>;
   return taskId && typeof messageCode === 'string' && isRuntimeStartFailure(messageCode)
-    ? {taskId, messageCode, message: typeof message === 'string' ? message : ''} : undefined;
+    ? {...request, taskId, startFailure: {taskId, messageCode, message: typeof message === 'string' ? message : ''}} : request;
 }
 
 /** A rejected steer may have been published as a new, independently identified task. */
@@ -57,9 +61,7 @@ export function acceptOptimisticReceipt(request: OptimisticSubmission, receipt: 
     && !Array.isArray(result) && (result as Record<string, unknown>).queuedAfterTurn === true
     && typeof receipt.taskId === 'string' && /^[0-9]+$/.test(receipt.taskId);
   const taskId = typeof receipt.taskId === 'string' && receipt.taskId ? receipt.taskId : request.taskId;
-  const startFailure = receiptStartFailure(taskId, receipt) ?? request.startFailure;
-  return {...request, state: ['settled', 'stopped'].includes(request.state) ? request.state : 'accepted', taskId,
-    ...(startFailure ? {startFailure} : {}),
+  return {...recordReceiptStartFailure(request, receipt), state: ['settled', 'stopped'].includes(request.state) ? request.state : 'accepted', taskId,
     ...(fallback ? {action: 'sendMessage' as const, expectedTurnId: undefined} : {}), error: undefined, errorCode: undefined, errorKey: undefined};
 }
 

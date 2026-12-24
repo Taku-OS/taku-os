@@ -638,8 +638,16 @@ test('retrying the receipt of a start failure whose card was closed does not hol
   assert.equal(host.result.error, '');
 });
 
-for (const [name, second] of [['edited', 'Check the screen again'], ['unchanged', 'Check the screen']]) {
-  test(`a restart between closing a start failure and settling its receipt does not hold back the ${name} message or the next one`, async t => {
+const settlements = {
+  'a retry': async host => { host.result.onRetrySubmission(); await flush(host); },
+  'a refresh': async host => { host.result.onRefresh(); await flush(host); },
+  'reopening the chat': async host => {
+    host.result.onSelectThread('thread-b'); await flush(host);
+    host.result.onSelectThread('thread-a'); await flush(host);
+  },
+};
+for (const [settlement, settle] of Object.entries(settlements)) for (const [name, second] of [['edited', 'Check the screen again'], ['unchanged', 'Check the screen']]) {
+  test(`a start failure closed before a restart and settled by ${settlement} does not claim or hold back the ${name} message or the next one`, async t => {
     reset(t); runtime.target = null;
     const gateway = runtime.callAgent;
     const taskFailure = {messageCode: 'RUNTIME_NOT_INSTALLED', message: 'Not installed.'};
@@ -665,17 +673,20 @@ for (const [name, second] of [['edited', 'Check the screen again'], ['unchanged'
     assert.equal(host.result.session.taskFailure, null);
     assert.equal(host.result.pendingSubmission.requestId, runtime.calls[0].requestId);
     const outcome = () => host.result.optimisticSubmissions.map(row => [row.state, row.nonDeliverable, row.errorCode]);
-    host.result.onRetrySubmission(); await flush(host);
+    assert.deepEqual(outcome(), [['failed', true, 'RUNTIME_NOT_INSTALLED']], 'the receipt already names the failure');
+    await settle(host);
     assert.ok(host.result.pendingSubmission, 'the settlement still fails');
     assert.deepEqual(outcome(), [['failed', true, 'RUNTIME_NOT_INSTALLED']]);
     settleFails = false;
-    host.result.onRetrySubmission(); await flush(host);
+    await settle(host);
     assert.equal(host.result.pendingSubmission, null);
     assert.deepEqual(outcome(), [['failed', true, 'RUNTIME_NOT_INSTALLED']]);
     await send(host, second);
     await send(host, 'And the next one');
     assert.deepEqual(runtime.calls.map(call => call.text), ['Check the screen', second, 'And the next one']);
-    assert.deepEqual(outcome()[0], ['failed', true, 'RUNTIME_NOT_INSTALLED']);
+    assert.deepEqual(outcome(), [['failed', true, 'RUNTIME_NOT_INSTALLED'], ['settled', undefined, undefined], ['settled', undefined, undefined]]);
+    assert.deepEqual(host.result.optimisticSubmissions.map(row => row.userBlockId?.split('/').at(-1)),
+      [undefined, ...runtime.calls.slice(1).map(call => `user-${call.requestId}`)]);
     assert.equal(host.result.error, '');
   });
 }
