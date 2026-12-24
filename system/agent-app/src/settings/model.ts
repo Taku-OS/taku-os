@@ -119,7 +119,6 @@ export type RuntimeAccount = {
   authKind?: string;
   configured?: boolean;
   magpieModel?: string;
-  magpieOnly?: boolean;
   openCode?: boolean;
   directModel?: string;
   goModel?: string;
@@ -276,7 +275,7 @@ const signingInPhases = ['starting', 'pending', 'verifying'];
 
 /** The bundled adapter accepts automatic routing and a restricted model ID alphabet. */
 export function runtimeMagpieModels(account: RuntimeAccount, models: SystemAiModel[], t: SettingsText) {
-  if (!account.magpieOnly && !account.openCode) return models;
+  if (!account.openCode) return models;
   const valid = (id: string) => /^[A-Za-z0-9._/-]{1,160}$/.test(id);
   const choices = models.filter(model => valid(model.id));
   const saved = account.magpieModel;
@@ -287,7 +286,7 @@ export function runtimeMagpieModels(account: RuntimeAccount, models: SystemAiMod
 }
 
 export function magpieAccountParams(account: RuntimeAccount, id: string, magpieModel: string) {
-  return {id, connectionMode: 'magpie', authKind: 'none', magpieModel, baseUrl: account.magpieOnly || account.openCode ? '' : account.baseUrl ?? ''};
+  return {id, connectionMode: 'magpie', authKind: 'none', magpieModel, baseUrl: account.openCode ? '' : account.baseUrl ?? ''};
 }
 
 export function goAccountParams(id: string, goModel: string) {
@@ -298,10 +297,9 @@ export function goAccountParams(id: string, goModel: string) {
 export function runtimeStatus(runtime: AgentRuntime, t: SettingsText): RuntimeStatus {
   const account = runtime.account ?? {};
   const subscription = account.subscription ?? {};
-  const signingIn = !account.magpieOnly && signingInPhases.includes(subscription.phase ?? '');
+  const signingIn = signingInPhases.includes(subscription.phase ?? '');
   if (signingIn) return {label: t('runtimeSigningIn'), tone: 'idle', signingIn, connected: false};
   if (!runtime.installed && runtime.id !== CODEX) return {label: t('runtimeNotInstalled'), tone: 'idle', signingIn, connected: false};
-  if (account.magpieOnly && !account.configured) return {label: t('rtSetupMagpie'), tone: 'error', signingIn, connected: false};
   if (account.openCode && !account.configured) return {label: t('rtSetup'), tone: 'idle', signingIn, connected: false};
   if (account.connectionMode === 'magpie') return {label: t('runtimeViaMagpie'), tone: 'active', signingIn, connected: true};
   if (subscription.connected && (!account.openCode || account.authKind === 'subscription')) {
@@ -320,7 +318,7 @@ export function runtimeEntry(runtime: AgentRuntime, active: boolean, t: Settings
   const status = runtimeStatus(runtime, t);
   const files = runtimeDownload(runtime, active, t);
   const missing = runtime.id !== CODEX && !runtime.installed;
-  const bridge = runtime.builtIn === false && !runtime.account?.magpieOnly && !runtime.account?.openCode;
+  const bridge = runtime.builtIn === false && !runtime.account?.openCode;
   const setup = runtime.id !== CODEX && !bridge && !status.connected;
   const state = runtime.download?.state;
   const unavailable = missing && (!files || state === 'unavailable' || state === 'installed');
@@ -337,7 +335,7 @@ export function runtimeEntry(runtime: AgentRuntime, active: boolean, t: Settings
     } else label = t('rtPending');
   }
   const note = missing ? (bridge || unavailable ? label : files?.install ? files.install + ' · ' + files.cost : files?.summary)
-    : setup ? (status.signingIn || runtime.account?.magpieOnly ? status.label : t('rtSetup')) : undefined;
+    : setup ? (status.signingIn ? status.label : t('rtSetup')) : undefined;
   const tone: RuntimeStatus['tone'] = missing ? (state === 'failed' ? 'error' : 'idle') : status.tone;
   return {target, note, download, poll: !!files?.poll || (!missing && status.signingIn), status: {label, tone}};
 }
@@ -347,7 +345,6 @@ export const planName = (plan: string) => plan ? plan.charAt(0).toUpperCase() + 
 /** The direct option of a runtime other than Codex: which credential it would use, if any. */
 export function directCredential(runtime: AgentRuntime): 'subscription' | 'api_key' | null {
   const account = runtime.account ?? {};
-  if (account.magpieOnly) return null;
   if (account.keyMasked && (account.authKind === 'api_key' || !account.subscription?.connected)) return 'api_key';
   if (account.subscription?.connected) return 'subscription';
   if (account.keyMasked) return 'api_key';

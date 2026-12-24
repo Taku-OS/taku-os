@@ -254,25 +254,28 @@ taku_call "$D" runtime/account/clear '{"id":"claude"}'
 taku_call "$D" runtime/account/auth '{"id":"acp:host-claude","methodId":"oauth"}'
 ```
 
-`runtime/*` and `runtime/account/*` manage Taku OS's multi-runtime agent harness (`codex`, `claude`, `dsh`, `opencode` on supported Pixel Nightly builds, or custom `acp:<slug>` profiles) and their unified per-runtime connection & account model: `connectionMode` is either `"direct"` (provider **Subscription** login via `runtime/account/login` when `supportsSubscription == true` such as `codex` or `claude`, or isolated direct `api_key`) or `"magpie"` (routes through local Magpie `127.0.0.1:3425` with an optional `magpieModel` slug from the Magpie catalog), matching Settings: **Agent › Runtime** (`runtime/select`) and **Agent › Model** (`runtime/account/save` `connectionMode`/`magpieModel`; for Codex `manageSystemAi selectConnection`), **Account › Agent runtimes** (subscription sign-in, API key and base URL, sign out), and **Developer › Runtime bridges** (`runtime/configure`, `runtime/test`, `runtime/remove`). Errors: `RUNTIME_NOT_FOUND`, `RUNTIME_NOT_INSTALLED`, `RUNTIME_UNAVAILABLE`, `TASKS_RUNNING`, `INVALID_RUNTIME_CONFIG`, `INVALID_CREDENTIAL`, `UNSUPPORTED_RUNTIME_CAPABILITY`.
+`runtime/*` and `runtime/account/*` manage Taku OS's multi-runtime agent harness (`codex`, `claude`, `dsh`, `opencode` on supported Pixel Nightly builds, or custom `acp:<slug>` profiles) and their unified per-runtime connection & account model: `connectionMode` is either `"direct"` (provider **Subscription** login via `runtime/account/login` when `supportsSubscription == true` such as `codex` or `claude`, or isolated direct `api_key`) or `"magpie"` (routes through local Magpie `127.0.0.1:3425` with an optional `magpieModel` slug from the Magpie catalog), matching Settings: **Agent › Runtime** (`runtime/select`) and **Agent › Model** (`runtime/account/save` `connectionMode`/`magpieModel`; for Codex `manageSystemAi selectConnection`), **Account › Agent runtimes** (subscription sign-in, API key and base URL, sign out), and **Developer › Runtime bridges** (`runtime/configure`, `runtime/test`, `runtime/remove`). Errors: `RUNTIME_NOT_FOUND`, `RUNTIME_NOT_INSTALLED` (also a selected `opencode` on an image without it, listed as not installed), `RUNTIME_UNAVAILABLE`, `TASKS_RUNNING`, `INVALID_RUNTIME_CONFIG`, `INVALID_CREDENTIAL`, `UNSUPPORTED_RUNTIME_CAPABILITY`.
 
 For on-demand Claude Code and DSH, choose a Magpie model from the current catalog or pass an empty `magpieModel` for automatic routing (`group/route-assistant`). Check `runtime/account/read` for the saved choice. The runtime's internal model name may differ. The broker applies the selected model to Messages and token-count requests. Keep the gateway URL and credentials out of the runtime settings. Direct connections use the provider's own credentials.
 
-Local OpenCode reports `openCode=true`, `magpieOnly=false`. Use the ID from `runtime/list` (`opencode` or the developer profile `acp:opencode`). Read the current connection first. Choose one operation at a time with the user's consent.
+Local OpenCode reports `openCode=true`. Use the ID from `runtime/list` (`opencode` or the developer profile `acp:opencode`). Read the current connection first. Choose one operation at a time with the user's consent.
 
 ```sh
 # Start OpenCode device login. Poll read while starting, pending or verifying.
+# Already signed in: the same call refreshes goModels (phase verifying) and keeps the selected route.
 taku_call "$D" runtime/account/login '{"id":"opencode"}'
 taku_call "$D" runtime/account/read '{"id":"opencode"}'
 # To cancel an unfinished login
 taku_call "$D" runtime/account/cancel '{"id":"opencode"}'
 # Select a Go model only if listed in goModels
 taku_call "$D" runtime/account/save '{"id":"opencode","connectionMode":"direct","authKind":"subscription","goModel":"kimi-k3"}'
-# Reuse a saved key at its existing endpoint
+# Reuse a saved key at its existing endpoint. baseUrl must be https and not on this phone
+# (127.x, 0.x, 169.254.x, shorthand forms such as 0x7f.1, or localhost names): INVALID_ARGUMENT.
 taku_call "$D" runtime/account/save '{"id":"opencode","connectionMode":"direct","authKind":"api_key","baseUrl":"https://api.openai.com/v1","directModel":"gpt-4.1-mini"}'
 # Switch back to automatic Magpie
 taku_call "$D" runtime/account/save '{"id":"opencode","connectionMode":"magpie","magpieModel":""}'
-# Reset only if the user wants to sign out and delete the saved key
+# Reset only if the user wants to sign out and delete the saved key. The stored account is
+# cleared at once; the CLI sign-out finishes in the background (login waits for it).
 taku_call "$D" runtime/account/clear '{"id":"opencode"}'
 ```
 

@@ -51,12 +51,11 @@ export function useAssistantModel(runtimes: RuntimesRead) {
     : system.assistantMode === 'openai' ? (chatGptModel ? `ChatGPT · ${chatGptModel}` : 'ChatGPT')
       : system.assistantMode === 'magpie' && connection.value?.model ? `Magpie · ${modelName(connection.value.model, magpieModels, t)}` : undefined;
   const selectedMagpie = activeId === CODEX ? (system.assistantMode === 'magpie' && !gemini?.active ? connection.value?.model : undefined)
-    : account.magpieOnly && !account.configured ? undefined : account.connectionMode === 'magpie' ? account.magpieModel ?? '' : undefined;
+    : account.connectionMode === 'magpie' ? account.magpieModel ?? '' : undefined;
   const magpieMissing = !!selectedMagpie && connection.value !== null && !magpieModels.some(model => model.id === selectedMagpie);
   const credential = activeId !== CODEX ? directCredential(active) : null;
   const value = activeId === CODEX ? codexValue
-    : account.magpieOnly && !account.configured ? t('rtSetupMagpie')
-    : account.connectionMode === 'magpie' ? (account.magpieModel || account.magpieOnly || account.openCode ? modelName(account.magpieModel ?? '', magpieModels, t) : undefined)
+    : account.connectionMode === 'magpie' ? (account.magpieModel || account.openCode ? modelName(account.magpieModel ?? '', magpieModels, t) : undefined)
       : account.openCode ? (account.authKind === 'subscription' ? `OpenCode Go · ${account.goModel}` : account.directModel)
       : credential === 'subscription' ? t('subscription') : credential === 'api_key' ? t('runtimeApiKey') : undefined;
 
@@ -93,7 +92,7 @@ export function useAssistantModel(runtimes: RuntimesRead) {
             directModel: account.directModel, baseUrl: account.baseUrl ?? ''});
         })}
       : {key: 'setup', label: t('rtAddDirect'), selected: false, signIn: true, onPress: openAccount}]});
-  } else if (!account.magpieOnly) {
+  } else {
     const name = runtimeName(active);
     sections.push({key: 'direct', title: t('directAccount', {name}), choices: [credential
       ? {key: 'default', label: t('runtimeDefault'), note: credential === 'subscription' ? t('directSubscriptionNote', {name}) : t('directKeyNote'),

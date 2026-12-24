@@ -46,9 +46,7 @@ internal object RuntimeManager {
         private var cancellationSent = false
 
         fun bind(request: JSONObject, version: String) {
-            val conversation = request.optString("conversationId")
-            if (request.opt("id") != taskId || (conversation.isNotEmpty() && conversation != threadId) || info.exists())
-                throw IOException("SOURCE_CHANGED")
+            requireUnbound(info.parentFile, request, threadId)
             TaskBroker.write(info, JSONObject()
                 .put("taskId", taskId)
                 .put("threadId", threadId)
@@ -57,6 +55,16 @@ internal object RuntimeManager {
                 .put("runtimeId", runtimeId)
                 .put("turnStarted", true)
                 .toString())
+        }
+
+        companion object {
+            /** The task request still names this directory, its thread, and no turn is bound yet. */
+            fun requireUnbound(directory: File, request: JSONObject, threadId: String? = null) {
+                val conversation = request.optString("conversationId")
+                if (request.opt("id") != directory.name || File(directory, "runtime-info.json").exists() ||
+                    (threadId != null && conversation.isNotEmpty() && conversation != threadId))
+                    throw IOException("SOURCE_CHANGED")
+            }
         }
 
         // cancelQueued can observe an idle thread just before turn/started and
@@ -204,6 +212,8 @@ internal object RuntimeManager {
                             if (bin != null) claudeAuth(bin, "logout")
                         }
                     }
+                    // Starts the CLI sign-out in the background (it needs the account state first),
+                    // then the stored account is cleared whatever the CLI does.
                     registry.profile(id)?.takeIf { it.isLocalOpenCode }?.let { openCodeAccount.logout(it) }
                     val cleared = registry.clearAccount(id)
                     closeInstance(id)
@@ -374,8 +384,8 @@ internal object RuntimeManager {
     @JvmStatic
     @Throws(Exception::class)
     fun runAcpTask(directory: File, request: JSONObject) {
-        if (request.opt("id") != directory.name || File(directory, "runtime-info.json").exists())
-            throw IOException("SOURCE_CHANGED")
+        // Fail fast before any session work; bind() repeats the same check when it writes.
+        ActiveAcpTurn.requireUnbound(directory, request)
         val requestedThread = request.optString("conversationId")
         val runtimeId = if (requestedThread.isNotEmpty()) registry.threadRuntimeId(requestedThread) else registry.activeRuntimeId()
         usingRuntime(runtimeId) {

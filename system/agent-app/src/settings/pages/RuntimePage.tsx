@@ -145,20 +145,20 @@ function RuntimeAccountGroups({runtime, onChanged, fromAgent}: {
       onChanged(await field.submit<RuntimeAccount>('runtime/account/auth', {id: runtime.id}));
     }} />);
   const editKey = () => overlay.present(<ApiKeyDialog runtime={runtime} onSaved={onChanged} />);
-  const reset = account.magpieOnly || account.openCode;
+  const reset = !!account.openCode;
   const resetLabel = t(reset ? 'rtMagpieReset' : 'signOut');
   const signOut = () => confirm(overlay, t, {
     title: reset ? resetLabel : t('signOutRuntimeTitle', {name}),
-    message: t(account.openCode ? 'rtOcReset' : reset ? 'rtMagpieResetBody' : 'signOutRuntimeBody', {name}), confirmLabel: resetLabel, destructive: true,
+    message: t(reset ? 'rtOcReset' : 'signOutRuntimeBody', {name}), confirmLabel: resetLabel, destructive: true,
     onConfirm: () => act('runtime/account/clear', t(reset ? 'updated' : 'signedOut')),
   });
 
   const models = runtimeMagpieModels(account, connection.value?.models ?? [], t);
-  const supportsLogin = !account.magpieOnly && (account.supportsSubscription || subscription.supported);
+  const supportsLogin = !!(account.supportsSubscription || subscription.supported);
   const label = account.subscriptionLabel || t('subscription');
   const cancel = <StepLink label={t('cancel')} icon="chevronLeft" disabled={busy} onPress={() => act('runtime/account/cancel')} />;
   return <>
-    {!account.magpieOnly && !supportsLogin && !status.connected ? <Note>{t(models.length ? 'rtKeyOrMagpie' : 'rtKeyOnly', {name})}</Note> : null}
+    {!supportsLogin && !status.connected ? <Note>{t(models.length ? 'rtKeyOrMagpie' : 'rtKeyOnly', {name})}</Note> : null}
     {fromAgent && status.connected ? <ListGroup>
       <ListRow type="action" label={t('rtUse', {name})} disabled={busy} onPress={() => void run(async () => {
         await call('runtime/select', {id: runtime.id});
@@ -197,7 +197,7 @@ function RuntimeAccountGroups({runtime, onChanged, fromAgent}: {
       <StepButton label={t('signIn')} icon="arrowTopRight" iconPosition="right" hierarchy="primary" disabled={busy}
         onPress={() => act('runtime/account/login')} />
     </SignInStep> : null}
-    {!account.magpieOnly && !(account.openCode && status.signingIn) ? <ListGroup title={t('apiKey')}>
+    {!(account.openCode && status.signingIn) ? <ListGroup title={t('apiKey')}>
       <ListRow label={t('apiKey')} value={account.keyMasked ? HIDDEN_KEY : t('apiKeyNotSet')} disabled={busy} onPress={editKey} />
       {account.openCode && account.keyMasked && account.directModel ? <ListRow label={account.directModel}
         note={account.authKind === 'api_key' ? t('runtimeApiKey') : t('rtUse', {name: account.directModel})}
@@ -208,8 +208,8 @@ function RuntimeAccountGroups({runtime, onChanged, fromAgent}: {
         })} /> : null}
       {account.baseUrl ? <ListRow type="info" label={t('baseUrl').replace(/ \(.*\)|（.*）/, '')} value={account.baseUrl} /> : null}
     </ListGroup> : null}
-    {account.magpieOnly || (account.openCode && !status.signingIn) || (!status.connected && !status.signingIn && models.length) ? <ListGroup>
-      <ListRow label="Magpie" note={account.magpieOnly || (account.openCode && account.connectionMode === 'magpie') ? (status.connected
+    {(account.openCode && !status.signingIn) || (!status.connected && !status.signingIn && models.length) ? <ListGroup>
+      <ListRow label="Magpie" note={account.openCode && account.connectionMode === 'magpie' ? (status.connected
         ? modelName(account.magpieModel ?? '', models, t) : status.label) : t('magpieModelNote')} disabled={busy} onPress={() => setChooseModel(true)} />
     </ListGroup> : null}
     <SelectSheet visible={chooseModel} title="Magpie" onClose={() => setChooseModel(false)}
@@ -220,7 +220,7 @@ function RuntimeAccountGroups({runtime, onChanged, fromAgent}: {
           toast(t('updated'));
         }),
       }))} />
-    {!status.signingIn && (account.magpieOnly || account.configured || subscription.connected || account.keyMasked) ? <ListGroup>
+    {!status.signingIn && (account.configured || subscription.connected || account.keyMasked) ? <ListGroup>
       <ListRow type="destructive" label={resetLabel} disabled={busy} onPress={signOut} />
     </ListGroup> : null}
     {!fromAgent ? <Note>{t('runtimeChooseInAgent')}</Note> : null}

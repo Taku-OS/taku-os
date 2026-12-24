@@ -137,10 +137,8 @@ const en = {
   runtimeSignedInPlan: '{plan}',
   runtimeApiKey: 'API key',
   runtimeViaMagpie: 'Via Magpie',
-  rtSetupMagpie: 'Set up Magpie',
   rtMagpieAuto: 'Automatic (Magpie)',
   rtMagpieReset: 'Reset connection',
-  rtMagpieResetBody: 'This removes any saved key for {name} and restores automatic Magpie routing.',
   runtimeNotConnected: 'Not connected',
   runtimeSigningIn: 'Signing in…',
 
@@ -670,10 +668,8 @@ const zh: Record<keyof typeof en, string> = {
   runtimeSignedInPlan: '{plan}',
   runtimeApiKey: 'API 密钥',
   runtimeViaMagpie: '经 Magpie',
-  rtSetupMagpie: '请配置 Magpie',
   rtMagpieAuto: '自动路由（Magpie）',
   rtMagpieReset: '重置连接',
-  rtMagpieResetBody: '将移除 {name} 已保存的密钥，并恢复 Magpie 自动路由。',
   runtimeNotConnected: '未连接',
   runtimeSigningIn: '正在登录…',
 

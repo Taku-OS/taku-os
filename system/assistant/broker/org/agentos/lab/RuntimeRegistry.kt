@@ -56,7 +56,11 @@ internal class RuntimeRegistry(
             }
         }
         // A separate id preserves existing acp:opencode TCP profiles, credentials and threads.
-        if (hosted && hasOpenCodeLauncher) {
+        // A device restored or updated onto an image without the launcher keeps the user's
+        // OpenCode choice (activeRuntimeId), so keep listing it, as not installed, instead of
+        // reporting an active runtime that no row represents.
+        val chosen = state.optString("active") == HOSTED_OPENCODE_ID
+        if ((hosted && hasOpenCodeLauncher) || chosen) {
             result.add(RuntimeProfile(
                 id = HOSTED_OPENCODE_ID,
                 name = if (custom.has(OPENCODE_ID)) "OpenCode (Nightly)" else "OpenCode",
@@ -367,7 +371,6 @@ internal class RuntimeRegistry(
             .put("authMode", compatAuthMode)
             .put("authKind", if (configured || subPhase == "pending") authKind else "none")
             .put("configured", configured)
-            .put("magpieOnly", false)
             .put("openCode", target.isLocalOpenCode)
             .put("directModel", meta.optString("directModel"))
             .put("goModel", if (goConnected) goModel else "")
@@ -553,6 +556,20 @@ internal class RuntimeRegistry(
         return accountStatus(id)
     }
 
+    /** Refresh the signed-in Go catalog. Keeps the selected route, auth kind and any direct key. */
+    @Synchronized
+    fun refreshGoModels(id: String, models: List<String>): JSONObject {
+        if (profile(id)?.isLocalOpenCode != true || models.isEmpty() || models.any { !validDirectModel(it) })
+            throw IOException("ACCOUNT_LOGIN_FAILED")
+        val file = accountMetaFile(id)
+        if (!file.isFile) throw IOException("ACCOUNT_LOGIN_FAILED")
+        val meta = JSONObject(file.readText())
+        val chosen = meta.optString("goModel").takeIf { it in models } ?: "kimi-k3".takeIf { it in models } ?: models.first()
+        writeSecretFile(file, meta.put("goModels", JSONArray(models)).put("goModel", chosen)
+            .put("updatedAt", System.currentTimeMillis()).toString())
+        return accountStatus(id)
+    }
+
     @Synchronized
     fun updateSubscriptionState(id: String, phase: String, plan: String = "", code: String = "", url: String = ""): JSONObject {
         val target = profile(id) ?: throw IOException("RUNTIME_NOT_FOUND")
@@ -651,8 +668,42 @@ internal class RuntimeRegistry(
             return runCatching {
                 val uri = java.net.URI(url)
                 !uri.host.isNullOrEmpty() && uri.host.contains('.') && uri.port != 0 && uri.port <= 65535 &&
-                    uri.normalize() == uri && !uri.host.startsWith("127.")
+                    uri.normalize() == uri && !localHost(uri.host)
             }.getOrDefault(false)
+        }
+
+        /**
+         * A key and prompts must never go to a listener on this phone. Besides 127.x, URL parsers
+         * (OpenCode's included) reach this host through 0.x, link-local and shorthand forms such as
+         * 0x7f.1 or 2130706433, and through localhost names. Names that merely resolve here are
+         * left to the network guard.
+         */
+        internal fun localHost(raw: String): Boolean {
+            val host = raw.lowercase().removeSuffix(".")
+            if (host == "localhost" || host.endsWith(".localhost")) return true
+            val address = looseIpv4(host) ?: return false
+            val first = (address ushr 24).toInt()
+            val second = ((address ushr 16) and 0xff).toInt()
+            return first == 127 || first == 0 || (first == 169 && second == 254)
+        }
+
+        /** WHATWG IPv4 parsing: 1–4 parts, each decimal, 0x hex or 0-prefixed octal. */
+        internal fun looseIpv4(host: String): Long? {
+            val parts = host.split('.')
+            if (parts.isEmpty() || parts.size > 4 || parts.any { it.isEmpty() }) return null
+            val values = parts.map { part ->
+                when {
+                    part.startsWith("0x") -> if (part.length == 2) 0L else part.substring(2).toLongOrNull(16)
+                    part.length > 1 && part.startsWith("0") -> part.substring(1).toLongOrNull(8)
+                    else -> part.toLongOrNull(10)
+                } ?: return null
+            }
+            if (values.dropLast(1).any { it > 255 }) return null
+            val last = values.last()
+            if (last >= 1L shl (8 * (5 - values.size))) return null
+            var address = 0L
+            values.dropLast(1).forEachIndexed { index, value -> address = address or (value shl (24 - 8 * index)) }
+            return address or last
         }
         internal fun isOpenCode(id: String) = id == OPENCODE_ID || id == HOSTED_OPENCODE_ID
         internal fun isOpenCodeLauncher(command: String) =

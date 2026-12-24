@@ -132,7 +132,10 @@ object MultiRuntimeHostTest {
             check(RuntimeRegistry(root, secrets, hosted = false, hasOpenCodeLauncher = true).profile("opencode") == null)
             check(RuntimeRegistry(root, secrets, hosted = true, hasOpenCodeLauncher = false).profile("opencode") == null)
             File(root, "agent-runtime.json").writeText(JSONObject().put("active", "opencode").toString())
-            check(RuntimeRegistry(root, secrets, hosted = true, hasOpenCodeLauncher = false).activeRuntimeId() == "opencode")
+            val stranded = RuntimeRegistry(root, secrets, hosted = true, hasOpenCodeLauncher = false)
+            check(stranded.activeRuntimeId() == "opencode")
+            // The kept choice is listed (not installed) so Settings can show it and offer a switch.
+            check(stranded.profiles().any { it.id == "opencode" } && !stranded.isInstalled(stranded.profile("opencode")!!))
             val registry = RuntimeRegistry(root, secrets, hosted = true, hasOpenCodeLauncher = true,
                 managed = { it.id == "opencode" }, hostInstalled = { false })
             val profile = registry.profile("opencode")!!
@@ -216,6 +219,19 @@ object MultiRuntimeHostTest {
             val go = auth.status(oc)
             check(go.getJSONArray("goModels").length() == 2 && !go.toString().contains("ABCD-1234"))
             check(go.getString("goModel") == "kimi-k3" && go.getString("authKind") == "subscription")
+            // Signing in again while connected refreshes the Go catalog and keeps the selected route.
+            check(registry.saveAccount(oc, JSONObject(direct.toString()).put("apiKey", "fixture"))
+                .getString("authKind") == "api_key")
+            val refresh = OpenCodeAccount(registry) { _, method, _ ->
+                check(method == "models")
+                ProcessBuilder("printf", "%s", "opencode-go/other\nopencode-go/kimi-k3\nopencode-go/new-model\n").start()
+            }
+            refresh.login(profile)
+            val refreshDeadline = System.nanoTime() + 5_000_000_000L
+            while (refresh.busy(oc) && System.nanoTime() < refreshDeadline) Thread.sleep(10)
+            val refreshed = registry.accountStatus(oc)
+            check(refreshed.getJSONArray("goModels").toString().contains("new-model"))
+            check(refreshed.getString("authKind") == "api_key" && refreshed.getString("goModel") == "kimi-k3")
             val magpie = registry.saveAccount(oc, "magpie", "none", "group/route-assistant", "", null)
             check(magpie.getString("connectionMode") == "magpie" && magpie.getJSONObject("subscription").getBoolean("connected"))
             check(magpie.getString("baseUrl") == base && magpie.getString("keyMasked").isNotEmpty())
@@ -232,9 +248,35 @@ object MultiRuntimeHostTest {
                 ProcessBuilder("printf", "%s", text).start()
             }
             login.logout(profile)
+            // The CLI sign-out runs in the background and blocks a new sign-in until it ends.
+            val logoutDeadline = System.nanoTime() + 5_000_000_000L
+            while (login.busy(oc) && System.nanoTime() < logoutDeadline) Thread.sleep(10)
             check(actions == listOf("status", "logout"))
             registry.clearAccount(oc)
             check(registry.readApiKey(oc).isEmpty() && runCatching { registry.saveAccount(oc, selectGo) }.isFailure)
+            // Reset must clear the stored key even when the CLI can't start or prints garbage.
+            registry.saveAccount(oc, JSONObject(direct.toString()).put("apiKey", "fixture2"))
+            val broken = OpenCodeAccount(registry) { _, _, _ -> throw java.io.IOException("RUNTIME_NOT_INSTALLED") }
+            broken.logout(profile)
+            registry.clearAccount(oc)
+            check(registry.readApiKey(oc).isEmpty())
+            val garbage = OpenCodeAccount(registry) { _, _, _ -> ProcessBuilder("printf", "%s", "not json").start() }
+            garbage.logout(profile)
+            val garbageDeadline = System.nanoTime() + 5_000_000_000L
+            while (garbage.busy(oc) && System.nanoTime() < garbageDeadline) Thread.sleep(10)
+            check(!garbage.busy(oc))
+            // Local listeners are refused in every form a URL parser accepts.
+            for (host in listOf("127.0.0.1", "0.0.0.0", "0.1", "0x7f.1", "017700000001", "169.254.1.1",
+                    "a.localhost", "localhost.")) {
+                check(RuntimeRegistry.localHost(host)) { host }
+            }
+            check(RuntimeRegistry.localHost("2130706433") && RuntimeRegistry.looseIpv4("0x7f.1") == 0x7f000001L)
+            for (host in listOf("example.org", "10.0.0.2", "192.168.1.5", "api.openai.com", "1.2.3.4")) {
+                check(!RuntimeRegistry.localHost(host)) { host }
+            }
+            check(!RuntimeRegistry.validDirectUrl("https://0.0.0.0:3425/v1"))
+            check(!RuntimeRegistry.validDirectUrl("https://0x7f.0.0.1/v1"))
+            check(RuntimeRegistry.validDirectUrl("https://example.org/v1"))
         } finally { root.deleteRecursively() }
     }
 
@@ -740,7 +782,7 @@ object MultiRuntimeHostTest {
             // Registration leaves the account untouched. The launcher supplies the default model.
             val metadata = File(secrets, "acp_opencode.account.json")
             val initial = registry.accountStatus(oc)
-            check(initial.getBoolean("configured") && initial.getBoolean("openCode") && !initial.getBoolean("magpieOnly"))
+            check(initial.getBoolean("configured") && initial.getBoolean("openCode"))
             check(initial.getString("magpieModel").isEmpty() && !metadata.exists())
             val route = "group/route-assistant"
             val saved = registry.saveAccount(oc, "magpie", "none", route, "", null)
@@ -776,7 +818,6 @@ object MultiRuntimeHostTest {
                 reject("INVALID_ARGUMENT") { registry.saveAccount(oc, "magpie", "none", invalid, "", null) }
             }
             check(saved.getBoolean("openCode") && saved.getString("magpieModel") == route)
-            check(!savedDsh.optBoolean("magpieOnly") && !claudeMagpie.optBoolean("magpieOnly"))
             val tcp = JSONObject().put("id", oc).put("transport", "acp_tcp").put("endpoint", "127.0.0.1:31992")
             reject("INVALID_RUNTIME_CONFIG") { registry.configure(tcp, null) }
             check(registry.profile(oc)?.transport == RuntimeProfile.TRANSPORT_ACP_STDIO)
@@ -800,7 +841,7 @@ object MultiRuntimeHostTest {
             registry.remove(oc)
             registry.configure(tcp, null)
             val custom = registry.saveAccount(oc, "api_key", "", "fixture")
-            check(!custom.getBoolean("magpieOnly") && custom.getBoolean("configured"))
+            check(custom.getBoolean("configured"))
             check(registry.saveAccount(oc, legacyMagpie().put("magpieModel", "ignored")).getString("magpieModel").isEmpty())
 
             val clearedClaude = registry.clearAccount("claude")
@@ -1308,8 +1349,9 @@ object MultiRuntimeHostTest {
             val lateB = ComposerInput.text("late-b")
             val replyB = runtime.runPrompt("thread-acp", sessionId, "turn-b", AcpPrompt(lateB, lateB, emptyList()), "full")
             check(replyB.text == "cancelled/once") { "A's permission request is refused, B's own is answered: ${replyB.text}" }
-            // OpenCode also emits a terminal interruption at cancellation.
-            val expectedA = if (RuntimeRegistry.isOpenCode(runtimeId)) lifecycle("turn-a") else listOf("item/started" to "turn-a")
+            // Every runtime closes A's open tool with a terminal interruption at cancellation; the late
+            // update itself is never attributed to A or B.
+            val expectedA = lifecycle("turn-a")
             check(toolEvents("tc-late") == expectedA) { "late update attributed: ${toolEvents("tc-late")}" }
             check(toolEvents("tc-b") == lifecycle("turn-b")) { "B's tool: ${toolEvents("tc-b")}" }
             check(run("mode-full").text == "once")
@@ -1565,7 +1607,8 @@ object MultiRuntimeHostTest {
                     reply(read())
                     init.get(3, TimeUnit.SECONDS)
                     val guarded = RuntimeRegistry.isOpenCode(id) && magpie
-                    val cases = if (guarded) listOf("text", "thought", "tool", "approve", "cancel", "silent") else listOf("silent")
+                    // Stop must close an open tool for every runtime, not only OpenCode.
+                    val cases = if (guarded) listOf("text", "thought", "tool", "approve", "cancel", "silent") else listOf("cancel", "silent")
                     for (case in cases) {
                         val input = ComposerInput.text(case)
                         val result = CompletableFuture.supplyAsync {

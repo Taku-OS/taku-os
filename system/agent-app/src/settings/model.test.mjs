@@ -137,28 +137,26 @@ test('token rows keep the figure and drop the gateway paths', () => {
   ]), [{label: 'Total tokens', value: (1200).toLocaleString()}, {label: 'Output tokens · byModel · gpt-6', value: '30'}]);
 });
 
-test('bundled OpenCode repairs a legacy account through Magpie without exposing a direct key', () => {
-  const account = {magpieOnly: true, configured: false, connectionMode: 'direct',
-    keyMasked: '***', baseUrl: 'https://old.example', magpieModel: 'bad model'};
-  const runtime = {id: 'acp:opencode', name: 'OpenCode', builtIn: false, installed: true, account};
-  assert.equal(runtimeEntry(runtime, false, t).target, 'runtime');
-  assert.equal(runtimeStatus(runtime, t).label, 'Set up Magpie');
-  assert.equal(directCredential(runtime), null);
+test('bundled OpenCode routes through Magpie without a base URL; a TCP profile keeps its direct key', () => {
+  const account = {openCode: true, configured: true, connectionMode: 'magpie',
+    keyMasked: '***', baseUrl: 'https://old.example', magpieModel: 'group/old'};
+  const runtime = {id: 'opencode', name: 'OpenCode', builtIn: true, installed: true, account};
+  // The bundled runtime never sends a base URL with a Magpie route.
   assert.deepEqual(magpieAccountParams(account, runtime.id, ''), {
     id: runtime.id, connectionMode: 'magpie', authKind: 'none', magpieModel: '', baseUrl: '',
   });
   const catalog = [{id: 'group/test'}, {id: 'invalid id'}, {id: 'a'.repeat(161)}];
-  assert.deepEqual(runtimeMagpieModels(account, catalog, t).map(m => m.id), ['', 'group/test']);
-  const saved = {...account, connectionMode: 'magpie', magpieModel: 'group/old', configured: true};
-  const models = runtimeMagpieModels(saved, [], t);
+  // Invalid catalog IDs are dropped; the saved route stays listed.
+  assert.deepEqual(runtimeMagpieModels(account, catalog, t).map(m => m.id), ['', 'group/old', 'group/test']);
+  const models = runtimeMagpieModels(account, [], t);
   assert.deepEqual(models.map(m => m.id), ['', 'group/old']);
   assert.equal(modelName('', models, t), 'Automatic (Magpie)');
-  assert.equal(runtimeEntry({...runtime, account: saved}, false, t).target, 'select');
-  // An existing TCP profile can share the ID and still use direct credentials.
-  const tcp = {...account, magpieOnly: false};
-  assert.equal(directCredential({...runtime, account: tcp}), 'api_key');
+  // An existing TCP profile can share the name and still use direct credentials.
+  const tcp = {...account, openCode: false, connectionMode: 'direct'};
+  const tcpRuntime = {id: 'acp:opencode', name: 'OpenCode', builtIn: false, installed: true, account: tcp};
+  assert.equal(directCredential(tcpRuntime), 'api_key');
   assert.equal(runtimeMagpieModels(tcp, catalog, t), catalog);
-  assert.equal(magpieAccountParams(tcp, runtime.id, 'model').baseUrl, tcp.baseUrl);
+  assert.equal(magpieAccountParams(tcp, tcpRuntime.id, 'model').baseUrl, tcp.baseUrl);
 });
 
 test('runtime status: sign-in first, then Magpie, subscription, key, and not connected', () => {

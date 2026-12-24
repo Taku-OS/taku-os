@@ -41,7 +41,7 @@ case "$1" in
             api_key)
                 base=${OPENAI_BASE_URL:-https://api.openai.com/v1}
                 [ -n "${OPENAI_MODEL-}" ] && [ -n "${OPENAI_API_KEY-}" ] || exit 78
-                case "$base" in *[!a-zA-Z0-9._~:/-]*|https://127.*|https://localhost*) exit 78 ;; https://?*) ;; *) exit 78 ;; esac
+                case "$base" in *[!a-zA-Z0-9._~:/-]*|https://127.*|https://0*|https://169.254.*|https://localhost*|https://*.localhost|https://*.localhost[:/.]*) exit 78 ;; https://?*) ;; *) exit 78 ;; esac
                 package=openai-compatible ;;
             subscription)
                 [ -n "${OPENAI_MODEL-}" ] && [ -z "${OPENAI_BASE_URL-}${OPENAI_API_KEY-}" ] || exit 78 ;;

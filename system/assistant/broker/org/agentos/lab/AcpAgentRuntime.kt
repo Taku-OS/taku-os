@@ -64,6 +64,10 @@ internal class AcpAgentRuntime(
     private lateinit var writer: BufferedWriter
     private lateinit var reader: BufferedReader
     private var readerThread: Thread? = null
+    // Each transport's reader owns one generation. close() and every new connection advance it,
+    // so a reader that outlives close()'s join can neither read the next connection's stream nor
+    // fail its pending requests.
+    @Volatile private var readerGeneration = 0
 
     // Remote session IDs are persisted, live bindings belong to this connection only.
     class Attachment(val session: String, val binding: String)
@@ -216,7 +220,7 @@ internal class AcpAgentRuntime(
 
             // A runtime can complete normally while a cancel is already in flight.
             val outcome = if (ctx.stopping) TurnOutcome.STOPPED else TurnOutcome.fromStopReason(result.optString("stopReason"))
-            finishOpenCodeTools(ctx, outcome)
+            finishOpenTools(ctx, outcome)
             val finalText = ctx.textBuffer.toString().ifEmpty { if (ctx.stopping) "" else result.optString("text") }
             if (finalText.isNotEmpty() || ctx.messageStarted) {
                 if (!ctx.messageStarted) {
@@ -260,7 +264,7 @@ internal class AcpAgentRuntime(
             return RuntimeReply(finalText, outcome)
         } catch (failure: Exception) {
             if (failure.cause is java.util.concurrent.TimeoutException) close()
-            finishOpenCodeTools(ctx, TurnOutcome.FAILED)
+            finishOpenTools(ctx, TurnOutcome.FAILED)
             emitEvent(
                 "turn/completed",
                 JSONObject()
@@ -326,6 +330,7 @@ internal class AcpAgentRuntime(
     @Synchronized
     override fun close() {
         closed = true
+        readerGeneration++
         revokeRelay?.invoke()
         revokeRelay = null
         attached.clear()
@@ -433,7 +438,10 @@ internal class AcpAgentRuntime(
         }
         // EOF may precede close(). An old reader must never revoke a replacement process.
         val onDisconnect = revokeRelay
-        readerThread = Thread({ try { readLoop() } finally { onDisconnect?.invoke() } }, "taku-acp-reader-$runtimeId").apply {
+        val source = reader
+        val owner = ++readerGeneration
+        readerThread = Thread({ try { readLoop(source, owner) } finally { onDisconnect?.invoke() } },
+            "taku-acp-reader-$runtimeId").apply {
             isDaemon = true
             start()
         }
@@ -477,23 +485,28 @@ internal class AcpAgentRuntime(
         return plain
     }
 
-    private fun readLoop() {
+    private fun readLoop(source: BufferedReader, owner: Int) {
+        fun current() = !closed && readerGeneration == owner
         try {
-            while (!closed) {
-                val line = reader.readLine() ?: break
+            while (current()) {
+                val line = source.readLine() ?: break
                 if (line.isBlank()) continue
                 if (line.length > MAX_LINE_CHARS) continue
                 val msg = runCatching { JSONObject(line) }.getOrNull() ?: continue
+                if (!current()) break
                 handleIncoming(msg)
             }
         } catch (_: Exception) {
             // Transport closed; fail any pending RPC futures below.
         } finally {
-            ready = false
-            for (future in pending.values) {
-                future.completeExceptionally(IOException("RUNTIME_UNAVAILABLE"))
+            // A superseded reader leaves the newer connection's state alone.
+            if (readerGeneration == owner) {
+                ready = false
+                for (future in pending.values) {
+                    future.completeExceptionally(IOException("RUNTIME_UNAVAILABLE"))
+                }
+                pending.clear()
             }
-            pending.clear()
         }
     }
 
@@ -614,10 +627,12 @@ internal class AcpAgentRuntime(
         )
     }
 
-    private fun finishOpenCodeTools(ctx: ActiveTurnContext, outcome: TurnOutcome) {
-        if (!RuntimeRegistry.isOpenCode(runtimeId)) return
-        // Cancellation at a native approval may have no final tool frame. Never
-        // leave a spinner or infer success for an operation without a result.
+    private fun finishOpenTools(ctx: ActiveTurnContext, outcome: TurnOutcome) {
+        // Every runtime: updates are ignored once Stop is requested, and cancellation at a
+        // native approval may have no final tool frame. Never leave a spinner or infer
+        // success for an operation without a result. Other runtimes keep their own final
+        // frames on a normal end; only a stopped or failed turn closes what is still open.
+        if (!RuntimeRegistry.isOpenCode(runtimeId) && outcome == TurnOutcome.DONE) return
         for ((id, title) in ctx.toolTitles) {
             if (ctx.finishedTools.add(id)) {
                 emitTool(ctx, id, title, if (outcome == TurnOutcome.FAILED) "failed" else "interrupted")
@@ -632,12 +647,10 @@ internal class AcpAgentRuntime(
         if (!claim(sessionId, ctx, toolCallId) || ctx == null || ctx.stopping || ctx.promptReply.isDone) return
         val title = update.optString("title", update.optString("kind", "tool"))
         val status = update.optString("status", "in_progress")
-        if (RuntimeRegistry.isOpenCode(runtimeId)) {
-            // A terminal tool update is final for this prompt. Ignore retransmits
-            // and regressions after checking session ownership.
-            if (toolCallId in ctx.finishedTools) return
-            if (status == "completed" || status == "failed") ctx.finishedTools += toolCallId
-        }
+        // A terminal tool update is final for this prompt. Ignore retransmits and
+        // regressions after checking session ownership (any runtime).
+        if (toolCallId in ctx.finishedTools) return
+        if (status == "completed" || status == "failed") ctx.finishedTools += toolCallId
         // Only an accepted tool event counts as progress. Updates may omit the original title.
         ctx.progressed = true
         val displayTitle = if (update.has("title") && title.isNotBlank()) title
@@ -660,14 +673,13 @@ internal class AcpAgentRuntime(
             val options = params.optJSONArray("options") ?: JSONArray()
             val once = (0 until options.length()).mapNotNull { options.optJSONObject(it) }
                 .firstOrNull { it.optString("kind") == "allow_once" }?.optString("optionId").orEmpty()
-            val requestedTool = params.optJSONObject("toolCall")?.optString("toolCallId").orEmpty()
             // Keep the protocol reader free for cancellation and completion while the card is visible.
             val answer = when {
                 // Local OpenCode actions are exclusively native MCP calls. A generic
                 // ACP option has no verified phone arguments, even in Full mode.
                 openCodeStdio -> null
                 ctx == null || ctx.stopping || ctx.promptReply.isDone || once.isEmpty() -> null
-                requestedTool in ctx.finishedTools -> null
+                toolCallId in ctx.finishedTools -> null
                 ctx.permissionMode == "full" -> CompletableFuture.completedFuture(true)
                 ctx.permissionMode == "ask" -> runCatching {
                     ctx.progressed = true
@@ -677,7 +689,7 @@ internal class AcpAgentRuntime(
             }
             (answer ?: CompletableFuture.completedFuture(false)).whenCompleteAsync { allowed, _ ->
                 val outcome = if (allowed == true && ctx != null && activeTurns[sessionId] === ctx &&
-                    !ctx.stopping && !ctx.promptReply.isDone && requestedTool !in ctx.finishedTools)
+                    !ctx.stopping && !ctx.promptReply.isDone && toolCallId !in ctx.finishedTools)
                     JSONObject().put("outcome", "selected").put("optionId", once)
                 else JSONObject().put("outcome", "cancelled")
                 sendRaw(JSONObject().put("jsonrpc", "2.0").put("id", id).put("result", JSONObject().put("outcome", outcome)))

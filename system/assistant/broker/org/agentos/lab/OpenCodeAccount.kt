@@ -19,9 +19,12 @@ internal class OpenCodeAccount(
         @Volatile var phase = "starting"
     }
     private val attempts = mutableMapOf<String, Attempt>()
+    // A background CLI sign-out. A new sign-in waits until it is done so the CLI never
+    // revokes a credential created after Reset.
+    private val signingOut = mutableSetOf<String>()
 
     @Synchronized
-    fun busy(id: String) = attempts[id]?.phase?.let { it != "failed" } == true
+    fun busy(id: String) = id in signingOut || attempts[id]?.phase?.let { it != "failed" } == true
 
     @Synchronized
     fun status(id: String): JSONObject {
@@ -38,7 +41,7 @@ internal class OpenCodeAccount(
     fun login(profile: RuntimeProfile): JSONObject {
         val id = profile.id
         if (busy(id)) return status(id)
-        if (status(id).getJSONObject("subscription").optBoolean("connected")) return status(id)
+        if (status(id).getJSONObject("subscription").optBoolean("connected")) return refreshModels(profile)
         val attempt = Attempt(launch(profile, "login", ""))
         attempts[id] = attempt
         thread(isDaemon = true, name = "opencode-device-login") {
@@ -57,13 +60,7 @@ internal class OpenCodeAccount(
                     attempt.phase = "verifying"
                     attempt.process = launch(profile, "models", "")
                 }
-                val models = linkedSetOf<String>()
-                output(attempt.process, 45) { line ->
-                    val model = line.trim().removePrefix("opencode-go/")
-                    if (line.trim().startsWith("opencode-go/") && RuntimeRegistry.validDirectModel(model) && models.size < 200)
-                        models.add(model)
-                }
-                models.toList()
+                goModels(attempt.process)
             }
             synchronized(this) {
                 if (attempts[id] === attempt) {
@@ -75,29 +72,65 @@ internal class OpenCodeAccount(
         return status(id)
     }
 
+    /** Already signed in: refresh the Go catalog in place, never switching the selected route. */
+    private fun refreshModels(profile: RuntimeProfile): JSONObject {
+        val id = profile.id
+        val attempt = Attempt(launch(profile, "models", "")).apply { phase = "verifying" }
+        attempts[id] = attempt
+        thread(isDaemon = true, name = "opencode-go-models") {
+            val models = runCatching { goModels(attempt.process) }
+            synchronized(this) {
+                if (attempts[id] !== attempt) return@thread
+                if (runCatching { registry.refreshGoModels(id, models.getOrThrow()) }.isSuccess) attempts.remove(id)
+                else attempt.phase = "failed"
+            }
+        }
+        return status(id)
+    }
+
     @Synchronized
     fun cancel(id: String) {
         attempts.remove(id)?.let { runCatching { it.process.destroy() } }
     }
 
-    @Synchronized
+    /**
+     * Reset: decide here, revoke the CLI's OAuth sessions in the background. The caller clears the
+     * stored account right away, so a missing runtime or unexpected CLI output can't keep a key,
+     * and no broker lock waits on the CLI.
+     */
     fun logout(profile: RuntimeProfile) {
-        cancel(profile.id)
-        val account = registry.accountStatus(profile.id)
-        // A cancelled sign-in can leave a CLI session before the catalog is available.
-        if (!account.getJSONObject("subscription").optBoolean("connected") && !registry.isInstalled(profile)) return
+        val id = profile.id
+        synchronized(this) {
+            cancel(id)
+            val account = registry.accountStatus(id)
+            // A cancelled sign-in can leave a CLI session before the catalog is available.
+            if (!account.getJSONObject("subscription").optBoolean("connected") && !registry.isInstalled(profile)) return
+            if (!signingOut.add(id)) return
+        }
+        thread(isDaemon = true, name = "opencode-logout") {
+            try {
+                revoke(profile)
+            } catch (failure: Exception) {
+                System.err.println("OpenCode CLI sign-out incomplete: " + failure.javaClass.simpleName)
+            } finally {
+                synchronized(this) { signingOut.remove(id) }
+            }
+        }
+    }
+
+    private fun revoke(profile: RuntimeProfile) {
         val text = StringBuilder()
         output(launch(profile, "status", ""), 20) { text.append(it) }
         val providers = JSONArray(text.toString())
         for (i in 0 until providers.length()) {
-            val provider = providers.getJSONObject(i)
+            val provider = providers.optJSONObject(i) ?: continue
             if (provider.optString("id") != "opencode") continue
-            val connections = provider.getJSONArray("connections")
+            val connections = provider.optJSONArray("connections") ?: continue
             for (j in 0 until connections.length()) {
-                val item = connections.getJSONObject(j)
+                val item = connections.optJSONObject(j) ?: continue
                 if (item.optString("method") != "oauth") continue
-                val credential = item.getString("id")
-                if (!Regex("cred_[A-Za-z0-9_-]{1,128}").matches(credential)) throw IOException("ACCOUNT_LOGIN_FAILED")
+                val credential = item.optString("id")
+                if (!Regex("cred_[A-Za-z0-9_-]{1,128}").matches(credential)) continue
                 output(launch(profile, "logout", credential), 20) {}
             }
         }
@@ -118,6 +151,16 @@ internal class OpenCodeAccount(
     }
 
     companion object {
+        private fun goModels(process: Process): List<String> {
+            val models = linkedSetOf<String>()
+            output(process, 45) { line ->
+                val model = line.trim().removePrefix("opencode-go/")
+                if (line.trim().startsWith("opencode-go/") && RuntimeRegistry.validDirectModel(model) && models.size < 200)
+                    models.add(model)
+            }
+            return models.toList()
+        }
+
         private fun startCli(profile: RuntimeProfile, method: String, credential: String): Process {
             if (!profile.isLocalOpenCode) throw IOException("INVALID_RUNTIME_CONFIG")
             val env = if (credential.isEmpty()) emptyMap() else mapOf("TAKU_OC_CREDENTIAL" to credential)

@@ -40,6 +40,9 @@ internal class TakuMcpBridge(
         val createdAt: Long = System.currentTimeMillis(),
     ) {
         val isOpenCode get() = RuntimeRegistry.isOpenCode(runtimeId)
+        // The catalog this turn discovered, built once per lease (outside equals/hashCode).
+        @Volatile internal var catalog: List<JSONObject>? = null
+        @Volatile internal var byName: Map<String, JSONObject>? = null
     }
 
     private val random = SecureRandom()
@@ -195,7 +198,22 @@ internal class TakuMcpBridge(
         }
     }
 
+    /** Built once per turn lease: tools/list and every tools/call check against the same catalog. */
+    private fun catalog(lease: TurnLease): Map<String, JSONObject> {
+        lease.byName?.let { return it }
+        val tools = buildTools(lease)
+        val list = (0 until tools.length()).map { tools.getJSONObject(it) }
+        lease.catalog = list
+        // Like the old linear lookup, the first definition of a name wins.
+        return list.asReversed().associateBy { it.getString("name") }.also { lease.byName = it }
+    }
+
     private fun mcpTools(lease: TurnLease): JSONArray {
+        catalog(lease)
+        return JSONArray(lease.catalog)
+    }
+
+    private fun buildTools(lease: TurnLease): JSONArray {
         val out = JSONArray()
         // Codex groups definitions by namespace. MCP expects the individual names;
         // NativeBridge.acpTool supplies the taku_phone namespace at dispatch.
@@ -226,15 +244,13 @@ internal class TakuMcpBridge(
     private fun invokeTool(lease: TurnLease, params: JSONObject): JSONObject {
         val name = params.optString("name")
         // Enforce discovery on dispatch too. A client can send calls directly.
-        val allowed = mcpTools(lease)
-        val index = (0 until allowed.length()).firstOrNull { allowed.getJSONObject(it).getString("name") == name }
-            ?: throw IOException("INVALID_TOOL_NAME")
+        val tool = catalog(lease)[name] ?: throw IOException("INVALID_TOOL_NAME")
         val arguments = params.optJSONObject("arguments") ?: JSONObject()
         if (lease.isOpenCode) {
             // A malformed or misspelled filter must not turn into an unfiltered apps query.
             if (params.has("arguments") && params.opt("arguments") !is JSONObject)
                 throw IOException("INVALID_TOOL_ARGUMENTS")
-            val schema = allowed.getJSONObject(index).getJSONObject("inputSchema")
+            val schema = tool.getJSONObject("inputSchema")
             val properties = schema.optJSONObject("properties")
             if (!schema.optBoolean("additionalProperties", true) &&
                 arguments.keys().asSequence().any { properties?.has(it) != true })
