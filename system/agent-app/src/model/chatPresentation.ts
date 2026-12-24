@@ -3,11 +3,14 @@ import {hasResponse, type OptimisticSubmission, type ResponseErrorKey} from './o
 
 export type ChatMessageBlock = MessageBlock & {requestStopped?: boolean; responsePending?: boolean; responseError?: string; responseErrorCode?: string; responseErrorKey?: ResponseErrorKey};
 
+/** Shared by every local row, so an unchanged row compares equal field by field. */
+const NOTHING: never[] = [];
+
 function optimisticBlocks(blocks: readonly MessageBlock[], requests: readonly OptimisticSubmission[]): ChatMessageBlock[] {
   const result: ChatMessageBlock[] = [...blocks];
   for (const [requestIndex, request] of requests.entries()) {
     const prefix = `optimistic/${request.requestId}`;
-    const base = {turnId: request.turnId || prefix, parts: [], attachments: [], activity: [], status: 'running' as const, active: false};
+    const base = {turnId: request.turnId || prefix, parts: NOTHING, attachments: NOTHING, activity: NOTHING, status: 'running' as const, active: false};
     let userIndex = result.findIndex(block => block.id === request.userBlockId);
     let assistantIndex = result.findIndex(block => block.id === request.assistantBlockId);
     // A broker resnapshot can temporarily omit history. It is not a cancellation.
@@ -51,4 +54,27 @@ export function chatPresentation(blocks: readonly MessageBlock[], requests: read
     }
   }
   return result;
+}
+
+function sameBlock(a: ChatMessageBlock, b: ChatMessageBlock): boolean {
+  const keys = Object.keys(a) as (keyof ChatMessageBlock)[];
+  return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && a[key] === b[key]);
+}
+
+/**
+ * [chatPresentation] for one mounted conversation list. A submission stays with its settled turn, so
+ * every projection builds that turn's rows again; rows equal to the last projection's keep their
+ * identity, so a streamed delta re-renders only the message it changed.
+ */
+export function createChatPresentation(): typeof chatPresentation {
+  let shown: ChatMessageBlock[] = [];
+  return (blocks, requests) => {
+    const before = new Map(shown.map(block => [block.id, block]));
+    const next = chatPresentation(blocks, requests).map(block => {
+      const previous = before.get(block.id);
+      return previous && sameBlock(previous, block) ? previous : block;
+    });
+    if (next.length !== shown.length || next.some((block, index) => block !== shown[index])) shown = next;
+    return shown;
+  };
 }

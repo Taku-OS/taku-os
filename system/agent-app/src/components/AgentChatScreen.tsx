@@ -18,7 +18,7 @@ import {containsChinese, layout} from '../theme';
 import {languageFor, textFor, type Language, type TextKey} from '../i18n';
 import {projectWorkspaces, sentImageId, type Json, type LiveCallRecord, type MessagePart, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
 import {Icon, IconButton} from './Icon';
-import {chatPresentation, type ChatMessageBlock} from '../model/chatPresentation';
+import {createChatPresentation, type ChatMessageBlock} from '../model/chatPresentation';
 import {serviceConfirm} from '../model/serviceConfirm';
 import {NativeRequestsCard, PendingCard, ServiceConfirmCard} from '../chat/QuestionCards';
 import {chatInk as colors, Label, StatusDot} from '../chat/ChatLabel';
@@ -592,10 +592,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const activeTurnHeights = turnHeights.key === viewKey ? turnHeights : {key: viewKey, user: 0, assistant: 0, footer: 0};
   const workspaces = useMemo(() => props.workspaces.filter(w => w.threadId === sessionId), [props.workspaces, sessionId]);
   const blocks = props.session?.blocks || [];
-  const visibleBlocks = useMemo(() => {
-    const nativeBlocks = props.session?.blocks || [];
-    return chatPresentation(nativeBlocks, props.optimisticSubmissions);
-  }, [props.session?.blocks, props.optimisticSubmissions]);
+  const [presentChat] = useState(createChatPresentation);
+  const visibleBlocks = useMemo(() => presentChat(props.session?.blocks || [], props.optimisticSubmissions),
+    [presentChat, props.session?.blocks, props.optimisticSubmissions]);
   // A runtime turn error stays in the conversation's state until the next turn starts, so a
   // refresh reads it again; dismissing hides that error for that turn only. A later failure,
   // even with the same text, is a new turn and shows again (BUG-0056).
@@ -807,6 +806,13 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     setOpenedFromTaku(fromTaku ? {id, opens: externalOpens} : null);
     props.onSelectThread(id);
   };
+  const {onSelectThread} = props;
+  // The chosen conversation starts loading at once and slides in with the sidebar's exit.
+  const openSidebarTask = useCallback((id: string) => {
+    setOpenedFromTaku(null);
+    onSelectThread(id);
+    closeSidebar();
+  }, [setOpenedFromTaku, onSelectThread, closeSidebar]);
   const backToTaku = !isMainChat && !!props.draftSessionId && openedFromTaku?.id === props.draftSessionId
     && openedFromTaku.opens === externalOpens;
   const running = props.session?.running;
@@ -1378,8 +1384,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         mainState={mainBotState} taskStates={tasks.board.states} historyError={props.historyError} insets={insets}
         imeBottom={keyboardVisible ? space.bottom : insets.bottom}
         actions={{
-          // The chosen conversation starts loading at once and slides in with the sidebar's exit.
-          openThread: id => { selectTaskThread(id); closeSidebar(); },
+          openThread: openSidebarTask,
           // A running action may have another conversation waiting to open: choosing TAKU replaces it.
           openMainChat: () => { setOpenedFromTaku(null); if (!isMainChat || props.busy) selectMainChat(); closeSidebar(); },
           newChat: () => { setOpenedFromTaku(null); props.onNewTask(); closeSidebar(); },

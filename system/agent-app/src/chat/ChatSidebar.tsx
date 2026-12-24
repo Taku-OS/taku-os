@@ -23,6 +23,7 @@ import {containsChinese} from '../theme';
 type Language = 'en' | 'zh';
 
 export type ChatSidebarActions = {
+  /** Handed to every memoized Task row: keep its identity across renders. */
   openThread: (threadId: string) => void;
   openMainChat?: () => void;
   newChat: () => void;
@@ -104,7 +105,7 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
         ListHeaderComponent={header}
         ListEmptyComponent={empty}
         renderItem={({item}) => <TaskRow thread={item} language={language} current={item.id === threadId} now={now}
-          status={taskStates?.[item.id]?.status} onPress={() => actions.openThread(item.id)}/>}/>
+          status={taskStates?.[item.id]?.status} onOpen={actions.openThread}/>}/>
     </EdgeBlur>
     {!searching && <View style={[styles.header, {paddingTop: insets.top, height: headerBottom}]} pointerEvents="box-none">
       <RoundButton icon="sidebarSettings" iconSize={18} label={t('settings')} testID="sidebar-settings" onPress={actions.openSettings}/>
@@ -138,7 +139,7 @@ const NavRow = memo(function NavRow({icon, label, onPress, testID}: {icon: Chrom
  * user's latest message, with an orange dot while a reply is unread. A Task that needs the user
  * or is at work shows that status in place of the time.
  */
-const TaskRow = memo(function TaskRow({thread, language, current, now, status, onPress}: {thread: TakuHomeThread; language: Language; current: boolean; now: number; status?: TaskStatus; onPress: () => void}) {
+const TaskRow = memo(function TaskRow({thread, language, current, now, status, onOpen}: {thread: TakuHomeThread; language: Language; current: boolean; now: number; status?: TaskStatus; onOpen: (threadId: string) => void}) {
   const t = chatText(language);
   const title = thread.title || thread.preview || t('newTask');
   const request = latestRequest(thread);
@@ -146,7 +147,7 @@ const TaskRow = memo(function TaskRow({thread, language, current, now, status, o
   const time = badge ? '' : listTime(thread.activityAt || thread.updatedAt, now, language);
   const unread = !!thread.unread && !current;
   const label = [title, badge?.text ?? time, request !== title ? request : '', unread ? t('unread') : ''].filter(Boolean).join(', ');
-  return <Pressable accessibilityRole="button" accessibilityState={{selected: current}} accessibilityLabel={label} onPress={onPress}
+  return <Pressable accessibilityRole="button" accessibilityState={{selected: current}} accessibilityLabel={label} onPress={() => onOpen(thread.id)}
     style={({pressed}) => [styles.task, current && styles.current, pressed && styles.pressed]}>
     <View style={styles.taskLine}>
       <Text numberOfLines={1} style={[chatType.bodyLg(containsChinese(title)), styles.primary, styles.grow]}>{title}</Text>
