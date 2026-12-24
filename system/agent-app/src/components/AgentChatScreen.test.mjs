@@ -6,7 +6,9 @@ import {replaceModules} from '../testing/replaceModules.mjs';
 
 const mock = source => `data:text/javascript,${encodeURIComponent(source)}`;
 await replaceModules(import.meta.url, [
-  ['react-native', import.meta.resolve('react-native-web')],
+  // react-native-web has no ToastAndroid, and the screen's named import of it must still link.
+  ['react-native', mock(`export * from ${JSON.stringify(import.meta.resolve('react-native-web'))};
+    export const ToastAndroid = {SHORT: 0, show() {}};`)],
   ['react-native-svg', mock(`const none = () => null; export default none;
     export {none as Circle, none as Defs, none as G, none as Line, none as LinearGradient, none as Path, none as Rect, none as Stop, none as SvgXml};`)],
   ['react-native-safe-area-context', mock(`export const useSafeAreaInsets = () => ({top: 0, bottom: 0, left: 0, right: 0});`)],
