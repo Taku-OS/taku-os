@@ -6,6 +6,8 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.Bundle
 import android.os.Looper
+import android.os.UserManager
+import android.provider.Settings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancel
 import org.agentos.agent.home.assistant.*
@@ -42,6 +44,9 @@ class AssistantSessionIslandTest {
   private lateinit var gateway: ChatGateway
 
   @Before fun connect() {
+    Settings.Global.putInt(app.contentResolver, Settings.Global.DEVICE_PROVISIONED, 1)
+    Settings.Secure.putInt(app.contentResolver, DeviceSetup.USER_SETUP_COMPLETE, 1)
+    shadowOf(app.getSystemService(UserManager::class.java)!!).setUserUnlocked(true)
     gateway = Robolectric.setupContentProvider(ChatGateway::class.java, AgentGateway.AUTHORITY)
     shadowOf(app.contentResolver).registerInputStream(Uri.parse(STREAM), input)
   }
@@ -80,6 +85,33 @@ class AssistantSessionIslandTest {
     session.resume("chat")
     snapshot(1, status)
     await { state.turn?.turnId == "last" && state.draft == "draft" && state.task == gateway.task }
+  }
+
+  @Test fun desktopTextAndHoldWaitForSetupAndRecoverWithoutRestart() {
+    Settings.Secure.putInt(app.contentResolver, DeviceSetup.USER_SETUP_COMPLETE, 0)
+    session.open(EntryMode.Text)
+    session.beginDesktopHold()
+    session.startDictation()
+    assertFalse(session.voiceStartPending)
+    assertEquals(EntryMode.None, state.entry)
+    assertFalse(session.gesture.held)
+    Settings.Secure.putInt(app.contentResolver, DeviceSetup.USER_SETUP_COMPLETE, 1)
+    session.open(EntryMode.Text)
+    assertEquals(EntryMode.Text, state.entry)
+  }
+
+  @Test fun aVisibleChatCannotStartDictationOrSpeechDuringSetup() {
+    val chat = ChatVoiceSession.get(app)
+    chat.enter("owner", "chat")
+    try {
+      Settings.Secure.putInt(app.contentResolver, DeviceSetup.USER_SETUP_COMPLETE, 0)
+      assertEquals("PHONE_NOT_READY", assertThrows(AssistantException::class.java) { chat.start("chat") }.code)
+      assertEquals("PHONE_NOT_READY", assertThrows(AssistantException::class.java) { chat.speak("chat", "reply", "Read me") }.code)
+      assertNull(chat.dictation.value)
+      assertNull(chat.speech.value)
+    } finally {
+      chat.leave("owner")
+    }
   }
 
   @Test fun openingConversationThenPowerKeyLeavesOnlyInputUntilExplicitResume() {

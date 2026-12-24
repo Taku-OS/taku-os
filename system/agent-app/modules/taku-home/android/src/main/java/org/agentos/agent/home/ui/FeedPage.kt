@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -23,9 +24,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.runtime.collectAsState
-import androidx.compose.ui.platform.LocalContext
-import org.agentos.agent.home.steward.StewardComputers
+import androidx.compose.runtime.SideEffect
+import org.agentos.agent.home.ui.onboarding.EmptyHome
+import org.agentos.agent.home.ui.onboarding.entrance
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -38,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -93,11 +95,26 @@ private fun rows(cards: List<FeedCard>): List<FeedRow> {
 /** The feed list index of [cardId]'s row (after the header and the pinned row), or null when not loaded. */
 fun feedIndex(cards: List<FeedCard>, cardId: String): Int? = rows(cards).indexOfFirst { row -> row.cards.any { it.id == cardId } }.takeIf { it >= 0 }?.plus(2)
 
+/** The first card follows the measured panel bottom; its own row adds the design gap. */
+internal fun feedHeaderTop(statusInset: Dp, panelBottom: Dp? = null): Dp =
+  maxOf(statusInset + 12.dp, panelBottom ?: 64.dp)
+
 /** Feed page (0, 0-0…0-5): date header, pinned row and the infinite card list. */
 @Composable
-fun FeedPage(state: FeedState, controller: HomeController, backdrop: Backdrop?, listState: LazyListState, topInset: Dp, bottomInset: Dp) {
-  val context = LocalContext.current.applicationContext
-  val paired by remember(context) { StewardComputers.paired(context) }.collectAsState(initial = false)
+internal fun FeedPage(
+  state: FeedState, controller: HomeController, backdrop: Backdrop?, listState: LazyListState,
+  topInset: Dp, bottomInset: Dp, paired: Boolean, visible: Boolean, entrances: FeedEntrances, onboarding: Boolean,
+  greetingVisible: Boolean, awaitingPanel: Boolean,
+) {
+  val kind = when {
+    paired || state.cards.isNotEmpty() || state.pins.isNotEmpty() -> FeedEntrances.CONTENT
+    state.emptyState != null -> FeedEntrances.EMPTY
+    else -> 0
+  }
+  // A pager also composes offscreen neighbours. Only an actual visit consumes an entrance.
+  val play = remember(visible, kind, entrances) { entrances.shouldPlay(visible, kind) }
+  if (play) SideEffect { entrances.shown(kind) }
+  val slide = if (play && kind == FeedEntrances.CONTENT) entrance(750) else null
   val feedRows = remember(state.cards) { rows(state.cards) }
   var pinnedBounds by remember { mutableStateOf(Rect.Zero) }
   LaunchedEffect(listState, feedRows.size, state.loading, state.endReached, state.error) {
@@ -120,24 +137,50 @@ fun FeedPage(state: FeedState, controller: HomeController, backdrop: Backdrop?, 
         }
       },
   ) {
+    if (kind == FeedEntrances.EMPTY) {
+      Column(
+        // The star and copy are centred as a single group. The production action
+        // belongs below this group and is not actionable behind an onboarding card.
+        Modifier.align(Alignment.Center).fillMaxWidth().padding(top = if (onboarding) 0.dp else 64.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(24.dp),
+      ) {
+        EmptyHome(Modifier, intro = false, animateStar = play)
+        if (!onboarding) TakuButton(org.agentos.agent.home.feed.FeedWelcome.actionLabel, { controller.openTextInput() })
+      }
+      return@Box
+    }
     LazyColumn(
       state = listState,
-      contentPadding = PaddingValues(top = topInset, bottom = bottomInset),
-      verticalArrangement = Arrangement.spacedBy(TakuSpacing.lg),
-      modifier = Modifier.fillMaxSize(),
+      contentPadding = PaddingValues(top = if (greetingVisible) 0.dp else topInset, bottom = bottomInset),
+      modifier = Modifier.fillMaxSize()
+        // A reduced viewport also keeps animated placement and any previous scroll offset below
+        // the greeting. Otherwise an item could scroll underneath the reserved content padding.
+        .then(if (greetingVisible) Modifier.padding(top = topInset).clipToBounds() else Modifier)
+        .graphicsLayer {
+          // The panel is measured on its first layout; avoid drawing an overlapping header/card
+          // on that frame or when switching between the two overlay steps.
+          alpha = if (awaitingPanel) 0f else 1f
+          translationY = size.height * 1.2f * (1f - (slide?.value ?: 1f))
+        },
     ) {
-      item(key = "header", contentType = "header") { Header(Modifier.padding(horizontal = TakuSpacing.gutter)) }
+      // Keep the pins index stable for feedIndex. Empty pins must not create a second
+      // 16 dp gap between the date and the first card.
+      val nextRow = Modifier.padding(top = TakuSpacing.lg)
+      item(key = "header", contentType = "header") {
+        if (!greetingVisible) Header(Modifier.padding(horizontal = TakuSpacing.gutter))
+      }
       item(key = "pins", contentType = "pins") {
-        PinnedRow(state.pins, controller, backdrop, Modifier.onGloballyPositioned { pinnedBounds = it.boundsInRoot() })
+        PinnedRow(state.pins, controller, backdrop, nextRow.onGloballyPositioned { pinnedBounds = it.boundsInRoot() })
       }
       // Home's own My projects card (not a published FeedCard): Open Panel slides to its page.
       if (paired) item(key = "my-projects", contentType = "my-projects") {
-        org.agentos.agent.home.steward.MyProjectsFeedCard(controller.pool, backdrop, Modifier.padding(horizontal = TakuSpacing.gutter))
+        org.agentos.agent.home.steward.MyProjectsFeedCard(controller.pool, backdrop, nextRow.padding(horizontal = TakuSpacing.gutter))
       }
       items(feedRows, key = { it.key }, contentType = { if (it.cards.size == 2) "pair" else it.cards[0].surface.name }) { row ->
         Row(
           horizontalArrangement = Arrangement.spacedBy(TakuSpacing.lg),
-          modifier = Modifier
+          modifier = nextRow
             .padding(horizontal = TakuSpacing.gutter)
             .fillMaxWidth()
             .animateItem(fadeInSpec = spring(stiffness = Spring.StiffnessMediumLow), placementSpec = spring(dampingRatio = 0.82f, stiffness = 380f)),
@@ -146,12 +189,9 @@ fun FeedPage(state: FeedState, controller: HomeController, backdrop: Backdrop?, 
           if (row.cards.size == 1 && row.cards[0].span == CardSpan.HALF) Spacer(Modifier.weight(1f))
         }
       }
-      if (state.emptyState != null) item(key = "welcome", contentType = "welcome") {
-        FeedWelcomeCard(backdrop, Modifier.padding(horizontal = TakuSpacing.gutter)) { controller.feedCardTapped(); controller.openTextInput() }
-      }
       // Keep a failed request distinguishable from a successfully loaded, empty Feed.
       if (state.cards.isEmpty() && !state.loading && state.error != null) item(key = "empty", contentType = "empty") {
-        FeedLoadError(Modifier.padding(horizontal = TakuSpacing.gutter)) { controller.repo.loadMore() }
+        FeedLoadError(nextRow.padding(horizontal = TakuSpacing.gutter)) { controller.repo.loadMore() }
       }
       if (!state.endReached) item(key = "more", contentType = "more") { Spacer(Modifier.height(1.dp)) }
     }
@@ -173,7 +213,7 @@ private fun Header(modifier: Modifier = Modifier) {
   val type = TakuTheme.type
   val date = remember { SimpleDateFormat("EEEE, MMM d", Locale.getDefault()).format(Date()) }
   // Settings open from Taku Agent's sidebar (TAKU-581); the feed header is only the date.
-  Row(verticalAlignment = Alignment.CenterVertically, modifier = modifier.fillMaxWidth().height(40.dp)) {
+  Row(verticalAlignment = Alignment.CenterVertically, modifier = modifier.fillMaxWidth().heightIn(min = 40.dp)) {
     BasicText(date.replaceFirstChar { it.titlecase(Locale.getDefault()) }, style = type.headingXl)
   }
 }
@@ -192,7 +232,6 @@ fun FeedCardItem(card: FeedCard, controller: HomeController, backdrop: Backdrop?
   }
   CardFrame(card, controller.pool, backdrop, cardSizing(card, reported, squareHalf = true), modifier, layer, leaving,
     onPlaced = { controller.place(card.id, it) },
-    onTap = controller::feedCardTapped,
     onLongPress = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); controller.openMenu(card.id) })
 }
 

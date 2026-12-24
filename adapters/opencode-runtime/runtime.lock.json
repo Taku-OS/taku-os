@@ -1,0 +1,50 @@
+{
+  "version": "2.6.6",
+  "interpreter": "/data/local/agentos/oc-ld",
+  "assets": [
+    {
+      "url": "https://github.com/anomalyco/opencode/releases/download/v2.6.6/opencode-linux-arm64-musl.tar.gz",
+      "githubRelease": {
+        "repo": "anomalyco/opencode",
+        "tag": "v2.6.6",
+        "asset": "opencode-linux-arm64-musl.tar.gz"
+      },
+      "bytes": 127089215,
+      "sha256": "adeb76353e16f91794f16ee5c3c7caf547d3af40d598fe6e85a7b4256a9f9ee4",
+      "member": "opencode",
+      "path": "opencode",
+      "mode": "0755",
+      "stagedSha256": "ec5e3666748a0ad9c155c3f3371a768bfb6195faebdcc8ff60d22715b0b4d3f5"
+    },
+    {
+      "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/musl-1.2.6-r7.apk",
+      "bytes": 417720,
+      "sha256": "1940044c6e276d36caa76b930eed6b091509c0e016c8bad63ca7f39937bc25ec",
+      "member": "lib/ld-musl-aarch64.so.1",
+      "path": "lib/ld-musl-aarch64.so.1",
+      "mode": "0755",
+      "stagedSha256": "4723e4caefd84b40d4164d62762360d3e7ab0b968eae16ea4aa6781e6d59141e"
+    },
+    {
+      "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/libgcc-15.2.0-r9.apk",
+      "bytes": 66314,
+      "sha256": "d6f0e4e381dc6b91d80d5d9b4754737d31b91397e708a02709eb4bec4fc0c30d",
+      "member": "usr/lib/libgcc_s.so.1",
+      "path": "lib/libgcc_s.so.1",
+      "mode": "0644",
+      "stagedSha256": "b83bc14b3e1660d66b0387077aea7e104fce3ed93bb56d05e30e4e2cdb37b473"
+    },
+    {
+      "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/libstdc++-15.2.0-r9.apk",
+      "bytes": 908698,
+      "sha256": "c43039a3fcb19da9d81497b1a6143e77815ad84ec473ca3b63e11de5d8704775",
+      "member": "usr/lib/libstdc++.so.6.0.34",
+      "path": "lib/libstdc++.so.6",
+      "mode": "0644",
+      "stagedSha256": "3671d78999bb38764c3937d9c4760996d86e29adffe5aaf7fc2264a956a97037"
+    }
+  ],
+  "symlinks": {
+    "lib/libc.musl-aarch64.so.1": "ld-musl-aarch64.so.1"
+  }
+}

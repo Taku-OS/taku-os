@@ -10,6 +10,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 def tempdir(test):
@@ -46,6 +47,22 @@ class EmulatorIsolation(unittest.TestCase):
         (self.root / 'images/system-qemu.img').write_text('another platform')
         with self.assertRaises(ValueError):
             CODE['verify_images'](self.root)
+
+    @mock.patch('socket.socket')
+    @mock.patch('time.sleep')
+    @mock.patch('subprocess.Popen')
+    def test_boot_animation_is_opt_in(self, launch, _sleep, _socket):
+        launch.return_value.pid = 123
+        launch.return_value.poll.return_value = None
+        args = ['--images', str(self.root), '--avd-home', str(self.root / 'avds'),
+                '--name', 'Setup', '--port', '5590', '--sdk', str(self.root / 'sdk')]
+        with mock.patch('sys.stdout', new=io.StringIO()):
+            CODE['main'](args)
+            CODE['main']([*args, '--boot-animation'])
+        default, animated = [call.args[0] for call in launch.call_args_list]
+        self.assertIn('-no-boot-anim', default)
+        self.assertIn('-no-snapshot', animated)
+        self.assertEqual(animated, [arg for arg in default if arg != '-no-boot-anim'])
 
     def test_missing_image_rejected(self):
         (self.root / 'images/kernel-ranchu').unlink()

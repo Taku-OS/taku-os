@@ -113,6 +113,8 @@ internal class WakeListener(
             recorder = record
             // Known before the recording starts, so the controller's recording callback never mistakes it for another app.
             session = record.audioSessionId
+            // The models load asynchronously after arming. Recheck before opening the mic.
+            if (!WakeRuntime.setupReady(context)) throw AudioFailure("CAPTURE_FAILED", "Wake requires completed device setup")
             if (!running.get()) return
             record.startRecording()
             if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) throw AudioFailure("CAPTURE_FAILED", "Wake microphone did not start")

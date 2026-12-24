@@ -2606,6 +2606,60 @@ public final class NativeBridgeRoutingTest {
         check(!result.get(2,TimeUnit.SECONDS).optBoolean("success"),"declined MCP action succeeded");
         complete(thread,turn);
     }
+
+    private static void acpWorkspaceApprovals() throws Exception {
+        String thread = "acp-workspace", turn = "workspace-turn";
+        int initial = PhoneNativeTools.executions.get();
+        start(thread, turn);
+        for (String tool : List.of("request_apps", "release_apps")) {
+            int expected = PhoneNativeTools.executions.get();
+            JSONArray packages = new JSONArray().put("com.android.calculator2");
+            JSONObject arguments = new JSONObject().put("packages", packages);
+            if (tool.equals("request_apps")) arguments.put("taskTitle", "Check calculator");
+            JSONObject params = call(1, thread, turn, tool, arguments).getJSONObject("params")
+                    .put("approvalDetails", new JSONArray().put("Model-chosen preview"));
+
+            NativeBridge.setPhonePermission(thread, "readOnly");
+            check(!NativeBridge.acpTool(params).getBoolean("success")
+                    && NativeBridge.state(thread).getJSONArray("requests").length() == 0
+                    && PhoneNativeTools.executions.get() == expected, tool + " read-only must not prompt or execute");
+
+            NativeBridge.setPhonePermission(thread, "ask");
+            // Repeat the identical operation in the same turn after approval. It still needs a fresh card.
+            var seen = new java.util.HashSet<String>();
+            for (String decision : List.of("decline", "accept", "decline")) {
+                var reply = new java.util.concurrent.FutureTask<JSONObject>(() -> NativeBridge.acpTool(params));
+                Thread worker = new Thread(reply);
+                worker.setDaemon(true);
+                worker.start();
+                for (int i = 0; i < 100 && !reply.isDone()
+                        && NativeBridge.state(thread).getJSONArray("requests").length() == 0; i++) Thread.sleep(10);
+                String key = key(thread);
+                JSONObject card = NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0);
+                JSONObject shown = card.getJSONObject("params");
+                check(seen.add(key) && card.getString("method").equals("phone/action/requestApproval")
+                        && shown.getString("tool").equals(tool) && shown.getJSONObject("arguments").similar(arguments)
+                        && !reply.isDone() && PhoneNativeTools.executions.get() == expected, tool + " waits for a fresh approval");
+                var details = shown.getJSONArray("approvalDetails").toList();
+                check(details.size() == arguments.length() && details.contains("packages: " + packages)
+                        && (!arguments.has("taskTitle") || details.contains("taskTitle: Check calculator")),
+                        tool + " must show the actual package and task, ignoring the supplied preview");
+                rejectReply(key, "accept_always");
+                NativeBridge.respond(key, new JSONObject().put("decision", decision));
+                boolean accepted = decision.equals("accept");
+                check(reply.get(2, TimeUnit.SECONDS).getBoolean("success") == accepted, tool + " " + decision);
+                if (accepted) expected++;
+                rejectReply(key, "accept");
+                awaitCleanup();
+                check(PhoneNativeTools.executions.get() == expected
+                        && NativeBridge.state(thread).getJSONArray("requests").length() == 0,
+                        tool + " must consume the card and execute only once per approval");
+            }
+        }
+        complete(thread, turn);
+        PhoneNativeTools.executions.set(initial);
+    }
+
     // This routing suite's PhoneNativeTools double returns bare text. Use the
     // production dynamic tool envelope when exercising delivery of evidence.
     private static JSONObject memoryResult(String text) throws Exception {
@@ -2802,6 +2856,7 @@ public final class NativeBridgeRoutingTest {
             rideHandoffSealsLaterCalls(server);
             takuServiceConfirmationBoundary(server);
             acpApprovalRouting();
+            acpWorkspaceApprovals();
             explicitMemory(server);
             turnImages(server);
             acpTurnImages();

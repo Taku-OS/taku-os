@@ -37,8 +37,8 @@ data class FeedState(
 
 object FeedWelcome {
   const val app = "Taku AI"
-  const val title = "How can I help you?"
-  const val message = "Ask a question, plan your day, or get something done with Taku."
+  const val title = "Your day, in one place"
+  const val message = "Important updates and things to do appear here.\nConnect your apps to make this Feed yours."
   const val actionLabel = "Ask Taku"
 
   fun toJson() = JSONObject().put("type", "ask-taku").put("app", app).put("title", title).put("message", message)
@@ -220,7 +220,7 @@ class FeedRepository private constructor(context: Context, private val sources: 
       if (published[id] == null && loaded[id] == null) notFound(id)
       wasVisible = computeState().cards.any { it.id == id }
       val next = preferences.removing(id)
-      commit(FeedEvent.mutation(origin, FeedOperation.REMOVE, id), next)
+      commit(FeedEvent.mutation(origin, FeedOperation.REMOVE, id).revisionOf(published[id] ?: loaded[id]), next)
       revision++
     }
     val animating = wasVisible && animator?.invoke(id) == true
@@ -268,7 +268,7 @@ class FeedRepository private constructor(context: Context, private val sources: 
       val anchor = others.getOrNull(at)
       pins.add(if (anchor != null) pins.indexOf(anchor) else pins.size, id)
       val next = preferences.copy(pins = pins)
-      commit(FeedEvent.mutation(origin, FeedOperation.PIN, id, JSONObject().put("index", at)), next)
+      commit(FeedEvent.mutation(origin, FeedOperation.PIN, id, JSONObject().put("index", at)).revisionOf(published[id] ?: loaded[id]), next)
       revision++
     }
     publish()
@@ -389,7 +389,7 @@ class FeedRepository private constructor(context: Context, private val sources: 
       }
     }
     if (action.intent == Intent.ConfirmDiningShare) requireDiningShare(card)
-    val cursor = commit(FeedEvent.accepted(origin, card.id, action, values, request is FeedActionRequest.AskAbout))
+    val cursor = commit(FeedEvent.accepted(origin, card.id, action, values, request is FeedActionRequest.AskAbout).revisionOf(card))
     AcceptedFeedAction(card, action, values, cursor)
   }
 

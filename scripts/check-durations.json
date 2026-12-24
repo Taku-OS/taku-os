@@ -111,5 +111,6 @@
  "python3 tests/system-uid-cli-patch.test.py": 0.1,
  "python3 tests/taku-core.test.py": 2.7,
  "python3 tests/taku-netguard.test.py": 1.8,
+ "python3 tests/trust-onboarding.test.py": 0.1,
  "python3 tests/vendor-exclusions.test.py": 0.5
 }

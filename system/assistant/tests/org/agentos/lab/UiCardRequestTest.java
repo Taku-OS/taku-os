@@ -11,6 +11,10 @@ public final class UiCardRequestTest {
         .put("detail","").put("url",url).put("image","").put("icon","");}
     static JSONObject block(String kind)throws Exception{return new JSONObject().put("id","coat-prices").put("kind",kind).put("title","").put("text","")
         .put("value",new JSONObject().put("type","text").put("value",JSONObject.NULL)).put("image","").put("url","").put("items",new JSONArray()).put("config",new JSONObject());}
+    private static String refusal(JSONObject request){
+        try{UiCardRequest.validate(request);}catch(IllegalArgumentException refused){return String.valueOf(refused.getMessage());}catch(Exception other){return "other: "+other;}
+        throw new AssertionError("expected a refusal");
+    }
     public static void main(String[] args)throws Exception{
         JSONObject prices=block("collection").put("title","Black Friday").put("items",new JSONArray()
             .put(item("uniqlo-coat","Uniqlo","13900","https://example.com/a")).put(item("zara-coat","Zara","14900","")));
@@ -26,6 +30,13 @@ public final class UiCardRequestTest {
         rejects(new JSONObject(card.toString()).put("blocks",new JSONArray().put(new JSONObject(prices.toString()).put("items",new JSONArray().put(item("coat","Coat","13900","javascript:alert(1)"))))));
         rejects(new JSONObject(card.toString()).put("actions",new JSONArray().put(new JSONObject().put("id","pay").put("label","Pay").put("reply","").put("style","primary"))));
         JSONObject noVersion=new JSONObject(card.toString());noVersion.remove("version");rejects(noVersion);
+        // A refusal names the field to fix, for the model and for the reply record (TAKU-583 P1·03).
+        JSONObject noIcon=item("coat","Coat","13900","");noIcon.remove("icon");
+        check(refusal(new JSONObject(card.toString()).put("blocks",new JSONArray().put(new JSONObject(prices.toString()).put("items",new JSONArray().put(noIcon))))).contains("request.blocks[0].items[0].icon is missing"));
+        String untaggedMessage=refusal(new JSONObject(card.toString()).put("blocks",new JSONArray().put(new JSONObject(prices.toString()).put("value",3))));check(untaggedMessage.contains("request.blocks[0].value must be a tagged {type,value,...} object"));
+        JSONObject wordy=item("coat","Coat","13900","");wordy.put("detail","d".repeat(201));
+        check(refusal(new JSONObject(card.toString()).put("blocks",new JSONArray().put(new JSONObject(prices.toString()).put("items",new JSONArray().put(wordy))))).contains("request.blocks[0].items[0].detail must be 0 to 200 characters"));
+        check(refusal(new JSONObject(card.toString()).put("blocks",new JSONArray().put(new JSONObject(prices.toString()).put("colour","red")))).contains("request.blocks[0].colour is not an allowed field"));
         JSONObject missingCurrency=item("coat","Coat","13900","");missingCurrency.getJSONObject("value").remove("currency");
         rejects(new JSONObject(card.toString()).put("blocks",new JSONArray().put(new JSONObject(prices.toString()).put("items",new JSONArray().put(missingCurrency)))));
         JSONObject duplicate=new JSONObject(card.toString());duplicate.getJSONArray("blocks").put(new JSONObject(prices.toString()));rejects(duplicate);

@@ -7,12 +7,14 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.database.ContentObserver
 import android.media.AudioManager
 import android.media.AudioRecordingConfiguration
 import android.net.Uri
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
+import android.os.UserManager
 import android.provider.Settings
 import android.util.Log
 import org.json.JSONObject
@@ -104,6 +106,9 @@ internal class WakeController(private val context: Context, private val host: Ho
     @Volatile var status = WakeStatus(WakeStatus.OFF, null)
         private set
 
+    private val setupObserver = object : ContentObserver(handler) {
+        override fun onChange(selfChange: Boolean) = reconcile()
+    }
     private val modeListener = AudioManager.OnModeChangedListener { mode -> call = WakeYield.call(mode); reconcile() }
     private val recordingCallback = object : AudioManager.AudioRecordingCallback() {
         override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>) { silenced = false; readRecording(configs); reconcile() }
@@ -121,6 +126,15 @@ internal class WakeController(private val context: Context, private val host: Ho
      */
     fun arm() = handler.post {
         if (ended) return@post
+        // A pending setup or user change must also stop an already armed listener.
+        try {
+            context.contentResolver.registerContentObserver(Settings.Global.getUriFor(Settings.Global.DEVICE_PROVISIONED), false, setupObserver)
+            context.contentResolver.registerContentObserver(Settings.Secure.getUriFor(WakeRuntime.USER_COMPLETE), false, setupObserver)
+        } catch (_: RuntimeException) {
+            ended = true
+            host.wakeEnded()
+            return@post
+        }
         models = WakeRuntime.modelsReady(context)
         runCatching { audio.addOnModeChangedListener({ handler.post(it) }, modeListener) }
         runCatching { audio.registerAudioRecordingCallback(recordingCallback, handler) }
@@ -142,6 +156,7 @@ internal class WakeController(private val context: Context, private val host: Ho
     fun disarm() {
         handler.post {
             ended = true
+            runCatching { context.contentResolver.unregisterContentObserver(setupObserver) }
             runCatching { audio.removeOnModeChangedListener(modeListener) }
             runCatching { audio.unregisterAudioRecordingCallback(recordingCallback) }
             runCatching { keyguard.removeKeyguardLockedStateListener(keyguardListener) }
@@ -159,9 +174,12 @@ internal class WakeController(private val context: Context, private val host: Ho
     /** Pause, Resume or Stop was saved in [WakeStore]. */
     fun controlChanged() { handler.post(::reconcile) }
 
-    fun conditions(next: WakeSetting = setting): WakeConditions = WakeConditions(next.enabled, next.allowWhenLocked, store.stopped, store.paused,
-        WakeRuntime.permitted(context), models, next.voiceEnabled, armed = true,
-        session = sessions, call = call, recording = recording || silenced, locked = locked)
+    fun conditions(next: WakeSetting = setting): WakeConditions {
+        if (!WakeRuntime.setupReady(context)) return WakeConditions(next.enabled, setupReady = false)
+        return WakeConditions(next.enabled, next.allowWhenLocked, store.stopped, store.paused,
+            WakeRuntime.permitted(context), models, next.voiceEnabled, armed = true,
+            session = sessions, call = call, recording = recording || silenced, locked = locked, setupReady = true)
+    }
 
     private fun readRecording(configs: List<AudioRecordingConfiguration>) {
         recording = WakeYield.recording(configs.map { WakeYield.Recording(it.clientAudioSessionId, it.isClientSilenced) }, listener?.session ?: 0)
@@ -239,6 +257,8 @@ internal class WakeController(private val context: Context, private val host: Ho
         handler.postDelayed({ if (WakeCaptures.expire(SystemClock.elapsedRealtime())) Log.i("AudioWake", "capture expired unused") }, WakeCaptures.TTL_MS + 50)
         Thread({
             val accepted = runCatching {
+                // Worker dispatch may have raced a setup change after the keyword hit.
+                if (!capture.live() || !WakeRuntime.setupReady(context)) return@runCatching false
                 val result = context.contentResolver.call(Uri.parse(AGENT), "assistant/live-wake",
                     JSONObject().put("wakeId", capture.id).put("locked", isLocked).toString(), null)
                 JSONObject(result?.getString("result") ?: "{}").optBoolean("ok")
@@ -271,6 +291,26 @@ internal object WakeRuntime {
 
     fun store(context: Context): WakeStore = WakeStore.get(context)
 
+    const val USER_COMPLETE = "user_setup_complete"
+
+    /** A later keyguard lock is governed by allowWhenLocked. Direct Boot never is. */
+    fun setupReady(context: Context): Boolean = try {
+        val resolver = context.contentResolver
+        WakePolicy.setupReady(
+            Settings.Global.getInt(resolver, Settings.Global.DEVICE_PROVISIONED, 0),
+            Settings.Secure.getInt(resolver, USER_COMPLETE, 0),
+            context.getSystemService(UserManager::class.java)?.isUserUnlocked == true)
+    } catch (_: RuntimeException) {
+        false
+    }
+
+    /** Snapshot and foreground startup use the same policy. Never change the user's saved preference. */
+    fun initialConditions(context: Context, setting: WakeSetting, store: WakeStore): WakeConditions {
+        if (!setting.enabled || !setupReady(context)) return WakeConditions(setting.enabled, setupReady = false)
+        return WakeConditions(setting.enabled, setting.allowWhenLocked, store.stopped, store.paused,
+            permitted(context), modelsReady(context), setting.voiceEnabled, setupReady = true)
+    }
+
     /** Microphone and notification permission, both needed to listen. */
     fun permitted(context: Context): Boolean =
         context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED &&
@@ -282,10 +322,7 @@ internal object WakeRuntime {
         val store = store(context)
         store.seen(setting.enabled, setting.allowWhenLocked, setting.voiceEnabled)
         controller?.let { return WakePolicy.status(it.conditions(setting)) }
-        // Off needs no model or permission check: the answer is off either way.
-        if (!setting.enabled) return WakeStatus(WakeStatus.OFF, null)
-        return WakePolicy.status(WakeConditions(setting.enabled, setting.allowWhenLocked, store.stopped, store.paused,
-            permitted(context), modelsReady(context), setting.voiceEnabled))
+        return WakePolicy.status(initialConditions(context, setting, store))
     }
 
     @Volatile private var modelsPresent = false
@@ -325,6 +362,7 @@ internal object WakeRuntime {
      * only then, so a background caller's start is left to the next such resume.
      */
     fun ensure(context: Context) {
+        if (!setupReady(context)) return
         runCatching { context.startForegroundService(Intent(context, AudioEngineService::class.java).setAction(ACTION_ENSURE)) }
             .onFailure { Log.w("AudioWake", "ensure refused ${it.javaClass.simpleName}") }
     }

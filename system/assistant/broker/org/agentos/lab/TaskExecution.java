@@ -26,6 +26,7 @@ final class TaskExecution {
         // need backgroundDisplayId for native builds, without a foreground capture.
         boolean chat = r.has("conversationId");
         boolean event = chat && r.optJSONObject("eventWake") != null;
+        FeedTurns.started.accept(r);
         TaskBroker.state(dir, r, "running", event ? "Taku is working. You can continue using your phone."
                 : "Preparing the independent execution screen…");
         TaskBroker.notifyUser(r.getString("id"));

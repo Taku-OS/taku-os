@@ -1,0 +1,44 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="security_data">应用与数据</string>
+    <string name="security_restore_hint">从 Seedvault 备份恢复数据，或将手机设为新设备。</string>
+    <string name="security_restore">从备份恢复</string>
+    <string name="security_new">设为新设备</string>
+    <string name="security_restore_unavailable">此手机暂时无法使用 Seedvault 恢复备份，你可以将它设为新设备。</string>
+    <string name="security_restore_return">已从 Seedvault 返回。你可以重试，也可以跳过恢复继续设置。</string>
+
+    <string name="security_protect">保护你的手机</string>
+    <string name="security_lock_hint">选择一种锁屏方式，接下来在 Android 系统中输入并确认。</string>
+    <string name="security_pin">PIN 码</string>
+    <string name="security_pin_hint">至少 4 位数字</string>
+    <string name="security_pattern">图案</string>
+    <string name="security_pattern_hint">至少连接 4 个点</string>
+    <string name="security_password">密码</string>
+    <string name="security_password_hint">字母和数字</string>
+    <string name="security_later">稍后设置</string>
+    <string name="security_skip_lock">跳过锁屏设置？</string>
+    <string name="security_skip_warning">任何人都能打开你的手机。设置屏幕锁后才能使用指纹或面部解锁。</string>
+    <string name="security_lock_unavailable">无法打开锁屏设置，请稍后重试。</string>
+    <string name="security_lock_incomplete">尚未设置屏幕锁，请重新选择锁屏方式。</string>
+    <string name="security_locked">已设置屏幕锁</string>
+    <string name="security_locked_hint">你可以用已有的屏幕锁解锁这部手机。</string>
+    <string name="security_lock_required">管理员要求为这部手机设置屏幕锁。</string>
+    <string name="security_no_biometrics">已设置屏幕锁，暂时无法使用生物识别解锁。</string>
+
+    <string name="security_fingerprint">指纹解锁</string>
+    <string name="security_face">面部解锁</string>
+    <string name="security_biometric">生物识别解锁</string>
+    <string name="security_enrollment_hint">请先验证屏幕锁，再按照 Android 系统提示完成录入。</string>
+    <string name="security_fingerprint_local">指纹信息只保存在本机。</string>
+    <string name="security_fingerprint_privacy">指纹匹配的人也可能解锁你的手机。你可以随时在设置中移除指纹。</string>
+    <string name="security_biometric_privacy">生物识别数据只保存在本机。特征相似的人也可能解锁你的手机。你可以随时在设置中移除这些数据。</string>
+    <string name="security_agree">我同意</string>
+    <string name="security_no_thanks">暂不使用</string>
+    <string name="security_fingerprint_added">已添加指纹</string>
+    <string name="security_face_added">已录入面部</string>
+    <string name="security_biometric_ready">生物识别解锁已就绪</string>
+    <string name="security_ready_hint">你可以随时在设置中更改解锁方式。</string>
+    <string name="security_another">再添加一枚指纹</string>
+    <string name="security_enrollment_unavailable">暂时无法设置生物识别解锁，你可以稍后在设置中重试。</string>
+    <string name="security_enrollment_incomplete">暂时无法确认是否已录入。你可以重试，或继续用屏幕锁解锁。</string>
+</resources>

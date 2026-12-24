@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: Apache-2.0
+android_app {
+    name: "TakuSetupWizard",
+    manifest: "AndroidManifest.xml",
+    srcs: ["src/**/*.kt"],
+    resource_dirs: ["res"],
+    static_libs: ["taku-design-system"],
+    static_kotlin_stdlib: true,
+    platform_apis: true,
+    certificate: "platform",
+    privileged: true,
+    privapp_allowlist: "privapp-permissions.xml",
+    system_ext_specific: true,
+    // SdkSetup auto-provisions Goldfish before the first user interaction.
+    overrides: ["LineageSetupWizard", "Provision", "SdkSetup"],
+    optimize: { enabled: false },
+}

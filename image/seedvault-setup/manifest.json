@@ -1,0 +1,181 @@
+{
+  "schema": "taku.seedvault-setup/1",
+  "repository": "packages/apps/Seedvault",
+  "revision": "cd6ab3fa1631d8c230b16a66239faca1e370b27e",
+  "patchSha256": "8816967090366c7001793ac8f392a94348b5354a9271a07bccb8ed783186c80b",
+  "additions": {
+    "app/src/main/java/com/stevesoltys/seedvault/restore/RestoreProgressCounter.kt": "526da97c89bf8462d1dcf9c922f4cbb3ac70abfa09405275ee3a2f3e4c47e2ba",
+    "app/src/main/java/com/stevesoltys/seedvault/restore/SetupBackupFragment.kt": "926a7192faeb062c05272559c5f0791c1f4f7b80a0c5e3e8e2bb5dc761c235da",
+    "app/src/main/java/com/stevesoltys/seedvault/restore/SetupProgressFragment.kt": "10ef40a755b765eb9e654cd56f50858d7041093309c9ce818be0f845b45c4a01",
+    "app/src/main/java/com/stevesoltys/seedvault/ui/RestorePage.kt": "bf842f97dddef9546dfdb234fae532531fd9bd8158cda30b4e8cbfafda776896",
+    "app/src/main/java/com/stevesoltys/seedvault/ui/RestorePrompt.kt": "4cbac68c547fdadb2f176f655425d57cdfb4b4094aa08d127145f1f50f214db2",
+    "app/src/main/java/com/stevesoltys/seedvault/ui/storage/SetupRestoreSources.kt": "6a12c184f409216005bd4a5f3c53d46ca689a10945709df21c90bcee244c7efd",
+    "app/src/main/java/com/stevesoltys/seedvault/ui/storage/SetupSourcesFragment.kt": "0e67b20b20e314d81c1e851a68b8776eb76243975baaaa38048bdfa863652c60",
+    "app/src/main/java/org/agentos/design/FloatingControlFinish.kt": "5782a6dba1e766edb99263102e7b385768503b356ff8ba20b5e286facf754a2c",
+    "app/src/main/java/org/agentos/design/TakuControls.kt": "18923eb840395be5692b11da1835224d162e42c8c10978eb1d658b0c0a3fd07e",
+    "app/src/main/java/org/agentos/design/TakuDrawables.kt": "b98863fde63873982eb1f7e53ee0b8f9c12d857fc5f650e48cbd7cf91433037d",
+    "app/src/main/java/org/agentos/design/TakuFields.kt": "7e09f195166a8c94288f5e39ed9b4e455f45275d25d4fb84222fda125a086fde",
+    "app/src/main/java/org/agentos/design/TakuIcon.kt": "fbb623488a2b1275f7f8347d56e34fabe853e372064edbc342faec8ce877dbf5",
+    "app/src/main/java/org/agentos/design/TakuLists.kt": "a7a32987dcf5bf82e894cfabc6d60ad72956377410326602d96fb8a6d55af7e8",
+    "app/src/main/java/org/agentos/design/TakuMenus.kt": "5ffee3e0307d9e3c895509c86f634d872512f43ccc2cde58c64473b968db7e01",
+    "app/src/main/java/org/agentos/design/TakuOverlays.kt": "26e9121d73beef9e9205f544375bfcb67054f8820a7d467697e24503289ab138",
+    "app/src/main/java/org/agentos/design/TakuSurfaces.kt": "e3fd1a2bad14693324a6cb0c3f7d8c7626dc04ea5726989a0f43474cf695626a",
+    "app/src/main/java/org/agentos/design/TakuTheme.kt": "19cd87b3e5869f48605ac81a86b9c34dfaa60c85c23094113d39580ef99ce6f8",
+    "app/src/main/java/org/agentos/design/TakuTokens.kt": "d13e6f78fd80699fcb1af8cbee6ea540798569ff93bf340b97c2ee3208eb5e76",
+    "app/src/main/java/org/agentos/design/glass/LiquidGlass.kt": "b44c87da7e03362209e2ab218c340ebd758852a61cd15ce94750b2a402c5992b",
+    "app/src/main/java/org/agentos/design/glass/SmoothCorners.kt": "58a5dd98b9c2517c4fa52ea670e715c1dd0c92ee24b2934f28827e6497821245",
+    "app/src/main/res/drawable-nodpi/taku_setup_sky.png": "14975f2f9aa44841c4766850bf22f4140436c25a22b7e31dcea2cb18e8ad617d",
+    "app/src/main/res/drawable/taku_ic_ai.xml": "455a85b420798467576382c651a0f76518aece2d6ae36ad003820b835e6add76",
+    "app/src/main/res/drawable/taku_ic_arrow_down.xml": "0d219e01b1abb5bba06dcdd84bf3133cc966c192fa3fb5299a51389e908de859",
+    "app/src/main/res/drawable/taku_ic_arrow_left.xml": "76ead34466fbd0d6dd5e740d7939ab01771b772d70f1de3be4b582d98c5249c8",
+    "app/src/main/res/drawable/taku_ic_arrow_right.xml": "32791294d9c8cd1b360bfa393765544c49d98509e8a04062afe039cdccde32a0",
+    "app/src/main/res/drawable/taku_ic_arrow_top_right.xml": "1fae2b6e54ecc4390496b7662fa2c04b2aec551888e22a795b0692dae4ed8c28",
+    "app/src/main/res/drawable/taku_ic_arrow_up.xml": "bb3fccd579d0a796b7e342ee395f15ad2c6b7480f9ad04a60c3b54a4d3eb52d8",
+    "app/src/main/res/drawable/taku_ic_burger.xml": "9dade391be16d6ef293d59b0954896dbf761a634e28e3d0315b82b07dfd955d3",
+    "app/src/main/res/drawable/taku_ic_camera.xml": "325073749df08393bb3612976a3717b3be2ed037d428ae1e83bc2c1c589d5cc6",
+    "app/src/main/res/drawable/taku_ic_check.xml": "2aeb815c6fdf9d983e71540ffcc4b3f3e08e6305d25a4fcab0b9958dcc22bd81",
+    "app/src/main/res/drawable/taku_ic_checkbox_checked_glyph.xml": "4f95a97582f76e3b36b1e061b8aba4cd585ae7e26b2dbb4d81880fb048bdcc5f",
+    "app/src/main/res/drawable/taku_ic_checkbox_disabled_glyph.xml": "24ac3b7dfd1844f26857bb1574176deb5e8b0db66848babeec4884ab695a384d",
+    "app/src/main/res/drawable/taku_ic_chevron_double.xml": "c0b785280049d740d226f9284c4332264aa56605980b93e4a77c5486b9bda7be",
+    "app/src/main/res/drawable/taku_ic_chevron_down.xml": "f27642d5f17dc91ca2fecc18e6c733610634cc74a9b153c6a2d6d52af119d3ba",
+    "app/src/main/res/drawable/taku_ic_chevron_left.xml": "c774a56b151fa48d1566a44bfdc31441e9b20c8f35c05b169cccc175b10eb64e",
+    "app/src/main/res/drawable/taku_ic_chevron_right.xml": "2c87980b0462bdc0494f19733b0ca0c8c0b8f272aea9d48ca0fd4c00d22984db",
+    "app/src/main/res/drawable/taku_ic_chevron_up.xml": "c1cd605884c6633466e06ec656c18f89687095a85c29e4bf2906db659a4bba87",
+    "app/src/main/res/drawable/taku_ic_clock.xml": "2ac3cf1fc6da8cdc5210b7fbb1268637de21741e62531f5c0e29e15580f283e4",
+    "app/src/main/res/drawable/taku_ic_close.xml": "4d6c81b7484a8206f79594b91d343999f7ba92b0b7641694d9e4949b4ffaa7d6",
+    "app/src/main/res/drawable/taku_ic_collapse.xml": "7c0c2a85bb65d932ca404cceb659cbe8eeba61db3fe1a284eca5730e584b4748",
+    "app/src/main/res/drawable/taku_ic_copy.xml": "54b23bb44536016fb02b055c3dd1b3f0fa3894ea3d3124043e2eafbdc03676f7",
+    "app/src/main/res/drawable/taku_ic_edit.xml": "d04ce39a22149efb785abc0420b3dbadc01619a66a223af212b9a2856f14b85b",
+    "app/src/main/res/drawable/taku_ic_expand.xml": "d48cf10f1e0b8f08a6ef4c871aea0bb572416ee6e2c2bc7bd23e1dcf4828ab2f",
+    "app/src/main/res/drawable/taku_ic_eye_off.xml": "ec54a4b6e58bc73fec33428b3bb645db266c95635c3e31a645a30adeee19afdc",
+    "app/src/main/res/drawable/taku_ic_eye_on.xml": "cd1a684c7f9bb43e69678f793e239b087068750f82940706883d05f2af98cd34",
+    "app/src/main/res/drawable/taku_ic_file_attachment.xml": "588786fa82296380164f18648c0318f626d2516cd4445ef8ef52b36b058e31a2",
+    "app/src/main/res/drawable/taku_ic_home.xml": "9e86faa8b98189a92752863123b6f4c442baa687588e847f46f4ba9a46f9b137",
+    "app/src/main/res/drawable/taku_ic_internet.xml": "41181c874dc6af53a35e26b15dd50f38472aa709c531cd2233090680c99ab0b1",
+    "app/src/main/res/drawable/taku_ic_locate.xml": "1a9c351b46054f0f6955267f903eae1ca431fd5ce5d5bc365ab329e23ee7a10d",
+    "app/src/main/res/drawable/taku_ic_lock.xml": "3a7c53d01cd9750b999df20df911c1e72e8b2b7fe7975c286d2c860c8872c3dc",
+    "app/src/main/res/drawable/taku_ic_map.xml": "54be199d887d5caac3cdc8f95bacdb77d77f64ef31a39d915bd3de81d8abd06e",
+    "app/src/main/res/drawable/taku_ic_mic.xml": "7ac2c5d81af3cc2cba251b83f71a72b35a3ef00d3470e6975cbb30bb2b1dd865",
+    "app/src/main/res/drawable/taku_ic_minus.xml": "e04567e99014dd51b53fa9e80b3c6980163f28a39def01f1e89461eb84b23542",
+    "app/src/main/res/drawable/taku_ic_more.xml": "10c11d0b8296a0524d68f29f98da0ed5f09e974ff095497b7283813d2e39b373",
+    "app/src/main/res/drawable/taku_ic_new_chat.xml": "20086c657337b4198d8eef64b805b49cc73028e3f7fa15641b4d1b396237b1eb",
+    "app/src/main/res/drawable/taku_ic_panels.xml": "c8a2c445b2c3be89c37bac0c5b018cc9a1dffaf5b0d58f14f031a00c187e3ae2",
+    "app/src/main/res/drawable/taku_ic_passenger.xml": "7d68a92eeeff4ea25461ddd3eb02d340e615d668cd34cd94907b3d5ed662b618",
+    "app/src/main/res/drawable/taku_ic_pause.xml": "4973dc09a3d03c83337d3eb15184203819ce517eca01779fb750601248dbe34f",
+    "app/src/main/res/drawable/taku_ic_photos.xml": "3958dbd69976bbd6a5a1cce1ec56ed89bcf2eb0ab27cdb5c536d731d2bab47e8",
+    "app/src/main/res/drawable/taku_ic_pin_filled.xml": "a64c6bef0cb9da84ff2fd025dd7e868581e03d745409f92a54cec22eda5533f7",
+    "app/src/main/res/drawable/taku_ic_pin_line.xml": "aac933469661e964e1e841980149b9c89344bf6664f294cb78ca51f2311839bd",
+    "app/src/main/res/drawable/taku_ic_plugins.xml": "a6c838c06b897ec011b4a397937e3522177c567d9739defa02fa12bf7b8069ce",
+    "app/src/main/res/drawable/taku_ic_plus.xml": "5ebf2b85bff63e419e7e1e32985aede40cd453f8136dafddad7565ec6bfc1f1d",
+    "app/src/main/res/drawable/taku_ic_power_high.xml": "f38a0997f081dcb75fdc96563cc451d603772de2f8dc0449995371c726c81ce5",
+    "app/src/main/res/drawable/taku_ic_power_low.xml": "f38a0997f081dcb75fdc96563cc451d603772de2f8dc0449995371c726c81ce5",
+    "app/src/main/res/drawable/taku_ic_power_medium.xml": "f38a0997f081dcb75fdc96563cc451d603772de2f8dc0449995371c726c81ce5",
+    "app/src/main/res/drawable/taku_ic_reply.xml": "c33d88f8169647bcaa9c42d53cc73ef8b49d508364e9cfe4f2359f62e979deef",
+    "app/src/main/res/drawable/taku_ic_saved_filled.xml": "c8775d823f502317feafc711bb7bee52dddd736967d0ef6bc754ea03408435d8",
+    "app/src/main/res/drawable/taku_ic_saved_line.xml": "2d8fda2b1a9960be041ff94ada0e396b0951373a809eb920151b1830f2b492da",
+    "app/src/main/res/drawable/taku_ic_search.xml": "14a68adde45b69bb0a242fcb06174b802e3d337c1a6c7318ba5032fe01fab321",
+    "app/src/main/res/drawable/taku_ic_settings.xml": "74daf0b072cdd066800100b735a3040db42b068ffc34d2bfbbd024d7c7eb840a",
+    "app/src/main/res/drawable/taku_ic_share.xml": "4cb55c2c3d7a12f970909c78c3f12e24e34325e76fbe2d885f763b296152bee7",
+    "app/src/main/res/drawable/taku_ic_star_filled.xml": "e6d86657c44332464b5932e02609e4bb64e466cbc4831f24055e3a02e16b31fb",
+    "app/src/main/res/drawable/taku_ic_trash.xml": "99cfe15c35eea2820eaf45d595712ca6e4f263652b2debf656571188e0b236e5",
+    "app/src/main/res/drawable/taku_ic_unlock.xml": "38fd9d37cded0a01c5db1b8d8eee3774d0ffa7b5791d1e6ce03c975868fdd4b3",
+    "app/src/main/res/drawable/taku_ic_video.xml": "d91cd8e3b7f4da6406fa8d6767e5df7c4ddd3994afbb636de682cb4ebf5c8051",
+    "app/src/main/res/drawable/taku_ic_voice.xml": "3a791bab433f2ea72f91dec10cce4cddaa56c0086da3ed25e143cc11a3833486",
+    "app/src/main/res/drawable/taku_ic_voice_mic_off.xml": "0380deac22e62dd500d8494300928ba1c7a23295daff154bbff8910c67f74d13",
+    "app/src/main/res/drawable/taku_ic_voice_mic_on.xml": "c0c3485dccf776d1b252d6635f09cb62f6265ddf3dfd72474379c3d0f03825f6",
+    "app/src/main/res/drawable/taku_ic_wifi.xml": "f89fb8e6a685f76d269aed2e7570d520213d5abf206f8584ae511d551ed80860",
+    "app/src/main/res/font/hanken_grotesk_medium.ttf": "bb9e176e81d3e1e38c0de464f523c4c42aae15b48b5437437ffd514bb0b03ea4",
+    "app/src/main/res/font/hanken_grotesk_regular.ttf": "0a4cb26adfce0ba2d7a9fb9f1458f03bddef3e4dc915e7c5b7982a9c879cb095",
+    "app/src/main/res/font/hanken_grotesk_semibold.ttf": "54d3768cd1098630ed714a95c3dcbed6c876cb03c85f34c013f6b357d14f5e5d",
+    "app/src/main/res/font/jetbrains_mono_regular.ttf": "e6fd0d7e91550b3ed2b735d4312474362c4716edc4fc0577a0f61ed782d5aed1",
+    "app/src/main/res/font/noto_sans_sc_medium.ttf": "413adac6aafb16c983c9697f5f55b1e81a46c97f149854e74d86ea36a2985bef",
+    "app/src/main/res/font/noto_sans_sc_regular.ttf": "2844852e90180d1b79c826542aaf6d2345c335a2fdee292dd084563d440eacb0",
+    "app/src/main/res/font/space_grotesk_regular.ttf": "3da1d59fcfe5b66b0c6b41c437c564b6cdd110abdff5471e85e487aee336975a",
+    "app/src/main/res/values-de-rDE/taku_restore.xml": "e88ff0cadf4cceface6a10788f3b9a48755f25650254594efb83abb0cae7f876",
+    "app/src/main/res/values-es-rUS/taku_restore.xml": "ef6b44811d616ceacee170938a36d3fbfa1a1281e3523eb560f5e258efb16906",
+    "app/src/main/res/values-fr-rFR/taku_restore.xml": "90646b3722794f11a5094c11b7c72f3018ae54c06c6dbb82e3f6ab1a91f2e173",
+    "app/src/main/res/values-it-rIT/taku_restore.xml": "cda69081c9dbc8ebf9c5b5baa9a70ae175602092ece972d57583c06ecbc2a829",
+    "app/src/main/res/values-night/taku_ds_colors.xml": "95ee713fb9c13fc4aef5ffb4d2306bf09d65e3841570d215548e9021f159a963",
+    "app/src/main/res/values-pt-rBR/taku_restore.xml": "6516a46f7e72d4b6c6fc5c363f1078fa4d18c54d239b98b9547837c4cf781b18",
+    "app/src/main/res/values-zh-rCN/taku_restore.xml": "28d455dab5523f6f0c16a64ef82bc37e9b5d0b7550871c78e4842c6c3d834a69",
+    "app/src/main/res/values/taku_ds_colors.xml": "7e973020ab54c4294a2de851b23983eed50e7612aed18c659aeafb177d09785d",
+    "app/src/main/res/values/taku_ds_dimens.xml": "04730e795c9746ed591f8141649896c0c7494c88e957634d4111d90e8941aa1f",
+    "app/src/main/res/values/taku_ds_text.xml": "a5b4a13d1a232151d392478203001b72cd9f2bfd5090ab67d4171d611ea81e82",
+    "app/src/main/res/values/taku_restore.xml": "34456721369a2274c01f8c8ba64d38ae19256aa0049a5dd464f0f77d7006d213"
+  },
+  "files": [
+    {
+      "path": "app/src/main/java/com/stevesoltys/seedvault/backend/webdav/WebDavHandler.kt",
+      "beforeSha256": "57eb5dc15011e53edff146e1b37602828dfc88d0c994d6804a185bdc6bec498c",
+      "afterSha256": "14b04b1b8229c5ccf4ab5cda247c4aeddebf0f165280fd3a60061604872897e6"
+    },
+    {
+      "path": "app/src/main/java/com/stevesoltys/seedvault/restore/AppDataRestoreManager.kt",
+      "beforeSha256": "d2c346accc684d910a865bbdc06bbe554f8b13a38980bf2b0fdbfeb0c6d89820",
+      "afterSha256": "03fc3dd630e0ce91473b03c408191defaeec9a5ddbdafe420710bd5154443eea"
+    },
+    {
+      "path": "app/src/main/java/com/stevesoltys/seedvault/restore/RestoreActivity.kt",
+      "beforeSha256": "5233a8719d8c8b5587165bf9898c26a341c3496bb183840a0ad1c595ce176107",
+      "afterSha256": "ec75c3f0603c62c93989a878bb60a316de070358902c04ae88f0dd53c02a01b3"
+    },
+    {
+      "path": "app/src/main/java/com/stevesoltys/seedvault/restore/RestoreFilesFragment.kt",
+      "beforeSha256": "f7d93aa0572cdc6380000f8a83d54ef7f83e9be2c6e4f05e208457b60eafe4f2",
+      "afterSha256": "4f5deb4f0712d157305774b92aa5deae4286cb9068c9f7e241643fd4aee21a0e"
+    },
+    {
+      "path": "app/src/main/java/com/stevesoltys/seedvault/restore/RestoreSetFragment.kt",
+      "beforeSha256": "580d6b208f8e9d034b89356746a394b47f301f8b80b45e687eeec85b6c707dc1",
+      "afterSha256": "4fd837bb978c3658ff8bd2d7254412b0d9725cd16e0a38e4f0c852fa9c273e4c"
+    },
+    {
+      "path": "app/src/main/java/com/stevesoltys/seedvault/restore/RestoreViewModel.kt",
+      "beforeSha256": "58c2fdc6cf375ca5d73951b68737115493b04597350070eb61f2736fb6ed5ff6",
+      "afterSha256": "86010dc7742020faa5257522f05c82b9777defe044778158ce227795436d5916"
+    },
+    {
+      "path": "app/src/main/java/com/stevesoltys/seedvault/restore/install/ApkRestore.kt",
+      "beforeSha256": "094d22df7896a901689677f60f6054ba2df6fcc1681194ac68e1a4de34360d26",
+      "afterSha256": "ee4c1826ec8d77ce007e29ccbc30433a8bcd8d1f58c3419798fb2fc719aa51ff"
+    },
+    {
+      "path": "app/src/main/java/com/stevesoltys/seedvault/ui/RequireProvisioningActivity.kt",
+      "beforeSha256": "6ff88b2a1332ec4280c6b84e23587dd8c941cd870004931532486eebfa62c845",
+      "afterSha256": "9e4564c10e847656ab01220d9abe794aee03e09ef8ab0bbc492c5389d85e4de9"
+    },
+    {
+      "path": "app/src/main/java/com/stevesoltys/seedvault/ui/storage/RestoreStorageViewModel.kt",
+      "beforeSha256": "4b1c0d07e7a719a63698489e5f4210613c411565e3a5c61770c92e42890b4073",
+      "afterSha256": "5a03a844a6505f747b930db8fe9137b49524fd3d286f15eaa170100912dcc6d1"
+    },
+    {
+      "path": "app/src/main/java/com/stevesoltys/seedvault/ui/storage/StorageActivity.kt",
+      "beforeSha256": "c52a14038f25fd93e421ca6d5f7bfec0cd668f36d29cbabe7e19bbc50ef85db9",
+      "afterSha256": "8bbf955c909e08131ca8893c8868c7f1a05ccb68fd1a7122729385eead6ba7bb"
+    },
+    {
+      "path": "app/src/main/java/com/stevesoltys/seedvault/ui/storage/StorageOptionsFragment.kt",
+      "beforeSha256": "4a8d1a261a79116df95b35170a05edbfb2086cc89aa074fe7c16fc8e35dc7f33",
+      "afterSha256": "e75cb7b9b93b8d6b730a0841c4fef451deebbf38aaacdd354192dd2aa7036169"
+    },
+    {
+      "path": "app/src/main/java/com/stevesoltys/seedvault/ui/storage/StorageViewModel.kt",
+      "beforeSha256": "0a836c40422527506ce52906dc573a92fd2bd057f5071f01c1e4b6fdfd3805c3",
+      "afterSha256": "9c1f66d20f3b0cc20da70089e7d4ce6703c719b62f89ae6190d07b114f2147f0"
+    },
+    {
+      "path": "app/src/main/java/com/stevesoltys/seedvault/ui/storage/WebDavConfigFragment.kt",
+      "beforeSha256": "b2a9e4b1f1bf8f3fd87fe7daa0fdd0c7e1a4bfe780c44054d6343654dc4b9cce",
+      "afterSha256": "dd7f2eac71911c31f5ae70d644ac8b5464082d786a9e3f0bedaa8f8508f362e1"
+    }
+  ],
+  "protected": {
+    "Android.bp": "cea56edbecec39d26cd109ee4884b1e1f398005350b583c47465d5c8c9576ed2",
+    "app/src/main/AndroidManifest.xml": "988628603420cc880898ae4614133fb68fd3f2390f64c57661ed34cbac16be0a",
+    "permissions_com.stevesoltys.seedvault.xml": "1d73dfacbbb9a61ef6cac478f6f434013282de2aff9aa745961a4eddc347e4ff",
+    "default-permissions_com.stevesoltys.seedvault.xml": "71990ea92b64466254b59f8ebf9de3d61b7b3cc94f4d2e64d03b1bb1b3ef9b52",
+    "allowlist_com.stevesoltys.seedvault.xml": "f8504e5245c36bdb3c92e00673223389f0e682001d0e566ea75cbef492fe60b6",
+    "app/build/generated/sources/proto/debug/kotlin/com/stevesoltys/seedvault/proto/SnapshotKt.kt": "300a1dab6603058626d00c3452db264de5d8e54d6a9c8ac919d7cd7177ca3719"
+  }
+}

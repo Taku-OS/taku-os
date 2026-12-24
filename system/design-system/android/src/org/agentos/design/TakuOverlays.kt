@@ -3,8 +3,10 @@ package org.agentos.design
 import android.app.Dialog
 import android.content.Context
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.text.Layout
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -15,6 +17,7 @@ import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.TextView
+import org.agentos.design.glass.WindowBackdrop
 
 /** Window-level glass: the scrim dim and real backdrop blur that Android gives windows. */
 object TakuWindows {
@@ -126,24 +129,64 @@ private fun overlaySurface(card: View, colors: TakuColors, glass: TakuGlassPrese
     else TakuShapes.fill(card.context, fill, TakuRadius.SHEETS)
 }
 
-private fun title(context: Context, text: CharSequence, colors: TakuColors) = TextView(context).apply {
+private fun flatCardBackground(card: View, colors: TakuColors, fill: Int) =
+    TakuGlassDrawable(card, TakuGlassPreset.LIGHT, fill, colors, TakuRadius.SHEETS).apply {
+        glass.smoothing = 0f
+    }
+
+private fun flatBackdrop(window: Window, frost: Float = TakuGlassPreset.LIGHT.frost) {
+    // Flat uses the 8dp window blur radius (about 4dp Gaussian sigma on Android).
+    TakuWindows.scrim(window, TakuBlur.BASE)
+    WindowBackdrop.background(window, TakuTheme.dp(window.context, frost),
+        TakuTheme.dp(window.context, TakuRadius.SHEETS))
+}
+
+private fun title(context: Context, text: CharSequence, colors: TakuColors,
+                  style: TakuTextStyle = TakuText.LABEL_16_TALL) = TextView(context).apply {
     this.text = text
     gravity = Gravity.CENTER
     isAccessibilityHeading = true
-    TakuTheme.text(this, TakuText.LABEL_16_TALL, colors.labelsPrimary)
+    TakuTheme.text(this, style, colors.labelsPrimary)
 }
 
 /**
  * A centered confirmation, input or destructive dialog over the scrim (Figma Mobile / Dialog). Build it,
  * then call [show]. While the action runs call [setBusy]: the confirmation shows its busy label and is
- * disabled; Cancel stays enabled.
+ * disabled; Cancel stays enabled. Pass [flatSurface] for the Flat variant with a single fill,
+ * circular corners and an 18sp heading.
  */
-class TakuDialog(context: Context) : Dialog(context) {
+class TakuDialog @JvmOverloads constructor(context: Context, private val flatSurface: Int? = null) : Dialog(context) {
     private val colors = TakuTheme.colors(context)
     private val card = overlayCard(context, colors, glass = null)
-    private val buttons = LinearLayout(context)
     @JvmField val cancelButton = TakuButton(context)
     @JvmField val confirmButton = TakuButton(context)
+    private val actionGap = TakuTheme.dpInt(context, TakuSpace.SMALL)
+    private var adaptiveActions = false
+    private val buttons = object : LinearLayout(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val available = MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight
+            val half = (available - actionGap) / 2
+            val stack = adaptiveActions && MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED &&
+                listOf(cancelButton, confirmButton).any { button ->
+                    Layout.getDesiredWidth(button.text, button.paint) +
+                        button.compoundPaddingLeft + button.compoundPaddingRight > half
+                }
+            val axis = if (stack) VERTICAL else HORIZONTAL
+            if (orientation != axis) {
+                orientation = axis
+                for (button in listOf(cancelButton, confirmButton)) {
+                    button.wrapLabel = stack
+                    button.layoutParams = (button.layoutParams as LayoutParams).apply {
+                        width = if (stack) ViewGroup.LayoutParams.MATCH_PARENT else 0
+                        weight = if (stack) 0f else 1f
+                        marginEnd = if (!stack && button === cancelButton) actionGap else 0
+                        bottomMargin = if (stack && button === cancelButton) actionGap else 0
+                    }
+                }
+            }
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        }
+    }
     private var confirmLabel: CharSequence = ""
     private var busyLabel: CharSequence? = null
     private var glass = false
@@ -151,16 +194,33 @@ class TakuDialog(context: Context) : Dialog(context) {
     init {
         requestWindowFeature(Window.FEATURE_NO_TITLE)
         buttons.orientation = LinearLayout.HORIZONTAL
-        val gap = TakuTheme.dpInt(context, TakuSpace.SMALL)
         cancelButton.hierarchy = TakuButtonHierarchy.SECONDARY
         confirmButton.hierarchy = TakuButtonHierarchy.PRIMARY
-        buttons.addView(cancelButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = gap })
+        buttons.addView(cancelButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = actionGap })
         buttons.addView(confirmButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         cancelButton.setOnClickListener { cancel() }
     }
 
+    /** Stack actions if either translated or enlarged label cannot fit in a half-width button. */
+    fun setAdaptiveActions(value: Boolean) {
+        adaptiveActions = value
+        buttons.requestLayout()
+    }
+
     /** Glass/Light surface with backdrop blur, for dialogs over conversation content. */
     fun setGlass(value: Boolean) { glass = value }
+
+    private fun addText(view: TextView) {
+        val params = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        if (flatSurface != null) {
+            // TextView applies line spacing between baselines only. Center the outer lines
+            // in their design line boxes too, without fixing the number of lines.
+            val leading = view.lineHeight - view.paint.getFontMetricsInt(null)
+            params.topMargin = leading / 2
+            params.bottomMargin = leading - params.topMargin
+        }
+        card.addView(view, params)
+    }
 
     /**
      * Sets the content. [message] is the body text; [body] replaces it for input dialogs (a
@@ -170,8 +230,8 @@ class TakuDialog(context: Context) : Dialog(context) {
     fun setContent(title: CharSequence, message: CharSequence?, cancel: CharSequence, confirm: CharSequence,
                    onConfirm: Runnable, destructive: Boolean = false, body: View? = null, busy: CharSequence? = null) {
         card.removeAllViews()
-        card.addView(title(context, title, colors))
-        if (message != null) card.addView(TextView(context).apply {
+        addText(title(context, title, colors, if (flatSurface != null) TakuText.TITLE_18 else TakuText.LABEL_16_TALL))
+        if (message != null) addText(TextView(context).apply {
             text = message
             TakuTheme.text(this, TakuText.BODY_16_24, colors.labelsSecondary)
         })
@@ -196,12 +256,15 @@ class TakuDialog(context: Context) : Dialog(context) {
         super.onStart()
         val window = window ?: return
         setContentView(card)
-        card.background = overlaySurface(card, colors, if (glass) TakuGlassPreset.LIGHT else null)
+        card.background = flatSurface?.let { flatCardBackground(card, colors, it) }
+            ?: overlaySurface(card, colors, if (glass) TakuGlassPreset.LIGHT else null)
         val margin = TakuTheme.dpInt(context, TakuSpace.STANDARD)
         val width = minOf(TakuTheme.dpInt(context, TakuSize.DIALOG_WIDTH), context.resources.displayMetrics.widthPixels - 2 * margin)
         window.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT)
-        TakuWindows.scrim(window, TakuBlur.SM)
-        if (glass) TakuWindows.glass(window, TakuGlassPreset.LIGHT.frost, TakuRadius.SHEETS)
+        if (flatSurface != null) flatBackdrop(window) else {
+            TakuWindows.scrim(window, TakuBlur.SM)
+            if (glass) TakuWindows.glass(window, TakuGlassPreset.LIGHT.frost, TakuRadius.SHEETS)
+        }
     }
 }
 
@@ -229,7 +292,9 @@ internal class KeyboardFit {
  * The sheet stays above the keyboard; where it is taller than the room left, the content scrolls between
  * the title and Cancel.
  */
-class TakuBottomSheet @JvmOverloads constructor(context: Context, private val actions: Boolean = false) : Dialog(context) {
+class TakuBottomSheet @JvmOverloads constructor(
+    context: Context, private val actions: Boolean = false, private val flatSelection: Boolean = false,
+) : Dialog(context) {
     private val colors = TakuTheme.colors(context)
     private val card = overlayCard(context, colors, glass = if (actions) TakuGlassPreset.SOFT else null)
     private val body = ScrollView(context)
@@ -244,13 +309,39 @@ class TakuBottomSheet @JvmOverloads constructor(context: Context, private val ac
         cancelButton.setOnClickListener { cancel() }
     }
 
+    var cardFillColor: Int? = null
+    private var widthDp = TakuSize.SHEET_WIDTH
+    private var sideInsetDp = TakuSpace.STANDARD
+    private var cornerDp = TakuRadius.SHEETS
+    private var picker = false
+
+    /** A picker owns its title, scroll area and action row. The sheet owns the window and scrim. */
+    fun setPickerContent(content: View, fill: Int, widthDp: Float, sideInsetDp: Float, radiusDp: Float) {
+        picker = true
+        this.widthDp = widthDp
+        this.sideInsetDp = sideInsetDp
+        cornerDp = radiusDp
+        cardFillColor = fill
+        card.setPadding(0, 0, 0, 0)
+        card.removeAllViews()
+        card.addView(content, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+    }
+
     fun setContent(title: CharSequence, content: View, cancel: CharSequence) {
         card.removeAllViews()
-        card.addView(title(context, title, colors))
-        body.removeAllViews()
-        body.addView(content, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        // The only weight in the card: when the card is too tall for its window, the body alone gives way.
-        card.addView(body, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val heading = title(context, title, colors)
+        if (flatSelection) {
+            heading.minimumHeight = heading.lineHeight
+            cancelButton.size = TakuButtonSize.COMFORTABLE
+        }
+        card.addView(heading)
+        // The setup time-zone ListView owns scrolling and sizes itself against the card.
+        val viewport = if (flatSelection) content else {
+            body.removeAllViews()
+            body.addView(content, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            body
+        }
+        card.addView(viewport, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         cancelButton.text = cancel
         card.addView(cancelButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     }
@@ -260,12 +351,40 @@ class TakuBottomSheet @JvmOverloads constructor(context: Context, private val ac
         val window = window ?: return
         setContentView(card)
         val margin = TakuTheme.dpInt(context, TakuSpace.STANDARD)
-        val width = minOf(TakuTheme.dpInt(context, TakuSize.SHEET_WIDTH), context.resources.displayMetrics.widthPixels - 2 * margin)
+        cardFillColor?.let {
+            card.background = when {
+                picker -> GradientDrawable().apply {
+                    setColor(it)
+                    cornerRadius = TakuTheme.dp(context, cornerDp)
+                }
+                flatSelection -> flatCardBackground(card, colors, it)
+                else -> TakuShapes.fill(context, it, cornerDp)
+            }
+        }
+        val side = TakuTheme.dpInt(context, sideInsetDp)
+        val width = minOf(TakuTheme.dpInt(context, widthDp), context.resources.displayMetrics.widthPixels - 2 * side)
         window.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT)
         window.setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
-        window.attributes = window.attributes.apply { y = margin }
-        TakuWindows.scrim(window, TakuBlur.SM)
-        TakuWindows.glass(window, if (actions) TakuGlassPreset.SOFT.frost else TakuBlur.LG, TakuRadius.SHEETS)
+        window.attributes = window.attributes.apply {
+            y = margin
+            if (flatSelection || picker) {
+                // The bottom margin and padding already clear the gesture handle. Keep the
+                // system inset for navigation buttons, cutouts and taller navigation bars.
+                val insets = window.windowManager.currentWindowMetrics.windowInsets
+                if (insets.getInsets(WindowInsets.Type.tappableElement() or WindowInsets.Type.displayCutout()).bottom == 0 &&
+                    insets.getInsets(WindowInsets.Type.navigationBars()).bottom <= 2 * margin) {
+                    fitInsetsSides = fitInsetsSides and WindowInsets.Side.BOTTOM.inv()
+                }
+            }
+        }
+        when {
+            picker -> TakuWindows.scrim(window, TakuBlur.BASE)
+            flatSelection -> flatBackdrop(window, TakuBlur.LG)
+            else -> {
+                TakuWindows.scrim(window, TakuBlur.SM)
+                TakuWindows.glass(window, if (actions) TakuGlassPreset.SOFT.frost else TakuBlur.LG, cornerDp)
+            }
+        }
         window.decorView.setOnApplyWindowInsetsListener { decor, insets ->
             val keyboard = WindowInsets.Type.ime()
             // Resubmitting the attributes, even unchanged, makes Android lay this window out again.

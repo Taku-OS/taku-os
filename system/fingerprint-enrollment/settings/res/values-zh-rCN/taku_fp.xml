@@ -1,0 +1,31 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="taku_fp_touch_title">触摸传感器</string>
+    <string name="taku_fp_touch_body">将手指放在指纹传感器上。</string>
+    <string name="taku_fp_begin">触摸传感器以开始</string>
+    <string name="taku_fp_lift_title">抬起手指，再次触摸</string>
+    <string name="taku_fp_lift_body">用手指的其他部位再次触摸传感器。</string>
+    <string name="taku_fp_adjust_title">即将完成</string>
+    <string name="taku_fp_adjust_body">轻微移动手指，以录入指纹边缘。</string>
+    <string name="taku_fp_count">%1$d / %2$d</string>
+
+    <string name="taku_fp_added_title">已添加指纹</string>
+    <string name="taku_fp_added_body">现在可以用指纹解锁手机了。</string>
+    <string name="taku_fp_ready_body">指纹已可使用。</string>
+
+    <string name="taku_fp_find_title">找到指纹传感器</string>
+    <string name="taku_fp_find_rear">找到手机背面的指纹传感器。</string>
+    <string name="taku_fp_find_display">指纹传感器位于手机屏幕下方。</string>
+    <string name="taku_fp_find_side">找到手机侧面的指纹传感器。</string>
+
+    <string name="taku_fp_help_title">再次触摸传感器</string>
+    <string name="taku_fp_help_body">请保持手指不动，直到手机完成指纹读取。</string>
+    <string name="taku_fp_error_title">传感器不可用</string>
+    <string name="taku_fp_error_body">请暂时使用屏幕锁。稍后可以在“设置”中重新尝试添加指纹。</string>
+
+    <string name="taku_fp_continue">继续</string>
+    <string name="taku_fp_later">稍后再说</string>
+    <string name="taku_fp_another">再添加一个</string>
+    <string name="taku_fp_retry">重试</string>
+    <string name="taku_fp_back">返回</string>
+</resources>

@@ -41,6 +41,7 @@ Start with the caller rules and shell helpers in this file. Open **only the rele
 | Check Android app usage or manage daily reminders with `content_wellbeing`. `set_budget` and `clear_budget` include native approval. Never call `confirm_action` before or after either. | [Daily app usage reminders](references/automation.md#daily-app-usage-reminders) |
 | <a name="proactive-events"></a>Subscribe, emit, wait, authorize, check proposals or monitor an arrival | [Proactive events](references/automation.md#proactive-events) · [Location arrival events](references/automation.md#location-arrival-events) |
 | Record or repair app actions, compile a shortcut, configure triggers or inspect execution state | [Shortcuts and Action Recorder](references/automation.md#shortcuts-and-action-recorder) |
+| Read first-boot choices or test setup, skips and Home handoff on an isolated emulator | [Device setup](references/home.md#device-setup) |
 | Walk the setup cards, replay onboarding or check ChatGPT and Jev connections | [First-run onboarding](references/home.md#first-run-onboarding) · [Onboarding accounts and Jev](references/home.md#onboarding-accounts-and-jev) |
 | Read or change Feed cards, app placement, folders, widgets, weather, alarms and media | [Home feed](references/home.md#home-feed) · [Home layout](references/home.md#home-apps-layout-and-widgets) · [Android App Widgets](references/home.md#standard-android-app-widgets) |
 | Pin or open a Panel, act on a matter, edit card state or read a large result URI | [Panels](references/home.md#panels) |

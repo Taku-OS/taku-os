@@ -2,6 +2,7 @@ package org.agentos.agent.home.assistant
 
 import android.content.ContentProvider
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.database.Cursor
 import android.net.Uri
@@ -12,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import org.agentos.agent.home.DeviceSetup
 import org.agentos.agent.home.TakuCallerAccess
 import org.agentos.agent.home.snapshot
 
@@ -51,6 +53,7 @@ class HomeAssistantProvider : ContentProvider() {
     val identity = Binder.clearCallingIdentity()
     try {
       val ctx = context ?: throw AssistantException("UNAVAILABLE", "provider not attached")
+      if (HomeAssistantAccess.requiresReadyPhone(method, parsed)) requireReadyPhone(ctx)
       val p = parsed ?: JSONObject(arg)
       val onUiThread = Looper.myLooper() == Looper.getMainLooper()
       val writesDraft = method == "assistant/draft" || method == "assistant/release"
@@ -62,7 +65,10 @@ class HomeAssistantProvider : ContentProvider() {
         // A queue timeout means it never started, so the engine may drop its capture.
         val request = LiveWake.parse(parsed, extras?.isEmpty != false)
         val started = try {
-          org.agentos.agent.home.MainThread.mutate { AssistantSession.get(ctx).wakeLiveTalk(request) }
+          org.agentos.agent.home.MainThread.mutate {
+            requireReadyPhone(ctx)
+            AssistantSession.get(ctx).wakeLiveTalk(request)
+          }
         } catch (_: org.agentos.agent.home.feed.FeedException) {
           throw AssistantException("TIMEOUT", "home did not respond")
         }
@@ -237,6 +243,10 @@ class HomeAssistantProvider : ContentProvider() {
     is Long -> value
     is Int -> value.toLong()
     else -> throw AssistantException("INVALID_ARGUMENT", "operationId must be an integer")
+  }
+
+  private fun requireReadyPhone(ctx: Context) {
+    if (!DeviceSetup.isReady(ctx)) throw AssistantException("PHONE_NOT_READY", "Complete phone setup and unlock the user first")
   }
 
   /** Session and voice state are main-thread owned, as in the GUI. */

@@ -109,7 +109,7 @@ def default_sdk() -> Path:
     return mac_sdk if mac_sdk.exists() else Path.home() / 'Android/Sdk'
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--images', type=Path, required=True, help='Directory containing images.json and images/')
     parser.add_argument('--avd-home', type=Path, required=True, help='Dedicated AVD directory; no existing AVD is cloned')
@@ -121,7 +121,9 @@ def main():
     # host is fastest; swiftshader_indirect is the software fallback for hosts whose GPU driver
     # the emulator rejects. The choice is recorded in a new AVD's config.ini.
     parser.add_argument('--gpu', default='host', choices=GPU_MODES)
-    args = parser.parse_args()
+    parser.add_argument('--boot-animation', action='store_true',
+                        help='Show the image boot animation (skipped by default)')
+    args = parser.parse_args(argv)
     if not 2048 <= args.ram <= 16384:
         parser.error('Choose --ram from 2048 to 16384 MiB')
     if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]*', args.name):
@@ -145,8 +147,10 @@ def main():
                '-sysdir', str(image), '-system', str(image / 'system-qemu.img'),
                '-vendor', str(image / 'vendor-qemu.img'), '-ramdisk', str(image / 'ramdisk-qemu.img'),
                '-kernel', str(image / 'kernel-ranchu'), '-initdata', str(image / 'userdata.img'),
-               '-gpu', args.gpu, '-cores', str(args.cores), '-memory', str(args.ram), '-accel', 'on', '-no-snapshot', '-no-boot-anim',
+               '-gpu', args.gpu, '-cores', str(args.cores), '-memory', str(args.ram), '-accel', 'on', '-no-snapshot',
                '-no-metrics', '-crash-report-mode', 'disabled']
+    if not args.boot_animation:
+        command.append('-no-boot-anim')
     env = {**os.environ, 'ANDROID_AVD_HOME': str(home), 'ANDROID_SDK_ROOT': str(args.sdk)}
     with (avd / 'emulator.log').open('ab') as log:
         detach = ({'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt'

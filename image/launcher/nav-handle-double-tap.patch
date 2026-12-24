@@ -116,10 +116,10 @@ index 0000000..558d176
 +}
 diff --git a/quickstep/src/com/android/quickstep/TakuNavHandleBridge.java b/quickstep/src/com/android/quickstep/TakuNavHandleBridge.java
 new file mode 100644
-index 0000000..9902256
+index 0000000..78cc7ea
 --- /dev/null
 +++ b/quickstep/src/com/android/quickstep/TakuNavHandleBridge.java
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,153 @@
 +/* Copyright (C) 2026 Taku. Licensed under the Apache License, Version 2.0. */
 +package com.android.quickstep;
 +
@@ -132,6 +132,8 @@ index 0000000..9902256
 +import android.os.Looper;
 +import android.os.SystemClock;
 +import android.os.UserHandle;
++import android.os.UserManager;
++import android.provider.Settings;
 +import android.util.Log;
 +import android.view.MotionEvent;
 +import android.widget.Toast;
@@ -155,7 +157,7 @@ index 0000000..9902256
 +    private final Runnable heartbeat = new Runnable() {
 +        @Override public void run() {
 +            if (closed || !started) return;
-+            if (!isSelected(context) || locked(context)) { finish(true); return; }
++            if (!isSelected(context) || !canStart(context)) { finish(true); return; }
 +            send("heartbeat", null);
 +            MAIN.postDelayed(this, 500);
 +        }
@@ -172,9 +174,32 @@ index 0000000..9902256
 +        return keyguard == null || keyguard.isKeyguardLocked();
 +    }
 +
++    /** A missing HOME role alone cannot distinguish initial setup from normal role repair. */
++    static boolean isSetupComplete(Context context) {
++        try {
++            return Settings.Global.getInt(context.getContentResolver(),
++                            Settings.Global.DEVICE_PROVISIONED, 0) == 1
++                    && Settings.Secure.getInt(context.getContentResolver(),
++                            "user_setup_complete", 0) == 1;
++        } catch (RuntimeException unavailable) {
++            return false;
++        }
++    }
++
++    /** Check at dispatch, before requesting assist data or taking over a long press. */
++    public static boolean canStart(Context context) {
++        try {
++            if (locked(context)) return false;
++            UserManager users = context.getSystemService(UserManager.class);
++            return users != null && users.isUserUnlocked() && isSetupComplete(context);
++        } catch (RuntimeException unavailable) {
++            return false;
++        }
++    }
++
 +    /** Called only after Quickstep has pilfered pointers and cancelled its navigation delegate. */
 +    public void begin() {
-+        if (closed || started || !isSelected(context) || locked(context)) return;
++        if (closed || started || !isSelected(context) || !canStart(context)) return;
 +        started = true;
 +        final long time = SystemClock.uptimeMillis();
 +        IO.execute(() -> {
@@ -183,7 +208,7 @@ index 0000000..9902256
 +                        .put("source", "system").put("time", time);
 +                call(request);
 +                MAIN.post(() -> {
-+                    if (closed || !isSelected(context) || locked(context)) { finish(true); return; }
++                    if (closed || !isSelected(context) || !canStart(context)) { finish(true); return; }
 +                    Bundle args = new Bundle();
 +                    args.putInt(AssistUtils.INVOCATION_TYPE_KEY, AssistUtils.INVOCATION_TYPE_GESTURE);
 +                    args.putString("org.agentos.assistant.extra.TRIGGER", "nav_handle_long_press");
@@ -236,6 +261,11 @@ index 0000000..9902256
 +    }
 +
 +    private void unavailable(Exception failure) {
++        // Setup can change between the last local check and the provider call.
++        if ("PHONE_NOT_READY".equals(failure.getMessage())) {
++            MAIN.post(() -> finish(true));
++            return;
++        }
 +        Log.w("TakuNavHandle", "Taku voice entry unavailable", failure);
 +        MAIN.post(() -> {
 +            if (!closed) Toast.makeText(context, "Taku is unavailable. Please try again.", Toast.LENGTH_SHORT).show();
@@ -244,7 +274,7 @@ index 0000000..9902256
 +    }
 +}
 diff --git a/quickstep/src/com/android/quickstep/TouchInteractionHandler.java b/quickstep/src/com/android/quickstep/TouchInteractionHandler.java
-index d46eaf8..782579b 100644
+index d46eaf8..9360f46 100644
 --- a/quickstep/src/com/android/quickstep/TouchInteractionHandler.java
 +++ b/quickstep/src/com/android/quickstep/TouchInteractionHandler.java
 @@ -196,6 +196,9 @@ public class TouchInteractionHandler extends ContextWrapper {
@@ -257,29 +287,54 @@ index d46eaf8..782579b 100644
      private final PostUnlockObject<OverviewComponentObserver> mOverviewComponentObserver;
  
      private final AllAppsActionManager mAllAppsActionManager;
-@@ -575,6 +578,9 @@ public class TouchInteractionHandler extends ContextWrapper {
+@@ -575,6 +578,10 @@ public class TouchInteractionHandler extends ContextWrapper {
  
              boolean isOneHandedModeActive = deviceState.isOneHandedModeActive();
              boolean isInSwipeUpTouchRegion = rotationTouchHelper.isInSwipeUpTouchRegion(event);
-+            mNavHandleDoubleTap.onDown(this, event, action == ACTION_DOWN
-+                    && displayId == DEFAULT_DISPLAY && !isOneHandedModeActive
-+                    && isInSwipeUpTouchRegion && deviceState.isFullyGesturalNavMode());
++            boolean navHandleDown = action == ACTION_DOWN && displayId == DEFAULT_DISPLAY
++                    && !isOneHandedModeActive && isInSwipeUpTouchRegion
++                    && deviceState.isFullyGesturalNavMode();
++            boolean setupOwnsSwipe = false;
              BubbleControllers bubbleControllers = tac != null ? tac.getBubbleControllers() : null;
              boolean isOnBubbles = bubbleControllers != null
                      && BubbleBarInputConsumer.isEventOnBubbles(tac, event);
-@@ -664,6 +670,10 @@ public class TouchInteractionHandler extends ContextWrapper {
+@@ -611,7 +618,14 @@ public class TouchInteractionHandler extends ContextWrapper {
+                         displayId, inputResource.gestureState, getTrackpadGestureType(event));
+                 inputResource.consumer.onConsumerAboutToBeSwitched();
+                 inputResource.gestureState = newGestureState;
+-                inputResource.consumer = newConsumer(
++                // Decide once on DOWN. Let the wizard receive the entire stream, including
++                // the final UP that can complete setup, without starting fallback Recents.
++                TopTaskTracker.CachedTaskInfo topTask = newGestureState.getRunningTask();
++                setupOwnsSwipe = navHandleDown && !isTrackpadMotionEvent(event) && topTask != null
++                        && getString(com.android.launcher3.R.string.setup_wizard_pkg)
++                                .equals(topTask.getPackageName())
++                        && !TakuNavHandleBridge.isSetupComplete(this);
++                inputResource.consumer = setupOwnsSwipe ? createNoOpInputConsumer(displayId) : newConsumer(
+                         this,
+                         mUserUnlocked,
+                         mOverviewComponentObserver.get(),
+@@ -656,12 +670,18 @@ public class TouchInteractionHandler extends ContextWrapper {
+             } else {
+                 inputResource.uncheckedConsumer = InputConsumer.createNoOpInputConsumer(displayId);
              }
-         }
- 
-+        if (action != ACTION_DOWN && mNavHandleDoubleTap.onEvent(this, event)) {
-+            mSystemUiProxy.startAssistant(NavHandleDoubleTap.assistantArgs());
++            mNavHandleDoubleTap.onDown(this, event, navHandleDown && !setupOwnsSwipe);
+         } else {
+             // Other events
+             if (inputResource.uncheckedConsumer.getType() != InputConsumer.TYPE_NO_OP) {
+                 // Only transform the event if we are handling it in a proper consumer
+                 rotationTouchHelper.setOrientationTransformIfNeeded(event);
+             }
 +        }
 +
++        if (action != ACTION_DOWN && mNavHandleDoubleTap.onEvent(this, event)
++                && TakuNavHandleBridge.canStart(this)) {
++            mSystemUiProxy.startAssistant(NavHandleDoubleTap.assistantArgs());
+         }
+ 
          if (inputResource.uncheckedConsumer.getType() != InputConsumer.TYPE_NO_OP) {
-             switch (action) {
-                 case ACTION_DOWN:
 diff --git a/quickstep/src/com/android/quickstep/inputconsumers/NavHandleLongPressInputConsumer.java b/quickstep/src/com/android/quickstep/inputconsumers/NavHandleLongPressInputConsumer.java
-index 9db9abe..aaad22b 100644
+index 9db9abe..d1dbbe9 100644
 --- a/quickstep/src/com/android/quickstep/inputconsumers/NavHandleLongPressInputConsumer.java
 +++ b/quickstep/src/com/android/quickstep/inputconsumers/NavHandleLongPressInputConsumer.java
 @@ -24,6 +24,7 @@ import static com.android.launcher3.util.Executors.MAIN_EXECUTOR;
@@ -377,7 +432,7 @@ index 9db9abe..aaad22b 100644
 +
 +    private void triggerTaku() {
 +        if (mNavHandle == null || mTakuBridge == null || !mDelegate.allowInterceptByParent()
-+                || TakuNavHandleBridge.locked(mTakuContext)) return;
++                || !TakuNavHandleBridge.canStart(mTakuContext)) return;
 +        Runnable start = mTakuBridge::begin;
 +        OtherActivityInputConsumer oaic = getInputConsumerOfClass(OtherActivityInputConsumer.class);
 +        if (oaic != null && oaic.hasStartedTouchTracking()) {
@@ -394,14 +449,15 @@ index 9db9abe..aaad22b 100644
              case MotionEvent.ACTION_DOWN -> {
 --- a/quickstep/src/com/android/quickstep/OverviewComponentObserver.java
 +++ b/quickstep/src/com/android/quickstep/OverviewComponentObserver.java
-@@ -204,6 +204,17 @@
+@@ -204,6 +204,18 @@
      private void updateOverviewTargets() {
          ComponentName defaultHome = PackageManagerWrapper.getInstance()
                  .getHomeActivities(new ArrayList<>());
 +        // During role repair, never turn a stale Quickstep/legacy HOME into an explicit
 +        // launch of the old desktop. Keep the real fallback overview implementation.
 +        if ("org.agentos.agent".equals(android.os.SystemProperties.get("ro.taku.home.package", ""))
-+                && (defaultHome == null || !defaultHome.getPackageName().equals(mSetupWizardPkg))) {
++                && (defaultHome == null || !defaultHome.getPackageName().equals(mSetupWizardPkg))
++                && TakuNavHandleBridge.isSetupComplete(mContext)) {
 +            ResolveInfo takuHome = mContext.getPackageManager().resolveActivity(
 +                    createHomeIntent().setPackage("org.agentos.agent"), 0);
 +            if (takuHome != null && takuHome.activityInfo != null

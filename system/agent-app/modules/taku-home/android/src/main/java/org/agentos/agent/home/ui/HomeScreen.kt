@@ -23,7 +23,11 @@ import org.agentos.agent.home.panels.PanelsUpdateRequiredPage
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -59,6 +63,15 @@ import org.agentos.agent.home.ui.effects.Shaders
 import org.agentos.agent.home.onboarding.OnboardingRules
 import org.agentos.agent.home.onboarding.OnboardingStep
 import org.agentos.agent.home.ui.onboarding.OnboardingLayer
+import org.agentos.agent.home.ui.onboarding.entrance
+import org.agentos.agent.home.ui.onboarding.motionEnabled
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
+import org.agentos.agent.home.steward.StewardComputers
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.Saver
 
 /** The feed: the leftmost page. */
 const val PAGE_FEED = 0
@@ -76,6 +89,15 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
   val gestureBoundary = rememberHomeGestureBoundary(gestures, pager, controller)
   val state by controller.repo.state.collectAsStateWithLifecycle()
   val onboarding by controller.onboarding.state.collectAsStateWithLifecycle()
+  val paired by remember(controller) { StewardComputers.paired(controller.context) }.collectAsStateWithLifecycle(initialValue = false)
+  val hasFeedContent = paired || state.cards.isNotEmpty() || state.pins.isNotEmpty()
+  // Start when the first pixels enter, before currentPage switches at the halfway point.
+  val feedVisible by remember(pager) {
+    derivedStateOf {
+      pager.currentPage == PAGE_FEED || (pager.currentPage == PAGE_HOME && pager.currentPageOffsetFraction < 0f)
+    }
+  }
+  val entrances = rememberSaveable(saver = Saver(save = { it.seen }, restore = { FeedEntrances(it) })) { FeedEntrances() }
   // Ignoring visibility: the expanded Dynamic Island hides the status bar without moving the page.
   val statusInset = with(density) { WindowInsets.statusBarsIgnoringVisibility.getTop(this).toDp() }
   val navInset = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
@@ -163,12 +185,40 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
     transitionSpec = { TakuMotion.scrim() },
     label = "workspace blur",
   ) { expanded -> if (expanded) 1f else 0f }
-  val allSet = onboarding.step == OnboardingStep.ALL_SET
+  val feedPanel = OnboardingRules.overFeed(onboarding.step)
+  // T05 is presentation only. Restoring ALL_SET or returning from NEXT never waits.
+  var previousStep by remember { mutableStateOf(onboarding.step) }
+  var pendingGreeting by remember(onboarding.step) {
+    mutableStateOf(previousStep == OnboardingStep.GOOGLE && onboarding.step == OnboardingStep.ALL_SET)
+  }
+  SideEffect { previousStep = onboarding.step }
+  val ready = hasFeedContent || state.emptyState != null || state.error != null
+  val animate = motionEnabled()
+  val greetingVisible = feedPanel && !(pendingGreeting && animate)
+  // Forget the prior panel's height on Next/Back, including a change in font scale.
+  var feedPanelBottom by remember(onboarding.step, density.fontScale) { mutableStateOf<Int?>(null) }
+  val measuredBottom = if (greetingVisible) feedPanelBottom?.let { with(density) { it.toDp() } } else null
+  if (pendingGreeting) {
+    // Leaving the foreground cancels the pause, as does a touch or Back. The delay owns
+    // no repository action and cannot advance a later instance of the card.
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { pendingGreeting = false }
+    BackHandler { pendingGreeting = false }
+    LaunchedEffect(ready, animate) {
+      if (animate && !ready) return@LaunchedEffect
+      if (animate) kotlinx.coroutines.delay(1350)
+      pendingGreeting = false
+    }
+  }
   // Continue composes the pager for the first time, still at its initial Home page. Ask for the
   // Feed in the apply phase, before that first layout, so Home never flashes before the Feed.
-  SideEffect { if (allSet && pager.currentPage != PAGE_FEED) pager.requestScrollToPage(PAGE_FEED) }
-  LaunchedEffect(allSet) {
-    if (!allSet) return@LaunchedEffect
+  SideEffect {
+    if (feedPanel && pager.currentPage != PAGE_FEED) pager.requestScrollToPage(PAGE_FEED)
+  }
+  LaunchedEffect(greetingVisible, onboarding.step) {
+    if (greetingVisible) feedList.requestScrollToItem(0)
+  }
+  LaunchedEffect(feedPanel) {
+    if (!feedPanel) return@LaunchedEffect
     runCatching { controller.assistant.setHint(true) }
     snapshotFlow { pager.currentPage }.collect { if (it != PAGE_FEED) pager.scrollToPage(PAGE_FEED) }
   }
@@ -177,13 +227,19 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
     Box(Modifier.fillMaxSize().onSizeChanged { controller.screenHeight = it.height.toFloat(); controller.screenWidth = it.width.toFloat() }) {
       if (takeover) {
         val canvas = TakuTheme.colors.canvas
-        Box(Modifier.fillMaxSize().drawBehind {
-          if (backdrop != null) drawImage(backdrop.sharp, dstSize = IntSize(size.width.toInt(), size.height.toInt())) else drawRect(canvas)
+        Box(Modifier.fillMaxSize().drawWithContent {
+          scene.record {
+            if (backdrop != null) drawImage(backdrop.sharp, dstSize = IntSize(size.width.toInt(), size.height.toInt())) else drawRect(canvas)
+          }
+          drawLayer(scene)
         })
+        val lift = if (onboarding.step == OnboardingStep.INTRO) entrance(720) else null
+        AssistantGlass(scene, 1f, Modifier.graphicsLayer { translationY = 80.dp.toPx() * (1f - (lift?.value ?: 1f)) })
       } else {
         Box(
           Modifier
             .fillMaxSize()
+            .then(if (feedPanel) Modifier.clearAndSetSemantics {} else Modifier)
             .graphicsLayer {
               val workspaceBlurRadius = TakuBlur.md.toPx() * workspaceBlur
               renderEffect = when {
@@ -213,7 +269,7 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
             HorizontalPager(
               state = pager,
               beyondViewportPageCount = if (dragging) pager.pageCount else 1,
-              userScrollEnabled = !dragging && !allSet,
+              userScrollEnabled = !dragging && !feedPanel,
               key = { controller.pageKey(it) },
               modifier = Modifier.fillMaxSize().nestedScroll(gestureBoundary),
             ) { page ->
@@ -222,7 +278,12 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
               Box(Modifier.fillMaxSize().clipToBounds()) {
                 val panelId = controller.panelAt(page)
                 when {
-                  page == PAGE_FEED -> FeedPage(state, controller, backdrop, feedList, topInset, bottomInset)
+                  page == PAGE_FEED -> FeedPage(
+                    state, controller, backdrop, feedList,
+                    feedHeaderTop(statusInset, measuredBottom),
+                    bottomInset, paired, feedPanel || feedVisible, entrances, onboarding = feedPanel,
+                    greetingVisible = greetingVisible, awaitingPanel = greetingVisible && measuredBottom == null,
+                  )
                   page == PAGE_HOME -> HomePage(controller, 0, state, backdrop, homeScroll, topInset - 1.dp + if (controller.editingHome) 48.dp else 0.dp, bottomInset)
                   page == controller.myProjectsPage -> org.agentos.agent.home.steward.MyProjectsPage(
                     pool = controller.pool,
@@ -277,7 +338,15 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
         if (overlayHosts == 0) AssistantLayer(scene, controller)
       }
       // One place in the tree for every step, so the card morphs from step to step instead of re-mounting.
-      OnboardingLayer(onboarding, controller.onboarding)
+      if (pendingGreeting && animate) {
+        // Interrupt the pause on contact. The down event never becomes a launch or a pin.
+        Box(Modifier.fillMaxSize().pointerInput(Unit) {
+          awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false).consume()
+            pendingGreeting = false
+          }
+        })
+      } else OnboardingLayer(onboarding, controller.onboarding, hasFeedContent, scene) { feedPanelBottom = it }
     }
   }
 }

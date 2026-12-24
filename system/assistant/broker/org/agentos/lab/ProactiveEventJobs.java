@@ -50,16 +50,27 @@ final class ProactiveEventJobs {
         return ProactiveEventBus.PERMISSION_MODES.contains(mode) ? mode : "readOnly";
     }
 
+    /** Adjusts a wake's task record before it is written ({@link FeedAgent} for its own conversation). */
+    interface RequestHook {
+        void adjust(JSONObject wake, JSONObject request) throws Exception;
+    }
+
+    static volatile RequestHook requestHook;
+
     static JSONObject request(JSONObject wake, long now) throws Exception {
         JSONObject binding = wake.getJSONObject("binding");
         String permission = permission(wake);
-        return new JSONObject().put("id", wake.getString("taskId")).put("prompt", ProactiveEventContext.wakePrompt(wake, permission))
+        JSONObject request = new JSONObject().put("id", wake.getString("taskId")).put("prompt", ProactiveEventContext.wakePrompt(wake, permission))
                 .put("foreground", FOREGROUND).put("screenshot", "").put("createdAt", now)
                 .put("conversationId", wake.getString("threadId")).put("permissionMode", permission)
                 .put("eventWake", new JSONObject().put("taskId", wake.getString("taskId")).put("kind", wake.getString("kind"))
                         .put("bindingId", binding.getString("id")).put("source", binding.getString("source"))
                         .put("matchKey", binding.getString("matchKey")).put("cadence", binding.getString("cadence"))
                         .put("eventIds", wake.getJSONArray("eventIds")));
+        // A wake of the automatic reminders conversation gets its own prompt and a cheaper model.
+        RequestHook hook = requestHook;
+        if (hook != null) hook.adjust(wake, request);
+        return request;
     }
 
     void notifyUser(String taskId) throws Exception { notify.dispatch(taskId); }

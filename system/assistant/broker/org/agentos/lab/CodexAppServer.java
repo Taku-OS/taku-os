@@ -914,6 +914,7 @@ public final class CodexAppServer implements AutoCloseable {
                 AgentViews.index();
                 result = new JSONObject(TaskBroker.read(new File(AgentViews.ROOT, "threads.json")));
                 SessionRemovalRuntime.filter(result);
+                FeedTurns.filterThreads(result);
             } else if ("thread/activity/markRead".equals(method)) {
                 String id = params.getString("threadId");
                 if (!id.matches("[a-f0-9-]{36}")) throw new IOException("Invalid conversation identifier");
@@ -1097,6 +1098,15 @@ public final class CodexAppServer implements AutoCloseable {
             JSONObject params = ComposerInput.turnParams(activeThread, request.getString("prompt"), content, attachments);
             for (String key : new String[]{"model", "effort", "multiAgentMode", "serviceTier", ModelRefusals.FOLLOWS_DEFAULT})
                 if (request.has(key)) params.put(key, request.opt(key));
+            if ("economy".equals(request.optString("modelPreference")) && !request.has("model")) {
+                // Automatic reminders run on the account's cheaper model when the catalog has one.
+                try {
+                    String economy = FeedTurns.economyModel(server.catalog());
+                    if (economy != null) params.put("model", economy);
+                } catch (Exception catalogUnavailable) {
+                    // The default model judges instead.
+                }
+            }
             // A request without permissionMode (a shortcut or another background task) still runs with full access,
             // but no one chose it: lan_printer re-checks the broker's live phonePermission state, which then holds none.
             boolean chosen=request.opt("permissionMode") instanceof String;
@@ -1111,7 +1121,7 @@ public final class CodexAppServer implements AutoCloseable {
                                 TaskBroker.read(
                                         new File(
                                                 "/system_ext/etc/agentos/task-result.schema.json"))));
-            if (chat) {
+            if (chat && !request.optBoolean("feedAgent")) {
                 try { TakuChatMemory.taskTurn(request, params); } catch (Exception memoryUnavailable) { }
             }
             JSONObject resultTurn = server.startTaskTurn(directory, request, params, attachments);

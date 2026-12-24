@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="taku_restore_title">Encontrar um backup</string>
+    <string name="taku_restore_intro">Escolha onde você salvou o backup do Seedvault.</string>
+    <string name="taku_restore_back">Voltar</string>
+    <string name="taku_restore_stage">Etapa 3 de 5</string>
+    <string name="taku_restore_device">Este dispositivo</string>
+    <string name="taku_restore_local">Armazenamento local</string>
+    <string name="taku_restore_cloud">Armazenamento em nuvem</string>
+    <string name="taku_restore_usb">Unidade USB</string>
+    <string name="taku_restore_connected">Conectada</string>
+    <string name="taku_restore_disconnected">Não conectada</string>
+    <string name="taku_restore_new">Configurar como novo</string>
+    <string name="taku_restore_empty">Nenhum backup encontrado</string>
+    <string name="taku_restore_empty_message">Escolha outra origem ou configure o smartphone como novo.</string>
+    <string name="taku_restore_go_back">Voltar</string>
+    <string name="taku_restore_continue">Continuar</string>
+    <string name="taku_restore_offline">Você está off-line</string>
+    <string name="taku_restore_offline_message">Conecte-se ao Wi-Fi para procurar um backup no WebDAV. Você também pode escolher um backup local.</string>
+    <string name="taku_restore_wifi">Wi-Fi</string>
+    <string name="taku_restore_wifi_missing">As configurações de Wi-Fi não estão disponíveis.</string>
+    <string name="taku_restore_confirm">Restaurar este backup?</string>
+    <string name="taku_restore_summary">%1$s · %2$s\nNa próxima etapa, escolha o que restaurar.</string>
+    <string name="taku_restore_yes">Restaurar</string>
+    <string name="taku_restore_running">Restaurando seus dados</string>
+    <string name="taku_restore_stay">Mantenha o smartphone conectado durante a restauração dos apps e das configurações.</string>
+    <string name="taku_restore_done">Backup restaurado</string>
+    <string name="taku_restore_done_message">Os dados selecionados estão prontos. Prossiga para os serviços de localização.</string>
+    <string name="taku_restore_warning">Alguns itens foram ignorados ou não puderam ser restaurados.</string>
+    <string name="taku_restore_details">Ver detalhes</string>
+    <string name="taku_restore_interrupted">Restauração interrompida</string>
+    <string name="taku_restore_interrupted_message">Reconecte a origem do backup ou tente outro local.</string>
+    <string name="taku_restore_sources">Origens</string>
+    <string name="taku_restore_retry">Tentar de novo</string>
+    <string name="taku_restore_read_error">Não foi possível ler o backup</string>
+    <string name="taku_restore_check_source">Confira o local do backup ou escolha outra origem.</string>
+    <string name="taku_restore_checking">Procurando backups…</string>
+</resources>

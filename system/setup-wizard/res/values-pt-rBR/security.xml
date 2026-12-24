@@ -1,0 +1,44 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="security_data">Apps e dados</string>
+    <string name="security_restore_hint">Restaure um backup do Seedvault ou configure o smartphone como novo.</string>
+    <string name="security_restore">Restaurar backup</string>
+    <string name="security_new">Configurar como novo</string>
+    <string name="security_restore_unavailable">A restauração pelo Seedvault não está disponível neste smartphone. Você pode configurá-lo como novo.</string>
+    <string name="security_restore_return">Você saiu do Seedvault. Tente de novo ou continue sem restaurar o backup.</string>
+
+    <string name="security_protect">Proteja seu smartphone</string>
+    <string name="security_lock_hint">Escolha um bloqueio de tela. O Android vai pedir que você o insira e confirme.</string>
+    <string name="security_pin">PIN</string>
+    <string name="security_pin_hint">Quatro dígitos ou mais</string>
+    <string name="security_pattern">Padrão</string>
+    <string name="security_pattern_hint">Conecte pelo menos quatro pontos</string>
+    <string name="security_password">Senha</string>
+    <string name="security_password_hint">Letras e números</string>
+    <string name="security_later">Configurar depois</string>
+    <string name="security_skip_lock">Pular o bloqueio de tela?</string>
+    <string name="security_skip_warning">Qualquer pessoa poderá acessar seu smartphone. O desbloqueio facial e por impressão digital exige um bloqueio de tela.</string>
+    <string name="security_lock_unavailable">Não foi possível abrir as configurações de bloqueio de tela. Tente de novo mais tarde.</string>
+    <string name="security_lock_incomplete">Nenhum bloqueio de tela foi definido. Escolha um para tentar de novo.</string>
+    <string name="security_locked">Bloqueio de tela definido</string>
+    <string name="security_locked_hint">Use o bloqueio de tela atual para desbloquear este smartphone.</string>
+    <string name="security_lock_required">O administrador exige um bloqueio de tela.</string>
+    <string name="security_no_biometrics">Bloqueio de tela definido. O desbloqueio biométrico não está disponível.</string>
+
+    <string name="security_fingerprint">Desbloqueio por impressão digital</string>
+    <string name="security_face">Desbloqueio facial</string>
+    <string name="security_biometric">Desbloqueio biométrico</string>
+    <string name="security_enrollment_hint">Confirme o bloqueio de tela e siga as instruções nas configurações do Android.</string>
+    <string name="security_fingerprint_local">Sua impressão digital fica apenas neste dispositivo.</string>
+    <string name="security_fingerprint_privacy">Alguém com uma impressão digital correspondente pode desbloquear seu smartphone. Você pode remover as impressões digitais nas configurações.</string>
+    <string name="security_biometric_privacy">Seus dados biométricos ficam apenas neste dispositivo. Alguém com características semelhantes pode desbloqueá-lo. Você pode remover esses dados nas configurações.</string>
+    <string name="security_agree">Concordo</string>
+    <string name="security_no_thanks">Agora não</string>
+    <string name="security_fingerprint_added">Impressão digital adicionada</string>
+    <string name="security_face_added">Rosto adicionado</string>
+    <string name="security_biometric_ready">Desbloqueio biométrico pronto</string>
+    <string name="security_ready_hint">Você pode mudar as opções de desbloqueio nas configurações.</string>
+    <string name="security_another">Adicionar outra impressão digital</string>
+    <string name="security_enrollment_unavailable">A configuração biométrica não está disponível. Tente de novo mais tarde nas configurações.</string>
+    <string name="security_enrollment_incomplete">Não foi possível confirmar o cadastro. Tente de novo ou use o bloqueio de tela.</string>
+</resources>
