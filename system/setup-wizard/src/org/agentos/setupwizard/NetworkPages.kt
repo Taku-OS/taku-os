@@ -19,6 +19,7 @@ import android.provider.Settings
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.view.ViewTreeObserver
 import android.view.animation.PathInterpolator
 import org.agentos.design.*
