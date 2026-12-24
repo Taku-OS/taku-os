@@ -139,7 +139,7 @@ install_loopback_guards() {
 
     # TakuMcpBridge (127.0.0.1:3429) serves phone tools to ACP runtimes. Preinstalled ones run
     # as system children of the broker; on-demand ones run under the TakuAcpHost app UID, which
-    # can reach MCP and the token-scoped OpenCode Responses relay (3431), never Magpie or Codex.
+    # can reach MCP and the token-scoped ACP model relay (3431), never Magpie or Codex.
     "$ipt" -w 2 -N oem_taku_mcp 2>/dev/null || true
     "$ipt" -w 2 -F oem_taku_mcp
     "$ipt" -w 2 -A oem_taku_mcp -m owner --uid-owner 0 -j RETURN

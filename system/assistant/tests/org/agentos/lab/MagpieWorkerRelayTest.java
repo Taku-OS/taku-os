@@ -30,6 +30,7 @@ public final class MagpieWorkerRelayTest {
         AtomicReference<String> lastMethod = new AtomicReference<>();
         AtomicReference<String> lastPath = new AtomicReference<>();
         AtomicReference<String> lastAuth = new AtomicReference<>();
+        AtomicReference<String> lastApiKey = new AtomicReference<>();
         AtomicReference<String> lastProxyAuth = new AtomicReference<>();
         AtomicReference<String> lastLength = new AtomicReference<>();
         AtomicReference<String> lastTransfer = new AtomicReference<>();
@@ -45,6 +46,7 @@ public final class MagpieWorkerRelayTest {
             lastAuth.set(ex.getRequestHeaders().getFirst("Authorization"));
             lastLength.set(ex.getRequestHeaders().getFirst("Content-Length"));
             lastTransfer.set(ex.getRequestHeaders().getFirst("Transfer-Encoding"));
+            lastApiKey.set(ex.getRequestHeaders().getFirst("X-Api-Key"));
             lastProxyAuth.set(ex.getRequestHeaders().getFirst("Proxy-Authorization"));
             byte[] body = ex.getRequestBody().readAllBytes();
             lastBody.set(new String(body, StandardCharsets.UTF_8));
@@ -253,6 +255,35 @@ public final class MagpieWorkerRelayTest {
                 checkStatus(rawRequest(oc.port(), "GET /v1/codex/models" + headers), 403, "no model list");
                 checkStatus(rawRequest(oc.port(), post), 200, "OpenCode Responses");
                 check("{}".equals(lastBody.get()) && ("Bearer " + MASTER_KEY).equals(lastAuth.get()), "relay auth and body");
+                String key = oc.issueMessagesToken("claude", "fixture/selected");
+                String body = "{\"model\": \"native\", \"messages\":[{\"model\":\"nested\",\"text\":\"你好\"}]}";
+                String input = "POST /v1/messages?beta=true HTTP/1.1\r\nHost: localhost\r\nx-api-key: " + key
+                        + "\r\nContent-Length: " + body.getBytes(StandardCharsets.UTF_8).length + "\r\n\r\n" + body;
+                checkStatus(rawRequest(oc.port(), input), 200, "Claude Messages with beta query");
+                check(lastPath.get().equals("/v1/messages?beta=true"), "preserve beta query");
+                check(lastApiKey.get() == null && ("Bearer " + MASTER_KEY).equals(lastAuth.get()), "only gateway auth upstream");
+                check(body.replace("native", "fixture/selected").equals(lastBody.get()), "only replace top-level model");
+                check(Integer.parseInt(lastLength.get()) == lastBody.get().getBytes(StandardCharsets.UTF_8).length,
+                        "model replacement updates byte length");
+                String dsh = oc.issueMessagesToken("dsh", "group/route-assistant");
+                String count = input.replace(key, dsh).replace("?beta=true", "/count_tokens");
+                checkStatus(rawRequest(oc.port(), count), 200, "token counting");
+                check(lastBody.get().contains("group/route-assistant"), "DSH model bound to own token");
+                checkStatus(rawRequest(oc.port(), input.replace(key, dsh).replace("?beta=true", "")), 200, "DSH Messages");
+                int beforeDenied = upstreamCalls.get();
+                checkStatus(rawRequest(oc.port(), post.replace(token, key)), 403, "Messages token cannot use Responses");
+                checkStatus(rawRequest(oc.port(), "POST /v1/messages" + headers), 403, "Responses token cannot use Messages");
+                checkStatus(rawRequest(oc.port(), input.replace(key, token)), 401, "Responses requires bearer");
+                checkStatus(rawRequest(oc.port(), input.replace("x-api-key:", "Authorization: Bearer " + key + "\r\nx-api-key:")), 401, "ambiguous auth");
+                checkStatus(rawRequest(oc.port(), input.replace("x-api-key:", "X-Api-Key: dup\r\nx-api-key:")), 400, "duplicate key");
+                checkStatus(rawRequest(oc.port(), input.replace("POST ", "GET ")), 403, "Messages requires POST");
+                checkStatus(rawRequest(oc.port(), input.replace("/messages", "/providers")), 403, "no provider management");
+                checkStatus(rawRequest(oc.port(), input.replace("\"model\"", "\"other\"")), 400, "missing model fails closed");
+                checkStatus(rawRequest(port, input), 401, "no Codex listener access");
+                oc.revokeWorkerToken("claude");
+                checkStatus(rawRequest(oc.port(), input), 401, "revoked Claude token");
+                check(upstreamCalls.get() == beforeDenied, "denied calls never reach Magpie");
+                checkStatus(rawRequest(oc.port(), count), 200, "Claude revocation preserves DSH");
                 oc.revokeWorkerToken("oc-session");
                 checkStatus(rawRequest(oc.port(), post), 401, "closed OpenCode turn");
             } finally {

@@ -61,10 +61,13 @@ a reference during transfers and ACP sessions. The APK uses a separate UID
 and the stock priv_app domain with only INTERNET requested. Never sign it
 with the platform key. The host checks UID 1000, accepts only fixed launch
 modes and uses Binder for stdio. Its runtimes call phone tools through the
-broker's MCP bridge at `127.0.0.1:3429`. On the Magpie route OpenCode also uses the broker's
-Responses relay on port 3431. It accepts only `POST /v1/responses` with a
-per-process bearer revoked at close. The gateway key stays in the broker.
-OpenCode Go and direct API key requests bypass this relay.
+broker's MCP bridge at `127.0.0.1:3429`. When the user selects Magpie, the broker
+issues a per-process credential for port 3431. OpenCode can only post to
+`/v1/responses`. Claude Code and DSH can only post to `/v1/messages` and
+`/v1/messages/count_tokens`. The relay replaces the top-level Messages model
+with the selected Magpie ID (default `group/route-assistant`) and authenticates
+to the gateway. Credentials expire on disconnect or close. Direct API keys
+and subscription logins bypass this relay.
 `taku-netguard` admits only UID 0, UID 1000 and the APK's UID to these two
 ports. The gateway and Codex worker relay remain inaccessible to the host.
 The ports deny the APK until its UID is known. `taku-netguard`

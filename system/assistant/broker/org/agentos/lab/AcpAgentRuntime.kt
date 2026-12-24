@@ -57,8 +57,7 @@ internal class AcpAgentRuntime(
     override val isReady: Boolean
         get() = ready && !closed && isTransportAlive()
 
-    private val relayOwner = java.util.UUID.randomUUID().toString()
-    private var modelRelay: MagpieWorkerRelay? = null
+    private var revokeRelay: (() -> Unit)? = null
     val usesHost = RuntimeHostClient.manages(profile)
     private var process: Process? = null
     private var socket: Socket? = null
@@ -327,8 +326,8 @@ internal class AcpAgentRuntime(
     @Synchronized
     override fun close() {
         closed = true
-        modelRelay?.revokeWorkerToken(relayOwner)
-        modelRelay = null
+        revokeRelay?.invoke()
+        revokeRelay = null
         attached.clear()
         ready = false
         for (future in pending.values) {
@@ -392,7 +391,7 @@ internal class AcpAgentRuntime(
                 env["SSL_CERT_FILE"] = "/system_ext/etc/codex/cacert.pem"
                 env["NO_PROXY"] = "127.0.0.1,localhost,::1"
                 // The local adapter gets its route only from RuntimeManager.buildAccountEnv.
-                if (profile.useMagpie && !profile.isLocalOpenCode) {
+                if (!usesHost && profile.useMagpie && !profile.isLocalOpenCode) {
                     val gwKeyFile = File(ModelConnection.ROOT, "gateway.key")
                     if (gwKeyFile.isFile) {
                         val gwKey = gwKeyFile.readText(StandardCharsets.UTF_8).trim()
@@ -407,16 +406,17 @@ internal class AcpAgentRuntime(
                     }
                 }
                 for ((k, v) in accountEnv) {
+                    if (k == MESSAGES_MODEL) continue
                     if (profile.isLocalOpenCode && k !in OPENCODE_ROUTE_ENV) continue
                     if (v.isNotEmpty()) env[k] = v
                 }
                 val started = if (usesHost) {
                     if (profile.args.isNotEmpty()) throw IOException("INVALID_RUNTIME_CONFIG")
-                    if (profile.isLocalOpenCode && env["TAKU_OC_ROUTE"] == "magpie") {
-                        val relay = MagpieWorkerRelay.openCode()
-                        modelRelay = relay
-                        env["OPENAI_BASE_URL"] = MagpieWorkerRelay.OPENCODE_BASE_URL
-                        env["OPENAI_API_KEY"] = relay.issueWorkerToken(relayOwner)
+                    if (accountEnv.containsKey(MESSAGES_MODEL) || (profile.isLocalOpenCode && env["TAKU_OC_ROUTE"] == "magpie")) {
+                        val relay = MagpieWorkerRelay.acp()
+                        val owner = java.util.UUID.randomUUID().toString()
+                        revokeRelay = { relay.revokeWorkerToken(owner) }
+                        env.putAll(relayEnvironment(runtimeId, relay, owner, accountEnv[MESSAGES_MODEL]))
                     }
                     RuntimeHostClient.start(profile.id, "start", env)
                 } else pb.start()
@@ -431,7 +431,9 @@ internal class AcpAgentRuntime(
             }
             else -> throw IOException("INVALID_RUNTIME_CONFIG")
         }
-        readerThread = Thread({ readLoop() }, "taku-acp-reader-$runtimeId").apply {
+        // EOF may precede close(). An old reader must never revoke a replacement process.
+        val onDisconnect = revokeRelay
+        readerThread = Thread({ try { readLoop() } finally { onDisconnect?.invoke() } }, "taku-acp-reader-$runtimeId").apply {
             isDaemon = true
             start()
         }
@@ -835,6 +837,25 @@ internal class AcpAgentRuntime(
     }
 
     companion object {
+        // Broker metadata only. The host receives just the vendor's endpoint and disposable key.
+        internal const val MESSAGES_MODEL = "TAKU_MAGPIE_MESSAGES_MODEL"
+
+        internal fun relayEnvironment(id: String, relay: MagpieWorkerRelay, owner: String, model: String?): Map<String, String> {
+            if (id == RuntimeRegistry.HOSTED_OPENCODE_ID) {
+                return mapOf("OPENAI_BASE_URL" to MagpieWorkerRelay.ACP_BASE_URL + "/v1",
+                    "OPENAI_API_KEY" to relay.issueWorkerToken(owner))
+            }
+            val vendor = when (id) {
+                RuntimeRegistry.CLAUDE_ID -> "ANTHROPIC"
+                RuntimeRegistry.DSH_ID -> "DEEPSEEK"
+                else -> throw IOException("INVALID_RUNTIME_CONFIG")
+            }
+            // Both pinned clients append /v1/messages. They can choose native model names
+            // internally, so the broker binds the selected Magpie model to the token.
+            return mapOf("${vendor}_BASE_URL" to MagpieWorkerRelay.ACP_BASE_URL,
+                "${vendor}_API_KEY" to relay.issueMessagesToken(owner, requireNotNull(model)))
+        }
+
         private val OPENCODE_ROUTE_ENV = setOf("TAKU_OC_ROUTE", "OPENAI_BASE_URL", "OPENAI_API_KEY", "OPENAI_MODEL")
         private const val HANDSHAKE_TIMEOUT_MS = 10_000L
         private const val SESSION_TIMEOUT_MS = 20_000L

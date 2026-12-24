@@ -820,8 +820,9 @@ internal object RuntimeManager {
             .put("updatedAt", 0L)
     }
 
-    private fun buildAccountEnv(profile: RuntimeProfile): Map<String, String> {
-        val status = if (profile.isLocalOpenCode) registry.accountStatus(profile.id)
+    internal fun buildAccountEnv(profile: RuntimeProfile, registry: RuntimeRegistry = this.registry): Map<String, String> {
+        val hosted = registry.managed(profile)
+        val status = if (profile.isLocalOpenCode || hosted) registry.accountStatus(profile.id)
             else runCatching { registry.accountStatus(profile.id) }.getOrNull() ?: return emptyMap()
         if (profile.isLocalOpenCode && !status.optBoolean("configured")) throw IOException("INVALID_CREDENTIAL")
         val connMode = status.optString("connectionMode", "direct")
@@ -840,6 +841,10 @@ internal object RuntimeManager {
         }
         val baseUrl = status.optString("baseUrl")
         val env = LinkedHashMap<String, String>()
+        if (connMode == "magpie" && hosted) {
+            // Do not read or export the gateway key for a downloaded runtime.
+            return mapOf(AcpAgentRuntime.MESSAGES_MODEL to magpieModel.ifBlank { "group/route-assistant" })
+        }
         if (profile.isLocalOpenCode) env["TAKU_OC_ROUTE"] = "magpie"
         when {
             connMode == "magpie" -> {

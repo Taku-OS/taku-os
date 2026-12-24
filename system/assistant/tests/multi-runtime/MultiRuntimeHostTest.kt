@@ -32,6 +32,7 @@ object MultiRuntimeHostTest {
         testSelectionSurvivesMissingDownload()
         testHostedOpenCode()
         testOpenCodeAccounts()
+        testHostedModelRoutes()
         testAcpTaskOwnership()
         testRuntimeDownloads()
         testPromptAndRegistry()
@@ -146,6 +147,37 @@ object MultiRuntimeHostTest {
             check(runCatching { registry.configure(JSONObject().put("id", "acp:alias")
                 .put("transport", "acp_stdio").put("command", profile.command), null) }.isFailure)
         } finally { root.deleteRecursively() }
+    }
+
+    private fun testHostedModelRoutes() {
+        val root = Files.createTempDirectory("hosted-routes").toFile()
+        val relay = MagpieWorkerRelay(0, 0, { error("no upstream") }, true)
+        try {
+            val registry = RuntimeRegistry(root, File(root, "secrets"), hosted = true,
+                managed = { true }, hostInstalled = { true }, hasOpenCodeLauncher = true)
+            for ((id, vendor) in mapOf("claude" to "ANTHROPIC", "dsh" to "DEEPSEEK")) {
+                val profile = registry.profile(id)!!
+                registry.saveAccount(id, "direct", "api_key", "", "https://example.org", "fixture-key")
+                val direct = RuntimeManager.buildAccountEnv(profile, registry)
+                check(direct[vendor + "_API_KEY"] == "fixture-key" && direct[vendor + "_BASE_URL"] == "https://example.org")
+                check(AcpAgentRuntime.MESSAGES_MODEL !in direct)
+                registry.saveAccount(id, "magpie", "none", "", "", null)
+                check(RuntimeManager.buildAccountEnv(profile, registry) ==
+                    mapOf(AcpAgentRuntime.MESSAGES_MODEL to "group/route-assistant"))
+                registry.saveAccount(id, "magpie", "none", "fixture/model", "", null)
+                val route = RuntimeManager.buildAccountEnv(profile, registry)
+                check(route == mapOf(AcpAgentRuntime.MESSAGES_MODEL to "fixture/model"))
+                val env = AcpAgentRuntime.relayEnvironment(id, relay, id, route[AcpAgentRuntime.MESSAGES_MODEL])
+                check(env.keys == setOf(vendor + "_BASE_URL", vendor + "_API_KEY"))
+                check(env[vendor + "_BASE_URL"] == "http://127.0.0.1:3431")
+                check(env.getValue(vendor + "_API_KEY").startsWith("taku-worker-"))
+            }
+            registry.updateSubscriptionState("claude", "connected")
+            check(RuntimeManager.buildAccountEnv(registry.profile("claude")!!, registry).isEmpty())
+            val oc = AcpAgentRuntime.relayEnvironment("opencode", relay, "oc", null)
+            check(oc["OPENAI_BASE_URL"] == "http://127.0.0.1:3431/v1")
+            check(runCatching { AcpAgentRuntime.relayEnvironment("acp:other", relay, "test", null) }.isFailure)
+        } finally { relay.stopServer(); root.deleteRecursively() }
     }
 
     private fun testOpenCodeAccounts() {

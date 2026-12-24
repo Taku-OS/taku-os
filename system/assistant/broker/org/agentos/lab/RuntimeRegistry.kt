@@ -15,7 +15,7 @@ internal class RuntimeRegistry(
     private val secretRoot: File = File("/data/local/agentos/private/runtimes"),
     private val hosted: Boolean = RuntimeHostClient.enabled,
     /** Whether the on-demand host owns [RuntimeProfile]'s files, and whether they are installed (host tests replace both). */
-    private val managed: (RuntimeProfile) -> Boolean = RuntimeHostClient::manages,
+    internal val managed: (RuntimeProfile) -> Boolean = RuntimeHostClient::manages,
     private val hostInstalled: (String) -> Boolean = RuntimeHostClient::installed,
     private val hasOpenCodeLauncher: Boolean = File(HOSTED_OPENCODE_COMMAND).canExecute(),
 ) {

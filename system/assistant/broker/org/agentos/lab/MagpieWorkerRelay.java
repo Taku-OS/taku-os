@@ -26,9 +26,8 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Broker-owned loopback relay on 127.0.0.1:3428 for confined Codex worker processes.
- * Accepts per-worker bearer tokens and forwards only the worker inference/model routes to
- * Magpie gateway (127.0.0.1:3425) while injecting the broker's TAKU_MAGPIE_KEY server-side.
+ * Broker loopback relays for confined Codex workers (3428) and hosted ACP runtimes (3431).
+ * Each listener owns separate per-process tokens. Only the broker authenticates to Magpie (3425).
  */
 final class MagpieWorkerRelay {
     static final int DEFAULT_PORT = 3428;
@@ -51,6 +50,7 @@ final class MagpieWorkerRelay {
     private static final Set<String> STRIPPED_HEADERS = Set.of(
             "host",
             "authorization",
+            "x-api-key",
             "proxy-authorization",
             "connection",
             "keep-alive",
@@ -132,20 +132,20 @@ final class MagpieWorkerRelay {
     }
 
     private static MagpieWorkerRelay shared;
-    static final int OPENCODE_PORT = 3431;
-    static final String OPENCODE_BASE_URL = "http://127.0.0.1:" + OPENCODE_PORT + "/v1";
-    private static MagpieWorkerRelay openCodeRelay;
+    static final int ACP_PORT = 3431;
+    static final String ACP_BASE_URL = "http://127.0.0.1:" + ACP_PORT;
+    private static MagpieWorkerRelay acpRelay;
 
     // Separate listener and token namespace: the app UID has no access to the
-    // worker relay or to Magpie itself. Bind only on a hosted OpenCode launch.
-    static synchronized MagpieWorkerRelay openCode() throws IOException {
-        if (openCodeRelay == null || !openCodeRelay.running) {
-            MagpieWorkerRelay created = new MagpieWorkerRelay(OPENCODE_PORT, DEFAULT_UPSTREAM_PORT,
+    // worker relay or to Magpie itself. Bind only on a hosted Magpie launch.
+    static synchronized MagpieWorkerRelay acp() throws IOException {
+        if (acpRelay == null || !acpRelay.running) {
+            MagpieWorkerRelay created = new MagpieWorkerRelay(ACP_PORT, DEFAULT_UPSTREAM_PORT,
                     () -> "Bearer " + MagpieGatewayAuth.waitForToken(5_000L), true);
             created.startServer();
-            openCodeRelay = created;
+            acpRelay = created;
         }
-        return openCodeRelay;
+        return acpRelay;
     }
 
     static synchronized MagpieWorkerRelay shared() throws IOException {
@@ -166,13 +166,16 @@ final class MagpieWorkerRelay {
         }
     }
 
-    private final boolean responsesOnly;
+    private final boolean acpOnly;
     private final int requestedPort;
     private final int upstreamPort;
     private final TokenProvider upstreamAuth;
     private final SecureRandom random = new SecureRandom();
     private final Object tokenLock = new Object();
-    private final Map<String, byte[]> workerTokens = new HashMap<>();
+    // On the ACP listener each process gets exactly one protocol. The Codex listener
+    // never accepts these tokens and retains its existing allowlist.
+    private record Grant(byte[] token, String messagesModel) {}
+    private final Map<String, Grant> workerTokens = new HashMap<>();
     private final Semaphore capacity = new Semaphore(MAX_ACTIVE_WORKERS);
     private final ExecutorService workers = Executors.newCachedThreadPool(r -> {
         Thread thread = new Thread(r, "taku-magpie-worker-relay");
@@ -187,8 +190,8 @@ final class MagpieWorkerRelay {
         this(requestedPort, upstreamPort, upstreamAuth, false);
     }
 
-    MagpieWorkerRelay(int requestedPort, int upstreamPort, TokenProvider upstreamAuth, boolean responsesOnly) {
-        this.responsesOnly = responsesOnly;
+    MagpieWorkerRelay(int requestedPort, int upstreamPort, TokenProvider upstreamAuth, boolean acpOnly) {
+        this.acpOnly = acpOnly;
         this.requestedPort = requestedPort;
         this.upstreamPort = upstreamPort;
         this.upstreamAuth = upstreamAuth;
@@ -208,8 +211,8 @@ final class MagpieWorkerRelay {
     void stopServer() {
         running = false;
         synchronized (tokenLock) {
-            for (byte[] bytes : workerTokens.values()) {
-                Arrays.fill(bytes, (byte) 0);
+            for (Grant grant : workerTokens.values()) {
+                Arrays.fill(grant.token, (byte) 0);
             }
             workerTokens.clear();
         }
@@ -228,6 +231,16 @@ final class MagpieWorkerRelay {
     }
 
     String issueWorkerToken(String workerId) {
+        return issueToken(workerId, null);
+    }
+
+    String issueMessagesToken(String workerId, String model) {
+        if (!acpOnly || model == null || model.isBlank() || model.length() > 160 || model.chars().anyMatch(Character::isISOControl))
+            throw new IllegalArgumentException("Invalid Messages grant");
+        return issueToken(workerId, model);
+    }
+
+    private String issueToken(String workerId, String model) {
         if (workerId == null || workerId.isEmpty()) {
             throw new IllegalArgumentException("workerId must not be empty");
         }
@@ -237,8 +250,8 @@ final class MagpieWorkerRelay {
         Arrays.fill(entropy, (byte) 0);
         byte[] tokenBytes = token.getBytes(StandardCharsets.UTF_8);
         synchronized (tokenLock) {
-            byte[] old = workerTokens.put(workerId, tokenBytes);
-            if (old != null) Arrays.fill(old, (byte) 0);
+            Grant old = workerTokens.put(workerId, new Grant(tokenBytes, model));
+            if (old != null) Arrays.fill(old.token, (byte) 0);
         }
         return token;
     }
@@ -246,20 +259,20 @@ final class MagpieWorkerRelay {
     void revokeWorkerToken(String workerId) {
         if (workerId == null) return;
         synchronized (tokenLock) {
-            byte[] old = workerTokens.remove(workerId);
-            if (old != null) Arrays.fill(old, (byte) 0);
+            Grant old = workerTokens.remove(workerId);
+            if (old != null) Arrays.fill(old.token, (byte) 0);
         }
     }
 
-    private boolean isAuthorizedWorkerBearer(String authHeader) {
-        String token = extractBearerToken(authHeader);
-        if (token == null) return false;
+    private Grant authorize(String authHeader, String apiKey) {
+        String token = apiKey != null ? apiKey : extractBearerToken(authHeader);
+        if (token == null) return null;
         byte[] presented = token.getBytes(StandardCharsets.UTF_8);
-        boolean matched = false;
+        Grant matched = null;
         synchronized (tokenLock) {
-            for (byte[] candidate : workerTokens.values()) {
-                if (candidate != null && MessageDigest.isEqual(presented, candidate)) {
-                    matched = true;
+            for (Grant grant : workerTokens.values()) {
+                if (MessageDigest.isEqual(presented, grant.token) && (apiKey == null || grant.messagesModel != null)) {
+                    matched = grant;
                 }
             }
         }
@@ -357,6 +370,7 @@ final class MagpieWorkerRelay {
 
             List<Map.Entry<String, String>> parsedHeaders = new ArrayList<>();
             String authHeader = null;
+            String apiKey = null;
             boolean sawHost = false;
             boolean sawAuth = false;
             boolean sawContentLength = false;
@@ -399,6 +413,14 @@ final class MagpieWorkerRelay {
                             return;
                         }
                         sawHost = true;
+                        break;
+                    case "x-api-key":
+                        if (!acpOnly) break;
+                        if (apiKey != null) {
+                            sendJsonError(clientOut, 400, "Bad Request", "Duplicate API key");
+                            return;
+                        }
+                        apiKey = value;
                         break;
                     case "authorization":
                         if (sawAuth) {
@@ -457,11 +479,16 @@ final class MagpieWorkerRelay {
                 sendJsonError(clientOut, 400, "Bad Request", "Conflicting Content-Length and Transfer-Encoding");
                 return;
             }
-            if (!isAuthorizedWorkerBearer(authHeader)) {
+            Grant grant = authorize(authHeader, apiKey);
+            if (grant == null || (apiKey != null && sawAuth)) {
                 sendJsonError(clientOut, 401, "Unauthorized", "Missing or invalid worker token");
                 return;
             }
-            if (!isAllowedRoute(method, path) || (responsesOnly && !"/v1/responses".equals(path))) {
+            boolean messages = grant.messagesModel != null;
+            boolean allowed = messages
+                    ? "POST".equals(method) && ("/v1/messages".equals(path) || "/v1/messages/count_tokens".equals(path))
+                    : isAllowedRoute(method, path) && (!acpOnly || "/v1/responses".equals(path));
+            if (!allowed) {
                 sendJsonError(clientOut, 403, "Forbidden", "Route not permitted for worker");
                 return;
             }
@@ -471,12 +498,17 @@ final class MagpieWorkerRelay {
                 if (entry.getKey().equalsIgnoreCase("Content-Encoding")
                         && !entry.getValue().equalsIgnoreCase("identity")) identityEncoding = false;
             }
-            // Keep compressed, chunked, and other routes on the original streaming path.
-            if (!responsesOnly && "POST".equals(method) && "/v1/responses".equals(path) && !chunked
-                    && identityEncoding && contentLength > 0) {
+            // Pinned Messages clients send JSON with a known length. Never fall through
+            // to their native model if the user's Magpie selection cannot be applied.
+            if (messages && (chunked || !identityEncoding || contentLength <= 0)) {
+                sendJsonError(clientOut, 400, "Bad Request", "Expected fixed-length Messages JSON");
+                return;
+            }
+            if (messages || (!acpOnly && "POST".equals(method) && "/v1/responses".equals(path) && !chunked
+                    && identityEncoding && contentLength > 0)) {
                 int requested = (int) ((contentLength + MIB - 1) / MIB) + SCREEN_PARSE_MIB;
                 if (!SCREEN_REWRITE_CAPACITY.tryAcquire(requested, SCREEN_BUFFER_WAIT_MS, TimeUnit.MILLISECONDS)) {
-                    sendJsonError(clientOut, 503, "Service Unavailable", "Screenshot history buffer is busy. Retry the request.");
+                    sendJsonError(clientOut, 503, "Service Unavailable", "Request buffer is busy. Retry the request.");
                     return;
                 }
                 bufferPermits = requested;
@@ -506,8 +538,17 @@ final class MagpieWorkerRelay {
             }
             client.setSoTimeout(BODY_TIMEOUT_MS);
             BufferedSocketInput bodyIn = new BufferedSocketInput(headerBuf, headerEnd, totalRead, clientIn);
-            ScreenScreenshotWindow.Rewrite rewritten = bufferPermits == 0 ? null
-                    : ScreenScreenshotWindow.plan(readFixedBody(bodyIn, (int) contentLength), ScreenScreenshotWindow.KEEP);
+            ScreenScreenshotWindow.Rewrite rewritten = null;
+            if (bufferPermits != 0) {
+                byte[] body = readFixedBody(bodyIn, (int) contentLength);
+                try {
+                    rewritten = messages ? ScreenScreenshotWindow.withModel(body, grant.messagesModel)
+                            : ScreenScreenshotWindow.plan(body, ScreenScreenshotWindow.KEEP);
+                } catch (IllegalArgumentException invalid) {
+                    sendJsonError(clientOut, 400, "Bad Request", "Invalid Messages request");
+                    return;
+                }
+            }
 
             StringBuilder forward = new StringBuilder(1024);
             forward.append(method).append(' ').append(target).append(" HTTP/1.1\r\n");
