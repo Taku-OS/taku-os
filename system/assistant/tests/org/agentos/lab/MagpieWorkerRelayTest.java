@@ -240,6 +240,25 @@ public final class MagpieWorkerRelayTest {
                     + screenshots), 200, "screenshot routing recovers after slow worker closes");
             check(expected.equals(lastBody.get()), "recovered request rewritten");
 
+            MagpieWorkerRelay oc = new MagpieWorkerRelay(0, upstreamPort, () -> "Bearer " + MASTER_KEY, true);
+            oc.startServer();
+            try {
+                String token = oc.issueWorkerToken("oc-session");
+                String headers = " HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer " + token
+                        + "\r\nContent-Length: 2\r\n\r\n{}";
+                String post = "POST /v1/responses" + headers;
+                checkStatus(rawRequest(port, post), 401, "OpenCode cannot use Codex tokens or listener");
+                checkStatus(rawRequest(oc.port(), post.replace(token, w1)), 401, "Codex token cannot use OpenCode");
+                checkStatus(rawRequest(oc.port(), "POST /v1/responses/compact" + headers), 403, "no compact");
+                checkStatus(rawRequest(oc.port(), "GET /v1/codex/models" + headers), 403, "no model list");
+                checkStatus(rawRequest(oc.port(), post), 200, "OpenCode Responses");
+                check("{}".equals(lastBody.get()) && ("Bearer " + MASTER_KEY).equals(lastAuth.get()), "relay auth and body");
+                oc.revokeWorkerToken("oc-session");
+                checkStatus(rawRequest(oc.port(), post), 401, "closed OpenCode turn");
+            } finally {
+                oc.stopServer();
+            }
+
             // 6. Per-worker revocation only invalidates the revoked worker.
             relay.revokeWorkerToken("worker-1");
             checkStatus(rawRequest(port, "GET /v1/codex/models HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer " + w1 + "\r\n\r\n"), 401, "revoked worker-1 rejected");

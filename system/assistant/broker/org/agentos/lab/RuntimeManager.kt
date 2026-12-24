@@ -30,12 +30,47 @@ internal object RuntimeManager {
     @Volatile private var claudeLoginCancelled = false
     private val claudeLoginLock = Any()
 
-    private data class ActiveAcpTurn(
+    // The broker owns the task, not the ACP peer. A restored session can serve many
+    // tasks, but a task directory can publish only one thread/turn association.
+    internal class ActiveAcpTurn(
+        directory: File,
         val runtimeId: String,
         val threadId: String,
         val remoteSessionId: String,
         val turnId: String,
-    )
+    ) {
+        private val taskId = directory.name
+        private val info = File(directory, "runtime-info.json")
+        private val cancel = File(directory, "cancel")
+        private var cancellationSent = false
+
+        fun bind(request: JSONObject, version: String) {
+            val conversation = request.optString("conversationId")
+            if (request.opt("id") != taskId || (conversation.isNotEmpty() && conversation != threadId) || info.exists())
+                throw IOException("SOURCE_CHANGED")
+            TaskBroker.write(info, JSONObject()
+                .put("taskId", taskId)
+                .put("threadId", threadId)
+                .put("turnId", turnId)
+                .put("runtime", "$runtimeId-$version")
+                .put("runtimeId", runtimeId)
+                .put("turnStarted", true)
+                .toString())
+        }
+
+        // cancelQueued can observe an idle thread just before turn/started and
+        // publish its marker after the last preflight check. Poll on the queue
+        // owner and interrupt only this turn, once, through the usual stop path.
+        fun pollCancellation(interrupt: (String, String) -> Unit) {
+            if (cancellationSent || !cancel.isFile) return
+            cancellationSent = true
+            try {
+                interrupt(threadId, turnId)
+            } catch (error: IOException) {
+                if (error.message != "TURN_CHANGED") throw error
+            }
+        }
+    }
 
     @JvmStatic
     fun activeRuntimeId(): String = registry.activeRuntimeId()
@@ -333,6 +368,8 @@ internal object RuntimeManager {
     @JvmStatic
     @Throws(Exception::class)
     fun runAcpTask(directory: File, request: JSONObject) {
+        if (request.opt("id") != directory.name || File(directory, "runtime-info.json").exists())
+            throw IOException("SOURCE_CHANGED")
         val requestedThread = request.optString("conversationId")
         val runtimeId = if (requestedThread.isNotEmpty()) registry.threadRuntimeId(requestedThread) else registry.activeRuntimeId()
         usingRuntime(runtimeId) {
@@ -384,19 +421,10 @@ internal object RuntimeManager {
         remoteSessionId = attachment.session
         try {
             if (CodexAppServer.cancelledBeforeTurn(directory, request)) return
-            activeAcpTurn = ActiveAcpTurn(runtimeId, threadId, remoteSessionId, turnId)
+            val active = ActiveAcpTurn(directory, runtimeId, threadId, remoteSessionId, turnId)
+            active.bind(request, runtime.runtimeVersion)
+            activeAcpTurn = active
             NativeBridge.imagesSubmitted(threadId, turnId, prompt.pictures)
-            TaskBroker.write(
-                File(directory, "runtime-info.json"),
-                JSONObject()
-                    .put("taskId", request.getString("id"))
-                    .put("threadId", threadId)
-                    .put("turnId", turnId)
-                    .put("runtime", "$runtimeId-${runtime.runtimeVersion}")
-                    .put("runtimeId", runtimeId)
-                    .put("turnStarted", true)
-                    .toString(),
-            )
             TaskBroker.state(directory, request, "running", "Taku is working. You can continue using your phone.")
             val reply = try {
                 runtime.runPrompt(threadId, remoteSessionId, turnId, prompt, mode)
@@ -481,7 +509,12 @@ internal object RuntimeManager {
         if (existing != null && existing.isReady) return existing
         val created = AcpAgentRuntime(
             profile = profile,
-            serviceControls = { TaskBroker.controls() },
+            serviceControls = {
+                activeAcpTurn?.pollCancellation { thread, turn ->
+                    controlAcpTurn("turn/interrupt", JSONObject().put("threadId", thread).put("turnId", turn))
+                }
+                TaskBroker.controls()
+            },
             token = registry.readToken(runtimeId),
             events = RuntimeEvents { event ->
                 try { AgentViews.event(event) }
@@ -781,6 +814,8 @@ internal object RuntimeManager {
         val connMode = status.optString("connectionMode", "direct")
         val authKind = status.optString("authKind", "none")
         val magpieModel = status.optString("magpieModel")
+        // A host launch gets a disposable Responses relay token, never the gateway key.
+        if (profile.id == RuntimeRegistry.HOSTED_OPENCODE_ID) return mapOf("OPENAI_MODEL" to magpieModel)
         val baseUrl = status.optString("baseUrl")
         val env = LinkedHashMap<String, String>()
         when {

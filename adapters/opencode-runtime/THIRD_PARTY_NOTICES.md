@@ -1,4 +1,4 @@
-# OpenCode development runtime
+# OpenCode runtime
 
 The bootstrap script downloads the ARM64 archives pinned in `runtime.lock.json`.
 The archives and the staged files stay in the ignored `downloads/` directory.
@@ -14,8 +14,9 @@ materials where required. See the [repository notice](../../NOTICE).
 [Release](https://github.com/anomalyco/opencode/releases/tag/v2.6.6) ·
 [Source and MIT license](https://github.com/anomalyco/opencode/blob/v2.6.6/LICENSE)
 
-The staged executable differs from the release executable only in the ELF
-interpreter path, which points to `/data/local/agentos/oc-ld`.
+The development installer changes only the ELF interpreter path to
+`/data/local/agentos/oc-ld`. Pixel Nightly downloads the unmodified executable
+and starts it through the ROM's musl loader.
 
 ```text
 MIT License

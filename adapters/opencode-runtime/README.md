@@ -1,14 +1,30 @@
-# OpenCode on a Taku development Pixel
+# OpenCode on Taku OS
 
-This adapter runs OpenCode 2.6.6 on the phone over ACP stdio. It sends model requests through the phone's existing Magpie gateway. The Mac is needed for installation and diagnostics only. Inference still needs a working model route.
+This adapter runs OpenCode 2.6.6 on the phone over ACP stdio. It sends model requests through the phone's existing Magpie gateway. Inference needs a working Magpie model route.
 
-## Scope
+## Pixel Nightly with on-demand runtimes
+
+In Taku Agent open **Settings → Account → Agent runtimes → OpenCode**.
+Confirm the displayed download size. Pause or resume on the same page. OpenCode
+downloads one pinned ARM64 executable (about 248 MiB for 2.6.6). No Node or
+Claude files are required. Select it in **Agent → Runtime** and start a new
+conversation. Existing conversations keep their runtime. Switch away before
+removing the download. Removal keeps account settings and conversation data.
+
+The built-in profile `opencode` is present only on images with the on-demand
+host and its OpenCode launcher. Existing `acp:opencode` development or TCP
+profiles remain independent. The built-in entry appears as **OpenCode (Nightly)**
+if that ID is already registered. Neither installation nor a failed download
+changes the selected runtime. See the [ROM staging and publication instructions](../multi-runtime/README.md)
+and [runtime commands](../../system/assistant/assets/skills/taku-open-access/references/assistant.md).
+
+## Manual installation on development builds
 
 Use an ARM64 userdebug development build with root adbd, a running **root** Taku broker, compatible Taku Assistant and Taku Agent components, and an already connected Magpie assistant route. The Pixel test used TakuOS 1.4.4 with locally updated components and compatibility changes for that build. The broker must include the loopback, tool discovery and permission changes in this branch. The installer does not replace the OS or the broker.
 
-The current production image starts the broker as the system user. The installer refuses a new installation on that configuration. A production integration needs a trusted executable location, an isolated writable home, an SELinux policy review, a supported update path and a license review. Keep the existing broker identity and SELinux enforcement.
+The manual installer refuses installation when the broker runs as the system user. Use the built-in download on supported images. Keep the existing broker identity and SELinux enforcement.
 
-## Install
+### Install
 
 Run from the operating system repository root with Python 3.11+ and Android platform tools. Select the test device explicitly.
 
@@ -50,7 +66,7 @@ Opening an empty local OpenCode chat checks installation and account settings wi
 
 ### Permission and timeout behavior
 
-The broker exposes four authenticated RPCs to OpenCode. Registration reserves the bundled launcher for `acp:opencode`. The launcher receives its Magpie route from the broker without inheriting other providers’ credentials. A malformed argument container or an undeclared field in a closed schema returns `INVALID_TOOL_ARGUMENTS`. The broker checks the turn again before returning tool results. If it has already been revoked, the response reports `TURN_CHANGED`. The native Taku broker owns per-call approval of the actual workspace arguments. In **Ask** mode the card shows the apps and any task title. A one-time grant is consumed by exactly one request. Releasing a workspace is a separate operation. In **Read-only** mode app discovery can succeed while reservation and release return a tool error. An explicit refusal or read-only denial can be explained in the conversation without cancelling the whole turn.
+The broker exposes four authenticated RPCs to OpenCode. The ROM launcher is reserved for `opencode` and the development launcher for `acp:opencode`. The launcher receives its Magpie route from the broker without inheriting other providers’ credentials. A malformed argument container or an undeclared field in a closed schema returns `INVALID_TOOL_ARGUMENTS`. The broker checks the turn again before returning tool results. If it has already been revoked, the response reports `TURN_CHANGED`. The native Taku broker owns per-call approval of the actual workspace arguments. In **Ask** mode the card shows the apps and any task title. A one-time grant is consumed by exactly one request. Releasing a workspace is a separate operation. In **Read-only** mode app discovery can succeed while reservation and release return a tool error. An explicit refusal or read-only denial can be explained in the conversation without cancelling the whole turn.
 
 OpenCode through Magpie has a 60-second limit for the first meaningful progress after a prompt is sent. Text, reasoning, tool activity or an approval request ends that initial wait. Later execution uses the normal turn budget. A timeout closes the stalled transport. Check the outcome before retrying a task that could have side effects. No user action is replayed automatically.
 

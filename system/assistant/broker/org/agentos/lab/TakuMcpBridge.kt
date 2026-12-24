@@ -39,7 +39,7 @@ internal class TakuMcpBridge(
         val runtimeId: String,
         val createdAt: Long = System.currentTimeMillis(),
     ) {
-        val isOpenCode get() = runtimeId == "acp:opencode"
+        val isOpenCode get() = RuntimeRegistry.isOpenCode(runtimeId)
     }
 
     private val random = SecureRandom()

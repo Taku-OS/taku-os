@@ -139,14 +139,16 @@ install_loopback_guards() {
 
     # TakuMcpBridge (127.0.0.1:3429) serves phone tools to ACP runtimes. Preinstalled ones run
     # as system children of the broker; on-demand ones run under the TakuAcpHost app UID, which
-    # is admitted to this port only, never the gateway or the Codex worker relay behind oem_taku_ai.
+    # can reach MCP and the token-scoped OpenCode Responses relay (3431), never Magpie or Codex.
     "$ipt" -w 2 -N oem_taku_mcp 2>/dev/null || true
     "$ipt" -w 2 -F oem_taku_mcp
     "$ipt" -w 2 -A oem_taku_mcp -m owner --uid-owner 0 -j RETURN
     "$ipt" -w 2 -A oem_taku_mcp -m owner --uid-owner 1000 -j RETURN
     "$ipt" -w 2 -A oem_taku_mcp -p tcp -j REJECT --reject-with tcp-reset
-    "$ipt" -w 2 -C OUTPUT -o lo -p tcp --dport 3429 -j oem_taku_mcp 2>/dev/null || \
-        "$ipt" -w 2 -I OUTPUT -o lo -p tcp --dport 3429 -j oem_taku_mcp
+    for port in 3429 3431; do
+        "$ipt" -w 2 -C OUTPUT -o lo -p tcp --dport "$port" -j oem_taku_mcp 2>/dev/null || \
+            "$ipt" -w 2 -I OUTPUT -o lo -p tcp --dport "$port" -j oem_taku_mcp
+    done
 
     # Magpie's unauthenticated internal loopback listener (127.0.0.1:3427) is reachable ONLY
     # by taku-magpie-gate inside taku_magpie (UID 1000, primary GID 2950) and root.
@@ -193,7 +195,7 @@ install_loopback_guards() {
     "$ipt" -w 2 -A oem_taku_broker_srv -m owner --uid-owner 0 -j RETURN
     "$ipt" -w 2 -A oem_taku_broker_srv -m owner --uid-owner 1000 -j RETURN
     "$ipt" -w 2 -A oem_taku_broker_srv -p tcp -m owner --uid-owner 1-4294967294 -j REJECT --reject-with tcp-reset
-    for port in 3426 3428 3429; do
+    for port in 3426 3428 3429 3431; do
         "$ipt" -w 2 -C OUTPUT -o lo -p tcp --sport "$port" -j oem_taku_broker_srv 2>/dev/null || \
             "$ipt" -w 2 -I OUTPUT -o lo -p tcp --sport "$port" -j oem_taku_broker_srv
     done

@@ -60,6 +60,17 @@
       "bytes": 26002031
     },
     {
+      "path": "adapters/multi-runtime/downloads/opencode-linux-arm64-musl.tar.gz",
+      "url": "https://github.com/anomalyco/opencode/releases/download/v2.6.6/opencode-linux-arm64-musl.tar.gz",
+      "githubRelease": {
+        "repo": "anomalyco/opencode",
+        "tag": "v2.6.6",
+        "asset": "opencode-linux-arm64-musl.tar.gz"
+      },
+      "sha256": "adeb76353e16f91794f16ee5c3c7caf547d3af40d598fe6e85a7b4256a9f9ee4",
+      "bytes": 127089215
+    },
+    {
       "path": "adapters/multi-runtime/downloads/claude-bin",
       "url": "https://downloads.claude.ai/claude-code-releases/2.1.345/linux-arm64-musl/claude",
       "sha256": "3040a189f7deb9aa8b3b7736479083e78614e676e8031d62d61c62fcf77948a8",

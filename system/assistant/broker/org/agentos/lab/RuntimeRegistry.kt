@@ -17,6 +17,7 @@ internal class RuntimeRegistry(
     /** Whether the on-demand host owns [RuntimeProfile]'s files, and whether they are installed (host tests replace both). */
     private val managed: (RuntimeProfile) -> Boolean = RuntimeHostClient::manages,
     private val hostInstalled: (String) -> Boolean = RuntimeHostClient::installed,
+    private val hasOpenCodeLauncher: Boolean = File(HOSTED_OPENCODE_COMMAND).canExecute(),
 ) {
     private val configFile = File(runtimeRoot, "agent-runtime.json")
     private val threadsDir = File(runtimeRoot, "threads")
@@ -28,7 +29,7 @@ internal class RuntimeRegistry(
         // The user's choice stands while its files are missing or the host does not answer: a new
         // task then fails with a runtime error the user can repair or switch from, and is never sent
         // to Codex, another provider and account, in its place.
-        return if (profile(active) != null) active else CODEX_ID
+        return if (active == HOSTED_OPENCODE_ID || profile(active) != null) active else CODEX_ID
     }
 
     @Synchronized
@@ -53,6 +54,18 @@ internal class RuntimeRegistry(
             } else {
                 result.add(base)
             }
+        }
+        // A separate id preserves existing acp:opencode TCP profiles, credentials and threads.
+        if (hosted && hasOpenCodeLauncher) {
+            result.add(RuntimeProfile(
+                id = HOSTED_OPENCODE_ID,
+                name = if (custom.has(OPENCODE_ID)) "OpenCode (Nightly)" else "OpenCode",
+                transport = RuntimeProfile.TRANSPORT_ACP_STDIO,
+                command = HOSTED_OPENCODE_COMMAND,
+                args = emptyList(),
+                useMagpie = true,
+                builtIn = true,
+            ))
         }
         val customKeys = custom.keys()
         val sortedCustom = ArrayList<String>()
@@ -82,7 +95,7 @@ internal class RuntimeRegistry(
     internal fun requireSelectable(target: RuntimeProfile) {
         if (!isInstalled(target)) throw IOException("RUNTIME_NOT_INSTALLED")
         if (target.isLocalOpenCode) {
-            if (!target.useMagpie || target.args != listOf("acp")) throw IOException("INVALID_RUNTIME_CONFIG")
+            if (!target.useMagpie || !target.validOpenCodeArgs) throw IOException("INVALID_RUNTIME_CONFIG")
             if (!accountStatus(target.id).optBoolean("configured")) throw IOException("UNSUPPORTED_RUNTIME_CAPABILITY")
         }
     }
@@ -179,7 +192,7 @@ internal class RuntimeRegistry(
 
     @Synchronized
     fun remove(id: String) {
-        if (id == CODEX_ID || id == CLAUDE_ID || id == DSH_ID) {
+        if (id == CODEX_ID || id == CLAUDE_ID || id == DSH_ID || id == HOSTED_OPENCODE_ID) {
             throw IOException("INVALID_RUNTIME_CONFIG")
         }
         if (id == activeRuntimeId()) {
@@ -565,13 +578,21 @@ internal class RuntimeRegistry(
         const val CODEX_ID = "codex"
         const val CLAUDE_ID = "claude"
         const val DSH_ID = "dsh"
+        const val HOSTED_OPENCODE_ID = "opencode"
+        private const val HOSTED_OPENCODE_COMMAND = "/system_ext/bin/opencode-acp"
         private const val OPENCODE_ID = "acp:opencode"
         private const val OPENCODE_COMMAND = "/data/local/agentos/bin/opencode"
         // Match the launcher's model alphabet. An empty model uses Magpie's default.
         private val OPENCODE_MODEL = Regex("[A-Za-z0-9._/-]{0,160}")
-        internal fun isOpenCodeLauncher(command: String) = File(command).normalize().path == OPENCODE_COMMAND
+        internal fun isOpenCode(id: String) = id == OPENCODE_ID || id == HOSTED_OPENCODE_ID
+        internal fun isOpenCodeLauncher(command: String) =
+            File(command).normalize().path in setOf(OPENCODE_COMMAND, HOSTED_OPENCODE_COMMAND)
         internal val RuntimeProfile.isLocalOpenCode: Boolean
-            get() = id == OPENCODE_ID && transport == RuntimeProfile.TRANSPORT_ACP_STDIO && command == OPENCODE_COMMAND
+            get() = transport == RuntimeProfile.TRANSPORT_ACP_STDIO &&
+                ((id == OPENCODE_ID && command == OPENCODE_COMMAND) ||
+                    (builtIn && id == HOSTED_OPENCODE_ID && command == HOSTED_OPENCODE_COMMAND))
+        internal val RuntimeProfile.validOpenCodeArgs: Boolean
+            get() = if (id == HOSTED_OPENCODE_ID) args.isEmpty() else args == listOf("acp")
 
         private val CUSTOM_ID_PATTERN = Regex("acp:[a-z0-9][a-z0-9_-]{0,31}")
         private val THREAD_UUID = Regex("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")

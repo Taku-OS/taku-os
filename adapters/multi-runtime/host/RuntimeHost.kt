@@ -38,7 +38,7 @@ class RuntimeHost : ContentProvider() {
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         if (!RuntimeHostAccess.allowed(Binder.getCallingUid(), Process.myUid())) throw SecurityException("PERMISSION_DENIED")
         val id = requireNotNull(arg)
-        require(id == "claude" || id == "dsh")
+        require(id == "claude" || id == "dsh" || id == "opencode")
         val response = Bundle()
         try {
             when (method) {
@@ -90,6 +90,7 @@ class RuntimeHost : ContentProvider() {
                 put("XDG_" + dir.uppercase() + "_HOME", File(home, dir).apply { mkdirs() }.path)
             }
             for (vendor in listOf("ANTHROPIC", "OPENAI", "DEEPSEEK")) {
+                if (id == "opencode" && vendor != "OPENAI") continue
                 for (suffix in listOf("BASE_URL", "API_KEY", "MODEL")) {
                     val key = vendor + "_" + suffix
                     extras.getString(key)?.let { put(key, it) }

@@ -22,6 +22,7 @@ import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 import org.agentos.lab.RuntimeRegistry.Companion.isLocalOpenCode
+import org.agentos.lab.RuntimeRegistry.Companion.validOpenCodeArgs
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -45,7 +46,7 @@ internal class AcpAgentRuntime(
 
     override val runtimeId: String = profile.id
     val closeAfterTurn = profile.isLocalOpenCode
-    private val openCodeStdio = runtimeId == "acp:opencode" && profile.transport == RuntimeProfile.TRANSPORT_ACP_STDIO
+    private val openCodeStdio = RuntimeRegistry.isOpenCode(runtimeId) && profile.transport == RuntimeProfile.TRANSPORT_ACP_STDIO
     @Volatile override var runtimeVersion: String = "acp"
         private set
     @Volatile override var capabilities: RuntimeCapabilities = RuntimeCapabilities()
@@ -56,6 +57,8 @@ internal class AcpAgentRuntime(
     override val isReady: Boolean
         get() = ready && !closed && isTransportAlive()
 
+    private val relayOwner = java.util.UUID.randomUUID().toString()
+    private var modelRelay: MagpieWorkerRelay? = null
     val usesHost = RuntimeHostClient.manages(profile)
     private var process: Process? = null
     private var socket: Socket? = null
@@ -324,6 +327,8 @@ internal class AcpAgentRuntime(
     @Synchronized
     override fun close() {
         closed = true
+        modelRelay?.revokeWorkerToken(relayOwner)
+        modelRelay = null
         attached.clear()
         ready = false
         for (future in pending.values) {
@@ -363,7 +368,8 @@ internal class AcpAgentRuntime(
             RuntimeProfile.TRANSPORT_ACP_STDIO -> {
                 // Also validate previously persisted profiles before starting a child.
                 if (RuntimeRegistry.isOpenCodeLauncher(profile.command) &&
-                    (!profile.isLocalOpenCode || profile.args != listOf("acp") || !profile.useMagpie))
+                    (!profile.isLocalOpenCode || !profile.validOpenCodeArgs || !profile.useMagpie ||
+                        (runtimeId == RuntimeRegistry.HOSTED_OPENCODE_ID && !usesHost)))
                     throw IOException("INVALID_RUNTIME_CONFIG")
                 val cmd = ArrayList<String>()
                 cmd.add(profile.command)
@@ -406,6 +412,12 @@ internal class AcpAgentRuntime(
                 }
                 val started = if (usesHost) {
                     if (profile.args.isNotEmpty()) throw IOException("INVALID_RUNTIME_CONFIG")
+                    if (profile.isLocalOpenCode) {
+                        val relay = MagpieWorkerRelay.openCode()
+                        modelRelay = relay
+                        env["OPENAI_BASE_URL"] = MagpieWorkerRelay.OPENCODE_BASE_URL
+                        env["OPENAI_API_KEY"] = relay.issueWorkerToken(relayOwner)
+                    }
                     RuntimeHostClient.start(profile.id, "start", env)
                 } else pb.start()
                 process = started
@@ -601,7 +613,7 @@ internal class AcpAgentRuntime(
     }
 
     private fun finishOpenCodeTools(ctx: ActiveTurnContext, outcome: TurnOutcome) {
-        if (runtimeId != "acp:opencode") return
+        if (!RuntimeRegistry.isOpenCode(runtimeId)) return
         // Cancellation at a native approval may have no final tool frame. Never
         // leave a spinner or infer success for an operation without a result.
         for ((id, title) in ctx.toolTitles) {
@@ -618,7 +630,7 @@ internal class AcpAgentRuntime(
         if (!claim(sessionId, ctx, toolCallId) || ctx == null || ctx.stopping || ctx.promptReply.isDone) return
         val title = update.optString("title", update.optString("kind", "tool"))
         val status = update.optString("status", "in_progress")
-        if (runtimeId == "acp:opencode") {
+        if (RuntimeRegistry.isOpenCode(runtimeId)) {
             // A terminal tool update is final for this prompt. Ignore retransmits
             // and regressions after checking session ownership.
             if (toolCallId in ctx.finishedTools) return
@@ -777,7 +789,7 @@ internal class AcpAgentRuntime(
             // Only the broker queue owner waits for session/prompt. Let that same
             // thread drain controls, never the socket reader or another poller.
             val pump = serviceControls
-            val watchFirst = runtimeId == "acp:opencode" && profile.useMagpie
+            val watchFirst = RuntimeRegistry.isOpenCode(runtimeId) && profile.useMagpie
             if (prompt == null || (pump == null && !watchFirst)) return future.get(timeoutMs, TimeUnit.MILLISECONDS)
             val started = promptClockNanos()
             val deadline = started + TimeUnit.MILLISECONDS.toNanos(timeoutMs)

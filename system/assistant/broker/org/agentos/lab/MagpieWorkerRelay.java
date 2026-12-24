@@ -132,6 +132,21 @@ final class MagpieWorkerRelay {
     }
 
     private static MagpieWorkerRelay shared;
+    static final int OPENCODE_PORT = 3431;
+    static final String OPENCODE_BASE_URL = "http://127.0.0.1:" + OPENCODE_PORT + "/v1";
+    private static MagpieWorkerRelay openCodeRelay;
+
+    // Separate listener and token namespace: the app UID has no access to the
+    // worker relay or to Magpie itself. Bind only on a hosted OpenCode launch.
+    static synchronized MagpieWorkerRelay openCode() throws IOException {
+        if (openCodeRelay == null || !openCodeRelay.running) {
+            MagpieWorkerRelay created = new MagpieWorkerRelay(OPENCODE_PORT, DEFAULT_UPSTREAM_PORT,
+                    () -> "Bearer " + MagpieGatewayAuth.waitForToken(5_000L), true);
+            created.startServer();
+            openCodeRelay = created;
+        }
+        return openCodeRelay;
+    }
 
     static synchronized MagpieWorkerRelay shared() throws IOException {
         if (shared == null || !shared.running) {
@@ -151,6 +166,7 @@ final class MagpieWorkerRelay {
         }
     }
 
+    private final boolean responsesOnly;
     private final int requestedPort;
     private final int upstreamPort;
     private final TokenProvider upstreamAuth;
@@ -168,6 +184,11 @@ final class MagpieWorkerRelay {
     private volatile boolean running;
 
     MagpieWorkerRelay(int requestedPort, int upstreamPort, TokenProvider upstreamAuth) {
+        this(requestedPort, upstreamPort, upstreamAuth, false);
+    }
+
+    MagpieWorkerRelay(int requestedPort, int upstreamPort, TokenProvider upstreamAuth, boolean responsesOnly) {
+        this.responsesOnly = responsesOnly;
         this.requestedPort = requestedPort;
         this.upstreamPort = upstreamPort;
         this.upstreamAuth = upstreamAuth;
@@ -440,7 +461,7 @@ final class MagpieWorkerRelay {
                 sendJsonError(clientOut, 401, "Unauthorized", "Missing or invalid worker token");
                 return;
             }
-            if (!isAllowedRoute(method, path)) {
+            if (!isAllowedRoute(method, path) || (responsesOnly && !"/v1/responses".equals(path))) {
                 sendJsonError(clientOut, 403, "Forbidden", "Route not permitted for worker");
                 return;
             }
@@ -451,7 +472,7 @@ final class MagpieWorkerRelay {
                         && !entry.getValue().equalsIgnoreCase("identity")) identityEncoding = false;
             }
             // Keep compressed, chunked, and other routes on the original streaming path.
-            if ("POST".equals(method) && "/v1/responses".equals(path) && !chunked
+            if (!responsesOnly && "POST".equals(method) && "/v1/responses".equals(path) && !chunked
                     && identityEncoding && contentLength > 0) {
                 int requested = (int) ((contentLength + MIB - 1) / MIB) + SCREEN_PARSE_MIB;
                 if (!SCREEN_REWRITE_CAPACITY.tryAcquire(requested, SCREEN_BUFFER_WAIT_MS, TimeUnit.MILLISECONDS)) {

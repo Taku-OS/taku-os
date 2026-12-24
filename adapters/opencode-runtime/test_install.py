@@ -225,6 +225,34 @@ class AdapterTest(unittest.TestCase):
                 device.install({})
             self.assertEqual(device.shell.call_count, 1)
 
+    def test_rom_launcher_and_asset(self):
+        root = Path(__file__).resolve().parents[2]
+        assets = json.loads((root / 'image/runtime-assets.lock.json').read_text())['assets']
+        upstream = json.loads(Path(__file__).with_name('runtime.lock.json').read_text())['assets'][0]
+        rom, = [item for item in assets if item['path'].endswith('/opencode-linux-arm64-musl.tar.gz')]
+        for key in ('url', 'githubRelease', 'bytes', 'sha256'):
+            self.assertEqual(rom[key], upstream[key])
+        with tempfile.TemporaryDirectory() as tmp:
+            launcher = Path(tmp) / 'opencode-acp'
+            source = Path(__file__).with_name('opencode').read_text()
+            launcher.write_text(source.replace('/system_ext/bin/opencode-acp', str(launcher))
+                                .replace('/system_ext/bin/taku-acp-run', str(Path(tmp) / 'run'))
+                                .replace('/system/bin:/system_ext/bin', '/usr/bin:/bin'))
+            stub = Path(tmp) / 'run'
+            stub.write_text('#!/bin/sh\n[ "$*" = "--taku-opencode acp --log-level none" ] || exit 1\n'
+                            '[ "$TAKU_OC_KEY" = test-only ] && [ -z "$OPENAI_API_KEY" ] || exit 2\n'
+                            'printf "%s" "$OPENCODE_CONFIG_CONTENT"\n')
+            stub.chmod(0o700)
+            for port, code in ((3425, 78), (3431, 0)):
+                url = f'http://127.0.0.1:{port}/v1'
+                child = subprocess.run(['/bin/sh', str(launcher)], env={
+                    'HOME': tmp, 'OPENAI_BASE_URL': url, 'OPENAI_API_KEY': 'test-only'
+                }, capture_output=True)
+                self.assertEqual(child.returncode, code, child.stderr)
+                if not code:
+                    self.assertEqual(json.loads(child.stdout)['providers']['taku']['settings']['baseURL'], url)
+                    self.assertNotIn(b'test-only', child.stdout)
+
     def test_bad_inputs_fail_before_runtime_launch(self):
         launcher = Path(__file__).with_name('opencode')
         for args, env, code in [

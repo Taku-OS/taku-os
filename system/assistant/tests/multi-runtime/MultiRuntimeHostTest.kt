@@ -30,14 +30,18 @@ object MultiRuntimeHostTest {
         if ("--stdio-peer" in args) return stdioPeer()
         if ("--mock-only" !in args) testRuntimeRegistry()
         testSelectionSurvivesMissingDownload()
+        testHostedOpenCode()
+        testAcpTaskOwnership()
         testRuntimeDownloads()
         testPromptAndRegistry()
         testMcpBridgeAuthAndTools()
         testMcpBridgeAndMagpieRelayShareBroker()
         testAcpRuntimeWithMcpCallback("acp:mock")
         testAcpRuntimeWithMcpCallback("acp:opencode")
+        testAcpRuntimeWithMcpCallback("opencode")
         testHandshakeCleanup()
         testOpenCodeThreadSwitch()
+        testFirstProgress("opencode", true)
         testFirstProgress("acp:opencode", true)
         testFirstProgress("acp:opencode", false)
         testFirstProgress("acp:other", true)
@@ -75,7 +79,7 @@ object MultiRuntimeHostTest {
 
     /** Pins for [contents] (name to bytes); every URL names its hash so a fake server can answer by it. */
     private fun writePins(pins: File, contents: Map<String, String>) {
-        pins.writeText(listOf("node", "modules.tar.gz", "claude").joinToString("\n") {
+        pins.writeText(listOf("node", "modules.tar.gz", "claude", "opencode").filter { it in contents }.joinToString("\n") {
             val body = contents.getValue(it)
             val url = if (it == "claude") "https://downloads.claude.ai/fixture/${sha(body)}/claude"
                 else "https://nightly.taku.ai/runtimes/sha256/${sha(body)}/$it"
@@ -119,13 +123,70 @@ object MultiRuntimeHostTest {
         }
     }
 
+    private fun testHostedOpenCode() {
+        val root = Files.createTempDirectory("hosted-oc").toFile()
+        try {
+            val secrets = File(root, "keys")
+            check(RuntimeRegistry(root, secrets, hosted = false, hasOpenCodeLauncher = true).profile("opencode") == null)
+            check(RuntimeRegistry(root, secrets, hosted = true, hasOpenCodeLauncher = false).profile("opencode") == null)
+            File(root, "agent-runtime.json").writeText(JSONObject().put("active", "opencode").toString())
+            check(RuntimeRegistry(root, secrets, hosted = true, hasOpenCodeLauncher = false).activeRuntimeId() == "opencode")
+            val registry = RuntimeRegistry(root, secrets, hosted = true, hasOpenCodeLauncher = true,
+                managed = { it.id == "opencode" }, hostInstalled = { false })
+            val profile = registry.profile("opencode")!!
+            check(profile.builtIn && profile.command == "/system_ext/bin/opencode-acp" && profile.args.isEmpty())
+            check(profile.useMagpie && registry.accountStatus("opencode").getBoolean("magpieOnly"))
+            check(runCatching { registry.setActive("opencode") }.exceptionOrNull()?.message == "RUNTIME_NOT_INSTALLED")
+            check(runCatching { registry.remove("opencode") }.isFailure)
+            val tcp = JSONObject().put("id", "acp:opencode").put("transport", "acp_tcp").put("endpoint", "127.0.0.1:3435")
+            registry.configure(tcp, null)
+            check(registry.profile("acp:opencode")!!.endpoint == "127.0.0.1:3435")
+            check(registry.profile("opencode")!!.command == profile.command)
+            check(runCatching { registry.configure(JSONObject().put("id", "acp:alias")
+                .put("transport", "acp_stdio").put("command", profile.command), null) }.isFailure)
+        } finally { root.deleteRecursively() }
+    }
+
+    private fun testAcpTaskOwnership() {
+        val root = Files.createTempDirectory("acp-task").toFile()
+        try {
+            for (id in listOf("claude", "dsh", "opencode", "acp:opencode")) {
+                val first = File(root, "$id/1001").apply { mkdirs() }
+                val next = File(first.parentFile, "1002").apply { mkdirs() }
+                fun turn(dir: File) = RuntimeManager.ActiveAcpTurn(dir, id, "thread", "remote", "turn-" + dir.name)
+                fun request(dir: File) = JSONObject().put("id", dir.name).put("conversationId", "thread")
+                val old = turn(first)
+                check(runCatching { old.bind(request(next), "1") }.isFailure)
+                check(runCatching { old.bind(request(first).put("conversationId", "other"), "1") }.isFailure)
+                old.bind(request(first), "1")
+                check(runCatching { turn(first).bind(request(first), "2") }.isFailure)
+                val current = turn(next)
+                current.bind(request(next), "1")
+                for (dir in listOf(first, next)) {
+                    val info = JSONObject(File(dir, "runtime-info.json").readText())
+                    check(info.getString("runtimeId") == id && info.getString("taskId") == dir.name)
+                    check(info.getString("threadId") == "thread" && info.getString("turnId") == "turn-" + dir.name)
+                    check(!info.toString().contains("remote"))
+                }
+                File(first, "cancel").createNewFile()
+                current.pollCancellation { _, _ -> error("stale stop") }
+                var calls = 0
+                repeat(2) { old.pollCancellation { thread, value ->
+                    check(thread == "thread" && value == "turn-1001")
+                    calls++
+                } }
+                check(calls == 1)
+            }
+        } finally { root.deleteRecursively() }
+    }
+
     private fun testRuntimeDownloads() {
         val root = Files.createTempDirectory("runtime-downloads").toFile()
         try {
             val pins = File(root, "pins")
             val cache = File(root, "cache")
-            val names = listOf("node", "modules.tar.gz", "claude")
-            writePins(pins, names.associateWith { it })
+            val names = listOf("node", "modules.tar.gz", "claude", "opencode")
+            writePins(pins, names.dropLast(1).associateWith { it })
             val server = FakeServer(names)
             val requests = server.requests
             fun downloads() = org.taku.acphost.RuntimeDownloads(pins, cache, transport = server)
@@ -149,6 +210,18 @@ object MultiRuntimeHostTest {
                 expect(state, id)
             }
             expect("available")
+            expect("unavailable", "opencode")
+            check(runCatching { manager.change("opencode", "install") }.isFailure)
+            writePins(pins, names.associateWith { it })
+            manager = downloads()
+            check(settled("opencode").getLong("remainingBytes") == 8L && requests.isEmpty())
+            install("corrupt", "failed", "opencode")
+            check(manager.status("opencode").getString("error") == "RUNTIME_INTEGRITY_FAILED")
+            install("short", "failed", "opencode")
+            manager = downloads()
+            expect("paused", "opencode")
+            install("normal", "installed", "opencode")
+            check(requests.last() == "opencode:2" && requests.all { it.startsWith("opencode:") })
             check(runCatching { manager.change("codex", "install") }.isFailure)
             server.mode = "pause"
             manager.change("dsh", "install")
@@ -178,7 +251,9 @@ object MultiRuntimeHostTest {
             Files.createSymbolicLink(File(cache, "modules").toPath(), outside.toPath())
             manager.change("claude", "uninstall")
             expect("available", "claude")
-            check(marker.isFile && cache.listFiles()!!.isEmpty())
+            check(marker.isFile && manager.installed("opencode"))
+            manager.change("opencode", "uninstall")
+            check(cache.listFiles()!!.isEmpty())
             install("short", "failed")
             // The server ignores Range: the whole file is more than the quoted rest, so the install pauses first.
             install("full", "paused")
@@ -218,8 +293,8 @@ object MultiRuntimeHostTest {
         try {
             val pins = File(root, "pins")
             val cache = File(root, "cache").apply { mkdirs() }
-            val names = listOf("node", "modules.tar.gz", "claude")
-            writePins(pins, names.associateWith { it })
+            val names = listOf("node", "modules.tar.gz", "claude", "opencode")
+            writePins(pins, names.dropLast(1).associateWith { it })
             val server = FakeServer(names)
             val manager = org.taku.acphost.RuntimeDownloads(pins, cache, transport = server)
             fun settled(): JSONObject {
@@ -1142,7 +1217,7 @@ object MultiRuntimeHostTest {
             val replyB = runtime.runPrompt("thread-acp", sessionId, "turn-b", AcpPrompt(lateB, lateB, emptyList()), "full")
             check(replyB.text == "cancelled/once") { "A's permission request is refused, B's own is answered: ${replyB.text}" }
             // OpenCode also emits a terminal interruption at cancellation.
-            val expectedA = if (runtimeId == "acp:opencode") lifecycle("turn-a") else listOf("item/started" to "turn-a")
+            val expectedA = if (RuntimeRegistry.isOpenCode(runtimeId)) lifecycle("turn-a") else listOf("item/started" to "turn-a")
             check(toolEvents("tc-late") == expectedA) { "late update attributed: ${toolEvents("tc-late")}" }
             check(toolEvents("tc-b") == lifecycle("turn-b")) { "B's tool: ${toolEvents("tc-b")}" }
             check(run("mode-full").text == "once")
@@ -1171,7 +1246,16 @@ object MultiRuntimeHostTest {
             val extra = ComposerInput.text("extra instruction")
             check(runCatching { runtime.steer("thread-acp", sessionId, "old-turn", extra) }.isFailure)
             check(runtime.steer("thread-acp", sessionId, "turn-acp", extra).optBoolean("accepted"))
-            runtime.cancel("thread-acp",sessionId,"turn-acp")
+            if (runtimeId == "opencode") {
+                val directory = Files.createTempDirectory("acp-late-cancel").toFile()
+                try {
+                    val active = RuntimeManager.ActiveAcpTurn(directory, runtimeId, "thread-acp", sessionId, "turn-acp")
+                    active.bind(JSONObject().put("id", directory.name), "1")
+                    File(directory, "cancel").createNewFile()
+                    queued.add { active.pollCancellation { thread, turn -> runtime.cancel(thread, sessionId, turn) } }
+                    waiting.get(3, java.util.concurrent.TimeUnit.SECONDS)
+                } finally { directory.deleteRecursively() }
+            } else runtime.cancel("thread-acp", sessionId, "turn-acp")
             val stopped = waiting.get(3, java.util.concurrent.TimeUnit.SECONDS)
             check(stopped.outcome == TurnOutcome.STOPPED && stopped.text.isEmpty())
             check(events.none { "late text" in it.toString() })
@@ -1388,7 +1472,7 @@ object MultiRuntimeHostTest {
                         .put("result", JSONObject().put("stopReason", "end_turn")))
                     reply(read())
                     init.get(3, TimeUnit.SECONDS)
-                    val guarded = id == "acp:opencode" && magpie
+                    val guarded = RuntimeRegistry.isOpenCode(id) && magpie
                     val cases = if (guarded) listOf("text", "thought", "tool", "approve", "cancel", "silent") else listOf("silent")
                     for (case in cases) {
                         val input = ComposerInput.text(case)
