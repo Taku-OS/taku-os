@@ -69,6 +69,14 @@ private fun WizardUi.continueOffline(cm: ConnectivityManager?) {
 }
 
 private fun WizardUi.continueFromNetwork(cm: ConnectivityManager?, connected: Boolean) {
+    if (BackupWifi.active) {
+        // 06.3 → 03: back to the backup page, which reopens Seedvault. SIM and time aren't repeated.
+        action(text(R.string.network_return_backup)) {
+            BackupWifi.reopen = true
+            activity.show(Page.RESTORE, back = true)
+        }
+        return
+    }
     action(text(if (connected) R.string.setup_continue else R.string.network_offline)) { continueOffline(cm) }
 }
 

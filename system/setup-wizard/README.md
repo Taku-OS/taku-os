@@ -103,6 +103,10 @@ Restricting the status bar is best effort. If navigation can't be restored in pl
 process ends after the handoff, which releases its status bar token. Failing to retire the Google
 setup HOME never blocks retiring Taku Setup's own HOME.
 
+When the backup source needs a network (Seedvault result `RESULT_FIRST_USER + 100` with
+`org.agentos.setupwizard.extra.NEEDS_WIFI`), the wizard opens its own 03 Wi-Fi page whose primary
+action is "Return to backup"; it returns to 06 and reopens Seedvault, without repeating SIM or time.
+
 Back returns to the page the user actually came from (08D), not the previous page in order.
 The visited pages are kept in the per-user Secure setting `taku_setup_history` (page IDs, oldest
 first) so Back still works after a restart; unavailable pages are skipped, the eSIM detour is

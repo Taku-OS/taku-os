@@ -87,17 +87,42 @@ internal fun WizardUi.restorePage() {
         action(text(R.string.security_new)) { next() }
         return
     }
-    action(text(R.string.security_restore)) {
+    fun restore() {
         val opened = launch(intent) { result ->
             // Seedvault owns source selection, recovery codes, progress and errors.
             // RESULT_OK can also be a provisioning result. Never claim a backup was restored.
             // A plain Back from Seedvault just returns to 06; only a failed attempt says so.
-            if (result == Activity.RESULT_OK) next()
-            else if (result != Activity.RESULT_CANCELED) message(text(R.string.security_restore_return))
+            when (result) {
+                Activity.RESULT_OK -> next()
+                Activity.RESULT_CANCELED -> Unit
+                // 06.3: the chosen source needs Wi-Fi. Show 03 with "Return to backup".
+                SEEDVAULT_NEEDS_WIFI -> {
+                    BackupWifi.active = true
+                    activity.show(Page.WIFI)
+                }
+                else -> message(text(R.string.security_restore_return))
+            }
         }
         if (!opened) message(text(R.string.security_restore_unavailable))
     }
+    // Coming back from 03 in backup mode reopens Seedvault directly (design "returnBackup").
+    BackupWifi.active = false
+    if (BackupWifi.reopen) {
+        BackupWifi.reopen = false
+        root.post { if (active) restore() }
+    }
+    action(text(R.string.security_restore)) { restore() }
     secondary(text(R.string.security_new)) { next() }
+}
+
+// system/seedvault README: RESTORE_BACKUP finishes with RESULT_FIRST_USER + 100 and
+// org.agentos.setupwizard.extra.NEEDS_WIFI when the chosen source needs a network.
+private const val SEEDVAULT_NEEDS_WIFI = Activity.RESULT_FIRST_USER + 100
+
+/** 06.3: Wi-Fi opened from the backup page, in this process only. */
+internal object BackupWifi {
+    var active = false
+    var reopen = false
 }
 
 private fun Context.hasScreenLock() = getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true

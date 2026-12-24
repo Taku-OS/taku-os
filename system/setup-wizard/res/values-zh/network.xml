@@ -92,4 +92,5 @@
 
     <string name="network_wrong_password">%1$s 的密码不正确</string>
     <string name="network_wrong_password_hint">请检查密码后重试。</string>
+    <string name="network_return_backup">返回备份</string>
 </resources>

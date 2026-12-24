@@ -92,4 +92,5 @@
 
     <string name="network_wrong_password">Senha incorreta para %1$s</string>
     <string name="network_wrong_password_hint">Confira a senha e tente de novo.</string>
+    <string name="network_return_backup">Voltar ao backup</string>
 </resources>

@@ -92,4 +92,5 @@
 
     <string name="network_wrong_password">Contraseña incorrecta para %1$s</string>
     <string name="network_wrong_password_hint">Revisa la contraseña y vuelve a intentarlo.</string>
+    <string name="network_return_backup">Volver a la copia de seguridad</string>
 </resources>
