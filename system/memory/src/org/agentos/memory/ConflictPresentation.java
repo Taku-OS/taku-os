@@ -56,7 +56,7 @@ final class ConflictPresentation {
         return action(label,new JSONObject().put("type","open-app").put("package",c.getPackageName()).put("uri",uri));
     }
 
-    static JSONObject card(Context c,ConflictCards.Group group) throws Exception {
+    static JSONObject card(Context c,ConflictCards.Group group,String revision) throws Exception {
         c=localized(c);
         var item=group.first();
         var match=item.match();
@@ -83,9 +83,9 @@ final class ConflictPresentation {
         JSONObject actions=new JSONObject().put("detail",route(c,item,view,"detail")).put("draft",route(c,item,reply,"draft"));
         JSONObject pin=new JSONObject().put("label",cut(title,24)).put("detail",cut(incoming,32))
                 .put("icon",new JSONObject().put("kind","image").put("src",ICON));
-        var refs=new org.json.JSONArray();
-        for(var member:group.items())refs.put(member.ref());
+        var state=new JSONObject().put("groupRevision",revision).put("decisionCount",group.items().size())
+                .put("decisions",new org.json.JSONArray().put(item.ref()));
         return FeedCards.card(c,group.cardId(),rank(RANK_CLASH,now),now,group.expiresAt(),
-                title+" · "+incoming+" ("+zoneLabel+") · "+duration,pin,elements,new JSONObject().put("decisions",refs),actions);
+                title+" · "+incoming+" ("+zoneLabel+") · "+duration,pin,elements,state,actions);
     }
 }

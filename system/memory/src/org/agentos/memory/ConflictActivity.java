@@ -33,7 +33,10 @@ import static org.agentos.memory.MemoryUi.*;
 public final class ConflictActivity extends Activity {
     private MemoryUi ui;
     private ConflictCards cards;
-    private JSONObject handle;
+    private record Handle(String id,long revision) {}
+    private Handle handle;
+    private boolean active;
+    private final ConflictRequests requests=new ConflictRequests(new Handler(Looper.getMainLooper())::post);
     private LinearLayout content;
     private boolean opened;
     private List<String> displayed;
@@ -54,7 +57,7 @@ public final class ConflictActivity extends Activity {
         List<String> path=uri.getPathSegments();
         if(path.size()!=3 || !List.of("detail","draft").contains(path.get(2))){finish();return;}
         try{
-            handle=new JSONObject().put("decisionId",path.get(0)).put("decisionRevision",Long.parseLong(path.get(1)));
+            handle=new Handle(path.get(0),Long.parseLong(path.get(1)));
         }catch(Exception invalid){finish();return;}
         draftFirst=path.get(2).equals("draft");
         LinearLayout root=ui.col();
@@ -87,7 +90,19 @@ public final class ConflictActivity extends Activity {
 
     @Override protected void onResume(){
         super.onResume();
-        if(handle!=null)refresh();
+        active=handle!=null;
+        if(active)refresh();
+    }
+
+    @Override protected void onPause(){
+        active=false;
+        requests.pause();
+        super.onPause();
+    }
+
+    @Override protected void onDestroy(){
+        requests.close();
+        super.onDestroy();
     }
 
     @Override protected void onStop(){
@@ -101,11 +116,27 @@ public final class ConflictActivity extends Activity {
         finish();
     }
 
-    private JSONObject run(String action,JSONObject args) throws Exception {
-        JSONObject result=cards.action(args.put("action",action).put("decisionId",handle.getString("decisionId"))
-                .put("decisionRevision",handle.getLong("decisionRevision")));
-        if("unavailable".equals(result.getString("state"))){close(R.string.conflict_stale);return null;}
-        return result;
+    private interface Completion { void apply(JSONObject result) throws Exception; }
+
+    private void run(String action,JSONObject args,boolean refresh,EditText field,Completion done){
+        if(!active || isFinishing())return;
+        Handle selected=handle;
+        List<String> expected=displayed;
+        requests.submit(refresh,()->{
+            args.put("action",action).put("decisionId",selected.id()).put("decisionRevision",selected.revision());
+            if(expected!=null)args.put("expectedMatches",new org.json.JSONArray(expected));
+            return cards.action(args);
+        },result->{
+            if(!active || isFinishing() || !selected.equals(handle))return;
+            try{
+                if("unavailable".equals(result.getString("state")))close(R.string.conflict_stale);
+                else done.apply(result);
+            }catch(Exception failure){failed(failure);}
+        },error->{
+            if(!active || isFinishing() || !selected.equals(handle))return;
+            if(field!=null && error instanceof IllegalArgumentException)field.setError(error.getMessage());
+            else failed(error);
+        });
     }
 
     private void failed(Exception failure){
@@ -114,10 +145,7 @@ public final class ConflictActivity extends Activity {
     }
 
     private void refresh(){
-        if(isFinishing())return;
-        try{
-            JSONObject result=run("detail",new JSONObject());
-            if(result==null)return;
+        run("detail",new JSONObject(),true,null,result->{
             // Every visible quotation must remain authorized, including secondary overlaps.
             var matches=result.getJSONArray("matches");
             var version=new java.util.ArrayList<String>();
@@ -129,10 +157,10 @@ public final class ConflictActivity extends Activity {
                 if(!version.equals(displayed))close(R.string.conflict_stale);
                 return;
             }
-            displayed=version;
+            displayed=List.copyOf(version);
             opened=true;
             show(result,draftFirst);
-        }catch(Exception failure){failed(failure);}
+        });
     }
 
     private void add(LinearLayout parent,View view,int gap){
@@ -161,7 +189,7 @@ public final class ConflictActivity extends Activity {
         var invite=ScheduleMemory.Slot.parse(result.getJSONObject("invitation"));
         long minutes=result.getLong("overlapMinutes");
         add(content,ui.bold(ConflictPresentation.overlap(this,minutes),26,INK),0);
-        if(draft)draft();
+        if(draft)draft(result.getString("draft"));
         else add(content,ui.text(getString(R.string.conflict_why),14,MUTED),8);
         LinearLayout box=panel();
         add(box,ui.bold(getString(R.string.conflict_source,appName(result.getString("source"))),13,ORANGE),0);
@@ -178,19 +206,19 @@ public final class ConflictActivity extends Activity {
             add(box,ui.bold(getString(R.string.conflict_citation,memory.getInt("revision")),13,GREEN),14);
             add(box,ui.bold(ConflictPresentation.range(this,plan,invite.zone()),18,INK),6);
             add(box,ui.text(memory.getString("body"),16,INK),6);
-            var target=new JSONObject().put("decisionId",ref.getString("decisionId"))
-                    .put("decisionRevision",ref.getLong("decisionRevision"));
+            var target=new Handle(ref.getString("decisionId"),ref.getLong("decisionRevision"));
             add(box,ui.action(getString(R.string.conflict_edit),false,()->{
-                handle=target;
-                edit(memory);
+                run("detail",new JSONObject(),false,null,fresh->{
+                    handle=target;
+                    edit(memory);
+                });
             }),14);
         }
         if(!draft)add(content,ui.action(getString(R.string.conflict_draft),true,()->{
-            try{var fresh=run("detail",new JSONObject());if(fresh!=null)show(fresh,true);}catch(Exception failure){failed(failure);}
+            run("detail",new JSONObject(),false,null,fresh->show(fresh,true));
         }),16);
         add(content,ui.action(getString(R.string.conflict_ignore),false,()->{
-            try{if(run("ignore",new JSONObject())!=null)close(R.string.conflict_ignored);}
-            catch(Exception failure){failed(failure);}
+            run("ignore",new JSONObject(),false,null,resultIgnored->close(R.string.conflict_ignored));
         }),10);
     }
 
@@ -209,25 +237,23 @@ public final class ConflictActivity extends Activity {
         return field;
     }
 
-    private void draft() throws Exception {
-        JSONObject reply=run("draft",new JSONObject());
-        if(reply==null)return;
+    private void draft(String reply) {
         var box=panel();
         add(box,ui.bold(getString(R.string.conflict_draft),16,INK),0);
-        var field=editor(box,reply.getString("draft"),R.string.conflict_draft);
+        var field=editor(box,reply,R.string.conflict_draft);
         add(box,ui.text(getString(R.string.conflict_copy_help),13,MUTED),8);
         add(box,ui.action(getString(R.string.conflict_copy),true,()->{
-            try{
-                String text=field.getText().toString().trim();
-                if(text.isEmpty()){field.requestFocus();return;}
-                if(run("draft",new JSONObject())==null)return;
+            String text=field.getText().toString().trim();
+            if(text.isEmpty()){field.requestFocus();return;}
+            run("draft",new JSONObject(),false,null,checked->{
+                if(!text.equals(field.getText().toString().trim()))return;
                 ClipData data=ClipData.newPlainText(getString(R.string.conflict_draft),text);
                 PersistableBundle extras=new PersistableBundle();
                 extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE,true);
                 data.getDescription().setExtras(extras);
                 getSystemService(ClipboardManager.class).setPrimaryClip(data);
                 close(R.string.conflict_copied);
-            }catch(Exception failure){failed(failure);}
+            });
         }),12);
     }
 
@@ -251,7 +277,6 @@ public final class ConflictActivity extends Activity {
 
     private void edit(JSONObject memory){
         try{
-            if(run("detail",new JSONObject())==null)return;
             var slot=memory.getJSONObject("schedule");
             LocalDateTime[] times={LocalDateTime.parse(slot.getString("start")),LocalDateTime.parse(slot.getString("end"))};
             String zone=slot.getString("zone");
@@ -271,10 +296,10 @@ public final class ConflictActivity extends Activity {
                     try{ScheduleMemory.Slot.parse(schedule);}
                     catch(IllegalArgumentException invalid){Toast.makeText(this,R.string.conflict_time_error,Toast.LENGTH_SHORT).show();return;}
                     JSONObject edit=new JSONObject().put("text",field.getText().toString()).put("schedule",schedule);
-                    JSONObject result=run("correct",edit);
-                    if(result==null)return;
-                    if("unchanged".equals(result.getString("state"))){opened=false;refresh();}
-                    else close(R.string.conflict_saved);
+                    run("correct",edit,false,field,result->{
+                        if("unchanged".equals(result.getString("state"))){opened=false;refresh();}
+                        else close(R.string.conflict_saved);
+                    });
                 }catch(IllegalArgumentException invalid){field.setError(invalid.getMessage());}
                 catch(Exception failure){failed(failure);}
             }),16);

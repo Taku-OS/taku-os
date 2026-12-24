@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.Closeable
@@ -129,22 +130,42 @@ class FeedRepository internal constructor(
         leaving.remove(id)
         heights.remove(id)
       }
-      // An absent, disabled or provisional source is not proof a user choice expired.
-      if (retained != null) {
-        fun keep(id: String) = !id.startsWith(MemoryFeed.PREFIX) || id in retained
-        val next = preferences.copy(pins = preferences.pins.filter(::keep),
-          removed = preferences.removed.filterTo(linkedSetOf(), ::keep))
-        if (next != preferences) {
-          store.applyDefaults(next)
-          preferences = next
-        }
-      }
+      // Withdrawal must complete even when persisting a placement choice fails.
+      if (retained != null) cleanInvitationPreferences(request, retained, 1_000)
       revision++
       _state.value = computeState()
       if (!pending) lock.notifyAll()
       (previous + ids).distinct()
     }
     changed.forEach { _changes.tryEmit(it) }
+  }
+
+  // Called under lock. A later refresh owns cleanup. An intervening pin or
+  // dismissal must be included when retrying, so never replay a saved copy.
+  private fun cleanInvitationPreferences(request: Long, retained: Set<String>, backoff: Long) {
+    if (!memory.current(request)) return
+    fun keep(id: String) = !id.startsWith(MemoryFeed.PREFIX) || id in retained
+    val next = preferences.copy(pins = preferences.pins.filter(::keep),
+      removed = preferences.removed.filterTo(linkedSetOf(), ::keep))
+    if (next == preferences) return
+    try {
+      store.applyDefaults(next)
+      preferences = next
+    } catch (failure: FeedException) {
+      Log.w("TakuHome", "Invitation preference cleanup deferred: ${failure.code}")
+      scope.launch {
+        delay(backoff)
+        synchronized(lock) {
+          if (!memory.current(request)) return@synchronized
+          val before = preferences
+          cleanInvitationPreferences(request, retained, (backoff * 2).coerceAtMost(30_000))
+          if (before != preferences) {
+            revision++
+            _state.value = computeState()
+          }
+        }
+      }
+    }
   }
 
   // A trusted provider caller may know the ID before Home has read its first
@@ -442,22 +463,30 @@ class FeedRepository internal constructor(
 
   // A stale summary must never enter the composer through the generic long-press path.
   // Check with Memory outside the monitor, then recheck the displayed version under the lock.
+  // The same snapshot can be temporarily absent during invalidation. Wait
+  // on an IO worker; Object.wait releases lock so the main callback can publish.
+  private suspend fun <T> withInvitation(block: () -> T): T = withContext(Dispatchers.IO) {
+    synchronized(lock) {
+      awaitInvitations()
+      block()
+    }
+  }
+
   internal suspend fun validateAsk(card: FeedCard) {
     if (!card.id.startsWith(MemoryFeed.PREFIX)) return
     memory.checkCurrent(card)
-    synchronized(lock) {
+    withInvitation {
       if (card.id in preferences.removed || !memory.matches(card, loaded[card.id]))
         throw FeedException("CARD_CHANGED", "The invitation changed while opening the conversation")
     }
   }
 
   internal suspend fun acceptAction(request: FeedActionRequest, origin: FeedOrigin): AcceptedFeedAction {
-    val expected = if (request is FeedActionRequest.AskAbout && request.cardId.startsWith(MemoryFeed.PREFIX)) {
-      val local = card(request.cardId) ?: notFound(request.cardId)
-      validateAsk(local)
-      local
-    } else null
-    return acceptCurrent(request, origin, expected)
+    if (request !is FeedActionRequest.AskAbout || !request.cardId.startsWith(MemoryFeed.PREFIX))
+      return acceptCurrent(request, origin, null)
+    val local = withInvitation { card(request.cardId) ?: notFound(request.cardId) }
+    memory.checkCurrent(local)
+    return withInvitation { acceptCurrent(request, origin, local) }
   }
 
   private fun acceptCurrent(request: FeedActionRequest, origin: FeedOrigin, expected: FeedCard?): AcceptedFeedAction = synchronized(lock) {
