@@ -329,3 +329,27 @@ test('reopening and replaying calls preserves message order and the native retry
     assert.equal(projectSession(streamSessionRoot(current, sideband)).taskFailure?.prompt, 'retry');
   }
 });
+
+test('retainSessionBlocks returns prior SessionView identity on unchanged polls and notices metadata or reaction changes', () => {
+  let state = reduceSessionBatch(initial(), [
+    event(1, 'item/completed', {turnId: 'turn', item: {id: 'u1', type: 'userMessage', content: [{type: 'text', text: 'Hi'}]}}),
+    completed(2, 'Hello there.'),
+    event(3, 'turn/completed', {turn: {id: 'turn', status: 'completed'}}),
+  ]);
+  const first = retainSessionBlocks(view(state), null);
+  const unchanged = retainSessionBlocks(view(state), first);
+  assert.equal(unchanged, first, 'identical sideband poll returns exact SessionView reference');
+
+  // Changing a reaction on a user block produces a new block and new SessionView.
+  state = reduceSessionEvent(state, event(3, 'session/reaction', {turnId: 'turn', itemId: 'u1', reaction: '👍'}));
+  const reacted = retainSessionBlocks(view(state), first);
+  assert.notEqual(reacted, first);
+  assert.notEqual(reacted.blocks[0], first.blocks[0]);
+  assert.equal(reacted.blocks[1], first.blocks[1], 'unchanged assistant block keeps its identity');
+
+  // Changing top-level session metadata produces a new SessionView while keeping the unchanged blocks array.
+  const withQueued = retainSessionBlocks(projectSession(streamSessionRoot(state, {native: {ready: true}, task: {id: 'task-1', state: 'queued', published: true}})), reacted);
+  assert.notEqual(withQueued, reacted);
+  assert.equal(withQueued.queued, true);
+  assert.equal(withQueued.blocks, reacted.blocks);
+});
