@@ -108,3 +108,20 @@ test('version, size, target or state changing while the confirmation is open inv
     {...quoted, id: 'dsh'}, {...quoted, installed: false}, runtime('pending'), runtime('rolled_back'),
   ]) assert.equal(acceptsUpdateQuote(quoted, changed), false);
 });
+
+test('a hosted OpenCode update uses the same confirmation and quote checks', () => {
+  const offer = {
+    ...runtime('available', {version: '2.6.7', totalBytes: 260_054_120}),
+    id: 'opencode', builtIn: true, version: '2.6.6',
+  };
+  const view = runtimeUpdateView(offer, en);
+  assert.equal(view.note, '2.6.6 · 2.6.7 available · 261 MB');
+  assert.equal(view.action, en('rtUpdateInstall'));
+  assert.match(runtimeUpdateView(offer, zh).confirmation, /261 MB/);
+  assert.ok(acceptsUpdateQuote(offer, offer));
+  for (const change of [
+    {id: 'claude'}, {builtIn: false}, {installed: false},
+    {update: {...offer.update, state: 'downloading'}},
+    {update: {...offer.update, quote: 'c'.repeat(64)}},
+  ]) assert.equal(acceptsUpdateQuote(offer, {...offer, ...change}), false);
+});

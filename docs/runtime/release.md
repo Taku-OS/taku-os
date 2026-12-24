@@ -3,7 +3,15 @@
 [Upstream checks](upstream.md) identify candidates. The [publisher](../../scripts/runtime_release.py)
 operates on reviewed, locked Taku artifacts. Each run replaces one profile in the
 signed catalog. The other profiles keep their own binaries, dependency versions
-and revisions. No ROM build or device credentials are involved in promotion.
+and revisions. Codex, Claude Code, DSH and OpenCode use schema 2 at
+`runtimes/stable-v2.json`. The legacy `stable-v1.json` stays untouched for
+older clients. The first v2 publication starts with one approved profile.
+Publish each additional profile separately. A missing entry leaves the
+corresponding runtime on its existing installation.
+
+Promotion requires no ROM rebuild or device credentials. The publisher reads
+only the public trust anchor from the ROM configuration. Never change the
+factory versions or the ROM asset or npm locks to ship a channel candidate.
 
 ## Configure the first compatible ROM
 
@@ -23,26 +31,96 @@ baseline until it accepts a newer signed runtime.
 
 ## Prepare one candidate
 
-Use an isolated, trusted checkout of the reviewed adaptation, Python 3.10+
-and OpenSSL. Start with a clean staging directory. Fetch the pinned inputs
-for the desired profile. For example, to stage Codex, run the following.
+Run the publisher from a trusted checkout with Python 3.10+ and OpenSSL.
+Use a separate directory outside the checkout for each reviewed candidate.
+Set `CANDIDATE` to that directory, `QA` to a protected scratch location, and
+`TESTED_ROM` to the compatible system version. Keep the exact inputs and
+`runtime.lock.json` with the release evidence. The publisher neither downloads
+missing inputs nor executes candidate scripts. Without `--candidate-dir`,
+`plan` and `preview` can inspect the staged ROM baseline. `publish` always
+requires the independent directory.
 
-```sh
-python3 -B scripts/prepare-image-assets.py \
-  --asset adapters/codex-runtime/downloads/codex.tar.gz \
-  --asset adapters/codex-runtime/downloads/code-mode-host.tar.gz
-python3 -B scripts/runtime_release.py plan --id codex --revision 12 \
-  --required-rom "$TESTED_ROM" > "$QA/plan.json"
+The lock contains the selected `id`, its `version` and only that profile's
+`assets`. Asset paths are relative to the candidate directory. Each record
+pins a fixed upstream `url`, exact `bytes` and lowercase hex `sha256`. Check
+these against the upstream publication or protected build output before
+review. The URL in the approved lock cannot redirect device downloads.
+
+### OpenCode
+
+Place the official release archive at the path below. Use this lock shape,
+substituting the verified archive size, digest and the three hashes from the
+target `/system_ext`. This example uses placeholders for all hashes.
+
+```json
+{
+  "id": "opencode",
+  "version": "2.6.7",
+  "assets": [{
+    "path": "adapters/multi-runtime/downloads/opencode-linux-arm64-musl.tar.gz",
+    "url": "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-linux-arm64-musl.tar.gz",
+    "bytes": 126516829,
+    "sha256": "<approved upstream archive SHA-256>"
+  }],
+  "romFiles": {
+    "bin/ld-musl": "<loader SHA-256>",
+    "etc/taku-acp/lib/libgcc_s.so.1": "<libgcc SHA-256>",
+    "etc/taku-acp/lib/libstdc++.so.6": "<libstdc++ SHA-256>"
+  }
+}
 ```
 
-Codex requires the patched Taku archive, its source and patch hashes and the
-matching upstream code-mode host. For Claude Code and DSH, fetch the
-`adapters/multi-runtime/downloads/` assets in the lock and run
-`python3 -B adapters/multi-runtime/prepare-rom.py` with npm available.
-This prepares the frozen ACP dependency graph, Node, the modules archive
-and the verified tree. Use `--id claude` or `--id dsh`. The Claude executable
-stays at the vendor URL. The release includes the required ROM loader,
-library and native addon **hashes**. Changed native code needs a matching ROM.
+The publisher extracts one regular `opencode` member and verifies ARM64.
+Only the original musl ELF ships. The launcher, loader and libraries stay
+on the device. This profile has no Node, npm modules or tree digest.
+
+### Codex
+
+Set `id` to `codex` and include the two asset records under
+`adapters/codex-runtime/downloads/`. The Taku `codex.tar.gz` record includes
+`executableSha256` and `sourceInputs` with SHA-256 hashes of the patched build
+sources. Include those sources at their reviewed relative paths. The matching
+`code-mode-host.tar.gz` comes from the same OpenAI release version. Both
+archives and the extracted ARM64 executables are checked before publication.
+Use the reviewed Taku release URL under
+`https://github.com/Taku-OS/taku-os/releases/download/codex-runtime-<version>[-<build>]/`
+with filename `codex-<version>-panel-arm64.tar.gz`. Review the patch provenance
+before approving the build.
+
+### Claude Code and DSH
+
+Set `id` to `claude` or `dsh`. Prepare one reviewed ACP build in the candidate
+directory. Use the trusted [staging helpers](../../adapters/multi-runtime/prepare-rom.py)
+to assemble the locked Linux ARM64 musl npm graph with lifecycle scripts
+disabled, prune duplicate SDK binaries, stage modules and native addons, and
+apply the system interpreter to Node. Keep the following inputs.
+
+- Place the reviewed npm lock at `adapters/multi-runtime/package-lock.json`.
+  Set `packageLockSha256` in `runtime.lock.json` to its SHA-256.
+- Include the Node ARM64 musl archive and its `assets` entry under
+  `adapters/multi-runtime/downloads/`. The publisher replays the Node
+  interpreter rewrite and compares the resulting hash. For Claude, add
+  the `claude-bin` asset record from the official vendor release.
+- Under `adapters/multi-runtime/downloads/rom/`, provide `node`,
+  `modules.tar.gz`, `native/`, `ld-musl-aarch64.so.1`, `libgcc_s.so.1`,
+  `libstdc++.so.6` and, for Claude, `claude`. In the independent lock,
+  `files` maps the relative names of these files and `modules.tree` to
+  approved SHA-256 hashes. Review the staging output before freezing this
+  map. The publisher ignores the staging manifest and recomputes the tree.
+
+The signed `components` map records each profile's own Node and resolved
+ACP dependencies, including the nested DSH SDK. The publisher checks the
+package names and versions in the archive against the locked graph. Both
+profiles pin the ROM loader, libraries and native addons by hash. Changes
+to those files require a matching ROM. The Claude executable stays at its
+vendor URL.
+
+### Generate the release plan
+
+```sh
+python3 -B scripts/runtime_release.py plan --id opencode --revision 12 \
+  --candidate-dir "$CANDIDATE" --required-rom "$TESTED_ROM" > "$QA/plan.json"
+```
 
 Choose a positive, increasing `--revision` per profile, including for a repack
 at the same upstream version. `--required-rom` is the user-facing tested system
@@ -57,13 +135,13 @@ directory outside the repository. Use the same candidate parameters throughout.
 
 ```sh
 python3 -B tests/runtime-release.test.py
-python3 -B scripts/runtime_release.py preview --id codex --revision 12 \
-  --required-rom "$TESTED_ROM" --directory "$QA/preview" > "$QA/preview-plan.json"
+python3 -B scripts/runtime_release.py preview --id opencode --revision 12 \
+  --candidate-dir "$CANDIDATE" --required-rom "$TESTED_ROM" --directory "$QA/preview" > "$QA/preview-plan.json"
 cmp "$QA/plan.json" "$QA/preview-plan.json"
 ```
 
 The preview creates a disposable key, exports only `qa-public.der`, signs
-`runtimes/stable-v1.json` and copies the immutable, redistributable files
+`runtimes/stable-v2.json` and copies the immutable, redistributable files
 under `runtimes/sha256/`. It performs no network requests. Use a test transport
 and this temporary verification key only in an isolated QA build. The vendor
 CLI still requires the locked vendor bytes. Each preview uses a fresh key.
@@ -98,8 +176,8 @@ rules. The public origin must serve exact bytes with a Content-Length and no
 redirects. Use a globally increasing serial across all profile releases.
 
 ```sh
-python3 -B scripts/runtime_release.py publish --id codex --revision 12 \
-  --required-rom "$TESTED_ROM" --serial "$CHANNEL_SERIAL" \
+python3 -B scripts/runtime_release.py publish --id opencode --revision 12 \
+  --candidate-dir "$CANDIDATE" --required-rom "$TESTED_ROM" --serial "$CHANNEL_SERIAL" \
   --evidence "$QA/report.json" --private-key "$SIGNING_FILE" --public-key "$ROM_PUBLIC_DER"
 ```
 

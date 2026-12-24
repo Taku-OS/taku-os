@@ -11,10 +11,28 @@ import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
 import org.json.JSONObject
 
-internal const val CHANNEL_URL = "https://nightly.taku.ai/runtimes/stable-v1.json"
+internal const val CHANNEL_URL = "https://nightly.taku.ai/runtimes/stable-v2.json"
 internal const val CODEX = "codex-aarch64-unknown-linux-musl"
 internal const val MAX_CATALOG_BYTES = 128 * 1024
-internal val runtimeIds = setOf("codex", "claude", "dsh")
+/** The signed manifest may select a version, never an executable path or a launcher. */
+internal data class RuntimeLayout(
+    val files: Set<String>,
+    val cli: String,
+    val acp: Boolean = true,
+    val hostOnly: Boolean = false,
+    val versionPrefix: String = "",
+) {
+    fun cliVersion(output: String) = output.trim().removePrefix(versionPrefix).substringBefore(" ")
+    val modules get() = "modules.tar.gz" in files
+}
+
+internal val runtimeLayouts = mapOf(
+    "codex" to RuntimeLayout(setOf(CODEX, "codex-code-mode-host"), "codex", acp = false, versionPrefix = "codex-cli "),
+    "claude" to RuntimeLayout(setOf("node", "modules.tar.gz", "claude"), "claude"),
+    "dsh" to RuntimeLayout(setOf("node", "modules.tar.gz"), "dsh"),
+    "opencode" to RuntimeLayout(setOf("opencode"), "opencode-acp", hostOnly = true, versionPrefix = "opencode v"),
+)
+internal val runtimeIds = runtimeLayouts.keys
 internal val hashPattern = Regex("[a-f0-9]{64}")
 internal fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
 internal fun File.sha256(): String {
@@ -38,6 +56,7 @@ internal data class Release(
     val requiredRom: String, val files: List<RuntimeFile>, val tree: String,
     val romFiles: Map<String, String>, val envelope: String, val expires: Long,
 ) {
+    val layout get() = runtimeLayouts.getValue(id)
     val bytes = files.sumOf { it.size }
     // Immutable even when the same release is carried forward into a new catalog.
     val slot = MessageDigest.getInstance("SHA-256").digest(
@@ -91,7 +110,7 @@ internal class RuntimeChannel(
             require(verifier.verify(decoder.decode(outer.getString("signature"))))
             val body = JSONObject(String(payload, Charsets.UTF_8))
             val expires = body.getLong("expires")
-            require(body.getInt("schema") == 1 && (installed || expires > now()))
+            require(body.getInt("schema") == 2 && (installed || expires > now()))
             val serial = body.getLong("serial")
             val rows = body.getJSONArray("releases")
             require(serial > 0 && rows.length() in 1..runtimeIds.size)
@@ -108,11 +127,8 @@ internal class RuntimeChannel(
         val version = row.getString("version")
         val revision = row.getLong("revision")
         require(id in runtimeIds && version.matches(Regex("""\d{1,8}\.\d{1,8}\.\d{1,8}(-[0-9a-zA-Z.-]{1,48})?""")) && revision > 0)
-        val expected = when (id) {
-            "codex" -> setOf(CODEX, "codex-code-mode-host")
-            "claude" -> setOf("node", "modules.tar.gz", "claude")
-            else -> setOf("node", "modules.tar.gz")
-        }
+        val layout = runtimeLayouts.getValue(id)
+        val expected = layout.files
         val array = row.getJSONArray("files")
         require(array.length() == expected.size)
         val files = (0 until array.length()).map { index ->
@@ -129,8 +145,8 @@ internal class RuntimeChannel(
         require(files.map { it.name }.toSet() == expected)
         val tree = row.optString("tree")
         val rom = mutableMapOf<String, String>()
-        if (id != "codex") {
-            require(hashPattern.matches(tree))
+        if (layout.acp) {
+            if (layout.modules) require(hashPattern.matches(tree)) else require(tree.isEmpty())
             val pins = row.getJSONObject("romFiles")
             for (name in pins.keys()) {
                 require(name.startsWith("etc/taku-acp/native/") || name.startsWith("bin/taku-acp-native/") ||
@@ -138,7 +154,8 @@ internal class RuntimeChannel(
                 require(name.split('/').none { it in setOf("", ".", "..") })
                 rom[name] = pins.getString(name).also { require(hashPattern.matches(it)) }
             }
-            require(rom.keys.containsAll(listOf("bin/ld-musl", "etc/taku-acp/lib/libgcc_s.so.1", "etc/taku-acp/lib/libstdc++.so.6")))
+            val common = setOf("bin/ld-musl", "etc/taku-acp/lib/libgcc_s.so.1", "etc/taku-acp/lib/libstdc++.so.6")
+            require(rom.keys.containsAll(common) && (layout.modules || rom.keys == common))
         }
         val compatible = row.getInt("minApi") == 1 && row.getInt("dataSchema") == 1 && row.getString("abi") == "arm64-v8a"
         return Release(id, version, revision, compatible, row.getString("requiredRom"), files, tree, rom, envelope, expires)

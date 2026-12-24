@@ -19,7 +19,7 @@ import org.json.JSONObject
  * Broker-owned multi-runtime coordinator.
  *
  * - Keeps [CodexAppServer] as the default `"codex"` runtime with zero regressions.
- * - Routes ACP runtimes (`claude`, `dsh`, `acp:*`) through [AcpAgentRuntime] + [TakuMcpBridge].
+ * - Routes ACP runtimes (hosted OpenCode, `claude`, `dsh`, `acp:*`) through [AcpAgentRuntime] + [TakuMcpBridge].
  * - Preserves per-thread runtime affinity via [RuntimeRegistry].
  */
 internal object RuntimeManager {
@@ -29,7 +29,7 @@ internal object RuntimeManager {
         RuntimeUpdates(File("/data/local/agentos/private/runtime-updates"), RuntimeChannel(),
             installed = { id -> registry.profile(id)?.let { updatable(it) && registry.isInstalled(it) } == true },
             stage = { release, keep, progress ->
-                if (release.id != "codex" && RuntimeHostClient.enabled) {
+                if (release.layout.acp && RuntimeHostClient.enabled) {
                     RuntimeHostClient.stage(release, keep, progress)
                 } else {
                     slots.prune(release.id, keep)
@@ -37,11 +37,14 @@ internal object RuntimeManager {
                 }
             })
     }
-    internal fun updatable(profile: RuntimeProfile) = profile.builtIn && when (profile.id) {
-        "codex" -> profile.transport == RuntimeProfile.TRANSPORT_CODEX && profile.command == "/system_ext/bin/codex"
-        "claude", "dsh" -> profile.transport == RuntimeProfile.TRANSPORT_ACP_STDIO && profile.args.isEmpty() &&
-            profile.command == "/system_ext/bin/${profile.id}-acp"
-        else -> false
+    internal fun updatable(profile: RuntimeProfile): Boolean {
+        val layout = runtimeLayouts[profile.id] ?: return false
+        if (!profile.builtIn) return false
+        if (!layout.acp) return profile.transport == RuntimeProfile.TRANSPORT_CODEX &&
+            profile.command == "/system_ext/bin/${layout.cli}" && profile.args == listOf("app-server")
+        return profile.transport == RuntimeProfile.TRANSPORT_ACP_STDIO && profile.args.isEmpty() &&
+            profile.command == "/system_ext/bin/${profile.id}-acp" &&
+            (!layout.hostOnly || RuntimeHostClient.manages(profile))
     }
 
     @JvmStatic fun codexVersion() = updates.version("codex").ifEmpty { "unknown" }
@@ -87,7 +90,7 @@ internal object RuntimeManager {
             updates.schedule()
             for (id in updates.pending()) {
                 updates.activate(id, idle = {
-                    !ModelConnection.busy() && activeAcpTurn == null && claudeLoginProcess == null &&
+                    !ModelConnection.busy() && reservedRuntime == null && !openCodeAccount.busy(id) && activeAcpTurn == null && claudeLoginProcess == null &&
                         !CodexAppServer.booting && (id != "codex" ||
                         JSONObject(AgentAccount.snapshot()).optString("phase") != "pending")
                 }) {

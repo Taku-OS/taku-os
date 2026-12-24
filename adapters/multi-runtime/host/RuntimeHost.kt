@@ -67,7 +67,7 @@ class RuntimeHost : ContentProvider() {
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         if (!RuntimeHostAccess.allowed(Binder.getCallingUid(), Process.myUid())) throw SecurityException("PERMISSION_DENIED")
         val id = requireNotNull(arg)
-        require(id == "claude" || id == "dsh" || id == "opencode")
+        require(runtimeLayouts[id]?.acp == true)
         val response = Bundle()
         try {
             when (method) {

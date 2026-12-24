@@ -28,23 +28,33 @@ internal object RuntimeUpdatesTest {
     }
 
     private fun test(root: File) {
+        check(runtimeLayouts.getValue("opencode").cliVersion("opencode v2.6.7") == "2.6.7")
+        check(runtimeLayouts.getValue("opencode").cliVersion("opencode v2.6.70") != "2.6.7")
+        check(runtimeLayouts.getValue("codex").cliVersion("codex-cli 0.180.0") == "0.180.0")
+        check(runtimeLayouts.getValue("claude").cliVersion("2.1.358 (Claude Code)") == "2.1.358")
+        check(runtimeLayouts.getValue("dsh").cliVersion("0.3.0-rc.4") == "0.3.0-rc.4")
         val keys = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
         val encoder = Base64.getEncoder()
         var now = 1800000000000L
-        val versions = JSONObject().put("codex", "0.161.0").put("claude", "2.1.345").put("dsh", "0.3.0-rc.2")
+        val versions = JSONObject().put("codex", "0.161.0").put("claude", "2.1.345").put("dsh", "0.3.0-rc.2").put("opencode", "2.6.6")
         val config = JSONObject().put("publicKey", encoder.encodeToString(keys.public.encoded)).put("versions", versions)
         val channel = RuntimeChannel(config) { now / 1000 }
+        val system = File(root, "system")
+        val common = listOf("bin/ld-musl", "etc/taku-acp/lib/libgcc_s.so.1", "etc/taku-acp/lib/libstdc++.so.6")
+        for (lib in common) File(system, lib).apply { parentFile!!.mkdirs(); writeText(lib) }
         val content = mutableMapOf<String, ByteArray>()
-        fun feed(serial: Int, api: Int = 1, schema: Int = 1, rev: Int = serial, seconds: Long = 864000): String {
+        fun feed(serial: Int, api: Int = 1, schema: Int = 1, rev: Int = serial, seconds: Long = 864000, format: Int = 2): String {
             val releases = JSONArray()
             for (id in runtimeIds) {
                 val v = when (id) {
                     "codex" -> "0.${161 + rev}.0"
+                    "opencode" -> "2.6.${6 + rev}"
                     "claude" -> "2.1.${345 + rev}"
                     else -> "0.3.0-rc.${2 + rev}"
                 }
                 val names = when (id) {
                     "codex" -> listOf(CODEX, "codex-code-mode-host")
+                    "opencode" -> listOf("opencode")
                     "dsh" -> listOf("node", "modules.tar.gz")
                     else -> listOf("node", "modules.tar.gz", "claude")
                 }
@@ -58,13 +68,12 @@ internal object RuntimeUpdatesTest {
                     files.put(JSONObject().put("name", name).put("bytes", bytes.size).put("sha256", hash).put("url", url))
                 }
                 val links = JSONObject()
-                for (name in listOf("bin/ld-musl", "etc/taku-acp/lib/libgcc_s.so.1", "etc/taku-acp/lib/libstdc++.so.6"))
-                    links.put(name, "a".repeat(64))
+                for (name in common) links.put(name, File(system, name).sha256())
                 releases.put(JSONObject().put("id", id).put("version", v).put("revision", rev)
                     .put("minApi", api).put("abi", "arm64-v8a").put("dataSchema", schema)
-                    .put("romFiles", links).put("tree", "a".repeat(64)).put("files", files).put("requiredRom", "Taku OS 2"))
+                    .put("romFiles", links).put("tree", if (id == "opencode") null else "a".repeat(64)).put("files", files).put("requiredRom", "Taku OS 2"))
             }
-            val payload = JSONObject().put("serial", serial).put("schema", 1).put("expires", now / 1000 + seconds)
+            val payload = JSONObject().put("serial", serial).put("schema", format).put("expires", now / 1000 + seconds)
                 .put("releases", releases).toString().toByteArray()
             val signature = Signature.getInstance("SHA256withRSA").run {
                 initSign(keys.private)
@@ -75,6 +84,9 @@ internal object RuntimeUpdatesTest {
                 .put("signature", encoder.encodeToString(signature)).toString()
         }
 
+        check(CHANNEL_URL.endsWith("/stable-v2.json"))
+        check(runCatching { channel.read(feed(1, format = 1)) }.isFailure)
+        check(RuntimeManager.updatable(RuntimeRegistry.builtInProfiles().first { it.id == "codex" }))
         var raw = feed(1)
         val present = mutableSetOf("codex", "dsh")
         val builtIn = RuntimeProfile("dsh", "DSH", RuntimeProfile.TRANSPORT_ACP_STDIO, "/system_ext/bin/dsh-acp", builtIn = true)
@@ -94,14 +106,14 @@ internal object RuntimeUpdatesTest {
             if (mode == "timeout") throw java.net.SocketTimeoutException()
             Response(200, mapOf("content-length" to bytes.size.toString()), ByteArrayInputStream(bytes)) {}
         }
-        val slots = RuntimeSlots(File(root, "binaries"), transport, probe = { _, _ ->
+        val slots = RuntimeSlots(File(root, "binaries"), transport, system = system, probe = { _, _ ->
             probes++
             if (mode == "handshake") updateError("UPDATE_HEALTH")
         }, free = { if (mode == "full") 0L else Long.MAX_VALUE })
         val account = File(root, "home/config").apply { parentFile!!.mkdirs(); writeText("existing history") }
         fun open() = RuntimeUpdates(File(root, "state"), channel, present::contains, stage = { release, keep, progress ->
             installs.add(release.id)
-            if (release.id == "codex") {
+            if (release.id in setOf("codex", "opencode")) {
                 slots.prune(release.id, keep)
                 slots.prepare(release, progress)
             }
@@ -219,10 +231,34 @@ internal object RuntimeUpdatesTest {
         check(store.unhealthy("codex", store.active("codex")!!.slot))
         check(store.version("codex") == first.version && account.readText() == "existing history")
         check(compareVersion("0.3.0-rc.10", "0.3.0-rc.9") > 0 && compareVersion("1.0.0", "1.0.0-rc.1") > 0)
+        // Hosted OpenCode is a single verified musl ELF. Do not extract a Node tree or
+        // update a user's custom TCP/stdio bridge. A missing installation is never enrolled.
+        check("opencode" !in installs && state("opencode") == "idle")
+        check(!RuntimeManager.updatable(builtIn.copy(id = "acp:opencode", builtIn = false)))
+        present.add("opencode")
+        checkAll()
+        val original = store.version("claude")
+        request("opencode")
+        check(state("opencode") == "pending")
+        activate("opencode")
+        store = open()
+        val oc = store.active("opencode")!!
+        check(!oc.layout.modules && oc.layout.acp && oc.version == "2.6.12")
+        val slot = slots.verify(oc)
+        val env = ProcessBuilder().apply { useSlot(oc, slot) }.environment()
+        check(env["TAKU_OPENCODE_SHA256"] == oc.files.single().digest && env["TAKU_RUNTIME_ID"] == "opencode")
+        check(store.version("claude") == original)
+        File(system, common.first()).writeText("new ABI")
+        check(runCatching { slots.verify(oc) }.exceptionOrNull()?.message == "RUNTIME_UPDATE_COMPATIBILITY")
+        File(system, common.first()).writeText(common.first())
+        check(store.unhealthy("opencode", oc.slot))
+        store = open()
+        checkAll()
+        check(store.version("opencode") == "2.6.6" && state("opencode") == "rolled_back")
         versions.put("codex", "0.190.0")
         store = open()
         checkAll()
         check(store.active("codex") == null && state() == "current")
-        println("Runtime updates passed: trust, expiry, anti-downgrade, three profiles, serial queue, automatic/manual, idle, offline, ENOSPC, corrupt, handshake, restart, crash rollback and quarantine")
+        println("Runtime updates passed: trust, expiry, anti-downgrade, four profiles, serial queue, automatic/manual, idle, offline, ENOSPC, corrupt, handshake, restart, crash rollback and quarantine")
     }
 }

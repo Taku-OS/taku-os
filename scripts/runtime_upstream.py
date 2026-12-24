@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare ROM pins with upstream. Only preflight candidates, never install or sign."""
+"""Compare ROM pins and signed releases with upstream. Never install or sign."""
 import argparse
 import base64
 import datetime
@@ -24,6 +24,16 @@ WRAPPER = '@anthropic-ai/claude-agent-sdk'
 DSH = '@deepseek-ai/dsh'
 DSH_APP = DSH + '-acp-app'
 DSH_ACP = DSH + '-acp'
+OC_REPO = 'anomalyco/opencode'
+OC_API = f'https://api.github.com/repos/{OC_REPO}/releases'
+OC_SITE = f'https://github.com/{OC_REPO}/releases'
+OC_ARCHIVE = 'opencode-linux-arm64-musl.tar.gz'
+NODE = 'Node (same major)'
+CLI = {'codex': 'Codex', 'claude': 'Claude Code', 'dsh': DSH, 'opencode': 'OpenCode'}
+COMPONENTS = {
+    'claude': {NODE, ACP, f'{ACP} → {WRAPPER}', f'{ACP} → {SDK}'},
+    'dsh': {NODE, f'{DSH} → {DSH_APP}', f'{DSH_APP} → {DSH_ACP}', f'{DSH_ACP} → {SDK}'},
+}
 VERSION = r'(0|[1-9][0-9]{0,6})'
 
 
@@ -42,13 +52,30 @@ def version(text):
     return int(major), int(minor), int(patch), rc is None, int(rc or 0)
 
 
-def fetch(url, *, head=False, limit=2 << 20):
+def fetch(url, *, head=False, limit=2 << 20, direct=False, verify_asset=None):
+    open_url = urllib.request.urlopen
+    if direct:
+        from runtime_release import NoRedirect
+        open_url = urllib.request.build_opener(NoRedirect()).open
     request = urllib.request.Request(url, method='HEAD' if head else 'GET')
     for attempt in range(3):
         try:
-            with urllib.request.urlopen(request, timeout=25) as response:
+            with open_url(request, timeout=60 if verify_asset else 25) as response:
                 if response.status != 200 or not response.url.startswith('https://'):
                     raise Rejected('bad upstream response')
+                if verify_asset:
+                    size, digest = verify_asset
+                    if response.headers.get('Content-Length') != str(size):
+                        raise Rejected('OpenCode asset length mismatch')
+                    total, sha = 0, hashlib.sha256()
+                    while chunk := response.read(1024 * 1024):
+                        total += len(chunk)
+                        if total > size:
+                            raise Rejected('OpenCode asset too large')
+                        sha.update(chunk)
+                    if total != size or sha.hexdigest() != digest:
+                        raise Rejected('OpenCode archive integrity mismatch')
+                    return
                 if head:
                     count = int(response.headers.get('Content-Length', '0'))
                     if count <= 0:
@@ -125,7 +152,115 @@ def compare_patches(raw, target, patches):
     return errors
 
 
-def audit(root):
+def positive(value):
+    return type(value) is int and 0 < value < 2**53
+
+
+def opencode_latest(pin):
+    tag = pin['url'].split('/')[-2]
+    pinned = tag.removeprefix('v')
+    if (not tag.startswith('v') or not version(pinned)[3] or pin['url'] != f'{OC_SITE}/download/{tag}/{OC_ARCHIVE}'
+            or pin['githubRelease'] != dict(repo=OC_REPO, tag=tag, asset=OC_ARCHIVE)):
+        raise Rejected('OpenCode source pin mismatch')
+    release = json.loads(fetch(f'{OC_API}/latest', direct=True))
+    tag = release['tag_name']
+    latest = tag.removeprefix('v')
+    if (release['draft'] is not False or release['prerelease'] is not False or not tag.startswith('v')
+            or not version(latest)[3] or not positive(release['id']) or release['url'] != f"{OC_API}/{release['id']}"
+            or release['html_url'] != f'{OC_SITE}/tag/{tag}'):
+        raise Rejected('unexpected OpenCode release')
+    matches = [asset for asset in release['assets'] if asset['name'] == OC_ARCHIVE]
+    if len(matches) != 1:
+        raise Rejected('missing or ambiguous OpenCode asset')
+    asset = matches[0]
+    url, size = f'{OC_SITE}/download/{tag}/{OC_ARCHIVE}', asset['size']
+    if (asset['state'] != 'uploaded' or not positive(asset['id'])
+            or asset['url'] != f"{OC_API}/assets/{asset['id']}" or asset['browser_download_url'] != url
+            or not positive(size) or size > 512 << 20 or not re.fullmatch('sha256:[a-f0-9]{64}', asset['digest'])):
+        raise Rejected('invalid OpenCode asset metadata')
+    digest = asset['digest'][7:]
+    if pinned == latest and (size != pin['bytes'] or digest != pin['sha256']):
+        raise Rejected('OpenCode release changed without a version bump')
+    return pinned, latest, dict(url=url, sha256=digest, bytes=size)
+
+
+def signed_versions(catalog):
+    """Trust only bounded, current v2 release versions and known component names."""
+    from runtime_release import LIBS, PROFILE_FILES, SCHEMA, artifact_url
+    entries = catalog['releases']
+    if (not positive(catalog['schema']) or catalog['schema'] != SCHEMA or not positive(catalog['serial'])
+            or not positive(catalog['expires']) or catalog['expires'] <= time.time()
+            or not isinstance(entries, list) or not 1 <= len(entries) <= len(CLI)):
+        raise Rejected('expired or invalid release catalog')
+    published = {}
+    for release in entries:
+        runtime = release['id']
+        if (runtime not in CLI or runtime in published or not positive(release['revision'])
+                or not positive(release['minApi']) or max(release['revision'], release['minApi']) >= 2**31
+                or not positive(release['dataSchema']) or release['dataSchema'] != 1
+                or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9 ._+-]{0,47}', release['requiredRom'])
+                or release['abi'] != 'arm64-v8a'):
+            raise Rejected('invalid release entry')
+        files = release['files']
+        if (not isinstance(files, list) or len(files) != len(PROFILE_FILES[runtime])
+                or {f['name'] for f in files} != PROFILE_FILES[runtime]):
+            raise Rejected('invalid release file set')
+        for item in files:
+            if (not positive(item['bytes']) or item['bytes'] > 1 << 30
+                    or not re.fullmatch('[0-9a-f]{64}', item['sha256'])
+                    or item['url'] != artifact_url(item['name'], item['sha256'], release['version'])):
+                raise Rejected('invalid release artifact')
+        rom = release.get('romFiles', {})
+        common = set() if runtime == 'codex' else LIBS.keys()
+        if (not isinstance(rom, dict) or not common <= rom.keys()
+                or not all(re.fullmatch('[0-9a-f]{64}', digest) for digest in rom.values())):
+            raise Rejected('invalid release ROM dependencies')
+        for path in rom.keys() - common:
+            if (runtime not in COMPONENTS or not path.startswith(('etc/taku-acp/native/', 'bin/taku-acp-native/'))
+                    or any(part in ('', '.', '..') for part in path.split('/'))):
+                raise Rejected('invalid release native file')
+        if runtime in COMPONENTS:
+            if not re.fullmatch('[0-9a-f]{64}', release['tree']):
+                raise Rejected('invalid release dependency tree')
+        elif release.get('tree', '') != '':
+            raise Rejected('unexpected dependency tree')
+        dependencies = release.get('components', {})
+        if not isinstance(dependencies, dict) or dependencies.keys() != COMPONENTS.get(runtime, set()):
+            raise Rejected('invalid release components')
+        versions = {CLI[runtime]: release['version'], **dependencies}
+        for tag in versions.values():
+            if not version(tag)[3] and runtime != 'dsh':
+                raise Rejected('unexpected release channel')
+        published[runtime] = versions
+    return published
+
+
+def load_channel(root, channel=None, public_key=None):
+    # The release module imports version helpers from this file. Import its
+    # verifier lazily and never touch the publisher's credentials.
+    from runtime_release import CHANNEL, DEFAULT_PUBLIC_URL, verify
+    if (channel is None) != (public_key is None):
+        raise Rejected('local QA requires both a catalog and public key')
+    if channel is not None:
+        with channel.open('rb') as stream:
+            envelope = stream.read(128 * 1024 + 1)
+        catalog = verify(envelope, public_key)
+        source = 'local QA'
+    else:
+        config = json.loads((root / 'adapters/multi-runtime/runtime-channel.json').read_bytes())
+        if config['publicKey'] == '':
+            return {}, {'source': 'unconfigured'}
+        key = base64.b64decode(config['publicKey'], validate=True)
+        envelope = fetch(f'{DEFAULT_PUBLIC_URL}/{CHANNEL}', direct=True, limit=128 * 1024)
+        with tempfile.TemporaryDirectory() as temp:
+            key_path = Path(temp, 'public.der')
+            key_path.write_bytes(key)
+            catalog = verify(envelope, key_path)
+        source = 'stable-v2'
+    return signed_versions(catalog), dict(source=source, serial=catalog['serial'], expires=catalog['expires'])
+
+
+def audit(root, channel=None, public_key=None):
     lock = json.loads((root / 'image/runtime-assets.lock.json').read_bytes())
     assets = {Path(a['path']).name: a for a in lock['assets'] if a['path'].startswith('adapters/')}
     base = root / 'adapters/multi-runtime'
@@ -133,19 +268,30 @@ def audit(root):
     pins = json.loads((base / 'package.json').read_bytes())['dependencies']
     rows, errors, evidence = [], [], {}
 
-    def add(name, before, after):
-        old, new = version(before), version(after)
+    try:
+        published, channel_info = load_channel(root, channel, public_key)
+    except (OSError, ValueError, LookupError, TypeError, AttributeError, RecursionError,
+            http.client.HTTPException, subprocess.SubprocessError):
+        # A rejected catalog is never reported as absent or up to date.
+        published, channel_info = {}, {'source': 'rejected'}
+        errors.append('channel read or verification failed; comparisons use ROM pins only')
+
+    def add(runtime, name, before, after, *, label=None):
+        deployed = published.get(runtime, {}).get(name)
+        old, new = version(deployed or before), version(after)
+        version(before)
         if old[3] and not new[3]:
             raise Rejected('stable to prerelease requires review')
         status = 'new' if old < new else 'current' if old == new else 'older'
-        rows.append(dict(component=name, pinned=before, upstream=after, status=status))
+        rows.append(dict(component=label or name, pinned=before, published=deployed, upstream=after, status=status))
         if old > new:
-            errors.append(name + ' upstream older than pin; never downgrade')
+            errors.append((label or name) + ' upstream older than baseline; never downgrade')
+        return old < new
 
     def codex():
         pinned = lock['version']
         latest = npm('@openai/codex')['version']
-        add('Codex', pinned, latest)
+        changed = add('codex', CLI['codex'], pinned, latest)
         artifact = assets['codex.tar.gz']
         for path, sha in artifact['sourceInputs'].items():
             if hashlib.sha256((root / path).read_bytes()).hexdigest() != sha:
@@ -153,7 +299,7 @@ def audit(root):
         host = assets['code-mode-host.tar.gz']['url']
         if f'/rust-v{pinned}/' not in host:
             raise Rejected('code-mode-host pin mismatch')
-        if version(latest) <= version(pinned):
+        if not changed:
             return
         directory = root / 'adapters/codex-runtime'
         patches = [directory / f'plugin-transaction/codex-{pinned}.patch',
@@ -168,7 +314,7 @@ def audit(root):
     def claude():
         pinned = assets['claude-bin']['url'].split('/')[-3]
         latest = fetch(CLAUDE + '/latest').decode().strip()
-        add('Claude Code', pinned, latest)
+        add('claude', CLI['claude'], pinned, latest)
         manifest = json.loads(fetch(f'{CLAUDE}/{latest}/manifest.json'))
         binary = manifest['platforms']['linux-arm64-musl']
         if (manifest['version'] != latest or binary['binary'] != 'claude'
@@ -194,9 +340,10 @@ def audit(root):
             raise Rejected('package-lock and package.json disagree')
         if parent and packages['node_modules/' + parent]['dependencies'][name] != pin:
             raise Rejected('inconsistent transitive pin')
-        add(name if not parent else f'{parent} → {name}', pin, data['version'])
+        runtime = 'claude' if name == ACP or parent == ACP else 'dsh'
+        changed = add(runtime, name if not parent else f'{parent} → {name}', pin, data['version'])
         entry = {ACP: 'dist/index.js', DSH: 'lib/bin.js', DSH_APP: 'lib/index.js', DSH_ACP: 'lib/index.js'}
-        if name in entry and version(data['version']) > version(pin):
+        if name in entry and changed:
             evidence[name] = inspect_package(data, entry[name])
 
     def dsh():
@@ -209,16 +356,27 @@ def audit(root):
             data = npm(child, data['dependencies'][child])
             check_package(child, data, parent)
 
+    def opencode():
+        pin, latest, archive = opencode_latest(assets[OC_ARCHIVE])
+        add('opencode', CLI['opencode'], pin, latest)
+        fetch(archive['url'], verify_asset=(archive['bytes'], archive['sha256']))
+        evidence['opencode'] = archive
+
     def node():
         name = next(n for n in assets if n.startswith('node-v'))
         pinned = name.split('-')[1][1:]
-        current = version(pinned)
         index = json.loads(fetch('https://nodejs.org/dist/index.json'))
-        latest = max((x['version'][1:] for x in index
-                      if x['version'].startswith(f'v{current[0]}.')), key=version)
-        add('Node (same major)', pinned, latest)
-        target = assets[name]['url'].replace('v' + pinned, 'v' + latest)
-        evidence['nodeMuslBytes'] = fetch(target, head=True)
+        # A partial ACP rollout can leave Claude and DSH on different Node builds.
+        versions = {rid: published.get(rid, {}).get(NODE) for rid in COMPONENTS}
+        split = len(set(versions.values())) > 1
+        for rid, active in versions.items():
+            major = version(active or pinned)[0]
+            latest = max((x['version'][1:] for x in index if x['version'].startswith(f'v{major}.')), key=version)
+            add(rid, NODE, pinned, latest, label=f'{CLI[rid]} → {NODE}' if split else NODE)
+            target = assets[name]['url'].replace('v' + pinned, 'v' + latest)
+            evidence[f'{rid}NodeMuslBytes' if split else 'nodeMuslBytes'] = fetch(target, head=True)
+            if not split:
+                break
 
     def alpine():
         members = ['musl', 'libgcc', 'libstdc++']
@@ -235,10 +393,10 @@ def audit(root):
             for value in (pin, latest):
                 if not re.fullmatch(r'[0-9.]{1,20}-r[0-9]{1,5}', value):
                     raise Rejected('unknown Alpine version format')
-            rows.append(dict(component=name, pinned=pin, upstream=latest,
+            rows.append(dict(component=name, pinned=pin, published=None, upstream=latest,
                              status='current' if pin == latest else 'ROM review'))
 
-    for probe in (codex, claude, dsh, node, alpine):
+    for probe in (codex, claude, dsh, opencode, node, alpine):
         try:
             probe()
         except urllib.error.HTTPError as exc:
@@ -250,19 +408,30 @@ def audit(root):
             errors.append(f'{probe.__name__} preflight failed ({reason})')
     changed = any(row['status'] in ('new', 'ROM review') for row in rows)
     return dict(checkedAt=datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                changed=changed, components=rows, evidence=evidence, blockers=errors)
+                channel=channel_info, changed=changed, components=rows, evidence=evidence, blockers=errors)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--channel', type=Path, help='local QA signed v2 catalog')
+    parser.add_argument('--public-key', type=Path, help='matching QA DER public key')
     args = parser.parse_args()
-    report = audit(ROOT)
+    if (args.channel is None) != (args.public_key is None):
+        parser.error('--channel and --public-key must be provided together')
+    report = audit(ROOT, args.channel, args.public_key)
     args.output.write_text(json.dumps(report, indent=2) + '\n')
     print('## Runtime upstream preflight\n')
-    print('| Component | Pinned | Upstream | Status |\n|---|---|---|---|')
+    channel = report['channel']
+    channel_label = channel['source']
+    if 'serial' in channel:
+        channel_label += f" (serial {channel['serial']})"
+    print(f'Signed channel **{channel_label}**\n')
+    print('Compare upstream with the signed version where available, otherwise the ROM pin.\n')
+    print('| Component | ROM pin | Signed | Upstream | Status |\n|---|---|---|---|---|')
     for row in report['components']:
-        print('| {component} | {pinned} | {upstream} | {status} |'.format(**row))
+        print('| {component} | {pinned} | {signed} | {upstream} | {status} |'.format(
+            **row, signed=row['published'] or '—'))
     print('\nNo release authorized. Review the candidate, build, test and verify immutable assets before promotion.')
     for reason in report['blockers']:
         print('- Blocked:', reason)

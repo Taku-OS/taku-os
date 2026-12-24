@@ -9,11 +9,36 @@ read-only repository access and no signing credentials.
 The run summary contains the version table and blockers. Download the JSON
 report and regression logs from that run's artifacts within 30 days.
 
-For a local check, run from the repository root with Python 3.10+ and Git.
+For a local check, run from the repository root with Python 3.10+, Git and OpenSSL.
 
 ```sh
 python3 -B tests/runtime-upstream.test.py
 python3 -B scripts/runtime_upstream.py --output /tmp/runtime-report.json
+```
+
+The report separates the ROM pin, the independently published signed version
+and upstream. The `current`, `new` and `older` statuses compare upstream to
+the signed version if present, falling back to the ROM pin for each missing
+runtime. A phone can be running an earlier revision. Host libraries always
+use the ROM pin. For Claude Code and DSH, the signed package graph includes
+the adapter, SDK and Node versions. Node appears twice when the two profiles
+have different baselines.
+
+The default check reads the [ROM public key](../../adapters/multi-runtime/runtime-channel.json).
+An empty key displays **unconfigured** and permits ROM-only checks. Once
+pinned, the job reads only the [stable v2 catalog](https://nightly.taku.ai/runtimes/stable-v2.json)
+without following redirects. It verifies the signature, schema, expiry and
+release layout. A rejected catalog blocks the check. Diagnostic ROM comparisons
+still run and never count the rejected versions as published.
+
+To inspect a local QA channel, provide both a signed catalog and its matching
+DER public key. The report labels these results **local QA**. The command
+leaves the ROM key and remote channel untouched.
+
+```sh
+python3 -B scripts/runtime_upstream.py \
+  --channel /path/to/signed.json --public-key /path/to/qa-public.der \
+  --output /tmp/runtime-qa-report.json
 ```
 
 A nonzero exit indicates incomplete checks or blocked candidates. Unrelated
@@ -42,13 +67,20 @@ checks passed. It never approves, publishes or installs a release.
    follow the top-level distribution's exact ACP app, adapter and nested SDK
    versions. Child `latest` tags can be older. Recheck Android session creation
    and migration in the compatibility shim.
-4. Update both npm inputs together. Check the proposed npm tarball integrity
+4. For [OpenCode](https://api.github.com/repos/anomalyco/opencode/releases/latest),
+   the job requires a stable `vX.Y.Z` release from `anomalyco/opencode` and
+   exactly one uploaded `opencode-linux-arm64-musl.tar.gz`. It checks the
+   release and asset URLs, streams the archive, and verifies its length and
+   SHA-256 against GitHub metadata. Replacing the pinned archive under the
+   same version blocks the check. Verify the extracted executable on ARM64
+   and test ACP sessions, permissions and tools before promotion.
+5. Update both npm inputs together. Check the proposed npm tarball integrity
    and entry points, then run a frozen install with scripts disabled. Inspect
    the full dependency and license diff. Rebuild the [ARM64 profile](../../adapters/multi-runtime/README.md).
    The job follows the pinned Node major and Alpine branch. Verify the Node
    musl build digest independently. Changes to the loader, native add-ons,
    system libraries, permissions or broker protocol require a compatible ROM.
-5. Run both preinstalled and on-demand profiles, verify real process versions,
+6. Run both preinstalled and on-demand profiles, verify real process versions,
    active tasks, history, authentication, tools and rollback. Record the exact
    tested inputs. The host tests cover the checked-in implementation and do
    not run unreviewed upstream code. An HTTP size probe is only an availability

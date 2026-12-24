@@ -311,7 +311,7 @@ even with a `taku.root` grant. Reads follow the usual `runtime/list` and `runtim
   The current version stays in `version` during transfer. `update.version` identifies the offer.
 - `runtime/update/check` takes `{}` and checks the Taku channel. It never installs an absent runtime.
   Use `runtime/install` for the first install on images with on-demand downloads.
-- `runtime/update` takes an installed `id` (`codex`, `claude` or `dsh`) and an optional
+- `runtime/update` takes an installed `id` (`codex`, `claude`, `dsh` or hosted `opencode`) and an optional
   `quote`. An ID alone requests the current offer. When confirming a specific download,
   show the offered version and `update.totalBytes`, recommend Wi-Fi and include the exact
   `update.quote` from that offer as `quote` (64 lowercase hexadecimal characters).

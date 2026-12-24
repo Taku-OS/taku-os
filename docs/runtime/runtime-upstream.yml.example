@@ -23,7 +23,7 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -B tests/runtime-upstream.test.py
-      - name: Compare pins, try Taku patches and inspect ARM64 dependencies
+      - name: Compare ROM and signed versions with the four upstream runtimes
         id: inspect
         run: |
           mkdir -p "$RUNNER_TEMP/upstream"
@@ -41,7 +41,7 @@ jobs:
         run: |
           set -o pipefail
           status=0
-          for suite in runtime-assets-fetch multi-runtime-rom multi-runtime-android-compat multi-runtime; do
+          for suite in runtime-release runtime-assets-fetch multi-runtime-rom multi-runtime-android-compat multi-runtime; do
             echo "Running $suite"
             python3 -B "tests/$suite.test.py" 2>&1 | tee "$RUNNER_TEMP/upstream/$suite.log" || status=1
           done

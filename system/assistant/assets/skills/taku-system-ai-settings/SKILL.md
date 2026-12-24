@@ -40,7 +40,7 @@ Only switch on explicit selection with `runtime/select` and `{"id":"dsh"}` (or a
 Installation and account setup keep the current selection. For on-demand installs, check
 `runtime/list` first. Wait for `download.costConfirmed`, show `remainingBytes` and recommend
 Wi-Fi before using `runtime/install` (also resume or retry). Pause with `runtime/install/cancel`
-and remove inactive downloads with `runtime/uninstall`. Only pass `id` (`dsh` or `claude`).
+and remove inactive downloads with `runtime/uninstall`. Only pass `id` (`dsh`, `claude` or hosted `opencode` when offered).
 If `RUNTIME_COST_CHANGED` occurs, confirm the new size first. See the runtime section in
 `taku-open-access/references/assistant.md` for states and errors.
 
@@ -51,6 +51,8 @@ and the exact `update.quote` as `quote`. For `RUNTIME_UPDATE_CHANGED`, show the 
 offer and ask again. Use `runtime/read` with the same ID to follow `update.state`.
 Allow pending tasks to finish before activation. Only change automatic updates on
 request with `runtime/update/auto` and `{"enabled":true}` or `{"enabled":false}`.
+Check the `update` field on each row. Supported profiles are `codex`, `claude`, `dsh`
+and hosted `opencode`. Exclude custom bridges such as `acp:opencode`.
 These trusted controls never take a URL or command.
 
 ```sh

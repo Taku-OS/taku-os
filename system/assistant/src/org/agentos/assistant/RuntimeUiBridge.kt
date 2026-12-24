@@ -63,7 +63,7 @@ internal object RuntimeUiBridge {
                     if (quote !is String || !quote.matches(Regex("[a-f0-9]{64}"))) PanelProtocol.invalid()
                 }
                 when (input.opt("id")) {
-                    "codex", "claude", "dsh" -> "update"
+                    "codex", "claude", "dsh", "opencode" -> "update"
                     else -> PanelProtocol.invalid()
                 }
             }

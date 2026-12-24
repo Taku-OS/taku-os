@@ -1,10 +1,32 @@
 # Managed runtime updates on Taku OS
 
-TAKU-597 covers the built-in Codex, Claude Code and DeepSeek Harness profiles.
+TAKU-597 covers built-in Codex, Claude Code, DeepSeek Harness and hosted OpenCode.
 Settings → Agent → Runtime updates and the [Agent methods](../../system/assistant/assets/skills/taku-open-access/references/assistant.md)
 use one broker. Custom executables and remote bridges do not participate.
 [Upstream checks](upstream.md) run separately from [release promotion](release.md).
 A new model may require server-side or account access after the CLI has changed.
+
+## Ownership of a version
+
+The ROM configuration records factory versions. The publisher builds one reviewed
+candidate from an independent directory and carries the other releases forward in
+the signed v2 catalog. The broker compares each offer with both its ROM baseline
+and the selected slot on this phone. An upstream tag alone cannot start a download.
+
+| Profile | Fixed package layout | Local health check |
+| --- | --- | --- |
+| Codex | Codex CLI and matching code-mode companion | CLI version and app-server initialization |
+| Claude Code | CLI, Node and the verified ACP module tree | CLI version and ACP initialization |
+| DeepSeek Harness | Node and the verified DSH module tree | CLI version and ACP initialization |
+| OpenCode | One ARM64 musl binary in the hosted ACP directory | OpenCode version and ACP initialization |
+
+All four share the update queue, signature validation, idle switching, rollback
+and Settings controls. OpenCode participates only when the image supplies the
+built-in ACP host and launcher. Its sign-in, account status, model listing and
+chat use the same selected binary. An active sign-in or model lookup delays
+activation. The offline startup check uses an empty home without provider access.
+The independent bridge named `acp:opencode` and its credentials stay outside
+the managed store.
 
 ## First compatible system image
 

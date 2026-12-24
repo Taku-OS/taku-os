@@ -23,9 +23,15 @@ static int verified_fd(const char *component) {
         // Same unprivileged UID as the process invoking the launcher. A child can neither
         // select a path outside its runtime nor ask the broker to execute on its behalf.
         const char *id = getenv("TAKU_RUNTIME_ID");
-        const char *hash = getenv(!strcmp(component, "node") ? "TAKU_NODE_SHA256" : "TAKU_CLAUDE_SHA256");
+        if (!id) return -1;
+        const char *key;
+        if (!strcmp(component, "node") && (!strcmp(id, "dsh") || !strcmp(id, "claude"))) key = "TAKU_NODE_SHA256";
+        else if (!strcmp(component, "claude") && !strcmp(id, "claude")) key = "TAKU_CLAUDE_SHA256";
+        else if (!strcmp(component, "opencode") && !strcmp(id, "opencode") && getuid() >= 10000) key = "TAKU_OPENCODE_SHA256";
+        else return -1;
+        const char *hash = getenv(key);
         const char *hex = "0123456789abcdef";
-        if (!id || (strcmp(id, "dsh") && strcmp(id, "claude")) || !hash ||
+        if (!hash ||
             strlen(slot) != 64 || strspn(slot, hex) != 64 || strlen(hash) != 64 || strspn(hash, hex) != 64) return -1;
         memcpy(digest, hash, sizeof(digest));
         const char *base = getuid() >= 10000 ? "/data/user/0/org.taku.acphost/no_backup" : "/data/local/agentos";

@@ -78,7 +78,7 @@ public final class RuntimeAccessContractTest {
             check("fixture".equals(ui.getString(field)), "model selection reaches the Broker");
             check(ui.similar(openAccess(method, request, callers.get("owner"), new int[1])), "same model selection via Agent");
         }
-        for (String id : List.of("codex", "claude", "dsh")) {
+        for (String id : List.of("codex", "claude", "dsh", "opencode")) {
             JSONObject update = RuntimeUiBridge.brokerRequest("runtime/update", new JSONObject().put("id", id));
             check(id.equals(update.getString("id")), "keep the selected built-in runtime");
         }

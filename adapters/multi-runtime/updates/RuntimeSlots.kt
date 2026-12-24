@@ -81,7 +81,7 @@ internal class RuntimeSlots(
                 if (digest.digest().hex() != file.digest) updateError("INTEGRITY_FAILED")
             }
             // No executable bit, extraction or child process before the entire set is verified.
-            if (release.id == "codex") {
+            if (!release.layout.acp) {
                 for (file in release.files) {
                     val binary = File(stage, file.name)
                     if (!binary.setExecutable(true, true)) updateError("STORAGE_ERROR")
@@ -89,7 +89,7 @@ internal class RuntimeSlots(
                     // support the launch path, which is exercised again in the probe.
                     if (!binary.canExecute()) updateError("UPDATE_COMPATIBILITY")
                 }
-            } else {
+            } else if (release.layout.modules) {
                 val modules = File(stage, "modules")
                 if (!modules.mkdir()) updateError("STORAGE_ERROR")
                 if (!command("/system/bin/tar", "-xozf", File(stage, "modules.tar.gz").path, "-C", modules.path))
@@ -118,7 +118,7 @@ internal class RuntimeSlots(
             if (!Files.isRegularFile(path.toPath(), LinkOption.NOFOLLOW_LINKS) || path.length() != file.size ||
                 path.sha256() != file.digest) updateError("INTEGRITY_FAILED")
         }
-        if (release.id != "codex" && !command(File(system, "bin/taku-acp-verify-tree").path,
+        if (release.layout.modules && !command(File(system, "bin/taku-acp-verify-tree").path,
                 File(slot, "modules").path, release.tree)) updateError("INTEGRITY_FAILED")
         return slot
     }
@@ -149,7 +149,8 @@ internal class RuntimeSlots(
 internal fun ProcessBuilder.useSlot(release: Release, slot: File) {
     val env = environment()
     env["TAKU_RUNTIME_SLOT"] = slot.name
-    for (file in release.files) if (file.name == "node" || file.name == "claude") {
+    env["TAKU_RUNTIME_ID"] = release.id
+    for (file in release.files) if (release.layout.acp && file.name != "modules.tar.gz") {
         env["TAKU_" + file.name.uppercase() + "_SHA256"] = file.digest
     }
 }
@@ -158,7 +159,7 @@ internal fun ProcessBuilder.useSlot(release: Release, slot: File) {
 private fun probeRuntime(slot: File, release: Release) {
     val home = File(slot, ".probe")
     if (!home.mkdir()) updateError("STORAGE_ERROR")
-    val codex = release.id == "codex"
+    val codex = !release.layout.acp
     fun run(cmd: List<String>, handshake: Boolean) {
         val builder = ProcessBuilder(cmd).directory(home).redirectError(File("/dev/null"))
         builder.environment().apply {
@@ -184,8 +185,7 @@ private fun probeRuntime(slot: File, release: Release) {
                         .first { it.optInt("id", -1) == 1 }.getJSONObject("result")
                     require(if (codex) result.has("userAgent") else result.optInt("protocolVersion") == 1)
                 } else {
-                    val line = input.readLine().orEmpty().removePrefix("codex-cli ").trim()
-                    require(line.substringBefore(" ") == release.version)
+                    require(release.layout.cliVersion(input.readLine().orEmpty()) == release.version)
                     require(child.waitFor() == 0)
                 }
             }
@@ -197,9 +197,9 @@ private fun probeRuntime(slot: File, release: Release) {
         }
     }
     try {
-        val cli = "/system_ext/bin/${release.id}"
+        val cli = "/system_ext/bin/${release.layout.cli}"
         run(listOf(cli, "--version"), false)
-        run(if (codex) listOf(cli, "app-server") else listOf("$cli-acp"), true)
+        run(if (codex) listOf(cli, "app-server") else listOf("/system_ext/bin/${release.id}-acp"), true)
     } catch (_: Exception) {
         updateError("UPDATE_HEALTH")
     } finally {
