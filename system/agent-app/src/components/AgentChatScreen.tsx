@@ -1071,7 +1071,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       {/* Figma 1-3 send (node 1:3663): #1B1B1B arrow on Main/Brand (issue #32 C3). */}
       {props.busy ? <ActivityIndicator size="small" color={homeColors.icon}/> : <ChatIcon name="arrowUp" color={homeColors.icon} size={18}/>}
     </Pressable>}
-    {!hasDraft && <Pressable testID="live-talk-start" accessibilityRole="button" accessibilityLabel={ct('liveTalk')}
+    {!hasDraft && !props.composingNext && <Pressable testID="live-talk-start" accessibilityRole="button" accessibilityLabel={ct('liveTalk')}
       disabled={!voiceEnabled || props.busy} onPress={() => {
         Keyboard.dismiss();
         beginLiveTalk();

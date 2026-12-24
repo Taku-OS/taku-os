@@ -418,11 +418,11 @@ export function useAgentController() {
    * Restores [id]'s saved draft for selection [ticket]: the native draft, and the receipt of a
    * request still pending there, read under the request ID it already has. Nothing is submitted or
    * given a new request ID here. Resolves whether the draft is ready for this selection, or the
-   * thread that turned out to hold it ([FirstThread]).
+   * draft as the thread that turned out to hold it has it ([FirstThread]).
    */
-  const restoreDraft = useCallback(async (id: string, slot: ComposerDraft, ticket: number): Promise<boolean | {movedTo: string}> => {
+  const restoreDraft = useCallback(async (id: string, slot: ComposerDraft, ticket: number): Promise<boolean | {moved: ComposerSnapshot}> => {
     const isCurrent = () => mounted.current && generation.current === ticket;
-    let restored: boolean | {movedTo: string} = false;
+    let restored: boolean | {moved: ComposerSnapshot} = false;
     setRestoring(true);
     await readCurrent({
       isCurrent,
@@ -434,7 +434,7 @@ export function useAgentController() {
         if (first?.unsettled !== undefined) {
           const moved = await slot.movedInto(first.id, first.unsettled);
           if (!isCurrent()) return;
-          if (moved) return {movedTo: first.id};
+          if (moved) return {moved};
           firstThreads.current.set(id, {id: first.id});
           clearTaskMove(id);
         }
@@ -453,13 +453,14 @@ export function useAgentController() {
             await callAgent('composer/settle', {threadId: id, requestId: pending.requestId});
           if (isAcceptedReceipt(pending, receipt)) {
             if (pending.panel?.launchId) await consumePanelLaunch(pending.panel.launchId);
-            if (pending.attachmentIds) { await slot.restore(); await remove(); }
-            else await slot.retireAccepted(pending, remove);
+            if (pending.attachmentIds) { await slot.restore(); return [await slot.settle(remove), null] as const; }
+            await slot.retireAccepted(pending, remove);
             return [draftRead, null] as const;
           }
           if (isNotSentReceipt(pending, receipt)) {
+            if (pending.attachmentIds) return [await slot.settle(remove), null] as const;
             await remove();
-            if (!pending.attachmentIds) await slot.restore();
+            await slot.restore();
             return [draftRead, null] as const;
           }
         } catch { /* Preserve the pending content until its receipt can be read. */ }
@@ -467,7 +468,7 @@ export function useAgentController() {
       },
       accept: result => {
         if (!result) return;
-        if ('movedTo' in result) { restored = result; return; }
+        if ('moved' in result) { restored = result; return; }
         const [restoredDraft, pendingValue] = result;
         if (pendingValue) {
           try {
@@ -546,9 +547,12 @@ export function useAgentController() {
       if (!mounted.current || generation.current !== ticket || pendingOpen.current) return false;
       // The first message is in its thread already, unsent: the page goes on there.
       updateOptimistic(requests => requests.filter(request => request.threadId !== id));
-      nameConversation(restored.movedTo);
-      composer(restored.movedTo).takeOver(slot);
-      await open(restored.movedTo, true);
+      const {moved} = restored, target = composer(moved.threadId);
+      nameConversation(moved.threadId);
+      target.takeOver(slot, moved);
+      // Not left to the restore that opening it starts: another choice may drop that one.
+      void flushDraft(target).catch(() => {});
+      await open(moved.threadId, true);
       if (mounted.current && generation.current === ticket + 1 && draftReady.current) {
         firstThreads.current.delete(id);
         drafts.delete(id);
@@ -558,7 +562,7 @@ export function useAgentController() {
     }, {retries: DRAFT_RETRIES, pauseMs: failures => DRAFT_RETRY_MS * 2 ** (failures - 1), now: () => Date.now(), schedule: scheduleRetry});
     draftRestore.current = {ticket, read};
     await read.run();
-  }, [assignPanelTarget, composer, drafts, nameConversation, openConversationId, restoreDraft, setFirstReadSettled, showDraft, syncNativeSelection, updateOptimistic]);
+  }, [assignPanelTarget, composer, drafts, flushDraft, nameConversation, openConversationId, restoreDraft, setFirstReadSettled, showDraft, syncNativeSelection, updateOptimistic]);
 
   /** Takes [id] as TAKU's conversation on this screen only; what storage holds stays, an open attempt's guard included. */
   const showPrimaryThread = useCallback((id: string) => {
@@ -1200,7 +1204,7 @@ export function useAgentController() {
         throw problem;
       }
     }
-    composer(target).takeOver(slot);
+    composer(target).takeOver(slot, moved);
     firstThreads.current.delete(source);
     drafts.delete(source);
     clearTaskMove(source);
@@ -1232,8 +1236,14 @@ export function useAgentController() {
     return {id, draft, superseded};
   }, [createFirstThread, isNavigationCurrent, moveDraft, nameConversation, refreshThreads, select, updateOptimistic]);
 
+  /** [ComposerDraft.settle], with a failure to save the text typed meanwhile shown where that text is. */
+  const settleDraft = useCallback(async (slot: ComposerDraft, removePending: () => Promise<void>) => {
+    const {saveError} = await slot.settle(removePending);
+    if (mounted.current && selectedRef.current === slot.threadId) setDraftError(saveError ? messageRef.current(saveError) : '');
+  }, []);
+
   const deliver = useCallback(async (pending: ComposerSubmission, lookupOnly = false) => {
-    const id = pending.threadId, ticket = generation.current;
+    const id = pending.threadId, ticket = generation.current, slot = composer(id);
     const isCurrent = () => mounted.current && generation.current === ticket && selectedRef.current === id;
     const params = {threadId: id, requestId: pending.requestId};
     const submitOnce = async (): Promise<Json> => {
@@ -1263,13 +1273,15 @@ export function useAgentController() {
         try { await callAgent('composer/settle', params); }
         catch (error) { if (!(error instanceof AgentGatewayError) || error.code !== 'REQUEST_UNAVAILABLE') throw error; }
       }
-      await AsyncStorage.removeItem(pendingKey(id));
-      if (!pending.attachmentIds) {
-        const slot = composer(id);
+      if (pending.attachmentIds) await settleDraft(slot, () => AsyncStorage.removeItem(pendingKey(id)));
+      else {
+        await AsyncStorage.removeItem(pendingKey(id));
         await slot.restore();
-        if (isCurrent()) showSlot(slot);
       }
-      if (isCurrent()) setPendingSubmission(null);
+      if (isCurrent()) {
+        setPendingSubmission(null);
+        showSlot(slot);
+      }
       throw new AgentGatewayError('Request was not submitted', string(receipt.code));
     }
     if (!isAcceptedReceipt(pending, receipt)) throw new AgentGatewayError('Unknown delivery', 'UNKNOWN_DELIVERY');
@@ -1289,11 +1301,10 @@ export function useAgentController() {
     }
     updateOptimistic(requests => requests.map(request => request.requestId === pending.requestId
       ? reconcileOptimisticSubmission(acceptOptimisticReceipt(request, receipt), sessionRef.current) : request));
-    const slot = composer(id);
     if (pending.attachmentIds) {
       await callAgent('composer/settle', params);
       await slot.restore();
-      await AsyncStorage.removeItem(pendingKey(id));
+      await settleDraft(slot, () => AsyncStorage.removeItem(pendingKey(id)));
     } else await slot.retireAccepted(pending, () => AsyncStorage.removeItem(pendingKey(id)));
     if (isCurrent()) {
       setPendingSubmission(null);
@@ -1301,7 +1312,7 @@ export function useAgentController() {
     }
     setRefreshRevision(v => v + 1);
     void loadThreads();
-  }, [composer, loadThreads, showSlot, updateOptimistic]);
+  }, [composer, loadThreads, settleDraft, showSlot, updateOptimistic]);
 
   /** Gives the composer back to the draft of [slot], where the send that just ended was from or went to. */
   const endSend = useCallback((slot: ComposerDraft) => {
@@ -1320,7 +1331,7 @@ export function useAgentController() {
     if ((!text && !draft?.attachments.length) || text.length > 16000) return;
     const current = sessionRef.current;
     const existingPending = pendingSubmission?.threadId === id ? pendingSubmission : null;
-    if (existingPending && existingPending.text !== text) throw new AgentGatewayError('Pending message differs', 'PENDING_DIFFERENT');
+    if (existingPending && (slot.holdsNext || existingPending.text !== text)) throw new AgentGatewayError('Pending message differs', 'PENDING_DIFFERENT');
     if (!existingPending && ['queued', 'running'].includes(string(taskRef.current.state)) && !current?.activeTurnId)
       throw new AgentGatewayError('Task is queued', 'QUEUED');
     if (!existingPending && !current?.activeTurnId && optimisticRef.current.some(request => request.threadId === id
@@ -1388,6 +1399,7 @@ export function useAgentController() {
         // Persist BEFORE crossing IPC; an interrupted UI can only retry the same request ID.
         await AsyncStorage.setItem(pendingKey(id), JSON.stringify(pending));
       }
+      if (pending.attachmentIds) composer(id).hold();
       setPendingSubmission(pending);
       deliveryAttempted = true;
       await deliver(pending, Boolean(existingPending || existing));
@@ -1432,8 +1444,10 @@ export function useAgentController() {
       try { await callAgent('composer/release', {threadId: id, requestId: pending.requestId}); }
       catch (error) { if (!(error instanceof AgentGatewayError) || error.code !== 'REQUEST_UNAVAILABLE') throw error; }
       await slot.restore();
+      await settleDraft(slot, async () => {
+        if (stored && await AsyncStorage.getItem(pendingKey(id)) === stored) await AsyncStorage.removeItem(pendingKey(id));
+      });
       showSlot(slot);
-      if (stored && await AsyncStorage.getItem(pendingKey(id)) === stored) await AsyncStorage.removeItem(pendingKey(id));
     }
     const archive = unconfirmedArchiveKey(id, pending.requestId);
     if (stored && !pending.attachmentIds) {
@@ -1449,7 +1463,7 @@ export function useAgentController() {
     }
     updateOptimistic(requests => requests.filter(request => request.requestId !== pending.requestId));
     if (selectedRef.current === id) { setPendingSubmission(null); setError(''); }
-  }), [composer, deliveryHeldNow, draftBlocked, pendingSubmission, run, showSlot, updateOptimistic]);
+  }), [composer, deliveryHeldNow, draftBlocked, pendingSubmission, run, settleDraft, showSlot, updateOptimistic]);
 
   const restoreFailedTask = useCallback((taskId: string) => changeAttachments(async ({threadId, revision}) => {
     if (sessionRef.current?.id !== threadId || sessionRef.current.taskFailure?.taskId !== taskId)

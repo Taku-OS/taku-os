@@ -93,6 +93,8 @@ function reset(t) {
     if (action === 'composer/handoff') {
       assert.ok(params.text.trim(), 'as native: a handoff has text');
       const current = snapshot(), {recovery = [], ...displaced} = current;
+      // As native: the same text with nothing attached is the same draft, at the same revision.
+      if (displaced.text === params.text && !displaced.attachments.length && !displaced.plugins?.length && !displaced.quote) return current;
       const kept = displaced.text.trim() || displaced.attachments.length || displaced.plugins?.length || displaced.quote;
       const next = {threadId, text: params.text, attachments: [], plugins: [], quote: null, revision: `draft-${++runtime.sequence}`,
         recovery: kept ? [...recovery, {id: `displaced-${runtime.sequence}`, text: displaced.text, status: 'saved-draft', attachments: displaced.attachments}] : recovery};
@@ -2753,22 +2755,20 @@ test('a send that fails with nothing typed since gives the message back, attachm
   assert.ok(host.result.error);
 });
 
-for (const [name, answer] of [['refused', refuse], ['unconfirmed', () => { throw new AgentGatewayError('No answer'); }]]) {
-  test(`a send that ends ${name} leaves newer text alone and keeps its message with the saved drafts`, async t => {
-    newTaskGateway(t);
-    const host = mount(); await flush(host);
-    await host.result.onPickAttachment('image'); await flush(host);
-    const gate = hold('composer/submit', answer);
-    await send(host, 'Plan the trip');
-    await type(host, 'Something else');
-    gate.resolve(); await flush(host);
-    assert.deepEqual(composerOf(host), ['Something else', [], [], null], 'the photo stays with the message it was sent with');
-    assert.equal(words('thread-a'), 'Something else');
-    assert.deepEqual(savedDrafts('thread-a'), [['Plan the trip', ['photo-1']]]);
-    assert.deepEqual(host.result.recovery.map(entry => entry.text), ['Plan the trip']);
-    assert.equal(host.result.optimisticSubmissions[0].state, 'failed');
-  });
-}
+test('a refused send leaves newer text alone and keeps its message with the saved drafts', async t => {
+  newTaskGateway(t);
+  const host = mount(); await flush(host);
+  await host.result.onPickAttachment('image'); await flush(host);
+  const gate = hold('composer/submit', refuse);
+  await send(host, 'Plan the trip');
+  await type(host, 'Something else');
+  gate.resolve(); await flush(host);
+  assert.deepEqual(composerOf(host), ['Something else', [], [], null], 'the photo stays with the message it was sent with');
+  assert.equal(words('thread-a'), 'Something else');
+  assert.deepEqual(savedDrafts('thread-a'), [['Plan the trip', ['photo-1']]]);
+  assert.deepEqual(host.result.recovery.map(entry => entry.text), ['Plan the trip']);
+  assert.equal(host.result.optimisticSubmissions[0].state, 'failed');
+});
 
 test('newer text whose save fails after a failed send stays on screen and is saved by the next edit', async t => {
   newTaskGateway(t);
@@ -2857,4 +2857,207 @@ test('text typed before a new task\'s move went unanswered is not written until 
   t.mock.timers.tick(1000); await flush(host);
   assert.deepEqual(page(host), ['created-1', false, 'For two']);
   assert.deepEqual([words('created-1'), savedDrafts('created-1'), words(NEW_TASK)], ['For two', [['Book a table', []]], '']);
+});
+
+/**
+ * Submissions as ComposerState keeps them: one reserved request per conversation, naming the exact
+ * draft revision, which only that request's receipt clears. [outcome] is what the next submit does:
+ * 'lost' never reaches the gateway, the others are its receipt's state.
+ */
+function submissionGateway(t) {
+  const actions = newTaskGateway(t), gateway = runtime.callAgent;
+  const native = {outcome: 'deliveryUnknown', requests: new Map(), pending: new Map()};
+  const receiptOf = ({threadId, requestId}) => ({threadId, requestId, state: native.requests.get(requestId)?.state ?? 'missing'});
+  const finish = ({threadId, requestId}) => {
+    const request = native.requests.get(requestId);
+    if (request.state !== 'queued' || native.pending.get(threadId) !== requestId) return;
+    native.pending.delete(threadId);
+    const draft = runtime.drafts.get(threadId);
+    if (draft.revision === request.revision)
+      runtime.drafts.set(threadId, {...draft, text: '', attachments: [], revision: `draft-${++runtime.sequence}`});
+  };
+  runtime.callAgent = async (action, params = {}) => {
+    const {threadId, requestId} = params;
+    if (action === 'composer/submit') {
+      if (native.outcome === 'lost') throw new AgentGatewayError('Timed out');
+      if (!native.requests.has(requestId)) {
+        const draft = runtime.drafts.get(threadId);
+        if (draft.revision !== params.revision) throw new AgentGatewayError('Draft changed', 'DRAFT_REVISION_CONFLICT');
+        if (native.pending.has(threadId)) throw new AgentGatewayError('Pending', 'PENDING_DIFFERENT');
+        native.requests.set(requestId, {revision: draft.revision, text: draft.text, attachments: draft.attachments, state: native.outcome});
+        native.pending.set(threadId, requestId);
+        finish(params);
+      }
+      return receiptOf(params);
+    }
+    if (action === 'composer/receipt') return receiptOf(params);
+    if (action === 'composer/settle' || action === 'composer/release') {
+      const request = native.requests.get(requestId);
+      if (!request) throw new AgentGatewayError('No such request', 'REQUEST_UNAVAILABLE');
+      finish(params);
+      if (action === 'composer/settle') return receiptOf(params);
+      const draft = runtime.drafts.get(threadId);
+      if (native.pending.get(threadId) === requestId) {
+        native.pending.delete(threadId);
+        if (draft.text !== request.text || draft.attachments.length !== request.attachments.length)
+          runtime.drafts.set(threadId, {...draft, recovery: [...draft.recovery ?? [], {id: requestId, text: request.text, status: 'saved-draft', attachments: request.attachments}]});
+      }
+      return runtime.drafts.get(threadId);
+    }
+    return gateway(action, params);
+  };
+  /** Sends [text] with [next] typed before the answer comes, which leaves the outcome unknown. */
+  native.leaveUnknown = async (host, text, next) => {
+    const gate = deferred(), submit = runtime.callAgent;
+    runtime.callAgent = async (action, params) => {
+      if (action === 'composer/submit') await gate.promise;
+      return submit(action, params);
+    };
+    await send(host, text);
+    if (next) await type(host, next);
+    gate.resolve(); await flush(host);
+    runtime.callAgent = submit;
+    assert.equal(host.result.pendingSubmission?.text, text);
+  };
+  return Object.assign(native, {actions});
+}
+const nextTextStored = id => runtime.storage.has(`taku.agent.nextText.v1.${id}`);
+
+for (const next of ['好', '再来一条']) {
+  test(`「${next}」 typed after 「好」, whose delivery is confirmed only later, is kept as the next message`, async t => {
+    const native = submissionGateway(t);
+    const host = mount(); await flush(host);
+    await native.leaveUnknown(host, '好', next);
+    const [requestId] = native.requests.keys();
+    assert.deepEqual([host.result.draft, words('thread-a'), count(native.actions, 'composer/handoff')], [next, '好', 0], 'the saved draft still is the message sent');
+    native.requests.get(requestId).state = 'queued';
+    host.result.onRetrySubmission(); await flush(host);
+    assert.deepEqual([host.result.draft, words('thread-a'), host.result.pendingSubmission, host.result.error], [next, next, null, '']);
+    assert.deepEqual([savedDrafts('thread-a'), nextTextStored('thread-a')], [[], false], 'a delivered message leaves no saved draft');
+    assert.equal(native.requests.size, 1);
+  });
+}
+
+test('a message that never reached the gateway is retried at its own revision, whatever was typed since', async t => {
+  const native = submissionGateway(t);
+  native.outcome = 'lost';
+  const host = mount(); await flush(host);
+  await host.result.onPickAttachment('image'); await flush(host);
+  await native.leaveUnknown(host, 'First', 'Second');
+  await type(host, 'Second, longer');
+  native.outcome = 'queued';
+  host.result.onRetrySubmission(); await flush(host);
+  assert.deepEqual([...native.requests.values()].map(request => [request.text, request.attachments, request.state]), [['First', [photo('photo-1')], 'queued']]);
+  assert.deepEqual([host.result.draft, words('thread-a'), host.result.error], ['Second, longer', 'Second, longer', '']);
+  assert.deepEqual([savedDrafts('thread-a'), nextTextStored('thread-a')], [[], false]);
+});
+
+test('a retry that is refused puts the message with the saved drafts once and keeps the newer text', async t => {
+  const native = submissionGateway(t);
+  native.outcome = 'lost';
+  const host = mount(); await flush(host);
+  await native.leaveUnknown(host, 'First', 'Second');
+  const gateway = runtime.callAgent;
+  runtime.callAgent = (action, params) => action === 'composer/submit' ? refuse() : gateway(action, params);
+  host.result.onRetrySubmission(); await flush(host);
+  assert.deepEqual([host.result.draft, words('thread-a'), host.result.pendingSubmission], ['Second', 'Second', null]);
+  assert.deepEqual(savedDrafts('thread-a'), [['First', []]]);
+});
+
+for (const outcome of ['deliveryUnknown', 'lost']) {
+  test(`going on without resending a message (${outcome}) keeps one copy of it`, async t => {
+    const native = submissionGateway(t);
+    native.outcome = outcome;
+    const host = mount(); await flush(host);
+    await native.leaveUnknown(host, 'First', 'Second');
+    assert.deepEqual(savedDrafts('thread-a'), []);
+    host.result.onContinueWithoutResending(); await flush(host);
+    assert.deepEqual([host.result.draft, words('thread-a'), host.result.pendingSubmission], ['Second', 'Second', null]);
+    assert.deepEqual([savedDrafts('thread-a'), nextTextStored('thread-a')], [[['First', []]], false]);
+  });
+}
+
+test('text typed after an unconfirmed message outlives a restart, and one whose delivery is confirmed by then leaves nothing behind', async t => {
+  const native = submissionGateway(t);
+  let host = mount(); await flush(host);
+  await native.leaveUnknown(host, 'First', 'Second');
+  await restartProcess(host); host = mount(); await flush(host);
+  assert.deepEqual([host.result.draft, words('thread-a'), host.result.pendingSubmission?.text], ['Second', 'First', 'First']);
+  native.requests.get(host.result.pendingSubmission.requestId).state = 'queued';
+  await restartProcess(host); host = mount(); await flush(host);
+  assert.deepEqual([host.result.draft, words('thread-a'), host.result.pendingSubmission], ['Second', 'Second', null]);
+  assert.deepEqual([savedDrafts('thread-a'), nextTextStored('thread-a')], [[], false]);
+});
+
+test('while a message is unconfirmed its saved draft takes no attachment, and Send does not take newer text for it', async t => {
+  const native = submissionGateway(t);
+  const host = mount(); await flush(host);
+  await native.leaveUnknown(host, '好', '好');
+  const {revision} = runtime.drafts.get('thread-a');
+  await host.result.onPickAttachment('image'); await flush(host);
+  assert.ok(host.result.error);
+  host.result.onSend(); await flush(host);
+  assert.deepEqual([host.result.draft, host.result.pendingSubmission?.text, runtime.drafts.get('thread-a').revision], ['好', '好', revision]);
+  assert.equal(native.requests.size, 1);
+});
+
+test('an unconfirmed message edited and changed back is still that message', async t => {
+  const native = submissionGateway(t);
+  const host = mount(); await flush(host);
+  await native.leaveUnknown(host, 'First', '');
+  assert.equal(host.result.draft, 'First');
+  await type(host, 'First, longer');
+  assert.deepEqual([words('thread-a'), nextTextStored('thread-a')], ['First', true]);
+  await type(host, 'First');
+  assert.equal(nextTextStored('thread-a'), false);
+  native.requests.get(host.result.pendingSubmission.requestId).state = 'queued';
+  host.result.onSend(); await flush(host);
+  assert.deepEqual([host.result.draft, words('thread-a'), host.result.pendingSubmission], ['', '', null]);
+});
+
+for (const [name, answer] of [['refused', refuse], ['unconfirmed', () => { throw new AgentGatewayError('No answer'); }]]) {
+  test(`text typed during a new task's first send, then left for TAKU, is saved when the send ends ${name}`, async t => {
+    newTaskGateway(t);
+    let host = mount(); await flush(host);
+    await newTask(host);
+    const moving = hold('composer/move'), submitting = hold('composer/submit', answer);
+    await send(host, 'Book a table');
+    await type(host, 'For two');
+    host.result.onSelectMainChat(); await flush(host);
+    moving.resolve(); await flush(host);
+    submitting.resolve(); await flush(host);
+    assert.deepEqual(page(host), ['thread-a', true, '']);
+    await restartProcess(host); runtime.threadId = ''; host = mount(); await flush(host);
+    host.result.onSelectThread('created-1'); await flush(host);
+    assert.equal(host.result.draft, 'For two');
+    assert.deepEqual([words('created-1'), savedDrafts('created-1')],
+      name === 'refused' ? ['For two', [['Book a table', []]]] : ['Book a table', []]);
+  });
+}
+
+test('text typed before a move went unanswered is saved once the message is found, though its conversation cannot be opened', async t => {
+  newTaskGateway(t);
+  t.mock.timers.enable({apis: ['setTimeout', 'Date']});
+  const host = mount(); await flush(host);
+  await newTask(host);
+  const connection = {goesSilent: true};
+  loseAnswer('composer/move', connection);
+  const creating = hold('createThread');
+  await send(host, 'Book a table');
+  await type(host, 'For two');
+  creating.resolve(); await flush(host);
+  connection.silent = false;
+  const gateway = runtime.callAgent;
+  let found = false;
+  runtime.callAgent = async (action, params) => {
+    if (action !== 'composer/read' || params.threadId !== 'created-1') return gateway(action, params);
+    if (found) return busy();
+    found = true;
+    return gateway(action, params);
+  };
+  t.mock.timers.tick(1000); await flush(host);
+  assert.equal(host.result.draftReady, false);
+  host.result.onSelectMainChat(); await flush(host);
+  assert.equal(host.result.draftSessionId, 'thread-a');
+  assert.deepEqual([words('created-1'), savedDrafts('created-1')], ['For two', [['Book a table', []]]]);
 });
