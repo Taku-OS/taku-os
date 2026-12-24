@@ -97,6 +97,15 @@ Do not set provisioning flags or the step directly. Verify both flags and the re
 Read it with `taku_call content://org.agentos.agent.home-onboarding onboarding/get` as described below. A finished device setup alone
 does not guarantee a visible card.
 
+Emergency call (Welcome, the plain fallback screen and "This phone is protected") opens
+TeleService's `com.android.phone/.EmergencyDialer` in Taku style, and the call screen of a call
+placed there uses Taku colors in Dialer's `com.android.incallui.InCallActivity`. While
+`user_setup_complete` is 0 the dialer shows no emergency information card, whoever opened it, so
+it can't open the Emergency Info app. Both are user screens with no state or shell path of their
+own. `dumpsys activity activities | grep topResumedActivity` shows which one is up, and
+`logcat -s TakuEmergency TakuEmergencyInCall` shows when one kept its stock look. Agents must not
+place test emergency calls.
+
 ## First-run onboarding
 
 Home shows a first-run onboarding card (Figma 1155:527, 1379:1785, 1379:2012, 1379:2239–1379:2907, 1341:782) only when **all**

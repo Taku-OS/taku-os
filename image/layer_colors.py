@@ -25,6 +25,7 @@ TARGETS = {
     'system/fingerprint-enrollment/settings/src/com/android/settings/biometrics/fingerprint/'
     'TakuLayerColors.java': 'com.android.settings.biometrics.fingerprint',
     'system/emergency-dialer/telephony/src/com/android/phone/TakuLayerColors.java': 'com.android.phone',
+    'system/emergency-incall/dialer/java/com/android/incallui/TakuLayerColors.java': 'com.android.incallui',
 }
 # Source files of the layers. None of them may repeat a token value as a literal.
 SOURCES = (
@@ -32,6 +33,7 @@ SOURCES = (
     'system/credential-setup/settings/src',
     'system/face-enrollment/settings/src',
     'system/emergency-dialer/telephony/src',
+    'system/emergency-incall/dialer/java',
 )
 
 # (constant, design-system token)
@@ -48,6 +50,13 @@ TOKENS = (
     ('BRAND', 'color.accents.brand'),
     ('BLACK_A16', 'palette.black.a16'),
 )
+# Tokens only one class needs. Kept apart so the other generated classes stay byte-identical.
+PACKAGE_TOKENS = {
+    'com.android.incallui': (
+        ('DESTRUCTIVE', 'color.actions.destructive.background'),
+        ('ON_DESTRUCTIVE', 'color.actions.destructive.foreground'),
+    ),
+}
 # (constant, token, alpha byte): a token color at another opacity.
 DERIVED = (
     ('BRAND_A16', 'color.accents.brand', 0x29, 'Sensor halo in the find-sensor art.'),
@@ -90,7 +99,7 @@ def token_argb(name):
 
 def java(package):
     rows = []
-    for name, token in TOKENS:
+    for name, token in TOKENS + PACKAGE_TOKENS.get(package, ()):
         rows.append(f'    /** {token} */\n    public static final int {name} = 0x{token_argb(token):08x};')
     for name, token, alpha, why in DERIVED:
         value = alpha << 24 | token_argb(token) & 0xffffff

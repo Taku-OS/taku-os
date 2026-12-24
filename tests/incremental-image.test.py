@@ -129,6 +129,9 @@ class Checkpoint(unittest.TestCase):
     def test_emergency_dialer_requires_cold_build_on_change_or_removal(self):
         self.check_settings_layer('emergency-dialer', 'TeleService emergency dialer')
 
+    def test_emergency_incall_requires_cold_build_on_change_or_removal(self):
+        self.check_settings_layer('emergency-incall', 'Dialer emergency in-call')
+
     def test_recovery_branding_requires_cold_build_on_change_or_removal(self):
         self.check_settings_layer('recovery', 'recovery branding')
 

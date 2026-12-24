@@ -1,0 +1,37 @@
+diff --git a/AndroidManifest.xml b/AndroidManifest.xml
+--- a/AndroidManifest.xml
++++ b/AndroidManifest.xml
+@@ -547,6 +547,14 @@
+             android:theme="@style/Theme.InCallScreen"
+             android:windowSoftInputMode="adjustResize" />
+ 
++        <!-- Taku Setup: TeleService names the emergency call it placed from the setup wizard.
++             Explicit only; the sender needs MODIFY_PHONE_STATE and must be the phone UID. -->
++        <receiver
++            android:name="com.android.incallui.TakuSetupEmergencyReceiver"
++            android:directBootAware="true"
++            android:exported="true"
++            android:permission="android.permission.MODIFY_PHONE_STATE" />
++
+         <activity
+             android:name="com.android.incallui.ManageConferenceActivity"
+             android:directBootAware="true"
+diff --git a/java/com/android/incallui/InCallActivity.java b/java/com/android/incallui/InCallActivity.java
+--- a/java/com/android/incallui/InCallActivity.java
++++ b/java/com/android/incallui/InCallActivity.java
+@@ -194,6 +194,7 @@
+ 
+     setWindowFlags();
+     setContentView(R.layout.incall_screen);
++    TakuEmergencyInCall.attach(this);
+     internalResolveIntent(getIntent());
+ 
+     boolean isLandscape =
+@@ -974,6 +975,7 @@
+           onDialogDismissed();
+         });
+     disconnectMessage.dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
++    TakuEmergencyInCall.dialog(this, disconnectMessage.dialog);
+     disconnectMessage.dialog.show();
+   }
+ 

@@ -1,7 +1,11 @@
 diff --git a/src/com/android/phone/EmergencyDialer.java b/src/com/android/phone/EmergencyDialer.java
 --- a/src/com/android/phone/EmergencyDialer.java
 +++ b/src/com/android/phone/EmergencyDialer.java
-@@ -378,6 +378,8 @@
+@@ -375,9 +375,12 @@
+                 .findViewById(R.id.emergency_info_button);
+ 
+         setupEmergencyDialpadViews();
++        TakuEmergencyStyle.hideInformation(this, mEmergencyInfoInDialpad, mEmergencyInfoInShortcut);
  
          if (mShortcutViewConfig.isEnabled()) {
              setupEmergencyShortcutsView();
@@ -10,3 +14,28 @@ diff --git a/src/com/android/phone/EmergencyDialer.java b/src/com/android/phone/
          }
      }
  
+@@ -519,7 +522,7 @@
+ 
+     @Override
+     public void onConfirmClick(EmergencyInfoGroup button) {
+-        if (button == null) return;
++        if (button == null || !TakuEmergencyStyle.allowsInformation(this)) return;
+ 
+         Intent intent = (Intent) button.getTag(R.id.tag_intent);
+         if (intent != null) {
+@@ -791,6 +794,7 @@
+ 
+         TelecomManager tm = this.getSystemService(TelecomManager.class);
+         tm.placeCall(Uri.fromParts(PhoneAccount.SCHEME_TEL, number, null), extras);
++        TakuEmergencyStyle.announce(this, number);
+     }
+ 
+     /**
+@@ -858,6 +862,7 @@
+             // blur stuff behind the dialog
+             dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND);
+             setShowWhenLocked(true);
++            TakuEmergencyStyle.dialog(this, dialog);
+         }
+         return dialog;
+     }
