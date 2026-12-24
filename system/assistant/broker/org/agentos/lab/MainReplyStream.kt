@@ -139,7 +139,7 @@ internal class MainReplyStream(
 
     private fun accept(text: String) {
         if (terminal) return
-        var recordType = ""
+        var recordType = "unknown"
         var body: String? = null
         try {
             require(text.isNotBlank())
@@ -162,7 +162,7 @@ internal class MainReplyStream(
             val ancestry = LinkedHashMap(parents)
             var nextRoot = root
             val type = record.getString("type")
-            recordType = type
+            recordType = type.takeIf { it in RECORD_TYPES } ?: "unknown"
             // A missing begin uses the initial card defaults. Keep the original sequence for replays.
             val content = type == "preset" || type == "block"
             require(number > 1 || type == "begin" || content)
@@ -311,20 +311,67 @@ internal class MainReplyStream(
         } catch (error: Exception) {
             if (error !is LimitExceeded && body != null && published?.optJSONObject("card") == null) recoverText(body)
             fail(if (error is LimitExceeded) "REPLY_LIMIT_EXCEEDED" else if (recordType == "element" || recordType == "done") "INVALID_REPLY_VIEW" else "INVALID_REPLY_RECORD",
-                "record ${records.size + 1} ($recordType): ${error.message ?: error.javaClass.simpleName}")
+                "record ${records.size + 1} ($recordType): ${failureReason(error)}")
         }
+    }
+
+    // JSON and date libraries can include rejected values in their exception messages. Only
+    // publish our own field diagnostics and contract rules, never the library's raw message.
+    private fun failureReason(error: Exception): String {
+        if (error is LimitExceeded) return "reply limit exceeded"
+        if (error.javaClass == IllegalArgumentException::class.java) {
+            val reason = error.message.orEmpty()
+            if (reason.endsWith(" is not an allowed field")) return "unexpected field"
+            if (reason.startsWith("request.") || reason.startsWith("preset.")) return reason
+        }
+        return "missing or invalid field"
     }
 
     /** Only the display string from a complete, in-sequence record can supplement a failed reply. */
     private fun recoverText(text: String) {
-        if ("@taku.reply" in text || resemblesRecord(text)) return
-        // The chat recognizes standalone app receipts even when a card failed.
-        val prose = text.lineSequence().filterNot {
-            it.startsWith("taku-menu-app:") || it.startsWith("taku-figurine-app:") || it.startsWith("taku-web-app:")
+        // Strip protocol objects before checking the final lines the chat sees for app receipts.
+        val prose = stripRecords(text).lineSequence().filterNot {
+            it.trimStart().startsWith("@taku.reply") || RECEIPT_LINE.containsMatchIn(it)
         }.joinToString("\n").trimEnd()
         if (prose.isBlank()) return
         val prefix = readable(request)
         fallbackText = if (prefix.isBlank()) prose else "$prefix\n$prose"
+    }
+
+    /** Embedded records can span lines or follow ordinary prose. Scan one bounded object at a time. */
+    private fun stripRecords(text: String): String = buildString {
+        var from = 0
+        while (from < text.length) {
+            val start = text.indexOf('{', from)
+            if (start < 0) break
+            val before = text.substring(from, start)
+            append(before)
+            val end = objectBoundary(text, start)
+            val candidate = text.substring(start, end)
+            val framed = before.trimEnd().substringAfterLast('\n').trimStart().startsWith("@taku.reply")
+            val wire = framed || primaryRecord(candidate, embedded = true)
+            from = end
+            if (!wire) append(candidate)
+            else if (text.getOrNull(end) == '\n' && (isEmpty() || last() == '\n')) from++
+        }
+        append(text, from, text.length)
+    }
+
+    // A malformed multiline object can still contain action fields. Keep it together even if
+    // validation fails, and treat a truncated object as extending to the end of the text.
+    private fun objectBoundary(text: String, start: Int): Int {
+        var depth = 0
+        var quoted = false
+        var i = start
+        while (i < text.length) {
+            when (text[i++]) {
+                '\\' -> if (quoted) i++
+                '"' -> quoted = !quoted
+                '{' -> if (!quoted) depth++
+                '}' -> if (!quoted && --depth == 0) return i
+            }
+        }
+        return text.length
     }
 
     /**
@@ -341,7 +388,7 @@ internal class MainReplyStream(
         val requested = record.getString("preset")
         val presets = contract.getJSONObject("presets")
         var name = requested
-        var data = record.getJSONObject("data")
+        var data = requireNotNull(record.optJSONObject("data")) { "preset.data must be an object" }
         if (!presetFits(name, data)) {
             name = "list"
             data = fallbackList(data, text)
@@ -385,13 +432,16 @@ internal class MainReplyStream(
         }
         val element = if (panel) "module-$blockId" else "preset"
         val supplied = record.optJSONArray("actions") ?: JSONArray()
-        require(record.opt("actions") == null || record.opt("actions") is JSONArray)
+        require(!record.has("actions") || record.opt("actions") is JSONArray) { "preset.actions must be an array" }
         if (supplied.length() > 3) throw LimitExceeded()
         val buttons = JSONArray()
         val actionIds = JSONArray()
         for (i in 0 until supplied.length()) {
-            val action = supplied.getJSONObject(i)
+            val action = requireNotNull(supplied.optJSONObject(i)) { "preset.actions[$i] must be an object" }
             exact(action, setOf("id", "label", "reply", "style"))
+            for (key in arrayOf("id", "label", "reply", "style")) {
+                require(action.opt(key) is String) { "preset.actions[$i].$key must be a string" }
+            }
             val actionId = identity(action.getString("id"))
             require(find(next.getJSONArray("actions"), actionId) == null)
             next.getJSONArray("actions").put(JSONObject().put("id", actionId).put("label", action.getString("label")).put("reply", action.getString("reply")).put("style", action.getString("style")))
@@ -729,6 +779,7 @@ internal class MainReplyStream(
         private val RECORD_TYPES = setOf("begin", "card", "block", "item", "action", "element", "preset", "done")
         private val RECORD_TYPE = Regex("\"type\"\\s*:\\s*\"(?:begin|card|block|item|action|element|preset|done)\"")
         private val RECORD_NUMBER = Regex("\"n\"\\s*:\\s*[1-9][0-9]*")
+        private val RECEIPT_LINE = Regex("^taku-(?:menu|figurine|web)-app:\\S")
         internal fun prefix(text: String, ended: Boolean): Prefix {
             val probe = text.trimStart()
             if (probe.isEmpty()) return if (ended) Prefix.Plain else Prefix.Pending
@@ -754,11 +805,16 @@ internal class MainReplyStream(
             return Prefix.Plain
         }
 
-        private fun primaryRecord(text: String): Boolean {
+        private fun primaryRecord(text: String, embedded: Boolean = false): Boolean {
             if (!text.startsWith("{")) return false
+            // A rejected record can contain another record with a missing or mistyped sequence.
+            if (embedded && RECORD_TYPE.containsMatchIn(text) && ("\"n\"" in text || "\"catalogVersion\"" in text)) return true
             try {
+                if (embedded) StrictReplyJson(text).check()
                 val record = JSONObject(text)
-                return record.optString("type") in RECORD_TYPES && (record.opt("n") is Number || record.optString("type") == "begin" && record.has("catalogVersion"))
+                val type = record.optString("type")
+                val numbered = if (embedded) record.has("n") else record.opt("n") is Number
+                return type in RECORD_TYPES && (numbered || type == "begin" && record.has("catalogVersion"))
             } catch (_: Exception) {
                 return resemblesRecord(text)
             }

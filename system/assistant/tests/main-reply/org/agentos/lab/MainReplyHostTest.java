@@ -160,6 +160,65 @@ public final class MainReplyHostTest {
         reset();
     }
 
+    private static void recoveredProseAndDiagnostics() {
+        String header="@taku.reply/1\n";
+        String done="{\"n\":2,\"type\":\"done\"}";
+        String body="明天 9:00 开会。", tail="会议室 3";
+        String action="{\n\"n\":2,\n\"type\":\"action\",\n\"reply\":\"discarded } action body\",\n";
+        for(String hidden:new String[]{done,done.replace("2","0"),done.replace("2","\"2\""),
+                done.replace("type","ty\\u0070e"),done.replace(",",",\n"),"@taku.reply/1\n"+done,
+                action+"}",header+action+"}"}) {
+            MainReplyStream mixed=stream();
+            String text=body+"\n"+hidden+"\n"+tail;
+            mixed.push(header+line(new JSONObject().put("n",1).put("type","block").put("text",text).toString()));
+            check(mixed.snapshot().getString("readableText").equals(body+"\n"+tail),
+                "A rejected block retains the prose on both sides of a record: "+hidden);
+        }
+        MainReplyStream truncated=stream();
+        truncated.push(header+line(new JSONObject().put("n",1).put("type","block").put("text",body+"\n"+action).toString()));
+        check(truncated.snapshot().getString("readableText").equals(body),"A truncated multiline action stays out of the answer");
+        String explanation="这里的 @taku.reply/1 是格式标记。\n示例 {\"time\":9}\ntaku-web-app: an example tag";
+        MainReplyStream inline=stream();
+        inline.push(header+line(new JSONObject().put("n",1).put("type","block").put("text",explanation+"\n"+body+done).toString()));
+        check(inline.snapshot().getString("readableText").equals(explanation+"\n"+body),
+            "An inline record is removed without losing documentation or ordinary JSON");
+
+        String privateValue="discarded action body";
+        JSONObject preset=json(presetRecord(1,"answer","flight",FLIGHT,null)).put("text",body);
+        for(Object bad:new Object[]{privateValue, new JSONObject().put("id","show").put("reply",privateValue)}) {
+            MainReplyStream invalid=stream();
+            invalid.push(header+line(preset.put("actions",new JSONArray().put(bad)).toString()));
+            JSONObject snapshot=invalid.snapshot();
+            check(snapshot.isNull("card")&&snapshot.getString("readableText").equals(body)&&!snapshot.toString().contains(privateValue),
+                "Diagnostics never quote rejected actions");
+            check(snapshot.getJSONObject("lifecycle").getString("detail").contains("actions[0]"),
+                "The diagnostic identifies the rejected action");
+        }
+        MainReplyStream unknown=stream();
+        unknown.push(header+line(new JSONObject().put("n",1).put("type",privateValue).toString()));
+        check(!unknown.snapshot().toString().contains(privateValue),"An unrecognized record type is not a public field name");
+    }
+
+    private static void completedReplyPreview() throws Exception {
+        String wire="@taku.reply/1\n"+line(json(begin()).put("title","Arrival").toString())
+            +"{\"n\":2,\"type\":\"block\",\"kind\":\"text\",\"text\":\"On time\"}";
+        for(boolean terminalOnly:new boolean[]{false,true}) {
+            reset();
+            AgentViews.save(thread(turn("inProgress",user("user","ETA?"))));
+            AgentViews.prepareReply(THREAD,contract,true);
+            if(!terminalOnly) {
+                event("item/completed",new JSONObject().put("turnId",TURN).put("item",answer("answer",wire)));
+                check("Arrival".equals(AgentViews.readableTurn(THREAD,TURN)),"The final record is pending until completion");
+            }
+            event("turn/completed",new JSONObject().put("turn",turn("completed",answer("answer",wire))));
+            String chat=AgentViews.readableTurn(THREAD,TURN);
+            check("Arrival\nOn time".equals(chat),"Completion recovers the last record without a newline");
+            check(chat.equals(ThreadActivity.fields(THREAD,new JSONObject()).optString("lastReplyText")),
+                "The list uses the completed chat reply, including terminal-only items: "+terminalOnly);
+        }
+        reset();
+    }
+
     private static void rejectedRecords() {
         String[] invalid={
             "{\"n\":6,\"type\":\"card\",\"title\":\"one\",\"title\":\"two\"}",
@@ -805,6 +864,7 @@ public final class MainReplyHostTest {
         contract=json(Files.readString(new File(args[0]).toPath()));
         JSONObject hashed=new JSONObject(contract.toString());hashed.remove("contractHash");hashed.remove("prompt");hashed.remove("layoutGuide");
         check(MainReplyStream.manifestHash(hashed).equals(contract.getString("contractHash")),"Native canonical encoding matches the real exporter manifest hash");
+        recoveredProseAndDiagnostics();completedReplyPreview();
         memoryCitations();incremental();segmentation();missingBegin();readableFallback();rejectedRecords();typedAndSchema();actionsAndBounds();lifecycle();liveHistory();canonicalCatchup();metadataPreservesScreenshotReply();reviewedSources();reasoningRelay();groupMembership();presets();panelModules();composed();
         System.out.println("MainReplyHostTest: "+assertions+" assertions passed");
     }
