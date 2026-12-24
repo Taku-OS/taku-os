@@ -181,11 +181,15 @@ export class ComposerDraft {
   /** Apart from [operations], so that a native call that hangs never keeps [next] from being stored. */
   private nextWrites = Promise.resolve();
   private saving?: Promise<void>;
+  /** The draft that [takeOver] continued this one in, for good: the page it belonged to starts over with a new one. */
+  private successor?: ComposerDraft;
 
   readonly threadId: string;
   /** [brandNew]: no earlier version of the app can have left a draft here, so none is looked for among all stored keys. */
   constructor(threadId: string, brandNew = false) { this.threadId = threadId; this.importedLegacy = brandNew; }
 
+  /** The draft that holds what this one's page shows and takes what is typed there. */
+  get holder(): ComposerDraft { return this.successor ?? this; }
   /** The text the composer shows. */
   get text() { return this.next?.text ?? (this.sending ? '' : this.edit?.text ?? this.saved?.text ?? ''); }
   /** The draft as saved natively, which holds a message until its delivery is settled. */
@@ -291,7 +295,10 @@ export class ComposerDraft {
     this.edit = undefined;
   }
 
-  /** Continues what [source] holds in memory, once its saved draft moved here as [moved]. */
+  /**
+   * Continues what [source] holds in memory, once its saved draft moved here as [moved]. Its page may
+   * stay open while [claimNext] stores that here, so from now on this is the [holder] of what is typed there.
+   */
   takeOver(source: ComposerDraft, moved: ComposerSnapshot, {handoffId}: FirstMove): void {
     this.saved = moved;
     this.edit ??= source.edit;
@@ -299,6 +306,7 @@ export class ComposerDraft {
     if (this.owner?.state === 'sending') this.owner.slot = this;
     this.next ??= source.next && {...source.next, handoffId};
     source.saved = source.edit = source.owner = source.next = undefined;
+    source.successor = this;
   }
 
   /**
@@ -478,10 +486,16 @@ export class ComposerDraft {
     return this.saved;
   }
 
-  /** Stores the next message as it is when its turn comes, or its absence. */
+  /**
+   * Stores the next message as it is when its turn comes, or its absence. A message taken over by then
+   * is not absent: it is stored with its new draft, and only [claimNext] removes it here.
+   */
   private storeNext(): Promise<void> {
-    const write = this.nextWrites.then(() => this.next
-      ? AsyncStorage.setItem(nextTextKey(this.threadId), JSON.stringify(this.next)) : AsyncStorage.removeItem(nextTextKey(this.threadId)));
+    const write = this.nextWrites.then(() => {
+      if (this.successor) return this.successor.storeNext();
+      const key = nextTextKey(this.threadId);
+      return this.next ? AsyncStorage.setItem(key, JSON.stringify(this.next)) : AsyncStorage.removeItem(key);
+    });
     this.nextWrites = write.catch(() => {});
     return write;
   }
@@ -496,6 +510,7 @@ export class ComposerDraft {
    */
   movedInto({sourceRevision, target: targetThreadId}: FirstMove): Promise<ComposerSnapshot | null> {
     return this.enqueue(async () => {
+      if (this.successor) return this.successor.read();
       // A failed reply is not proof of a move. The source must also have been emptied at a different
       // revision, and the target, which was new, written to. After a restart only the two native slots remain.
       const [source, target] = await Promise.all([this.read(), composerCall('composer/read', {threadId: targetThreadId})]);

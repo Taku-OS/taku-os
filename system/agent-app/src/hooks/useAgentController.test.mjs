@@ -22,7 +22,7 @@ await replaceModules(import.meta.url, [
   ['@react-native-async-storage/async-storage', mock(`export default {
     getItem: async key => runtime.storage.get(key) || null, // as the library: an empty string reads back as null
     getAllKeys: async () => {runtime.keyScans++; return [...runtime.storage.keys()];},
-    setItem: async (key, value) => {if (runtime.failWrite === key) throw new Error('disk full'); runtime.storage.set(key, value);},
+    setItem: async (key, value) => {await runtime.heldWrites.get(key); if (runtime.failWrite === key) throw new Error('disk full'); runtime.storage.set(key, value);},
     removeItem: async key => {runtime.events.push(['remove', key]); runtime.storage.delete(key);},
   };`)],
   ['../native/agent', mock(`export const callAgent = (...args) => runtime.callAgent(...args);
@@ -72,7 +72,7 @@ const deferred = () => {let resolve; const promise = new Promise(yes => {resolve
 function reset(t) {
   Object.assign(runtime, {sequence: 0, route: 0, keyScans: 0, pick: null, storage: new Map(), drafts: new Map(), receipts: new Map(), pending: new Map(), handedOver: new Map(), consumed: new Set(),
     events: [], calls: [], lookups: [], completed: [], handoffs: [], subscribers: new Set(), openListeners: new Set(), attachmentListeners: new Set(), visibility: new Set(), target: {...target}, threadId: 'thread-a',
-    failConsumption: false, failWrite: null, mounts: [], receipt: async (args, panelId) => accepted(args, panelId), panelVersion: undefined, panelUpdate: undefined});
+    failConsumption: false, failWrite: null, heldWrites: new Map(), mounts: [], receipt: async (args, panelId) => accepted(args, panelId), panelVersion: undefined, panelUpdate: undefined});
   runtime.callAgent = async (action, params = {}) => {
     const threadId = params.threadId;
     const snapshot = () => runtime.drafts.get(threadId) || {threadId, revision: '', text: '', attachments: []};
@@ -3316,6 +3316,60 @@ for (const [entry, main] of [['TAKU\'s empty conversation', ''], ['New task', 't
       if (at === 'after the target key') assert.equal(actions.find(([action]) => action === 'composer/handoff')[1].handoffId, move.handoffId);
     });
   }
+}
+
+/** Holds every write of [id]'s next message until the returned gate opens. */
+function holdNextText(id) {
+  const gate = deferred();
+  runtime.heldWrites.set(`taku.agent.nextText.v1.${id}`, gate.promise);
+  return gate;
+}
+for (const [entry, main] of [['TAKU\'s empty conversation', ''], ['New task', 'thread-a']]) {
+  const source = main ? NEW_TASK : '';
+  /** A first send from [entry] whose move is under way, with 'For two' typed after it. */
+  const sendFirst = async t => {
+    newTaskGateway(t, {main});
+    const host = mount(); await flush(host);
+    if (main) await newTask(host);
+    const moving = hold('composer/move');
+    await send(host, 'Book a table');
+    await type(host, 'For two');
+    return {host, moving};
+  };
+
+  test(`text typed on ${entry} while the next message is stored with the new thread belongs to that thread`, async t => {
+    const {host, moving} = await sendFirst(t);
+    const storing = holdNextText('created-1'), submitting = hold('composer/submit');
+    moving.resolve(); await flush(host);
+    await type(host, 'For two at eight');
+    assert.deepEqual([host.result.draftSessionId, host.result.draft], [source, 'For two at eight']);
+    assert.deepEqual([nextText(source), nextTextStored('created-1')], ['For two', false]);
+    storing.resolve(); await flush(host);
+    assert.deepEqual([host.result.draftSessionId, host.result.draft], ['created-1', 'For two at eight']);
+    assert.deepEqual([nextTextStored(source), nextText('created-1')], [false, 'For two at eight']);
+    submitting.resolve(); await flush(host);
+    assert.deepEqual(runtime.calls.map(call => [call.threadId, call.text]), [['created-1', 'Book a table']]);
+    assert.deepEqual([host.result.draft, words('created-1'), words(source)], ['For two at eight', 'For two at eight', '']);
+  });
+
+  test(`text typed on ${entry} stays stored there until the new thread has it, whatever was still waiting to be stored`, async t => {
+    let {host, moving} = await sendFirst(t);
+    const storingSource = holdNextText(source);
+    holdNextText('created-1');
+    await type(host, 'For two at'); await type(host, 'For two at eight');
+    moving.resolve(); await flush(host);
+    storingSource.resolve(); await flush(host);
+    assert.equal(host.result.draft, 'For two at eight');
+    assert.deepEqual([nextTextStored(source), nextTextStored('created-1'), moveStored(source)], [true, false, true]);
+    const stored = nextText(source);
+    runtime.heldWrites.clear();
+    await restartProcess(host); runtime.threadId = ''; host = mount(); await flush(host);
+    // TAKU opens in the thread its first message claimed.
+    if (main) await newTask(host);
+    assert.deepEqual([host.result.draftSessionId, host.result.draft], ['created-1', stored]);
+    assert.deepEqual([words('created-1'), savedDrafts('created-1')], [stored, [['Book a table', []]]]);
+    assert.deepEqual([moveStored(source), nextTextStored(source), nextTextStored('created-1')], [false, false, false]);
+  });
 }
 
 test('text that could not follow its message into the new thread yet is handed over by neither page', async t => {

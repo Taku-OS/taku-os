@@ -335,16 +335,17 @@ export function useAgentController() {
   /** The one way a draft reaches the composer; one of a conversation not open stays out of it. */
   const showSlot = useCallback((slot: ComposerDraft) => {
     if (!mounted.current || selectedRef.current !== slot.threadId) return;
-    showDraft(slot.text);
-    setDraftSnapshot(draftReady.current ? slot.shown : undefined);
-    setPendingSubmission(slot.request ?? null);
+    const {text, shown, request} = slot.holder;
+    showDraft(text);
+    setDraftSnapshot(draftReady.current ? shown : undefined);
+    setPendingSubmission(request ?? null);
   }, [showDraft]);
 
   const flushDraft = useCallback(async (slot: ComposerDraft) => {
     const ticket = generation.current;
     const isCurrent = () => mounted.current && generation.current === ticket && selectedRef.current === slot.threadId;
     try {
-      await slot.flush();
+      await slot.holder.flush();
       if (isCurrent()) { showSlot(slot); setDraftError(''); }
     } catch (problem) {
       if (isCurrent()) {
@@ -358,7 +359,7 @@ export function useAgentController() {
 
   const saveDraft = useCallback(async (id: string, value: string) => {
     const slot = composer(id);
-    slot.setText(value);
+    slot.holder.setText(value);
     showDraft(value);
     await flushDraft(slot);
   }, [composer, flushDraft, showDraft]);
@@ -430,22 +431,28 @@ export function useAgentController() {
     showSlot(slot);
   }, [showSlot, updateOptimistic]);
 
+  /** Continues [source], which [move] brought to its target as [moved]; the page it left starts over with a new draft. */
+  const continueInTarget = useCallback(async (source: ComposerDraft, move: FirstMove, moved: ComposerSnapshot) => {
+    const target = composer(move.target);
+    target.takeOver(source, moved, move);
+    await target.claimNext(source, move);
+    drafts.delete(move.source);
+  }, [composer, drafts]);
+
   /**
    * Finds out where an unfinished [move] left its draft, for either end of it, and brings what was
    * typed after that message there too. Until this is done neither end saves that text as its draft.
    */
   const settleFirstMove = useCallback(async (move: FirstMove, isCurrent: () => boolean): Promise<ComposerSnapshot | undefined> => {
-    const source = composer(move.source), target = composer(move.target);
-    const moved = await source.movedInto(move);
+    const source = composer(move.source), moved = await source.movedInto(move);
     if (!isCurrent()) return;
     if (moved) {
-      target.takeOver(source, moved, move);
-      await target.claimNext(source, move);
+      await continueInTarget(source, move, moved);
       return moved;
     }
     await forgetFirstMove(move);
     firstThreads.current.set(move.source, {id: move.target});
-  }, [composer]);
+  }, [composer, continueInTarget]);
 
   /**
    * Restores [id]'s saved draft for selection [ticket]: the native draft, and what became of a
@@ -517,7 +524,7 @@ export function useAgentController() {
     setRefreshRevision(value => value + 1);
     setWorkspaces([]); setWorkspaceError(''); setError(''); setReadError(''); setSelectionError(''); setLoading(Boolean(threadOf(id))); setFirstReadSettled(false);
     setDraftError('');
-    showDraft(slot.text);
+    showDraft(slot.holder.text);
     setDraftSnapshot(undefined);
     // Native settings and the frontend keep the same selected conversation.
     // A slow earlier resume must finish before a later selection writes the preference.
@@ -538,12 +545,11 @@ export function useAgentController() {
       // Not left to the restore that opening it starts: another choice may drop that one.
       void composer(moved.threadId).reconcile().catch(() => {});
       await open(moved.threadId, true);
-      if (mounted.current && generation.current === ticket + 1 && draftReady.current) drafts.delete(id);
       return true;
     }, {retries: DRAFT_RETRIES, pauseMs: failures => DRAFT_RETRY_MS * 2 ** (failures - 1), now: () => Date.now(), schedule: scheduleRetry});
     draftRestore.current = {ticket, read};
     await read.run();
-  }, [assignPanelTarget, composer, drafts, nameConversation, openConversationId, restoreDraft, setFirstReadSettled, showDraft, syncNativeSelection, updateOptimistic]);
+  }, [assignPanelTarget, composer, nameConversation, openConversationId, restoreDraft, setFirstReadSettled, showDraft, syncNativeSelection, updateOptimistic]);
 
   /** Takes [id] as TAKU's conversation on this screen only; what storage holds stays, an open attempt's guard included. */
   const showPrimaryThread = useCallback((id: string) => {
@@ -1213,18 +1219,15 @@ export function useAgentController() {
       throw problem;
     }
     if (moved) try {
-      const destination = composer(target);
-      destination.takeOver(slot, moved, move);
-      await destination.claimNext(slot, move);
+      await continueInTarget(slot, move, moved);
       firstThreads.current.delete(source);
-      drafts.delete(source);
       return moved;
     } catch (failure) { problem = failure; }
     firstThreads.current.set(source, {id: target, move});
     // Nothing is edited or sent until the draft is found.
     if (isNavigationCurrent(nav)) await select(source, true);
     throw problem;
-  }, [composer, drafts, isNavigationCurrent, select]);
+  }, [composer, continueInTarget, isNavigationCurrent, select]);
 
   /**
    * Puts a first message sent from TAKU's empty conversation or the New task page ([source]) into its
