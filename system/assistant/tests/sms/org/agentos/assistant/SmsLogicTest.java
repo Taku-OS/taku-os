@@ -22,7 +22,10 @@ public final class SmsLogicTest {
 
     public static void main(String[] args) throws Exception {
         String[] otp = {"Your verification code is 739482", "验证码：739482", "您的取件码是739482", "Pickup code 739482",
-                "Your login PIN is 739482", "登录码739482，请勿泄露", "one-time password: 739482", "認証コード: 739482"};
+                "Your login PIN is 739482", "登录码739482，请勿泄露", "one-time password: 739482", "認証コード: 739482",
+                "Your verification\u00a0code: 7 3 9 4 8 2", "您的驗\u200b證\u200b碼是 7 3 9 4 8 2",
+                "登入碼：７３９４８２", "動態碼 123 456", "安全碼 12-34-56", "確認碼 739 482", "校驗碼 739482",
+                "Verifi\u2060cation\u202fcode: ７ ３ ９ ４ ８ ２", "Code: 123 456", "Code: 12-34-56"};
         for (String body : otp) {
             var row = message(1, 10, 100, false, body);
             check(row.otpRedacted() && row.body().isEmpty(), "OTP discarded before list/get/search: " + body);
@@ -38,7 +41,16 @@ public final class SmsLogicTest {
             JSONObject item = SmsStore.threadItem(thread, false);
             check(item.getString("latestSnippet").isEmpty() && item.getBoolean("latestOtpRedacted")
                     && item.getBoolean("otpRedacted") && item.getString("redactedReason").equals("ONE_TIME_CODE"), "Latest OTP thread redacted");
-            check(SmsLogic.threads(List.of(row), "739482", false).isEmpty(), "Thread search excludes OTP body");
+            for (String query : new String[]{"739482", "739", "7 3", "123 4", "12-34"}) {
+                check(!SmsLogic.matches(row, null, 0, null, null, query, false), "List/search filters cannot reveal OTP substrings");
+                check(SmsLogic.threads(List.of(row), query, false).isEmpty(), "Thread search excludes OTP body");
+            }
+        }
+        for (String body : new String[]{"Call +1 202 555 0123 tomorrow", "Meet on 2026-12-24", "Scores: 7 3 9 4 8 2",
+                "The code review is on 12-24-2026", "Call 123 4567 to discuss the code", "Lunch\u00a0at noon"}) {
+            var ordinary = message(9, 90, 100, true, body);
+            check(!ordinary.otpRedacted() && SmsLogic.matchesQuery(ordinary, body), "Ordinary messages stay searchable: " + body);
+            check(SmsLogic.threads(List.of(ordinary), body, false).size() == 1, "Ordinary thread remains searchable");
         }
         var a = message(1, 10, 10, true, "Lunch at noon");
         var b = message(2, 10, 20, false, "See you soon");

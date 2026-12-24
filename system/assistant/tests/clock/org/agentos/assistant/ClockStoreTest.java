@@ -42,16 +42,18 @@ public final class ClockStoreTest {
             operations.add("insert"); long id = ++lastId;
             alarms.put(id, new ClockLogic.Alarm(id, settings, false, List.of())); return id;
         }
-        @Override public void update(long id, ClockLogic.Settings settings) {
-            operations.add("update:" + id);
-            if (!ignoreUpdate) alarms.put(id, new ClockLogic.Alarm(id, settings, false, alarms.get(id).instances()));
+        @Override public void update(long id, Map<String, Object> patch, boolean toggle) {
+            if (unavailable) throw new IllegalStateException("CLOCK_SOURCE_UNAVAILABLE");
+            operations.add((toggle ? "set_enabled:" : "update_alarm:") + id);
+            var old = alarms.get(id);
+            if (!ignoreUpdate) {
+                ClockLogic.Settings settings = ClockLogic.update(old.settings(), patch);
+                alarms.put(id, new ClockLogic.Alarm(id, settings, old.deleteAfterUse(),
+                        ignoreInstanceDelete ? old.instances() : settings.enabled() && !noInstances
+                                ? List.of(new ClockLogic.Instance(1798196400000L, 0)) : List.of()));
+            }
         }
-        @Override public void remove(long id) { operations.add("remove:" + id); if (!ignoreDelete) alarms.remove(id); }
-        @Override public void deleteInstances(long id) {
-            operations.add("instances:" + id); var alarm = alarms.get(id);
-            if (alarm != null && !ignoreInstanceDelete) alarms.put(id, new ClockLogic.Alarm(id, alarm.settings(), alarm.deleteAfterUse(), List.of()));
-        }
-        @Override public void sync() { operations.add("TIME_SET"); }
+        @Override public void remove(long id) { operations.add("delete_alarm:" + id); if (!ignoreDelete) alarms.remove(id); }
         @Override public void requireAlarmHandler() { if (unavailable) throw new IllegalStateException("CLOCK_APP_UNAVAILABLE"); }
         @Override public void schedule(ClockLogic.Settings settings) { operations.add("ACTION_SET_ALARM"); pending = settings; due = elapsed + 150; }
         @Override public void setTimer(ClockLogic.Timer timer) { this.timer = timer; operations.add("ACTION_SET_TIMER"); }
@@ -69,41 +71,42 @@ public final class ClockStoreTest {
         check(source.operations.equals(List.of("insert")), "Disabled creation never launches or schedules");
         source.operations.clear();
         JSONObject enabled = call(source, "alarms/toggle", "{\"alarmId\":41,\"enabled\":true}");
-        check(enabled.getLong("alarmId") == 41 && enabled.has("nextTriggerMs") && source.elapsed == 150, "Waits for scheduling, reuses disabled row");
-        check(source.operations.equals(List.of("ACTION_SET_ALARM")) && source.alarms.size() == 1, "Enable avoids duplicate and early delete");
+        check(enabled.getLong("alarmId") == 41 && enabled.has("nextTriggerMs"), "Toggle preserves ID and verifies registered instance");
+        check(source.operations.equals(List.of("set_enabled:41")) && source.alarms.size() == 1, "Enable uses authoritative lifecycle call");
         source.operations.clear();
         disabled = call(source, "alarms/toggle", "{\"alarmId\":41,\"enabled\":false}");
         check(!disabled.getBoolean("enabled") && !disabled.has("nextTriggerMs"), "Disable readback");
-        check(source.operations.equals(List.of("update:41", "instances:41", "TIME_SET")), "Disable cancels instance and system schedule");
-        source.duplicate = true; source.operations.clear();
-        enabled = call(source, "alarms/toggle", "{\"alarmId\":41,\"enabled\":true}");
-        check(enabled.getLong("alarmId") == 42 && enabled.getLong("previousAlarmId") == 41 && source.alarms.size() == 1, "Replacement ID and zero old disabled duplicates");
-        check(source.operations.equals(List.of("ACTION_SET_ALARM", "remove:41", "instances:41", "TIME_SET")), "Duplicate removal only after successful schedule");
+        check(source.operations.equals(List.of("set_enabled:41")), "Disable delegates ringing cleanup to DeskClock");
+        call(source, "alarms/toggle", "{\"alarmId\":41,\"enabled\":true}");
         source.operations.clear();
-        JSONObject updated = call(source, "alarms/update", "{\"alarmId\":42,\"hour\":8,\"label\":\"Later\"}");
-        check(updated.getLong("alarmId") == 43 && updated.getLong("previousAlarmId") == 42 && updated.getString("time").equals("08:30")
-                && updated.getJSONArray("days").toString().equals("[\"mon\",\"fri\"]") && updated.has("nextTriggerIso"), "Enabled update merges fields and verifies replacement");
-        check(source.operations.equals(List.of("remove:42", "instances:42", "TIME_SET", "ACTION_SET_ALARM")), "Old schedule cleared before new intent");
+        var old = source.alarms.get(41L);
+        source.alarms.put(41L, new ClockLogic.Alarm(41, old.settings(), true, old.instances()));
+        JSONObject updated = call(source, "alarms/update", "{\"alarmId\":41,\"hour\":8,\"label\":\"Later\"}");
+        check(updated.getLong("alarmId") == 41 && !updated.has("previousAlarmId") && updated.getString("time").equals("08:30")
+                && updated.getJSONArray("days").toString().equals("[\"mon\",\"fri\"]") && updated.has("nextTriggerIso")
+                && updated.getBoolean("deleteAfterUse"), "Enabled update preserves ID and unspecified data");
+        check(source.operations.equals(List.of("update_alarm:41")), "Update never removes/recreates template or launches ACTION_SET_ALARM");
         source.operations.clear();
-        call(source, "alarms/update", "{\"alarmId\":43,\"enabled\":false,\"minutes\":45,\"days\":[],\"vibrate\":false}");
-        check(source.operations.equals(List.of("update:43", "instances:43", "TIME_SET")), "Final disabled update retains ID and clears schedules");
-        updated = call(source, "alarms/get", "{\"alarmId\":43}");
+        call(source, "alarms/update", "{\"alarmId\":41,\"enabled\":false,\"minutes\":45,\"days\":[],\"vibrate\":false}");
+        check(source.operations.equals(List.of("update_alarm:41")), "Disabled update delegates lifecycle cleanup");
+        updated = call(source, "alarms/get", "{\"alarmId\":41}");
         check(updated.getString("time").equals("08:45") && updated.getString("label").equals("Later") && !updated.getBoolean("repeating")
                 && !updated.getBoolean("vibrate"), "Omitted fields preserved, explicit days clearing");
         source.operations.clear();
         for (String method : new String[]{"alarms/get", "alarms/delete", "alarms/update", "alarms/toggle"})
             fails("ALARM_NOT_FOUND", () -> call(source, method, "{\"alarmId\":999,\"enabled\":true}"));
-        fails("INVALID_ARGUMENT", () -> call(source, "alarms/update", "{\"alarmId\":43}"));
-        fails("INVALID_ARGUMENT", () -> call(source, "alarms/toggle", "{\"alarmId\":43}"));
-        fails("INVALID_HOUR", () -> call(source, "alarms/update", "{\"alarmId\":43,\"hour\":25}"));
+        fails("INVALID_ARGUMENT", () -> call(source, "alarms/update", "{\"alarmId\":41}"));
+        fails("INVALID_ARGUMENT", () -> call(source, "alarms/toggle", "{\"alarmId\":41}"));
+        fails("INVALID_HOUR", () -> call(source, "alarms/update", "{\"alarmId\":41,\"hour\":25}"));
         check(source.operations.isEmpty(), "Rejected writes do not mutate");
         source.unavailable = true;
-        fails("CLOCK_APP_UNAVAILABLE", () -> call(source, "alarms/update", "{\"alarmId\":43,\"enabled\":true}"));
-        check(source.alarms.containsKey(43L) && source.operations.isEmpty(), "Missing handler checked before deleting old alarm");
+        var before = source.alarms.get(41L);
+        fails("CLOCK_SOURCE_UNAVAILABLE", () -> call(source, "alarms/update", "{\"alarmId\":41,\"enabled\":true}"));
+        check(source.alarms.get(41L).equals(before) && source.operations.isEmpty(), "Provider failure does not delete existing alarm");
         source.unavailable = false;
-        JSONObject deleted = call(source, "alarms/delete", "{\"alarmId\":43}");
+        JSONObject deleted = call(source, "alarms/delete", "{\"alarmId\":41}");
         check(deleted.getBoolean("deleted") && deleted.getString("time").equals("08:45") && deleted.getString("label").equals("Later") && source.alarms.isEmpty(), "Verified deletion identity");
-        check(source.operations.equals(List.of("remove:43", "instances:43", "TIME_SET")), "Delete synchronizes scheduling");
+        check(source.operations.equals(List.of("delete_alarm:41")), "Delete delegates stopping ringing and notification cleanup");
 
         Source failures = new Source(); failures.noInstances = true;
         fails("ALARM_CREATE_NOT_VERIFIED", () -> call(failures, "alarms/create", "{\"hour\":7,\"minutes\":0}"));

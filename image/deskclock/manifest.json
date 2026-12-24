@@ -1,12 +1,17 @@
 {
   "schema": "taku.deskclock-patch/1",
   "upstreamCommit": "f2a918d77ff90be2c18c4dfed8c09ab1b12781fb",
-  "patchSha256": "d1743ff57a13291ce2b56581c08775337ae3dfd0cd6dc776174a38c75a784037",
+  "patchSha256": "b640937bdf70c321bf4daf8d3ac655543a97781cf1c88c280d541997ca42034f",
   "files": [
     {
       "path": "AndroidManifest.xml",
       "beforeSha256": "5d30d03972456768336e41512ad9af746a36b7794656ec57a8dc8524d2a42250",
       "afterSha256": "cde7177e7e10d49a42399a42e6690ab75b02f062ba70ec27918c2567277973b9"
+    },
+    {
+      "path": "src/com/android/deskclock/provider/ClockProvider.java",
+      "beforeSha256": "e4a06ce003120896ffe2255d925f4ecdbf34f57403322c21ea939ec4b8b54288",
+      "afterSha256": "afe36758a948f9ea7c27213062b06d60d0a5819c4b4fec444b42727334d78983"
     }
   ]
 }

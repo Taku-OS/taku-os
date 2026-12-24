@@ -1,21 +1,20 @@
 package org.agentos.assistant;
 
+import android.os.ParcelFileDescriptor;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
 import java.io.Closeable;
+import java.io.FileDescriptor;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.nio.channels.Channels;
-import java.nio.channels.SeekableByteChannel;
-import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.util.List;
-import java.util.Objects;
 
-/** A bounded image input; a caller path is never forwarded to MediaStore. */
+/** A bounded image input; every path component and the final input are pinned by open FDs. */
 final class PhotosSource implements Closeable {
     private static final List<Path> ROOTS = List.of(Path.of("/data/local/agentos/work"), Path.of("/data/local/agentos/tmp"));
     final long size;
@@ -24,41 +23,55 @@ final class PhotosSource implements Closeable {
 
     static PhotosSource open(String source) throws IOException { return openWithin(source, ROOTS); }
 
-    // Separate roots let host tests exercise the real path checks in an isolated temporary tree.
+    // Separate roots let host tests exercise the real traversal in an isolated temporary tree.
     static PhotosSource openWithin(String source, List<Path> roots) throws IOException {
         Path path;
         try { path = Path.of(source == null ? "" : source); }
         catch (InvalidPathException invalid) { throw new IOException("PHOTO_INVALID_SOURCE"); }
-        BasicFileAttributes before = validate(path, roots);
-        if (before.size() < 1 || before.size() > PhotosLogic.MAX_BYTES) throw new IOException("PHOTO_SIZE_LIMIT");
-        SeekableByteChannel channel = Files.newByteChannel(path, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
-        try {
-            BasicFileAttributes after = validate(path, roots);
-            if (!Objects.equals(before.fileKey(), after.fileKey()) || before.size() != after.size()
-                    || !before.lastModifiedTime().equals(after.lastModifiedTime()) || channel.size() != before.size())
-                throw new IOException("PHOTO_INVALID_SOURCE");
-            InputStream input = Channels.newInputStream(channel);
-            PhotosLogic.ImageFormat format = PhotosLogic.sniffImage(input.readNBytes(16));
-            channel.position(0);
-            return new PhotosSource(input, before.size(), format);
-        } catch (IOException | RuntimeException failure) {
-            try { channel.close(); } catch (IOException cleanup) { failure.addSuppressed(cleanup); }
-            throw failure;
-        }
-    }
-
-    private static BasicFileAttributes validate(Path path, List<Path> roots) throws IOException {
         if (!path.isAbsolute() || !path.normalize().equals(path)
                 || roots.stream().noneMatch(root -> !path.equals(root) && path.startsWith(root)))
             throw new IOException("PHOTO_INVALID_SOURCE");
-        for (Path part = path; part != null; part = part.getParent())
-            if (Files.isSymbolicLink(part)) throw new IOException("PHOTO_INVALID_SOURCE");
+        // Start at / so even an ancestor of the allowed root cannot be replaced with a symlink.
+        // Public android.jar has no openat or O_DIRECTORY. O_NOFOLLOW + fstat verifies each
+        // directory; O_NONBLOCK prevents a malicious FIFO from blocking before type validation.
+        ParcelFileDescriptor parent = openPinned("/", true);
         try {
-            if (!path.toFile().getCanonicalFile().toPath().equals(path)) throw new IOException("PHOTO_INVALID_SOURCE");
-            BasicFileAttributes attrs = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-            if (!attrs.isRegularFile()) throw new IOException("PHOTO_INVALID_SOURCE");
-            return attrs;
-        } catch (IOException invalid) { throw new IOException("PHOTO_INVALID_SOURCE"); }
+            for (int i = 0; i < path.getNameCount() - 1; i++) {
+                ParcelFileDescriptor next = openPinned(child(parent, path.getName(i).toString()), true);
+                ParcelFileDescriptor previous = parent; parent = next; previous.close();
+            }
+            ParcelFileDescriptor file = openPinned(child(parent, path.getFileName().toString()), false);
+            ParcelFileDescriptor.AutoCloseInputStream input = new ParcelFileDescriptor.AutoCloseInputStream(file);
+            try {
+                StructStat stat = Os.fstat(file.getFileDescriptor());
+                if (stat.st_size < 1 || stat.st_size > PhotosLogic.MAX_BYTES) throw new IOException("PHOTO_SIZE_LIMIT");
+                PhotosLogic.ImageFormat format = PhotosLogic.sniffImage(input.readNBytes(16));
+                Os.lseek(file.getFileDescriptor(), 0, OsConstants.SEEK_SET);
+                return new PhotosSource(input, stat.st_size, format);
+            } catch (ErrnoException failure) {
+                input.close(); throw new IOException("PHOTO_INVALID_SOURCE", failure);
+            } catch (IOException | RuntimeException failure) {
+                try { input.close(); } catch (IOException cleanup) { failure.addSuppressed(cleanup); }
+                throw failure;
+            }
+        } finally { parent.close(); }
+    }
+
+    private static String child(ParcelFileDescriptor parent, String segment) {
+        return "/proc/self/fd/" + parent.getFd() + "/" + segment;
+    }
+
+    private static ParcelFileDescriptor openPinned(String path, boolean directory) throws IOException {
+        try {
+            FileDescriptor fd = Os.open(path, OsConstants.O_RDONLY | OsConstants.O_NOFOLLOW
+                    | OsConstants.O_CLOEXEC | OsConstants.O_NONBLOCK, 0);
+            try {
+                StructStat stat = Os.fstat(fd);
+                if (directory ? !OsConstants.S_ISDIR(stat.st_mode) : !OsConstants.S_ISREG(stat.st_mode))
+                    throw new IOException("PHOTO_INVALID_SOURCE");
+                return ParcelFileDescriptor.dup(fd);
+            } finally { Os.close(fd); }
+        } catch (ErrnoException failure) { throw new IOException("PHOTO_INVALID_SOURCE", failure); }
     }
 
     void copyTo(OutputStream output) throws IOException {

@@ -19,3 +19,10 @@ mkdir -p "$task_out/classes"
  system/assistant/tests/contacts/org/agentos/lab/ContactsBridgeTest.java
 "$JDK/bin/java" -cp "$task_out/classes:$task_out/json.jar:$ANDROID_JAR" org.agentos.assistant.ContactsLogicTest
 "$JDK/bin/java" -cp "$task_out/classes:$task_out/json.jar:$ANDROID_JAR" org.agentos.lab.ContactsBridgeTest
+# Compile the production store against the SDK first, then replace only the resolver/batch boundary.
+"$JDK/bin/javac" --release 17 -cp "$task_out/classes:$task_out/json.jar:$ANDROID_JAR" -d "$task_out/classes" \
+ system/assistant/tests/contacts/framework/android/{content,provider}/*.java \
+ system/assistant/tests/photos/framework/android/net/Uri.java \
+ system/assistant/tests/photos/framework/android/content/{Context,ContentUris}.java \
+ system/assistant/tests/contacts/org/agentos/assistant/ContactsStoreTest.java
+"$JDK/bin/java" -cp "$task_out/classes:$task_out/json.jar:$ANDROID_JAR" org.agentos.assistant.ContactsStoreTest

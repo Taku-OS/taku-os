@@ -342,6 +342,7 @@ final class NativeBridge {
   * and the other phone tools still run with full access, but no one chose it. Always accessed under lock().
   */
  private static final Set<String> defaultedPermissions=new HashSet<>();
+ private static final Map<String,Long> phoneWriteEpochs=new HashMap<>();
  /** The permission mode the conversation chose, or null when it never chose one. */
  static String recordedPhonePermission(String thread){try(CleanupWork.Held held=lock()){return chosenPhonePermission(thread);}}
  private static String chosenPhonePermission(String thread){return defaultedPermissions.contains(thread)?null:phonePermissions.get(thread);}
@@ -349,6 +350,8 @@ final class NativeBridge {
  /** [chosen] false: the request named no mode and [mode] is only the default the other tools run with. */
  static void setPhonePermission(String thread,String mode,boolean chosen){ try (CleanupWork.Held held3 = lock()) {
   String previous = phonePermissions.put(thread,mode);
+  if(!mode.equals(previous) && (mode.equals("readOnly") || mode.equals("ask")))
+   phoneWriteEpochs.merge(thread,1L,Long::sum);
   if(chosen)defaultedPermissions.remove(thread);else defaultedPermissions.add(thread);
   if (!mode.equals(previous) && (mode.equals("readOnly") || mode.equals("ask"))) swipeGrants.remove(thread);
  } }
@@ -917,7 +920,7 @@ final class NativeBridge {
   }
   android.util.Log.w("TakuDedicatedScreens", "closed screen not told to " + thread + ": " + why);
  }
- @FunctionalInterface private interface ToolReply {
+ @FunctionalInterface interface ToolReply {
   void nativeReply(Object id, JSONObject result) throws Exception;
  }
  // Only these broker-generated ids have a non-Codex reply destination.
@@ -1755,6 +1758,32 @@ final class NativeBridge {
   if(phoneTurnActive(params)) markPhoneTurnStopped(params.getString("threadId"),params.getString("turnId"));
  } }
  static boolean hasPhoneQuestion(String thread){return requests.values().stream().anyMatch(q->q.optJSONObject("params")!=null && thread.equals(q.optJSONObject("params").optString("threadId")) && (q.optString("method").equals("phone/askUser")||q.optString("method").equals("phone/confirmAction")||q.optString("method").equals("phone/action/requestApproval")));}
+ /** Capture revocation generation at approval, then check at the worker's provider boundary.
+  * Restoring full access cannot resurrect an unexecuted write approved before revocation. */
+ private static PhoneNativeTools.Dispatch guardPhoneDispatch(JSONObject params,boolean approved,PhoneNativeTools.Dispatch action){
+  String tool=params.optString("tool"),thread=params.optString("threadId");
+  JSONObject args=params.optJSONObject("arguments");
+  boolean mutation=matchesTool(tool,"calls")&&!CallsBridge.observation(args)
+    ||matchesTool(tool,"contacts")&&!ContactsBridge.observation(args)
+    ||matchesTool(tool,"sms")&&!SmsBridge.observation(args)
+    ||matchesTool(tool,"photos")&&!PhotosBridge.observation(args)
+    ||matchesTool(tool,"clock")&&!ClockBridge.observation(args)
+    ||matchesTool(tool,"files")&&!FilesBridge.observation(args)
+    ||matchesTool(tool,"device_settings")&&!DeviceSettingsBridge.observation(args);
+  if(!mutation)return action;
+  long epoch=phoneWriteEpochs.getOrDefault(thread,0L);
+  return ()->{
+   try(CleanupWork.Held held=lock()){
+    if(!phoneTurnActive(params)||Thread.currentThread().isInterrupted())throw new IOException("TURN_NOT_ACTIVE");
+    String mode=phonePermissions.getOrDefault(thread,"full");
+    if("readOnly".equals(mode)||"ask".equals(mode)&&!approved
+      ||epoch!=phoneWriteEpochs.getOrDefault(thread,0L)
+      ||phonePolicyChanges.containsKey(thread+"\n"+params.optString("turnId")))throw new IOException("PERMISSION_DENIED");
+    // Admission and invocation share the permission lock: revocation cannot slip between them.
+    return action.run();
+   }
+  };
+ }
  static void executePhone(CodexAppServer server,Object id,JSONObject params){executePhone(server::nativeReply,id,params,false);}
  static void executePhone(ToolReply server,Object id,JSONObject params,boolean approved){
   long inspectionDeadline=matchesTool(params.optString("tool"),"inspect_ui")?WorkspaceInspection.deadlineNanos():0;
@@ -1882,7 +1911,8 @@ final class NativeBridge {
       || matchesTool(tool,"identify_song") || matchesTool(tool,"calls") || matchesTool(tool,"clock") || matchesTool(tool,"device_settings") || matchesTool(tool,"files") || matchesTool(tool,"photos") || matchesTool(tool,"contacts") || matchesTool(tool,"sms") || matchesTool(tool,"notifications") || matchesTool(tool,"media")
       || matchesTool(tool,"payment_split") || matchesTool(tool,"notebook_save_note") || matchesTool(tool,"weather")
       || matchesTool(tool,"memory_remember") || matchesTool(tool,"memory_manage") || PhoneNativeTools.observedAction(params);
-  PhoneNativeTools.Dispatch dispatch=PhoneNativeTools.bindForDispatch(params,approved,spotifyHandoff,smsConfirmation);
+  PhoneNativeTools.Dispatch dispatch=guardPhoneDispatch(params,approved,
+      PhoneNativeTools.bindForDispatch(params,approved,spotifyHandoff,smsConfirmation));
   Thread worker=new Thread(()->{
    try{
     if(Thread.currentThread().isInterrupted()){if(preparedShortcut!=null)preparedShortcut.clearInputs();return;}
@@ -2226,7 +2256,7 @@ final class NativeBridge {
   VaultSecretScrubber.clearAll();
   // No turn running now ever ends, so nothing else would free the dedicated screens.
   DedicatedScreensOnDevice.shared().codexGone();
-  for(Set<Thread> group:phoneWorkers.values())for(Thread worker:group)worker.interrupt();phoneWorkers.clear();phonePolicyChanges.clear();requests.clear();PhoneNativeTools.clearBookingTurns();state.clear();audio.clear();phonePermissions.clear();defaultedPermissions.clear();threadAttachments.clear();while(globalEvents.length()>0)globalEvents.remove(0);for(Call c:calls.values())c.result.completeExceptionally(new IOException("The runtime restarted"));calls.clear();
+  for(Set<Thread> group:phoneWorkers.values())for(Thread worker:group)worker.interrupt();phoneWorkers.clear();phonePolicyChanges.clear();requests.clear();PhoneNativeTools.clearBookingTurns();state.clear();audio.clear();phonePermissions.clear();phoneWriteEpochs.clear();defaultedPermissions.clear();threadAttachments.clear();while(globalEvents.length()>0)globalEvents.remove(0);for(Call c:calls.values())c.result.completeExceptionally(new IOException("The runtime restarted"));calls.clear();
   PhoneNativeTools.clearActionReceipts();
  } }
 }
