@@ -41,7 +41,7 @@ Responses over 256 KiB return `{ok:true,resultUri:"content://org.agentos.assista
 | `composer/receipt` | `{threadId,requestId}` | Read-only receipt lookup |
 | `composer/settle` | `{threadId,requestId}` | Receipt and revision-checked retirement when delivery is confirmed |
 | `composer/release` | `{threadId,requestId}` | Draft snapshot after releasing a pending request and preserving recoverable content |
-| `composer/handoff` | `{threadId,handoffId,text}` | Draft snapshot after applying a handoff once and saving any displaced draft |
+| `composer/handoff` | `{threadId,handoffId,text}` | Draft snapshot after applying a handoff once and saving any displaced draft. `PENDING_DIFFERENT` while the conversation's draft still belongs to an unsettled request (`pendingReceipts`): settle or release that one, then repeat the same handoff. A handoff already applied still replays. |
 | `composer/preserveDraft` | `{threadId,recoveryId,text}` | Draft snapshot after preserving an edit in recovery without changing the active text |
 | `composer/restore` | `{threadId,expectedRevision,recoveryId}` | Draft snapshot after restoring a saved draft into an empty editor |
 | `composer/dismissTask` | `{threadId,taskId}` | Close the failure card for good: the conversation stops showing that failed or needs_user task (the close is kept under the task's ID; the task record stays). A task published meanwhile stays shown. `TASK_FAILURE_CHANGED` when the conversation no longer shows that task. |
