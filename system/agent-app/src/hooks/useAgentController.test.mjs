@@ -617,6 +617,114 @@ test('a refusal before reservation reports not sent whatever its code and keeps 
   assert.notEqual(runtime.calls[0].requestId, runtime.calls[1].requestId);
 });
 
+for (const [name, second] of [['edited', 'Check the screen again'], ['unchanged', 'Check the screen']]) {
+  test(`a chat whose runtime was installed after a failed start answers the ${name} message and takes the next one`, async t => {
+    reset(t); runtime.target = null;
+    const gateway = runtime.callAgent;
+    let installed = false, failed = null;
+    runtime.receipt = async args => ({...accepted(args), taskId: String(runtime.calls.length)});
+    runtime.callAgent = async (action, params = {}) => {
+      const result = await gateway(action, params);
+      // The gateway accepts the first message; its task then ends without a native turn.
+      if (action === 'composer/submit' && !installed) failed = runtime.completed.pop();
+      return action === 'readSession' && failed && !runtime.completed.length ? {...result, request: {prompt: failed.text},
+        task: {id: '1', state: 'failed', published: true, turnStarted: false, message: 'Not installed.', messageCode: 'RUNTIME_NOT_INSTALLED'}} : result;
+    };
+    const host = mount(); await flush(host);
+    await send(host, 'Check the screen');
+    assert.equal(host.result.session.taskFailure.messageCode, 'RUNTIME_NOT_INSTALLED');
+    installed = true;
+    await send(host, second);
+    await send(host, 'And the next one');
+    assert.deepEqual(runtime.calls.map(call => call.text), ['Check the screen', second, 'And the next one']);
+    assert.equal(host.result.error, '');
+  });
+}
+
+test('retrying the receipt of a start failure whose card was closed does not hold back the next messages', async t => {
+  reset(t); runtime.target = null;
+  const gateway = runtime.callAgent;
+  let failed = null, settleFails = true;
+  runtime.receipt = async args => ({...accepted(args), taskId: String(runtime.calls.length)});
+  runtime.callAgent = async (action, params = {}) => {
+    if (action === 'composer/settle' && settleFails) throw new AgentGatewayError('Reply was lost');
+    if (action === 'composer/dismissTask') { failed = null; return {}; }
+    const result = await gateway(action, params);
+    if (action === 'composer/submit' && runtime.calls.length === 1) failed = runtime.completed.pop();
+    return action === 'readSession' && failed ? {...result, request: {prompt: failed.text},
+      task: {id: '1', state: 'failed', published: true, turnStarted: false, message: 'Not installed.', messageCode: 'RUNTIME_NOT_INSTALLED'}} : result;
+  };
+  const host = mount(); await flush(host);
+  await send(host, 'Check the screen');
+  host.result.onRefresh(); await flush(host);
+  assert.equal(host.result.session.taskFailure.messageCode, 'RUNTIME_NOT_INSTALLED');
+  host.result.onDismissFailedTask('1'); await flush(host);
+  assert.equal(host.result.session.taskFailure, null);
+  assert.ok(host.result.pendingSubmission);
+  settleFails = false;
+  host.result.onRetrySubmission(); await flush(host);
+  assert.equal(host.result.pendingSubmission, null);
+  const [retried] = host.result.optimisticSubmissions;
+  assert.deepEqual([retried.state, retried.nonDeliverable, retried.errorCode], ['failed', true, 'RUNTIME_NOT_INSTALLED']);
+  await send(host, 'Check the screen again');
+  await send(host, 'And the next one');
+  assert.deepEqual(runtime.calls.map(call => call.text), ['Check the screen', 'Check the screen again', 'And the next one']);
+  assert.equal(host.result.error, '');
+});
+
+const settlements = {
+  'a retry': async host => { host.result.onRetrySubmission(); await flush(host); },
+  'a refresh': async host => { host.result.onRefresh(); await flush(host); },
+  'reopening the chat': async host => {
+    host.result.onSelectThread('thread-b'); await flush(host);
+    host.result.onSelectThread('thread-a'); await flush(host);
+  },
+};
+for (const [settlement, settle] of Object.entries(settlements)) for (const [name, second] of [['edited', 'Check the screen again'], ['unchanged', 'Check the screen']]) {
+  test(`a start failure closed before a restart and settled by ${settlement} does not claim or hold back the ${name} message or the next one`, async t => {
+    reset(t); runtime.target = null;
+    const gateway = runtime.callAgent;
+    const taskFailure = {messageCode: 'RUNTIME_NOT_INSTALLED', message: 'Not installed.'};
+    let failed = null, closed = false, settleFails = true;
+    runtime.receipt = async args => ({...accepted(args), taskId: String(runtime.calls.length)});
+    runtime.callAgent = async (action, params = {}) => {
+      if (action === 'composer/settle' && settleFails) throw new AgentGatewayError('Reply was lost');
+      if (action === 'composer/dismissTask') { closed = true; return {}; }
+      const result = await gateway(action, params);
+      if (action === 'composer/submit' && runtime.calls.length === 1) failed = runtime.completed.pop();
+      // The task's own record outlives its card and the app's process (ComposerDelivery.receipt).
+      if (action === 'composer/receipt' && result.taskId === '1') return {...result, taskFailure};
+      return action === 'readSession' && failed && !closed ? {...result, request: {prompt: failed.text},
+        task: {id: '1', state: 'failed', published: true, turnStarted: false, ...taskFailure}} : result;
+    };
+    const first = mount(); await flush(first);
+    await send(first, 'Check the screen');
+    first.result.onRefresh(); await flush(first);
+    first.result.onDismissFailedTask('1'); await flush(first);
+    assert.equal(first.result.session.taskFailure, null);
+    await restartProcess(first);
+    const host = mount(); await flush(host);
+    assert.equal(host.result.session.taskFailure, null);
+    assert.equal(host.result.pendingSubmission.requestId, runtime.calls[0].requestId);
+    const outcome = () => host.result.optimisticSubmissions.map(row => [row.state, row.nonDeliverable, row.errorCode]);
+    assert.deepEqual(outcome(), [['failed', true, 'RUNTIME_NOT_INSTALLED']], 'the receipt already names the failure');
+    await settle(host);
+    assert.ok(host.result.pendingSubmission, 'the settlement still fails');
+    assert.deepEqual(outcome(), [['failed', true, 'RUNTIME_NOT_INSTALLED']]);
+    settleFails = false;
+    await settle(host);
+    assert.equal(host.result.pendingSubmission, null);
+    assert.deepEqual(outcome(), [['failed', true, 'RUNTIME_NOT_INSTALLED']]);
+    await send(host, second);
+    await send(host, 'And the next one');
+    assert.deepEqual(runtime.calls.map(call => call.text), ['Check the screen', second, 'And the next one']);
+    assert.deepEqual(outcome(), [['failed', true, 'RUNTIME_NOT_INSTALLED'], ['settled', undefined, undefined], ['settled', undefined, undefined]]);
+    assert.deepEqual(host.result.optimisticSubmissions.map(row => row.userBlockId?.split('/').at(-1)),
+      [undefined, ...runtime.calls.slice(1).map(call => `user-${call.requestId}`)]);
+    assert.equal(host.result.error, '');
+  });
+}
+
 test('a transport failure before reservation stays unconfirmed and retry resubmits the same request', async t => {
   reset(t); runtime.target = null;
   const {AgentGatewayError} = await import('../native/agent');

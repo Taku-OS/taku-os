@@ -160,7 +160,9 @@ public final class TaskBroker {
     static String messageCode(String message) {
         if (message == null) return null;
         TurnFailure failure = message.startsWith("[TURN_") ? TurnFailure.fromMessage(message) : null;
-        return failure != null ? failure.name() : MESSAGE_CODES.get(message);
+        if (failure != null) return failure.name();
+        RuntimeStartFailure start = RuntimeStartFailure.fromMessage(message);
+        return start != null ? start.name() : MESSAGE_CODES.get(message);
     }
 
     private interface Binding { void bind() throws IOException; }

@@ -32,7 +32,7 @@ export type Sending = {state: 'sending'; slot: ComposerDraft; request?: Composer
 /** The message the saved draft belongs to. Until it is settled nothing else writes that draft. */
 type Owner = Sending | {state: 'unconfirmed'; request: ComposerSubmission};
 /** A request that no longer holds the draft, with its last receipt, and why the text typed since could not be saved. */
-export type Reconciled = {settled?: {request: ComposerSubmission; receipt: Json}; saveError?: unknown};
+export type Reconciled = {pendingReceipt?: Json; settled?: {request: ComposerSubmission; receipt: Json}; saveError?: unknown};
 
 /**
  * The move of a first message's draft, stored before the native move and until its outcome is known
@@ -389,7 +389,13 @@ export class ComposerDraft {
       if (this.edit || this.next) return;
       this.resumeNext(await readNext(this.threadId));
     });
-    return this.reconcile({over});
+    const result = await this.reconcile({over});
+    const pending = this.request;
+    if (!pending || this.sending) return result;
+    // Settlement may be unavailable even though the task has already failed. Only read its
+    // receipt here. The unconfirmed request still owns the draft until reconciliation succeeds.
+    const receipt = await lookupPending(pending).catch(() => undefined);
+    return receipt && isAcceptedReceipt(pending, receipt) ? {...result, pendingReceipt: receipt} : result;
   }
 
   /** Brings along what an earlier version of the app stored; its draft waits while the receipt of the request it was sent with is out. */

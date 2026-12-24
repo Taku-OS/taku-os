@@ -13,7 +13,7 @@ import {ComposerDraft, findFirstMove, forgetFirstMove, isDraftRevisionConflict, 
 import {readCurrent, restoreConversation, retryingRead, type RetryingRead} from './readLifecycle';
 import {sessionReadOptions} from './sessionRead';
 import {emptySessionStream, reduceSessionBatch, retainSessionBlocks, streamCursor, streamSessionRoot, sessionRootForDisplay, reconcileStreamHistory} from '../model/sessionStream';
-import {acceptOptimisticReceipt, beginOptimisticSubmission, reconcileOptimisticSubmission, recoverQueuedSubmission, FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
+import {acceptOptimisticReceipt, beginOptimisticSubmission, reconcileOptimisticSubmission, recordReceiptStartFailure, recoverQueuedSubmission, FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
 import {isMainConversation, NEW_TASK, resolveSingleChatStartup, shouldClaimPrimaryThread, threadOf, type SettleTaskThread} from '../model/singleChat';
 import {NO_PRIMARY_THREAD, PRIMARY_THREAD} from './primaryThread';
 import {appendHomeDrafts} from '../chat/homeDraft';
@@ -405,7 +405,7 @@ export function useAgentController() {
   }, []);
 
   /** Shows what [ComposerDraft.reconcile] found out: the request that is over, the one that owns the draft now, and the next message. */
-  const showReconciled = useCallback((slot: ComposerDraft, {settled, saveError}: Reconciled) => {
+  const showReconciled = useCallback((slot: ComposerDraft, {settled, saveError, pendingReceipt}: Reconciled) => {
     if (settled) {
       const {request, receipt} = settled;
       updateOptimistic(requests => requests.flatMap(item => item.requestId !== request.requestId ? [item]
@@ -417,10 +417,16 @@ export function useAgentController() {
     if (pending) {
       const unconfirmed = messageRef.current(new AgentGatewayError('Unconfirmed delivery', 'UNKNOWN_DELIVERY'));
       if (!slot.sending) {
-        updateOptimistic(requests => requests.some(request => request.requestId === pending.requestId) ? requests
-          : [...requests, {...beginOptimisticSubmission(asChatSubmission(pending), null), startedAt: pending.startedAt || Date.now(),
+        const restoreFailure = (row: OptimisticSubmission) => {
+          if (!pendingReceipt || !isAcceptedReceipt(pending, pendingReceipt) || row.requestId !== pending.requestId) return row;
+          const recorded = recordReceiptStartFailure(row, pendingReceipt);
+          return recorded === row ? row : reconcileOptimisticSubmission(recorded, null);
+        };
+        updateOptimistic(requests => requests.some(request => request.requestId === pending.requestId)
+          ? pendingReceipt ? requests.map(restoreFailure) : requests
+          : [...requests, restoreFailure({...beginOptimisticSubmission(asChatSubmission(pending), null), startedAt: pending.startedAt || Date.now(),
             baselineBlockIds: pending.baselineBlockIds || [], baselineTurnIds: pending.baselineTurnIds || [],
-            correlationPending: !pending.baselineBlockIds, state: 'failed', errorKey: 'replyFailed', error: unconfirmed}]);
+            correlationPending: !pending.baselineBlockIds, state: 'failed', errorKey: 'replyFailed', error: unconfirmed})]);
         setError(unconfirmed);
       }
     } else if (settled) {
