@@ -68,12 +68,11 @@ private fun WizardUi.continueOffline(cm: ConnectivityManager?) {
         text(R.string.setup_continue), negative = text(R.string.setup_go_back)) { next() }
 }
 
-private fun WizardUi.continueFromNetwork(cm: ConnectivityManager?, connected: Boolean) {
-    if (BackupWifi.active) {
+private fun WizardUi.continueFromNetwork(cm: ConnectivityManager?, connected: Boolean, returningToBackup: Boolean) {
+    if (returningToBackup) {
         // 06.3 → 03: back to the backup page, which reopens Seedvault. SIM and time aren't repeated.
         action(text(R.string.network_return_backup)) {
-            BackupWifi.reopen = true
-            activity.show(Page.RESTORE, back = true)
+            activity.move(forward = false, reopenBackup = true)
         }
         return
     }
@@ -126,12 +125,12 @@ private fun sameNetwork(a: AccessPoint, b: AccessPoint?) =
     b != null && a.ssid == b.ssid && a.security.family == b.security.family
 
 @Suppress("DEPRECATION") // WifiManager still permits these operations for system applications.
-internal fun WizardUi.wifiPage() {
+internal fun WizardUi.wifiPage(returningToBackup: Boolean) {
     val wifi = context.applicationContext.getSystemService(WifiManager::class.java)
     val cm = context.getSystemService(ConnectivityManager::class.java)
     if (wifi == null || cm == null || !context.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI)) {
         header(text(R.string.network_wifi), text(R.string.network_unavailable))
-        continueFromNetwork(cm, cm.online())
+        continueFromNetwork(cm, cm.online(), returningToBackup)
         return
     }
     // Only cheap reads on the main thread. Scan results, connection info and saved networks can
@@ -181,7 +180,7 @@ internal fun WizardUi.wifiPage() {
         pending = connecting
         body.removeAllViews()
         footer.removeAllViews()
-        checkmark = networkRows(wifi, cm, state, join, connecting, ::changed, ::read)
+        checkmark = networkRows(wifi, cm, state, join, connecting, returningToBackup, ::changed, ::read)
         // A scan or validation update may replace the row midway through O06. Transfer the
         // current frame to the new glyph without restarting the animation or fading the label.
         if (animate) fade.start()
@@ -241,6 +240,7 @@ private fun WizardUi.networkRows(
     state: Connections,
     join: WifiJoin,
     pending: AccessPoint?,
+    returningToBackup: Boolean,
     changed: () -> Unit,
     read: () -> Unit,
 ): ImageView? {
@@ -356,7 +356,7 @@ private fun WizardUi.networkRows(
                 }
             }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(8) })
         }
-        continueFromNetwork(cm, connected)
+        continueFromNetwork(cm, connected, returningToBackup)
     }
     return checkmark
 }

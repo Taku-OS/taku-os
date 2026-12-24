@@ -307,6 +307,19 @@ private fun checkHistory() {
     // Back returns to where the user came from, even if page order differs (SIM is skipped).
     check(h.back(Page.RESTORE) { it != Page.SIM } == Page.TIME)
     check(h.back(Page.TIME, all) == Page.WIFI)
+    // Offline WebDAV visits Wi-Fi again, but must preserve the earlier Wi-Fi and time steps.
+    val backup = SetupHistory.decode("01,02,03,05")
+    repeat(2) {
+        backup.forward(Page.RESTORE, Page.WIFI)
+        val resumed = SetupHistory.decode(backup.encode())
+        check(resumed.returningToBackup)
+        check(resumed.back(Page.WIFI, all) == Page.RESTORE)
+        check(!resumed.returningToBackup)
+        check(resumed.back(Page.RESTORE, all) == Page.TIME)
+        check(resumed.back(Page.TIME, all) == Page.WIFI)
+        check(backup.back(Page.WIFI, all) == Page.RESTORE)
+    }
+    check(backup.encode() == "01,02,03,05")
     // An unavailable page on the stack is skipped.
     val g = SetupHistory(listOf("01", "02", "03", "04", "05"))
     check(g.back(Page.TIME) { it != Page.SIM } == Page.WIFI)

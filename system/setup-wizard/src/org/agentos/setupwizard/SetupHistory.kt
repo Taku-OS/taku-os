@@ -11,12 +11,14 @@ internal class SetupHistory(ids: List<String> = emptyList()) {
     private val pages = ids.mapNotNull { id -> Page.entries.find { it.id == id } }.toMutableList()
 
     val size get() = pages.size
+    val returningToBackup get() = pages.lastOrNull() == Page.RESTORE
 
     /** Leaving [from] for [to] going forward (Continue, a row, a detour). */
     fun forward(from: Page?, to: Page) {
         if (from == null || from == to || from in Page.DETOUR) return
         // Returning to a page already on the stack (e.g. 11 → 09 → 11) ends the loop there.
-        val existing = pages.indexOf(to)
+        // 06.3 borrows the Wi-Fi page. Keep the first 03 and everything visited since it.
+        val existing = if (from == Page.RESTORE && to == Page.WIFI) -1 else pages.indexOf(to)
         if (existing >= 0) {
             while (pages.size > existing) pages.removeAt(pages.size - 1)
         }

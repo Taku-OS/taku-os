@@ -77,7 +77,7 @@ private fun Context.canOpen(intent: Intent): Boolean {
         (target.permission == null || checkSelfPermission(target.permission) == PackageManager.PERMISSION_GRANTED)
 }
 
-internal fun WizardUi.restorePage() {
+internal fun WizardUi.restorePage(reopenBackup: Boolean) {
     val intent = Intent(RESTORE_BACKUP).setPackage("com.stevesoltys.seedvault")
     val available = context.canOpen(intent)
     header(text(R.string.security_data), text(if (available) R.string.security_restore_hint
@@ -96,19 +96,14 @@ internal fun WizardUi.restorePage() {
                 Activity.RESULT_OK -> next()
                 Activity.RESULT_CANCELED -> Unit
                 // 06.3: the chosen source needs Wi-Fi. Show 03 with "Return to backup".
-                SEEDVAULT_NEEDS_WIFI -> {
-                    BackupWifi.active = true
-                    activity.show(Page.WIFI)
-                }
+                SEEDVAULT_NEEDS_WIFI -> activity.show(Page.WIFI)
                 else -> message(text(R.string.security_restore_return))
             }
         }
         if (!opened) message(text(R.string.security_restore_unavailable))
     }
     // Coming back from 03 in backup mode reopens Seedvault directly (design "returnBackup").
-    BackupWifi.active = false
-    if (BackupWifi.reopen) {
-        BackupWifi.reopen = false
+    if (reopenBackup) {
         root.post { if (active) restore() }
     }
     action(text(R.string.security_restore)) { restore() }
@@ -118,12 +113,6 @@ internal fun WizardUi.restorePage() {
 // system/seedvault README: RESTORE_BACKUP finishes with RESULT_FIRST_USER + 100 and
 // org.agentos.setupwizard.extra.NEEDS_WIFI when the chosen source needs a network.
 private const val SEEDVAULT_NEEDS_WIFI = Activity.RESULT_FIRST_USER + 100
-
-/** 06.3: Wi-Fi opened from the backup page, in this process only. */
-internal object BackupWifi {
-    var active = false
-    var reopen = false
-}
 
 private fun Context.hasScreenLock() = getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true
 

@@ -295,14 +295,14 @@ class SetupWizardActivity : Activity() {
         else -> true
     }
 
-    internal fun move(forward: Boolean) {
+    internal fun move(forward: Boolean, reopenBackup: Boolean = false) {
         val page = ui?.page ?: return
         if (!forward) {
             // 08D: Back returns to the page the user actually came from.
             val history = history()
             val target = history.back(page, ::available)
             saveHistory(history)
-            if (page != target) show(target, back = true)
+            if (page != target) show(target, back = true, reopenBackup = reopenBackup)
             return
         }
         val target = page.move(true, ::available)
@@ -316,7 +316,8 @@ class SetupWizardActivity : Activity() {
         runCatching { Settings.Secure.putString(contentResolver, HISTORY, history.encode()) }
     }
 
-    internal fun show(page: Page, openingTime: Long? = null, back: Boolean = false) {
+    internal fun show(page: Page, openingTime: Long? = null, back: Boolean = false,
+                      reopenBackup: Boolean = false) {
         if (leaving || verifying) return
         safeMode = false
         val from = ui?.page
@@ -332,13 +333,13 @@ class SetupWizardActivity : Activity() {
                     Page.INFO -> infoPage()
                     Page.ACCESS -> accessPage()
                     Page.LANGUAGE -> languagePage()
-                    Page.WIFI -> wifiPage()
+                    Page.WIFI -> wifiPage(history().returningToBackup)
                     Page.SIM -> simPage()
                     Page.ESIM -> esimPage()
                     Page.ESIM_ACTIVATING -> esimActivatingPage()
                     Page.ESIM_READY -> esimReadyPage()
                     Page.TIME -> timePage()
-                    Page.RESTORE -> restorePage()
+                    Page.RESTORE -> restorePage(reopenBackup)
                     Page.LOCATION -> locationPage()
                     Page.DIAGNOSTICS -> diagnosticsPage()
                     Page.RECOVERY_UPDATES -> recoveryUpdatesPage()

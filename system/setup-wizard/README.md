@@ -105,7 +105,8 @@ setup HOME never blocks retiring Taku Setup's own HOME.
 
 When the backup source needs a network (Seedvault result `RESULT_FIRST_USER + 100` with
 `org.agentos.setupwizard.extra.NEEDS_WIFI`), the wizard opens its own 03 Wi-Fi page whose primary
-action is "Return to backup"; it returns to 06 and reopens Seedvault, without repeating SIM or time.
+action is "Return to backup". The saved history keeps 06 as the origin even after a restart.
+The action reopens Seedvault, while Back returns to 06. Neither path discards the earlier time or Wi-Fi step.
 
 Back returns to the page the user actually came from (08D), not the previous page in order.
 The visited pages are kept in the per-user Secure setting `taku_setup_history` (page IDs, oldest
