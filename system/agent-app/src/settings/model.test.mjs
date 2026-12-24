@@ -2,12 +2,31 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {settingsTextFor} from '../i18n/settings.ts';
 import {
-  acceptsRuntimeQuote, activeRuntime, bindingView, callReason, callSections, chatGptChoices, choicePressable, compatible, createCreditsRefresh, directCredential, groupName, initials, latestCredits, limitWindows, modelName, move,
-  officialPage, preferredName, readingLanguages, runtimeDownload, runtimeEntry, runtimeName, runtimeStatus, settingsScrollPosition, settingsStack, tokenRows, validBridgeId, validGroupId, validSceneId, windowLabel,
+  acceptsRuntimeQuote, activeRuntime, bindingView, callReason, callSections, chatGptChoices, choicePressable, compatible, createCreditsRefresh, directCredential, goAccountParams, groupName, initials, jevChoices, latestCredits, limitWindows, magpieAccountParams, modelName, move,
+  officialPage, preferredName, readingLanguages, runtimeDownload, runtimeEntry, runtimeMagpieModels, runtimeName, runtimeStatus, settingsScrollPosition, settingsStack, tokenRows, validBridgeId, validGroupId, validSceneId, windowLabel,
 } from './model.ts';
 
 const t = settingsTextFor('en');
 const zh = settingsTextFor('zh');
+
+test('OpenCode switches between Go, key and Magpie without treating a saved login as the active route', () => {
+  const id = 'opencode';
+  const account = {openCode: true, configured: true, keyMasked: '***', baseUrl: 'https://example.org/v1',
+    subscription: {connected: true, phase: 'connected', plan: 'OpenCode Go'}};
+  const runtime = {id, installed: true, account: {...account, ...goAccountParams(id, 'kimi-k3')}};
+  assert.equal(directCredential(runtime), 'subscription');
+  assert.match(runtimeStatus(runtime, t).label, /OpenCode Go/);
+  const key = {...runtime, account: {...runtime.account, authKind: 'api_key'}};
+  assert.equal(directCredential(key), 'api_key');
+  assert.equal(runtimeStatus(key, t).label, t('runtimeApiKey'));
+  const magpie = magpieAccountParams(account, id, '');
+  assert.equal(magpie.baseUrl, '');
+  assert.equal(runtimeStatus({...runtime, account: {...account, ...magpie}}, t).label, t('runtimeViaMagpie'));
+  const pending = {...runtime, account: {...account, subscription: {phase: 'pending'}}};
+  assert.equal(runtimeEntry(pending, false, t).poll, true);
+  assert.equal(runtimeEntry(pending, false, t).target, 'runtime');
+  assert.equal(runtimeStatus({...runtime, account: {...account, ...magpie, configured: false}}, t).connected, false);
+});
 
 test('ChatGPT shows only catalog models and checks the effective choice, including a non-first default', () => {
   const models = [{model: 'one'}, {model: 'two', displayName: 'Second', isDefault: true}];
@@ -118,6 +137,28 @@ test('token rows keep the figure and drop the gateway paths', () => {
   ]), [{label: 'Total tokens', value: (1200).toLocaleString()}, {label: 'Output tokens · byModel · gpt-6', value: '30'}]);
 });
 
+test('bundled OpenCode routes through Magpie without a base URL; a TCP profile keeps its direct key', () => {
+  const account = {openCode: true, configured: true, connectionMode: 'magpie',
+    keyMasked: '***', baseUrl: 'https://old.example', magpieModel: 'group/old'};
+  const runtime = {id: 'opencode', name: 'OpenCode', builtIn: true, installed: true, account};
+  // The bundled runtime never sends a base URL with a Magpie route.
+  assert.deepEqual(magpieAccountParams(account, runtime.id, ''), {
+    id: runtime.id, connectionMode: 'magpie', authKind: 'none', magpieModel: '', baseUrl: '',
+  });
+  const catalog = [{id: 'group/test'}, {id: 'invalid id'}, {id: 'a'.repeat(161)}];
+  // Invalid catalog IDs are dropped; the saved route stays listed.
+  assert.deepEqual(runtimeMagpieModels(account, catalog, t).map(m => m.id), ['', 'group/old', 'group/test']);
+  const models = runtimeMagpieModels(account, [], t);
+  assert.deepEqual(models.map(m => m.id), ['', 'group/old']);
+  assert.equal(modelName('', models, t), 'Automatic (Magpie)');
+  // An existing TCP profile can share the name and still use direct credentials.
+  const tcp = {...account, openCode: false, connectionMode: 'direct'};
+  const tcpRuntime = {id: 'acp:opencode', name: 'OpenCode', builtIn: false, installed: true, account: tcp};
+  assert.equal(directCredential(tcpRuntime), 'api_key');
+  assert.equal(runtimeMagpieModels(tcp, catalog, t), catalog);
+  assert.equal(magpieAccountParams(tcp, tcpRuntime.id, 'model').baseUrl, tcp.baseUrl);
+});
+
 test('runtime status: sign-in first, then Magpie, subscription, key, and not connected', () => {
   const runtime = (account, extra = {}) => ({id: 'claude', name: 'Claude Code', installed: true, account, ...extra});
   assert.equal(runtimeStatus(runtime({subscription: {phase: 'pending'}}), t).signingIn, true);
@@ -164,6 +205,21 @@ test('groups and models read as names, scenes as their binding', () => {
   assert.deepEqual(bindingView(state, 'screen', t), {value: 'Eyes', unavailable: false});
   assert.deepEqual(bindingView(state, 'jev', t), {value: 'Unavailable', unavailable: true});
   assert.deepEqual(bindingView(state, 'memory.text', t), {value: 'None selected', unavailable: false});
+});
+
+test('Jev choices list decision groups and the decision models that have no group of their own', () => {
+  const credits = {id: 'taku-credits/jev-latest', name: 'jev-latest', kind: 'decision', textInput: true};
+  const models = [credits, {id: 'group/text', name: 'Text', textInput: true}, {id: 'chat/model', name: 'Chat', textInput: true}];
+  const groups = [{id: 'text', name: 'Text', members: ['chat/model']}];
+  // Taku Credits on a new phone: a decision model and no group for it.
+  assert.deepEqual(jevChoices({bindings: {}, groups, models}, t), [{key: credits.id, label: 'jev-latest', note: credits.id, selected: false,
+    bind: {action: 'bindSystemAiModel', params: {scene: 'jev', model: credits.id}}}]);
+  // Once chosen it has a route group, which Magpie lists a moment later. Either way it shows once, checked.
+  const chosen = {bindings: {jev: 'group/route-jev'}, groups: [...groups, {id: 'route-jev', name: 'Jev route', members: [credits.id]}]};
+  assert.deepEqual(jevChoices({...chosen, models}, t).map(choice => [choice.key, choice.selected]), [[credits.id, true]]);
+  const listed = [...models, {id: 'group/route-jev', name: 'Jev route', kind: 'decision', textInput: true}];
+  assert.deepEqual(jevChoices({...chosen, models: listed}, t), [{key: 'route-jev', label: 'Jev model', note: 'jev-latest', selected: true,
+    bind: {action: 'bindSystemAi', params: {scene: 'jev', group: 'route-jev'}}}]);
 });
 
 test('calls split by the phone day and explain what did not complete', () => {
@@ -318,6 +374,11 @@ test('runtime downloads follow broker verification, transfer, pause and removal 
   assert.equal(view('pausing').poll, true);
   assert.equal(view('paused', {error: 'RUNTIME_COST_CHANGED'}).install, 'Resume');
   assert.equal(view('failed').install, 'Try again');
+  for (const state of ['failed', 'paused']) {
+    assert.equal(view(state, {downloadedBytes: 0}).remove, false);
+    assert.equal(view(state, {downloadedBytes: 2048}).remove, true);
+    assert.equal(view(state, {downloadedBytes: 2048}, true).remove, false);
+  }
   assert.equal(view('removing').remove, false);
   assert.equal(view('installed', {}, true).remove, false);
   assert.equal(view('installed').remove, true);

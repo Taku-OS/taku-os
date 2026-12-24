@@ -12,6 +12,7 @@
 #include <sys/syscall.h>
 #endif
 
+int shim_execve(const char *, char *const[], char *const[]);
 int shim_link(const char *, const char *);
 long shim_syscall(long, long, long, long, long, long, long);
 
@@ -53,8 +54,17 @@ static long host_syscall(long nr, long a, long b, long c, long d, long e, long f
     return result;
 }
 
+static int host_exec(const char *path, char *const args[], char *const envp[]) {
+    if (strcmp(path, "/system_ext/bin/taku-acp-run")) return 0;
+    if (strcmp(args[0], path) || strcmp(args[1], "--taku-opencode") || strcmp(args[2], "serve") ||
+            strcmp(args[3], "--stdio") || strcmp(args[4], "--port") || strcmp(args[5], "0") ||
+            args[6] || !envp || strcmp(envp[0], "fixture")) return -1;
+    return 1;
+}
+
 void *host_dlsym(void *handle, const char *name) {
     if (handle != (void *)-1L) return NULL;
+    if (!strcmp(name, "execve")) return (void *)host_exec;
     if (!strcmp(name, "link")) return (void *)host_link;
     if (!strcmp(name, "syscall")) return (void *)host_syscall;
     return NULL;
@@ -69,6 +79,12 @@ int main(int argc, char **argv) {
     long result;
     if (argc == 2 && !strcmp(argv[1], "io-uring")) {
         result = shim_syscall(425, 0, 0, 0, 0, 0, 0);
+    } else if (argc == 5 && !strcmp(argv[1], "exec")) {
+        if (!strcmp(argv[3], "yes")) setenv("TAKU_OC_PROCESS", "fixture", 1);
+        else unsetenv("TAKU_OC_PROCESS");
+        char *args[] = {argv[2], "serve", "--stdio", "--port", argv[4], NULL};
+        char *env[] = {"fixture", NULL};
+        result = shim_execve(argv[2], args, env);
     } else if (argc == 4) {
         denied_errno = atoi(argv[1]);
         result = shim_link(path_argument(argv[2]), path_argument(argv[3]));

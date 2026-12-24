@@ -20,6 +20,12 @@ internal object TaskRequests {
         fun persist(taskId: String)
     }
 
+    /**
+     * [BeforePublish] refused the task before recording its id anywhere, so its files are removed. After any
+     * other failure they stay: a receipt may already name them (DiningBookingRide audits unpublished tasks).
+     */
+    class Withdrawn(cause: Exception) : IOException(cause.message, cause)
+
     @JvmStatic
     @Throws(IOException::class)
     fun write(file: File, value: String) {
@@ -36,7 +42,7 @@ internal object TaskRequests {
     fun cancelQueued(thread: String, taskId: String): JSONObject {
         val task = File(TaskRuntime.TASKS, taskId)
         val original = SourceAdapters.readObject(File(task, "request.json"))
-        if (thread != original.optString("conversationId")) throw IOException("TASK_THREAD_MISMATCH")
+        if (original.opt("id") != taskId || original.opt("conversationId") != thread) throw IOException("TASK_THREAD_MISMATCH")
         if (File(task, "done").isFile) throw IOException("TASK_FINISHED")
         if (NativeClient.state(thread).optString("activeTurnId").isNotEmpty()) throw IOException("TURN_STARTED")
         write(File(task, "cancel"), "1")
@@ -127,8 +133,13 @@ internal object TaskRequests {
                 .put("prompt", prompt)
                 .put("message", "Queued for background execution")
                 .toString())
+            try {
+                beforePublish?.persist(id)
+            } catch (withdrawn: Withdrawn) {
+                directory.deleteRecursively()
+                throw withdrawn
+            }
             write(File(TaskRuntime.ROOT, "latest.id"), id)
-            beforePublish?.persist(id)
             write(File(directory, "ready"), "1")
             id
         }

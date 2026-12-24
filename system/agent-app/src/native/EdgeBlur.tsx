@@ -1,6 +1,7 @@
-import React from 'react';
+import React, {memo, useMemo} from 'react';
 import {Platform, View, type ViewProps} from 'react-native';
 import {requireNativeView} from 'expo';
+import {flattenGlass, type GlassRect} from '../chat/renderStability';
 
 /**
  * Progressive edge blur over its children (Android 13+, `EdgeBlurView` in modules/taku-agent):
@@ -27,18 +28,20 @@ export type EdgeBlurProps = ViewProps & {
   refraction?: boolean;
 };
 
-export type GlassBackdrop = {x: number; y: number; width: number; height: number; radius: number; sigma: number};
+export type GlassBackdrop = GlassRect;
 
 type NativeProps = Omit<EdgeBlurProps, 'glass'> & {glass: number[] | null};
 
 const NativeEdgeBlur: React.ComponentType<NativeProps> | null =
   Platform.OS === 'android' ? requireNativeView<NativeProps>('TakuAgent', 'EdgeBlurView') : null;
 
-export function EdgeBlur({glass, ...props}: EdgeBlurProps) {
+export const EdgeBlur = memo(function EdgeBlur({glass, ...props}: EdgeBlurProps) {
+  // Keep the flattened array reference stable whenever [glass] is memoized by the caller so React
+  // Native does not send a redundant props transaction that clears and re-applies RenderEffect.
+  const flatGlass = useMemo(() => flattenGlass(glass), [glass]);
   if (!NativeEdgeBlur) {
     const {topSharp: _a, topFull: _b, bottomSharp: _c, bottomFull: _d, sigma: _e, fade: _f, uniformSigma: _g, refraction: _h, ...rest} = props;
     return <View {...rest}/>;
   }
-  const cards = glass ? (Array.isArray(glass) ? glass : [glass]) as readonly GlassBackdrop[] : [];
-  return <NativeEdgeBlur {...props} glass={cards.length ? cards.flatMap(card => [card.x, card.y, card.width, card.height, card.radius, card.sigma]) : null}/>;
-}
+  return <NativeEdgeBlur {...props} glass={flatGlass}/>;
+});
