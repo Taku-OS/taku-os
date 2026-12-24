@@ -34,7 +34,7 @@ const MESSAGES: Record<string, [string, string]> = {
     '本地任务记录已损坏，已保留原记录并停止本轮。重新提交前请检查结果。'],
 };
 
-const RUNTIME_START_FAILURES = new Set(['RUNTIME_NOT_INSTALLED', 'RUNTIME_NOT_FOUND', 'RUNTIME_UNAVAILABLE']);
+export const RUNTIME_START_FAILURES: ReadonlySet<string> = new Set(['RUNTIME_NOT_INSTALLED', 'RUNTIME_NOT_FOUND', 'RUNTIME_UNAVAILABLE']);
 
 /** The task ended before its prompt was sent (the broker's `RuntimeStartFailure`), so no reply will ever come. */
 export const isRuntimeStartFailure = (code: string | undefined) => Boolean(code && RUNTIME_START_FAILURES.has(code));

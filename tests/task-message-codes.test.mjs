@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
-import {isRuntimeStartFailure, runtimeFailureMessage, taskMessage} from '../system/agent-app/src/model/taskMessage.ts';
+import {RUNTIME_START_FAILURES, runtimeFailureMessage, taskMessage} from '../system/agent-app/src/model/taskMessage.ts';
 
 const read = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 const broker = read('system/assistant/broker/org/agentos/lab/TaskBroker.java');
@@ -14,7 +14,7 @@ const startFailures = read('system/assistant/broker/org/agentos/lab/RuntimeStart
 const gui = read('system/agent-app/src/model/taskMessage.ts');
 
 const entries = [...broker.matchAll(/Map\.entry\("((?:[^"\\]|\\.)*)", "([A-Z_]+)"\)/g)].map(([, message, code]) => ({message, code}));
-const startFailureCodes = [...startFailures.matchAll(/^\s*(RUNTIME_[A-Z_]+)\("/gm)].map(([, code]) => code);
+const startFailureCodes = [...startFailures.matchAll(/^\s+([A-Z][A-Z0-9_]*)\(/gm)].map(([, code]) => code);
 const block = name => gui.slice(gui.indexOf(`const ${name}`), gui.indexOf('};', gui.indexOf(`const ${name}`)));
 const codesIn = text => new Set([...text.matchAll(/^\s+([A-Z_]+): \[/gm)].map(([, code]) => code));
 const brokerNotes = new Set([...(/NOTE_CODES = Map\.of\(([^;]*)\);/.exec(broker)?.[1] ?? '').matchAll(/"([A-Z_]+)"/g)].map(([, code]) => code));
@@ -26,7 +26,7 @@ test('every broker message code has a GUI translation and vice versa', () => {
 });
 
 test('the GUI treats exactly the broker\'s runtime start failures as never delivered', () => {
-  assert.deepEqual([...codesIn(block('MESSAGES'))].filter(isRuntimeStartFailure).sort(), [...startFailureCodes].sort());
+  assert.deepEqual(RUNTIME_START_FAILURES, new Set(startFailureCodes));
 });
 
 test('every safe runtime failure code has a bilingual GUI translation', () => {

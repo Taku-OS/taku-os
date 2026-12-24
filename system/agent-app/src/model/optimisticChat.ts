@@ -1,4 +1,4 @@
-import type {MessageBlock, MessageQuote, SessionView} from './session.ts';
+import type {MessageBlock, MessageQuote, SessionView, TaskFailure} from './session.ts';
 import {isRuntimeStartFailure} from './taskMessage.ts';
 
 export const FIRST_RESPONSE_TIMEOUT_MS = 60_000;
@@ -16,6 +16,8 @@ export interface OptimisticSubmission {
   correlationPending?: boolean;
   /** Its text never reached a runtime, so no native record or reply can belong to it. */
   nonDeliverable?: boolean;
+  /** Why its task's runtime never started. Kept here because closing the failure card clears it from the session. */
+  startFailure?: TaskFailure;
   taskId?: string;
   turnId?: string;
   userBlockId?: string;
@@ -54,13 +56,21 @@ export function acceptOptimisticReceipt(request: OptimisticSubmission, receipt: 
 const sameSubmission = (next: OptimisticSubmission, request: OptimisticSubmission) =>
   Object.keys(next).every(key => next[key as keyof OptimisticSubmission] === request[key as keyof OptimisticSubmission]);
 
+/** The runtime start failure that ended this request's own task: the one already recorded, or the session's. */
+function startFailureOf(request: OptimisticSubmission, session: SessionView | null): TaskFailure | null {
+  if (!request.taskId) return null;
+  if (request.startFailure?.taskId === request.taskId) return request.startFailure;
+  const failure = session?.id === request.threadId ? session.taskFailure : null;
+  return failure?.taskId === request.taskId && !failure.turnStarted && isRuntimeStartFailure(failure.messageCode) ? failure : null;
+}
+
 /** Correlate only this request's new native records; receipts remain the delivery authority. */
 export function reconcileOptimisticSubmission(request: OptimisticSubmission, session: SessionView | null, now = Date.now()): OptimisticSubmission {
-  const failure = session?.id === request.threadId && request.taskId && session.taskFailure?.taskId === request.taskId ? session.taskFailure : null;
+  const startFailure = startFailureOf(request, session);
   // Before the nonDeliverable check: retrying an unsettled receipt of this task must fail again, not wait for a reply.
-  if (failure && !failure.turnStarted && isRuntimeStartFailure(failure.messageCode)) {
-    const undelivered: OptimisticSubmission = {...request, state: 'failed', nonDeliverable: true,
-      error: failure.message, errorCode: failure.messageCode, errorKey: 'replyFailed'};
+  if (startFailure) {
+    const undelivered: OptimisticSubmission = {...request, state: 'failed', nonDeliverable: true, startFailure,
+      error: startFailure.message, errorCode: startFailure.messageCode, errorKey: 'replyFailed'};
     return sameSubmission(undelivered, request) ? request : undelivered;
   }
   if (request.nonDeliverable) return (request.state === 'sending' || request.state === 'accepted')

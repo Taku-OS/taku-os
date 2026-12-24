@@ -128,6 +128,16 @@ for (const code of ['RUNTIME_NOT_INSTALLED', 'RUNTIME_NOT_FOUND', 'RUNTIME_UNAVA
     assert.deepEqual(reconcileOptimisticSubmission(retried, failed, 300), first);
   });
 
+  test(`${code}: retrying that receipt after the failure card was closed keeps the failure and its reason`, () => {
+    const first = reconcileOptimisticSubmission({...begin(), state: 'accepted', taskId: 'first'}, startFailure(), 200);
+    const closed = session();
+    assert.equal(closed.taskFailure, null);
+    const resending = {...first, state: 'sending', startedAt: 300, error: undefined, errorCode: undefined, errorKey: undefined};
+    const retried = reconcileOptimisticSubmission(acceptOptimisticReceipt(resending, {taskId: 'first'}), closed, 300);
+    assert.deepEqual(retried, {...first, startedAt: 300});
+    assert.equal(reconcileOptimisticSubmission(retried, closed, 300 + FIRST_RESPONSE_TIMEOUT_MS), retried);
+  });
+
   test(`${code}: only this request's own task that never started makes it undeliverable`, () => {
     const request = {...begin(), state: 'accepted', taskId: 'first'};
     assert.equal(reconcileOptimisticSubmission({...request, taskId: 'other'}, startFailure(), 200).state, 'accepted');
