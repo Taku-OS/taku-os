@@ -133,6 +133,7 @@ final class MemoryStore extends SQLiteOpenHelper {
   * changes queryEnabled or expands access to old captures, profiles, or graphs. */
  synchronized JSONObject agentQuery(String method, JSONObject p) throws Exception {
     JSONObject result = agentResult(method, p);
+    if (!explicit.notesAvailable()) result.put("noteEvidenceAvailable", false);
     // Mark only first-party tool results, under the same lock as the read.
     if (method.equals("get")) immediate.markCitationEligibility(result);
     if (method.equals("search")) {

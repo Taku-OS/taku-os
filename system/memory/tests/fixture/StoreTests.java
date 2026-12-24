@@ -1,5 +1,6 @@
 package org.agentos.memory;
 import android.app.Instrumentation;
+import org.agentos.notebook.NotebookStore;
 import android.os.Bundle;
 import android.net.Uri;
 import org.json.*;
@@ -991,6 +992,32 @@ public final class StoreTests extends Instrumentation {
   for(Iterator<String> it=actions.keys();it.hasNext();){JSONObject in=actions.getJSONObject(it.next()).getJSONObject("intent");String ty=in.getString("type");
    check(ty.equals("dismiss")||ty.equals("none")||(ty.equals("ask-taku")&&!in.getString("prompt").isBlank())||(ty.equals("open-app")&&!in.getString("package").isBlank()),id+": intent "+ty);}
  }
+ void noteOutage(MemoryStore store) throws Exception {
+  store.configure(new JSONObject().put("queryEnabled",false));
+  String note = "a".repeat(64);
+  NotebookStore.change(Map.of(note, 1));
+  String linked = store.explicit.excerpt("linked-room", "I prefer a quiet hotel room", true,
+          new ExplicitMemory.Note(note,1),true).getString("id");
+  String other = store.explicit.manual("separate-room", "I prefer a hotel near transit", true).getString("id");
+  JSONObject request = new JSONObject().put("id", linked);
+  check(store.agentQuery("get",request).getString("noteId").equals(note),"verified excerpt");
+  NotebookStore.change(null);
+  fails(()->store.agentQuery("get",request),"unverified excerpt hidden");
+  JSONObject plain = store.agentQuery("get",new JSONObject().put("id", other));
+  check(!plain.getBoolean("noteEvidenceAvailable") && plain.has("body"),"independent evidence remains readable");
+  JSONObject search = store.agentQuery("search",new JSONObject().put("query","hotel"));
+  String hits = search.getJSONArray("items").toString();
+  check(hits.contains(other) && !hits.contains(linked),"degraded search isolates unavailable evidence");
+  JSONObject context = store.agentQuery("context",new JSONObject().put("text","Which hotel room should I book?"));
+  check(!context.getBoolean("noteEvidenceAvailable") && !context.toString().contains(linked),
+          "automatic context excludes unavailable evidence");
+  check(!store.explicitPage(50).toString().contains(linked),"local page also suppresses unverifiable excerpts");
+  NotebookStore.reopen(Map.of(note, 1));
+  check(store.agentQuery("get",request).getString("noteId").equals(note),"same-generation recovery");
+  NotebookStore.change(Map.of(note, 2));
+  fails(()->store.agentQuery("get",request),"changed source permanently retires old excerpt");
+ }
+
  @Override public void onStart(){Bundle out=new Bundle();try{
   getTargetContext().deleteDatabase("memories.db");getTargetContext().getSharedPreferences("memory",0).edit().clear().commit();
   MemoryStore s=new MemoryStore(getTargetContext(),()->{});String source="org.agentos.memorytests";
@@ -1014,6 +1041,7 @@ public final class StoreTests extends Instrumentation {
   }
   if (explicitOnly) {
    explicitMemories(s);
+   noteOutage(s);
    out.putString("result",new JSONObject().put("suite","explicit").put("checks",checks).put("passed",true).toString());
    finish(-1,out);
    return;

@@ -638,6 +638,22 @@ public final class NotebookStore {
         return withCatalog(catalog -> catalog.pendingAnalysisEntries(limit));
     }
 
+    @FunctionalInterface
+    public interface ExcerptWriter<T> {
+        T save(Entry current) throws Exception;
+    }
+
+    // Callers acquire the owning MemoryStore first. Notebook writers never acquire
+    // MemoryStore. Keep this monitor through the linked-memory transaction.
+    public <T> T withCurrentNote(String id, int revision, ExcerptWriter<T> writer) throws Exception {
+        synchronized (STORE_LOCK) {
+            Entry current = get(id);
+            if (current == null || current.revision != revision) throw new IllegalArgumentException("NOTE_CHANGED");
+            if (!"knowledge".equals(current.kind)) throw new IllegalArgumentException("NOT_A_TEXT_NOTE");
+            return writer.save(current);
+        }
+    }
+
     public Entry get(String id) throws IOException {
         requireEntryId(id);
         return withCatalog(catalog -> catalog.getEntry(id));

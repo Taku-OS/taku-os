@@ -26,6 +26,16 @@ final class ExplicitMemory {
             + " LEFT JOIN note_evidence ON explicit_id=id";
     private final MemoryStore store;
     private long lastCatalog = -1;
+    private boolean notesAvailable = true;
+
+    boolean notesAvailable() { return notesAvailable; }
+
+    // Keep both the grant and its link during an outage. The same exclusion is
+    // used for direct reads, lexical results, counts and vector candidates.
+    String verified(String id) {
+        return notesAvailable ? "" : " AND " + id + " NOT IN (SELECT explicit_id FROM note_evidence)";
+    }
+
     record Note(String id, int revision) {}
 
     ExplicitMemory(MemoryStore store) { this.store = store; }
@@ -49,7 +59,7 @@ final class ExplicitMemory {
     // silently replace it with the new contents or grant access to the whole note.
     void reconcileNotes() {
         long generation = NotebookStore.generation();
-        if (generation == lastCatalog) return;
+        if (notesAvailable && generation == lastCatalog) return;
         var links = new java.util.HashMap<String,Note>();
         SQLiteDatabase db = store.getWritableDatabase();
         try (Cursor rows = db.rawQuery("SELECT explicit_id,note_id,note_revision FROM note_evidence",null)) {
@@ -61,7 +71,8 @@ final class ExplicitMemory {
                         links.values().stream().map(Note::id).distinct().toList());
                 links.values().removeIf(note -> current.getOrDefault(note.id,0)==note.revision);
             } catch (java.io.IOException error) {
-                throw new IllegalStateException("NOTEBOOK_UNAVAILABLE",error);
+                notesAvailable = false;
+                return; // Leave the generation unconsumed for the next read.
             }
         }
         if (!links.isEmpty()) {
@@ -75,6 +86,7 @@ final class ExplicitMemory {
             } finally { db.endTransaction(); }
             store.changed();
         }
+        notesAvailable = true;
         lastCatalog = generation;
     }
 
@@ -99,7 +111,7 @@ final class ExplicitMemory {
     }
 
     boolean shared() {
-        return exists("allowed=?", "1");
+        return exists("allowed=?" + verified("id"), "1");
     }
 
     private String checked(String raw) {
@@ -270,7 +282,7 @@ final class ExplicitMemory {
 
     JSONObject get(String id, boolean local, boolean includeText) throws Exception {
         try (Cursor c = store.getReadableDatabase().rawQuery(SELECT
-                + " WHERE id=? AND body IS NOT NULL" + (local ? "" : " AND allowed=1"), new String[]{id})) {
+                + " WHERE id=? AND body IS NOT NULL" + verified("id") + (local ? "" : " AND allowed=1"), new String[]{id})) {
             if (!c.moveToFirst()) throw new IllegalArgumentException(store.context.getString(R.string.error_memory_not_found));
             return item(c, includeText);
         }
@@ -288,7 +300,7 @@ final class ExplicitMemory {
 
     Totals totals() {
         try(Cursor row=store.getReadableDatabase().rawQuery(
-                "SELECT count(*),coalesce(sum(allowed),0) FROM explicit_memory WHERE body IS NOT NULL",null)){
+                "SELECT count(*),coalesce(sum(allowed),0) FROM explicit_memory WHERE body IS NOT NULL" + verified("id"),null)){
             row.moveToFirst();
             return new Totals(row.getInt(1),row.getInt(0)-row.getInt(1));
         }
@@ -298,6 +310,7 @@ final class ExplicitMemory {
         if (query.length() > 500) throw new IllegalArgumentException(store.context.getString(R.string.error_query_too_long));
         List<String> args = new ArrayList<>(List.of(Long.toString(scope.from), Long.toString(scope.to)));
         StringBuilder where = new StringBuilder("body IS NOT NULL AND created BETWEEN ? AND ?");
+        where.append(verified("id"));
         if (!local) where.append(" AND allowed=1");
         else if (allowed!=null) where.append(allowed?" AND allowed=1":" AND allowed=0");
         if (current) {

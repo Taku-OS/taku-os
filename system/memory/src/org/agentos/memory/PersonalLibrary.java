@@ -30,8 +30,12 @@ final class PersonalLibrary {
         String query=request.getString("query").strip();
         if(query.length()>500)throw new IllegalArgumentException("QUERY_TOO_LONG");
         int limit=Math.max(1,Math.min(request.optInt("limit",8),20));
-        JSONArray saved=saved(query,limit,0);
-        JSONObject result=new JSONObject().put("saved",saved);
+        JSONObject result = new JSONObject();
+        try {
+            result.put("saved", saved(query, limit, 0));
+        } catch (java.io.IOException unavailable) {
+            result.put("saved", new JSONArray()).put("savedAvailable", false);
+        }
         synchronized(memory){
             memory.prune();
             boolean enabled=memory.prefs.getBoolean("queryEnabled",false);
@@ -43,6 +47,7 @@ final class PersonalLibrary {
                 for(String key:List.of("excludeThread","excludeTurn"))if(request.has(key))args.put(key,request.getString(key));
                 items=memory.agentQuery("search",args).getJSONArray("items");
             }
+            if (!memory.explicit.notesAvailable()) result.put("noteEvidenceAvailable", false);
             return result.put("memories",items);
         }
     }
@@ -56,14 +61,14 @@ final class PersonalLibrary {
             memory.prune();
             String id=request.getString("noteId");
             int revision=request.getInt("noteRevision");
-            var item=notebook.get(id);
-            if(item==null || item.revision!=revision)throw new IllegalArgumentException("NOTE_CHANGED");
-            if(!"knowledge".equals(item.kind))throw new IllegalArgumentException("NOT_A_TEXT_NOTE");
-            String quote=normalized(request.getString("text"));
-            if(!normalized(item.summary).contains(quote) && !normalized(item.title).contains(quote))
-                throw new IllegalArgumentException("NOTE_EXCERPT_REQUIRED");
-            return memory.explicit.excerpt(request.getString("operationId"),quote,!local || request.getBoolean("allowUse"),
-                    new ExplicitMemory.Note(id,revision),!local);
+            String quote = normalized(request.getString("text"));
+            String operation = request.getString("operationId");
+            boolean allow = !local || request.getBoolean("allowUse");
+            return notebook.withCurrentNote(id, revision, item -> {
+                if (!normalized(item.summary).contains(quote) && !normalized(item.title).contains(quote))
+                    throw new IllegalArgumentException("NOTE_EXCERPT_REQUIRED");
+                return memory.explicit.excerpt(operation, quote, allow, new ExplicitMemory.Note(id, revision), !local);
+            });
         }
     }
 

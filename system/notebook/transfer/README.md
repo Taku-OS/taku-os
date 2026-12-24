@@ -31,4 +31,6 @@ After installing the merged APK on a disposable AVD, run the following from the 
 ```bash
 python3 system/memory/tests/test-personal-library.py --serial "$ANDROID_SERIAL"
 bash system/memory/tests/personal-library/run.sh "$ANDROID_SERIAL"
+# With the matching development Memory APK installed and its classes still in out/
+bash system/memory/tests/personal-library/test-pages.sh "$ANDROID_SERIAL"
 ```

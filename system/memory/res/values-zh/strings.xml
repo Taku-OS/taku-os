@@ -454,4 +454,5 @@
  <string name="transfer_pending">正在将收藏迁移至记忆…</string>
  <string name="transfer_failed">迁移中断，原收藏仍保留在设备上。若缺少原图，请先修复再重试。</string>
  <string name="transfer_retry">重试迁移</string>
+ <string name="notes_unavailable">收藏暂不可用，恢复后将重新核对笔记摘录。</string>
 </resources>

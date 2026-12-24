@@ -44,7 +44,8 @@ final class ImmediateRecall {
                 int revision;
                 synchronized (store) {
                     try (Cursor c = store.getReadableDatabase().rawQuery(
-                            "SELECT body,revision FROM explicit_memory WHERE id=? AND allowed=1 AND body IS NOT NULL",
+                            "SELECT body,revision FROM explicit_memory WHERE id=? AND allowed=1 AND body IS NOT NULL"
+                                    + store.explicit.verified("id"),
                             new String[]{id})) {
                         if (!c.moveToFirst()) return;
                         body = c.getString(0);
@@ -68,7 +69,7 @@ final class ImmediateRecall {
     void indexMissing() {
         synchronized (store) {
             try (Cursor c = store.getReadableDatabase().rawQuery(
-                    "SELECT m.id FROM explicit_memory m WHERE m.allowed=1 AND NOT EXISTS"
+                    "SELECT m.id FROM explicit_memory m WHERE m.allowed=1" + store.explicit.verified("m.id") + " AND NOT EXISTS"
                     + " (SELECT 1 FROM explicit_vectors v WHERE v.id=m.id AND v.revision=m.revision AND v.model=?)",
                     new String[]{Embedder.MODEL_ID})) {
                 while (c.moveToNext()) indexLater(c.getString(0));
@@ -99,6 +100,7 @@ final class ImmediateRecall {
                 ? "SELECT m.id,m.body,m.revision,m.created,m.modified,m.source,v.v FROM explicit_memory m"
                 + " LEFT JOIN explicit_vectors v ON v.id=m.id AND v.revision=m.revision AND v.model=?"
                 + " WHERE m.allowed=1 AND m.body IS NOT NULL AND m.created BETWEEN ? AND ?"
+                + store.explicit.verified("m.id")
                 + (history ? "" : " AND NOT EXISTS (SELECT 1 FROM memory_schedule WHERE memory_id=m.id AND end_at<=?)")
                 + " ORDER BY m.modified DESC"
                 : "SELECT m.id,m.body,m.revision,m.first_seen,m.last_seen,m.source,v.v FROM memories m"
