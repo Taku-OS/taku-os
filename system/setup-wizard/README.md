@@ -12,9 +12,13 @@ Recovery branding and the desktop account cards are separate from this module.
 
 The page clock follows Android's animator duration scale, pauses on focus loss and stops on
 disposal. A zero scale settles the page immediately. SetupTiming.kt samples the v0.6 motion.json
-tracks and SetupDots.kt reads the bundled dots.json. Initial fingerprint enrollment uses the
-[Taku renderer inside Settings](../fingerprint-enrollment/README.md). Settings retains
-consent, credentials, hardware callbacks and session cleanup. The wizard advances on
+tracks and SetupDots.kt reads the bundled dots.json. Initial fingerprint and face enrollment use the
+Taku renderers inside Settings ([fingerprint](../fingerprint-enrollment/README.md),
+[face](../face-enrollment/README.md)). The wizard shows the consent (11, or D.8 without a
+fingerprint sensor) and passes Android's gatekeeper password handle from step 09, so Settings
+requests its enrollment token without a second lock entry. CredentialHandle.kt keeps that
+handle in memory only and revokes it on skip, failure or exit. Settings retains credentials,
+the token, hardware callbacks and session cleanup. The wizard advances on
 explicit skip or a completed result with confirmed enrollment.
 
 The per-user Secure setting `taku_setup_step` stores only the current page ID. The wizard

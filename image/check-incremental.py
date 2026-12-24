@@ -78,7 +78,8 @@ def verify(old_root, new_root, source_root, results):
     verify_camera_checkpoint(previous, current, new_root, source_root)
     # A first install can patch stock Settings. Once installed, don't strand
     # deleted hooks or assets by swapping snapshots under a patched checkout.
-    for layer, label in [('fingerprint-enrollment', 'fingerprint'), ('credential-setup', 'credential')]:
+    for layer, label in [('fingerprint-enrollment', 'fingerprint'), ('face-enrollment', 'face'),
+                         ('credential-setup', 'credential')]:
         manifest = f'image/{layer}/manifest.json'
         if manifest in previous and previous[manifest] != current.get(manifest):
             raise ValueError(f'Changed Settings {label} integration requires a cold build')

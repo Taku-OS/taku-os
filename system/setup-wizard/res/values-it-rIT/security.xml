@@ -28,10 +28,12 @@
     <string name="security_fingerprint">Sblocco con impronta</string>
     <string name="security_face">Sblocco con il volto</string>
     <string name="security_biometric">Sblocco biometrico</string>
-    <string name="security_enrollment_hint">Conferma il blocco schermo, poi segui le istruzioni nelle impostazioni di Android.</string>
+    <string name="security_fingerprint_hint">Usa l’impronta per sbloccare il telefono e approvare gli acquisti.</string>
     <string name="security_fingerprint_local">L’impronta rimane sul dispositivo.</string>
-    <string name="security_fingerprint_privacy">Chi ha un’impronta corrispondente potrebbe sbloccare il telefono. Puoi eliminare le impronte nelle impostazioni.</string>
-    <string name="security_biometric_privacy">I dati biometrici rimangono sul dispositivo. Qualcuno con tratti simili potrebbe sbloccarlo. Puoi eliminare questi dati nelle impostazioni.</string>
+    <string name="security_fingerprint_privacy">Chi ha un’impronta corrispondente potrebbe sbloccare il telefono. Puoi eliminare le impronte in qualsiasi momento nelle impostazioni.</string>
+    <string name="security_face_hint">Puoi anche usare il tuo volto per sbloccare questo telefono. Il blocco schermo resta disponibile.</string>
+    <string name="security_face_privacy">I dati del tuo volto restano su questo dispositivo. Una persona che ti somiglia potrebbe sbloccare il telefono. Puoi rimuovere i dati del volto in qualsiasi momento nelle Impostazioni.</string>
+    <string name="security_face_setup">Configura lo sblocco con il volto</string>
     <string name="security_agree">Accetto</string>
     <string name="security_no_thanks">No, grazie</string>
     <string name="security_fingerprint_added">Impronta aggiunta</string>

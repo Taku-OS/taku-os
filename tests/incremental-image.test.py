@@ -117,6 +117,9 @@ class Checkpoint(unittest.TestCase):
     def test_fingerprint_layer_can_be_added_and_reused_but_not_removed_or_changed_in_place(self):
         self.check_settings_layer('fingerprint-enrollment', 'fingerprint')
 
+    def test_face_layer_requires_cold_build_on_change_or_removal(self):
+        self.check_settings_layer('face-enrollment', 'face')
+
     def test_credential_layer_requires_cold_build_on_change_or_removal(self):
         self.check_settings_layer('credential-setup', 'credential')
 

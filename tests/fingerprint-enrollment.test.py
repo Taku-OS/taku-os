@@ -33,6 +33,37 @@ class FingerprintEnrollmentTest(unittest.TestCase):
         self.assertTrue({record['path'] for record in settings['files']}.isdisjoint(
             {*extras, *(item['path'] for item in manifest['files'])}))
 
+    def test_layer_colors_come_from_design_tokens(self):
+        # Settings and TeleService layers can't link the design system. Their colors are
+        # generated from its tokens, and no renderer may repeat a token value as a literal.
+        colors = runpy.run_path(str(ROOT / 'image/layer_colors.py'))
+        self.assertEqual(colors['stale'](), [])
+        self.assertEqual(colors['duplicates'](), [])
+        generated = colors['java']('com.android.settings.biometrics.fingerprint').decode()
+        self.assertIn('/** color.accents.brand */\n    public static final int BRAND = 0xffff5a1f;', generated)
+
+    def test_wizard_consent_defers_the_intro_only_with_the_native_handle(self):
+        _, patch, files = runpy.run_path(str(ROOT / SCRIPT))['load_contract']()
+        gate = files[JAVA + 'TakuFingerprintGate.java'].decode()
+        # The wizard's request becomes a marker only after the caller checks, as a process-local
+        # Binder. forward() never copies it, so only the introduction can read it.
+        begin = gate[gate.index('public static void begin(BiometricEnrollActivity source, Intent intro, int userId, boolean face)'):]
+        begin = begin[:begin.index('\n    }\n')]
+        self.assertLess(begin.index('checkSignatures("android", WIZARD)'), begin.index('EXTRA_CONSENT'))
+        forward = gate[gate.index('public static void forward('):]
+        self.assertNotIn('CONSENT', forward[:forward.index('\n    }\n')])
+        text = patch.decode()
+        intro = text[text.index('b/' + JAVA + 'SetupFingerprintEnrollIntroduction.java'):]
+        for rule in ('TakuFingerprintGate.consented(this, false)',
+                     'BiometricUtils.containsGatekeeperPasswordHandle(getIntent())', '!mConfirmingCredentials',
+                     'ParentalControlsUtils.parentConsentRequired(this, getModality()) == null',
+                     '!isDisabledByAdmin()', 'checkMaxEnrolled() == 0'):
+            self.assertIn(rule, intro)
+        # Settings keeps creating the token itself and still removes the handle after use.
+        self.assertNotIn('removeGatekeeperPasswordHandle', text)
+        self.assertIn('+            TakuFingerprintGate.begin(this, intent, mUserId, true /* face */);', text)
+        self.assertIn('GatekeeperCredentialNotMatchException expired', text)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

@@ -12,15 +12,16 @@ import android.widget.FrameLayout;
 
 import com.android.internal.widget.LockPatternView;
 import com.android.settings.R;
+import com.android.settings.biometrics.fingerprint.TakuLayerColors;
 import com.android.settings.password.ChooseLockPattern.ChooseLockPatternFragment.Stage;
 
 /** Setup presentation only. The framework view owns input, the fragment owns every credential. */
 final class TakuPatternUi {
     // LockPatternView overwrites paint alpha. Precompose Figma’s 92% black on the light card.
-    private static final int INK = 0xff141414;
-    private static final int DENSE_GRID_INK = 0xff25282f;
-    private static final int SELECTED = 0xfff75e26;
-    private static final int ERROR = 0xffb73815;
+    private static final int INK = TakuLayerColors.PATTERN_INK;
+    private static final int DENSE_GRID_INK = TakuLayerColors.PATTERN_DENSE_INK;
+    private static final int SELECTED = TakuLayerColors.PATTERN_SELECTED;
+    private static final int ERROR = TakuLayerColors.PATTERN_ERROR;
 
     private final TakuCredentialUi mUi;
     private final LockPatternView mGrid;
@@ -49,7 +50,7 @@ final class TakuPatternUi {
         mRetry = retry;
         ((ViewGroup) grid.getParent()).removeView(grid);
         grid.setPadding(0, 0, 0, 0);
-        grid.setBackground(ui.round(0xc2ffffff, 32));
+        grid.setBackground(ui.round(TakuLayerColors.PATTERN_GRID, 32));
         grid.setPathWidth(ui.dp(3));
         int diameter = ui.dp(size == 3 ? 12 : 11);
         grid.setDotSizes(diameter, diameter);

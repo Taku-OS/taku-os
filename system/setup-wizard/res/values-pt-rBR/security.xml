@@ -28,10 +28,12 @@
     <string name="security_fingerprint">Desbloqueio por impressão digital</string>
     <string name="security_face">Desbloqueio facial</string>
     <string name="security_biometric">Desbloqueio biométrico</string>
-    <string name="security_enrollment_hint">Confirme o bloqueio de tela e siga as instruções nas configurações do Android.</string>
+    <string name="security_fingerprint_hint">Use sua impressão digital para desbloquear o smartphone e aprovar compras.</string>
     <string name="security_fingerprint_local">Sua impressão digital fica apenas neste dispositivo.</string>
-    <string name="security_fingerprint_privacy">Alguém com uma impressão digital correspondente pode desbloquear seu smartphone. Você pode remover as impressões digitais nas configurações.</string>
-    <string name="security_biometric_privacy">Seus dados biométricos ficam apenas neste dispositivo. Alguém com características semelhantes pode desbloqueá-lo. Você pode remover esses dados nas configurações.</string>
+    <string name="security_fingerprint_privacy">Alguém com uma impressão digital correspondente pode desbloquear seu smartphone. Você pode remover as impressões digitais a qualquer momento nas configurações.</string>
+    <string name="security_face_hint">Você também pode usar seu rosto para desbloquear este smartphone. O bloqueio de tela continua disponível.</string>
+    <string name="security_face_privacy">Os dados do seu rosto ficam neste dispositivo. Alguém parecido com você pode desbloquear seu smartphone. Você pode remover os dados faciais a qualquer momento nas Configurações.</string>
+    <string name="security_face_setup">Configurar desbloqueio facial</string>
     <string name="security_agree">Concordo</string>
     <string name="security_no_thanks">Agora não</string>
     <string name="security_fingerprint_added">Impressão digital adicionada</string>

@@ -103,8 +103,9 @@ class PrivilegedPermissions(unittest.TestCase):
             'CHANGE_COMPONENT_ENABLED_STATE', 'CHANGE_CONFIGURATION', 'CHANGE_OVERLAY_PACKAGES',
             'MODIFY_DAY_NIGHT_MODE', 'SET_TIME', 'SET_TIME_ZONE', 'STATUS_BAR', 'WRITE_SECURE_SETTINGS')]
         other = ['com.stevesoltys.seedvault.RESTORE_BACKUP', 'lineageos.permission.WRITE_SECURE_SETTINGS']
+        # ACCESS_KEYGUARD_SECURE_STORAGE is signature|setup: the platform certificate grants it.
         ordinary = ['android.permission.' + key for key in (
-            'ACCESS_NETWORK_STATE', 'ACCESS_WIFI_STATE', 'BIND_EUICC_SERVICE', 'CHANGE_WIFI_STATE',
+            'ACCESS_KEYGUARD_SECURE_STORAGE', 'ACCESS_NETWORK_STATE', 'ACCESS_WIFI_STATE', 'BIND_EUICC_SERVICE', 'CHANGE_WIFI_STATE',
             'NETWORK_SETTINGS', 'READ_BASIC_PHONE_STATE', 'USE_BIOMETRIC', 'USE_FINGERPRINT', 'WRITE_SETTINGS')]
         self.assertCountEqual(requests, required + ordinary + other + ['lineageos.permission.WRITE_SETTINGS'])
         self.contents['SYSTEM_EXT/priv-app/TakuSetupWizard/TakuSetupWizard.apk'] = b'wizard-apk'

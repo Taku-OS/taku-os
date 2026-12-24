@@ -31,9 +31,9 @@ import android.widget.TextView;
 final class TakuEmergencyStyle {
     private static final String WIZARD = "org.agentos.setupwizard";
     private static final ComponentName WELCOME = new ComponentName(WIZARD, WIZARD + ".SetupWizardActivity");
-    private static final int INK = 0xff1c1c1c;
-    private static final int SECONDARY = 0xff56585c;
-    private static final int SURFACE = 0xebffffff;
+    private static final int INK = TakuLayerColors.EMERGENCY_INK;
+    private static final int SECONDARY = TakuLayerColors.EMERGENCY_SECONDARY;
+    private static final int SURFACE = TakuLayerColors.SURFACE;
 
     private static boolean fromSetup(Activity host) {
         if (!WELCOME.equals(host.getCallingActivity()) || host.getIntent().getData() != null
@@ -100,7 +100,7 @@ final class TakuEmergencyStyle {
 
     private Drawable button(int color, int radius, int inset) {
         Drawable face = new InsetDrawable(round(color, radius), dp(inset));
-        return new RippleDrawable(ColorStateList.valueOf(0x38000000), face, null);
+        return new RippleDrawable(ColorStateList.valueOf(TakuLayerColors.EMERGENCY_RIPPLE), face, null);
     }
 
     private static void label(TextView text, Typeface face, int ink, int sp) {
@@ -146,7 +146,7 @@ final class TakuEmergencyStyle {
         Drawable sky = mHost.getDrawable(R.drawable.taku_emergency_sky);
         View header = header();
         content.setForceDarkAllowed(false);
-        content.setBackground(new LayerDrawable(new Drawable[] {sky, new ColorDrawable(0x6effffff)}));
+        content.setBackground(new LayerDrawable(new Drawable[] {sky, new ColorDrawable(TakuLayerColors.MIST)}));
         WindowInsetsController controller = mHost.getWindow().getInsetsController();
         if (controller != null) {
             int light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
@@ -161,7 +161,7 @@ final class TakuEmergencyStyle {
         card.setMargins(dp(16), dp(24), dp(16), 0);
         info.setLayoutParams(card);
         normal.setBackground(button(SURFACE, 24, 0));
-        confirm.setBackground(button(0xffffe5d7, 24, 0));
+        confirm.setBackground(button(TakuLayerColors.EMERGENCY_CONFIRM, 24, 0));
         label(name, mMedium, INK, 18);
         label(hint, mRegular, SECONDARY, 14);
         label(again, mMedium, INK, 16);
@@ -177,9 +177,9 @@ final class TakuEmergencyStyle {
         digits.setTextColor(INK);
         digits.setHintTextColor(SECONDARY);
         delete.setImageTintList(new ColorStateList(new int[][] {
-                {-android.R.attr.state_enabled}, {}}, new int[] {0x66000000, INK}));
-        call.setBackgroundTintList(ColorStateList.valueOf(0xff10754d));
-        call.setImageTintList(ColorStateList.valueOf(Color.WHITE));
+                {-android.R.attr.state_enabled}, {}}, new int[] {TakuLayerColors.EMERGENCY_DISABLED, INK}));
+        call.setBackgroundTintList(ColorStateList.valueOf(TakuLayerColors.EMERGENCY_CALL));
+        call.setImageTintList(ColorStateList.valueOf(TakuLayerColors.ON_ACTION_PRIMARY));
 
         // Same 100 x 72 dp caps and 12 dp gutters as the setup PIN pad at full size.
         int side = Math.max(dp(18), (grid.getWidth() - dp(336)) / 2);

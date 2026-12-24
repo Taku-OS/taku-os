@@ -16,11 +16,12 @@ import android.widget.FrameLayout;
 import android.widget.TextView;
 
 import com.android.settings.R;
+import com.android.settings.biometrics.fingerprint.TakuLayerColors;
 
 /** A keypad for the existing Settings editor. Only the number of filled dots is kept here. */
 final class TakuPinPad extends FrameLayout {
     static final PathInterpolator EASE = new PathInterpolator(.2f, .78f, .15f, 1f);
-    private static final int INK = 0xeb000000;
+    private static final int INK = TakuLayerColors.LABEL_PRIMARY;
     private final TakuCredentialUi mUi;
     private final EditText mEntry;
     private final View mRules;
@@ -44,7 +45,7 @@ final class TakuPinPad extends FrameLayout {
         addView(rules);
         for (int digit = 0; digit <= 9; ++digit) {
             TextView key = ui.text(Integer.toString(digit), 24, INK, Gravity.CENTER);
-            key.setBackground(ui.round(0xebffffff, 36));
+            key.setBackground(ui.round(TakuLayerColors.SURFACE, 36));
             addKey(digit == 0 ? 10 : digit - 1, key, KeyEvent.KEYCODE_0 + digit);
         }
         DeleteKey delete = new DeleteKey();

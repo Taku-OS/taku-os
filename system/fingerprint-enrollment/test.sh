@@ -15,6 +15,8 @@ from xml.etree import ElementTree
 root = Path('../..')
 res = Path(sys.argv[1])
 shutil.copytree('settings/res', res, dirs_exist_ok=True)
+# The face layer reuses this layer's fonts, sky, colors and gate.
+shutil.copytree(root / 'system/face-enrollment/settings/res', res, dirs_exist_ok=True)
 assets = runpy.run_path(str(root / 'image/apply-fingerprint-enrollment.py'))['ASSETS']
 for dst, src in assets.items():
     path = res.parent / dst
@@ -44,11 +46,13 @@ XML
 # The caller gate imports private framework APIs. Only type-check the renderer on public SDKs.
 cat >"$work/TakuFingerprintGate.java" <<'JAVA'
 package com.android.settings.biometrics.fingerprint;
-final class TakuFingerprintGate {
-    static boolean enabled(android.app.Activity host) { throw new AssertionError(); }
+public final class TakuFingerprintGate {
+    public static boolean enabled(android.app.Activity host) { throw new AssertionError(); }
 }
 JAVA
 "$JDK/bin/javac" --release 17 -proc:none -classpath "$ANDROID_JAR" -d "$work/classes" \
     "$work/gen/com/android/settings/R.java" "$work/TakuFingerprintGate.java" \
-    "$src"/TakuFingerprint{Progress,Art,Prompt,Ui}.java tests/TakuFingerprintProgressTest.java
+    "$src"/TakuFingerprint{Progress,Art,Prompt,Ui}.java "$src"/TakuLayerColors.java \
+    ../face-enrollment/settings/src/com/android/settings/biometrics/face/TakuFaceUi.java \
+    tests/TakuFingerprintProgressTest.java
 "$JDK/bin/java" -ea -cp "$work/classes" com.android.settings.biometrics.fingerprint.TakuFingerprintProgressTest

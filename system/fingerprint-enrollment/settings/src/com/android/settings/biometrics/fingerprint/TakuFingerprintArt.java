@@ -28,11 +28,11 @@ import java.util.ArrayList;
 final class TakuFingerprintArt extends View {
     enum Mode { REAR, SIDE, DISPLAY, SCAN, ADDED }
 
-    static final int INK = 0xff1b1b1b;
+    static final int INK = TakuLayerColors.SOLID;
     static final PathInterpolator EASE = new PathInterpolator(.2f, .78f, .15f, 1);
     static final PathInterpolator OUT = new PathInterpolator(0, 0, .58f, 1);
     private static final PathInterpolator IN_OUT = new PathInterpolator(.42f, 0, .58f, 1);
-    private static final int ORANGE = 0xffff5a1f;
+    private static final int ORANGE = TakuLayerColors.BRAND;
     private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF mCircle = new RectF(-96, -96, 96, 96);
     private final PointF[] mDots;
@@ -182,7 +182,7 @@ final class TakuFingerprintArt extends View {
         }
         mPaint.setStyle(Paint.Style.STROKE);
         mPaint.setStrokeWidth(4);
-        mPaint.setColor(0x1c000000);
+        mPaint.setColor(TakuLayerColors.RING_TRACK);
         canvas.drawOval(mCircle, mPaint);
         if (mFraction > 0) {
             mPaint.setColor(ORANGE);
@@ -223,24 +223,24 @@ final class TakuFingerprintArt extends View {
 
     private void drawPhone(Canvas canvas) {
         mPaint.setStyle(Paint.Style.FILL);
-        mPaint.setColor(0xff303338);
+        mPaint.setColor(TakuLayerColors.PHONE_BODY);
         canvas.drawRoundRect(-94, -182, 94, 182, 30, 30, mPaint);
-        mPaint.setColor(0xffedf1f7);
+        mPaint.setColor(TakuLayerColors.PHONE_SCREEN);
         canvas.drawRoundRect(-91, -179, 91, 179, 27, 27, mPaint);
         if (mMode == Mode.REAR) {
-            mPaint.setColor(0xff25272d);
+            mPaint.setColor(TakuLayerColors.PHONE_MODULE);
             canvas.drawRoundRect(-76, -160, -30, -78, 23, 23, mPaint);
             for (int y = -137; y <= -101; y += 36) {
-                mPaint.setColor(0xff555a62);
+                mPaint.setColor(TakuLayerColors.PHONE_LENS_RIM);
                 canvas.drawCircle(-53, y, 16, mPaint);
-                mPaint.setColor(0xff13161d);
+                mPaint.setColor(TakuLayerColors.PHONE_LENS);
                 canvas.drawCircle(-53, y, 12, mPaint);
             }
             canvas.translate(0, -20);
         } else {
             canvas.translate(mMode == Mode.SIDE ? 92 : 0, mMode == Mode.SIDE ? -36 : 76);
         }
-        mPaint.setColor(0x29ff5a1f);
+        mPaint.setColor(TakuLayerColors.BRAND_A16);
         canvas.drawCircle(0, 0, 42, mPaint);
         canvas.drawCircle(0, 0, 32, mPaint);
         mPaint.setColor(ORANGE);

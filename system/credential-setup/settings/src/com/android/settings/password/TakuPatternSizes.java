@@ -19,6 +19,7 @@ import android.widget.TextView;
 import androidx.preference.Preference;
 
 import com.android.settings.R;
+import com.android.settings.biometrics.fingerprint.TakuLayerColors;
 
 import java.util.function.IntFunction;
 
@@ -62,8 +63,8 @@ final class TakuPatternSizes {
 
     private static View tile(Activity host, TakuCredentialUi ui, int n, Preference preference) {
         FrameLayout tile = new FrameLayout(host);
-        tile.setBackground(new RippleDrawable(ColorStateList.valueOf(0x18000000),
-                ui.round(0xfffafafb, 28), null));
+        tile.setBackground(new RippleDrawable(ColorStateList.valueOf(TakuLayerColors.TILE_RIPPLE),
+                ui.round(TakuLayerColors.TILE, 28), null));
         tile.setFocusable(true);
         tile.setOnClickListener(v -> {
             if (!v.isAttachedToWindow() || host.isFinishing() || host.isDestroyed()) return;
@@ -76,7 +77,7 @@ final class TakuPatternSizes {
         View dots = new View(ui.getContext()) {
             final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
             @Override protected void onDraw(Canvas canvas) {
-                paint.setColor(0xff25282f);
+                paint.setColor(TakuLayerColors.PATTERN_DENSE_INK);
                 for (int y = 0; y < n; y++) {
                     for (int x = 0; x < n; x++) {
                         canvas.drawCircle((x + .5f) * getWidth() / n, (y + .5f) * getHeight() / n,
@@ -89,7 +90,7 @@ final class TakuPatternSizes {
                 Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         grid.topMargin = ui.dp(23);
         tile.addView(dots, grid);
-        TextView label = ui.text(n + " × " + n, 18, 0xeb000000, Gravity.CENTER);
+        TextView label = ui.text(n + " × " + n, 18, TakuLayerColors.LABEL_PRIMARY, Gravity.CENTER);
         label.setLetterSpacing(0f);
         FrameLayout.LayoutParams caption = new FrameLayout.LayoutParams(-1,
                 Math.max(ui.dp(25), label.getLineHeight()));

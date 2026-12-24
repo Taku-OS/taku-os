@@ -41,11 +41,11 @@
     "res/values/taku_password.xml": "f2e6cf25434eeb99b693d3f50c3e68b4be5755397187347b71e2aef42e8e72da",
     "res/values/taku_pattern.xml": "1d6843f1ff3f374ad77fe6b9e7c0631ef5ab550d6d07024dd2ee47174fca625b",
     "src/com/android/settings/password/TakuCredentialGate.java": "1d8e5f74281b56db0e895c866d930afe42447edaad2586f22329d2d4cfc1569d",
-    "src/com/android/settings/password/TakuCredentialUi.java": "a230558234717cae51cf1dc54aefb8b8c2889a59ed20934b44deb39523e1f4a9",
-    "src/com/android/settings/password/TakuPasswordUi.java": "78f89aed0326b5bae5429abe8fc43351263dccce2d622da95ec4d9b54f61b4ca",
-    "src/com/android/settings/password/TakuPatternSizes.java": "2b6da70827abecf43431d912a057da5ad95e791ddb993e2abe38119a4fa9ed30",
-    "src/com/android/settings/password/TakuPatternUi.java": "492e05e15e796eb04c09bcdd74dde3a1fca6854349b59133f2dd4f2cc6fc12a3",
-    "src/com/android/settings/password/TakuPinDialog.java": "4a709909ea209b429afab021d21e94be5429bcf491510c4251caf5536e561faf",
-    "src/com/android/settings/password/TakuPinPad.java": "0764637b3c67eafdc54d9c9dee336a92977807e6c94e7c5686cb4482a43a077c"
+    "src/com/android/settings/password/TakuCredentialUi.java": "ac26b7f5ec7cb7325c2488faa77798afef32bdb354881c313f5a220d8088071f",
+    "src/com/android/settings/password/TakuPasswordUi.java": "fe8c7c0186a26c3f1ef026d1619c96ad9cbf54b291e13e63315ec60de7f7faa3",
+    "src/com/android/settings/password/TakuPatternSizes.java": "401599b0e857daa583ffcdfa640d34dce59b58bad54c9bd6b0cf20475cd14dd7",
+    "src/com/android/settings/password/TakuPatternUi.java": "b1a982c1dded88721397524ba808193d7c705249a751c2dc11d3713c608e852f",
+    "src/com/android/settings/password/TakuPinDialog.java": "48f442fced5cda90db9b8435a0a906869ef0cc83bda4d8064954274bb6da8d72",
+    "src/com/android/settings/password/TakuPinPad.java": "30875efeb8140fd663ef3bf4b802f071e2e65477c5fcb97f614cc4483e0c8ac8"
   }
 }

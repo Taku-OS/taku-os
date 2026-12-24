@@ -1,0 +1,18 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="taku_face_intro_title">Sblocco con il volto</string>
+    <string name="taku_face_intro_body">Puoi anche usare il tuo volto per sbloccare questo telefono. Il blocco schermo resta disponibile.</string>
+    <string name="taku_face_privacy">I dati del tuo volto restano su questo dispositivo. Una persona che ti somiglia potrebbe sbloccare il telefono. Puoi rimuovere i dati del volto in qualsiasi momento nelle Impostazioni.</string>
+    <string name="taku_face_setup">Configura lo sblocco con il volto</string>
+    <string name="taku_face_no_thanks">No, grazie</string>
+    <string name="taku_face_capture_title">Guarda la fotocamera</string>
+    <string name="taku_face_capture_body">Tieni il volto all’interno del cerchio e resta fermo.</string>
+    <string name="taku_face_cancel">Annulla</string>
+    <string name="taku_face_added_title">Volto aggiunto</string>
+    <string name="taku_face_added_body">Lo sblocco con il volto è pronto. Puoi modificare le opzioni di sblocco nelle Impostazioni.</string>
+    <string name="taku_face_continue">Continua</string>
+    <string name="taku_face_retry_title">Volto non rilevato</string>
+    <string name="taku_face_retry_body">Spostati in un luogo più illuminato e guarda dritto verso la fotocamera.</string>
+    <string name="taku_face_retry">Riprova</string>
+    <string name="taku_face_later">Più tardi</string>
+</resources>

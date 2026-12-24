@@ -95,6 +95,8 @@ class SetupWizardActivity : Activity() {
         ui?.dispose()
         ui = null
         result = null
+        // A recreated Activity keeps an unused credential handle for 11. Leaving setup revokes it.
+        if (!isChangingConfigurations) releaseCredentialHandle(this)
         super.onDestroy()
     }
 
@@ -374,6 +376,8 @@ class SetupWizardActivity : Activity() {
     @Deprecated("Activity result for a platform activity")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (requestCode != REQUEST) return
+        // Keep only the handle this wizard asked for and revoke any other, even without a callback.
+        receiveCredentialHandle(this, data)
         val callback = result
         result = null
         callback?.invoke(resultCode)

@@ -16,6 +16,7 @@
     "res/font/taku_emergency_medium.ttf": "bb9e176e81d3e1e38c0de464f523c4c42aae15b48b5437437ffd514bb0b03ea4",
     "res/font/taku_emergency_regular.ttf": "0a4cb26adfce0ba2d7a9fb9f1458f03bddef3e4dc915e7c5b7982a9c879cb095",
     "res/font/taku_emergency_space.ttf": "3da1d59fcfe5b66b0c6b41c437c564b6cdd110abdff5471e85e487aee336975a",
-    "src/com/android/phone/TakuEmergencyStyle.java": "2b7dd6e81f9abfda8de6fe41b5f69cbb8b82325ffdbacd634979f5fe09c8374f"
+    "src/com/android/phone/TakuEmergencyStyle.java": "f7d7fad3a12071dba212e3a9229ed758d5ffe5c20ddb80f04814449f357e68e2",
+    "src/com/android/phone/TakuLayerColors.java": "96532e84b5d9516733929bc98e4f0a814ae98e60f2a5956802e20e7baf35b132"
   }
 }

@@ -1,0 +1,303 @@
+diff --git a/src/com/android/settings/biometrics/face/FaceEnrollEducation.java b/src/com/android/settings/biometrics/face/FaceEnrollEducation.java
+--- a/src/com/android/settings/biometrics/face/FaceEnrollEducation.java
++++ b/src/com/android/settings/biometrics/face/FaceEnrollEducation.java
+@@ -55,6 +55,7 @@
+ import com.android.settings.biometrics.BiometricEnrollBase;
+ import com.android.settings.biometrics.BiometricUtils;
+ import com.android.settings.biometrics.BiometricsOnboardingProto;
++import com.android.settings.biometrics.fingerprint.TakuFingerprintGate;
+ import com.android.settings.biometrics.metrics.BiometricsLogger;
+ import com.android.settings.password.ChooseLockSettingsHelper;
+ import com.android.settings.password.SetupSkipDialog;
+@@ -92,6 +93,7 @@
+     protected Intent mExtraInfoIntent;
+ 
+     private boolean mIsUsingExpressiveStyle;
++    @Nullable private TakuFaceUi mTakuUi;
+ 
+     private final CompoundButton.OnCheckedChangeListener mSwitchDiversityListener =
+             new CompoundButton.OnCheckedChangeListener() {
+@@ -258,6 +260,15 @@
+         if (mAccessibilityEnabled) {
+             accessibilityButton.callOnClick();
+         }
++        // D.8 already covered positioning. Without TalkBack the setup flow goes straight to D.9.
++        // Accessibility users keep this page, its accessibility option and the stock layouts.
++        if (!mAccessibilityEnabled && getPostureGuidanceIntent() == null) {
++            mTakuUi = TakuFaceUi.attach(this);
++        }
++        if (mTakuUi != null) {
++            mTakuUi.cover();
++            if (savedInstanceState == null) onNextButtonClick(null);
++        }
+     }
+ 
+     private void configureA11yDelegate(boolean isAnimating) {
+@@ -370,6 +381,9 @@
+             intent.setClass(this, FaceEnrollEnrolling.class);
+         }
+         WizardManagerHelper.copyWizardManagerExtras(getIntent(), intent);
++        if (getPackageName().equals(intent.getComponent().getPackageName())) {
++            TakuFingerprintGate.forward(this, intent);
++        }
+         if (mResultIntent != null) {
+             intent.putExtras(mResultIntent);
+         }
+@@ -498,6 +512,18 @@
+             }
+             return;
+         }
++        if (mTakuUi != null && requestCode == BIOMETRIC_FIND_SENSOR_REQUEST
++                && resultCode == RESULT_CANCELED) {
++            mNextLaunched = false;
++            if (data != null && data.getBooleanExtra(TakuFaceUi.RETRY, false) && !isFinishing()) {
++                // D.11 Try again: a new native capture session with the same token.
++                onNextButtonClick(null);
++            } else {
++                setResult(RESULT_CANCELED, data);
++                finish();
++            }
++            return;
++        }
+         mResultIntent = data;
+         boolean hasEnrolledFace = false;
+         if (data != null) {
+@@ -517,6 +543,11 @@
+         }
+         mNextLaunched = false;
+         super.onActivityResult(requestCode, resultCode, data);
++        if (mTakuUi != null && requestCode == BIOMETRIC_FIND_SENSOR_REQUEST && !isFinishing()) {
++            // The covered page has nothing to show. Pass any other result on.
++            setResult(resultCode, data);
++            finish();
++        }
+     }
+ 
+     @Override
+diff --git a/src/com/android/settings/biometrics/face/FaceEnrollEnrolling.java b/src/com/android/settings/biometrics/face/FaceEnrollEnrolling.java
+--- a/src/com/android/settings/biometrics/face/FaceEnrollEnrolling.java
++++ b/src/com/android/settings/biometrics/face/FaceEnrollEnrolling.java
+@@ -39,6 +39,7 @@
+ import com.android.settings.biometrics.BiometricUtils;
+ import com.android.settings.biometrics.BiometricsEnrollEnrolling;
+ import com.android.settings.biometrics.BiometricsSplitScreenDialog;
++import com.android.settings.biometrics.fingerprint.TakuFingerprintGate;
+ import com.android.settings.slices.CustomSliceRegistry;
+ 
+ import com.google.android.setupcompat.template.FooterBarMixin;
+@@ -59,6 +60,7 @@
+     private boolean mCompletionStarted;
+     private boolean mPromptVisible;
+     private final Handler mPromptHandler = new Handler();
++    private TakuFaceUi mTakuUi;
+ 
+     private ArrayList<Integer> mDisabledFeatures = new ArrayList<>();
+     private ParticleCollection.Listener mListener = new ParticleCollection.Listener() {
+@@ -124,11 +126,15 @@
+             mDisabledFeatures.add(FEATURE_REQUIRE_ATTENTION);
+         }
+ 
++        mTakuUi = TakuFaceUi.attach(this);
++        if (mTakuUi != null) mTakuUi.capture(v -> onBackPressed());
++
+         startEnrollment();
+     }
+ 
+     @Override
+     protected void onStop() {
++        if (mTakuUi != null) mTakuUi.stop();
+         if (!isChangingConfigurations()) {
+             if (!WizardManagerHelper.isAnySetupWizard(getIntent())
+                     && !BiometricUtils.isAnyMultiBiometricFlow(this)) {
+@@ -180,7 +186,12 @@
+ 
+     @Override
+     protected Intent getFinishIntent() {
+-        return new Intent(this, FaceEnrollFinish.class);
++        final Intent intent = new Intent(this, FaceEnrollFinish.class);
++        if (mTakuUi != null) {
++            WizardManagerHelper.copyWizardManagerExtras(getIntent(), intent);
++            TakuFingerprintGate.forward(this, intent);
++        }
++        return intent;
+     }
+ 
+     @Override
+@@ -207,7 +218,11 @@
+     @Override
+     public void onEnrollmentHelp(int helpMsgId, CharSequence helpString) {
+         if (!TextUtils.isEmpty(helpString)) {
+-            showError(helpString);
++            if (mTakuUi != null) {
++                mTakuUi.help(helpString);
++            } else {
++                showError(helpString);
++            }
+         }
+         mPreviewFragment.onEnrollmentHelp(helpMsgId, helpString);
+     }
+@@ -224,7 +239,19 @@
+                 break;
+         }
+         mPreviewFragment.onEnrollmentError(errMsgId, errString);
+-        showErrorDialog(getText(msgId), errMsgId);
++        if (mTakuUi != null) {
++            // D.11. The framework ended this session. Retry opens a new one, later skips.
++            if (!isFinishing()) mTakuUi.notDetected(v -> retryTaku(), this::onSkipButtonClick);
++        } else {
++            showErrorDialog(getText(msgId), errMsgId);
++        }
++    }
++
++    private void retryTaku() {
++        if (isFinishing()) return;
++        cancelEnrollment();
++        setResult(RESULT_CANCELED, new Intent().putExtra(TakuFaceUi.RETRY, true));
++        finish();
+     }
+ 
+     @Override
+@@ -233,6 +260,7 @@
+             Log.v(TAG, "Steps: " + steps + " Remaining: " + remaining);
+         }
+         mPreviewFragment.onEnrollmentProgressChange(steps, remaining);
++        if (mTakuUi != null) mTakuUi.progress(steps, remaining);
+ 
+         // TODO: Have this match any animations that UX comes up with
+         if (remaining == 0 && !mCompletionStarted) {
+diff --git a/src/com/android/settings/biometrics/face/FaceEnrollFinish.java b/src/com/android/settings/biometrics/face/FaceEnrollFinish.java
+--- a/src/com/android/settings/biometrics/face/FaceEnrollFinish.java
++++ b/src/com/android/settings/biometrics/face/FaceEnrollFinish.java
+@@ -46,6 +46,8 @@
+                         .setTheme(com.google.android.setupdesign.R.style.SudGlifButton_Primary)
+                         .build()
+         );
++        final TakuFaceUi taku = TakuFaceUi.attach(this);
++        if (taku != null) taku.added(this::onNextButtonClick);
+     }
+ 
+     @Override
+diff --git a/src/com/android/settings/biometrics/face/FaceEnrollIntroduction.java b/src/com/android/settings/biometrics/face/FaceEnrollIntroduction.java
+--- a/src/com/android/settings/biometrics/face/FaceEnrollIntroduction.java
++++ b/src/com/android/settings/biometrics/face/FaceEnrollIntroduction.java
+@@ -57,6 +57,8 @@
+ import com.android.settings.biometrics.BiometricEnrollIntroduction;
+ import com.android.settings.biometrics.BiometricUtils;
+ import com.android.settings.biometrics.MultiBiometricEnrollHelper;
++import com.android.settings.biometrics.ParentalControlsUtils;
++import com.android.settings.biometrics.fingerprint.TakuFingerprintGate;
+ import com.android.settings.flags.Flags;
+ import com.android.settings.password.ChooseLockSettingsHelper;
+ import com.android.settings.password.SetupSkipDialog;
+@@ -86,6 +88,10 @@
+     private boolean mIsFaceStrong;
+     private final Handler mHandler = new Handler(Looper.getMainLooper());
+     @Nullable private Runnable mTimeoutRunnable;
++    private static final String KEY_TAKU_ADVANCED = "taku_advanced";
++    @Nullable private TakuFaceUi mTakuUi;
++    private boolean mTakuConsented;
++    private boolean mTakuAdvanced;
+ 
+     @Override
+     protected void onCancelButtonClick(View view) {
+@@ -201,6 +207,21 @@
+                             onFaceStrengthChanged();
+                         }
+                     });
++        }
++
++        if (takuEligible()) mTakuUi = TakuFaceUi.attach(this);
++        if (mTakuUi != null) {
++            // With the wizard's D.8 consent this screen is only a cover until the token exists.
++            // Otherwise D.8 is the consent screen here, after fingerprint in a two-sensor flow.
++            mTakuConsented = TakuFingerprintGate.consented(this, true);
++            mTakuAdvanced = savedInstanceState != null
++                    && savedInstanceState.getBoolean(KEY_TAKU_ADVANCED);
++            if (mTakuConsented) {
++                mTakuUi.cover();
++            } else {
++                mTakuUi.intro(this::onNextButtonClick, this::onSkipButtonClick);
++            }
++            takuTokenReady();
+         }
+ 
+         // This path is an entry point for SetNewPasswordController, e.g.
+@@ -234,6 +255,7 @@
+                         mSensorId = sensorId;
+                         mChallenge = challenge;
+                         mFooterBarMixin.getPrimaryButton().setEnabled(true);
++                        takuTokenReady();
+                     } catch (GatekeeperCredentialNotMatchException e) {
+                         // Let BiometricEnrollBase#onCreate() to trigger confirmLock()
+                         getIntent().removeExtra(ChooseLockSettingsHelper.EXTRA_KEY_GK_PW_HANDLE);
+@@ -250,6 +272,35 @@
+         final boolean cameraPrivacyEnabled = helper
+                 .isSensorBlocked(SensorPrivacyManagerHelper.SENSOR_CAMERA);
+         Log.v(TAG, "cameraPrivacyEnabled : " + cameraPrivacyEnabled);
++    }
++
++    // Any condition that needs the stock introduction keeps it: confirm lock (no handle),
++    // parental consent, an admin policy, the enrollment cap, posture guidance or split screen.
++    private boolean takuEligible() {
++        return !isFinishing() && !mConfirmingCredentials
++                && (mToken != null || BiometricUtils.containsGatekeeperPasswordHandle(getIntent()))
++                && !getIntent().getBooleanExtra(
++                        BiometricEnrollActivity.EXTRA_REQUIRE_PARENTAL_CONSENT, false)
++                && ParentalControlsUtils.parentConsentRequired(this, getModality()) == null
++                && !isDisabledByAdmin() && checkMaxEnrolled() == 0
++                && !shouldShowSplitScreenDialog() && getPostureGuidanceIntent() == null;
++    }
++
++    // The native Next path, exactly once per consent, after Settings has its own token.
++    private void takuTokenReady() {
++        if (mTakuUi == null) return;
++        if (!mTakuConsented) {
++            mTakuUi.enableContinue(mToken != null);
++        } else if (mToken != null && !mTakuAdvanced && !isFinishing()) {
++            mTakuAdvanced = true;
++            onNextButtonClick(null);
++        }
++    }
++
++    @Override
++    protected void onSaveInstanceState(Bundle outState) {
++        super.onSaveInstanceState(outState);
++        outState.putBoolean(KEY_TAKU_ADVANCED, mTakuAdvanced);
+     }
+ 
+     private void launchFaceSettingsActivity() {
+@@ -363,6 +414,14 @@
+             return;
+         }
+ 
++        if (mTakuConsented && requestCode == BIOMETRIC_FIND_SENSOR_REQUEST
++                && resultCode == RESULT_CANCELED) {
++            // Never leave the covered introduction on screen. Return to the wizard's D.8.
++            setResult(RESULT_CANCELED, data);
++            finish();
++            return;
++        }
++
+         // If user has skipped or finished enrolling, don't restart enrollment.
+         final boolean isEnrollRequest = requestCode == BIOMETRIC_FIND_SENSOR_REQUEST
+                 || requestCode == ENROLL_NEXT_BIOMETRIC_REQUEST;
+@@ -385,6 +444,11 @@
+             data = setSkipPendingEnroll(data);
+         }
+         super.onActivityResult(requestCode, resultCode, data);
++        if (mTakuConsented && requestCode == BIOMETRIC_FIND_SENSOR_REQUEST && !isFinishing()
++                && !isResultSkipOrFinished) {
++            setResult(resultCode, data);
++            finish();
++        }
+     }
+ 
+     protected boolean generateChallengeOnCreate() {
+@@ -535,6 +599,7 @@
+     protected Intent getEnrollingIntent() {
+         Intent intent = new Intent(this, FaceEnrollEducation.class);
+         WizardManagerHelper.copyWizardManagerExtras(getIntent(), intent);
++        TakuFingerprintGate.forward(this, intent);
+         intent.putExtra(BiometricUtils.EXTRA_ENROLL_REASON,
+                 getIntent().getIntExtra(BiometricUtils.EXTRA_ENROLL_REASON, -1));
+ 

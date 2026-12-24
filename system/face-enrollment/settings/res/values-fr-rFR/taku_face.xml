@@ -1,0 +1,18 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="taku_face_intro_title">Déverrouillage par reconnaissance faciale</string>
+    <string name="taku_face_intro_body">Vous pouvez aussi déverrouiller ce téléphone avec votre visage. Votre verrouillage de l’écran reste disponible.</string>
+    <string name="taku_face_privacy">Les données de votre visage restent sur cet appareil. Une personne qui vous ressemble pourrait déverrouiller votre téléphone. Vous pouvez supprimer ces données à tout moment dans les paramètres.</string>
+    <string name="taku_face_setup">Configurer le déverrouillage</string>
+    <string name="taku_face_no_thanks">Non merci</string>
+    <string name="taku_face_capture_title">Regardez la caméra</string>
+    <string name="taku_face_capture_body">Gardez votre visage dans le cercle sans bouger.</string>
+    <string name="taku_face_cancel">Annuler</string>
+    <string name="taku_face_added_title">Visage ajouté</string>
+    <string name="taku_face_added_body">Le déverrouillage par reconnaissance faciale est prêt. Vous pouvez modifier vos options de déverrouillage dans les paramètres.</string>
+    <string name="taku_face_continue">Continuer</string>
+    <string name="taku_face_retry_title">Visage non détecté</string>
+    <string name="taku_face_retry_body">Placez-vous dans un endroit plus éclairé et regardez la caméra de face.</string>
+    <string name="taku_face_retry">Réessayer</string>
+    <string name="taku_face_later">Plus tard</string>
+</resources>

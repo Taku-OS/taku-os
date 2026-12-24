@@ -19,6 +19,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import com.android.settings.R;
+import com.android.settings.biometrics.fingerprint.TakuLayerColors;
 
 /**
  * Presentation only. The editor, both credentials, policy, validation and persistence stay in
@@ -71,7 +72,7 @@ final class TakuPasswordUi {
         entry.setFilterTouchesWhenObscured(true);
 
         ScrollView policy = new ScrollView(host);
-        mRules = ui.text("", 14, 0xcc000000, alpha ? Gravity.START : Gravity.CENTER_HORIZONTAL);
+        mRules = ui.text("", 14, TakuLayerColors.LABEL_SECONDARY, alpha ? Gravity.START : Gravity.CENTER_HORIZONTAL);
         mRules.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         policy.addView(mRules, new FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
         policy.setPadding(ui.dp(32), 0, ui.dp(32), 0);
@@ -89,7 +90,7 @@ final class TakuPasswordUi {
 
     private void addPasswordRows() {
         LinearLayout card = new LinearLayout(mHost);
-        card.setBackground(mUi.round(0xebffffff, 24));
+        card.setBackground(mUi.round(TakuLayerColors.SURFACE, 24));
         card.setPadding(mUi.dp(12), 0, mUi.dp(12), 0);
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(MATCH_PARENT, mUi.dp(113));
         lp.setMargins(mUi.dp(16), 0, mUi.dp(16), 0);
@@ -98,7 +99,7 @@ final class TakuPasswordUi {
         labels.setOrientation(LinearLayout.VERTICAL);
         card.addView(labels, new LinearLayout.LayoutParams(0, MATCH_PARENT, 1f));
         for (int title : new int[] { R.string.taku_password_first, R.string.taku_password_second }) {
-            TextView label = mUi.text(mHost.getText(title), 16, 0xeb000000,
+            TextView label = mUi.text(mHost.getText(title), 16, TakuLayerColors.LABEL_PRIMARY,
                     Gravity.START | Gravity.CENTER_VERTICAL);
             boolean first = title == R.string.taku_password_first;
             label.setFilterTouchesWhenObscured(true);
@@ -109,7 +110,7 @@ final class TakuPasswordUi {
         FrameLayout values = new FrameLayout(mHost);
         card.addView(values, new LinearLayout.LayoutParams(0, MATCH_PARENT, 1f));
         int gravity = Gravity.END | Gravity.CENTER_VERTICAL;
-        mInactive = mUi.text("", 16, 0xcc000000, gravity);
+        mInactive = mUi.text("", 16, TakuLayerColors.LABEL_SECONDARY, gravity);
         mInactive.setFilterTouchesWhenObscured(true);
         mInactive.setOnClickListener(v -> focusRow(mConfirm));
         values.addView(mInactive, MATCH_PARENT, mUi.dp(56));
@@ -118,8 +119,8 @@ final class TakuPasswordUi {
         mEntry.setPadding(0, 0, 0, 0);
         mEntry.setTypeface(mInactive.getTypeface());
         mEntry.setTextSize(16);
-        mEntry.setTextColor(0xcc000000);
-        mEntry.setHintTextColor(0xcc000000);
+        mEntry.setTextColor(TakuLayerColors.LABEL_SECONDARY);
+        mEntry.setHintTextColor(TakuLayerColors.LABEL_SECONDARY);
         mEntry.setTransformationMethod(new PasswordTransformationMethod() {
             // Never temporarily reveal the last typed character in the wizard.
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
@@ -127,7 +128,7 @@ final class TakuPasswordUi {
         values.addView(mEntry, MATCH_PARENT, mUi.dp(56));
 
         View divider = new View(mHost);
-        divider.setBackgroundColor(0x14000000);
+        divider.setBackgroundColor(TakuLayerColors.SEPARATOR);
         FrameLayout.LayoutParams border = new FrameLayout.LayoutParams(MATCH_PARENT, mUi.dp(1));
         border.setMargins(mUi.dp(28), mUi.dp(56), mUi.dp(28), 0);
         mUi.body.addView(divider, border);
@@ -185,7 +186,7 @@ final class TakuPasswordUi {
         mUi.back(confirm ? v -> {
             if (mActive && !mSaving) mRestart.run();
         } : null);
-        mRules.setTextColor(wrong ? 0xffa13215 : 0xcc000000);
+        mRules.setTextColor(wrong ? TakuLayerColors.PASSWORD_ERROR : TakuLayerColors.LABEL_SECONDARY);
         mRules.setTypeface(mHost.getResources().getFont(wrong ? R.font.taku_fp_medium
                 : R.font.taku_fp_regular));
         mRules.setText(wrong && !pin ? mHost.getText(R.string.taku_password_password_mismatch)

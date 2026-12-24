@@ -1,0 +1,38 @@
+{
+  "schema": "taku.face-enrollment/1",
+  "repository": "packages/apps/Settings",
+  "revision": "3e01adbaf64049d4a67ee492739eed8257da0565",
+  "patchSha256": "e2ce313fc03588941005747313606f636cd45b7752b6786aea9b4101b2876be0",
+  "files": [
+    {
+      "path": "src/com/android/settings/biometrics/face/FaceEnrollEducation.java",
+      "beforeSha256": "1d0cd0475f373ffc7f9ed3fd905e5b17e757769f4cab7bafcdb01cd4708d1814",
+      "afterSha256": "bb6bc0be1394f79a8e715269d1e413808305e2a80f9823ab81a4245da6120e7c"
+    },
+    {
+      "path": "src/com/android/settings/biometrics/face/FaceEnrollEnrolling.java",
+      "beforeSha256": "2cdc4e7393f280e104c9d27046d41a6181609efbd94fe1c42b12defdeaf321d3",
+      "afterSha256": "0f9e07cc64f1fc5424cdd39e3ef4f0664a042e017e9a7798f8af4fb9f2ffff83"
+    },
+    {
+      "path": "src/com/android/settings/biometrics/face/FaceEnrollFinish.java",
+      "beforeSha256": "3156bbe2ea193938e59ef0815af2a04ad7d481a30f071c71327fe6db6b24a277",
+      "afterSha256": "59e25c13dd3b5d51fe9a3b36ffb1cce37f324b9d8f47952b8d97a048a03bebf0"
+    },
+    {
+      "path": "src/com/android/settings/biometrics/face/FaceEnrollIntroduction.java",
+      "beforeSha256": "5439c263cfce08a1570733d4e897003593c7819a4dd81aca9ce542a28107ed98",
+      "afterSha256": "71cb16ba641c60ca48d7c2c3dbcd207f8bad67f76699aef0d167a8690bd59779"
+    }
+  ],
+  "additions": {
+    "res/values-de-rDE/taku_face.xml": "0ea71b04f47186c3ffed07132ff388f689240109f676d258bb1fbc8cb43360b6",
+    "res/values-es-rUS/taku_face.xml": "5d5ad17154f234547896f0721e853a88111f50006a7b66924e2bf56bfde0106f",
+    "res/values-fr-rFR/taku_face.xml": "f8636c8bce73a27757cc608483cfc9535f8e3ac3aba18427369c09450ce788a2",
+    "res/values-it-rIT/taku_face.xml": "713a4a0eeec74aa522db42850c2ec0a0ed32625b0f8c7bbe3fb875d3951a2bef",
+    "res/values-pt-rBR/taku_face.xml": "56020415987e3c9f2206f597f9aae7c5ae981942fe5cf23635a17864ddea3d2a",
+    "res/values-zh-rCN/taku_face.xml": "4d45ebdcb79dad2a6d21b84de5580fc000d182e11ed399364d0982c1ce5033e3",
+    "res/values/taku_face.xml": "3b984a9d02ba9625a00d7df21a425c53856ab7475093f109dcafadf4217656a5",
+    "src/com/android/settings/biometrics/face/TakuFaceUi.java": "ec017b756dfef146ef3959af86bb709ae643095c80fd0420e759ed9f88acb54f"
+  }
+}

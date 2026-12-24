@@ -6,6 +6,7 @@ import re
 import runpy
 
 SOURCE = 'src/com/android/phone/TakuEmergencyStyle.java'
+COLORS = 'src/com/android/phone/TakuLayerColors.java'
 adapter = runpy.run_path(str(Path(__file__).with_name('settings-layer.py')), init_globals={
     'PROFILE': {
         'layer': 'emergency-dialer',
@@ -13,8 +14,8 @@ adapter = runpy.run_path(str(Path(__file__).with_name('settings-layer.py')), ini
         'repository': 'packages/services/Telephony',
         'revision': 'ba9e999ccc7b9d710ec8e887d201688e99521684',
         'hook': re.compile(r'src/com/android/phone/EmergencyDialer\.java'),
-        'addition': re.compile(re.escape(SOURCE)),
-        'required': {SOURCE},
+        'addition': re.compile(re.escape(SOURCE) + '|' + re.escape(COLORS)),
+        'required': {SOURCE, COLORS},
         'assets': {
             'res/drawable-nodpi/taku_emergency_sky.png': 'system/setup-wizard/res/drawable-nodpi/setup_sky.png',
             'res/drawable/taku_emergency_back.xml': 'system/design-system/generated/android/res/drawable/taku_ic_chevron_left.xml',

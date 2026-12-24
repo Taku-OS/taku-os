@@ -27,24 +27,24 @@ final class TakuFingerprintPrompt extends FrameLayout {
         setFilterTouchesWhenObscured(true);
         setAccessibilityPaneTitle(host.getText(title));
         mScrim = new View(host);
-        mScrim.setBackgroundColor(0x7a000000);
+        mScrim.setBackgroundColor(TakuLayerColors.SCRIM);
         addView(mScrim, LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT);
 
         int pad = dp(16);
         mPanel = new LinearLayout(host);
         mPanel.setOrientation(LinearLayout.VERTICAL);
         mPanel.setPadding(pad, pad, pad, pad);
-        mPanel.setBackground(TakuFingerprintUi.pill(host, 0xebffffff, 40));
+        mPanel.setBackground(TakuFingerprintUi.pill(host, TakuLayerColors.SURFACE, 40));
         int width = Math.min(dp(332), getResources().getDisplayMetrics().widthPixels - 2 * pad);
         addView(mPanel, new LayoutParams(width, LayoutParams.WRAP_CONTENT, Gravity.CENTER));
-        TextView heading = TakuFingerprintUi.text(host, 18, R.font.taku_fp_medium, 0xeb000000);
+        TextView heading = TakuFingerprintUi.text(host, 18, R.font.taku_fp_medium, TakuLayerColors.LABEL_PRIMARY);
         heading.setGravity(Gravity.CENTER);
         heading.setAccessibilityHeading(true);
         heading.setText(title);
         heading.setMinHeight(dp(22));
         mPanel.addView(heading, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
 
-        TextView body = TakuFingerprintUi.text(host, 16, R.font.taku_fp_regular, 0xcc000000);
+        TextView body = TakuFingerprintUi.text(host, 16, R.font.taku_fp_regular, TakuLayerColors.LABEL_SECONDARY);
         body.setText(message);
         body.setLetterSpacing(-.01f);
         body.setLineHeight(dp(24));

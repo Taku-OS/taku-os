@@ -31,8 +31,8 @@ import android.widget.TextView;
 import com.android.settings.R;
 
 /** Setup-only renderer. The host still owns the sidecar, challenge, navigation and all results. */
-final class TakuFingerprintUi extends FrameLayout {
-    private static final int TEXT = 0xcc000000;
+public final class TakuFingerprintUi extends FrameLayout {
+    private static final int TEXT = TakuLayerColors.LABEL_SECONDARY;
     private final Activity mHost;
     private final TextView mTitle;
     private final TextView mBody;
@@ -98,7 +98,7 @@ final class TakuFingerprintUi extends FrameLayout {
         ImageView sky = new ImageView(host);
         sky.setScaleType(ImageView.ScaleType.CENTER_CROP);
         sky.setImageResource(R.drawable.taku_fp_sky);
-        sky.setForeground(new android.graphics.drawable.ColorDrawable(0x6effffff));
+        sky.setForeground(new android.graphics.drawable.ColorDrawable(TakuLayerColors.MIST));
         addView(sky, LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT);
         mArt = new TakuFingerprintArt(host);
         addView(mArt, LayoutParams.MATCH_PARENT, dp(380));
@@ -107,7 +107,8 @@ final class TakuFingerprintUi extends FrameLayout {
             @Override protected void onDraw(Canvas c) {
                 c.scale(getWidth() / 72f, getHeight() / 6f);
                 for (int i = 0; i < 5; i++) {
-                    mPaint.setColor(i < 3 ? 0x91000000 : i == 3 ? 0xeb000000 : 0x29000000);
+                    mPaint.setColor(i < 3 ? TakuLayerColors.STEP_DONE : i == 3 ? TakuLayerColors.LABEL_PRIMARY
+                            : TakuLayerColors.BLACK_A16);
                     if (i == 3) c.drawRoundRect(36, 0, 60, 6, 3, 3, mPaint);
                     else c.drawCircle(i == 4 ? 69 : 3 + 12 * i, 3, 3, mPaint);
                 }
@@ -126,11 +127,11 @@ final class TakuFingerprintUi extends FrameLayout {
             }
         };
         mBack.setContentDescription(host.getText(R.string.taku_fp_back));
-        mBack.setBackground(pill(host, 0xebffffff, 22));
+        mBack.setBackground(pill(host, TakuLayerColors.SURFACE, 22));
         mBack.setFocusable(true);
         mBack.setOnClickListener(v -> host.onBackPressed());
         addView(mBack, dp(44), dp(44));
-        mTitle = text(host, 32, R.font.taku_fp_space, 0xeb000000);
+        mTitle = text(host, 32, R.font.taku_fp_space, TakuLayerColors.LABEL_PRIMARY);
         mTitle.setLetterSpacing(-.02f);
         mTitle.setLineHeight(dp(38));
         mTitle.setMinHeight(dp(38));
@@ -158,7 +159,7 @@ final class TakuFingerprintUi extends FrameLayout {
         addView(view, lp);
     }
 
-    static TextView text(Context context, int size, int font, int color) {
+    public static TextView text(Context context, int size, int font, int color) {
         TextView label = new TextView(context);
         label.setIncludeFontPadding(false);
         label.setTextSize(size);
@@ -168,11 +169,11 @@ final class TakuFingerprintUi extends FrameLayout {
         return label;
     }
 
-    static TextView button(Context context, boolean primary, int height) {
-        TextView button = text(context, 16, R.font.taku_fp_medium, primary ? Color.WHITE : INK);
+    public static TextView button(Context context, boolean primary, int height) {
+        TextView button = text(context, 16, R.font.taku_fp_medium, primary ? TakuLayerColors.ON_ACTION_PRIMARY : INK);
         button.setGravity(Gravity.CENTER);
         button.setMinHeight(Math.round(height * context.getResources().getDisplayMetrics().density));
-        button.setBackground(pill(context, primary ? INK : 0x14000000, height / 2));
+        button.setBackground(pill(context, primary ? TakuLayerColors.ACTION_PRIMARY : TakuLayerColors.CONTROL, height / 2));
         button.setFocusable(true);
         button.setAccessibilityDelegate(new AccessibilityDelegate() {
             @Override public void onInitializeAccessibilityNodeInfo(View host,
@@ -184,7 +185,7 @@ final class TakuFingerprintUi extends FrameLayout {
         return button;
     }
 
-    static GradientDrawable pill(Context context, int color, int radius) {
+    public static GradientDrawable pill(Context context, int color, int radius) {
         GradientDrawable shape = new GradientDrawable();
         shape.setColor(color);
         shape.setCornerRadius(context.getResources().getDisplayMetrics().density * radius);
@@ -199,6 +200,14 @@ final class TakuFingerprintUi extends FrameLayout {
         mTitle.setText(title);
         mBody.setText(body);
         mHost.setTitle(title);
+    }
+
+    /** Only the setup background while a deferred introduction hands over to FindSensor. */
+    void cover() {
+        mArt.setVisibility(INVISIBLE);
+        mCount.setVisibility(GONE);
+        mPrimary.setVisibility(GONE);
+        mSecondary.setVisibility(GONE);
     }
 
     void find(Mode location, OnClickListener next, OnClickListener skip) {

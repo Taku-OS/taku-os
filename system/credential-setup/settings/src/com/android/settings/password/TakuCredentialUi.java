@@ -4,7 +4,6 @@ package com.android.settings.password;
 import android.app.Activity;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
-import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
@@ -20,10 +19,11 @@ import android.widget.ImageView;
 import android.widget.TextView;
 
 import com.android.settings.R;
+import com.android.settings.biometrics.fingerprint.TakuLayerColors;
 
 /** Initial setup chrome. Hosts keep their original credential controls and own all transitions. */
 final class TakuCredentialUi extends FrameLayout {
-    private static final int INK = 0xeb000000;
+    private static final int INK = TakuLayerColors.LABEL_PRIMARY;
     private final Activity mHost;
     private final View mOriginal;
     private final int mOriginalAccessibility;
@@ -82,18 +82,18 @@ final class TakuCredentialUi extends FrameLayout {
         mSky = new ImageView(host);
         mSky.setScaleType(ImageView.ScaleType.CENTER_CROP);
         mSky.setImageResource(R.drawable.taku_fp_sky);
-        mSky.setForeground(new ColorDrawable(0x6effffff));
+        mSky.setForeground(new ColorDrawable(TakuLayerColors.MIST));
         addView(mSky);
 
         mSteps = new View(host) {
             private final Paint mPen = new Paint(Paint.ANTI_ALIAS_FLAG);
             @Override protected void onDraw(Canvas c) {
                 c.scale(getWidth() / 72f, getHeight() / 6f);
-                mPen.setColor(0x91000000);
+                mPen.setColor(TakuLayerColors.STEP_DONE);
                 for (int i = 0; i < 3; i++) c.drawCircle(3 + 12 * i, 3, 3, mPen);
                 mPen.setColor(INK);
                 c.drawRoundRect(36, 0, 60, 6, 3, 3, mPen);
-                mPen.setColor(0x29000000);
+                mPen.setColor(TakuLayerColors.BLACK_A16);
                 c.drawCircle(69, 3, 3, mPen);
             }
         };
@@ -111,7 +111,7 @@ final class TakuCredentialUi extends FrameLayout {
         };
         mBack.setFocusable(true);
         mBack.setContentDescription(host.getText(R.string.taku_fp_back));
-        mBack.setBackground(round(0xebffffff, 22));
+        mBack.setBackground(round(TakuLayerColors.SURFACE, 22));
         back(null);
         addView(mBack);
         mTitle = text("", 32, INK, Gravity.START | Gravity.CENTER_VERTICAL);
@@ -120,15 +120,15 @@ final class TakuCredentialUi extends FrameLayout {
         mTitle.setLineHeight(dp(38));
         mTitle.setMinHeight(dp(38));
         addView(mTitle);
-        mHint = text("", 16, 0xcc000000, Gravity.START | Gravity.CENTER_VERTICAL);
+        mHint = text("", 16, TakuLayerColors.LABEL_SECONDARY, Gravity.START | Gravity.CENTER_VERTICAL);
         mHint.setLineHeight(dp(24));
         mHint.setMinHeight(dp(24));
         addView(mHint);
         body = new FrameLayout(host);
         addView(body);
-        mAction = text("", 16, Color.WHITE, Gravity.CENTER);
+        mAction = text("", 16, TakuLayerColors.ON_ACTION_PRIMARY, Gravity.CENTER);
         mAction.setTypeface(getResources().getFont(R.font.taku_fp_medium));
-        mAction.setBackground(round(0xff1b1b1b, 24));
+        mAction.setBackground(round(TakuLayerColors.ACTION_PRIMARY, 24));
         mAction.setVisibility(GONE);
         mAction.setFocusable(true);
         addView(mAction);

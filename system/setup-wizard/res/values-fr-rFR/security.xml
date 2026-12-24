@@ -28,10 +28,12 @@
     <string name="security_fingerprint">Déverrouillage par empreinte</string>
     <string name="security_face">Déverrouillage par reconnaissance faciale</string>
     <string name="security_biometric">Déverrouillage biométrique</string>
-    <string name="security_enrollment_hint">Confirmez le verrouillage de l’écran, puis suivez les instructions dans les paramètres Android.</string>
+    <string name="security_fingerprint_hint">Utilisez votre empreinte pour déverrouiller votre téléphone et approuver des achats.</string>
     <string name="security_fingerprint_local">Votre empreinte reste sur cet appareil.</string>
-    <string name="security_fingerprint_privacy">Toute personne dont l’empreinte correspond pourrait déverrouiller votre téléphone. Vous pouvez supprimer les empreintes dans les paramètres.</string>
-    <string name="security_biometric_privacy">Vos données biométriques restent sur cet appareil. Une personne présentant des traits similaires pourrait le déverrouiller. Vous pouvez supprimer ces données dans les paramètres.</string>
+    <string name="security_fingerprint_privacy">Toute personne dont l’empreinte correspond pourrait déverrouiller votre téléphone. Vous pouvez supprimer les empreintes à tout moment dans les paramètres.</string>
+    <string name="security_face_hint">Vous pouvez aussi déverrouiller ce téléphone avec votre visage. Votre verrouillage de l’écran reste disponible.</string>
+    <string name="security_face_privacy">Les données de votre visage restent sur cet appareil. Une personne qui vous ressemble pourrait déverrouiller votre téléphone. Vous pouvez supprimer ces données à tout moment dans les paramètres.</string>
+    <string name="security_face_setup">Configurer le déverrouillage</string>
     <string name="security_agree">J’accepte</string>
     <string name="security_no_thanks">Non merci</string>
     <string name="security_fingerprint_added">Empreinte ajoutée</string>

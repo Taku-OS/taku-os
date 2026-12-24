@@ -28,10 +28,12 @@
     <string name="security_fingerprint">Mit Fingerabdruck entsperren</string>
     <string name="security_face">Mit Gesichtserkennung entsperren</string>
     <string name="security_biometric">Biometrisch entsperren</string>
-    <string name="security_enrollment_hint">Bestätige die Displaysperre und folge der Anleitung in den Android-Einstellungen.</string>
+    <string name="security_fingerprint_hint">Entsperre dein Smartphone und bestätige Käufe mit deinem Fingerabdruck.</string>
     <string name="security_fingerprint_local">Dein Fingerabdruck bleibt auf diesem Gerät.</string>
-    <string name="security_fingerprint_privacy">Personen mit einem übereinstimmenden Fingerabdruck könnten dein Smartphone entsperren. Du kannst Fingerabdrücke in den Einstellungen löschen.</string>
-    <string name="security_biometric_privacy">Deine biometrischen Daten bleiben auf diesem Gerät. Personen mit ähnlichen Merkmalen könnten es entsperren. Du kannst die Daten in den Einstellungen löschen.</string>
+    <string name="security_fingerprint_privacy">Personen mit einem übereinstimmenden Fingerabdruck könnten dein Smartphone entsperren. Du kannst Fingerabdrücke jederzeit in den Einstellungen löschen.</string>
+    <string name="security_face_hint">Du kannst dieses Smartphone auch mit deinem Gesicht entsperren. Deine Displaysperre bleibt verfügbar.</string>
+    <string name="security_face_privacy">Deine Gesichtsdaten bleiben auf diesem Gerät. Jemand, der dir ähnlich sieht, könnte dein Smartphone entsperren. Du kannst die Gesichtsdaten jederzeit in den Einstellungen entfernen.</string>
+    <string name="security_face_setup">Gesichtsentsperrung einrichten</string>
     <string name="security_agree">Ich stimme zu</string>
     <string name="security_no_thanks">Nein, danke</string>
     <string name="security_fingerprint_added">Fingerabdruck hinzugefügt</string>

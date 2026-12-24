@@ -16,7 +16,8 @@ class EmergencyDialerTest(unittest.TestCase):
         manifest, patch, files = LAYER['load_contract']()
         self.assertEqual(manifest['repository'], 'packages/services/Telephony')
         self.assertEqual([r['path'] for r in manifest['files']], ['src/com/android/phone/EmergencyDialer.java'])
-        self.assertEqual([name for name in files if not name.startswith('res/')], [LAYER['SOURCE']])
+        self.assertEqual(sorted(name for name in files if not name.startswith('res/')),
+                         sorted([LAYER['SOURCE'], LAYER['COLORS']]))
         edits = [line for line in patch.decode().splitlines()
                  if line.startswith(('+', '-')) and not line.startswith(('+++ ', '--- '))]
         self.assertEqual(edits, ['+        } else {', '+            TakuEmergencyStyle.apply(this, DIALER_KEYS);'])

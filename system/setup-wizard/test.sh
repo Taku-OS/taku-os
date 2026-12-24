@@ -14,3 +14,5 @@ compile_jvm "$work/classes" "$ANDROID_JAR" "$src/SetupFlow.kt" "$src/SetupRecove
     "$src/SimRules.kt" tests/SimRulesTest.kt \
     tests/SetupFlowTest.kt tests/FinishGestureTest.kt tests/SetupTimingTest.kt
 "$JDK/bin/java" -cp "$work/classes:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.setupwizard.SetupFlowTestKt
+compile_jvm "$work/handle" "$ANDROID_JAR" "$src/CredentialHandle.kt" tests/CredentialHandleTest.kt
+"$JDK/bin/java" -cp "$work/handle:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.setupwizard.CredentialHandleTestKt

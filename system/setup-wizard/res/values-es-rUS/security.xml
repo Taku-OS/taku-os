@@ -28,10 +28,12 @@
     <string name="security_fingerprint">Desbloqueo con huella digital</string>
     <string name="security_face">Desbloqueo facial</string>
     <string name="security_biometric">Desbloqueo biométrico</string>
-    <string name="security_enrollment_hint">Confirma el bloqueo de pantalla y sigue las instrucciones en la configuración de Android.</string>
+    <string name="security_fingerprint_hint">Usa tu huella digital para desbloquear el teléfono y aprobar compras.</string>
     <string name="security_fingerprint_local">Tu huella digital se guarda solo en este dispositivo.</string>
-    <string name="security_fingerprint_privacy">Alguien con una huella que coincida podría desbloquear tu teléfono. Puedes borrar las huellas en Configuración.</string>
-    <string name="security_biometric_privacy">Tus datos biométricos se guardan solo en este dispositivo. Alguien con rasgos similares podría desbloquearlo. Puedes borrar estos datos en Configuración.</string>
+    <string name="security_fingerprint_privacy">Alguien con una huella que coincida podría desbloquear tu teléfono. Puedes borrar las huellas en cualquier momento en Configuración.</string>
+    <string name="security_face_hint">También puedes usar tu rostro para desbloquear este teléfono. Tu bloqueo de pantalla sigue disponible.</string>
+    <string name="security_face_privacy">Los datos de tu rostro se guardan en este dispositivo. Alguien que se parezca a ti podría desbloquear tu teléfono. Puedes quitar los datos faciales en cualquier momento en Configuración.</string>
+    <string name="security_face_setup">Configurar desbloqueo facial</string>
     <string name="security_agree">Acepto</string>
     <string name="security_no_thanks">No, gracias</string>
     <string name="security_fingerprint_added">Huella digital agregada</string>

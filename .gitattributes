@@ -13,5 +13,6 @@ image/recents/*.patch -whitespace
 image/lockscreen/*.patch -whitespace
 image/fingerprint-enrollment/*.patch -whitespace
 image/credential-setup/*.patch -whitespace
+image/face-enrollment/*.patch -whitespace
 image/emergency-dialer/*.patch -whitespace
 system/seedvault/*.patch -whitespace

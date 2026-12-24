@@ -31,8 +31,10 @@ again before showing the layout. Guests and profiles keep the system UI.
 | 09.8–09.12 | The original LockPatternView owns hit testing, the path and its error visibility. The fragment handles redraw, too-short input, confirmation and saving. Returning from a mismatch keeps the first pattern private. |
 | 09.13, 09.14, 09.3, 09.15 | The same native password field moves between two rows. The inactive row displays a fixed mask. Tapping the first row during confirmation discards the previous choice before restarting. |
 
-The setup app receives the system result only. No plaintext, pattern trace or
-authorization token is added to the wizard or its state. Secure windows, native policy
+The setup app receives the system result only. When biometric enrollment can follow, it
+asks for the native gatekeeper password handle (`request_gk_pw_handle`), as
+`BiometricEnrollActivity` does, and passes it to enrollment unchanged. No plaintext, pattern
+trace or authorization token is added to the wizard or its state. Secure windows, native policy
 checks, explicit confirmation and the system save workers remain in effect. There is
 no sample fill, fixed four-digit submission, new setting or credential API.
 
