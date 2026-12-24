@@ -44,7 +44,7 @@ internal fun WizardUi.welcomePage() {
     // 44dp visual within a 48dp touch target, 16dp from the trailing edge.
     val inset = dp(2)
     top.addView(ImageButton(context, null, 0).apply {
-        val fill = TakuShapes.fill(context, Color.WHITE, TakuRadius.FULL)
+        val fill = TakuShapes.fill(context, TakuPalette.NEUTRAL_0, TakuRadius.FULL)
         background = InsetDrawable(fill, inset)
         scaleType = ImageView.ScaleType.CENTER
         setImageResource(R.drawable.setup_info)
@@ -93,7 +93,11 @@ internal fun WizardUi.welcomePage() {
     val emergency = Intent("com.android.phone.EmergencyDialer.DIAL")
     if (context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY_CALLING)) {
         utility(R.string.setup_emergency, R.drawable.setup_emergency) {
-            if (!launch(emergency)) message(text(R.string.setup_unavailable_action))
+            // 01.5: the dialog keeps the user on Welcome, where the emergency call stays one tap away.
+            if (!launch(emergency)) {
+                confirm(text(R.string.setup_call_failed), text(R.string.setup_call_failed_hint),
+                    text(R.string.setup_go_back), negative = text(R.string.setup_close)) { }
+            }
         }
     }
     footer.addView(utilities, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {

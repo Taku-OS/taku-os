@@ -72,4 +72,6 @@
     <string name="setup_check_again">Controlla di nuovo</string>
     <string name="frp_title">Questo telefono è protetto</string>
     <string name="frp_body">Questo telefono è stato ripristinato senza rimuovere il suo account Google. Per continuare, accedi con quell’account. Questa versione di Taku non può verificarlo: installa Taku con i servizi Google, poi accedi.</string>
+    <string name="setup_call_failed">Il telefono non risponde</string>
+    <string name="setup_call_failed_hint">La chiamata di emergenza non è partita. Torna alla schermata di benvenuto e riprova.</string>
 </resources>

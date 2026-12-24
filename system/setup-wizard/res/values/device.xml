@@ -5,8 +5,8 @@
     <string name="device_preferences">Device preferences</string>
     <string name="device_defaults">Keep the current device defaults</string>
     <string name="recovery_title">Recovery updates</string>
-    <string name="recovery_hint">Choose whether to update Lineage Recovery alongside the operating system.</string>
-    <string name="recovery_name">Lineage Recovery</string>
+    <string name="recovery_hint">Choose whether to update Taku Recovery alongside the operating system.</string>
+    <string name="recovery_name">Taku Recovery</string>
     <string name="recovery_devices">Only available on supported devices</string>
     <string name="recovery_enable">Update with OS</string>
     <string name="recovery_keep">Keep current recovery</string>

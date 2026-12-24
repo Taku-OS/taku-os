@@ -25,6 +25,8 @@
     <queries>
         <package android:name="com.android.settings" />
         <package android:name="com.android.phone" />
+        <!-- System-UID receiver that re-announces the 12/24-hour setting (ACTION_TIME_CHANGED). -->
+        <package android:name="org.agentos.assistant" />
         <package android:name="com.android.internal.systemui.navbar.gestural" />
         <package android:name="com.android.internal.systemui.navbar.threebutton" />
         <package android:name="com.google.android.setupwizard" />

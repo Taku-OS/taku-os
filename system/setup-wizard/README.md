@@ -20,9 +20,16 @@ explicit skip or a completed result with confirmed enrollment.
 The per-user Secure setting `taku_setup_step` stores only the current page ID. The wizard
 rebuilds the page from system settings after process death, locale change or reboot. SIM and
 biometric steps depend on available hardware, card state, policy and an existing screen lock.
-On supported builds a protected dialog takes a WPA2/WPA3 Personal passphrase for a temporary
-Wi-Fi connection. The field is cleared on submission or dismissal. The wizard never stores or
-logs passwords. Reconnection after reboot is not guaranteed. Existing, enterprise and complex
+On supported builds a protected dialog takes a WPA2/WPA3 Personal passphrase. The network is
+saved like one added in Settings, so the phone reconnects after a reboot. The field is cleared on
+submission or dismissal, and the wizard never keeps or logs passwords. If the join is cancelled
+or fails, the wizard removes the profile it created (never one another app created or saved). A
+wrong password is reported within about a second from the network's own authentication status,
+instead of waiting for the 30 s timeout. The join belongs to the process, not the page: rotating
+or recreating the Activity while "Connecting…" keeps it. Leaving the page, Cancel or turning
+Wi-Fi off ends it. Every Wi-Fi service call (scan results, connection info, saved networks,
+enabling, scanning, disconnecting) runs off the main thread; the list shows "Scanning…" until
+the first read returns. Existing, enterprise and complex
 profiles go to Android Wi-Fi Settings without passing credentials. A matching Wi-Fi connection
 with an IP address shows the connected heading and Continue even while internet
 validation is pending. In that case the hint explains the limitation and Continue
@@ -70,20 +77,31 @@ can't bypass protection either.
 
 After diagnostics the owner sees D.1 only if a trusted, exported system activity resolves
 `org.lineageos.settings.device.SUW_SETTINGS`. Cancel returns to D.1. Set up later goes to
-lock. D.2 requires the vendor recovery installer and an enabled system Lineage Updater
+lock. D.2 (Taku Recovery) requires the vendor recovery installer and an enabled system Updater
 that does not hide the option. Update with OS and Keep current recovery write and verify
-`persist.vendor.recovery_update` (true and false respectively). Neither runs the installer.
+`persist.vendor.recovery_update` (true and false respectively). Lineage lets only system_app and
+the Updater set it, so `image/sepolicy/platform_app.te` grants the same property to
+platform_app_all. Neither runs the installer.
 A failed readback offers a retry or continuing without confirmation. Unsupported devices
 omit the corresponding page. Back on either optional screen returns to lock.
-Date and time pickers preserve the unedited fields at confirmation and recheck automatic
-settings before writing. An appearance retry reads back the active mode first.
+On 05 the time zone, date and time rows are always editable. A manual choice turns the matching
+automatic setting off first, as Settings does; the two automatic toggles below the design groups
+switch it back. Date and time pickers preserve the unedited fields at confirmation. Changing the
+12/24-hour setting also asks TakuAssistant (system UID) to re-announce it with the system-only
+ACTION_TIME_CHANGED and EXTRA_TIME_PREF_24_HOUR_FORMAT, as Settings does after a change.
+An explicit theme choice replaces an automatic or scheduled dark mode. An appearance retry
+reads back the active mode first. The language page offers eight choices, including Chinese.
 
 On a dual-SIM device a NOT_READY port can be an empty eSIM. The wizard uses
 READ_BASIC_PHONE_STATE to match the active embedded port to the logical slot.
 It requires no active subscription, an available port, airplane mode off and
 all other slots absent. Insufficient evidence keeps the checking state. Check again
 queries the service before showing Still no SIM. The eSIM setup option follows
-Settings' administrator and mobile network restrictions.
+Settings' administrator and mobile network restrictions. It opens the eSIM detour: D.4 (Add an
+eSIM), then Android's local profile assistant for the carrier download, D.5 (Activating eSIM)
+until the SIM reports ready, and D.6 (eSIM activated). D.7 is a dialog when the assistant fails
+or activation takes more than two minutes: Set up later continues to 05, Try again returns to
+D.4. Back from the detour returns to 04, and Back/Continue elsewhere never enter it.
 
 ## Development
 

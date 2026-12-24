@@ -36,6 +36,7 @@ import org.agentos.design.TakuIcon
 import org.agentos.design.TakuIcons
 import org.agentos.design.TakuListRow
 import org.agentos.design.TakuListRowType
+import org.agentos.design.TakuPalette
 import org.agentos.design.TakuRadius
 import org.agentos.design.TakuShapes
 import org.agentos.design.TakuText
@@ -154,8 +155,10 @@ internal fun WizardUi.themePage() {
             UiModeManager.MODE_NIGHT_NO -> false
             else -> TakuTheme.isDark(context)
         }
-        if (manager != null && selection.first != currentDark) {
-            val mode = if (selection.first) UiModeManager.MODE_NIGHT_YES else UiModeManager.MODE_NIGHT_NO
+        // An explicit choice replaces an automatic or scheduled mode even when it matches the
+        // current appearance: Light chosen in daylight must not turn dark at night.
+        val mode = if (selection.first) UiModeManager.MODE_NIGHT_YES else UiModeManager.MODE_NIGHT_NO
+        if (manager != null && manager.nightMode != mode) {
             manager.nightMode = mode
             check(manager.nightMode == mode)
         }
@@ -270,7 +273,7 @@ private class ThemeCard(private val ui: WizardUi) : LinearLayout(ui.context) {
 
     fun render(dark: Boolean, black: Boolean) {
         val colors = if (dark) TakuColors.DARK else TakuColors.LIGHT
-        val target = if (black) Color.BLACK else colors.backgroundsPrimary
+        val target = if (black) TakuPalette.BLACK_A100 else colors.backgroundsPrimary
         transition?.cancel()
         // Only animate the dark ↔ pure-black surface. A light/dark change
         // replaces foreground and background together to keep the text legible.
@@ -285,7 +288,7 @@ private class ThemeCard(private val ui: WizardUi) : LinearLayout(ui.context) {
                 start()
             }
         }
-        weather.background = TakuShapes.fill(context, colors.fillsControlBackground, 24f)
+        weather.background = TakuShapes.fill(context, colors.fillsControlBackground, TakuRadius.CARDS_AND_MENUS)
         clock.setTextColor(colors.labelsPrimary)
         date.setTextColor(colors.labelsSecondary)
         temperature.setTextColor(colors.labelsPrimary)
@@ -425,7 +428,7 @@ private fun WizardUi.appearanceControls(
     body.addView(segment, MATCH_PARENT, dp(56))
 
     val optionBox = FrameLayout(context).apply {
-        background = TakuShapes.fill(context, colors.backgroundsTranslucentPrimary, 24f)
+        background = TakuShapes.fill(context, colors.backgroundsTranslucentPrimary, TakuRadius.CARDS_AND_MENUS)
         setPadding(dp(12), 0, dp(12), 0)
         visibility = if (selection.first) View.VISIBLE else View.GONE
     }

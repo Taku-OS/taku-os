@@ -37,6 +37,13 @@ class SetupLocalesTest(unittest.TestCase):
                 for key in ('setup_lang', 'setup_continue', 'network_connect', 'setup_ready'):
                     self.assertNotEqual(translated[key], english[key], key)
 
+    def test_no_lineage_branding(self):
+        # TAKU-591: setup never shows the LineageOS name, in any language.
+        for folder in sorted(RES.glob('values*')):
+            for key, value in strings(folder).items():
+                with self.subTest(folder=folder.name, key=key):
+                    self.assertNotIn('lineage', value.lower())
+
 
 if __name__ == '__main__':
     unittest.main()

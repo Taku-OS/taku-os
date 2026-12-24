@@ -127,7 +127,7 @@ internal class WizardUi(
             val back = if (standardPage) ImageButton(context, null, 0).apply {
                 // The US English language frame uses solid white. Localized variants use 92%.
                 val solid = page == Page.LANGUAGE && context.resources.configuration.locales[0] == java.util.Locale.US
-                val color = if (solid) android.graphics.Color.WHITE else TakuPalette.WHITE_A92
+                val color = if (solid) TakuPalette.NEUTRAL_0 else TakuPalette.WHITE_A92
                 background = InsetDrawable(TakuShapes.fill(context, color, TakuRadius.FULL), inset)
                 TakuIcons.apply(this, TakuIcon.CHEVRON_LEFT, colors.labelsPrimary, 24f)
             } else TakuIconButton(context).apply {
@@ -294,7 +294,7 @@ internal class WizardUi(
 }
 
 internal val setupToggleMotion = TakuToggle.Motion(
-    TOGGLE_DURATION.toLong(), 0x22000000, ::toggleTrack, ::toggleThumb,
+    TOGGLE_DURATION.toLong(), TakuPalette.BLACK_A12, ::toggleTrack, ::toggleThumb,
 )
 
 /** Compact layouts wrap long values underneath instead of squeezing the label to zero. */

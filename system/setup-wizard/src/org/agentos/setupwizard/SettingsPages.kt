@@ -2,6 +2,7 @@
 package org.agentos.setupwizard
 
 import android.app.AlarmManager
+import android.content.Intent
 import android.app.LocaleManager
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -62,7 +63,7 @@ internal fun WizardUi.languagePage() {
     // Render the selection and its labels from the same committed system locale.
     val localized = if (context.resources.configuration.locales[0] == current) context
         else context.createConfigurationContext(Configuration().apply { setLocale(current) })
-    val languages = listOf("en-US", "en-GB", "es-US", "fr-FR", "de-DE", "it-IT", "pt-BR")
+    val languages = listOf("en-US", "en-GB", "zh-CN", "es-US", "fr-FR", "de-DE", "it-IT", "pt-BR")
         .map(Locale::forLanguageTag)
     fun applyLanguage(locale: Locale) {
         if (!active || current == locale) return
@@ -76,7 +77,7 @@ internal fun WizardUi.languagePage() {
     }
 
     header(localized.getString(R.string.setup_lang), localized.getString(R.string.setup_lang_note))
-    // Keep the seven design choices even when the active system locale is outside this list.
+    // Keep the eight choices even when the active system locale is outside this list.
     // Only an explicit selection changes that locale.
     group(bottomGap = 0) {
         languages.forEach { locale ->
@@ -95,7 +96,10 @@ private fun WizardUi.setGlobal(key: String, enabled: Boolean) =
 private fun WizardUi.pickZone() {
     showZoneSheet { id ->
         saveSetting {
-            if (global(Settings.Global.AUTO_TIME_ZONE, 1)) return@saveSetting false
+            // Choosing a zone by hand is a manual setting, as in Settings: automatic goes off first.
+            if (global(Settings.Global.AUTO_TIME_ZONE, 1) && !setGlobal(Settings.Global.AUTO_TIME_ZONE, false)) {
+                return@saveSetting false
+            }
             context.getSystemService(AlarmManager::class.java)!!.setTimeZone(id)
             TimeZone.setDefault(null)
             TimeZone.getDefault().id == id
@@ -239,7 +243,8 @@ private fun WizardUi.pickTime(date: Boolean) {
             if (picker is TimePicker && !picker.validateInput()) return@setOnClickListener
             picker.clearFocus()
             // Capture the other part at confirmation, even after a minute tick or midnight.
-            val automatic = global(Settings.Global.AUTO_TIME, 1)
+            // A date or time chosen here is manual even if automatic time was on.
+            val automatic = false
             val years = manualDateYears()
             val target = manualTimeTarget(automatic, Calendar.getInstance(), years) {
                 if (picker is SetupMonthView) {
@@ -261,7 +266,10 @@ private fun WizardUi.pickTime(date: Boolean) {
             }
             sheet.dismiss()
             saveSetting {
-                if (target == null || global(Settings.Global.AUTO_TIME, 1)) return@saveSetting false
+                if (target == null) return@saveSetting false
+                if (global(Settings.Global.AUTO_TIME, 1) && !setGlobal(Settings.Global.AUTO_TIME, false)) {
+                    return@saveSetting false
+                }
                 context.getSystemService(AlarmManager::class.java)!!.setTime(target)
                 abs(target - System.currentTimeMillis()) < 5000
             }
@@ -297,23 +305,26 @@ internal fun WizardUi.timePage() {
     lateinit var dateRow: TakuListRow
     lateinit var timeRow: TakuListRow
     group {
-        zoneRow = valueRow(text(R.string.setup_zone), zoneCity(zone.id), !autoZone) { pickZone() }
-        dateRow = valueRow(text(R.string.setup_date), DateFormat.getLongDateFormat(context).format(now), !autoTime) {
+        // 05: the rows are always editable. A manual choice turns the matching automatic setting off.
+        zoneRow = valueRow(text(R.string.setup_zone), zoneCity(zone.id), true) { pickZone() }
+        dateRow = valueRow(text(R.string.setup_date), DateFormat.getLongDateFormat(context).format(now), true) {
             pickTime(true)
         }
-        timeRow = valueRow(text(R.string.setup_clock), DateFormat.getTimeFormat(context).format(now), !autoTime) {
+        timeRow = valueRow(text(R.string.setup_clock), DateFormat.getTimeFormat(context).format(now), true) {
             pickTime(false)
         }
     }
     group {
         toggle(text(R.string.setup_24), DateFormat.is24HourFormat(context)) {
             saveSetting {
-                Settings.System.putString(context.contentResolver, Settings.System.TIME_12_24, if (it) "24" else "12") &&
-                    DateFormat.is24HourFormat(context) == it
+                val saved = Settings.System.putString(context.contentResolver, Settings.System.TIME_12_24,
+                    if (it) "24" else "12") && DateFormat.is24HourFormat(context) == it
+                if (saved) announceTimeFormat()
+                saved
             }
         }
     }
-    // Android owns these two settings. Keep both controls accessible below the design groups.
+    // Android owns these two settings. Keep both controls below the design groups to switch back.
     group {
         toggle(text(R.string.setup_auto_zone), autoZone) {
             saveSetting { setGlobal(Settings.Global.AUTO_TIME_ZONE, it) }
@@ -388,3 +399,16 @@ internal fun WizardUi.diagnosticsPage() {
     }
     action(text(R.string.setup_continue)) { next() }
 }
+
+/**
+ * Settings follows a 12/24-hour change with ACTION_TIME_CHANGED and EXTRA_TIME_PREF_24_HOUR_FORMAT,
+ * which updates the time format of running apps. Only the system UID may send it, so TakuAssistant
+ * (system UID) re-announces the stored value. Without it, clocks still update at the next minute.
+ */
+private fun WizardUi.announceTimeFormat() {
+    val intent = Intent("org.agentos.assistant.action.ANNOUNCE_TIME_FORMAT")
+        .setClassName("org.agentos.assistant", "org.agentos.assistant.TimeFormatReceiver")
+    runCatching { context.sendBroadcast(intent) }
+        .onFailure { Log.w("TakuSetupWizard", "Time format announcement unavailable", it) }
+}
+

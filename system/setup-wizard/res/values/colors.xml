@@ -3,9 +3,10 @@
     <!-- Setup v0.6 W01 and W04 artwork, matched to image/bootanimation. -->
     <color name="setup_sleep">#0C0C0E</color>
     <color name="setup_eyes">#FFF7EC</color>
+    <!-- The focus ring and picker colors below are setup-only Figma values with no design token. -->
     <color name="setup_focus_ring">#376393</color>
     <color name="setup_picker_secondary">#676769</color>
-    <color name="setup_selected_day">#FF601F</color>
+    <color name="setup_selected_day">@color/taku_ds_accents_brand</color>
     <!-- Figma 05.9 and 05.12 use a warm opaque sheet instead of the translucent list surface. -->
     <color name="setup_picker_surface">#FDFCF9</color>
     <color name="setup_picker_handle">#D3D2CE</color>

@@ -72,4 +72,6 @@
     <string name="setup_check_again">重新检查</string>
     <string name="frp_title">此手机受到保护</string>
     <string name="frp_body">此手机在重置前没有移除 Google 账号。要继续，请登录该账号。当前版本的 Taku 无法完成验证：请安装带 Google 服务的 Taku，然后登录。</string>
+    <string name="setup_call_failed">电话没有响应</string>
+    <string name="setup_call_failed_hint">紧急呼叫未能启动。请返回欢迎页面后重试。</string>
 </resources>
