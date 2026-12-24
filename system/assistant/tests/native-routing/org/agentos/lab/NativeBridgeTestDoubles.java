@@ -24,6 +24,13 @@ final class PhoneNativeTools {
     static void clearActionReceipts() {}
     static JSONObject rejected(JSONObject call,String reason) throws Exception {return failure(reason);}
     static Dispatch bindForDispatch(JSONObject call,boolean approved,JSONObject spotifyHandoff,JSONObject smsConfirmation) {
+        if (NativeBridge.matchesTool(call.optString("tool"), "media")) {
+            String frozen = call.getJSONObject("arguments").toString();
+            return () -> {
+                executions.incrementAndGet();
+                return text(MediaBridge.control(new JSONObject(frozen)).toString());
+            };
+        }
         if (NativeBridge.matchesTool(call.optString("tool"), "notifications")) {
             String frozen = call.getJSONObject("arguments").toString();
             return () -> {
@@ -180,6 +187,9 @@ final class ModelConnection {
 final class TakuChatMemory { static String typed(JSONArray input) {return null;} static void request(String method,JSONObject params,boolean userWords,java.util.concurrent.CompletableFuture<JSONObject> result) {} static void taskTurn(JSONObject task,JSONObject params) {} static void event(JSONObject event) {} static void switched(boolean on) {} }
 final class MemoryBridge {
     static JSONObject provider(String method, JSONObject params) { throw new AssertionError(method); }
+    static JSONObject lastMediaRequest;
+    static String lastMediaMethod;
+    static int mediaWrites;
     static JSONObject lastSmsRequest;
     static JSONObject lastNotificationsRequest;
     static String lastNotificationsMethod;
@@ -187,6 +197,19 @@ final class MemoryBridge {
     static String locationOutput;
     static Exception locationFailure;
     static String command(String... args) throws Exception {
+        if (args.length == 10 && args[5].equals("content://org.agentos.assistant.media")) {
+            JSONObject input = new JSONObject(args[9]);
+            JSONObject track = new JSONObject().put("id", input.optLong("trackId", 42)).put("title", "Local Song")
+                    .put("artist", "Artist").put("album", "Album").put("durationMs", 123456).put("playerPackage", "org.lineageos.twelve");
+            if (args[7].equals("resolve_track")) return new JSONObject().put("ok", true).put("result", track).toString();
+            if (args[7].equals("now_playing")) return new JSONObject().put("ok", true).put("result", new JSONObject()
+                    .put("activeSession", new JSONObject().put("packageName", "org.lineageos.twelve").put("appName", "Twelve")
+                            .put("title", "Local Song").put("artist", "Artist").put("album", "Album").put("durationMs", 123456)
+                            .put("stateName", "playing").put("positionMs", 1000))).toString();
+            lastMediaRequest = input; lastMediaMethod = args[7];
+            if (java.util.Set.of("play", "pause", "next", "previous", "stop", "play_track").contains(args[7])) mediaWrites++;
+            return new JSONObject().put("ok", true).put("result", new JSONObject().put("command", args[7])).toString();
+        }
         if (args.length == 10 && args[5].equals("content://org.agentos.assistant.notifications")) {
             JSONObject input = new JSONObject(args[9]);
             if (args[7].equals("resolve_action")) return new JSONObject().put("ok", true).put("result", new JSONObject()

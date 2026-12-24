@@ -249,6 +249,7 @@ final class PhoneNativeTools {
   tools.put(FilesBridge.definition());
   tools.put(SmsBridge.definition());
   tools.put(NotificationsBridge.definition());
+  tools.put(MediaBridge.definition());
   tools.put(LocationBridge.definition());
   tools.put(TravelPlanBridge.definition());
   tools.put(PhoneSurf.definition());
@@ -456,6 +457,7 @@ final class PhoneNativeTools {
   if(name.equals("contacts"))return text(ContactsBridge.control(args).toString());
   if(name.equals("clock"))return text(ClockBridge.control(args).toString());
 
+  if(name.equals("media"))return text(MediaBridge.control(args).toString());
   if(name.equals("device_settings"))return text(DeviceSettingsBridge.control(args).toString());
 
   if(name.equals("files"))return text(FilesBridge.control(args).toString());

@@ -238,6 +238,23 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
             'public int delete(Uri u, String s, String[] a) { enforceCaller();',
         ),
     },
+    # Local audio and session access is trusted-only on every provider entry.
+    ('system/assistant/AndroidManifest.xml', 'provider', '.MediaPlaybackProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/MediaPlaybackProvider.java',
+        'authorities': 'org.agentos.assistant.media',
+        'guards': (
+            'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "MEDIA_PERMISSION_DENIED");',
+            'public Bundle call(String method, String arg, Bundle extras) { enforceCaller(); JSONObject answer;',
+            'JSONObject input = NativeAppAccess.parseRequest(arg, 32_000); long identity = Binder.clearCallingIdentity();',
+            'finally { Binder.restoreCallingIdentity(identity); }',
+            'public Cursor query(Uri u, String[] p, String s, String[] a, String sort) { enforceCaller();',
+            'public String getType(Uri u) { enforceCaller();',
+            'public Uri insert(Uri u, ContentValues v) { enforceCaller();',
+            'public int update(Uri u, ContentValues v, String s, String[] a) { enforceCaller();',
+            'public int delete(Uri u, String s, String[] a) { enforceCaller();',
+        ),
+    },
     # Shared files authorize before parsing/identity changes and export only private snapshots.
     ('system/assistant/AndroidManifest.xml', 'provider', '.FilesProvider'): {
         'kind': 'provider',
@@ -491,7 +508,7 @@ def copy_audited_tree(target_root: pathlib.Path):
 
 class ExportedComponentSecurityTests(unittest.TestCase):
     def test_repo_permissionless_exports_match_audited_registry_and_invariants(self):
-        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 45)
+        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 46)
         validate_exported_components(ROOT)
 
     def test_rejects_weakened_provider_permissions(self):
@@ -504,6 +521,14 @@ class ExportedComponentSecurityTests(unittest.TestCase):
             ('NotificationsProvider', 'insert(Uri u, ContentValues v) { enforceCaller();', 'insert(Uri u, ContentValues v) {'),
             ('NotificationsProvider', 'update(Uri u, ContentValues v, String s, String[] a) { enforceCaller();', 'update(Uri u, ContentValues v, String s, String[] a) {'),
             ('NotificationsProvider', 'delete(Uri u, String s, String[] a) { enforceCaller();', 'delete(Uri u, String s, String[] a) {'),
+            ('MediaPlaybackProvider', 'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "MEDIA_PERMISSION_DENIED");', 'Binder.getCallingUid();'),
+            ('MediaPlaybackProvider', 'finally { Binder.restoreCallingIdentity(identity); }', 'finally {}'),
+            ('MediaPlaybackProvider', 'Bundle extras) {\n        enforceCaller();', 'Bundle extras) {'),
+            ('MediaPlaybackProvider', 'String sort) { enforceCaller();', 'String sort) {'),
+            ('MediaPlaybackProvider', 'getType(Uri u) { enforceCaller();', 'getType(Uri u) {'),
+            ('MediaPlaybackProvider', 'insert(Uri u, ContentValues v) { enforceCaller();', 'insert(Uri u, ContentValues v) {'),
+            ('MediaPlaybackProvider', 'update(Uri u, ContentValues v, String s, String[] a) { enforceCaller();', 'update(Uri u, ContentValues v, String s, String[] a) {'),
+            ('MediaPlaybackProvider', 'delete(Uri u, String s, String[] a) { enforceCaller();', 'delete(Uri u, String s, String[] a) {'),
             ('DeviceSettingsProvider', 'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "SETTINGS_PERMISSION_DENIED");', 'Binder.getCallingUid();'),
             ('DeviceSettingsProvider', 'finally { Binder.restoreCallingIdentity(identity); }', 'finally {}'),
             ('ClockProvider', 'NativeAppAccess.enforceTrustedCaller(context, Binder.getCallingUid(), "CLOCK_PERMISSION_DENIED");', 'Binder.getCallingUid();'),
@@ -569,6 +594,20 @@ class ExportedComponentSecurityTests(unittest.TestCase):
                 manifest = tmp / 'system/assistant/AndroidManifest.xml'
                 lines = manifest.read_text().splitlines()
                 manifest.write_text('\n'.join(line.replace(before, after) if '.NotificationsProvider' in line else line for line in lines))
+                with self.assertRaisesRegex(AssertionError, 'Unexpected provider URI scope'):
+                    validate_exported_components(tmp)
+
+    def test_rejects_media_uri_grants_or_authority_changes(self):
+        for before, after in (
+            ('android:authorities="org.agentos.assistant.media"', 'android:authorities="org.agentos.assistant.any"'),
+            ('android:grantUriPermissions="false"', 'android:grantUriPermissions="true"'),
+        ):
+            with self.subTest(change=after), tempfile.TemporaryDirectory() as tmpdir:
+                tmp = pathlib.Path(tmpdir)
+                copy_audited_tree(tmp)
+                manifest = tmp / 'system/assistant/AndroidManifest.xml'
+                lines = manifest.read_text().splitlines()
+                manifest.write_text('\n'.join(line.replace(before, after) if '.MediaPlaybackProvider' in line else line for line in lines))
                 with self.assertRaisesRegex(AssertionError, 'Unexpected provider URI scope'):
                     validate_exported_components(tmp)
 

@@ -1044,6 +1044,65 @@ public final class NativeBridgeRoutingTest {
         return args;
     }
 
+    private static JSONObject mediaArgs(String action) {
+        JSONObject args = new JSONObject().put("action", action);
+        if (action.equals("play_track")) args.put("trackId", 42);
+        return args;
+    }
+    private static void mediaPhonePermissions(CodexAppServer server) throws Exception {
+        String thread="media-thread", turn="media-turn"; start(thread,turn);
+        int id=31000, expected=PhoneNativeTools.executions.get(), writes=MemoryBridge.mediaWrites;
+        for (String mode : new String[]{"readOnly", "ask", "full"}) {
+            NativeBridge.setPhonePermission(thread,mode);
+            for (String action : new String[]{"tracks", "albums", "artists", "now_playing"}) {
+                for (String alias : new String[]{"media", "taku_phone.media", "taku_phone/media", "taku_phone__media"}) {
+                    int request=id++;
+                    NativeBridge.request(server,call(request,thread,turn,alias,mediaArgs(action)));
+                    awaitReply(server,request);
+                    check(server.replies.get(request).getBoolean("success")&&!NativeBridge.hasPhoneQuestion(thread),"Media read " + action + " in " + mode + " via " + alias);
+                    expected++;
+                }
+            }
+        }
+        for (String action : new String[]{"play", "pause", "next", "previous", "stop", "play_track"}) {
+            JSONObject args=mediaArgs(action);
+            NativeBridge.setPhonePermission(thread,"readOnly");
+            int request=id++;
+            NativeBridge.request(server,call(request,thread,turn,"taku_phone.media",args));
+            awaitReply(server,request);check(!server.replies.get(request).getBoolean("success"),"Read-only media write blocked");
+            int direct=id++;
+            NativeBridge.executePhone(server,direct,call(direct,thread,turn,"media",args).getJSONObject("params"));
+            awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Direct read-only media write blocked");
+            NativeBridge.setPhonePermission(thread,"ask"); direct=id++;
+            NativeBridge.executePhone(server,direct,call(direct,thread,turn,"media",args).getJSONObject("params"));
+            awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Direct media write cannot bypass ask");
+            request=id++;
+            NativeBridge.request(server,call(request,thread,turn,"taku_phone__media",args));
+            check(NativeBridge.hasPhoneQuestion(thread),"Media asks in ask mode");
+            String details=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params").getJSONArray("approvalDetails").toString();
+            check(details.contains(action)&&details.contains("Local Song")&&details.contains("Artist")&&details.contains("Album")
+                    &&details.contains("123456")&&details.contains("org.lineageos.twelve"),"Media approval has actual track and target player");
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","cancel"));
+            check(!server.replies.get(request).getBoolean("success")&&MemoryBridge.mediaWrites==writes,"Cancelled media command never executes");
+            request=id++;
+            NativeBridge.request(server,call(request,thread,turn,"taku_phone/media",args));
+            args.put("packageName","wrong.player").put("trackId",99);
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+            awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Approved media command executes");expected++;writes++;
+            check(MemoryBridge.lastMediaMethod.equals(action)&&MemoryBridge.lastMediaRequest.getString("packageName").equals("org.lineageos.twelve"),"Approval pins player");
+            if(action.equals("play_track"))check(MemoryBridge.lastMediaRequest.getInt("trackId")==42,"Approval freezes track");
+            NativeBridge.setPhonePermission(thread,"full");request=id++;
+            NativeBridge.request(server,call(request,thread,turn,"media",mediaArgs(action)));
+            awaitReply(server,request);check(server.replies.get(request).getBoolean("success")&&!NativeBridge.hasPhoneQuestion(thread),"Media runs without card in full mode");expected++;writes++;
+        }
+        NativeBridge.setPhonePermission(thread,"ask");int request=id++;
+        NativeBridge.request(server,call(request,thread,turn,"media",mediaArgs("play_track")));
+        NativeBridge.setPhonePermission(thread,"readOnly");NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+        awaitReply(server,request);check(!server.replies.get(request).getBoolean("success"),"Read-only transition blocks pending media");
+        awaitCleanup();check(PhoneNativeTools.executions.get()==expected&&MemoryBridge.mediaWrites==writes,"Only authorized media operations dispatch");
+        complete(thread,turn);
+    }
+
     private static void notificationsPhonePermissions(CodexAppServer server) throws Exception {
         String thread="notifications-thread", turn="notifications-turn"; start(thread,turn);
         int id=24000, writes=MemoryBridge.notificationWrites;
@@ -2529,6 +2588,7 @@ public final class NativeBridgeRoutingTest {
             contactsPhonePermissions(server);
             smsPhonePermissions(server);
             notificationsPhonePermissions(server);
+            mediaPhonePermissions(server);
             System.out.println("NativeBridgeRoutingTest: "+checks+" checks passed (test doubles; no device actions)");
         } finally { NativeBridge.closed(); }
     }
