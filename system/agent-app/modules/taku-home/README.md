@@ -534,8 +534,9 @@ Figma 1-1 … 1-6. Native Kotlin/Compose (`assistant/`, `ui/assistant/`); state 
 * **Text (1-2, 1-3)**: double tap. A glass capsule pops off the sphere with a metaball neck and
   flies up, widening into the 380 × 64 Surface/900 field 16 dp above the keyboard; the lower
   screen frosts (σ0→6, #E3E3E3 → 90 %). Empty field: microphone (dictation, 1-5); text: brand
-  send button. Closing the keyboard closes the field. Dictation keeps the field focused (hidden
-  behind the transcript), so the keyboard stays up as in 1-5.
+  send button. Closing the keyboard closes the field; a keyboard still animating in never counts
+  as closed (`KeyboardDismissal`). Dictation keeps the field focused (hidden behind the
+  transcript), so the keyboard stays up as in 1-5.
 * **Island**: covers the status bar (hidden while expanded or collapsed: the status bar window
   would otherwise swallow taps on the pill) at 8 dp, radius 40, Content/900 composited over
   the canvas so it is opaque and feed text never shows through.
