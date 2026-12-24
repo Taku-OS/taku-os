@@ -7,7 +7,7 @@ import {ChatGptAccount} from '../AccountSettings';
 import {CodeTile, SignInStep, StepButton, StepLink, StepLinks, useCopy} from '../signIn';
 import {confirm, DialogField, failureText, HIDDEN_KEY, Note, NotedGroup, Page, SecretDialog, SelectSheet, useOperation, useOverlay, useSettings} from '../kit';
 import {useGatewayRead} from '../hooks';
-import {CODEX, acceptsRuntimeQuote, modelName, planName, runtimeName, runtimeDownload, runtimeStatus, type AgentRuntime, type Connection, type RuntimeAccount, type RuntimeList} from '../model';
+import {CODEX, acceptsRuntimeQuote, goAccountParams, magpieAccountParams, modelName, runtimeMagpieModels, planName, runtimeName, runtimeDownload, runtimeStatus, type AgentRuntime, type Connection, type RuntimeAccount, type RuntimeList} from '../model';
 
 /** Sign-in pages a runtime may open; anything else is shown as unavailable. */
 const signInHosts = ['claude.ai', 'console.anthropic.com', 'platform.claude.com', 'auth.openai.com', 'chatgpt.com',
@@ -94,7 +94,7 @@ function RuntimeFiles({runtime, active, refresh}: {runtime: AgentRuntime; active
       })} /> : null}
       {view.fallback ? <ListRow type="action" label={t('rtCodex')} disabled={busy} onPress={() => change('runtime/select')} /> : null}
       {view.remove ? <ListRow type="destructive" label={t('rtRemove')} disabled={busy} onPress={() => confirm(overlay, t, {
-        title: t('rtRemoveTitle', {name}), message: t('rtKeep'), confirmLabel: t('rtRemove'), destructive: true,
+        title: t('rtRemoveTitle', {name}), message: t('rtKeep'), confirmLabel: t('remove'), destructive: true,
         onConfirm: () => change('runtime/uninstall'),
       })} /> : null}
     </ListGroup> : null}
@@ -113,11 +113,13 @@ function RuntimeAccountGroups({runtime, onChanged, fromAgent}: {
   const subscription = account.subscription ?? {};
   const status = runtimeStatus(runtime, t);
   const name = runtimeName(runtime);
+  const [chooseGo, setChooseGo] = useState(false);
+  const hosts = account.openCode ? ['opencode.ai'] : signInHosts;
   const pending = subscription.phase === 'pending';
   const code = pending ? subscription.code ?? '' : '';
   const page = pending && subscription.url ? (() => {
     const match = /^https:\/\/([^/?#@]+)(?:[/?#]|$)/.exec(subscription.url);
-    return match && signInHosts.includes(match[1].toLowerCase()) ? subscription.url : null;
+    return match && hosts.includes(match[1].toLowerCase()) ? subscription.url : null;
   })() : null;
   useEffect(() => (status.signingIn ? holdSecureScreen() : undefined), [status.signingIn]);
 
@@ -127,7 +129,7 @@ function RuntimeAccountGroups({runtime, onChanged, fromAgent}: {
     if (done) toast(done);
     if (action === 'runtime/account/login' && next.subscription?.url && !next.subscription.code) {
       const match = /^https:\/\/([^/?#@]+)(?:[/?#]|$)/.exec(next.subscription.url);
-      if (match && signInHosts.includes(match[1].toLowerCase())) void Linking.openURL(next.subscription.url).catch(() => undefined);
+      if (match && hosts.includes(match[1].toLowerCase())) void Linking.openURL(next.subscription.url).catch(() => undefined);
     }
   });
   const openPage = () => {
@@ -143,13 +145,16 @@ function RuntimeAccountGroups({runtime, onChanged, fromAgent}: {
       onChanged(await field.submit<RuntimeAccount>('runtime/account/auth', {id: runtime.id}));
     }} />);
   const editKey = () => overlay.present(<ApiKeyDialog runtime={runtime} onSaved={onChanged} />);
+  const reset = !!account.openCode;
+  const resetLabel = t(reset ? 'rtMagpieReset' : 'signOut');
   const signOut = () => confirm(overlay, t, {
-    title: t('signOutRuntimeTitle', {name}), message: t('signOutRuntimeBody', {name}), confirmLabel: t('signOut'), destructive: true,
-    onConfirm: () => act('runtime/account/clear', t('signedOut')),
+    title: reset ? resetLabel : t('signOutRuntimeTitle', {name}),
+    message: t(reset ? 'rtOcReset' : 'signOutRuntimeBody', {name}), confirmLabel: resetLabel, destructive: true,
+    onConfirm: () => act('runtime/account/clear', t(reset ? 'updated' : 'signedOut')),
   });
 
-  const models = connection.value?.models ?? [];
-  const supportsLogin = account.supportsSubscription || subscription.supported;
+  const models = runtimeMagpieModels(account, connection.value?.models ?? [], t);
+  const supportsLogin = !!(account.supportsSubscription || subscription.supported);
   const label = account.subscriptionLabel || t('subscription');
   const cancel = <StepLink label={t('cancel')} icon="chevronLeft" disabled={busy} onPress={() => act('runtime/account/cancel')} />;
   return <>
@@ -162,7 +167,20 @@ function RuntimeAccountGroups({runtime, onChanged, fromAgent}: {
         back();
       })} />
     </ListGroup> : null}
-    {supportsLogin ? subscription.connected ? <ListGroup title={label}>
+    {account.openCode && subscription.phase === 'failed' ? <Note>{t('rtGoFailed')}</Note> : null}
+    {account.openCode && subscription.connected ? <>
+      <ListGroup title="OpenCode Go">
+        <ListRow label={account.goModel ?? 'OpenCode Go'} disabled={busy}
+          note={account.authKind === 'subscription' ? t('rtGoActive') : t('rtGoChoose')} onPress={() => setChooseGo(true)} />
+      </ListGroup>
+      <SelectSheet visible={chooseGo} title="OpenCode Go" onClose={() => setChooseGo(false)}
+        options={(account.goModels ?? []).map(id => ({key: id, label: id,
+          selected: account.authKind === 'subscription' && id === account.goModel,
+          onSelect: () => void run(async () => {
+            onChanged(await call<RuntimeAccount>('runtime/account/save', goAccountParams(runtime.id, id)));
+            toast(t('updated'));
+          })}))} />
+    </> : supportsLogin ? subscription.connected ? <ListGroup title={label}>
       <ListRow type="info" label={name} status={{tone: 'active',
         label: subscription.plan ? t('runtimeSignedInPlan', {plan: planName(subscription.plan)}) : t('runtimeSignedIn')}} />
     </ListGroup> : pending && code ? <SignInStep title={label} line={t('rtCodeLine')}>
@@ -175,28 +193,35 @@ function RuntimeAccountGroups({runtime, onChanged, fromAgent}: {
     </SignInStep> : status.signingIn ? <SignInStep title={label} line={t('runtimeSigningIn')}>
       <StepLinks left={cancel} />
     </SignInStep> : <SignInStep title={label}
-      line={subscription.phase === 'reauth_required' ? t('rtReauth') : t('rtConnect', {name})}>
+      line={account.openCode ? t('rtGoConnect') : subscription.phase === 'reauth_required' ? t('rtReauth') : t('rtConnect', {name})}>
       <StepButton label={t('signIn')} icon="arrowTopRight" iconPosition="right" hierarchy="primary" disabled={busy}
         onPress={() => act('runtime/account/login')} />
     </SignInStep> : null}
-    <ListGroup title={t('apiKey')}>
+    {!(account.openCode && status.signingIn) ? <ListGroup title={t('apiKey')}>
       <ListRow label={t('apiKey')} value={account.keyMasked ? HIDDEN_KEY : t('apiKeyNotSet')} disabled={busy} onPress={editKey} />
+      {account.openCode && account.keyMasked && account.directModel ? <ListRow label={account.directModel}
+        note={account.authKind === 'api_key' ? t('runtimeApiKey') : t('rtUse', {name: account.directModel})}
+        disabled={busy || account.authKind === 'api_key'} onPress={() => void run(async () => {
+          onChanged(await call<RuntimeAccount>('runtime/account/save', {id: runtime.id, connectionMode: 'direct',
+            authKind: 'api_key', directModel: account.directModel, baseUrl: account.baseUrl ?? ''}));
+          toast(t('updated'));
+        })} /> : null}
       {account.baseUrl ? <ListRow type="info" label={t('baseUrl').replace(/ \(.*\)|（.*）/, '')} value={account.baseUrl} /> : null}
-    </ListGroup>
-    {!status.connected && !status.signingIn && models.length ? <ListGroup>
-      <ListRow label="Magpie" note={t('magpieModelNote')} disabled={busy} onPress={() => setChooseModel(true)} />
+    </ListGroup> : null}
+    {(account.openCode && !status.signingIn) || (!status.connected && !status.signingIn && models.length) ? <ListGroup>
+      <ListRow label="Magpie" note={account.openCode && account.connectionMode === 'magpie' ? (status.connected
+        ? modelName(account.magpieModel ?? '', models, t) : status.label) : t('magpieModelNote')} disabled={busy} onPress={() => setChooseModel(true)} />
     </ListGroup> : null}
     <SelectSheet visible={chooseModel} title="Magpie" onClose={() => setChooseModel(false)}
-      options={models.map(model => ({key: model.id, label: modelName(model.id, models, t), selected: false,
+      options={models.map(model => ({key: model.id, label: modelName(model.id, models, t), selected: status.connected && account.connectionMode === 'magpie' && model.id === (account.magpieModel ?? ''),
         onSelect: () => void run(async () => {
-          const next = await call<RuntimeAccount>('runtime/account/save', {id: runtime.id, connectionMode: 'magpie',
-            authKind: 'none', magpieModel: model.id, baseUrl: account.baseUrl ?? ''});
+          const next = await call<RuntimeAccount>('runtime/account/save', magpieAccountParams(account, runtime.id, model.id));
           onChanged(next);
           toast(t('updated'));
         }),
       }))} />
-    {account.configured || subscription.connected || account.keyMasked ? <ListGroup>
-      <ListRow type="destructive" label={t('signOut')} disabled={busy} onPress={signOut} />
+    {!status.signingIn && (account.configured || subscription.connected || account.keyMasked) ? <ListGroup>
+      <ListRow type="destructive" label={resetLabel} disabled={busy} onPress={signOut} />
     </ListGroup> : null}
     {!fromAgent ? <Note>{t('runtimeChooseInAgent')}</Note> : null}
   </>;
@@ -207,16 +232,21 @@ function ApiKeyDialog({runtime, onSaved}: {runtime: AgentRuntime; onSaved: (acco
   const {t, toast} = useSettings();
   const account = runtime.account ?? {};
   const name = runtimeName(runtime);
+  const [directModel, setDirectModel] = useState(account.directModel || 'gpt-4.1-mini');
   const [baseUrl, setBaseUrl] = useState(account.baseUrl ?? '');
-  return <SecretDialog title={t('apiKeyTitle', {name})} message={t('keySwitchesDirect', {name})}
+  return <SecretDialog title={t('apiKeyTitle', {name})} message={account.openCode ? t('rtOcKey') : t('keySwitchesDirect', {name})}
     placeholder={t('keyFieldPlaceholder')} confirmLabel={t('save')}
-    footer={<DialogField>
+    footer={<>
+      {account.openCode ? <DialogField><TextField label={t('rtDirectModel')} value={directModel}
+        onChangeText={setDirectModel} autoCapitalize="none" autoCorrect={false} /></DialogField> : null}
+      <DialogField>
       <TextField value={baseUrl} onChangeText={setBaseUrl} label={t('baseUrl')} placeholder={t('baseUrlPlaceholder')}
         autoCapitalize="none" autoCorrect={false} keyboardType="url" />
-    </DialogField>}
+    </DialogField></>}
     onSubmit={async field => {
       const next = await field.submit<RuntimeAccount>('runtime/account/save',
-        {id: runtime.id, connectionMode: 'direct', authKind: 'api_key', magpieModel: '', baseUrl: baseUrl.trim()});
+        {id: runtime.id, connectionMode: 'direct', authKind: 'api_key', magpieModel: '', baseUrl: baseUrl.trim(),
+          ...(account.openCode ? {directModel: directModel.trim()} : {})});
       onSaved(next);
       toast(t('keySaved'));
     }} />;
