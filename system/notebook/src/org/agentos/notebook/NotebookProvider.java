@@ -200,7 +200,9 @@ public final class NotebookProvider extends ContentProvider {
                 case "updateNote": {
                     String id = requireString(input,"id");
                     input.remove("id");
-                    data = store.updateNote(id,input).toJson();
+                    int revision = input.getInt("revision");
+                    input.remove("revision");
+                    data = store.updateNote(id,revision,input).toJson();
                     break;
                 }
                 case "saveNote": {

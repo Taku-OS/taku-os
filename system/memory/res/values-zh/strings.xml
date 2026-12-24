@@ -1,4 +1,6 @@
 <resources>
+ <string name="note_changed">笔记已更新，请复制需要保留的修改后重新打开。</string>
+ <string name="more_explicit">更多保存的记忆</string>
  <string name="service_unavailable">服务暂时不可用</string>
  <string name="read_error">暂时无法读取记忆</string>
  <string name="read_unavailable">暂时无法读取</string>

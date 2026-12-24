@@ -52,62 +52,90 @@ final class LibraryPage {
         LinearLayout results=ui.col();
         parent.addView(results);
         String query=a.query.strip();
-        queued=()->load(results,request,query,savedTab,captured,0);
+        queued=()->{
+            if(request!=generation || !results.isAttachedToWindow())return;
+            LinearLayout memories=ui.col();
+            if(!savedTab){
+                results.addView(memories);
+                loadMemories(memories,request,query,0);
+            }
+            LinearLayout saved=ui.col();
+            results.addView(saved);
+            loadSaved(saved,memories,request,query,savedTab,captured,0);
+            if(captured>0)a.add(results,a.label(a.s(R.string.tab_memory)),4,10);
+        };
         a.main.postDelayed(queued,query.isEmpty()?0:140);
     }
 
-    private void load(LinearLayout results,int request,String query,boolean savedTab,int captured,int offset){
+    private boolean active(LinearLayout section,int request){
+        return request==generation && !a.isDestroyed() && section.isAttachedToWindow();
+    }
+
+    private void loadMemories(LinearLayout section,int request,String query,int offset){
+        int limit=5;
+        a.io.execute(()->{
+            try{
+                JSONArray data;
+                synchronized(a.store){
+                    a.store.prune();
+                    data=a.store.explicit.list(true,query,Recall.Scope.AUTO,limit+1,offset);
+                }
+                a.main.post(()->{
+                    if(!active(section,request))return;
+                    if(data.length()>0 && offset==0)a.add(section,a.label(a.s(R.string.explicit_title)),4,10);
+                    for(int i=0;i<Math.min(limit,data.length());i++)memoryRow(section,data.optJSONObject(i));
+                    if(data.length()>limit)more(section,R.string.more_explicit,
+                            ()->loadMemories(section,request,query,offset+limit));
+                });
+            }catch(Exception error){
+                a.main.post(()->{
+                    if(active(section,request))a.add(section,ui.text(a.s(R.string.read_error),14,MUTED),8,14);
+                });
+            }
+        });
+    }
+
+    private void memoryRow(LinearLayout section,JSONObject item){
+        LinearLayout panel=a.card(section);
+        panel.setFocusable(true);
+        panel.setBackground(ui.touch(Color.WHITE,20,LINE));
+        panel.setOnClickListener(v->a.explicitEditor(item));
+        TextView text=ui.bold(item.optString("body"),16,INK);
+        text.setMaxLines(3);
+        text.setEllipsize(TextUtils.TruncateAt.END);
+        panel.addView(text);
+        String state=a.s(item.optBoolean("allowUse")?R.string.explicit_shared:R.string.explicit_private);
+        if("agent".equals(item.optString("source")))state=a.s(R.string.agent_source)+"  ·  "+state;
+        a.add(panel,ui.text(state,12,MUTED),8,0);
+    }
+
+    private void more(LinearLayout section,int label,Runnable next){
+        TextView button=ui.action(a.s(label),false,null);
+        button.setOnClickListener(v->{section.removeView(button);next.run();});
+        a.add(section,button,0,14);
+    }
+
+    private void loadSaved(LinearLayout section,LinearLayout memories,int request,String query,boolean savedTab,int captured,int offset){
         int limit=savedTab?20:5;
         a.io.execute(()->{
             try{
                 JSONArray saved=new PersonalLibrary(a.store).saved(query,limit+1,offset);
-                JSONArray explicit=new JSONArray();
-                if(!savedTab && offset==0){
-                    synchronized(a.store){
-                        a.store.prune();
-                        explicit=a.store.explicit.list(true,query,Recall.Scope.AUTO,5,0);
-                    }
-                }
-                JSONArray memories=explicit;
                 a.main.post(()->{
-                    if(request!=generation || a.isDestroyed() || !results.isAttachedToWindow())return;
-                    if(memories.length()>0){
-                        a.add(results,a.label(a.s(R.string.explicit_title)),4,10);
-                        for(int i=0;i<memories.length();i++){
-                            JSONObject item=memories.optJSONObject(i);
-                            LinearLayout panel=a.card(results);
-                            panel.setFocusable(true);
-                            panel.setBackground(ui.touch(Color.WHITE,20,LINE));
-                            panel.setOnClickListener(v->a.explicitEditor(item));
-                            TextView text=ui.bold(item.optString("body"),16,INK);
-                            text.setMaxLines(3);
-                            text.setEllipsize(TextUtils.TruncateAt.END);
-                            panel.addView(text);
-                            String state=a.s(item.optBoolean("allowUse")?R.string.explicit_shared:R.string.explicit_private);
-                            if("agent".equals(item.optString("source")))state=a.s(R.string.agent_source)+"  ·  "+state;
-                            a.add(panel,ui.text(state,12,MUTED),8,0);
-                        }
-                    }
+                    if(!active(section,request))return;
                     if(saved.length()>0 && offset==0)
-                        a.add(results,a.label(a.s(query.isEmpty()?R.string.recent_saved:R.string.tab_saved)),4,10);
-                    for(int i=0;i<Math.min(saved.length(),limit);i++)row(results,saved.optJSONObject(i));
-                    if(saved.length()>limit){
-                        TextView more=ui.action(a.s(R.string.saved_more),false,null);
-                        more.setOnClickListener(v->{
-                            results.removeView(more);
-                            load(results,request,query,savedTab,captured,offset+limit);
-                        });
-                        a.add(results,more,0,14);
-                    }
-                    if(captured>0)a.add(results,a.label(a.s(R.string.tab_memory)),4,10);
-                    else if(offset==0 && memories.length()==0 && saved.length()==0)
-                        a.empty(results,"saved",a.s(query.isEmpty()?R.string.saved_empty:R.string.no_results),
+                        a.add(section,a.label(a.s(query.isEmpty()?R.string.recent_saved:R.string.tab_saved)),4,10);
+                    for(int i=0;i<Math.min(saved.length(),limit);i++)row(section,saved.optJSONObject(i));
+                    if(saved.length()>limit)more(section,R.string.saved_more,
+                            ()->loadSaved(section,memories,request,query,savedTab,captured,offset+limit));
+                    // Memory and collection reads run in order on the activity's single worker.
+                    if(offset==0 && saved.length()==0 && captured==0 &&
+                            memories.getChildCount()==0)
+                        a.empty(section,"saved",a.s(query.isEmpty()?R.string.saved_empty:R.string.no_results),
                                 a.s(query.isEmpty()?R.string.saved_help:R.string.search_help),null,null);
                 });
             }catch(Exception error){
                 a.main.post(()->{
-                    if(request==generation && results.isAttachedToWindow())
-                        a.add(results,ui.text(a.s(R.string.saved_unavailable),14,MUTED),8,14);
+                    if(active(section,request))a.add(section,ui.text(a.s(R.string.saved_unavailable),14,MUTED),8,14);
                 });
             }
         });
@@ -174,7 +202,7 @@ final class LibraryPage {
                 try{
                     JSONObject note=new JSONObject().put("title",name).put("summary",body).put("sourceUrl",link);
                     if(create)notebook.saveNote(note);
-                    else notebook.updateNote(item.getString("id"),note);
+                    else notebook.updateNote(item.getString("id"),item.getInt("revision"),note);
                     a.main.post(()->{
                         if(a.isDestroyed())return;
                         dialog.dismiss();
@@ -185,7 +213,8 @@ final class LibraryPage {
                     a.main.post(()->{
                         if(a.isDestroyed())return;
                         button.setEnabled(true);
-                        if(error instanceof IllegalArgumentException)url.setError(a.s(R.string.note_invalid_url));
+                        if("NOTE_CHANGED".equals(error.getMessage()))title.setError(a.s(R.string.note_changed));
+                        else if(error instanceof IllegalArgumentException)url.setError(a.s(R.string.note_invalid_url));
                         else a.message(a.s(R.string.saved_unavailable));
                     });
                 }

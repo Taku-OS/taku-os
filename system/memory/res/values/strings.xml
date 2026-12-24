@@ -1,4 +1,6 @@
 <resources>
+ <string name="note_changed">This note changed. Copy any edits you want to keep, then reopen it.</string>
+ <string name="more_explicit">More saved memories</string>
  <string name="service_unavailable">Service temporarily unavailable</string>
  <string name="read_error">Unable to load memories</string>
  <string name="read_unavailable">Unable to load</string>

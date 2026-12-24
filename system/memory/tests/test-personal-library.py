@@ -45,7 +45,14 @@ def main():
         memory = call("libraryWrite", edit)
         call("libraryWrite", edit, accepted=False)
         assert call("get", {"id": memory["id"]})["body"] == edit["text"]
-        call("updateNote", dict(id=note["id"], title=tag, summary="Open after lunch"), "notebook")
+        stale = dict(id=note["id"], kind="note", revision=note["revision"])
+        note = call("updateNote", dict(id=note["id"], revision=note["revision"], title=tag,
+                                      summary="Open after lunch", sourceUrl="https://example.org/visit"), "notebook")
+        call("libraryWrite", dict(**stale, action="edit", title="stale"), accepted=False)
+        call("libraryWrite", dict(**stale, action="delete"), accepted=False)
+        note = call("libraryWrite", dict(kind="note", action="edit", id=note["id"],
+                                        revision=note["revision"], title=tag + " hours"))
+        assert note["summary"] == "Open after lunch" and note["sourceUrl"] == "https://example.org/visit"
         assert call("librarySearch", {"query": tag})["saved"][0]["summary"] == "Open after lunch"
         print("PASS note edit, memory edit, stale revision and stable IDs")
 
@@ -59,7 +66,7 @@ def main():
         print("PASS private memory stays local and revocation leaves saved items intact")
     finally:
         if note:
-            call("libraryWrite", dict(kind="note", action="delete", id=note["id"]))
+            call("libraryWrite", dict(kind="note", action="delete", id=note["id"], revision=note["revision"]))
         if memory:
             call("libraryWrite", dict(kind="memory", action="delete", id=memory["id"], revision=memory["revision"]))
 

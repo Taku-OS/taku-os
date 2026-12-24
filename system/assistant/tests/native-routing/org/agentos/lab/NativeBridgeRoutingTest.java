@@ -1878,6 +1878,11 @@ public final class NativeBridgeRoutingTest {
         check(AgentViews.delivered==null,"failed and scrubbed results supply nothing");
         NativeBridge.recordMemoryRead(request.put("tool","memory_get"),memoryResult(item.toString()));
         check(AgentViews.delivered.getJSONObject(0).getString("id").equals("m-test"),"successful memory get");
+        JSONObject mixed = new JSONObject().put("memories",new JSONArray().put(item))
+                .put("saved",new JSONArray().put(new JSONObject().put("id","note")));
+        NativeBridge.recordMemoryRead(request.put("tool","library_search"),memoryResult(mixed.toString()));
+        check(AgentViews.delivered.length()==1 && AgentViews.delivered.getJSONObject(0).getString("id").equals("m-test"),
+                "library citations cover the delivered memories only");
     }
 
     public static void main(String[] unused) throws Exception {

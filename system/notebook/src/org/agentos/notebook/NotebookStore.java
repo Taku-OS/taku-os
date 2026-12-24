@@ -135,6 +135,7 @@ public final class NotebookStore {
     record FilingList(String id, String name, String rule, List<FilingExample> examples) {}
 
     public static final class Entry {
+        public final int revision;
         public final String id;
         public final String kind;
         public final String title;
@@ -165,14 +166,15 @@ public final class NotebookStore {
                 String summary, String listId, String description, long savedAt,
                 boolean titleEdited, boolean listEdited, String sourceResolution, int sourceAttempts,
                 String sourceZone, boolean filingPending, String sourceEvidence) {
-            this(id, title, category, sourcePackage, sourceLabel, sourceUrl, capturedAt, sha256, mimeType, sizeBytes, summary, listId, description, savedAt, titleEdited, listEdited, sourceResolution, sourceAttempts, sourceZone, filingPending, sourceEvidence, "screenshot");
+            this(id, title, category, sourcePackage, sourceLabel, sourceUrl, capturedAt, sha256, mimeType, sizeBytes, summary, listId, description, savedAt, titleEdited, listEdited, sourceResolution, sourceAttempts, sourceZone, filingPending, sourceEvidence, "screenshot", 1);
         }
 
         Entry(String id, String title, String category, String sourcePackage, String sourceLabel,
                 String sourceUrl, long capturedAt, String sha256, String mimeType, long sizeBytes,
                 String summary, String listId, String description, long savedAt,
                 boolean titleEdited, boolean listEdited, String sourceResolution, int sourceAttempts,
-                String sourceZone, boolean filingPending, String sourceEvidence, String kind) {
+                String sourceZone, boolean filingPending, String sourceEvidence, String kind, int revision) {
+            this.revision = revision;
             this.kind = kind;
             this.id = id;
             this.title = title;
@@ -217,7 +219,7 @@ public final class NotebookStore {
                     .put("sourcePackage", sourcePackage).put("sourceLabel", sourceLabel)
                     .put("sourceHandle", sourceHandle)
                     .put("sourceUrl", sourceUrl == null ? JSONObject.NULL : sourceUrl)
-                    .put("capturedAt", capturedAt).put("kind", kind).put("hasImage", hasImage())
+                    .put("capturedAt", capturedAt).put("kind", kind).put("revision",revision).put("hasImage", hasImage())
                     .put("imageUri", hasImage() ? imageUri.toString() : JSONObject.NULL)
                     .put("sha256", sha256).put("mimeType", mimeType).put("sizeBytes", sizeBytes)
                     .put("summary", summary).put("listId", filingPending ? JSONObject.NULL : listId)
@@ -226,12 +228,36 @@ public final class NotebookStore {
         }
     }
 
-    public Entry updateNote(String id, JSONObject input) throws IOException {
+    private static Entry currentNote(NotebookCatalog catalog, String id, int revision) throws IOException {
+        Entry entry = requireEntry(catalog, id);
+        if (!"knowledge".equals(entry.kind)) throw new IllegalArgumentException("NOT_A_TEXT_NOTE");
+        if (revision != entry.revision) throw new IllegalArgumentException("NOTE_CHANGED");
+        return entry;
+    }
+
+    public void deleteNote(String id, int revision) throws IOException {
         requireEntryId(id);
-        NotebookNoteRequest note = NotebookNoteRequest.parse(input);
+        withCatalog(catalog -> {
+            currentNote(catalog,id,revision);
+            catalog.removeEntries(List.of(id));
+            notifyEntryChanges(List.of(id), true);
+            return null;
+        });
+        NotebookArrivalJob.onEntryChanged(context);
+    }
+
+    public Entry updateNote(String id, int revision, JSONObject input) throws IOException {
+        requireEntryId(id);
         return withCatalog(catalog -> {
-            Entry entry = requireEntry(catalog, id);
-            if (!"knowledge".equals(entry.kind)) throw new IllegalArgumentException("NOT_A_TEXT_NOTE");
+            Entry entry = currentNote(catalog,id,revision);
+            // An omitted field retains its value. An explicit empty string clears it.
+            try {
+                if (!input.has("summary")) input.put("summary",entry.summary);
+                if (!input.has("sourceUrl") && entry.sourceUrl != null) input.put("sourceUrl",entry.sourceUrl);
+            } catch (JSONException invalid) {
+                throw new IllegalArgumentException("INVALID_NOTE_ARGUMENT",invalid);
+            }
+            NotebookNoteRequest note = NotebookNoteRequest.parse(input);
             ContentValues values = new ContentValues();
             values.put("title", note.title());
             values.put("summary", note.summary());
@@ -255,7 +281,7 @@ public final class NotebookStore {
                     note.sourceUrl().isEmpty() ? null : note.sourceUrl(), now, "", "text/plain", 0,
                     note.summary(), list.id, note.description(), now, true, true,
                     "", 0,
-                    ZoneId.systemDefault().getId(), false, "", note.kind());
+                    ZoneId.systemDefault().getId(), false, "", note.kind(), 1);
             catalog.insertEntry(entry);
             notifyEntryChanges(List.of(id), true);
             return entry;

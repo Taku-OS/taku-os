@@ -18,7 +18,7 @@ public class LibraryProbe {
    JSONObject query=dispatch("library_search",new JSONObject().put("query",tag),true);
    if(!query.getJSONArray("saved").getJSONObject(0).getString("id").equals(note.getString("id")) || !query.getJSONArray("memories").toString().contains(entry.getString("id")))throw new AssertionError("Missing result");
    System.out.println("PASS production Broker library_write and library_search for both stores");
-   JSONObject remove=new JSONObject().put("kind","note").put("action","delete").put("id",note.getString("id"));
+   JSONObject remove=new JSONObject().put("kind","note").put("action","delete").put("id",note.getString("id")).put("revision",note.getInt("revision"));
    NativeBridge.setPhonePermission(thread,"readOnly");
    dispatch("library_write",remove,false);
    NativeBridge.setPhonePermission(thread,"ask");

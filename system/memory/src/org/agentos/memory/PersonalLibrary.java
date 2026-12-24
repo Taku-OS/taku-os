@@ -18,7 +18,7 @@ final class PersonalLibrary {
     JSONArray saved(String query,int limit,int offset)throws Exception{
         JSONArray result=new JSONArray();
         for(var item:notebook.queryEntries(query,null,null,null,null,"newest",limit,offset)){
-            result.put(new JSONObject().put("id",item.id).put("kind",item.kind).put("title",item.title)
+            result.put(new JSONObject().put("id",item.id).put("kind",item.kind).put("revision",item.revision).put("title",item.title)
                     .put("summary",item.summary).put("description",item.description)
                     .put("listId",item.listId).put("savedAt",item.savedAt).put("source",item.sourceLabel)
                     .put("sourceUrl",item.sourceUrl).put("hasImage",item.hasImage()));
@@ -52,15 +52,12 @@ final class PersonalLibrary {
         if("note".equals(kind)){
             if("delete".equals(op)){
                 String id=request.getString("id");
-                var existing=notebook.get(id);
-                if(existing==null)throw new IllegalArgumentException("ENTRY_NOT_FOUND");
-                if(!"knowledge".equals(existing.kind))throw new IllegalArgumentException("NOT_A_TEXT_NOTE");
-                notebook.removeEntries(List.of(id));
+                notebook.deleteNote(id,request.getInt("revision"));
                 return new JSONObject().put("id",id).put("deleted",true);
             }
             JSONObject note=new JSONObject().put("title",request.getString("title"));
             for(String key:List.of("summary","sourceUrl"))if(request.has(key))note.put(key,request.getString(key));
-            return ("create".equals(op)?notebook.saveNote(note):notebook.updateNote(request.getString("id"),note)).toJson();
+            return ("create".equals(op)?notebook.saveNote(note):notebook.updateNote(request.getString("id"),request.getInt("revision"),note)).toJson();
         }
         if(!"memory".equals(kind))throw new IllegalArgumentException("INVALID_LIBRARY_KIND");
         synchronized(memory){

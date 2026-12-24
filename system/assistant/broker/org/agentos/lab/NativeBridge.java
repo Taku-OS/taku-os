@@ -414,14 +414,15 @@ final class NativeBridge {
  static void recordMemoryRead(JSONObject params,JSONObject delivered) {
   String tool=params.optString("tool");
   boolean search=matchesTool(tool,"memory_search");
-  if((!search&&!matchesTool(tool,"memory_get")) || !delivered.optBoolean("success"))return;
+  boolean library=matchesTool(tool,"library_search");
+  if((!search&&!library&&!matchesTool(tool,"memory_get")) || !delivered.optBoolean("success"))return;
   JSONArray parts=delivered.optJSONArray("contentItems");
   if(parts==null || parts.length()!=1)return;
   try {
    JSONObject part=parts.getJSONObject(0);
    if(!"inputText".equals(part.optString("type")))return;
    JSONObject content=new JSONObject(part.getString("text"));
-   JSONArray items=search?content.getJSONArray("items"):new JSONArray().put(content);
+   JSONArray items=library?content.getJSONArray("memories"):search?content.getJSONArray("items"):new JSONArray().put(content);
    AgentViews.memoryToolDelivered(params.getString("threadId"),params.getString("turnId"),items);
   } catch(JSONException invalid) {
    // A scrubbed or non-JSON result confers no citation authority.
