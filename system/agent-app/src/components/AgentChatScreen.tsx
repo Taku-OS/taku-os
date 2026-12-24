@@ -1,4 +1,4 @@
-import React, {useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode} from 'react';
+import React, {memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode} from 'react';
 import {ActivityIndicator, Alert, Animated, AppState, BackHandler, FlatList, Image, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, ToastAndroid, useWindowDimensions, View} from 'react-native';
 import type {NativeScrollEvent, NativeSyntheticEvent, StyleProp, ViewStyle} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
@@ -72,6 +72,7 @@ import {rowDemand, sameBand, visibleBand, type CardDemand, type RowBand} from '.
 import {answerAndFollow, createChatScrollState, createScrollIntent, followTicket, nextScrollIntent, distanceFromBottom, findPinnedTurn, findSentUser, knownUsers, type KnownUsers, PIN_SETTLE_MS, pinnedSpacerHeight, reduceChatScroll, sameChatScrollState, type ChatScrollEffect, type ChatScrollEvent, type ChatScrollState, type ScrollIntentEvent} from '../chat/chatScroll';
 import {ATTACH_MENU_RADIUS, AttachMenu, PluginChip, PluginSuggestions, type AttachChoice} from '../chat/ComposerMenus';
 import {ComposerInput} from '../chat/ComposerInput';
+import {nextCaretState, sameFrame, samePoint, type CaretState, type Frame, type Point} from '../chat/renderStability';
 import {ChromeIcon} from '../chat/ChromeIcon';
 import {insertMentionTrigger, mentionAt, removeMention} from '../chat/pluginMention';
 import type {ComposerAttachment, ComposerPlugin, ComposerQuote, ComposerRecovery} from '../hooks/composerDraft';
@@ -243,12 +244,14 @@ type ViewHandle = React.ComponentRef<typeof View>;
 const hasBody = (block: ChatMessageBlock) => !!block.text || !!block.parts?.some(part => part.card || part.localApp || part.webApp || part.replyState);
 
 
-function MessageBody({block, language, renderMarkdown, renderCard, demand}: {block: ChatMessageBlock; language: Language; renderMarkdown?: AgentChatScreenProps['renderMarkdown']; renderCard?: AgentChatScreenProps['renderCard']; demand: CardDemand}) {
+const blockKey = (block: ChatMessageBlock) => block.id;
+
+const MessageBody = memo(function MessageBody({block, language, maxBubbleWidth, renderMarkdown, renderCard, demand}: {block: ChatMessageBlock; language: Language; maxBubbleWidth: number; renderMarkdown?: AgentChatScreenProps['renderMarkdown']; renderCard?: AgentChatScreenProps['renderCard']; demand: CardDemand}) {
   return <View style={styles.messageParts}>
-    {!renderMarkdown && !!block.text && <AssistantBubble><Label style={styles.replyText}>{block.text}</Label></AssistantBubble>}
+    {!renderMarkdown && !!block.text && <AssistantBubble maxWidth={maxBubbleWidth}><Label style={styles.replyText}>{block.text}</Label></AssistantBubble>}
     {block.parts.map(part => <React.Fragment key={part.id}>
       {renderMarkdown && (part.card && renderCard ? renderCard(part, language, demand) : <>
-        {!!part.text && <AssistantBubble>{renderMarkdown(part.text, part.active, part.id)}</AssistantBubble>}
+        {!!part.text && <AssistantBubble maxWidth={maxBubbleWidth}>{renderMarkdown(part.text, part.active, part.id)}</AssistantBubble>}
         {part.replyState && <Label role="meta" style={styles.secondary}>{textFor(language)(part.replyState.phase === 'interrupted' ? 'cardReplyInterrupted'
           : part.replyState.phase === 'failed' ? 'cardPresentationFailed' : 'cardUpdating')}</Label>}
       </>)}
@@ -256,7 +259,7 @@ function MessageBody({block, language, renderMarkdown, renderCard, demand}: {blo
       {part.webApp && <WebAppCard key={`${part.webApp.project}@${part.webApp.revision}`} app={part.webApp} language={language}/>}
     </React.Fragment>)}
   </View>;
-}
+});
 
 /** What Taku is doing now: the nine-dot loader and one short line, updated step by step (BUG-0061). */
 function WorkStatus({text}: {text: string}) {
@@ -267,11 +270,10 @@ function WorkStatus({text}: {text: string}) {
   </View>;
 }
 
-function Message({block, language, renderMarkdown, renderCard, demand, onLongPressReply, onOpenLiveCall}: {block: ChatMessageBlock; language: Language; renderMarkdown?: AgentChatScreenProps['renderMarkdown']; renderCard?: AgentChatScreenProps['renderCard']; demand: CardDemand; onLongPressReply?: (block: ChatMessageBlock, body: ViewHandle) => void; onOpenLiveCall?: (record: LiveCallRecord) => void}) {
+const Message = memo(function Message({block, language, maxBubbleWidth, fontScale, renderMarkdown, renderCard, demand, onLongPressReply, onOpenLiveCall}: {block: ChatMessageBlock; language: Language; maxBubbleWidth: number; fontScale: number; renderMarkdown?: AgentChatScreenProps['renderMarkdown']; renderCard?: AgentChatScreenProps['renderCard']; demand: CardDemand; onLongPressReply?: (block: ChatMessageBlock, body: ViewHandle) => void; onOpenLiveCall?: (record: LiveCallRecord) => void}) {
   const mine = useRef<ViewHandle>(null);
   const t = textFor(language);
   const body = useRef<ViewHandle>(null);
-  const {fontScale} = useWindowDimensions();
   const hasText = Boolean(block.text.trim());
   // Live reasoning is its own sign of work. Between its end and the first word of the reply the
   // dots return, whether or not a request is tracked for this reply.
@@ -337,13 +339,13 @@ function Message({block, language, renderMarkdown, renderCard, demand, onLongPre
       disabled={!canCopy || !onLongPressReply} onLongPress={() => { if (body.current) onLongPressReply?.(block, body.current); }}
       accessibilityActions={canCopy ? [{name: 'longpress', label: t('copy')}] : undefined}
       onAccessibilityAction={() => { if (body.current) onLongPressReply?.(block, body.current); }}>
-      {hasBody(block) && <MessageBody block={block} language={language} renderMarkdown={renderMarkdown} renderCard={renderCard} demand={demand}/>}
+      {hasBody(block) && <MessageBody block={block} language={language} maxBubbleWidth={maxBubbleWidth} renderMarkdown={renderMarkdown} renderCard={renderCard} demand={demand}/>}
       {!!responseError && <Label accessibilityLiveRegion="polite" role="meta" style={{color: colors.error}}>{responseError}</Label>}
     </Pressable>}
     {step && <WorkStatus text={workStatusText(step, key => t(key as TextKey))}/>}
     {showState && <View style={styles.stateRow}><Label role="meta" style={{color: block.status === 'failed' ? colors.error : colors.secondary}}>{t(block.status === 'stopped' ? (hasText || block.activity.length ? 'responseStopped' : 'requestStopped') : statusKey[block.status])}</Label></View>}
   </View>;
-}
+});
 
 function WorkspacePreview({uri, language, style}: {uri: string; language: Language; style?: StyleProp<ViewStyle>}) {
   const [state, dispatch] = useReducer(previewReducer, undefined, emptyPreview);
@@ -442,8 +444,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const [inputHeight, setInputHeight] = useState(0);
   const [composerBox, setComposerBox] = useState(64);
   // Where the composer sits over the list (its stack, then the composer inside it), for its glass backdrop.
-  const [stackFrame, setStackFrame] = useState<{x: number; y: number} | null>(null);
-  const [composerFrame, setComposerFrame] = useState<{x: number; y: number; width: number; height: number} | null>(null);
+  const [stackFrame, setStackFrame] = useState<Point | null>(null);
+  const [composerFrame, setComposerFrame] = useState<Frame | null>(null);
+  const maxBubbleWidth = Math.max(0, dimensions.width - chatMetrics.side * 2 - chatMetrics.bubbleMinInset);
   // The draft's length when it first wrapped in the pill: the composer stays stacked until the text
   // is cleared or well shorter, since the stacked line is wider and would otherwise flip it back.
   const [stackedAt, setStackedAt] = useState<number | null>(null);
@@ -811,10 +814,13 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // The "+" menu (1-1) belongs to the conversation it was opened in.
   const [attachMenu, setAttachMenu] = useState<string | null>(null);
   // Where the open "+" card sits, so the conversation behind it frosts (Figma GLASS) instead of reading through.
-  const [attachFrame, setAttachFrame] = useState<{x: number; y: number; width: number; height: number} | null>(null);
+  const [attachFrame, setAttachFrameState] = useState<Frame | null>(null);
+  const setAttachFrame = useCallback((frame: Frame | null) => {
+    setAttachFrameState(prev => sameFrame(prev, frame) ? prev : frame);
+  }, []);
   const attachOpen = attachMenu === props.draftSessionId;
   const [inputFocused, setInputFocused] = useState(false);
-  const [caretAt, setCaretAt] = useState<{threadId: string; caret: number} | null>(null);
+  const [caretAt, setCaretAt] = useState<CaretState | null>(null);
   // A mention the user dismissed with Back stays closed until its `@` changes.
   const [dismissedMention, setDismissedMention] = useState<string | null>(null);
   // Only a send in flight or a queued task holds the send button back, and a conversation whose
@@ -829,7 +835,11 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const voiceEnabled = !props.loading && !props.restoring && !layer;
   const {draftSessionId, draftRevision, draft} = props;
   const draftNow = useRef({threadId: draftSessionId, revision: draftRevision, text: draft});
-  useEffect(() => { draftNow.current = {threadId: draftSessionId, revision: draftRevision, text: draft}; }, [draftSessionId, draftRevision, draft]);
+  const latestDraftText = useRef(draft);
+  useEffect(() => {
+    draftNow.current = {threadId: draftSessionId, revision: draftRevision, text: draft};
+    latestDraftText.current = draft;
+  }, [draftSessionId, draftRevision, draft]);
   const onVoiceFailure = (reason: DictationFailure) => {
     if (reason === 'falKeyMissing') { promptFalKey(ct, 'voiceFalKeyMissing'); return; }
     if (Platform.OS === 'android') ToastAndroid.show(ct(dictationFailureText[reason]), ToastAndroid.SHORT);
@@ -937,7 +947,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     setAttachMenu(null);
     if (choice !== 'plugins') { props.onPickAttachment(choice); return; }
     // Plugins types the `@` itself, so the suggestions open where the user was writing.
-    const next = insertMentionTrigger(props.draft, caretNow);
+    const cursor = selection.current?.threadId === props.draftSessionId
+      ? Math.min(selection.current.range.end, props.draft.length) : caretNow;
+    const next = insertMentionTrigger(props.draft, cursor);
     props.onDraftChange(next.text);
     placeCaret(next.text, next.caret);
     setDismissedMention(null);
@@ -972,19 +984,23 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     return () => back.remove();
   }, [attachMenu, mentionKey, dismissedMention]);
   const [replyMenu, setReplyMenu] = useState<ReplyMenuTarget | null>(null);
+  const sessionIdRef = useRef(sessionId);
+  useEffect(() => { sessionIdRef.current = sessionId; }, [sessionId]);
   // Long press on a message, a reply (a generated card among them) or a task card: Quote / Copy / Select.
-  const openItemMenu = (item: Omit<ReplyMenuTarget, 'x' | 'y' | 'width' | 'height' | 'threadId'>, view: ViewHandle) => {
+  const openItemMenu = useCallback((item: Omit<ReplyMenuTarget, 'x' | 'y' | 'width' | 'height' | 'threadId'>, view: ViewHandle) => {
     void Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Long_Press).catch(() => {});
-    view.measureInWindow((x, y, width, height) => setReplyMenu({...item, threadId: props.draftSessionId, x, y, width, height}));
-  };
-  const openReplyMenu = (block: ChatMessageBlock, view: ViewHandle) => {
+    const threadId = draftNow.current.threadId;
+    view.measureInWindow((x, y, width, height) => setReplyMenu({...item, threadId, x, y, width, height}));
+  }, []);
+  const openReplyMenu = useCallback((block: ChatMessageBlock, view: ViewHandle) => {
     if (block.role === 'user') { openItemMenu({id: block.id, text: block.text, kind: 'message'}, view); return; }
     const card = block.parts.find(part => part.card && !part.superseded)?.card;
     // Pin to Panels: a panel reply's card that is not pinned yet (cardPanelActions), offered only here.
-    const id = card && sessionId ? cardId(sessionId, presentationRequest(card).key) : '';
+    const currentSessionId = sessionIdRef.current;
+    const id = card && currentSessionId ? cardId(currentSessionId, presentationRequest(card).key) : '';
     const pinnable = id ? cardPanelActions(id)?.pinned === false : false;
     openItemMenu({id: block.id, text: block.text, kind: card ? 'card' : 'reply', ...(pinnable ? {pinCardId: id} : {})}, view);
-  };
+  }, [openItemMenu]);
   const pinToPanels = (id: string) => {
     void pinCardToPanels(id).then(() => { if (Platform.OS === 'android') ToastAndroid.show(ct('pinned'), ToastAndroid.SHORT); },
       () => { if (Platform.OS === 'android') ToastAndroid.show(ct('panelActionFailed'), ToastAndroid.SHORT); });
@@ -1010,8 +1026,39 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // the "+" menu, which takes the backdrop while it is open.
   // The Live call card floats just under the title row (the Duo call card's place).
   const floatingCardTop = headerBottom + 8;
-  const composerGlass = stackFrame && composerFrame ? {x: stackFrame.x + composerFrame.x, y: stackFrame.y + composerFrame.y,
-    width: composerFrame.width, height: composerFrame.height, radius: !composerStacked && multilineComposer ? 24 : 32, sigma: chatBlur.glassSigma} : null;
+  const composerGlass = useMemo(() => stackFrame && composerFrame ? {x: stackFrame.x + composerFrame.x, y: stackFrame.y + composerFrame.y,
+    width: composerFrame.width, height: composerFrame.height, radius: !composerStacked && multilineComposer ? 24 : 32, sigma: chatBlur.glassSigma} : null,
+  [stackFrame, composerFrame, composerStacked, multilineComposer]);
+  const hasFloatingVoiceCard = live.floating && Boolean(voice);
+  const edgeGlass = useMemo(() => {
+    if (live.fullscreen) return null;
+    const primary = attachOpen && attachFrame ? {...attachFrame, radius: ATTACH_MENU_RADIUS, sigma: chatBlur.glassSigma} : composerGlass;
+    const floating = hasFloatingVoiceCard ? floatingCardGlass(floatingCardTop, dimensions.width, chatBlur.menuSigma) : null;
+    const cards = [primary, floating].filter((card): card is NonNullable<typeof card> => card !== null);
+    return cards.length ? cards : null;
+  }, [live.fullscreen, attachOpen, attachFrame, composerGlass, hasFloatingVoiceCard, floatingCardTop, dimensions.width]);
+  const listContentStyle = useMemo(() => [styles.messages,
+    {paddingTop: listTopPadding, paddingBottom: hostHeight - composerTop + chatMetrics.itemGap}], [listTopPadding, hostHeight, composerTop]);
+  const {renderMarkdown, renderCard} = props;
+  const {fontScale} = dimensions;
+  const rowLanguage: Language = language === 'zh' ? 'zh' : 'en';
+  const renderMessageItem = useCallback(({item: block, index}: {item: ChatMessageBlock; index: number}) => {
+    // Reasoning is not shown (BUG-0061); while it runs, the work status says Taku is thinking.
+    const messageNode = <Message block={block} language={rowLanguage} maxBubbleWidth={maxBubbleWidth} fontScale={fontScale}
+      renderMarkdown={renderMarkdown} renderCard={renderCard}
+      demand={rowDemand(demandBand, index)} onLongPressReply={openReplyMenu} onOpenLiveCall={setSelectedCall}/>;
+    if (pinnedTurn && (block.id === pinnedTurn.userId || block.id === pinnedTurn.assistantId)) {
+      const roleKey = block.id === pinnedTurn.userId ? 'user' : 'assistant';
+      return <View onLayout={event => {
+        const h = Math.round(event.nativeEvent.layout.height);
+        setTurnHeights(previous => {
+          const base = previous.key === viewKey ? previous : {key: viewKey, user: 0, assistant: 0, footer: 0};
+          return base[roleKey] === h ? previous : {...base, [roleKey]: h};
+        });
+      }}>{messageNode}</View>;
+    }
+    return messageNode;
+  }, [demandBand, fontScale, maxBubbleWidth, openReplyMenu, pinnedTurn, renderCard, renderMarkdown, rowLanguage, setSelectedCall, viewKey]);
   // A suggestion starts the request in the composer; the user still sends it.
   const suggestEdit = (text: string) => {
     props.onDraftChange(text);
@@ -1027,12 +1074,15 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const messageInput = <ComposerInput key={props.draftSessionId} ref={input} testID="message-input" accessibilityLabel={running ? t('addRequirement') : composerHint}
     stacked={composerStacked} availableHeight={space.available - insets.top}
     placeholder={props.plugins.length ? '' : running ? t('addRequirement') : composerHint}
-    placeholderTextColor={chatColors.placeholder} value={props.draft} onChangeText={props.onDraftChange} textAlignVertical={multilineComposer || composerStacked ? 'top' : 'center'}
+    placeholderTextColor={chatColors.placeholder} value={props.draft} onChangeText={value => {
+      latestDraftText.current = value;
+      props.onDraftChange(value);
+    }} textAlignVertical={multilineComposer || composerStacked ? 'top' : 'center'}
     selection={caret === null ? undefined : {start: caret, end: caret}}
     onSelectionChange={event => {
       const range = event.nativeEvent.selection;
       selection.current = {threadId: props.draftSessionId, range};
-      setCaretAt({threadId: props.draftSessionId, caret: range.end});
+      setCaretAt(prev => nextCaretState(prev, props.draftSessionId, range.end, latestDraftText.current));
       if (caret !== null && range.start === caret && range.end === caret) setInsertedCaret(null);
     }}
     // Backspace at the very start of the entry removes the last attached plugin, as with a chip.
@@ -1090,12 +1140,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     <EdgeBlur style={StyleSheet.absoluteFill} topSharp={contentTop + (stripShown ? 12 : 0)} topFull={stripShown ? contentTop - 8 : insets.top}
       bottomSharp={composerTop} bottomFull={hostHeight - space.bottom}
       sigma={chatBlur.chromeSigma} fade uniformSigma={replyMenu || expanded ? chatBlur.menuSigma : 0}
-      glass={live.fullscreen ? null : [attachOpen && attachFrame ? {...attachFrame, radius: ATTACH_MENU_RADIUS, sigma: chatBlur.glassSigma}
-        : composerGlass, live.floating && voice ? floatingCardGlass(floatingCardTop, dimensions.width, chatBlur.menuSigma) : null]
-        .filter(card => card !== null)}>
-    <FlatList key={viewKey} ref={scroll} data={visibleBlocks} keyExtractor={block => block.id} style={styles.flex}
-      contentContainerStyle={[styles.messages,
-        {paddingTop: listTopPadding, paddingBottom: hostHeight - composerTop + chatMetrics.itemGap}]}
+      glass={edgeGlass}>
+    <FlatList key={viewKey} ref={scroll} data={visibleBlocks} keyExtractor={blockKey} style={styles.flex}
+      contentContainerStyle={listContentStyle}
       initialNumToRender={12} maxToRenderPerBatch={8} windowSize={7} removeClippedSubviews={false}
       onScroll={onScroll} scrollEventThrottle={32}
       // The list's own height (first layout, host or IME resize) re-applies the current mode, as content changes do.
@@ -1139,22 +1186,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       {greeting && onMainPage && !props.draft && !props.loading && <QuickStarts language={language} onStart={startWith}/>}
       {!props.session?.historyComplete && blocks.length > 0 && <Label role="caption" style={[styles.secondary, styles.historyHint]}>{t('historyIncomplete')}</Label>}
       </View>}
-      renderItem={({item: block, index}) => {
-        // Reasoning is not shown (BUG-0061); while it runs, the work status says Taku is thinking.
-        const messageNode = <Message block={block} language={language} renderMarkdown={props.renderMarkdown} renderCard={props.renderCard}
-        demand={rowDemand(demandBand, index)} onLongPressReply={openReplyMenu} onOpenLiveCall={setSelectedCall}/>;
-        if (pinnedTurn && (block.id === pinnedTurn.userId || block.id === pinnedTurn.assistantId)) {
-          const roleKey = block.id === pinnedTurn.userId ? 'user' : 'assistant';
-          return <View onLayout={event => {
-            const h = Math.round(event.nativeEvent.layout.height);
-            setTurnHeights(previous => {
-              const base = previous.key === viewKey ? previous : {key: viewKey, user: 0, assistant: 0, footer: 0};
-              return base[roleKey] === h ? previous : {...base, [roleKey]: h};
-            });
-          }}>{messageNode}</View>;
-        }
-        return messageNode;
-      }}
+      renderItem={renderMessageItem}
       ListFooterComponent={<View>
       <View style={styles.stack} onLayout={event => {
         const h = Math.round(event.nativeEvent.layout.height);
@@ -1289,7 +1321,12 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       </Pressable>
     )}
     <View style={[styles.composerStack, {bottom: composerBottom}]}
-      onLayout={event => { const {x, y, height} = event.nativeEvent.layout; setComposerBox(Math.round(height)); setStackFrame({x, y}); }}>
+      onLayout={event => {
+        const {x, y, height} = event.nativeEvent.layout;
+        setComposerBox(Math.round(height));
+        const nextPoint = {x, y};
+        setStackFrame(prev => samePoint(prev, nextPoint) ? prev : nextPoint);
+      }}>
     {!dictating && props.attachments.length > 0 && <ScrollView horizontal style={styles.attachmentStrip} keyboardShouldPersistTaps="handled">
       {props.attachments.map(item => <Pressable key={item.id} accessibilityRole="button" disabled={composerHeld}
         accessibilityLabel={`${language === 'zh' ? '移除附件' : 'Remove attachment'} ${item.name}`} onPress={() => props.onRemoveAttachment(item.id)} style={styles.attachmentChip}>
@@ -1299,7 +1336,11 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     </ScrollView>}
     {/* One tree for both layouts: the input keeps its place, so an `@` never remounts it or drops the keyboard. */}
     <View style={[styles.composer, composerStacked ? styles.composerExpanded : multilineComposer && !dictating && styles.composerMultiline]}
-      onLayout={event => setComposerFrame(event.nativeEvent.layout)}>
+      onLayout={event => {
+        const {x, y, width, height} = event.nativeEvent.layout;
+        const nextFrame = {x, y, width, height};
+        setComposerFrame(prev => sameFrame(prev, nextFrame) ? prev : nextFrame);
+      }}>
       <ComposerGlassRim multiline={!composerStacked && multilineComposer && !dictating}/>
       {composerExpanded && panelTarget && <PanelContextChip title={panelTitle} language={language} disabled={composerHeld}
         onRemove={props.onDetachPanel}/>}

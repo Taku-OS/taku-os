@@ -2663,3 +2663,28 @@ for (const [name, supersede, opened, native] of [
     if (name.startsWith('a Panel')) assert.deepEqual([host.result.draftSessionId, host.result.panelTarget], ['thread-b', outside]);
   });
 }
+
+test('unchanged workspace, session, and thread polls keep stable references without churning controller state', async t => {
+  t.mock.timers.enable({apis: ['setTimeout', 'Date']});
+  reset(t);
+  const host = mount();
+  await flush(host);
+  const baseline = host.result;
+  const {session, threads, workspaces, attachments, plugins, recovery, onSend, onSelectThread, onRefresh} = baseline;
+
+  // Advance timers through several 1s workspace polls and a 3.5s idle readSession poll.
+  t.mock.timers.tick(1000); await flush(host);
+  t.mock.timers.tick(1000); await flush(host);
+  t.mock.timers.tick(2000); await flush(host);
+  host.result.onOpenHistory(); await flush(host);
+
+  assert.equal(host.result.session, session, 'identical readSession poll keeps SessionView identity');
+  assert.equal(host.result.workspaces, workspaces, 'identical getWorkspaces poll keeps workspaces array identity');
+  assert.equal(host.result.threads, threads, 'identical listThreads poll keeps threads array identity');
+  assert.equal(host.result.attachments, attachments);
+  assert.equal(host.result.plugins, plugins);
+  assert.equal(host.result.recovery, recovery);
+  assert.equal(host.result.onSend, onSend);
+  assert.equal(host.result.onSelectThread, onSelectThread);
+  assert.equal(host.result.onRefresh, onRefresh);
+});

@@ -5,7 +5,7 @@
  * It holds no chat state; the host passes the threads, the main conversation's state and the
  * actions, and slides it in and out.
  */
-import React, {useEffect, useMemo, useRef, useState} from 'react';
+import React, {memo, useEffect, useMemo, useRef, useState} from 'react';
 import {BackHandler, FlatList, Keyboard, Pressable, StyleSheet, Text, TextInput, View} from 'react-native';
 import {EdgeBlur} from '../native/EdgeBlur';
 import {GlassRim} from './ChatSurfaces';
@@ -125,20 +125,20 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
 }
 
 /** 0-0 entry rows: 48 dp, 24 dp icon, Body/lg. */
-function NavRow({icon, label, onPress, testID}: {icon: ChromeIconName; label: string; onPress: () => void; testID: string}) {
+const NavRow = memo(function NavRow({icon, label, onPress, testID}: {icon: ChromeIconName; label: string; onPress: () => void; testID: string}) {
   return <Pressable testID={testID} accessibilityRole="button" onPress={onPress}
     style={({pressed}) => [styles.navRow, pressed && styles.pressed]}>
     <ChromeIcon name={icon}/>
     <Text numberOfLines={1} style={[chatType.bodyLg(containsChinese(label)), styles.primary]}>{label}</Text>
   </Pressable>;
-}
+});
 
 /**
  * 0-0 / 0-1 Task rows: the title (generated from the first request) with its time, then the
  * user's latest message, with an orange dot while a reply is unread. A Task that needs the user
  * or is at work shows that status in place of the time.
  */
-function TaskRow({thread, language, current, now, status, onPress}: {thread: TakuHomeThread; language: Language; current: boolean; now: number; status?: TaskStatus; onPress: () => void}) {
+const TaskRow = memo(function TaskRow({thread, language, current, now, status, onPress}: {thread: TakuHomeThread; language: Language; current: boolean; now: number; status?: TaskStatus; onPress: () => void}) {
   const t = chatText(language);
   const title = thread.title || thread.preview || t('newTask');
   const request = latestRequest(thread);
@@ -158,7 +158,7 @@ function TaskRow({thread, language, current, now, status, onPress}: {thread: Tak
       {unread && <View testID={`unread-${thread.id}`}><ChromeIcon name="unreadDot" size={8}/></View>}
     </View>}
   </Pressable>;
-}
+});
 
 const styles = themedStyles(() => StyleSheet.create({
   root: {flex: 1},

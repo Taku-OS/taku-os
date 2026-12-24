@@ -1,15 +1,21 @@
-import React, {useMemo, useState, type ReactNode} from 'react';
+import React, {memo, useMemo, useState, type ReactNode} from 'react';
 import {Pressable, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
 import Svg, {Defs, LinearGradient, Path, Rect, Stop} from 'react-native-svg';
 import {chatColors, chatMetrics, chatType, themedStyles} from './chatTheme';
 import {RIM_BANDS, rimSegments} from './glassRim';
 import {chatText, type ChatTextKey} from './chatText';
+import {sameSize} from './renderStability';
 
-/** Figma 300:677 / 300:686: hug the reply, leaving 48dp at the opposite edge. */
-export function AssistantBubble({children}: {children: ReactNode}) {
+function MeasuredAssistantBubble({children}: {children: ReactNode}) {
   const {width} = useWindowDimensions();
   return <View style={[styles.bubble, {maxWidth: Math.max(0, width - chatMetrics.side * 2 - chatMetrics.bubbleMinInset)}]}>{children}</View>;
 }
+
+/** Figma 300:677 / 300:686: hug the reply, leaving 48dp at the opposite edge. */
+export const AssistantBubble = memo(function AssistantBubble({children, maxWidth}: {children: ReactNode; maxWidth?: number}) {
+  if (maxWidth !== undefined) return <View style={[styles.bubble, {maxWidth}]}>{children}</View>;
+  return <MeasuredAssistantBubble>{children}</MeasuredAssistantBubble>;
+});
 
 const quickStarts: readonly (readonly [label: ChatTextKey, prompt: ChatTextKey])[] = [
   ['quickTicket', 'quickTicketPrompt'], ['quickWeek', 'quickWeekPrompt'],
@@ -20,7 +26,7 @@ const quickStarts: readonly (readonly [label: ChatTextKey, prompt: ChatTextKey])
  * The quick starts under TAKU's greeting in an empty conversation (Zile's wireframe): quiet
  * capsules in the reply's own tone. One hands the composer an opening line to finish.
  */
-export function QuickStarts({language, onStart}: {language: 'en' | 'zh'; onStart: (prompt: string) => void}) {
+export const QuickStarts = memo(function QuickStarts({language, onStart}: {language: 'en' | 'zh'; onStart: (prompt: string) => void}) {
   const t = chatText(language);
   return <View testID="quick-starts" style={styles.quickStarts}>
     {quickStarts.map(([label, prompt]) => <Pressable key={label} testID={`quick-start-${label}`} accessibilityRole="button" accessibilityLabel={t(label)}
@@ -28,7 +34,7 @@ export function QuickStarts({language, onStart}: {language: 'en' | 'zh'; onStart
       <Text numberOfLines={1} style={[chatType.bodyMdMedium(language === 'zh'), styles.quickStartText]}>{t(label)}</Text>
     </Pressable>)}
   </View>;
-}
+});
 
 /**
  * The Figma GLASS edge over the translucent fill (glassRim.ts): an angled highlight, brightest where
@@ -38,14 +44,17 @@ export function QuickStarts({language, onStart}: {language: 'en' | 'zh'; onStart
  * their corners. [ink] is the light the edge catches: white on the dark glass, and a dark ink
  * where the surface under it is light, so the edge still reads.
  */
-export function GlassRim({radius, ink = '#FFFFFF'}: {radius: number; ink?: string}) {
+export const GlassRim = memo(function GlassRim({radius, ink = '#FFFFFF'}: {radius: number; ink?: string}) {
   const [size, setSize] = useState({width: 0, height: 0});
   const {width, height} = size;
   const bands = useMemo(() => width > 0 ? RIM_BANDS.flatMap(band =>
     rimSegments(width, height, radius, band.inset, band.share).map(segment => ({...segment, width: band.width}))) : [],
   [width, height, radius]);
   const corner = Math.max(0, Math.min(radius, width / 2, height / 2));
-  return <View pointerEvents="none" style={StyleSheet.absoluteFill} onLayout={e => setSize(e.nativeEvent.layout)}>
+  return <View pointerEvents="none" style={StyleSheet.absoluteFill} onLayout={e => {
+    const next = {width: e.nativeEvent.layout.width, height: e.nativeEvent.layout.height};
+    setSize(prev => sameSize(prev, next) ? prev : next);
+  }}>
     {width > 0 && <Svg width={width} height={height}>
       <Defs><LinearGradient id="glass-body" x1="0%" y1="0%" x2="100%" y2="100%">
         <Stop offset="0" stopColor={ink} stopOpacity={0}/>
@@ -56,15 +65,15 @@ export function GlassRim({radius, ink = '#FFFFFF'}: {radius: number; ink?: strin
         strokeWidth={band.width} strokeLinecap="butt"/>)}
     </Svg>}
   </View>;
-}
+});
 
 /** The lower-right corner of the glass body is this much whiter than the upper-left (12× render: ~5 levels on #202020). */
 const GLASS_BODY_LIFT = 0.025;
 
 /** The composer's rim: the one-line pill, or Rounded/3xl once it holds several lines. */
-export function ComposerGlassRim({multiline}: {multiline: boolean}) {
+export const ComposerGlassRim = memo(function ComposerGlassRim({multiline}: {multiline: boolean}) {
   return <GlassRim radius={multiline ? 24 : 32}/>;
-}
+});
 
 const styles = themedStyles(() => StyleSheet.create({
   bubble: {alignSelf: 'flex-start', backgroundColor: chatColors.assistantBubble, borderRadius: 16,

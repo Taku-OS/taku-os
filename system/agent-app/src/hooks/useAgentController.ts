@@ -8,7 +8,8 @@ import {handoffCandidate, sendInFlight} from '../model/islandHandoff';
 import {onComposerAttachment, pickComposerAttachment, type ComposerPickerKind} from '../native/composerPicker';
 import {continuedSessionRoot, dismissedSessionRoot, projectSession, projectThreads, projectWorkspaces, record, string, NATIVE_PENDING, type Json, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
 import {isAcceptedReceipt, isNotSentReceipt, pendingKey, preserveAndReleaseUnconfirmed, unconfirmedArchivePrefix, type PendingSubmission} from './submission';
-import {ComposerDraft, isDraftRevisionConflict, isEmptyDraft, parseComposerSnapshot, type ComposerQuote, type ComposerSnapshot, type ComposerSubmission} from './composerDraft';
+import {ComposerDraft, isDraftRevisionConflict, isEmptyDraft, parseComposerSnapshot, type ComposerAttachment, type ComposerPlugin, type ComposerQuote, type ComposerRecovery, type ComposerSnapshot, type ComposerSubmission} from './composerDraft';
+import {sameThreads, sameWorkspaces} from '../chat/renderStability';
 import {readCurrent, restoreConversation, retryingRead, type RetryingRead} from './readLifecycle';
 import {sessionReadOptions} from './sessionRead';
 import {emptySessionStream, reduceSessionBatch, retainSessionBlocks, streamCursor, streamSessionRoot, sessionRootForDisplay, reconcileStreamHistory} from '../model/sessionStream';
@@ -147,16 +148,26 @@ async function settledSourceVersion(panelId: string): Promise<number> {
   throw new AgentGatewayError('The last Panel change is still being applied', 'PANEL_UPDATE_PENDING');
 }
 
+const EMPTY_WORKSPACES: WorkspaceView[] = [];
+const EMPTY_OPTIMISTIC: OptimisticSubmission[] = [];
+const EMPTY_ATTACHMENTS: readonly ComposerAttachment[] = [];
+const EMPTY_PLUGINS: readonly ComposerPlugin[] = [];
+const EMPTY_RECOVERY: readonly ComposerRecovery[] = [];
+
 export function useAgentController() {
   const [session, setSession] = useState<SessionView | null>(null);
   // The conversation can be ready before its history index. Only a successful listing can be empty.
   const [threads, setThreads] = useState<ThreadSummary[] | null>(null);
-  const [workspaces, setWorkspaces] = useState<WorkspaceView[]>([]);
+  const [workspaces, setWorkspaces] = useState<WorkspaceView[]>(EMPTY_WORKSPACES);
   const [selected, setSelected] = useState('');
   const [primaryThreadId, setPrimaryThreadId] = useState('');
   const [conversationKey, setConversationKey] = useState('new');
-  const [optimisticSubmissions, setOptimisticSubmissions] = useState<OptimisticSubmission[]>([]);
-  const visibleOptimisticSubmissions = useMemo(() => optimisticSubmissions.filter(request => request.threadId === selected), [optimisticSubmissions, selected]);
+  const [optimisticSubmissions, setOptimisticSubmissions] = useState<OptimisticSubmission[]>(EMPTY_OPTIMISTIC);
+  const visibleOptimisticSubmissions = useMemo(() => {
+    if (!optimisticSubmissions.length) return EMPTY_OPTIMISTIC;
+    const matched = optimisticSubmissions.filter(request => request.threadId === selected);
+    return matched.length ? matched : EMPTY_OPTIMISTIC;
+  }, [optimisticSubmissions, selected]);
   const [draft, setDraft] = useState('');
   const [draftSnapshot, setDraftSnapshot] = useState<ComposerSnapshot>();
   const [loading, setLoading] = useState(true);
@@ -518,7 +529,7 @@ export function useAgentController() {
     setSelected(id); setSession(null); sessionRef.current = null; taskRef.current = {};
     // Reopening the already-selected thread also invalidates the previous polling ticket.
     setRefreshRevision(value => value + 1);
-    setWorkspaces([]); setWorkspaceError(''); setError(''); setReadError(''); setSelectionError(''); setLoading(Boolean(threadOf(id))); setFirstReadSettled(false);
+    setWorkspaces(prev => prev.length ? EMPTY_WORKSPACES : prev); setWorkspaceError(''); setError(''); setReadError(''); setSelectionError(''); setLoading(Boolean(threadOf(id))); setFirstReadSettled(false);
     setDraftError('');
     showDraft(slot.text);
     setDraftSnapshot(undefined);
@@ -652,7 +663,10 @@ export function useAgentController() {
       if (mounted.current && latest())
         setHistoryError(messageRef.current(new AgentGatewayError('History list unavailable', 'HISTORY_UNAVAILABLE')));
     }
-    if (threads && mounted.current && latest()) { setThreads(threads); setHistoryError(''); }
+    if (threads && mounted.current && latest()) {
+      setThreads(prev => sameThreads(prev, threads) ? prev : threads);
+      setHistoryError('');
+    }
     // The listing names TAKU's conversation by the assistant's rule; an older assistant, or one
     // whose list could not be read, is asked on its own.
     const mainThread = threads && listed && 'mainThread' in listed ? sharedMainThread(listed.mainThread) : await readMainThread();
@@ -932,12 +946,13 @@ export function useAgentController() {
         read: async () => projectWorkspaces(await callAgent('getWorkspaces', {threadId: selected})),
         accept: screens => {
           failures = 0;
-          setWorkspaces(screens.filter(screen => screen.threadId === selected));
+          const filtered = screens.filter(screen => screen.threadId === selected);
+          setWorkspaces(prev => sameWorkspaces(prev, filtered) ? prev : (filtered.length ? filtered : EMPTY_WORKSPACES));
           setWorkspaceError('');
         },
         reject: () => {
           ++failures;
-          setWorkspaces([]);
+          setWorkspaces(prev => prev.length ? EMPTY_WORKSPACES : prev);
           setWorkspaceError(messageRef.current(new AgentGatewayError('Workspace unavailable', 'WORKSPACE_UNAVAILABLE')));
         },
       });
@@ -1585,6 +1600,37 @@ export function useAgentController() {
     });
   }, [assignPanelTarget, composer, nameConversation, persistPrimaryThread, run, saveDraft, select]);
 
+  const onRetrySubmission = useCallback(() => { void retrySubmission(); }, [retrySubmission]);
+  const onContinueWithoutResending = useCallback(() => { void continueWithoutResending(); }, [continueWithoutResending]);
+  const onRestoreFailedTask = useCallback((taskId: string) => { void restoreFailedTask(taskId); }, [restoreFailedTask]);
+  const onDismissFailedTask = useCallback((taskId: string) => { void dismissFailedTask(taskId); }, [dismissFailedTask]);
+  const onDetachPanel = useCallback(() => {
+    const target = panelTarget.current;
+    if (!target) return;
+    assignPanelTarget(null);
+    void consumePanelLaunch(target.launchId).catch(() => {});
+  }, [assignPanelTarget]);
+  const onRemovePlugin = useCallback((pluginId: string) => { void removePlugin(pluginId); }, [removePlugin]);
+  const onQuote = useCallback((quote: ComposerQuote) => { void setQuote(quote); }, [setQuote]);
+  const onClearQuote = useCallback(() => { void clearQuote(); }, [clearQuote]);
+  const onSend = useCallback(() => { void send(); }, [send]);
+  const onStop = useCallback(() => { void stop(); }, [stop]);
+  const onSelectThread = useCallback((id: string, page?: string) => {
+    // The user chose this conversation: nothing waits for a listing to confirm it.
+    settleProvisionalPrimary(false);
+    openChosen(() => id, page);
+  }, [openChosen, settleProvisionalPrimary]);
+  const onRefresh = useCallback(() => { void refresh(); }, [refresh]);
+  const onAnswer = useCallback((key: string, response: Json) => run(async () => {
+    await callAgent('answer', {threadId: selectedRef.current, key, response});
+    setRefreshRevision(v => v + 1);
+  }), [run]);
+  const onOpenWorkspace = useCallback((screen: WorkspaceView) => {
+    void run(async () => {
+      await callAgent('openWorkspace', {threadId: screen.threadId, screenKey: screen.screenKey, generation: screen.generation});
+    });
+  }, [run]);
+
   return {
     session, threads, workspaces, loading, restoring, busy,
     draftReady: draftAvailable, error: draftError || error || selectionError || readError, draft,
@@ -1594,16 +1640,16 @@ export function useAgentController() {
     /** The open conversation takes no message yet, new, retried or released ([deliveryHeld]). */
     deliveryHeld: deliveryHeld(selected, heldPrimary, session, firstReadSettled),
     optimisticSubmissions: visibleOptimisticSubmissions,
-    onRetrySubmission: () => { void retrySubmission(); },
-    onContinueWithoutResending: () => { void continueWithoutResending(); },
-    onRestoreFailedTask: (taskId: string) => { void restoreFailedTask(taskId); },
-    onDismissFailedTask: (taskId: string) => { void dismissFailedTask(taskId); },
+    onRetrySubmission,
+    onContinueWithoutResending,
+    onRestoreFailedTask,
+    onDismissFailedTask,
     onDraftChange: updateDraft,
     draftRevision: draftSnapshot?.revision ?? null,
-    attachments: draftSnapshot?.attachments ?? [],
-    plugins: draftSnapshot?.plugins ?? [],
+    attachments: draftSnapshot?.attachments ?? EMPTY_ATTACHMENTS,
+    plugins: draftSnapshot?.plugins ?? EMPTY_PLUGINS,
     quote: draftSnapshot?.quote ?? null,
-    recovery: draftSnapshot?.recovery ?? [],
+    recovery: draftSnapshot?.recovery ?? EMPTY_RECOVERY,
     onRestoreSavedDraft: restoreSavedDraft,
     onPickAttachment: pickAttachment,
     onRemoveAttachment: removeAttachment,
@@ -1611,35 +1657,26 @@ export function useAgentController() {
     panelTarget: attachedPanel && attachedPanel.originThreadId === selected
       && (continuedLaunch === attachedPanel.launchId || !isPanelLaunchConsumed(attachedPanel.launchId)) ? attachedPanel : null,
     /** Removing the panel chip: the launch is spent, so later sends are ordinary messages. */
-    onDetachPanel: () => {
-      const target = panelTarget.current;
-      if (!target) return;
-      assignPanelTarget(null);
-      void consumePanelLaunch(target.launchId).catch(() => {});
-    },
+    onDetachPanel,
     /** Resolves whether the draft took the plugin. */
     onAddPlugin: addPlugin,
     onIncomingDraft: receiveDraft,
     onIncomingPlugin: receivePlugin,
-    onRemovePlugin: (pluginId: string) => { void removePlugin(pluginId); },
-    onQuote: (quote: ComposerQuote) => { void setQuote(quote); },
-    onClearQuote: () => { void clearQuote(); },
+    onRemovePlugin,
+    onQuote,
+    onClearQuote,
     onDictationDraftChange: applyDictation,
-    onSend: () => { void send(); }, onStop: () => { void stop(); },
-    onSelectThread: (id: string, page?: string) => {
-      // The user chose this conversation: nothing waits for a listing to confirm it.
-      settleProvisionalPrimary(false);
-      openChosen(() => id, page);
-    },
+    onSend, onStop,
+    onSelectThread,
     onSelectMainChat: selectMainChat,
     onStartMainAfresh: startMainAfresh,
     onNewTask: openNewTask,
     onBeforeTaskCall: beginTaskThread,
     onLiveThread: followLiveThread,
-    onRefresh: () => { void refresh(); },
+    onRefresh,
     onOpenHistory: refreshThreads,
-    onAnswer: (key: string, response: Json) => run(async () => { await callAgent('answer', {threadId: selectedRef.current, key, response}); setRefreshRevision(v => v + 1); }),
-    onOpenWorkspace: (screen: WorkspaceView) => { void run(async () => { await callAgent('openWorkspace', {threadId: screen.threadId, screenKey: screen.screenKey, generation: screen.generation}); }); },
+    onAnswer,
+    onOpenWorkspace,
     onClose: hide,
   };
 }
