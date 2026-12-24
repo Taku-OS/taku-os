@@ -181,7 +181,7 @@ PROFILE = {
 
 
 def register(device):
-    """Use the same provider as Taku AI. Do not switch engines or overwrite existing credentials."""
+    """Use the same provider as Taku Agent. Do not switch engines or overwrite existing credentials."""
     device.require_root_broker()
 
     def call(method, params):
@@ -208,14 +208,14 @@ def register(device):
     account = call('account/read', key)
     if account.get('connectionMode') != 'magpie' or account.get('keyMasked') or account.get('baseUrl'):
         raise ValueError('Existing account settings conflict with Magpie. No account changes made.')
-    if not account.get('magpieModel') and not account.get('updatedAt'):
-        call('account/save', dict(key, connectionMode='magpie', magpieModel='group/route-assistant'))
+    # The launcher routes an empty model automatically. A write here could
+    # overwrite a selection made in Settings since account/read.
     result = call('test', key)
     if not result.get('ok') or result.get('version') != LOCK['version']:
         raise ValueError('OpenCode ACP handshake or version check failed')
     if call('list', {})['active'] != state['active']:
-        raise ValueError('The selected runtime changed during registration. Check Taku AI.')
-    print('OpenCode registered and ACP verified. Select OpenCode in Taku AI > Runtimes.')
+        raise ValueError('The selected runtime changed during registration. Check the Agent settings.')
+    print('OpenCode registered and ACP verified. Select OpenCode in Settings > Agent > Runtime.')
 
 
 def main():

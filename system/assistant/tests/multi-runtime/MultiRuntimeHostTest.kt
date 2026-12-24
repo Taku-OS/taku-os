@@ -571,9 +571,13 @@ object MultiRuntimeHostTest {
                 check(registry.profile("acp:different") == null)
             }
             registry.configure(local, null)
+            // Registration leaves the account untouched. The launcher supplies the default model.
+            val metadata = File(secrets, "acp_opencode.account.json")
+            val initial = registry.accountStatus(oc)
+            check(initial.getBoolean("configured") && initial.getBoolean("magpieOnly"))
+            check(initial.getString("magpieModel").isEmpty() && !metadata.exists())
             val route = "group/route-assistant"
             val saved = registry.saveAccount(oc, "magpie", "none", route, "", null)
-            val metadata = File(secrets, "acp_opencode.account.json")
             val before = metadata.readText()
             fun reject(code: String, attempt: () -> Unit) {
                 check(runCatching(attempt).exceptionOrNull()?.message == code)

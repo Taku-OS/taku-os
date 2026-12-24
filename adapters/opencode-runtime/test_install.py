@@ -183,13 +183,27 @@ class AdapterTest(unittest.TestCase):
     def test_registration_preserves_default_and_is_repeatable(self):
         broker = FakeBroker()
         install.register(broker)
-        self.assertEqual(broker.account['magpieModel'], 'group/route-assistant')
+        self.assertEqual(broker.account['magpieModel'], '')
         self.assertEqual(broker.profile, install.PROFILE)
         install.register(broker)
         self.assertEqual(broker.methods.count('configure'), 1)
-        self.assertEqual(broker.methods.count('account/save'), 1)
+        self.assertNotIn('account/save', broker.methods)
         self.assertEqual(broker.methods.count('test'), 2)
         self.assertNotIn('select', broker.methods)
+
+    def test_model_selected_after_account_read_survives_registration(self):
+        class ChangingBroker(FakeBroker):
+            def shell(self, script):
+                response = super().shell(script)
+                if self.methods[-1] == 'account/read':
+                    self.account.update(magpieModel='group/custom', updatedAt=1)
+                return response
+
+        broker = ChangingBroker()
+        install.register(broker)
+        self.assertEqual(broker.account['magpieModel'], 'group/custom')
+        self.assertNotIn('account/save', broker.methods)
+        self.assertIn('test', broker.methods)
 
     def test_conflicting_profile_or_direct_account_is_never_overwritten(self):
         for conflict in ('command', 'hasToken', 'account'):
