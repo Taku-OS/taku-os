@@ -203,3 +203,30 @@ test('retries are bounded, stop with the last release, and start over for the ne
   window.retries.at(-1).run();
   assert.equal(window.calls.length, sent);
 });
+
+test('a screen that takes over during the last retry gets its own retries when that call fails', async () => {
+  applyChatAppearance('dark');
+  const window = answeredWindow();
+  const chat = window.hold();
+  await window.reject(0);
+  for (let retry = 0; retry < BACKDROP_RETRY_DELAYS_MS.length - 1; retry++) {
+    window.retries[retry].run();
+    await window.reject(retry + 1);
+  }
+  window.retries.at(-1).run();
+  const lastRetry = window.calls.length - 1;
+  assert.equal(lastRetry, BACKDROP_RETRY_DELAYS_MS.length);
+
+  chat();
+  const settings = window.hold();
+  // The call under way already carries this spec, so the takeover sends nothing itself.
+  assert.equal(window.calls.length, lastRetry + 1);
+  await window.reject(lastRetry);
+  for (let retry = 0; retry < BACKDROP_RETRY_DELAYS_MS.length; retry++) {
+    window.retries.at(-1).run();
+    await window.reject(window.calls.length - 1);
+  }
+  assert.deepEqual(window.retries.map(retry => retry.delayMs), [...BACKDROP_RETRY_DELAYS_MS, ...BACKDROP_RETRY_DELAYS_MS]);
+  settings();
+  await window.settle();
+});

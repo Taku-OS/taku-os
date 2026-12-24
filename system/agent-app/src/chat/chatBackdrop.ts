@@ -74,9 +74,11 @@ const retryBackdrop = (spec: BackdropSpec) => {
 /** The window's blur and tint for the active appearance (Dark: a dark tint over σ 12; Light: a white frost). */
 const applyBackdrop = () => {
   if (backdropUsers === 0) return;
+  // Before the duplicate check: a screen that inherits a call still under way gets its own retries,
+  // even when the screen before it spent them all on that call.
+  retries = 0;
   const next = currentSpec();
   if (sameSpec(inFlight ? inFlight.spec : applied, next)) return;
-  retries = 0;
   sendBackdrop(next);
 };
 

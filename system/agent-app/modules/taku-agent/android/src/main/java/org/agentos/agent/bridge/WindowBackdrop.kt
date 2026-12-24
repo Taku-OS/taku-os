@@ -65,13 +65,27 @@ internal inline fun <T> changeOrPutBack(before: T, after: T, change: (T) -> Unit
 }
 
 /**
- * Commits a backdrop only after the window took its [change]. The listener is registered first, so a
- * failure of either call leaves nothing registered and nothing committed.
+ * Commits a backdrop only after the window took its [change] and Recents its color. The listener is
+ * registered first, so a failure of any call leaves nothing registered and nothing committed; when
+ * [recolorRecents] fails, the window has already taken the change and [changeBack] undoes it.
  */
-internal inline fun commitAfterChange(follow: () -> Unit, change: () -> Unit, unfollow: () -> Unit, commit: () -> Unit) {
+internal inline fun commitAfterChange(
+  follow: () -> Unit,
+  change: () -> Unit,
+  changeBack: () -> Unit,
+  recolorRecents: () -> Unit,
+  unfollow: () -> Unit,
+  commit: () -> Unit,
+) {
   follow()
   try {
     change()
+    try {
+      recolorRecents()
+    } catch (failure: Throwable) {
+      changeBack()
+      throw failure
+    }
   } catch (failure: Throwable) {
     unfollow()
     throw failure

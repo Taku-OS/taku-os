@@ -351,21 +351,34 @@ class TakuAgentModule : Module() {
       // The blur belongs behind the task. A window background blur samples black during
       // task-only capture and bakes opaque grey into the saved light snapshot (#308).
       // On Android 17 a zero-alpha task dim layer may be culled even with a blur radius.
-      showBackdrop(next, activity) { radius -> changeWindowBlur(activity.window, WindowBlur(BACKDROP_FLAGS, 0.01f, radius)) }
+      showBackdrop(next, activity, recolorsRecents = true) { radius ->
+        changeWindowBlur(activity.window, WindowBlur(BACKDROP_FLAGS, 0.01f, radius))
+      }
     }
-    showRecentsColor(next, activity)
   }
 
   /**
-   * Makes [next] the backdrop on [activity] once [change] has given the window its blur radius. When
-   * it throws, [backdrop] is as before and nothing of [next] stays registered, so JS can try again.
+   * Makes [next] the backdrop on [activity] once [change] has given the window its blur radius and
+   * Recents has its color. When either throws, [backdrop] and the window's blur are as before and
+   * nothing of [next] stays registered, so JS can try again.
    */
   @android.annotation.TargetApi(Build.VERSION_CODES.S)
-  private fun showBackdrop(next: Backdrop, activity: android.app.Activity, change: (radius: Int) -> Unit) {
+  private fun showBackdrop(
+    next: Backdrop,
+    activity: android.app.Activity,
+    recolorsRecents: Boolean,
+    change: (radius: Int) -> Unit,
+  ) {
     val radius = blurRadius(next, activity)
+    val window = activity.window
+    val before = windowBlur(window)
     commitAfterChange(
       follow = { followBlur(next, activity, radius) },
       change = { change(radius) },
+      // Not [changeWindowBlur]: should the system refuse this too, the window must still keep
+      // [before], or the next attach would take the abandoned blur for the window's original.
+      changeBack = { window.attributes = window.attributes.put(before) },
+      recolorRecents = { if (recolorsRecents) showRecentsColor(next, activity) },
       unfollow = { unfollowBlur(next) },
       commit = {
         next.appliedRadius = radius
@@ -425,16 +438,14 @@ class TakuAgentModule : Module() {
   @android.annotation.TargetApi(Build.VERSION_CODES.S)
   private fun retintBackdrop(previous: Backdrop, next: Backdrop, activity: android.app.Activity) {
     next.original = previous.original
-    showBackdrop(next, activity) { radius ->
+    val recolorsRecents = shouldUpdateRecentsColor(previous.spec.fallback, next.spec.fallback)
+    showBackdrop(next, activity, recolorsRecents) { radius ->
       if (shouldUpdateBlurRadius(previous.appliedRadius, radius)) {
         changeWindowBlur(activity.window, windowBlur(activity.window).copy(radius = radius))
       }
     }
     unfollowBlur(previous)
     previous.activity = null
-    if (shouldUpdateRecentsColor(previous.spec.fallback, next.spec.fallback)) {
-      showRecentsColor(next, activity)
-    }
   }
 
   /**

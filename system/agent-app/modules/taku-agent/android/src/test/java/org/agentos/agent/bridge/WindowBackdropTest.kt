@@ -130,12 +130,15 @@ class WindowBackdropTest {
     var shown = untouched
     var refuses = false
     var refusesListener = false
+    var refusesRecentsColor = false
+    var recentsColor: Int? = null
     val listeners = mutableListOf<BackdropSpec>()
     var committed: BackdropSpec? = null
 
     /** The step of TakuAgentModule.showBackdrop, from the backdrop now committed to [next]. */
     fun show(next: BackdropSpec) {
       val previous = committed
+      val before = attributes
       commitAfterChange(
         follow = {
           if (refusesListener) throw IllegalStateException("listener refused")
@@ -152,6 +155,14 @@ class WindowBackdropTest {
             },
             putBack = { attributes = it },
           )
+        },
+        changeBack = {
+          attributes = before
+          shown = before
+        },
+        recolorRecents = {
+          if (refusesRecentsColor) throw SecurityException("task description refused")
+          recentsColor = next.fallback
         },
         unfollow = { listeners -= next },
         commit = { committed = next },
@@ -199,6 +210,40 @@ class WindowBackdropTest {
     window.show(light)
     assertEquals(BackdropAction.NOOP, window.actionFor(light))
     assertEquals(listOf(light), window.listeners)
+  }
+
+  @Test fun refusedRecentsColorOnAttachTakesTheBlurBackAndTheRetryAttaches() {
+    val window = FakeWindow().apply { refusesRecentsColor = true }
+    assertThrows(SecurityException::class.java) { window.show(dark) }
+    assertEquals(null, window.committed)
+    assertEquals(emptyList<BackdropSpec>(), window.listeners)
+    assertEquals(window.untouched, window.attributes)
+    assertEquals(window.untouched, window.shown)
+
+    window.refusesRecentsColor = false
+    assertEquals(BackdropAction.ATTACH, window.actionFor(dark))
+    window.show(dark)
+    assertEquals(BackdropAction.NOOP, window.actionFor(dark))
+    assertEquals(listOf(dark), window.listeners)
+    assertEquals(dark.fallback, window.recentsColor)
+  }
+
+  @Test fun refusedRecentsColorOnRetintKeepsThePreviousBackdropAndTheRetryRetints() {
+    val window = FakeWindow().apply { show(dark) }
+    val before = window.shown
+    window.refusesRecentsColor = true
+    assertThrows(SecurityException::class.java) { window.show(light) }
+    assertEquals(dark, window.committed)
+    assertEquals(listOf(dark), window.listeners)
+    assertEquals(before, window.attributes)
+    assertEquals(before, window.shown)
+
+    window.refusesRecentsColor = false
+    assertEquals(BackdropAction.RETINT, window.actionFor(light))
+    window.show(light)
+    assertEquals(BackdropAction.NOOP, window.actionFor(light))
+    assertEquals(listOf(light), window.listeners)
+    assertEquals(light.fallback, window.recentsColor)
   }
 
   @Test fun refusedListenerLeavesTheWindowUntouched() {
