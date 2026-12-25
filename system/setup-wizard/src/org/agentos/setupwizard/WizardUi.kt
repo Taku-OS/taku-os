@@ -53,7 +53,7 @@ internal class WizardUi(
     // Only v0.6 screens with a settings list directly below the heading use .where.
     private val listPage = when (page) {
         Page.INFO, Page.ACCESS, Page.LANGUAGE, Page.WIFI, Page.TIME,
-        Page.LOCATION, Page.DIAGNOSTICS, Page.DEVICE_SETTINGS, Page.RECOVERY_UPDATES,
+        Page.LOCATION, Page.DIAGNOSTICS, Page.RECOVERY_UPDATES,
         Page.LOCK, Page.NO_BIOMETRIC -> true
         else -> false
     }
@@ -90,7 +90,10 @@ internal class WizardUi(
         cleanups.clear()
     }
 
-    fun back() { if (active && welcome?.skip() != true) activity.move(false) }
+    /** A page with an in-page detail (e.g. 08.2) handles Back itself first. */
+    var onBack: (() -> Boolean)? = null
+
+    fun back() { if (active && welcome?.skip() != true && onBack?.invoke() != true) activity.move(false) }
     fun next() { if (active) activity.move(true) }
     fun refresh() { if (active) activity.show(page) }
     fun launch(intent: Intent, onResult: (Int) -> Unit = { refresh() }): Boolean =
@@ -104,6 +107,8 @@ internal class WizardUi(
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }, MATCH_PARENT, MATCH_PARENT)
         mist.setBackgroundColor(colors.labelsOnPrimary)
+        // A single fill: apply the 43% haze to it, not to a full-window offscreen layer.
+        mist.forceHasOverlappingRendering(false)
         root.addView(mist, MATCH_PARENT, MATCH_PARENT)
         root.addView(content, MATCH_PARENT, MATCH_PARENT)
         content.setOnApplyWindowInsetsListener { view, insets ->
@@ -127,7 +132,7 @@ internal class WizardUi(
             val back = if (standardPage) ImageButton(context, null, 0).apply {
                 // The US English language frame uses solid white. Localized variants use 92%.
                 val solid = page == Page.LANGUAGE && context.resources.configuration.locales[0] == java.util.Locale.US
-                val color = if (solid) android.graphics.Color.WHITE else TakuPalette.WHITE_A92
+                val color = if (solid) TakuPalette.NEUTRAL_0 else TakuPalette.WHITE_A92
                 background = InsetDrawable(TakuShapes.fill(context, color, TakuRadius.FULL), inset)
                 TakuIcons.apply(this, TakuIcon.CHEVRON_LEFT, colors.labelsPrimary, 24f)
             } else TakuIconButton(context).apply {
@@ -252,10 +257,12 @@ internal class WizardUi(
         }, 0, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
 
-    fun secondary(label: String, onClick: () -> Unit) {
+    /** Figma uses a gray SECONDARY button on D.2, D.4 and D.8, and TERTIARY text elsewhere. */
+    fun secondary(label: String, hierarchy: TakuButtonHierarchy = TakuButtonHierarchy.TERTIARY, onClick: () -> Unit) {
+        val style = hierarchy
         footer.addView(TakuButton(context).apply {
             id = R.id.setup_secondary
-            hierarchy = TakuButtonHierarchy.TERTIARY
+            this.hierarchy = style
             size = TakuButtonSize.COMFORTABLE
             text = label
             setOnClickListener { if (active) onClick() }
@@ -294,7 +301,7 @@ internal class WizardUi(
 }
 
 internal val setupToggleMotion = TakuToggle.Motion(
-    TOGGLE_DURATION.toLong(), 0x22000000, ::toggleTrack, ::toggleThumb,
+    TOGGLE_DURATION.toLong(), TakuPalette.BLACK_A12, ::toggleTrack, ::toggleThumb,
 )
 
 /** Compact layouts wrap long values underneath instead of squeezing the label to zero. */
@@ -311,11 +318,11 @@ internal fun TakuListRow.setDisplayedValue(value: String) {
 
 internal class WizardGroup(private val list: TakuListGroup, private val choices: Boolean) {
     fun row(title: String, detail: String? = null, selected: Boolean = false,
-            enabled: Boolean = true, onClick: (() -> Unit)? = null): TakuListRow {
+            enabled: Boolean = true, chevron: Boolean = true, onClick: (() -> Unit)? = null): TakuListRow {
         return TakuListRow(list.context).apply {
             type = when {
                 selected || choices -> TakuListRowType.SELECT
-                onClick == null -> TakuListRowType.INFO
+                onClick == null || !chevron -> TakuListRowType.INFO
                 else -> TakuListRowType.NAV
             }
             setLabel(title)
@@ -330,8 +337,9 @@ internal class WizardGroup(private val list: TakuListGroup, private val choices:
         }.also(list::addRow)
     }
 
-    fun valueRow(title: String, value: String, enabled: Boolean = true, onClick: (() -> Unit)? = null) =
-        row(title, enabled = enabled, onClick = onClick).apply { setDisplayedValue(value) }
+    fun valueRow(title: String, value: String, enabled: Boolean = true, chevron: Boolean = true,
+                 onClick: (() -> Unit)? = null) =
+        row(title, enabled = enabled, chevron = chevron, onClick = onClick).apply { setDisplayedValue(value) }
 
     fun custom(view: View) = list.addRow(view)
 

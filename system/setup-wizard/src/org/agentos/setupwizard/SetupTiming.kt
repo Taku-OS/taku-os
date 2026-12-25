@@ -2,6 +2,7 @@
 package org.agentos.setupwizard
 
 import kotlin.math.abs
+import kotlin.math.ceil
 
 // Setup Handoff v0.6 motion.json. Offsets are wall-clock fractions. Apply the curve
 // of the *preceding keyframe* to the local segment, never to the entire sequence.
@@ -105,7 +106,22 @@ internal class WelcomeFrame {
         outerScale = 1f + .024f * pulse(time, 3050, 5500)
     }
 
+    /** Half extents (dp) of both eyes around the face center. */
+    val eyesHalfWidth get() = abs(lookX) + offset + width / 2f
+    val eyesHalfHeight get() = abs(lookY) + height / 2f
+
     companion object {
         const val END = 2740L
+        // While the face fills the window only the eyes change. This box (dp) bounds that redraw.
+        const val EYES_BOX_WIDTH = 160
+        const val EYES_BOX_HEIGHT = 112
     }
+}
+
+internal const val ORBIT_STROKE = 2f
+
+/** A dashed orbit track is rasterized once per radius and density, then only transformed. */
+internal data class RingRaster(val radius: Float, val unitPx: Float) {
+    /** Square mask side in pixels, with room for the stroke and its antialiasing. */
+    val side: Int get() = ceil(2f * (radius + ORBIT_STROKE) * unitPx).toInt() + 2
 }

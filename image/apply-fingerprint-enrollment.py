@@ -8,7 +8,7 @@ import runpy
 PACKAGE = 'src/com/android/settings/biometrics/'
 HOOK = re.compile(PACKAGE + r'(?:Biometric\w+|fingerprint/(?:Setup)?(?:Fingerprint|Udfps)\w+)\.java')
 ADDITION = re.compile(
-    PACKAGE + r'fingerprint/TakuFingerprint\w*\.java'
+    PACKAGE + r'fingerprint/Taku(?:Fingerprint\w*|LayerColors)\.java'
     r'|res/values(?:-[a-z]{2}(?:-r[A-Z]{2})?)?/taku_fp\w*\.xml'
     r'|res/raw/taku_fp\w*\.json')
 ASSETS = {

@@ -15,6 +15,9 @@ from xml.etree import ElementTree
 root = Path('../..')
 res = Path(sys.argv[1])
 shutil.copytree('settings/res', res, dirs_exist_ok=True)
+# The face and credential layers reuse this layer's fonts, sky, colors and gate.
+shutil.copytree(root / 'system/face-enrollment/settings/res', res, dirs_exist_ok=True)
+shutil.copytree(root / 'system/credential-setup/settings/res', res, dirs_exist_ok=True)
 assets = runpy.run_path(str(root / 'image/apply-fingerprint-enrollment.py'))['ASSETS']
 for dst, src in assets.items():
     path = res.parent / dst
@@ -41,14 +44,57 @@ XML
 "$TOOLS/aapt2" compile --dir "$work/res" -o "$work/resources.zip"
 "$TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest "$work/AndroidManifest.xml" \
     --java "$work/gen" -o "$work/resources.apk" "$work/resources.zip"
-# The caller gate imports private framework APIs. Only type-check the renderer on public SDKs.
-cat >"$work/TakuFingerprintGate.java" <<'JAVA'
+# The caller gates import private framework APIs, and the credential renderer uses Settings and
+# framework classes. Type-check every renderer against the public SDK with signature stubs.
+mkdir -p "$work/stubs"
+cat >"$work/stubs/TakuFingerprintGate.java" <<'JAVA'
 package com.android.settings.biometrics.fingerprint;
-final class TakuFingerprintGate {
-    static boolean enabled(android.app.Activity host) { throw new AssertionError(); }
+public final class TakuFingerprintGate {
+    public static boolean enabled(android.app.Activity host) { throw new AssertionError(); }
+    public static boolean setupCaller(android.app.Activity host) { throw new AssertionError(); }
 }
 JAVA
-"$JDK/bin/javac" --release 17 -proc:none -classpath "$ANDROID_JAR" -d "$work/classes" \
-    "$work/gen/com/android/settings/R.java" "$work/TakuFingerprintGate.java" \
-    "$src"/TakuFingerprint{Progress,Art,Prompt,Ui}.java tests/TakuFingerprintProgressTest.java
+cat >"$work/stubs/TakuCredentialGate.java" <<'JAVA'
+package com.android.settings.password;
+final class TakuCredentialGate {
+    static boolean enabled(android.app.Activity host) { throw new AssertionError(); }
+    static boolean confirming(android.app.Activity host) { throw new AssertionError(); }
+    static boolean trampoline(android.app.Activity host) { throw new AssertionError(); }
+}
+JAVA
+cat >"$work/stubs/ChooseLockPattern.java" <<'JAVA'
+package com.android.settings.password;
+public class ChooseLockPattern {
+    public static class ChooseLockPatternFragment {
+        public enum Stage { Introduction, HelpScreen, ChoiceTooShort, FirstChoiceValid,
+                NeedToConfirm, ConfirmWrong, ChoiceConfirmed }
+    }
+}
+JAVA
+cat >"$work/stubs/LockPatternView.java" <<'JAVA'
+package com.android.internal.widget;
+public class LockPatternView extends android.view.View {
+    public LockPatternView(android.content.Context context) { super(context); }
+    public boolean isInStealthMode() { throw new AssertionError(); }
+    public void setColors(int regular, int success, int error) {}
+    public void setDotColors(int dot, int activated) {}
+    public void setDotSizes(int dot, int activated) {}
+    public void setPathWidth(int width) {}
+}
+JAVA
+cat >"$work/stubs/Preference.java" <<'JAVA'
+package androidx.preference;
+public class Preference {
+    public boolean isVisible() { throw new AssertionError(); }
+    public boolean isSelectable() { throw new AssertionError(); }
+    public boolean isEnabled() { throw new AssertionError(); }
+    public void performClick() {}
+}
+JAVA
+"$JDK/bin/javac" --release 17 -proc:none -Xlint:-deprecation -classpath "$ANDROID_JAR" \
+    -d "$work/classes" "$work/gen/com/android/settings/R.java" "$work"/stubs/*.java \
+    "$src"/TakuFingerprint{Progress,Art,Prompt,Ui}.java "$src"/TakuLayerColors.java \
+    ../face-enrollment/settings/src/com/android/settings/biometrics/face/TakuFaceUi.java \
+    ../credential-setup/settings/src/com/android/settings/password/Taku{CredentialLayout,CredentialUi,ConfirmUi,PasswordUi,PatternSizes,PatternUi,PinDialog,PinPad}.java \
+    tests/TakuFingerprintProgressTest.java
 "$JDK/bin/java" -ea -cp "$work/classes" com.android.settings.biometrics.fingerprint.TakuFingerprintProgressTest

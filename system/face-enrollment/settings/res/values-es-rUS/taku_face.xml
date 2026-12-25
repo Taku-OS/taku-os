@@ -1,0 +1,18 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="taku_face_intro_title">Desbloqueo facial</string>
+    <string name="taku_face_intro_body">También puedes usar tu rostro para desbloquear este teléfono. Tu bloqueo de pantalla sigue disponible.</string>
+    <string name="taku_face_privacy">Los datos de tu rostro se guardan en este dispositivo. Alguien que se parezca a ti podría desbloquear tu teléfono. Puedes quitar los datos faciales en cualquier momento en Configuración.</string>
+    <string name="taku_face_setup">Configurar desbloqueo facial</string>
+    <string name="taku_face_no_thanks">No, gracias</string>
+    <string name="taku_face_capture_title">Mira a la cámara</string>
+    <string name="taku_face_capture_body">Mantén el rostro dentro del círculo y no te muevas.</string>
+    <string name="taku_face_cancel">Cancelar</string>
+    <string name="taku_face_added_title">Se agregó el rostro</string>
+    <string name="taku_face_added_body">El desbloqueo facial está listo. Puedes cambiar tus opciones de desbloqueo en Configuración.</string>
+    <string name="taku_face_continue">Continuar</string>
+    <string name="taku_face_retry_title">No se detectó un rostro</string>
+    <string name="taku_face_retry_body">Busca un lugar con mejor iluminación y mira directamente a la cámara.</string>
+    <string name="taku_face_retry">Reintentar</string>
+    <string name="taku_face_later">Hacerlo más tarde</string>
+</resources>

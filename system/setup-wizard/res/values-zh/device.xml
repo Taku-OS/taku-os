@@ -1,12 +1,8 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <resources>
-    <string name="device_title">设备设置</string>
-    <string name="device_hint">查看这部手机上的可用选项。稍后可以在“设置”中更改。</string>
-    <string name="device_preferences">设备偏好设置</string>
-    <string name="device_defaults">保留设备当前的默认设置</string>
     <string name="recovery_title">Recovery 更新</string>
-    <string name="recovery_hint">选择是否在更新操作系统时同时更新 Lineage Recovery。</string>
-    <string name="recovery_name">Lineage Recovery</string>
+    <string name="recovery_hint">选择是否在更新系统时一并更新 Taku Recovery。</string>
+    <string name="recovery_name">Taku Recovery</string>
     <string name="recovery_devices">仅在受支持的设备上可用</string>
     <string name="recovery_enable">随系统一起更新</string>
     <string name="recovery_keep">保留当前的 Recovery</string>

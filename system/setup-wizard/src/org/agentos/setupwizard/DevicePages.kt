@@ -1,42 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.agentos.setupwizard
 
-import android.app.Activity
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.UserManager
 import java.io.File
+import org.agentos.design.TakuButtonHierarchy
 
-private const val DEVICE_SETUP = "org.lineageos.settings.device.SUW_SETTINGS"
 private const val UPDATER = "org.lineageos.updater"
 private const val RECOVERY_UPDATE = "persist.vendor.recovery_update"
 
 private fun Context.isOwner() = getSystemService(UserManager::class.java)?.isSystemUser == true
-
-internal fun Context.deviceSetupIntent(): Intent? = runCatching {
-    if (!isOwner()) return null
-    val intent = Intent(DEVICE_SETUP)
-    val flags = PackageManager.MATCH_DEFAULT_ONLY or PackageManager.MATCH_SYSTEM_ONLY
-    val target = packageManager.resolveActivity(intent, PackageManager.ResolveInfoFlags.of(flags.toLong()))
-        ?.activityInfo ?: return null
-    if (!target.exported || target.packageName == "android" ||
-        (target.permission != null && checkSelfPermission(target.permission) != PackageManager.PERMISSION_GRANTED)
-    ) return null
-    intent.setClassName(target.packageName, target.name)
-}.getOrNull()
-
-internal fun WizardUi.deviceSettingsPage() {
-    header(text(R.string.device_title), text(R.string.device_hint))
-    group { row(text(R.string.device_preferences), text(R.string.device_defaults)) }
-    action(text(R.string.setup_continue)) {
-        val intent = context.deviceSetupIntent()
-        if (intent == null || !launch(intent) { result -> if (result == Activity.RESULT_OK) next() }) {
-            message(text(R.string.setup_unavailable_action))
-        }
-    }
-    secondary(text(R.string.security_later)) { activity.show(Page.LOCK) }
-}
 
 // Same vendor capability and opt-out as Lineage SetupWizard. Never run the installer.
 // A missing/untrusted Updater is not evidence that this device supports recovery updates.
@@ -78,5 +52,5 @@ internal fun WizardUi.recoveryUpdatesPage() {
         }
     }
     action(text(R.string.recovery_enable)) { choose(true) }
-    secondary(text(R.string.recovery_keep)) { choose(false) }
+    secondary(text(R.string.recovery_keep), TakuButtonHierarchy.SECONDARY) { choose(false) }
 }

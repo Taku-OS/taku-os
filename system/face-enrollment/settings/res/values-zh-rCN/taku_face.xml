@@ -1,0 +1,18 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="taku_face_intro_title">面部解锁</string>
+    <string name="taku_face_intro_body">你也可以用面部解锁这部手机。屏幕锁仍然可用。</string>
+    <string name="taku_face_privacy">面部数据只保存在本机。相貌相似的人也可能解锁你的手机。你可以随时在设置中移除面部数据。</string>
+    <string name="taku_face_setup">设置面部解锁</string>
+    <string name="taku_face_no_thanks">暂不使用</string>
+    <string name="taku_face_capture_title">请看向摄像头</string>
+    <string name="taku_face_capture_body">让面部保持在圆圈内，不要移动。</string>
+    <string name="taku_face_cancel">取消</string>
+    <string name="taku_face_added_title">已添加面部</string>
+    <string name="taku_face_added_body">面部解锁已可使用。你可以在设置中更改解锁方式。</string>
+    <string name="taku_face_continue">继续</string>
+    <string name="taku_face_retry_title">未检测到面部</string>
+    <string name="taku_face_retry_body">请移到光线更好的地方，并直视摄像头。</string>
+    <string name="taku_face_retry">重试</string>
+    <string name="taku_face_later">稍后设置</string>
+</resources>

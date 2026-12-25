@@ -2,15 +2,23 @@
   "schema": "taku.seedvault-setup/1",
   "repository": "packages/apps/Seedvault",
   "revision": "cd6ab3fa1631d8c230b16a66239faca1e370b27e",
-  "patchSha256": "8816967090366c7001793ac8f392a94348b5354a9271a07bccb8ed783186c80b",
+  "patchSha256": "a4ceeb8843fb18de21e5fba2881d175b952132aff353fa5ac32222b1ddbf4bfc",
   "additions": {
+    "app/src/main/java/com/stevesoltys/seedvault/restore/RestoreAttempt.kt": "cdc0cea01915d2a6cac652b14a3c723c7fc272b4dce909de2400510670d766cb",
     "app/src/main/java/com/stevesoltys/seedvault/restore/RestoreProgressCounter.kt": "526da97c89bf8462d1dcf9c922f4cbb3ac70abfa09405275ee3a2f3e4c47e2ba",
-    "app/src/main/java/com/stevesoltys/seedvault/restore/SetupBackupFragment.kt": "926a7192faeb062c05272559c5f0791c1f4f7b80a0c5e3e8e2bb5dc761c235da",
-    "app/src/main/java/com/stevesoltys/seedvault/restore/SetupProgressFragment.kt": "10ef40a755b765eb9e654cd56f50858d7041093309c9ce818be0f845b45c4a01",
-    "app/src/main/java/com/stevesoltys/seedvault/ui/RestorePage.kt": "bf842f97dddef9546dfdb234fae532531fd9bd8158cda30b4e8cbfafda776896",
-    "app/src/main/java/com/stevesoltys/seedvault/ui/RestorePrompt.kt": "4cbac68c547fdadb2f176f655425d57cdfb4b4094aa08d127145f1f50f214db2",
-    "app/src/main/java/com/stevesoltys/seedvault/ui/storage/SetupRestoreSources.kt": "6a12c184f409216005bd4a5f3c53d46ca689a10945709df21c90bcee244c7efd",
-    "app/src/main/java/com/stevesoltys/seedvault/ui/storage/SetupSourcesFragment.kt": "0e67b20b20e314d81c1e851a68b8776eb76243975baaaa38048bdfa863652c60",
+    "app/src/main/java/com/stevesoltys/seedvault/restore/SetupAppsFragment.kt": "1e6a16d7922cfee5a3514ca2f922c3bf34c11eaa9a4407d230201c5a2f834765",
+    "app/src/main/java/com/stevesoltys/seedvault/restore/SetupBackupFragment.kt": "6ca0bdc188801741987d9dc4d67e986925678f223a2da538b472e24a76f19db4",
+    "app/src/main/java/com/stevesoltys/seedvault/restore/SetupDetailsFragment.kt": "7c08bdb966973df52d7dc5bed5ef6e9e4790e018fc964863b76cf7522166e86f",
+    "app/src/main/java/com/stevesoltys/seedvault/restore/SetupFilesFragment.kt": "bb7ba74d5b82c3d6bba9e82e1892ce637a6f077d53cd41d52513fd5ff8d75508",
+    "app/src/main/java/com/stevesoltys/seedvault/restore/SetupInstallFragment.kt": "2247a6652077800e98a683516c81d51fb2f0024ce71c855693b5456da1eeac8e",
+    "app/src/main/java/com/stevesoltys/seedvault/restore/SetupProgressFragment.kt": "a6d89684e711f0eb4f9785f878fc467fc0f1934f2e100ad036e4b17f37b195ec",
+    "app/src/main/java/com/stevesoltys/seedvault/ui/RestorePage.kt": "e072059a7ff0cd30c63a92a662612608ffec61309685fb41797c484499a49f57",
+    "app/src/main/java/com/stevesoltys/seedvault/ui/RestorePrompt.kt": "1782095e48d70acd0509269d3cab8e437a0be0fde6452f4e87bbaccf0d881cc0",
+    "app/src/main/java/com/stevesoltys/seedvault/ui/recoverycode/SetupRecoveryCodeFragment.kt": "8515db109ab3408c6ae113915e757b171b8978dffd9942bd50f83c9c963d29eb",
+    "app/src/main/java/com/stevesoltys/seedvault/ui/recoverycode/SetupRecoveryWords.kt": "93c45d8652f7ae0961c224fcc289caa67503d73bafcfbdd5013a9140caaff8d3",
+    "app/src/main/java/com/stevesoltys/seedvault/ui/storage/SetupRestoreSources.kt": "7b57ddc321b6ead3d35ab1e0db5c9b1c679dccb87d8d5a4930c0ffa4144bc029",
+    "app/src/main/java/com/stevesoltys/seedvault/ui/storage/SetupSourcesFragment.kt": "d2af6e5abd9738f5a1767deb7c52dd571998c22618f5ad4aaca7b691e211feba",
+    "app/src/main/java/com/stevesoltys/seedvault/ui/storage/SetupWebDavFragment.kt": "93e0df62f7c8033ee99008b22d14145a5f2b8de8f46c20adb4dbcce8b430a5d9",
     "app/src/main/java/org/agentos/design/FloatingControlFinish.kt": "5782a6dba1e766edb99263102e7b385768503b356ff8ba20b5e286facf754a2c",
     "app/src/main/java/org/agentos/design/TakuControls.kt": "18923eb840395be5692b11da1835224d162e42c8c10978eb1d658b0c0a3fd07e",
     "app/src/main/java/org/agentos/design/TakuDrawables.kt": "b98863fde63873982eb1f7e53ee0b8f9c12d857fc5f650e48cbd7cf91433037d",
@@ -91,17 +99,17 @@
     "app/src/main/res/font/noto_sans_sc_medium.ttf": "413adac6aafb16c983c9697f5f55b1e81a46c97f149854e74d86ea36a2985bef",
     "app/src/main/res/font/noto_sans_sc_regular.ttf": "2844852e90180d1b79c826542aaf6d2345c335a2fdee292dd084563d440eacb0",
     "app/src/main/res/font/space_grotesk_regular.ttf": "3da1d59fcfe5b66b0c6b41c437c564b6cdd110abdff5471e85e487aee336975a",
-    "app/src/main/res/values-de-rDE/taku_restore.xml": "e88ff0cadf4cceface6a10788f3b9a48755f25650254594efb83abb0cae7f876",
-    "app/src/main/res/values-es-rUS/taku_restore.xml": "ef6b44811d616ceacee170938a36d3fbfa1a1281e3523eb560f5e258efb16906",
-    "app/src/main/res/values-fr-rFR/taku_restore.xml": "90646b3722794f11a5094c11b7c72f3018ae54c06c6dbb82e3f6ab1a91f2e173",
-    "app/src/main/res/values-it-rIT/taku_restore.xml": "cda69081c9dbc8ebf9c5b5baa9a70ae175602092ece972d57583c06ecbc2a829",
+    "app/src/main/res/values-de-rDE/taku_restore.xml": "32538fd59d2f52dc5b04801c353b1d7699fc5064f889a96c3b512b35f24b8108",
+    "app/src/main/res/values-es-rUS/taku_restore.xml": "a6563b88616548d033cec614ebd70cdcf5f60be2fbda8d46a23845f99e19a983",
+    "app/src/main/res/values-fr-rFR/taku_restore.xml": "43a6dfcc3a3355ce56d64ac5913ee57c8add02105def5bae89d0860b1dbc6882",
+    "app/src/main/res/values-it-rIT/taku_restore.xml": "46c7d7c131a74d7dff43689ab3a7ce351974dd692c8d1bfaa79cf647defe804b",
     "app/src/main/res/values-night/taku_ds_colors.xml": "95ee713fb9c13fc4aef5ffb4d2306bf09d65e3841570d215548e9021f159a963",
-    "app/src/main/res/values-pt-rBR/taku_restore.xml": "6516a46f7e72d4b6c6fc5c363f1078fa4d18c54d239b98b9547837c4cf781b18",
-    "app/src/main/res/values-zh-rCN/taku_restore.xml": "28d455dab5523f6f0c16a64ef82bc37e9b5d0b7550871c78e4842c6c3d834a69",
+    "app/src/main/res/values-pt-rBR/taku_restore.xml": "97612a59d7fcbbba58c61df2b90d47a98802ff441ca90e420f4bc5f272831918",
+    "app/src/main/res/values-zh-rCN/taku_restore.xml": "307c331c89689c51b32c467be6bbf51f3e6eeea5e27353f12cd90c799748b627",
     "app/src/main/res/values/taku_ds_colors.xml": "7e973020ab54c4294a2de851b23983eed50e7612aed18c659aeafb177d09785d",
     "app/src/main/res/values/taku_ds_dimens.xml": "04730e795c9746ed591f8141649896c0c7494c88e957634d4111d90e8941aa1f",
     "app/src/main/res/values/taku_ds_text.xml": "a5b4a13d1a232151d392478203001b72cd9f2bfd5090ab67d4171d611ea81e82",
-    "app/src/main/res/values/taku_restore.xml": "34456721369a2274c01f8c8ba64d38ae19256aa0049a5dd464f0f77d7006d213"
+    "app/src/main/res/values/taku_restore.xml": "e31de9dc9b5e3cffc3244bef0ece67495bfcacccb25e1ed04d28c826c042474e"
   },
   "files": [
     {
@@ -112,27 +120,17 @@
     {
       "path": "app/src/main/java/com/stevesoltys/seedvault/restore/AppDataRestoreManager.kt",
       "beforeSha256": "d2c346accc684d910a865bbdc06bbe554f8b13a38980bf2b0fdbfeb0c6d89820",
-      "afterSha256": "03fc3dd630e0ce91473b03c408191defaeec9a5ddbdafe420710bd5154443eea"
+      "afterSha256": "7f40087064fc3f5f5bde8b72b71a34b02c7738e2be851ee652c6a428854f842f"
     },
     {
       "path": "app/src/main/java/com/stevesoltys/seedvault/restore/RestoreActivity.kt",
       "beforeSha256": "5233a8719d8c8b5587165bf9898c26a341c3496bb183840a0ad1c595ce176107",
-      "afterSha256": "ec75c3f0603c62c93989a878bb60a316de070358902c04ae88f0dd53c02a01b3"
-    },
-    {
-      "path": "app/src/main/java/com/stevesoltys/seedvault/restore/RestoreFilesFragment.kt",
-      "beforeSha256": "f7d93aa0572cdc6380000f8a83d54ef7f83e9be2c6e4f05e208457b60eafe4f2",
-      "afterSha256": "4f5deb4f0712d157305774b92aa5deae4286cb9068c9f7e241643fd4aee21a0e"
-    },
-    {
-      "path": "app/src/main/java/com/stevesoltys/seedvault/restore/RestoreSetFragment.kt",
-      "beforeSha256": "580d6b208f8e9d034b89356746a394b47f301f8b80b45e687eeec85b6c707dc1",
-      "afterSha256": "4fd837bb978c3658ff8bd2d7254412b0d9725cd16e0a38e4f0c852fa9c273e4c"
+      "afterSha256": "fb43be800673ddf1ff4e64b0d0ce3b41065cb050dbcb9a89d5539131d3969bf8"
     },
     {
       "path": "app/src/main/java/com/stevesoltys/seedvault/restore/RestoreViewModel.kt",
       "beforeSha256": "58c2fdc6cf375ca5d73951b68737115493b04597350070eb61f2736fb6ed5ff6",
-      "afterSha256": "86010dc7742020faa5257522f05c82b9777defe044778158ce227795436d5916"
+      "afterSha256": "587d01384f53c98fd2ca3e70fd1b47f03aa55eab1df769fa670a920313c0fd47"
     },
     {
       "path": "app/src/main/java/com/stevesoltys/seedvault/restore/install/ApkRestore.kt",
@@ -140,19 +138,29 @@
       "afterSha256": "ee4c1826ec8d77ce007e29ccbc30433a8bcd8d1f58c3419798fb2fc719aa51ff"
     },
     {
+      "path": "app/src/main/java/com/stevesoltys/seedvault/transport/restore/RestoreCoordinator.kt",
+      "beforeSha256": "f6161b7e575ad83453278251728dd83e53558013c452761de73279edb72dc8e3",
+      "afterSha256": "30e60c6d74ef1548ca6759863953d9ba6de7c868d884f604b920de88663f969a"
+    },
+    {
       "path": "app/src/main/java/com/stevesoltys/seedvault/ui/RequireProvisioningActivity.kt",
       "beforeSha256": "6ff88b2a1332ec4280c6b84e23587dd8c941cd870004931532486eebfa62c845",
-      "afterSha256": "9e4564c10e847656ab01220d9abe794aee03e09ef8ab0bbc492c5389d85e4de9"
+      "afterSha256": "0b2661f3b22f0efa20356da0f786c75ff377ebd3db31d99a95b66e5e05f5999f"
+    },
+    {
+      "path": "app/src/main/java/com/stevesoltys/seedvault/ui/recoverycode/RecoveryCodeActivity.kt",
+      "beforeSha256": "b7c630fc7906ee7e3e215701ec56b6f66d4ad3dfaae8793f445248ad2e6333dc",
+      "afterSha256": "241a58bc38dd747cb2a1e4cd502d146aa09682575e31aeb97e36b3f5a40f5f6c"
     },
     {
       "path": "app/src/main/java/com/stevesoltys/seedvault/ui/storage/RestoreStorageViewModel.kt",
       "beforeSha256": "4b1c0d07e7a719a63698489e5f4210613c411565e3a5c61770c92e42890b4073",
-      "afterSha256": "5a03a844a6505f747b930db8fe9137b49524fd3d286f15eaa170100912dcc6d1"
+      "afterSha256": "b4dfe88e39c4a6498473e21f7334d6743f978878126c4cca2c6f123f7818303f"
     },
     {
       "path": "app/src/main/java/com/stevesoltys/seedvault/ui/storage/StorageActivity.kt",
       "beforeSha256": "c52a14038f25fd93e421ca6d5f7bfec0cd668f36d29cbabe7e19bbc50ef85db9",
-      "afterSha256": "8bbf955c909e08131ca8893c8868c7f1a05ccb68fd1a7122729385eead6ba7bb"
+      "afterSha256": "c643fec87643d09c0e5299aa0baaf44e625aabc61bb44cb0ac01c7c11d26c107"
     },
     {
       "path": "app/src/main/java/com/stevesoltys/seedvault/ui/storage/StorageOptionsFragment.kt",
@@ -163,11 +171,6 @@
       "path": "app/src/main/java/com/stevesoltys/seedvault/ui/storage/StorageViewModel.kt",
       "beforeSha256": "0a836c40422527506ce52906dc573a92fd2bd057f5071f01c1e4b6fdfd3805c3",
       "afterSha256": "9c1f66d20f3b0cc20da70089e7d4ce6703c719b62f89ae6190d07b114f2147f0"
-    },
-    {
-      "path": "app/src/main/java/com/stevesoltys/seedvault/ui/storage/WebDavConfigFragment.kt",
-      "beforeSha256": "b2a9e4b1f1bf8f3fd87fe7daa0fdd0c7e1a4bfe780c44054d6343654dc4b9cce",
-      "afterSha256": "dd7f2eac71911c31f5ae70d644ac8b5464082d786a9e3f0bedaa8f8508f362e1"
     }
   ],
   "protected": {

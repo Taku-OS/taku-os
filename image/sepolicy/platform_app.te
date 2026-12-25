@@ -1,1 +1,6 @@
 allow platform_app_all taku_broker:unix_stream_socket connectto;
+
+# Taku Setup (org.agentos.setupwizard, a platform app with targetSdk 36, hence platform_app_all)
+# replaces Lineage's system-UID wizard. Its D.2 page writes the same Recovery-updates choice that
+# Lineage lets system_app and updater_app set (device/lineage/sepolicy: persist.vendor.recovery_update).
+set_prop(platform_app_all, recovery_update_prop)

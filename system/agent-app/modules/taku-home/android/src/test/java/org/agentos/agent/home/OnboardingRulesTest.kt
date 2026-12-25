@@ -20,13 +20,43 @@ import org.junit.Test
 
 class OnboardingRulesTest {
   @Test fun freshHomeWaitsForItsRouteWithoutDelayingCompletedUsers() {
-    assertTrue(OnboardingRules.awaitsInitialRoute(facts(ai = AiAccess.UNKNOWN)))
-    assertTrue(OnboardingRules.awaitsInitialRoute(facts(ready = false)))
+    for (stored in listOf(null, OnboardingStep.INTRO, OnboardingStep.NAME))
+      assertTrue(OnboardingRules.awaitsInitialRoute(facts(stored, ai = AiAccess.UNKNOWN)))
     assertFalse(OnboardingRules.awaitsInitialRoute(facts(ai = AiAccess.UNAVAILABLE)))
     assertFalse(OnboardingRules.awaitsInitialRoute(facts(ai = AiAccess.AVAILABLE)))
-    assertFalse(OnboardingRules.awaitsInitialRoute(facts(OnboardingStep.COMPLETED, ai = AiAccess.UNKNOWN)))
-    assertFalse(OnboardingRules.awaitsInitialRoute(facts(OnboardingStep.DISMISSED, ai = AiAccess.UNKNOWN)))
-    assertFalse(OnboardingRules.awaitsInitialRoute(facts(OnboardingStep.CONNECT_AI, ai = AiAccess.UNKNOWN)))
+    for (stored in listOf(OnboardingStep.COMPLETED, OnboardingStep.DISMISSED, OnboardingStep.CONNECT_AI,
+        OnboardingStep.GOOGLE, OnboardingStep.ALL_SET, OnboardingStep.NEXT))
+      assertFalse(OnboardingRules.awaitsInitialRoute(facts(stored, ai = AiAccess.UNKNOWN)))
+    // Test mode routes from local state alone.
+    assertFalse(OnboardingRules.awaitsInitialRoute(facts(ai = AiAccess.UNKNOWN).copy(testMode = true)))
+  }
+
+  @Test fun anUnreadyPhoneRendersHomeInsteadOfWaitingForAFlagNothingMaySet() {
+    // A secondary user or a tester reset can leave user_setup_complete=0 indefinitely.
+    for (ai in AiAccess.entries) for (stored in listOf(null, OnboardingStep.INTRO, OnboardingStep.CONNECT_AI)) {
+      val f = facts(stored, ready = false, ai = ai)
+      assertFalse(OnboardingRules.awaitsInitialRoute(f))
+      assertTrue(OnboardingRules.decide(f) is OnboardingDecision.Hidden)
+    }
+  }
+
+  @Test fun theFirstFrameWaitIsShort() {
+    assertTrue(OnboardingRules.INITIAL_ROUTE_WAIT_MS in 1..800)
+  }
+
+  @Test fun anOpenRouteIsReadQuicklyBeforeBackingOff() {
+    // Failures early on (a broker still starting) never push the next check out by seconds.
+    for (failures in 0..8) for (t in listOf(0L, 2_000L, 9_999L))
+      assertEquals(OnboardingRules.FAST_POLL_MS, OnboardingRules.pollDelayMs(t, awaitingRoute = true, failures = failures))
+    assertEquals(3_000L, OnboardingRules.pollDelayMs(10_000L, awaitingRoute = true, failures = 0))
+    assertEquals(6_000L, OnboardingRules.pollDelayMs(10_000L, awaitingRoute = true, failures = 1))
+    assertEquals(12_000L, OnboardingRules.pollDelayMs(60_000L, awaitingRoute = true, failures = 8))
+    // A settled route keeps the original backoff for an unreachable gateway.
+    assertEquals(3_000L, OnboardingRules.pollDelayMs(0L, awaitingRoute = false, failures = 0))
+    assertEquals(6_000L, OnboardingRules.pollDelayMs(0L, awaitingRoute = false, failures = 1))
+    assertEquals(48_000L, OnboardingRules.pollDelayMs(0L, awaitingRoute = false, failures = 8))
+    for (failures in 0..8) for (route in listOf(true, false))
+      assertTrue(OnboardingRules.pollDelayMs(Long.MAX_VALUE, route, failures) <= OnboardingRules.MAX_POLL_MS)
   }
 
   @Test fun localCredentialConfigurationNeverReportsVerifiedConnection() {

@@ -11,10 +11,15 @@ import android.view.animation.AnimationUtils
  * freezes the clock and disabling animation resolves every track to its resting pose.
  */
 internal class PageMotion(private val root: View, private val entering: Boolean) : Runnable {
-    private class Track(val end: Long, val update: (Long) -> Unit)
+    /** Takes the clock as a primitive. A generic `(Long) -> Unit` boxes it on every frame. */
+    fun interface Frame {
+        fun onFrame(time: Long)
+    }
+
+    private class Track(val end: Long, val update: Frame)
 
     private val tracks = mutableListOf<Track>()
-    private val loops = mutableListOf<(Long) -> Unit>()
+    private val loops = mutableListOf<Frame>()
     private val settle = mutableListOf<() -> Unit>()
     private var lastFrame = -1L
     private var elapsed = 0.0
@@ -23,17 +28,17 @@ internal class PageMotion(private val root: View, private val entering: Boolean)
         private set
     val time get() = elapsed.toLong()
 
-    fun animate(duration: Long, update: (Long) -> Unit) {
+    fun animate(duration: Long, update: Frame) {
         if (enabled && entering) {
             tracks += Track(duration, update)
-            update(0L)
-        } else update(duration)
+            update.onFrame(0L)
+        } else update.onFrame(duration)
     }
 
-    fun loop(update: (Long) -> Unit, reset: () -> Unit) {
+    fun loop(update: Frame, reset: () -> Unit) {
         loops += update
         settle += reset
-        if (enabled) update(0L) else reset()
+        if (enabled) update.onFrame(0L) else reset()
     }
 
     fun setEnabled(value: Boolean) {
@@ -42,7 +47,7 @@ internal class PageMotion(private val root: View, private val entering: Boolean)
         lastFrame = -1L
         root.removeCallbacks(this)
         if (!value) {
-            tracks.forEach { it.update(it.end) }
+            tracks.forEach { it.update.onFrame(it.end) }
             tracks.clear()
             settle.forEach { it() }
         } else {
@@ -73,10 +78,10 @@ internal class PageMotion(private val root: View, private val entering: Boolean)
         lastFrame = now
         for (i in tracks.lastIndex downTo 0) {
             val track = tracks[i]
-            track.update(time.coerceAtMost(track.end))
+            track.update.onFrame(time.coerceAtMost(track.end))
             if (time >= track.end) tracks.removeAt(i)
         }
-        for (i in loops.indices) loops[i](time)
+        for (i in loops.indices) loops[i].onFrame(time)
         schedule()
     }
 }

@@ -95,7 +95,9 @@ class OnboardingRepository private constructor(context: Context) {
   /** One-off messages, each for the screen setting up its service (why a sign-in or a Jev key did not connect). */
   val notices: SharedFlow<Notice> = noticeFlow
 
-  private var poll: Job? = null
+  /** The foreground account poll; replaced and cancelled under [pollLock]. */
+  @Volatile private var poll: Job? = null
+  private val pollLock = Any()
   private var signInWatch: Job? = null
   // A key can be durably saved before Magpie lists a model. Keep that successful local-save
   // result across Home restarts, without retaining the key itself.
@@ -108,8 +110,9 @@ class OnboardingRepository private constructor(context: Context) {
     val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
       override fun onChange(selfChange: Boolean) { scope.launch {
         publish()
-        // A completed run stops polling. Replaying it must resume real account updates.
-        if (foreground && poll?.isActive != true) setForeground(true)
+        // A completed run stops polling. Replaying it must resume real account updates. Setup
+        // finishing (or a reset) reopens the route: check the account now, not after a backoff.
+        if (foreground && (poll?.isActive != true || OnboardingRules.awaitsInitialRoute(state.value.facts))) startPoll()
       } }
     }
     for (uri in listOf(
@@ -123,20 +126,36 @@ class OnboardingRepository private constructor(context: Context) {
 
   /**
    * Home in the foreground: re-read now, then poll while onboarding is pending, so the card
-   * appears as soon as every condition is confirmed. The island pill is only for while Home is
-   * away; the card itself shows progress when Home is visible.
+   * appears as soon as every condition is confirmed. Leaving the foreground stops the poll. The
+   * island pill is only for while Home is away; the card itself shows progress when Home is visible.
    */
   fun setForeground(foreground: Boolean) {
     this.foreground = foreground
     completion.setForeground(foreground)
-    if (foreground) island.clear()
-    poll?.cancel()
-    poll = if (!foreground) null else scope.launch {
-      runCatching { refresh() }.onFailure { Log.w(TAG, "onboarding refresh failed", it) }
-      while (isActive && !OnboardingRules.isTerminal(state.value.facts.stored)) {
-        // An unreachable gateway (no assistant on this build, broker down) backs off to 1 min.
-        delay((POLL_MS shl accountFailures.coerceAtMost(4)).coerceAtMost(MAX_POLL_MS))
+    if (foreground) {
+      island.clear()
+      startPoll()
+    } else synchronized(pollLock) {
+      poll?.cancel()
+      poll = null
+    }
+  }
+
+  /** Quickly while a fresh Home's route is still open, then backing off ([OnboardingRules.pollDelayMs]). */
+  private fun startPoll() {
+    synchronized(pollLock) {
+      poll?.cancel()
+      poll = null
+      // A settings change can race Home leaving: never start a poll for a Home in the background.
+      if (!foreground) return
+      val started = SystemClock.elapsedRealtime()
+      poll = scope.launch {
         runCatching { refresh() }.onFailure { Log.w(TAG, "onboarding refresh failed", it) }
+        while (isActive && !OnboardingRules.isTerminal(state.value.facts.stored)) {
+          delay(OnboardingRules.pollDelayMs(SystemClock.elapsedRealtime() - started,
+            OnboardingRules.awaitsInitialRoute(state.value.facts), accountFailures))
+          runCatching { refresh() }.onFailure { Log.w(TAG, "onboarding refresh failed", it) }
+        }
       }
     }
   }
@@ -623,8 +642,6 @@ class OnboardingRepository private constructor(context: Context) {
 
   companion object {
     private const val TAG = "TakuOnboarding"
-    private const val POLL_MS = 3_000L
-    private const val MAX_POLL_MS = 60_000L
     /** How long a settled account answer outlives failed or unsettled reads (a few polls). */
     private const val UNSETTLED_GRACE_MS = 15_000L
     private const val SIGN_IN_POLL_MS = 1_500L

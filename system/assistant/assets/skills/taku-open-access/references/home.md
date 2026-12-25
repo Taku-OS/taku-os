@@ -11,12 +11,15 @@ device shell. A missing completion value or 0 is incomplete. Both must be 1 for 
 settings get global device_provisioned
 settings --user current get secure user_setup_complete
 settings --user current get secure taku_setup_step
+settings --user current get secure taku_setup_failures
+settings --user current get secure taku_setup_history
+settings get global secure_frp_mode
 am get-started-user-state $(am get-current-user)
 cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME
 dumpsys activity activities | grep topResumedActivity
 ```
 
-The per-user step survives a restart and is cleared at handoff. While the user is
+The per-user step survives a restart and is cleared at handoff. `taku_setup_failures` is `<page>:<streak>:<total>` (absent when nothing failed): a page that failed twice in a row is skipped, and after five failures the wizard shows a plain screen with Finish setup, Skip this step, Retry and Emergency call. `taku_setup_history` lists the visited page IDs (oldest first) that Back returns through. `secure_frp_mode` 1 means factory reset protection is active: Google's setup verifies it when installed; otherwise the wizard shows "This phone is protected" and cannot continue. While the user is
 `RUNNING_LOCKED`, the wizard waits before deciding whether a saved biometric step is still
 available. Check again at `RUNNING_UNLOCKED` after the first unlock of this boot.
 If a supported sensor is still starting, step 11 lets the owner retry or skip.
@@ -26,21 +29,22 @@ activity distinguishes them. The values below are the sources the wizard uses.
 
 | Step | Read from the device shell |
 | --- | --- |
-| 01 welcome, 01.1 device, 01.2 accessibility | `getprop ro.product.model`, `getprop ro.product.device`, `getprop ro.build.version.release`, `settings --user current get system font_scale` (default 1.0, larger 1.3) |
-| 02 language/region | `settings --user current get system system_locales`, `getprop persist.sys.locale`, `am get-config` for the effective default |
-| 03 network | `cmd wifi status`, `cmd wifi list-scan-results`, `dumpsys connectivity` for validated internet access. An IP-ready Wi-Fi link can show Connected before validation. Check the hint and the offline confirmation on Continue |
+| 01 welcome, 01.1 device, 01.2 accessibility | `getprop ro.product.model`, `getprop ro.product.device`, `getprop ro.serialno` (01.1 shows the serial number, or Unavailable), `settings --user current get system font_scale` (default 1.0, larger 1.3) |
+| 02 language/region | `settings --user current get system system_locales`, `getprop persist.sys.locale`, `am get-config` for the effective default. Three choices, the languages Taku OS supports end to end: en-US, en-GB, zh-CN |
+| 03 network | `cmd wifi status`, `cmd wifi list-scan-results`, `cmd wifi list-networks` (a network joined in setup is saved and stays after reboot), `dumpsys connectivity` for validated internet access and `CAPTIVE_PORTAL`. Every Wi-Fi flow stays in the wizard; nothing opens Android Wi-Fi Settings. Rows are per name and security family; a saved profile of that family is joined by ID and never overwritten (wrong saved credentials offer "Re-enter password", which updates it in place). "Add network" (last row of Available networks) takes name, security (None, Enhanced Open, WEP where allowed, WPA/WPA2-Personal, WPA3-Personal, WPA2/WPA3-Enterprise), credentials and Hidden network. Enterprise: PEAP (MSCHAPV2, GTC) or TTLS (PAP, MSCHAP, MSCHAPV2, GTC), CA "Use system certificates" with a required domain or "Trust on first use" where supported; no unvalidated option. EAP-TLS, 192-bit, SIM/AKA, WAPI, Passpoint and disallowed WEP show an explanation instead. The agent equivalent is `cmd wifi connect-network <ssid> open\|owe\|wpa2\|wpa3\|wep [<passphrase>] [-h]` (`-h` hidden) or `add-network`; `cmd wifi` has no enterprise (EAP) or captive-portal command, so use the wizard UI for those. While joining, the header reads "Connecting…" with Cancel. A wrong password shows "Wrong password for …" about a second after the attempt (Networks / Try again). An IP-ready Wi-Fi link can show Connected before validation; a captive portal shows "Sign-in required" and "Sign in to network", a FLAG_SECURE sheet (screenshots are blank; use `uiautomator dump`) that closes once the network validates, or offers "Continue offline" if WebView is unavailable. Toggle, scan or disconnect failures show an in-wizard message with Retry. Check the hint and the offline confirmation on Continue |
 | 04 SIM if needed | `getprop gsm.sim.state`, `dumpsys isub` (look for `mSimState`), `settings get global airplane_mode_on` and `pm list features` for telephony/eUICC. If a lone slot returns UNKNOWN, the wizard requires an explicit slot 0 ABSENT broadcast, no card and airplane mode off to show the missing SIM page. With all other slots absent, a NOT_READY slot only counts as empty if the mapped active eSIM port is available, the slot has no subscription and airplane mode is off. Check again queries the system before showing Still no SIM. Only an unrestricted administrator can add an eSIM. Active SIM or no cellular radio skips this page |
-| 05 date and time | `date`, `getprop persist.sys.timezone`, `settings get global auto_time`, `settings get global auto_time_zone`, `settings --user current get system time_12_24` (12, 24 or locale default). Manual edits keep the other fields as of confirmation and require automatic control to remain off |
+| D.4–D.6 eSIM detour (from 04) | `pm list features` for `android.hardware.telephony.euicc`, `getprop gsm.sim.state`, `dumpsys isub`, `dumpsys econtroller` (eUICC controller and LPA service state). Shown only for an unrestricted administrator with an enabled eUICC service. D.4 Add an eSIM takes the carrier code (`LPA:1$<SM-DP+>$<matching ID>`, or matching ID plus SM-DP+ address, plus a confirmation code when required) or lists a plan the carrier assigned to this phone via Carrier activation; QR scanning is not available in setup. The wizard downloads with `EuiccManager.downloadSubscription` itself; the LPA resolution screen appears only for policy-rule or SIM-switch consent. Codes are kept in memory only and never logged. D.5 Activating eSIM (up to five minutes for the download, then two minutes for the SIM to report READY; Cancel stops waiting, an accepted download can still finish), D.6 eSIM activated. A wrong code returns to D.4 with a field error; another failure or timeout shows the D.7 dialog: Set up later (or tap outside) goes to 05, Try again to D.4. Without the direct API the LPA provisioning screen is used instead |
+| 05 date and time | `date`, `getprop persist.sys.timezone`, `settings get global auto_time`, `settings get global auto_time_zone`, `settings --user current get system time_12_24` (12, 24 or locale default). The rows are always editable: a manual zone sets `auto_time_zone` 0 and a manual date or time sets `auto_time` 0 before writing. Manual edits keep the other fields as of confirmation. Changing 12/24 also sends ACTION_TIME_CHANGED through TakuAssistant |
 | 06 apps and data | `pm path com.stevesoltys.seedvault`, `dumpsys backup`. Seedvault owns restore progress, with no public per-file success or key readout |
-| 06.1–06.8 Seedvault setup restore (when installed) | `cmd package resolve-activity --brief -a com.stevesoltys.seedvault.RESTORE_BACKUP -p com.stevesoltys.seedvault`, `bmgr list transports`, `sm list-volumes public`, `dumpsys connectivity`. No matching activity means the integration is unavailable. |
+| 06.1–06.8 Seedvault setup restore (when installed) | `cmd package resolve-activity --brief -a com.stevesoltys.seedvault.RESTORE_BACKUP -p com.stevesoltys.seedvault`, `bmgr list transports`, `sm list-volumes public`, `dumpsys connectivity`, `dumpsys activity activities` for the Seedvault page on top. No matching activity means the integration is unavailable. Every setup page and prompt is a Taku page, including WebDAV sign-in, the 12-word code, app choice, installation, details, reuse and files. Storage roots come from Seedvault itself; no system file picker opens. Only a phone that already has a screen lock shows Android's lock prompt before a code is stored. Restore progress, the code and WebDAV credentials have no shell readout |
 | 07 location | `cmd location is-location-enabled`, `settings get global assisted_gps_enabled` (1 enabled, 0 disabled) |
 | 08 diagnostic preference | `settings --user current get secure taku_share_diagnostics` (1 opted in, 0 or absent off). Only a local preference in this build |
-| D.1 device preferences | `cmd package resolve-activity --brief --query-flags 0x100000 -a org.lineageos.settings.device.SUW_SETTINGS` on the owner profile. Continue opens the exported system activity. Set up later preserves the defaults and proceeds to lock. |
+| D.1 device preferences | Not offered: the vendor page (`org.lineageos.settings.device.SUW_SETTINGS`) is not part of Taku Setup. Its settings remain in Settings after setup. |
 | D.2 Recovery updates | Check `ls /vendor/bin/install-recovery.sh`, `pm list packages -s org.lineageos.updater` and `getprop persist.vendor.recovery_update`. The wizard also checks the Updater’s visibility flag. Update with OS requests true and Keep current recovery requests false. Confirm the readback after tapping. Neither option installs anything during setup. |
 | D.3 lock confirmation | `dumpsys device_policy` for keyguard restrictions, `pm list features` for fingerprint and face. After a secure lock is set with no eligible biometrics, tap Continue or dismiss the dialog. A temporary sensor error offers retry on 11 instead. |
 | 03A initial PIN, password or pattern | `cmd package resolve-activity --brief -a com.android.settings.SETUP_LOCK_SCREEN -p com.android.settings` checks the Settings entry point. `settings --user current get secure user_setup_complete` reports provisioning (0 incomplete, 1 complete). The user chooses and confirms the lock in Settings. A mismatch stays in confirmation. Only Lineage offers larger grids. Secure windows block capture. No external API exposes the input, partial pattern or confirmation state. |
-| 09 lock, 11 biometrics | `dumpsys lock_settings`, `dumpsys fingerprint`, `dumpsys face` for supported sensors and enrollment state. A missing service can mean unsupported hardware. No credential, recovery code, token or biometric template is available to the wizard |
-| 12 theme | `cmd uimode night`, `content call --uri content://lineagesettings --method GET_secure --arg berry_black_theme` (1 pure black, default off) |
+| 09 lock, 11 biometrics, D.8–D.11 face | `dumpsys lock_settings`, `dumpsys fingerprint`, `dumpsys face` for supported sensors and enrollment state; `pm list features` shows `android.hardware.fingerprint` and `android.hardware.biometrics.face`. A missing service can mean unsupported hardware. 11 is fingerprint consent; D.8 appears in the wizard only without a fingerprint sensor, otherwise in Settings after fingerprint. Within 8 minutes of setting the lock, enrollment starts without asking for it again; later, or after backing out of enrollment, Settings asks for the screen lock first, on a setup-styled "Confirm your PIN/pattern/password" screen that keeps Settings' own check, attempt limit and lockout. These Settings screens keep the setup layout at every font size and display size, in right-to-left languages and with TalkBack (they scroll instead); split screen, landscape enrollment and the parental, admin and work-profile cases keep the stock Settings screens. The wizard only holds Android's gatekeeper password handle in memory between 09 and 11. No credential, recovery code, token or biometric template is available to the wizard or the shell |
+| 12 theme | `cmd uimode night` (`yes` or `no` after an explicit choice, replacing `auto` or a schedule), `content call --uri content://lineagesettings --method GET_secure --arg berry_black_theme` (1 pure black, default off) |
 | 13 navigation | `cmd overlay list --user 0 android` on the owner profile, `settings --user current get secure navigation_mode` (2 gestures, 0 buttons), `content call --uri content://lineagesettings --method GET_system --arg navigation_bar_hint` (0 hidden, default visible) |
 | 14 ready | Both completion values stay unchanged until the final tap or upward swipe. |
 
@@ -48,20 +52,27 @@ For an authorized test, use `adb -s emulator-PORT shell` on an isolated emulator
 Confirm `getprop ro.kernel.qemu` prints 1 and check `getprop ro.boot.qemu.avd_name` against the intended AVD.
 Only inspect non-sensitive pages. Never dump, record or automate a credential or recovery-code form.
 On 06 choose Restore from backup through the wizard. In the Taku Seedvault build, an offline
-WebDAV choice offers Wi-Fi settings, and a mounted USB volume becomes selectable. Go back
-from an empty source to choose another. The owner verifies the code and confirms the backup
-and apps. Processed package counts drive the percentage. After interruption use Sources or
-reconnect and choose Try again. Check View details for skipped packages. Reaching 07 alone
-does not establish restore success because Set up as new also advances to 07.
+WebDAV choice opens You’re offline: Go back stays on the sources, and Wi-Fi ends Seedvault with
+result code 101 and the boolean extra `org.agentos.setupwizard.extra.NEEDS_WIFI` so the wizard
+can show its own Wi-Fi page and return to the backup. Seedvault never opens Android Wi-Fi
+settings in setup. A mounted USB volume becomes selectable. Go back from an empty source to
+choose another. The owner enters the code and confirms the backup and apps. Processed package
+counts drive the percentage. After interruption use Sources or reconnect and choose Try again.
+Check View details for skipped packages. A chosen file backup is restored in full; files keep
+restoring in the background after setup continues. Reaching 07 alone does not establish restore
+success because Set up as new also advances to 07.
+While restoring, Cancel or Back opens Stop restoring?. Stop returns to 06 with the message about
+returning from Seedvault. Android finishes the app in progress; apps restored so far keep their data.
+Back on a failed result also returns to 06; on a completed result it continues. With no apps
+selected the restore completes without data.
 
 Run `uiautomator dump /data/local/tmp/setup-ui.xml && cat /data/local/tmp/setup-ui.xml` after each non-sensitive
 transition. Use `input tap X Y` at the center of the visible enabled row, toggle or button bounds
 (for example `[63,2193][1017,2319]` gives `input tap 540 2256`). Wait for the new hierarchy before
-tapping again. Use the same controls to change each choice, then read back its value. On 03, personal WPA2/WPA3 networks can open a secure password dialog on builds supporting
-per-package ephemeral profiles. Unsupported or saved profiles open Android Settings. The owner
+tapping again. Use the same controls to change each choice, then read back its value. On 03, open, Enhanced Open, WEP and personal WPA2/WPA3 networks join in the wizard; personal ones open a secure password dialog, enterprise ones the wizard's enterprise sheet, and "Add network" its add sheet. Nothing opens Android Settings. The owner
 enters credentials in the protected UI. Cancel returns to the list. Use `cmd wifi status` to
-verify association and IP and `cmd wifi list-networks` to inspect saved networks. An ephemeral
-join need not survive a reboot. An unconfirmed join times out after 30 seconds. On 05 turn
+verify association and IP and `cmd wifi list-networks` to inspect saved networks. A network joined in setup is saved
+and survives a reboot. An unconfirmed join times out after 30 seconds. On 05 turn
 off the corresponding automatic switch before editing. On 05 the picker uses the device's manual date range and retains the previous time
 on validation failure. On 08 the privacy policy opens a read-only dialog and does not change
 the preference. On 12 and 13 previews apply on confirmation.
@@ -90,6 +101,15 @@ Do not set provisioning flags or the step directly. Verify both flags and the re
 Read it with `taku_call content://org.agentos.agent.home-onboarding onboarding/get` as described below. A finished device setup alone
 does not guarantee a visible card.
 
+Emergency call (Welcome, the plain fallback screen and "This phone is protected") opens
+TeleService's `com.android.phone/.EmergencyDialer` in Taku style, and the call screen of a call
+placed there uses Taku colors in Dialer's `com.android.incallui.InCallActivity`. While
+`user_setup_complete` is 0 the dialer shows no emergency information card, whoever opened it, so
+it can't open the Emergency Info app. Both are user screens with no state or shell path of their
+own. `dumpsys activity activities | grep topResumedActivity` shows which one is up, and
+`logcat -s TakuEmergency TakuEmergencyInCall` shows when one kept its stock look. Agents must not
+place test emergency calls.
+
 ## First-run onboarding
 
 Home shows a first-run onboarding card (Figma 1155:527, 1379:1785, 1379:2012, 1379:2239–1379:2907, 1341:782) only when **all**
@@ -99,8 +119,14 @@ user's `user_setup_complete=1`, user unlocked). Anything uncertain keeps it hidd
 is still loading, verifying or unreachable, or a readiness value Home cannot read. Once a
 settled answer exists, a failed or unsettled account read keeps it for up to 15 s, so a single
 busy call or a broker restart does not hide a card the user is working in; after that the status
-is unknown again. While it is pending, Home re-checks every 3 s in the foreground (backing off to
-1 min while the account cannot be read), so the card appears once everything is confirmed. The AI, Google, greeting and suggestion steps stay available through changes in account status
+is unknown again. While it is pending, Home re-checks in the foreground only: every 0.5 s for the
+first 10 s while the account answer is still unknown, then every 3 s (backing off to 12 s while
+that answer is still unknown and the account cannot be read, or to 48 s once it is known), so the card appears once everything is
+confirmed. A fresh Home process waits at most 0.8 s for that answer, showing only the wallpaper
+(TalkBack: "Taku Home is loading"); then it shows the normal desktop, and a card confirmed later
+replaces it with the intro entrance. An unready phone shows the normal desktop at once (`hiddenReason`
+`phone_not_ready`, or `ai_unknown` while the account is unsettled). Stored progress at `connect_ai` or later, `completed`,
+`dismissed` and test mode never wait. The AI, Google, greeting and suggestion steps stay available through changes in account status
 while the phone is ready. **Continue** requires working AI. **Set up later** defers it. Both go
 to the optional Google step. Android handles account selection and authentication. The system
 Google authenticator must be installed. Choosing an account grants no Gmail or Calendar scopes.

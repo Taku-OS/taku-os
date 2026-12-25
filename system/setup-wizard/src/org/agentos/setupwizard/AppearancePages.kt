@@ -36,6 +36,7 @@ import org.agentos.design.TakuIcon
 import org.agentos.design.TakuIcons
 import org.agentos.design.TakuListRow
 import org.agentos.design.TakuListRowType
+import org.agentos.design.TakuPalette
 import org.agentos.design.TakuRadius
 import org.agentos.design.TakuShapes
 import org.agentos.design.TakuText
@@ -154,8 +155,10 @@ internal fun WizardUi.themePage() {
             UiModeManager.MODE_NIGHT_NO -> false
             else -> TakuTheme.isDark(context)
         }
-        if (manager != null && selection.first != currentDark) {
-            val mode = if (selection.first) UiModeManager.MODE_NIGHT_YES else UiModeManager.MODE_NIGHT_NO
+        // An explicit choice replaces an automatic or scheduled mode even when it matches the
+        // current appearance: Light chosen in daylight must not turn dark at night.
+        val mode = if (selection.first) UiModeManager.MODE_NIGHT_YES else UiModeManager.MODE_NIGHT_NO
+        if (manager != null && manager.nightMode != mode) {
             manager.nightMode = mode
             check(manager.nightMode == mode)
         }
@@ -270,7 +273,7 @@ private class ThemeCard(private val ui: WizardUi) : LinearLayout(ui.context) {
 
     fun render(dark: Boolean, black: Boolean) {
         val colors = if (dark) TakuColors.DARK else TakuColors.LIGHT
-        val target = if (black) Color.BLACK else colors.backgroundsPrimary
+        val target = if (black) TakuPalette.BLACK_A100 else colors.backgroundsPrimary
         transition?.cancel()
         // Only animate the dark ↔ pure-black surface. A light/dark change
         // replaces foreground and background together to keep the text legible.
@@ -285,7 +288,7 @@ private class ThemeCard(private val ui: WizardUi) : LinearLayout(ui.context) {
                 start()
             }
         }
-        weather.background = TakuShapes.fill(context, colors.fillsControlBackground, 24f)
+        weather.background = TakuShapes.fill(context, colors.fillsControlBackground, TakuRadius.CARDS_AND_MENUS)
         clock.setTextColor(colors.labelsPrimary)
         date.setTextColor(colors.labelsSecondary)
         temperature.setTextColor(colors.labelsPrimary)
@@ -353,14 +356,20 @@ private class NavigationHints(private val ui: WizardUi) : View(ui.context) {
     }
 }
 
-private class NavigationPhone(ui: WizardUi) : FrameLayout(ui.context) {
+private class NavigationPhone(private val ui: WizardUi) : FrameLayout(ui.context) {
     private val ink = TakuColors.LIGHT.labelsPrimary
     private val keys = FrameLayout(context)
     private val hints = NavigationHints(ui)
     private val handle = View(context)
+    private val home = View(context)
+    private val brand = TakuColors.LIGHT.accentsBrand
+    private val reduced = { !ui.motionEnabled }
+    private var pressedUntil = 0L
 
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        // 13.3: tapping the 3-button preview presses its Home key, then returns to 13.1 after 400 ms.
+        setOnClickListener { press() }
         background = TakuShapes.fill(context, ink, 25f)
         val display = FrameLayout(context).apply {
             background = TakuShapes.fill(context, ink, 21f)
@@ -387,7 +396,8 @@ private class NavigationPhone(ui: WizardUi) : FrameLayout(ui.context) {
             TakuIcons.apply(this, TakuIcon.CHEVRON_LEFT, ink, 24f)
             scaleType = ImageView.ScaleType.FIT_XY
         }, at(18, 24, 219, -44))
-        keys.addView(pill(ink), at(12, 12, 224))
+        home.background = TakuShapes.fill(context, ink, TakuRadius.FULL)
+        keys.addView(home, at(12, 12, 224))
         keys.addView(pill(ink, 4f), at(12, 12, 224, 38))
         display.addView(keys, MATCH_PARENT, MATCH_PARENT)
         display.addView(hints, MATCH_PARENT, MATCH_PARENT)
@@ -396,7 +406,27 @@ private class NavigationPhone(ui: WizardUi) : FrameLayout(ui.context) {
     fun render(gestures: Boolean, hideHint: Boolean) {
         handle.visibility = if (gestures && !hideHint) VISIBLE else GONE
         keys.visibility = if (gestures) GONE else VISIBLE
+        isClickable = !gestures
         hints.gestures = gestures
+    }
+
+    private fun press() {
+        if (keys.visibility != VISIBLE) return
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now < pressedUntil) return
+        pressedUntil = now + PRESS_MS
+        home.background = TakuShapes.fill(context, brand, TakuRadius.FULL)
+        if (!reduced()) home.animate().scaleX(1.35f).scaleY(1.35f).setDuration(PRESS_MS / 4).start()
+        postDelayed({
+            home.background = TakuShapes.fill(context, ink, TakuRadius.FULL)
+            home.animate().cancel()
+            if (reduced()) { home.scaleX = 1f; home.scaleY = 1f }
+            else home.animate().scaleX(1f).scaleY(1f).setDuration(PRESS_MS / 4).start()
+        }, PRESS_MS)
+    }
+
+    private companion object {
+        const val PRESS_MS = 400L
     }
 }
 
@@ -425,7 +455,7 @@ private fun WizardUi.appearanceControls(
     body.addView(segment, MATCH_PARENT, dp(56))
 
     val optionBox = FrameLayout(context).apply {
-        background = TakuShapes.fill(context, colors.backgroundsTranslucentPrimary, 24f)
+        background = TakuShapes.fill(context, colors.backgroundsTranslucentPrimary, TakuRadius.CARDS_AND_MENUS)
         setPadding(dp(12), 0, dp(12), 0)
         visibility = if (selection.first) View.VISIBLE else View.GONE
     }

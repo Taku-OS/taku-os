@@ -78,7 +78,8 @@ def verify(old_root, new_root, source_root, results):
     verify_camera_checkpoint(previous, current, new_root, source_root)
     # A first install can patch stock Settings. Once installed, don't strand
     # deleted hooks or assets by swapping snapshots under a patched checkout.
-    for layer, label in [('fingerprint-enrollment', 'fingerprint'), ('credential-setup', 'credential')]:
+    for layer, label in [('fingerprint-enrollment', 'fingerprint'), ('face-enrollment', 'face'),
+                         ('credential-setup', 'credential')]:
         manifest = f'image/{layer}/manifest.json'
         if manifest in previous and previous[manifest] != current.get(manifest):
             raise ValueError(f'Changed Settings {label} integration requires a cold build')
@@ -88,6 +89,12 @@ def verify(old_root, new_root, source_root, results):
     emergency = 'image/emergency-dialer/manifest.json'
     if emergency in previous and previous[emergency] != current.get(emergency):
         raise ValueError('Changed TeleService emergency dialer integration requires a cold build')
+    incall = 'image/emergency-incall/manifest.json'
+    if incall in previous and previous[incall] != current.get(incall):
+        raise ValueError('Changed Dialer emergency in-call integration requires a cold build')
+    recovery = 'image/recovery/manifest.json'
+    if recovery in previous and previous[recovery] != current.get(recovery):
+        raise ValueError('Changed recovery branding integration requires a cold build')
     for name in ['resolved-manifest.xml', 'resolved-kernel-manifest.xml', 'kernel-artifacts.json']:
         if not (results / name).is_file():
             raise ValueError('Missing source/kernel checkpoint: ' + name)

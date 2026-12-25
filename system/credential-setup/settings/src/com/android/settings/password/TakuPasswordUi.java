@@ -13,12 +13,11 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
-import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 
 import com.android.settings.R;
+import com.android.settings.biometrics.fingerprint.TakuLayerColors;
 
 /**
  * Presentation only. The editor, both credentials, policy, validation and persistence stay in
@@ -36,6 +35,7 @@ final class TakuPasswordUi {
     private final TakuPinPad mPad;
     private final boolean mAddedImeFlag;
     private final TextView mRules;
+    private Card mCard;
     private TextView mInactive;
     private TakuPinDialog mDialog;
     private boolean mActive;
@@ -70,67 +70,63 @@ final class TakuPasswordUi {
         mOwner.removeView(entry);
         entry.setFilterTouchesWhenObscured(true);
 
-        ScrollView policy = new ScrollView(host);
-        mRules = ui.text("", 14, 0xcc000000, alpha ? Gravity.START : Gravity.CENTER_HORIZONTAL);
-        mRules.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        policy.addView(mRules, new FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
-        policy.setPadding(ui.dp(32), 0, ui.dp(32), 0);
+        mRules = rules(ui, alpha ? Gravity.START : Gravity.CENTER_HORIZONTAL);
         if (alpha) {
             mPad = null;
             addPasswordRows();
-            FrameLayout.LayoutParams content = new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT);
-            content.topMargin = ui.dp(129);
-            ui.body.addView(policy, content);
         } else {
-            mPad = new TakuPinPad(ui, entry, policy);
+            mPad = new TakuPinPad(ui, entry, mRules, host.getText(R.string.taku_password_pin_field));
             ui.body.addView(mPad, MATCH_PARENT, MATCH_PARENT);
         }
     }
 
-    private void addPasswordRows() {
-        LinearLayout card = new LinearLayout(mHost);
-        card.setBackground(mUi.round(0xebffffff, 24));
-        card.setPadding(mUi.dp(12), 0, mUi.dp(12), 0);
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(MATCH_PARENT, mUi.dp(113));
-        lp.setMargins(mUi.dp(16), 0, mUi.dp(16), 0);
-        mUi.body.addView(card, lp);
-        LinearLayout labels = new LinearLayout(mHost);
-        labels.setOrientation(LinearLayout.VERTICAL);
-        card.addView(labels, new LinearLayout.LayoutParams(0, MATCH_PARENT, 1f));
-        for (int title : new int[] { R.string.taku_password_first, R.string.taku_password_second }) {
-            TextView label = mUi.text(mHost.getText(title), 16, 0xeb000000,
-                    Gravity.START | Gravity.CENTER_VERTICAL);
-            boolean first = title == R.string.taku_password_first;
-            label.setFilterTouchesWhenObscured(true);
-            label.setOnClickListener(v -> focusRow(first));
-            labels.addView(label, new LinearLayout.LayoutParams(MATCH_PARENT, 0, 1));
-        }
+    /** Policy and mismatch text, announced politely when Settings changes it. */
+    static TextView rules(TakuCredentialUi ui, int gravity) {
+        TextView rules = ui.text("", 14, TakuLayerColors.LABEL_SECONDARY, gravity);
+        rules.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        rules.setLineHeight(ui.dp(20));
+        rules.setPadding(ui.dp(32), 0, ui.dp(32), 0);
+        return rules;
+    }
 
-        FrameLayout values = new FrameLayout(mHost);
-        card.addView(values, new LinearLayout.LayoutParams(0, MATCH_PARENT, 1f));
-        int gravity = Gravity.END | Gravity.CENTER_VERTICAL;
-        mInactive = mUi.text("", 16, 0xcc000000, gravity);
+    private void addPasswordRows() {
+        LinearLayout column = new LinearLayout(mHost);
+        column.setOrientation(LinearLayout.VERTICAL);
+        mUi.body.addView(column, MATCH_PARENT, WRAP_CONTENT);
+        mCard = new Card(mUi, mHost.getText(R.string.taku_password_first),
+                mHost.getText(R.string.taku_password_second));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
+        lp.setMargins(mUi.dp(16), 0, mUi.dp(16), mUi.dp(16));
+        column.addView(mCard, lp);
+        column.addView(mRules, MATCH_PARENT, WRAP_CONTENT);
+        for (int row = 0; row < 2; row++) {
+            boolean first = row == 0;
+            mCard.labels[row].setOnClickListener(v -> focusRow(first));
+        }
+        mInactive = mUi.text("", 16, TakuLayerColors.LABEL_SECONDARY,
+                Gravity.END | Gravity.CENTER_VERTICAL);
         mInactive.setFilterTouchesWhenObscured(true);
         mInactive.setOnClickListener(v -> focusRow(mConfirm));
-        values.addView(mInactive, MATCH_PARENT, mUi.dp(56));
-        mEntry.setGravity(gravity);
-        mEntry.setBackground(null);
-        mEntry.setPadding(0, 0, 0, 0);
-        mEntry.setTypeface(mInactive.getTypeface());
-        mEntry.setTextSize(16);
-        mEntry.setTextColor(0xcc000000);
-        mEntry.setHintTextColor(0xcc000000);
-        mEntry.setTransformationMethod(new PasswordTransformationMethod() {
+        TakuCredentialUi.button(mInactive);
+        mCard.addValue(mInactive);
+        styleEntry(mUi, mEntry);
+        mCard.addValue(mEntry);
+    }
+
+    /** The native editor in a password row: same font, no reveal of the last character. */
+    static void styleEntry(TakuCredentialUi ui, EditText entry) {
+        entry.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        entry.setTextAlignment(View.TEXT_ALIGNMENT_GRAVITY);
+        entry.setBackground(null);
+        entry.setPadding(0, 0, 0, 0);
+        entry.setTypeface(ui.getResources().getFont(R.font.taku_fp_regular));
+        entry.setTextSize(16);
+        entry.setTextColor(TakuLayerColors.LABEL_SECONDARY);
+        entry.setHintTextColor(TakuLayerColors.LABEL_SECONDARY);
+        entry.setTransformationMethod(new PasswordTransformationMethod() {
             // Never temporarily reveal the last typed character in the wizard.
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
         });
-        values.addView(mEntry, MATCH_PARENT, mUi.dp(56));
-
-        View divider = new View(mHost);
-        divider.setBackgroundColor(0x14000000);
-        FrameLayout.LayoutParams border = new FrameLayout.LayoutParams(MATCH_PARENT, mUi.dp(1));
-        border.setMargins(mUi.dp(28), mUi.dp(56), mUi.dp(28), 0);
-        mUi.body.addView(divider, border);
     }
 
     private void focusRow(boolean first) {
@@ -142,14 +138,6 @@ final class TakuPasswordUi {
         }
         mEntry.requestFocus();
         mHost.getSystemService(InputMethodManager.class).showSoftInput(mEntry, 0);
-    }
-
-    private void position(View view, boolean second) {
-        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) view.getLayoutParams();
-        int offset = second ? mUi.dp(57) : 0;
-        if (lp.topMargin == offset) return;
-        lp.topMargin = offset;
-        view.setLayoutParams(lp);
     }
 
     void render(boolean confirm, boolean wrong, boolean canInput, boolean enabled, String[] messages) {
@@ -174,18 +162,21 @@ final class TakuPasswordUi {
             hint = wrong ? R.string.taku_password_password_retry_hint
                     : confirm ? R.string.taku_password_password_again
                     : R.string.taku_password_password_hint;
-            position(mEntry, confirm);
-            position(mInactive, !confirm);
+            mCard.place(mEntry, confirm ? 1 : 0);
+            mCard.place(mInactive, confirm ? 0 : 1);
             mEntry.setHint(confirm ? R.string.taku_password_again : R.string.taku_password_enter);
             mEntry.setContentDescription(mHost.getText(confirm
                     ? R.string.taku_password_second : R.string.taku_password_first));
             mInactive.setText(confirm ? "••••••••" : mHost.getText(R.string.taku_password_again));
+            // The mask is not content. Name the inactive row instead of reading bullets aloud.
+            mInactive.setContentDescription(mHost.getText(confirm
+                    ? R.string.taku_password_first : R.string.taku_password_second));
         }
         mUi.heading(mHost.getText(title), mHost.getText(hint));
         mUi.back(confirm ? v -> {
             if (mActive && !mSaving) mRestart.run();
         } : null);
-        mRules.setTextColor(wrong ? 0xffa13215 : 0xcc000000);
+        mRules.setTextColor(wrong ? TakuLayerColors.PASSWORD_ERROR : TakuLayerColors.LABEL_SECONDARY);
         mRules.setTypeface(mHost.getResources().getFont(wrong ? R.font.taku_fp_medium
                 : R.font.taku_fp_regular));
         mRules.setText(wrong && !pin ? mHost.getText(R.string.taku_password_password_mismatch)
@@ -248,5 +239,99 @@ final class TakuPasswordUi {
         mOwner.addView(mEntry, mIndex, mOriginalLayout);
         mUi.detach();
         if (mAddedImeFlag) mHost.getWindow().clearFlags(FLAG_ALT_FOCUSABLE_IM);
+    }
+
+    /**
+     * Labelled password rows (09.13 to 09.15): the label at the start edge, the value at the end.
+     * Rows are at least 56 dp and grow with wrapped text at large font sizes.
+     */
+    static final class Card extends ViewGroup {
+        private final TakuCredentialUi mUi;
+        final TextView[] labels;
+        private final View mDivider;
+        private final java.util.Map<View, Integer> mRows = new java.util.HashMap<>();
+        private final int[] mHeights;
+
+        Card(TakuCredentialUi ui, CharSequence... titles) {
+            super(ui.getContext());
+            mUi = ui;
+            setBackground(ui.round(TakuLayerColors.SURFACE, 24));
+            labels = new TextView[titles.length];
+            mHeights = new int[titles.length];
+            for (int i = 0; i < titles.length; i++) {
+                labels[i] = ui.text(titles[i], 16, TakuLayerColors.LABEL_PRIMARY,
+                        Gravity.START | Gravity.CENTER_VERTICAL);
+                labels[i].setFilterTouchesWhenObscured(true);
+                // The editor and the inactive value carry the row name for accessibility.
+                labels[i].setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+                addView(labels[i]);
+            }
+            mDivider = new View(ui.getContext());
+            mDivider.setBackgroundColor(TakuLayerColors.SEPARATOR);
+            mDivider.setVisibility(titles.length > 1 ? VISIBLE : GONE);
+            addView(mDivider);
+        }
+
+        void addValue(View value) {
+            mRows.put(value, 0);
+            addView(value);
+        }
+
+        void place(View value, int row) {
+            if (Integer.valueOf(row).equals(mRows.get(value))) return;
+            mRows.put(value, row);
+            requestLayout();
+        }
+
+        @Override protected void onMeasure(int ws, int hs) {
+            int width = MeasureSpec.getSize(ws);
+            int column = Math.max(0, (width - 2 * mUi.dp(12) - mUi.dp(8)) / 2);
+            int exact = MeasureSpec.makeMeasureSpec(column, MeasureSpec.EXACTLY);
+            int free = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
+            int total = 0;
+            for (int row = 0; row < labels.length; row++) {
+                labels[row].measure(exact, free);
+                int tallest = labels[row].getMeasuredHeight();
+                for (java.util.Map.Entry<View, Integer> value : mRows.entrySet()) {
+                    if (value.getValue() != row) continue;
+                    value.getKey().measure(exact, free);
+                    tallest = Math.max(tallest, value.getKey().getMeasuredHeight());
+                }
+                mHeights[row] = Math.max(mUi.dp(56), tallest + mUi.dp(16));
+                int rowSpec = MeasureSpec.makeMeasureSpec(mHeights[row], MeasureSpec.EXACTLY);
+                labels[row].measure(exact, rowSpec);
+                for (java.util.Map.Entry<View, Integer> value : mRows.entrySet()) {
+                    if (value.getValue() == row) value.getKey().measure(exact, rowSpec);
+                }
+                total += mHeights[row];
+            }
+            mDivider.measure(MeasureSpec.makeMeasureSpec(Math.max(0, width - 2 * mUi.dp(12)),
+                    MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(mUi.dp(1), MeasureSpec.EXACTLY));
+            setMeasuredDimension(width, total + (labels.length > 1 ? mUi.dp(1) : 0));
+        }
+
+        private int top(int row) {
+            int y = 0;
+            for (int i = 0; i < row; i++) y += mHeights[i] + mUi.dp(1);
+            return y;
+        }
+
+        private void put(View view, boolean start, int y) {
+            boolean rtl = getLayoutDirection() == LAYOUT_DIRECTION_RTL;
+            int w = view.getMeasuredWidth();
+            int x = start != rtl ? mUi.dp(12) : getWidth() - mUi.dp(12) - w;
+            view.layout(x, y, x + w, y + view.getMeasuredHeight());
+        }
+
+        @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            for (int row = 0; row < labels.length; row++) put(labels[row], true, top(row));
+            for (java.util.Map.Entry<View, Integer> value : mRows.entrySet()) {
+                put(value.getKey(), false, top(value.getValue()));
+            }
+            if (labels.length > 1) {
+                int y = mHeights[0];
+                mDivider.layout(mUi.dp(12), y, getWidth() - mUi.dp(12), y + mUi.dp(1));
+            }
+        }
     }
 }

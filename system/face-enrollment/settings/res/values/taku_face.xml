@@ -1,0 +1,18 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="taku_face_intro_title">Face unlock</string>
+    <string name="taku_face_intro_body">You can also use your face to unlock this phone. Your screen lock remains available.</string>
+    <string name="taku_face_privacy">Your face data stays on this device. Someone who looks like you could unlock your phone. You can remove face data at any time in Settings.</string>
+    <string name="taku_face_setup">Set up face unlock</string>
+    <string name="taku_face_no_thanks">No thanks</string>
+    <string name="taku_face_capture_title">Look at the camera</string>
+    <string name="taku_face_capture_body">Keep your face inside the circle and hold still.</string>
+    <string name="taku_face_cancel">Cancel</string>
+    <string name="taku_face_added_title">Face added</string>
+    <string name="taku_face_added_body">Face unlock is ready. You can change your unlock options in Settings.</string>
+    <string name="taku_face_continue">Continue</string>
+    <string name="taku_face_retry_title">Face not detected</string>
+    <string name="taku_face_retry_body">Move to better lighting and look straight at the camera.</string>
+    <string name="taku_face_retry">Try again</string>
+    <string name="taku_face_later">Do it later</string>
+</resources>

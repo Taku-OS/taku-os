@@ -1,0 +1,28 @@
+{
+  "schema": "taku.emergency-incall/1",
+  "repository": "packages/apps/Dialer",
+  "revision": "2ef6b575d85f33217522b6eac1c71ce9c6bba126",
+  "patchSha256": "43559905e488feb1d04b64b2a9cff63d18b0b3b4cba231765453068f6d9b47ec",
+  "files": [
+    {
+      "path": "AndroidManifest.xml",
+      "beforeSha256": "cefc714922f8b35f9c7b6cc3e587b2bf39ec046df3e51f35ac0cb0d0feea2306",
+      "afterSha256": "62e5dc42bf88fcc751220a9c68d3b24cf4b6d91946bf5bca6907e753d1b7fa64"
+    },
+    {
+      "path": "java/com/android/incallui/InCallActivity.java",
+      "beforeSha256": "92962ef306bcdf79738d5da8a71b15ef159b8d717d7cd4a487b23faba6a32f09",
+      "afterSha256": "39c6dfe360e48fab296d65d0dd8eb5ca989d62cb543ce6c4ee548725d5547188"
+    }
+  ],
+  "additions": {
+    "java/com/android/incallui/TakuEmergencyInCall.java": "9f017e032c8b10d40216e524b6065ac6779c63af872f9c578c1bbc31b1b5ffdb",
+    "java/com/android/incallui/TakuLayerColors.java": "c7b08263cf97183d2baac9b264b3404646970d39d93d4d80fdc0bdff6b653cb3",
+    "java/com/android/incallui/TakuSetupCallMatch.java": "b425829d825c37474ff29644018bd84b1fdb0f16a78567362ec641d030d1c9d8",
+    "java/com/android/incallui/TakuSetupEmergencyReceiver.java": "228c2d0bda9eab3b7b1bd673f9129dd29e18870fb876b3dcae933e418f406f3a",
+    "java/com/android/incallui/res/drawable-nodpi/taku_incall_sky.png": "14975f2f9aa44841c4766850bf22f4140436c25a22b7e31dcea2cb18e8ad617d",
+    "java/com/android/incallui/res/font/taku_incall_medium.ttf": "bb9e176e81d3e1e38c0de464f523c4c42aae15b48b5437437ffd514bb0b03ea4",
+    "java/com/android/incallui/res/font/taku_incall_regular.ttf": "0a4cb26adfce0ba2d7a9fb9f1458f03bddef3e4dc915e7c5b7982a9c879cb095",
+    "java/com/android/incallui/res/font/taku_incall_space.ttf": "3da1d59fcfe5b66b0c6b41c437c564b6cdd110abdff5471e85e487aee336975a"
+  }
+}

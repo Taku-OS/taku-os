@@ -3,8 +3,8 @@ package com.stevesoltys.seedvault.ui
 
 import android.content.Context
 import android.content.res.Configuration
-import android.graphics.Color
 import android.graphics.drawable.InsetDrawable
+import android.util.TypedValue
 import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.View
@@ -24,6 +24,7 @@ import com.stevesoltys.seedvault.ui.storage.StorageOption
 import com.stevesoltys.seedvault.ui.storage.StorageOption.SafOption
 import com.stevesoltys.seedvault.ui.storage.WebDavOption
 import org.agentos.design.*
+import java.text.NumberFormat
 
 internal fun Context.setupContext() =
     ContextThemeWrapper(this, android.R.style.Theme_Material_Light_NoActionBar).apply {
@@ -34,6 +35,9 @@ internal fun Context.setupContext() =
 internal class RestorePage(
     private val host: AppCompatActivity,
     private val running: Boolean = false,
+    title: Int = if (running) R.string.taku_restore_running else R.string.taku_restore_title,
+    intro: CharSequence? = null,
+    list: Boolean = !running,
     back: () -> Unit,
 ) : FrameLayout(host.setupContext()) {
     private val colors = TakuColors.LIGHT
@@ -61,13 +65,16 @@ internal class RestorePage(
             scaleType = ImageView.ScaleType.CENTER_CROP
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         }, MATCH_PARENT, MATCH_PARENT)
-        addView(View(context).apply { setBackgroundColor(Color.WHITE); alpha = .43f }, MATCH_PARENT, MATCH_PARENT)
+        addView(View(context).apply { setBackgroundColor(colors.backgroundsPrimary); alpha = .43f }, MATCH_PARENT, MATCH_PARENT)
         val content = column()
         addView(content, MATCH_PARENT, MATCH_PARENT)
         content.setOnApplyWindowInsetsListener { v, insets ->
             val safe = insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            // Forms (WebDAV, recovery code) keep the focused field and the action above the keyboard.
+            val ime = insets.getInsets(WindowInsets.Type.ime()).bottom
+            val bottom = if (tall) maxOf(dp(46), safe.bottom + dp(8)) else safe.bottom + dp(16)
             v.setPadding(safe.left, maxOf(safe.top + dp(8), if (tall) dp(58) else 0), safe.right,
-                if (tall) maxOf(dp(46), safe.bottom + dp(8)) else safe.bottom + dp(16))
+                if (ime > 0) maxOf(bottom, ime + dp(8)) else bottom)
             insets
         }
         val bar = FrameLayout(context)
@@ -95,24 +102,107 @@ internal class RestorePage(
             isVerticalScrollBarEnabled = false
             addView(body, MATCH_PARENT, WRAP_CONTENT)
         }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-        val title = label(if (running) R.string.taku_restore_running else R.string.taku_restore_title,
-            TakuText.EMPHASIS_32, colors.labelsPrimary).apply { isAccessibilityHeading = true }
+        val heading = label(title, TakuText.EMPHASIS_32, colors.labelsPrimary).apply { isAccessibilityHeading = true }
         val sub = label(if (running) R.string.taku_restore_stay else R.string.taku_restore_intro,
             TakuText.BODY_16_24, colors.labelsSecondary)
-        val lead = ((title.paint.getFontMetricsInt(null) - title.lineHeight) / 2).coerceIn(0, dp(12))
+        if (intro != null) sub.text = intro
+        val lead = ((heading.paint.getFontMetricsInt(null) - heading.lineHeight) / 2).coerceIn(0, dp(12))
         body.addView(column().apply {
             if (tall) minimumHeight = dp(if (running) 396 else 288) - dp(58) - dp(48)
             setPadding(dp(24), if (tall) dp(44) - lead else dp(22), dp(24), dp(24))
-            addView(title, MATCH_PARENT, WRAP_CONTENT)
+            addView(heading, MATCH_PARENT, WRAP_CONTENT)
             addView(sub, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
                 topMargin = dp(12) - lead
             })
         }, MATCH_PARENT, WRAP_CONTENT)
-        if (!running) {
-            addBody(group, 16)
-            content.addView(action, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
-                setMargins(dp(24), dp(8), dp(24), 0)
+        if (running) {
+            // A restore that never finishes must not trap the user (06.6 has no other action).
+            action.hierarchy = TakuButtonHierarchy.SECONDARY
+            action.setText(R.string.taku_restore_cancel)
+        }
+        if (list) addBody(group, 16)
+        content.addView(action, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+            setMargins(dp(24), dp(8), dp(24), 0)
+        })
+    }
+
+    /** Busy footer: the action shows [text] and ignores taps until [busy] is cleared. */
+    fun busy(busy: Boolean, text: Int, idle: Int) {
+        action.isEnabled = !busy
+        action.setText(if (busy) text else idle)
+    }
+
+    /** 06.6 progress: a 32/46 percentage over the brand-filled track (Figma 2:4003). */
+    fun addProgress(): (Int) -> Unit {
+        val inset = 36
+        val percent = TextView(context).apply {
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            TakuTheme.text(this, TakuText.BODY_32, colors.labelsSolid)
+            typeface = TakuTheme.typeface(context, TakuText.LABEL_16)
+            setLineHeight(TypedValue.COMPLEX_UNIT_SP, 46f)
+            minimumHeight = lineHeight
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        addBody(percent, inset)
+        val fill = View(context).apply { background = TakuShapes.fill(context, colors.accentsBrand, 4f) }
+        val track = FrameLayout(context).apply {
+            background = TakuShapes.fill(context, colors.backgroundsTaskProgressInset, 4f)
+            clipToOutline = true
+            addView(fill, 0, dp(8))
+        }
+        addBody(track, inset)
+        (track.layoutParams as MarginLayoutParams).topMargin = dp(14)
+        var value = 0
+        fun show(next: Int) {
+            value = next.coerceIn(0, 100)
+            percent.text = NumberFormat.getPercentInstance().format(value / 100.0)
+            fill.layoutParams = fill.layoutParams.apply { width = track.width * value / 100 }
+        }
+        track.addOnLayoutChangeListener { _, l, _, r, _, oldL, _, oldR, _ ->
+            if (r - l != oldR - oldL) show(value)
+        }
+        show(0)
+        return ::show
+    }
+
+    /** A white form card holding [fields], 12dp apart, like the source list card. */
+    fun addFields(vararg fields: View): LinearLayout = column().apply {
+        background = TakuShapes.fill(context, TakuPalette.WHITE_A92, TakuRadius.CARDS_AND_MENUS)
+        val gap = dp(12)
+        setPadding(gap, gap, gap, gap)
+        fields.forEachIndexed { i, field ->
+            addView(field, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                if (i > 0) topMargin = gap
             })
+        }
+        addBody(this, 16)
+    }
+
+    /** A labelled setup field. Never enable state saving for a secret; the caller decides. */
+    fun field(label: CharSequence): TakuTextField = TakuTextField(context).apply {
+        setLabel(label)
+        editText.filterTouchesWhenObscured = true
+        editText.importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO
+    }
+
+    /** A plain body paragraph, for example a list caption or an inline error. */
+    fun addText(text: CharSequence, color: Int = colors.labelsSecondary): TextView = TextView(context).apply {
+        this.text = text
+        TakuTheme.text(this, TakuText.BODY_14, color)
+        addBody(this, 24)
+    }
+
+    /** A setup list row. [note] wraps under the label; [value] trails it. */
+    fun row(label: CharSequence, note: CharSequence? = null, value: CharSequence? = null,
+        type: TakuListRowType = TakuListRowType.INFO): TakuListRow = TakuListRow(context).apply {
+        this.type = type
+        detailedMinimumHeightDp = 76f
+        setLabel(label)
+        setNote(note)
+        setValue(value)
+        if (type == TakuListRowType.INFO) {
+            isClickable = false
+            isFocusable = false
         }
     }
 

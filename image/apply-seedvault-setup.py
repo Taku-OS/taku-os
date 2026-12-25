@@ -25,7 +25,7 @@ PROTECTED = (
     'allowlist_com.stevesoltys.seedvault.xml',
     'app/build/generated/sources/proto/debug/kotlin/com/stevesoltys/seedvault/proto/SnapshotKt.kt',
 )
-HOOK = re.compile(str(PREP['PACKAGE']) + r'/(?:backend/webdav|restore(?:/install)?|ui(?:/storage)?)/\w+\.kt')
+HOOK = re.compile(str(PREP['PACKAGE']) + r'/(?:backend/webdav|restore(?:/install)?|transport/restore|ui(?:/storage|/recoverycode)?)/\w+\.kt')
 SCHEMA = 'taku.seedvault-setup/1'
 
 

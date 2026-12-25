@@ -172,10 +172,38 @@ object OnboardingRules {
   fun opensPanel(step: OnboardingStep, mounted: Boolean): Boolean =
     step == OnboardingStep.INTRO || (!mounted && !overFeed(step))
 
-  /** The first Home surface waits for a settled route, without exposing the app grid. */
+  /**
+   * Whether the card's route still hangs on the one fact local state cannot answer: whether AI is
+   * already available. Stored progress, test mode and the setup flags are read locally and route
+   * at once; an unready phone shows the normal desktop (nothing may ever set its flag).
+   */
   fun awaitsInitialRoute(facts: OnboardingFacts): Boolean =
-    !isTerminal(facts.stored) && (!facts.phoneReady ||
-      (!facts.testMode && !midSetup(facts.stored) && facts.ai == AiAccess.UNKNOWN))
+    facts.phoneReady && !facts.testMode && !isTerminal(facts.stored) && !midSetup(facts.stored) &&
+      facts.ai == AiAccess.UNKNOWN
+
+  /**
+   * The longest the first Home frame holds the wallpaper for [awaitsInitialRoute]. A broker that
+   * answers within it routes straight into the intro, whose entrance starts from the wallpaper;
+   * a slower one gets the normal desktop, and a card confirmed later takes over with its entrance.
+   */
+  const val INITIAL_ROUTE_WAIT_MS = 800L
+  const val POLL_MS = 3_000L
+  const val MAX_POLL_MS = 60_000L
+  const val FAST_POLL_MS = 500L
+  /** How long after Home comes to the foreground an open route is re-read every [FAST_POLL_MS]. */
+  const val FAST_POLL_WINDOW_MS = 10_000L
+
+  /**
+   * The next account read while Home is in the foreground. An open route ([awaitsInitialRoute]) is
+   * re-read every [FAST_POLL_MS] for the first [FAST_POLL_WINDOW_MS], failures or not (a broker
+   * that is still starting must not push the card out by seconds), then backs off to at most 12 s.
+   * Otherwise every [POLL_MS], doubling per consecutive failure up to 48 s ([MAX_POLL_MS] caps it).
+   */
+  fun pollDelayMs(sinceForegroundMs: Long, awaitingRoute: Boolean, failures: Int): Long = when {
+    awaitingRoute && sinceForegroundMs < FAST_POLL_WINDOW_MS -> FAST_POLL_MS
+    awaitingRoute -> POLL_MS shl failures.coerceIn(0, 2)
+    else -> (POLL_MS shl failures.coerceIn(0, 4)).coerceAtMost(MAX_POLL_MS)
+  }
 
   /** A local configuration read alone never proves the credential works. */
   fun configuredConnection(configured: Boolean): Connection =

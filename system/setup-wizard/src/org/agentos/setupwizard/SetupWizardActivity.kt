@@ -8,6 +8,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.IntentSender
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.provider.Settings
@@ -16,7 +17,9 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.widget.Button
-import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedDispatcher
 
@@ -35,6 +38,7 @@ class SetupWizardActivity : Activity() {
         }
     }
     private var restored = false
+    private var safeMode = false
     private var retainedOpening: Long? = null
     private val scaleListener = ValueAnimator.DurationScaleChangeListener { scale ->
         runOnUiThread { ui?.setMotionEnabled(scale > 0f && ValueAnimator.areAnimatorsEnabled()) }
@@ -50,6 +54,7 @@ class SetupWizardActivity : Activity() {
         ui?.finishGesture?.key(event) == true || super.dispatchKeyEvent(event)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        installCrashRecorder()
         super.onCreate(savedInstanceState)
         restored = savedInstanceState != null
         // Android releases non-configuration instances before our first onResume.
@@ -91,6 +96,8 @@ class SetupWizardActivity : Activity() {
         ui?.dispose()
         ui = null
         result = null
+        // A recreated Activity keeps an unused credential handle for 11. Leaving setup revokes it.
+        if (!isChangingConfigurations) releaseCredentialHandle(this)
         super.onDestroy()
     }
 
@@ -109,7 +116,7 @@ class SetupWizardActivity : Activity() {
                 SetupStep.WAIT_UNLOCK -> return
                 SetupStep.FINISH -> {
                     verifying = false
-                    if (ui == null) {
+                    if (ui == null && !safeMode) {
                         val saved = Settings.Secure.getString(contentResolver, PROGRESS)
                         val openingTime = when {
                             saved == Page.WELCOME.id -> retainedOpening
@@ -117,11 +124,20 @@ class SetupWizardActivity : Activity() {
                             else -> null
                         }
                         retainedOpening = null
-                        show(Page.restore(saved, ::available), openingTime)
+                        when (val resume = resumeAfterFailures(Page.restore(saved, ::available), failures(), ::available)) {
+                            is Resume.Show -> show(resume.page, openingTime.takeIf { resume.page.id == saved || saved == null })
+                            Resume.Safe -> safeScreen(null)
+                        }
                     }
                 }
                 SetupStep.VERIFY -> {
                     // Never accept a result code as proof or loop automatically on cancellation.
+                    if (!system.canVerify()) {
+                        // Only the Google verifier can lift factory reset protection. Without it,
+                        // explain the state instead of offering a retry that can never succeed.
+                        protectedScreen()
+                        return
+                    }
                     fallback(R.string.verification_required)
                     if (!verifying) {
                         verifying = true
@@ -131,14 +147,20 @@ class SetupWizardActivity : Activity() {
                 SetupStep.HOME -> {
                     leaving = true
                     runCatching { Settings.Secure.putString(contentResolver, PROGRESS, null) }
+                    runCatching { Settings.Secure.putString(contentResolver, FAILURES, null) }
+                    runCatching { Settings.Secure.putString(contentResolver, HISTORY, null) }
                     // Before unlock only the system FallbackHome may be visible to this process.
                     finishAndRemoveTask()
+                    if (AndroidSetup.navigationStuck) {
+                        android.os.Handler(mainLooper).postDelayed({ android.os.Process.killProcess(android.os.Process.myPid()) }, 1500)
+                    }
                 }
                 SetupStep.RETRY -> Toast.makeText(this, R.string.setup_retry, Toast.LENGTH_LONG).show()
             }
-        } catch (failure: RuntimeException) {
+        } catch (failure: Throwable) {
             Log.e(TAG, "Could not advance setup", failure)
             leaving = false
+            recordFailure(currentPage())
             fallback(R.string.setup_unavailable)
         }
     }
@@ -147,32 +169,162 @@ class SetupWizardActivity : Activity() {
     private fun fallback(reason: Int) {
         ui?.dispose()
         ui = null
-        setContentView(FrameLayout(this).apply {
-            addView(Button(context).apply {
-                text = getString(reason) + "\n" + getString(R.string.setup_retry_button)
-                filterTouchesWhenObscured = true
-                setOnClickListener { verifying = false; advance(false) }
-            }, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        if (verifying || reason == R.string.verification_required) {
+            plainScreen(getString(reason), null, listOf(R.string.setup_retry_button to { verifying = false; advance(false) }))
+            return
+        }
+        safeScreen(reason)
+    }
+
+    /**
+     * The last-resort screen: framework widgets only, no motion, no design-system views, so it still
+     * works when a page cannot. Finish setup goes through the normal completion checks (including
+     * factory reset protection); everything skipped can be set later in Settings.
+     */
+    private fun safeScreen(reason: Int?) {
+        ui?.dispose()
+        ui = null
+        safeMode = true
+        val page = currentPage()
+        val actions = mutableListOf<Pair<Int, () -> Unit>>()
+        actions += R.string.setup_finish_now to { finishFromSafeScreen() }
+        if (page != null && page != Page.READY) {
+            val next = page.move(true, ::available)
+            if (next != page) actions += R.string.setup_skip_step to { safeMode = false; show(next) }
+        }
+        actions += R.string.setup_retry_button to {
+            safeMode = false
+            runCatching { Settings.Secure.putString(contentResolver, FAILURES, null) }
+            advance(false)
+        }
+        emergencyAction()?.let { actions += it }
+        plainScreen(getString(R.string.setup_problem_title),
+            getString(reason ?: R.string.setup_problem_body).let {
+                if (reason == null) it else it + "\n\n" + getString(R.string.setup_problem_body)
+            }, actions)
+    }
+
+    // Same path as the final page: both flags, then HOME is released. FRP and unlock still apply,
+    // and a failure lands back here through advance's own fallback.
+    private fun finishFromSafeScreen() = advance(true)
+
+    private fun protectedScreen() {
+        ui?.dispose()
+        ui = null
+        val actions = mutableListOf<Pair<Int, () -> Unit>>(R.string.setup_check_again to { advance(false) })
+        emergencyAction()?.let { actions += it }
+        plainScreen(getString(R.string.frp_title), getString(R.string.frp_body), actions)
+    }
+
+    private fun emergencyAction(): Pair<Int, () -> Unit>? {
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY_CALLING)) return null
+        return R.string.setup_emergency to {
+            if (!openSystem(Intent("com.android.phone.EmergencyDialer.DIAL")) { }) {
+                Toast.makeText(this, R.string.setup_unavailable_action, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun plainScreen(title: String, body: String?, actions: List<Pair<Int, () -> Unit>>) {
+        val pad = (24 * resources.displayMetrics.density).toInt()
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(pad, pad * 3, pad, pad)
+        }
+        column.addView(TextView(this).apply {
+            text = title
+            textSize = 24f
+            isFocusable = true
+            isAccessibilityHeading = true
         })
+        if (body != null) column.addView(TextView(this).apply {
+            text = body
+            textSize = 16f
+            setPadding(0, pad / 2, 0, pad)
+        })
+        actions.forEach { (label, action) ->
+            column.addView(Button(this).apply {
+                text = getString(label)
+                filterTouchesWhenObscured = true
+                setOnClickListener { action() }
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = pad / 3 })
+        }
+        setContentView(ScrollView(this).apply {
+            // SetupTheme provides dark text over a dark launch drawable until a page paints.
+            // Keep the recovery and protected-device screens independent of wizard artwork.
+            setBackgroundResource(android.R.color.background_light)
+            isFillViewport = true
+            fitsSystemWindows = true
+            addView(column)
+        })
+    }
+
+    private fun currentPage(): Page? =
+        ui?.page ?: runCatching { Settings.Secure.getString(contentResolver, PROGRESS) }.getOrNull()
+            ?.let { id -> Page.entries.find { it.id == id } }
+
+    private fun failures() =
+        SetupFailures.decode(runCatching { Settings.Secure.getString(contentResolver, FAILURES) }.getOrNull())
+
+    private fun recordFailure(page: Page?) {
+        runCatching { Settings.Secure.putString(contentResolver, FAILURES, failures().record(page?.id ?: "").encode()) }
+    }
+
+    /** A crash outside the guarded paths (drawing, a click, an animator) still counts against its page. */
+    private fun installCrashRecorder() {
+        if (crashRecorderInstalled) return
+        crashRecorderInstalled = true
+        val app = applicationContext
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, failure ->
+            try {
+                val resolver = app.contentResolver
+                val saved = Settings.Secure.getString(resolver, PROGRESS)
+                val recorded = SetupFailures.decode(Settings.Secure.getString(resolver, FAILURES)).record(saved ?: "")
+                Settings.Secure.putString(resolver, FAILURES, recorded.encode())
+            } catch (_: Throwable) {
+            }
+            previous?.uncaughtException(thread, failure)
+        }
     }
 
     private fun available(page: Page) = when (page) {
         Page.SIM -> shouldShowSim(this)
-        Page.DEVICE_SETTINGS -> deviceSetupIntent() != null
+        Page.ESIM, Page.ESIM_ACTIVATING, Page.ESIM_READY -> canProvision(this)
         Page.RECOVERY_UPDATES -> supportsRecoveryUpdates()
         Page.NO_BIOMETRIC -> shouldConfirmLock(this)
         Page.BIOMETRIC -> shouldShowBiometrics(this)
         else -> true
     }
 
-    internal fun move(forward: Boolean) {
+    internal fun move(forward: Boolean, reopenBackup: Boolean = false) {
         val page = ui?.page ?: return
-        val target = page.move(forward, ::available)
+        if (!forward) {
+            // 08D: Back returns to the page the user actually came from.
+            val history = history()
+            val target = history.back(page, ::available)
+            saveHistory(history)
+            if (page != target) show(target, back = true, reopenBackup = reopenBackup)
+            return
+        }
+        val target = page.move(true, ::available)
         if (page != target) show(target)
     }
 
-    internal fun show(page: Page, openingTime: Long? = null) {
+    private fun history() =
+        SetupHistory.decode(runCatching { Settings.Secure.getString(contentResolver, HISTORY) }.getOrNull())
+
+    private fun saveHistory(history: SetupHistory) {
+        runCatching { Settings.Secure.putString(contentResolver, HISTORY, history.encode()) }
+    }
+
+    internal fun show(page: Page, openingTime: Long? = null, back: Boolean = false,
+                      reopenBackup: Boolean = false) {
         if (leaving || verifying) return
+        safeMode = false
+        val from = ui?.page
+        if (!back && from != null && from != page) saveHistory(history().apply { forward(from, page) })
         try {
             val old = ui
             old?.dispose()
@@ -184,13 +336,15 @@ class SetupWizardActivity : Activity() {
                     Page.INFO -> infoPage()
                     Page.ACCESS -> accessPage()
                     Page.LANGUAGE -> languagePage()
-                    Page.WIFI -> wifiPage()
+                    Page.WIFI -> wifiPage(history().returningToBackup)
                     Page.SIM -> simPage()
+                    Page.ESIM -> esimPage()
+                    Page.ESIM_ACTIVATING -> esimActivatingPage()
+                    Page.ESIM_READY -> esimReadyPage()
                     Page.TIME -> timePage()
-                    Page.RESTORE -> restorePage()
+                    Page.RESTORE -> restorePage(reopenBackup)
                     Page.LOCATION -> locationPage()
                     Page.DIAGNOSTICS -> diagnosticsPage()
-                    Page.DEVICE_SETTINGS -> deviceSettingsPage()
                     Page.RECOVERY_UPDATES -> recoveryUpdatesPage()
                     Page.LOCK -> lockPage()
                     Page.NO_BIOMETRIC -> lockConfirmationPage()
@@ -207,8 +361,16 @@ class SetupWizardActivity : Activity() {
                 !Settings.Secure.putString(contentResolver, PROGRESS, page.id)) {
                 screen.message(getString(R.string.setup_save_failed))
             }
-        } catch (failure: RuntimeException) {
+            // A page that drew its first frame ends any failure streak of an earlier page.
+            screen.root.post {
+                val recorded = failures()
+                if (recorded.page != null && recorded.page != page.id) {
+                    runCatching { Settings.Secure.putString(contentResolver, FAILURES, recorded.cleared(recorded.page).encode()) }
+                }
+            }
+        } catch (failure: Throwable) {
             Log.e(TAG, "Cannot render " + page.name, failure)
+            recordFailure(page)
             fallback(R.string.setup_unavailable)
         }
     }
@@ -232,9 +394,25 @@ class SetupWizardActivity : Activity() {
         }
     }
 
+    /** A platform screen behind a PendingIntent (the eUICC resolution), with openSystem's single-result rule. */
+    internal fun openSender(sender: IntentSender, fillIn: Intent, callback: (Int) -> Unit): Boolean {
+        if (result != null || leaving) return false
+        return try {
+            result = callback
+            startIntentSenderForResult(sender, REQUEST, fillIn, 0, 0, 0)
+            true
+        } catch (failure: Exception) {
+            result = null
+            Log.w(TAG, "System screen unavailable: " + failure.javaClass.simpleName)
+            false
+        }
+    }
+
     @Deprecated("Activity result for a platform activity")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (requestCode != REQUEST) return
+        // Keep only the handle this wizard asked for and revoke any other, even without a callback.
+        receiveCredentialHandle(this, data)
         val callback = result
         result = null
         callback?.invoke(resultCode)
@@ -243,6 +421,9 @@ class SetupWizardActivity : Activity() {
     private companion object {
         const val TAG = "TakuSetupWizard"
         const val PROGRESS = "taku_setup_step"
+        const val FAILURES = "taku_setup_failures"
+        const val HISTORY = "taku_setup_history"
         const val REQUEST = 591
+        var crashRecorderInstalled = false
     }
 }

@@ -1,12 +1,8 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <resources>
-    <string name="device_title">Impostazioni dispositivo</string>
-    <string name="device_hint">Controlla le opzioni disponibili sul telefono. Potrai modificarle più tardi nelle Impostazioni.</string>
-    <string name="device_preferences">Preferenze dispositivo</string>
-    <string name="device_defaults">Mantieni le impostazioni predefinite attuali</string>
     <string name="recovery_title">Aggiornamenti di Recovery</string>
-    <string name="recovery_hint">Scegli se aggiornare Lineage Recovery insieme al sistema operativo.</string>
-    <string name="recovery_name">Lineage Recovery</string>
+    <string name="recovery_hint">Scegli se aggiornare Taku Recovery insieme al sistema operativo.</string>
+    <string name="recovery_name">Taku Recovery</string>
     <string name="recovery_devices">Solo sui dispositivi supportati</string>
     <string name="recovery_enable">Aggiorna insieme al sistema</string>
     <string name="recovery_keep">Mantieni la versione attuale</string>

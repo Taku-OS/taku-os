@@ -18,4 +18,6 @@
     <string name="taku_pattern_retry">Riprova</string>
     <string name="taku_pattern_continue">Continua</string>
     <string name="taku_pattern_confirm">Conferma</string>
+    <string name="taku_confirm_pattern_hint">Disegna la sequenza per continuare.</string>
+    <string name="taku_pattern_size_option">Griglia %1$d per %1$d</string>
 </resources>

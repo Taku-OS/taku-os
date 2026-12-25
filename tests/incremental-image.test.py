@@ -117,6 +117,9 @@ class Checkpoint(unittest.TestCase):
     def test_fingerprint_layer_can_be_added_and_reused_but_not_removed_or_changed_in_place(self):
         self.check_settings_layer('fingerprint-enrollment', 'fingerprint')
 
+    def test_face_layer_requires_cold_build_on_change_or_removal(self):
+        self.check_settings_layer('face-enrollment', 'face')
+
     def test_credential_layer_requires_cold_build_on_change_or_removal(self):
         self.check_settings_layer('credential-setup', 'credential')
 
@@ -125,6 +128,12 @@ class Checkpoint(unittest.TestCase):
 
     def test_emergency_dialer_requires_cold_build_on_change_or_removal(self):
         self.check_settings_layer('emergency-dialer', 'TeleService emergency dialer')
+
+    def test_emergency_incall_requires_cold_build_on_change_or_removal(self):
+        self.check_settings_layer('emergency-incall', 'Dialer emergency in-call')
+
+    def test_recovery_branding_requires_cold_build_on_change_or_removal(self):
+        self.check_settings_layer('recovery', 'recovery branding')
 
     def check_settings_layer(self, layer, label):
         name = f'image/{layer}/manifest.json'

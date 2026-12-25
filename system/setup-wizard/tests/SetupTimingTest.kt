@@ -63,5 +63,23 @@ internal fun testSetupTiming() {
         sample(3400, false)
         near(lookY, 7f)
         near(height, 30f)
+        // While the face fills the window, the eyes-only redraw box holds both eyes with margin.
+        var widest = 0f
+        var tallest = 0f
+        for (t in 0L..1500L) {
+            sample(t, true)
+            if (shrink > 0f) break
+            widest = maxOf(widest, eyesHalfWidth)
+            tallest = maxOf(tallest, eyesHalfHeight)
+        }
+        check(widest > 50f && widest + 4f < WelcomeFrame.EYES_BOX_WIDTH / 2f) { "eyes $widest dp wide" }
+        check(tallest > 25f && tallest + 4f < WelcomeFrame.EYES_BOX_HEIGHT / 2f) { "eyes $tallest dp tall" }
     }
+    // Orbit masks are keyed by radius and pixels per unit only. Color, opacity, rotation and
+    // scale are applied per frame, so they never invalidate a mask.
+    val inner = RingRaster(115f, 2.625f)
+    check(inner == RingRaster(115f, 2.625f) && inner.hashCode() == RingRaster(115f, 2.625f).hashCode())
+    check(inner != RingRaster(115f, 3.5f) && inner != RingRaster(147f, 2.625f))
+    check(inner.side == 617 && RingRaster(147f, 2.625f).side == 785)
+    check(RingRaster(93f, 1f).side >= 2 * (93 + 1) + 2)
 }

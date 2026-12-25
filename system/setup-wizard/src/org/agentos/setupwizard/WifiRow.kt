@@ -93,3 +93,21 @@ internal fun WizardUi.wifiEmptyState(title: Int, hint: Int, scan: (() -> Unit)? 
         gap(8)
     }
 }
+
+/**
+ * An in-wizard explanation for a Wi-Fi problem (O01/O02 dialog). With [onConfirm] it offers that
+ * action (Try again by default, as in 03.13) next to Close; without it, Close alone. Never a Settings jump.
+ */
+internal fun WizardUi.wifiNotice(title: String, hint: String?, confirm: String? = null, onConfirm: (() -> Unit)? = null) {
+    if (!active) return
+    val prompt = newDialog()
+    prompt.setAdaptiveActions(true)
+    val close = text(R.string.setup_close)
+    prompt.setContent(title, hint, close, if (onConfirm == null) close else confirm ?: text(R.string.network_try_again),
+        Runnable {
+            prompt.dismiss()
+            if (active) onConfirm?.invoke()
+        })
+    if (onConfirm == null) prompt.cancelButton.visibility = android.view.View.GONE
+    dialog(prompt)
+}

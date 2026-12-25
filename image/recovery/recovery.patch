@@ -1,0 +1,186 @@
+diff --git a/recovery.cpp b/recovery.cpp
+--- a/recovery.cpp
++++ b/recovery.cpp
+@@ -891,10 +891,11 @@
+   std::regex_search(ver, ver_date_match, std::regex("-(\\d{8}(_\\d{6})?)-"));
+   std::string ver_date = ver_date_match.str(1);  // Empty if no match.
+ 
+-  std::vector<std::string> title_lines = {
+-    "Version " + android::base::GetProperty("ro.lineage.build.version", "(unknown)") +
+-        " (" + ver_date + ")",
+-  };
++  // Taku: name the installed TakuOS release (system_ext build.prop, merged into prop.default).
++  std::string title = android::base::GetProperty("ro.taku.product.name", "TakuOS") + " " +
++                      android::base::GetProperty("ro.taku.product.version", "(unknown)");
++  if (!ver_date.empty()) title += " (" + ver_date + ")";
++  std::vector<std::string> title_lines = { title };
+   title_lines.push_back("Product name - " + android::base::GetProperty("ro.product.device", ""));
+   if (android::base::GetBoolProperty("ro.build.ab_update", false)) {
+     std::string slot = android::base::GetProperty("ro.boot.slot_suffix", "");
+diff --git a/recovery_ui/include/recovery_ui/screen_ui.h b/recovery_ui/include/recovery_ui/screen_ui.h
+--- a/recovery_ui/include/recovery_ui/screen_ui.h
++++ b/recovery_ui/include/recovery_ui/screen_ui.h
+@@ -152,7 +152,7 @@
+   size_t MenuEnd() const;
+ 
+   // Menu example:
+-  // info:                           Lineage Recovery
++  // info:                           TakuOS 1.4.4 (20261224)
+   //                                 ....
+   // help messages:                  Swipe up/down to move
+   //                                 Swipe left/right to select
+diff --git a/recovery_ui/screen_ui.cpp b/recovery_ui/screen_ui.cpp
+--- a/recovery_ui/screen_ui.cpp
++++ b/recovery_ui/screen_ui.cpp
+@@ -63,6 +63,12 @@
+   struct timeval tv;
+   gettimeofday(&tv, nullptr);
+   return tv.tv_sec + tv.tv_usec / 1000000.0;
++}
++
++// Taku: the recovery palette is the Taku design system's dark mode, composited over this
++// background. The images in res-*/images are drawn opaque on the same color.
++static void SetTakuBackground() {
++  gr_color(0x0c, 0x0c, 0x0e, 255);
+ }
+ 
+ Menu::Menu(size_t initial_selection, const DrawInterface& draw_func)
+@@ -506,7 +512,7 @@
+ // Should only be called with updateMutex locked.
+ void ScreenRecoveryUI::draw_background_locked() {
+   pagesIdentical = false;
+-  gr_color(0, 0, 0, 255);
++  SetTakuBackground();
+   gr_clear();
+   if (current_icon_ != NONE) {
+     if (max_stage != -1) {
+@@ -524,7 +530,7 @@
+     const auto& text_surface = GetCurrentText();
+     int text_x = (ScreenWidth() - gr_get_width(text_surface)) / 2;
+     int text_y = GetTextBaseline();
+-    gr_color(255, 255, 255, 255);
++    gr_color(0xec, 0xec, 0xec, 255);  // labels.primary
+     DrawTextIcon(text_x, text_y, text_surface);
+   }
+ }
+@@ -551,7 +557,7 @@
+     int progress_y = GetProgressBaseline();
+ 
+     // Erase behind the progress bar (in case this was a progress-only update)
+-    gr_color(0, 0, 0, 255);
++    SetTakuBackground();
+     DrawFill(progress_x, progress_y, width, height);
+ 
+     if (progressBarType == DETERMINATE) {
+@@ -581,63 +587,42 @@
+   }
+ }
+ 
+-/* recovery dark:  #7C4DFF
+-   recovery light: #F890FF
+-   fastbootd dark: #E65100
+-   fastboot light: #FDD835 */
++// Taku: recovery and fastbootd share one dark palette. The logo tells the modes apart.
+ void ScreenRecoveryUI::SetColor(UIElement e) const {
+   switch (e) {
+     case UIElement::BATTERY_LOW:
+-      if (fastbootd_logo_enabled_)
+-        gr_color(0xfd, 0x35, 0x35, 255);
+-      else
+-        gr_color(0xc7, 0x15, 0x85, 255);
++      gr_color(0xf1, 0x4e, 0x42, 255);  // accents.red
+       break;
+     case UIElement::INFO:
+-      if (fastbootd_logo_enabled_)
+-        gr_color(0xfd, 0xd8, 0x35, 255);
+-      else
+-        gr_color(0xf8, 0x90, 0xff, 255);
++      gr_color(0xa8, 0xa8, 0xa8, 255);  // labels.tertiary
+       break;
+     case UIElement::HEADER:
+-      if (fastbootd_logo_enabled_)
+-        gr_color(0xfd, 0xd8,0x35, 255);
+-      else
+-        gr_color(0xf8, 0x90, 0xff, 255);
+-      break;
+     case UIElement::MENU:
+-      gr_color(0xd8, 0xd8, 0xd8, 255);
++      gr_color(0xec, 0xec, 0xec, 255);  // labels.primary
+       break;
+     case UIElement::MENU_BG:
+-      if (fastbootd_logo_enabled_)
+-        gr_color(0xe6 * 0.20, 0x51 * 0.20, 0x00 * 0.20, 255);
+-      else
+-        gr_color(0x7c * 0.20, 0x4d * 0.20, 0xff * 0.20, 255);
++      gr_color(0x1b, 0x1b, 0x1b, 255);  // backgrounds.primary
+       break;
+     case UIElement::MENU_SEL_BG:
++      gr_color(0xff, 0x5a, 0x1f, 255);  // accents.brand
++      break;
+     case UIElement::SCROLLBAR:
+-      if (fastbootd_logo_enabled_)
+-        gr_color(0xe6, 0x51, 0x00, 255);
+-      else
+-        gr_color(0x7c, 0x4d, 0xff, 255);
++      gr_color(0x81, 0x81, 0x82, 255);  // labels.quaternary
+       break;
+     case UIElement::MENU_SEL_BG_ACTIVE:
+-      gr_color(0, 156, 100, 255);
++      gr_color(0xe3, 0xe3, 0xe3, 255);  // actions.primary.background
+       break;
+     case UIElement::MENU_SEL_FG:
+-      if (fastbootd_logo_enabled_)
+-        gr_color(0, 0, 0, 255);
+-      else
+-        gr_color(0xd8, 0xd8, 0xd8, 255);
++      gr_color(0x1b, 0x1b, 0x1b, 255);  // actions.attention.foreground
+       break;
+     case UIElement::LOG:
+-      gr_color(196, 196, 196, 255);
++      gr_color(0xce, 0xce, 0xcf, 255);  // labels.secondary
+       break;
+     case UIElement::TEXT_FILL:
+       gr_color(0, 0, 0, 160);
+       break;
+     default:
+-      gr_color(255, 255, 255, 255);
++      gr_color(0xec, 0xec, 0xec, 255);  // labels.primary
+       break;
+   }
+ }
+@@ -658,7 +643,7 @@
+   }
+ 
+   std::lock_guard<std::mutex> lg(updateMutex);
+-  gr_color(0, 0, 0, 255);
++  SetTakuBackground();
+   gr_clear();
+ 
+   int text_y = margin_height_;
+@@ -683,7 +668,7 @@
+     text_y += line_spacing;
+     SetColor(UIElement::LOG);
+     text_y += DrawTextLine(text_x, text_y, p.first, false);
+-    gr_color(255, 255, 255, 255);
++    gr_color(0xec, 0xec, 0xec, 255);  // labels.primary
+     gr_texticon(text_x, text_y, p.second.get());
+     text_y += gr_get_height(p.second.get());
+   }
+@@ -832,7 +817,7 @@
+     return;
+   }
+ 
+-  gr_color(0, 0, 0, 255);
++  SetTakuBackground();
+   gr_clear();
+ 
+   draw_menu_and_text_buffer_locked(GetMenuHelpMessage());
+@@ -935,7 +920,7 @@
+     icon_h = char_height_ - (3 * char_height_ / 12);
+     int cap_h = icon_h * batt_capacity_ / 100;
+     gr_fill(icon_x, icon_y + icon_h - cap_h, icon_x + icon_w, icon_y + icon_h);
+-    gr_color(0, 0, 0, 255);
++    SetTakuBackground();
+     gr_fill(icon_x, icon_y, icon_x + icon_w, icon_y + icon_h - cap_h);
+ 
+     x -= char_width_;  // Separator

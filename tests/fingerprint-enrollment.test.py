@@ -33,6 +33,83 @@ class FingerprintEnrollmentTest(unittest.TestCase):
         self.assertTrue({record['path'] for record in settings['files']}.isdisjoint(
             {*extras, *(item['path'] for item in manifest['files'])}))
 
+    def test_layer_colors_come_from_design_tokens(self):
+        # Settings and TeleService layers can't link the design system. Their colors are
+        # generated from its tokens, and no renderer may repeat a token value as a literal.
+        colors = runpy.run_path(str(ROOT / 'image/layer_colors.py'))
+        self.assertEqual(colors['stale'](), [])
+        self.assertEqual(colors['duplicates'](), [])
+        generated = colors['java']('com.android.settings.biometrics.fingerprint').decode()
+        self.assertIn('/** color.accents.brand */\n    public static final int BRAND = 0xffff5a1f;', generated)
+
+    def test_wizard_consent_defers_the_intro_only_with_the_native_handle(self):
+        _, patch, files = runpy.run_path(str(ROOT / SCRIPT))['load_contract']()
+        gate = files[JAVA + 'TakuFingerprintGate.java'].decode()
+        # The wizard's request becomes a marker only after the caller checks, as a process-local
+        # Binder. forward() never copies it, so only the introduction can read it.
+        begin = gate[gate.index('public static void begin(BiometricEnrollActivity source, Intent intro, int userId, boolean face)'):]
+        begin = begin[:begin.index('\n    }\n')]
+        self.assertLess(begin.index('if (!verified(source, userId)) return;'), begin.index('EXTRA_CONSENT'))
+        verified = gate[gate.index('private static boolean verified('):]
+        verified = verified[:verified.index('\n    }\n')]
+        for check in ('BiometricEnrollActivity.InternalActivity', 'ACTION_BIOMETRIC_ENROLL',
+                      'getCallingActivity()', 'getLaunchedFromPackage()', 'initialSetup(source)',
+                      'EXTRA_REQUIRE_PARENTAL_CONSENT', 'MATCH_SYSTEM_ONLY', 'checkSignatures("android", WIZARD)'):
+            self.assertIn(check, verified)
+        # A confirm-lock request is styled only for the same verified dispatcher or marker.
+        caller = gate[gate.index('public static boolean setupCaller('):]
+        caller = caller[:caller.index('\n    }\n')]
+        self.assertIn('if (enabled(source)) return true;', caller)
+        self.assertIn('verified((BiometricEnrollActivity) source, UserHandle.myUserId())', caller)
+        forward = gate[gate.index('public static void forward('):]
+        self.assertNotIn('CONSENT', forward[:forward.index('\n    }\n')])
+        text = patch.decode()
+        intro = text[text.index('b/' + JAVA + 'SetupFingerprintEnrollIntroduction.java'):]
+        for rule in ('TakuFingerprintGate.consented(this, false)',
+                     'BiometricUtils.containsGatekeeperPasswordHandle(getIntent())', '!mConfirmingCredentials',
+                     'ParentalControlsUtils.parentConsentRequired(this, getModality()) == null',
+                     '!isDisabledByAdmin()', 'checkMaxEnrolled() == 0'):
+            self.assertIn(rule, intro)
+        # Settings keeps creating the token itself and still removes the handle after use.
+        self.assertNotIn('removeGatekeeperPasswordHandle', text)
+        self.assertIn('+            TakuFingerprintGate.begin(this, intent, mUserId, true /* face */);', text)
+        self.assertIn('GatekeeperCredentialNotMatchException expired', text)
+
+    def test_large_fonts_talkback_and_short_screens_keep_the_setup_layout(self):
+        _, patch, files = runpy.run_path(str(ROOT / SCRIPT))['load_contract']()
+        ui = files[JAVA + 'TakuFingerprintUi.java'].decode()
+        supported = ui[ui.index('static boolean supported('):ui.index('static TakuFingerprintUi attach(')]
+        # Same rule as the credential and face layers: wrap and scroll, never hand back the page
+        # for font scale, display size, layout direction or an accessibility service.
+        for gone in ('fontScale', 'isTouchExplorationEnabled', 'screenHeightDp', 'screenWidthDp',
+                     'LAYOUT_DIRECTION'):
+            self.assertNotIn(gone, supported)
+        # Split screen (Settings asks to leave it) and rotation-dependent sensor guidance stay native.
+        for kept in ('TakuFingerprintGate.enabled(host)', 'isInMultiWindowMode()', 'ORIENTATION_PORTRAIT',
+                     'ROTATION_0'):
+            self.assertIn(kept, supported)
+        self.assertIn('new ScrollView(host)', ui)
+        self.assertIn('mHeader = new ScrollView(host)', ui)
+        self.assertIn('mScale = .5f;', ui)
+        self.assertIn('mTitle.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE)', ui)
+        self.assertIn('mCount.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE)', ui)
+        self.assertIn('accessibleButton(mBack)', ui)
+        self.assertIn('public static final class Actions', ui)
+        self.assertIn('new TakuFingerprintUi.Actions(', '\n'.join(
+            p.read_text() for p in (ROOT / 'system/credential-setup/settings/src').rglob('*.java')))
+        self.assertIn('new TakuFingerprintUi.Actions(host, cancel, again)', files[JAVA + 'TakuFingerprintPrompt.java'].decode())
+        text = patch.decode()
+        # Settings announces UDFPS and side-sensor progress itself; the visible count stays silent.
+        self.assertIn('mTakuUi.nativeProgressAnnouncements(mCanAssumeUdfps || mCanAssumeSfps);', text)
+        self.assertIn('+        TakuFingerprintUi.backdrop(this);', text)
+        self.assertIn('TakuFingerprintGate.setupCaller(host)', ui)
+        # Every enrollment error dialog over a setup page keeps Settings' results in the setup style.
+        errors = text[text.index('b/' + JAVA + 'FingerprintErrorDialog.java'):]
+        errors = errors[:errors.index('diff --git')]
+        self.assertIn('wasTimeout ? RESULT_TIMEOUT : RESULT_FINISHED', errors)
+        self.assertIn('security_settings_fingerprint_enroll_dialog_try_again', errors)
+        self.assertIn('if (mTakuStyled) {', errors)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

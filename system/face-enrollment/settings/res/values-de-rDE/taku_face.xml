@@ -1,0 +1,18 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="taku_face_intro_title">Mit Gesichtserkennung entsperren</string>
+    <string name="taku_face_intro_body">Du kannst dieses Smartphone auch mit deinem Gesicht entsperren. Deine Displaysperre bleibt verfügbar.</string>
+    <string name="taku_face_privacy">Deine Gesichtsdaten bleiben auf diesem Gerät. Jemand, der dir ähnlich sieht, könnte dein Smartphone entsperren. Du kannst die Gesichtsdaten jederzeit in den Einstellungen entfernen.</string>
+    <string name="taku_face_setup">Gesichtsentsperrung einrichten</string>
+    <string name="taku_face_no_thanks">Nein, danke</string>
+    <string name="taku_face_capture_title">In die Kamera schauen</string>
+    <string name="taku_face_capture_body">Halte dein Gesicht im Kreis und bewege dich nicht.</string>
+    <string name="taku_face_cancel">Abbrechen</string>
+    <string name="taku_face_added_title">Gesicht hinzugefügt</string>
+    <string name="taku_face_added_body">Die Entsperrung per Gesichtserkennung ist bereit. Du kannst deine Entsperroptionen in den Einstellungen ändern.</string>
+    <string name="taku_face_continue">Weiter</string>
+    <string name="taku_face_retry_title">Kein Gesicht erkannt</string>
+    <string name="taku_face_retry_body">Geh an einen helleren Ort und schau direkt in die Kamera.</string>
+    <string name="taku_face_retry">Noch einmal</string>
+    <string name="taku_face_later">Später</string>
+</resources>

@@ -14,9 +14,12 @@ import android.view.WindowManager;
 import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import com.android.settings.R;
+import com.android.settings.biometrics.fingerprint.TakuFingerprintUi;
+import com.android.settings.biometrics.fingerprint.TakuLayerColors;
 
 /** Secure, setup-only presentation of Settings' existing ConfirmWrong result. */
 final class TakuPinDialog extends Dialog {
@@ -41,44 +44,54 @@ final class TakuPinDialog extends Dialog {
         FrameLayout root = new FrameLayout(host);
         root.setFilterTouchesWhenObscured(true);
         mScrim = new View(host);
-        mScrim.setBackgroundColor(0x7a000000);
+        mScrim.setBackgroundColor(TakuLayerColors.SCRIM);
+        mScrim.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         root.addView(mScrim, -1, -1);
+        // Large text can make the card taller than the window. It scrolls, centered otherwise.
+        ScrollView scroll = new ScrollView(host);
+        scroll.setFillViewport(true);
+        FrameLayout center = new FrameLayout(host);
+        scroll.addView(center, new FrameLayout.LayoutParams(-1, -2));
+        root.addView(scroll, -1, -1);
         mCard = new LinearLayout(host);
         mCard.setOrientation(LinearLayout.VERTICAL);
         int pad = ui.dp(16);
         mCard.setPadding(pad, pad, pad, pad);
-        mCard.setBackground(ui.round(0xebffffff, 40));
+        mCard.setBackground(ui.round(TakuLayerColors.SURFACE, 40));
         int width = Math.min(ui.dp(332), host.getResources().getDisplayMetrics().widthPixels - 2 * pad);
-        root.addView(mCard, new FrameLayout.LayoutParams(width, -2, Gravity.CENTER));
+        FrameLayout.LayoutParams card = new FrameLayout.LayoutParams(width, -2, Gravity.CENTER);
+        card.topMargin = card.bottomMargin = pad;
+        center.addView(mCard, card);
 
-        TextView title = ui.text(host.getText(R.string.taku_password_pin_mismatch),
-                18, 0xeb000000, Gravity.CENTER);
+        CharSequence heading = host.getText(R.string.taku_password_pin_mismatch);
+        TextView title = ui.text(heading, 18, TakuLayerColors.LABEL_PRIMARY, Gravity.CENTER);
         title.setTypeface(android.graphics.Typeface.create(title.getTypeface(), 600, false));
         title.setLetterSpacing(0);
         title.setAccessibilityHeading(true);
         title.setMinHeight(ui.dp(22));
         mCard.addView(title, -1, -2);
         TextView body = ui.text(host.getText(R.string.taku_password_pin_retry_hint),
-                16, 0xcc000000, Gravity.START);
+                16, TakuLayerColors.LABEL_SECONDARY, Gravity.START);
         body.setLineHeight(ui.dp(24));
         body.setPadding(0, pad, 0, pad);
         mCard.addView(body, -1, -2);
-        LinearLayout actions = new LinearLayout(host);
-        mCard.addView(actions, -1, -2);
-        actions.addView(button(R.string.taku_password_new_pin, false, restart),
-                new LinearLayout.LayoutParams(0, -2, 1));
-        actions.addView(new View(host), ui.dp(8), 1);
-        actions.addView(button(R.string.taku_password_retry, true, retry),
-                new LinearLayout.LayoutParams(0, -2, 1));
+        mCard.addView(new TakuFingerprintUi.Actions(host,
+                button(R.string.taku_password_new_pin, false, restart),
+                button(R.string.taku_password_retry, true, retry)), -1, -2);
+        // Accessibility services announce the dialog by its heading, like an AlertDialog.
+        setTitle(heading);
+        root.setAccessibilityPaneTitle(heading);
         setContentView(root);
     }
 
     private View button(int label, boolean primary, Runnable callback) {
         TextView button = mUi.text(getContext().getText(label), 16,
-                primary ? Color.WHITE : 0xeb000000, Gravity.CENTER);
-        button.setBackground(mUi.round(primary ? 0xff1b1b1b : 0x14000000, 24));
+                primary ? TakuLayerColors.ON_ACTION_PRIMARY : TakuLayerColors.LABEL_PRIMARY, Gravity.CENTER);
+        button.setBackground(mUi.round(primary ? TakuLayerColors.ACTION_PRIMARY : TakuLayerColors.CONTROL, 24));
         button.setTypeface(getContext().getResources().getFont(R.font.taku_fp_medium));
         button.setMinHeight(mUi.dp(40));
+        button.setPadding(mUi.dp(16), mUi.dp(8), mUi.dp(16), mUi.dp(8));
+        TakuCredentialUi.button(button);
         button.setFilterTouchesWhenObscured(true);
         button.setFocusable(true);
         button.setOnClickListener(v -> {

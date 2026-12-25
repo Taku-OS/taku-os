@@ -254,10 +254,155 @@ diff --git a/src/com/android/settings/password/ChooseLockPatternSize.java b/src/
          }
  
          @Override
+diff --git a/src/com/android/settings/password/ChooseLockSettingsHelper.java b/src/com/android/settings/password/ChooseLockSettingsHelper.java
+--- a/src/com/android/settings/password/ChooseLockSettingsHelper.java
++++ b/src/com/android/settings/password/ChooseLockSettingsHelper.java
+@@ -483,6 +483,8 @@
+         Intent inIntent = mFragment != null ? mFragment.getActivity().getIntent() :
+                 mActivity.getIntent();
+         copyInternalExtras(inIntent, intent);
++        TakuCredentialGate.markConfirm(mFragment != null ? mFragment.getActivity() : mActivity,
++                intent, external);
+         Bundle launchOptions = createLaunchOptions(taskOverlay);
+         if (external) {
+             intent.addFlags(Intent.FLAG_ACTIVITY_FORWARD_RESULT);
+diff --git a/src/com/android/settings/password/ConfirmLockPassword.java b/src/com/android/settings/password/ConfirmLockPassword.java
+--- a/src/com/android/settings/password/ConfirmLockPassword.java
++++ b/src/com/android/settings/password/ConfirmLockPassword.java
+@@ -147,6 +147,7 @@
+         private boolean mIsManagedProfile;
+         private CharSequence mCheckBoxLabel;
+         private boolean mIsExpressiveStyle;
++        private TakuConfirmUi mTakuConfirm;
+ 
+         // Focus ring indicator dimensions
+         private static final int FOCUS_RING_HORIZONTAL_PADDING_ADJUSTMENT_DP = -12;
+@@ -383,6 +384,26 @@
+                         ? R.string.lockpassword_forgot_password
+                         : R.string.lockpassword_forgot_pin);
+             }
++
++            // Taku setup only, for the plain device-credential confirmation of its biometric step.
++            final View emergency = view.findViewById(R.id.emergencyCallButton);
++            if (TakuCredentialGate.confirming(getActivity()) && !mRemoteValidation && !mFrp
++                    && !mRepairMode && !mIsManagedProfile && mUserId == UserHandle.myUserId()
++                    && mEffectiveUserId == mUserId && mForgotButton == null
++                    && mCancelButton.getVisibility() != View.VISIBLE
++                    && (emergency == null || emergency.getVisibility() != View.VISIBLE)) {
++                mTakuConfirm = TakuConfirmUi.password(getActivity(), view, mPasswordEntry,
++                        mErrorTextView, mIsAlpha, this::handleNext);
++            }
++        }
++
++        @Override
++        public void onDestroyView() {
++            if (mTakuConfirm != null) {
++                mTakuConfirm.detach();
++                mTakuConfirm = null;
++            }
++            super.onDestroyView();
+         }
+ 
+         private void onConfirmButtonClick(View view) {
+@@ -603,7 +624,11 @@
+             boolean shouldEnableInput = !isLockedOut && !isRemoteLockscreenValidationInProgress;
+             mPasswordEntry.setEnabled(shouldEnableInput);
+             mPasswordEntryInputDisabler.setInputEnabled(shouldEnableInput);
+-            if (shouldEnableInput) {
++            if (mTakuConfirm != null) mTakuConfirm.inputEnabled(shouldEnableInput);
++            if (shouldEnableInput && mTakuConfirm != null && !mIsAlpha) {
++                // The setup PIN pad replaces the keyboard.
++                mPasswordEntry.requestFocus();
++            } else if (shouldEnableInput) {
+                 if (mPasswordEntry instanceof ImeAwareEditText) {
+                     ((ImeAwareEditText) mPasswordEntry).scheduleShowSoftInput();
+                 } else if (mPasswordEntry instanceof ImeAwareTextInputEditText) {
+@@ -642,6 +667,7 @@
+                     : LockscreenCredential.createPin(passwordText);
+ 
+             mPasswordEntryInputDisabler.setInputEnabled(false);
++            if (mTakuConfirm != null) mTakuConfirm.checking(true);
+ 
+             if (mRemoteValidation) {
+                 validateGuess(credential);
+@@ -760,6 +786,7 @@
+         private void onPasswordChecked(boolean matched, Intent intent, Duration timeout,
+                 int effectiveUserId, boolean newResult) {
+             mPasswordEntryInputDisabler.setInputEnabled(true);
++            if (mTakuConfirm != null) mTakuConfirm.checking(false);
+             if (matched) {
+                 if (newResult) {
+                     ConfirmDeviceCredentialUtils.reportSuccessfulAttempt(mLockPatternUtils,
+diff --git a/src/com/android/settings/password/ConfirmLockPattern.java b/src/com/android/settings/password/ConfirmLockPattern.java
+--- a/src/com/android/settings/password/ConfirmLockPattern.java
++++ b/src/com/android/settings/password/ConfirmLockPattern.java
+@@ -130,6 +130,7 @@
+ 
+         private View mSudContent;
+         private Stage mUiStage;
++        private TakuConfirmUi mTakuConfirm;
+ 
+         // caller-supplied text for various prompts
+         private CharSequence mHeaderText;
+@@ -357,6 +358,32 @@
+             if (mForgotButton != null) {
+                 mForgotButton.setText(R.string.lockpassword_forgot_pattern);
+             }
++
++            // Taku setup only, for the plain device-credential confirmation of its biometric step.
++            final View emergency = view.findViewById(R.id.emergencyCallButton);
++            if (TakuCredentialGate.confirming(getActivity()) && !mRemoteValidation && !mFrp
++                    && !mRepairMode && !mIsManagedProfile && mUserId == UserHandle.myUserId()
++                    && mEffectiveUserId == mUserId && mForgotButton == null
++                    && !isPatternInputClickSupported()
++                    && mCancelButton.getVisibility() != View.VISIBLE
++                    && (emergency == null || emergency.getVisibility() != View.VISIBLE)) {
++                mTakuConfirm = TakuConfirmUi.pattern(getActivity(), view, mLockPatternView,
++                        mPatternSize, mErrorTextView);
++                if (mTakuConfirm != null) {
++                    mTakuConfirm.patternStage(mUiStage == Stage.NeedToUnlockWrong,
++                            mUiStage == Stage.LockedOut);
++                }
++            }
++        }
++
++        @Override
++        public void onDestroyView() {
++            if (mTakuConfirm != null) {
++                mLockPatternView.removeCallbacks(mClearPatternRunnable);
++                mTakuConfirm.detach();
++                mTakuConfirm = null;
++            }
++            super.onDestroyView();
+         }
+ 
+         @Override
+@@ -560,6 +587,12 @@
+                     break;
+             }
+ 
++            if (mTakuConfirm != null) {
++                // The setup title is a live region and the error row announces itself.
++                mTakuConfirm.patternStage(stage == Stage.NeedToUnlockWrong,
++                        stage == Stage.LockedOut);
++                return;
++            }
+             // Always announce the header for accessibility. This is a no-op
+             // when accessibility is disabled.
+             mGlifLayout.getHeaderTextView().announceForAccessibility(mGlifLayout.getHeaderText());
 diff --git a/src/com/android/settings/password/SetupChooseLockGeneric.java b/src/com/android/settings/password/SetupChooseLockGeneric.java
 --- a/src/com/android/settings/password/SetupChooseLockGeneric.java
 +++ b/src/com/android/settings/password/SetupChooseLockGeneric.java
-@@ -242,6 +242,7 @@
+@@ -104,6 +104,8 @@
+         }
+ 
+         findViewById(R.id.content_parent).setFitsSystemWindows(false);
++        // The verified Taku setup request only forwards. Show the setup sky, not the picker.
++        TakuCredentialUi.backdrop(this);
+     }
+ 
+     @Override
+@@ -242,6 +244,7 @@
              final Intent intent = SetupChooseLockPassword.modifyIntentForSetup(
                      getContext(), super.getLockPasswordIntent(quality));
              SetupWizardUtils.copySetupExtras(getActivity().getIntent(), intent);
@@ -265,7 +410,7 @@ diff --git a/src/com/android/settings/password/SetupChooseLockGeneric.java b/src
              return intent;
          }
  
-@@ -250,6 +251,7 @@
+@@ -250,6 +253,7 @@
              final Intent intent = SetupChooseLockPattern.modifyIntentForSetup(
                      getContext(), super.getLockPatternIntent());
              SetupWizardUtils.copySetupExtras(getActivity().getIntent(), intent);

@@ -37,6 +37,20 @@ class SetupLocalesTest(unittest.TestCase):
                 for key in ('setup_lang', 'setup_continue', 'network_connect', 'setup_ready'):
                     self.assertNotEqual(translated[key], english[key], key)
 
+    def test_offered_languages_are_supported(self):
+        # Taku OS supports English and Chinese end to end; only those are offered on 02.
+        source = (RES.parent / 'src/org/agentos/setupwizard/SettingsPages.kt').read_text()
+        offered = re.search(r'val languages = listOf\(([^)]*)\)', source).group(1)
+        self.assertEqual(re.findall(r'"([^"]+)"', offered), ['en-US', 'en-GB', 'zh-CN'])
+        self.assertTrue((RES / 'values-zh').is_dir())
+
+    def test_no_lineage_branding(self):
+        # TAKU-591: setup never shows the LineageOS name, in any language.
+        for folder in sorted(RES.glob('values*')):
+            for key, value in strings(folder).items():
+                with self.subTest(folder=folder.name, key=key):
+                    self.assertNotIn('lineage', value.lower())
+
 
 if __name__ == '__main__':
     unittest.main()

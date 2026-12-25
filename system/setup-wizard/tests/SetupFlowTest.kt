@@ -57,6 +57,10 @@ fun main() {
     testWifiJoinRules()
     testSimRules()
     checkNavigationHandoff()
+    checkFailureRecovery()
+    checkFrpSignals()
+    checkHistory()
+    checkWheel()
     val fresh = FakeSystem()
     repeat(3) { check(fresh.advance(false) == SetupStep.FINISH && fresh.calls.isEmpty()) }
     check(fresh.advance(true) == SetupStep.HOME)
@@ -120,21 +124,20 @@ private fun checkNavigationHandoff() {
 }
 
 private fun checkPages() {
-    val optional = setOf(Page.DEVICE_SETTINGS, Page.RECOVERY_UPDATES, Page.NO_BIOMETRIC)
+    val optional = setOf(Page.RECOVERY_UPDATES, Page.NO_BIOMETRIC)
     val noExtras: (Page) -> Boolean = { it !in optional && it != Page.SIM && it != Page.BIOMETRIC }
     check(Page.entries.distinctBy { it.id }.size == Page.entries.size)
-    for (device in listOf(false, true)) for (recovery in listOf(false, true)) {
+    for (recovery in listOf(false, true)) {
         // An unlocked device, a real lock with biometrics, and a lock without biometrics.
         for (afterLock in listOf(null, Page.BIOMETRIC, Page.NO_BIOMETRIC)) {
             val available: (Page) -> Boolean = {
                 when (it) {
-                    Page.DEVICE_SETTINGS -> device
                     Page.RECOVERY_UPDATES -> recovery
                     Page.BIOMETRIC, Page.NO_BIOMETRIC -> it == afterLock
                     else -> true
                 }
             }
-            val flow = Page.entries.filter { available(it) && it != Page.INFO && it != Page.ACCESS }
+            val flow = Page.entries.filter { available(it) && it != Page.INFO && it != Page.ACCESS && it !in Page.DETOUR }
             flow.forEachIndexed { i, page ->
                 check(Page.restore(page.id, available) == page)
                 check(page.move(true, available) == (flow.getOrNull(i + 1) ?: page))
@@ -142,14 +145,20 @@ private fun checkPages() {
                     else flow.take(i).lastOrNull { it !in optional } ?: page
                 check(page.move(false, available) == back)
             }
-            check(Page.restore("D.1", available) == when {
-                device -> Page.DEVICE_SETTINGS
-                recovery -> Page.RECOVERY_UPDATES
-                else -> Page.LOCK
-            })
+            check(Page.restore("D.1", available) == if (recovery) Page.RECOVERY_UPDATES else Page.LOCK)
             check(Page.restore("D.2", available) == if (recovery) Page.RECOVERY_UPDATES else Page.LOCK)
             check(Page.restore("D.3", available) == if (afterLock == Page.NO_BIOMETRIC) afterLock else Page.LOCK)
         }
+    }
+    // The eSIM detour: never part of Back/Continue, resumes in place, returns to SIM.
+    val esim: (Page) -> Boolean = { true }
+    check(Page.SIM.move(true, esim) == Page.TIME && Page.TIME.move(false, esim) == Page.SIM)
+    for (page in Page.DETOUR) {
+        check(Page.restore(page.id, esim) == page)
+        check(page.move(false, esim) == Page.SIM)
+        check(page.move(false) { it != Page.SIM } == Page.WIFI)
+        check(page.move(true, esim) == Page.TIME)
+        check(Page.restore(page.id) { it !in Page.DETOUR } == Page.TIME)
     }
     check(Page.INFO.move(false, noExtras) == Page.WELCOME)
     check(Page.ACCESS.move(false, noExtras) == Page.WELCOME)
@@ -249,3 +258,94 @@ private fun checkSettings() {
     check(!canLeaveFingerprintSetup(finished + 2, enrolled, true)) // timeout
     check(!canLeaveFingerprintSetup(Activity.RESULT_CANCELED, enrolled, true))
 }
+
+private fun checkFailureRecovery() {
+    val all = { _: Page -> true }
+    val none = SetupFailures()
+    check(SetupFailures.decode(null) == none && SetupFailures.decode("garbage") == none)
+    check(SetupFailures.decode("09:x:1") == none && none.encode() == null)
+    val once = none.record(Page.WIFI.id)
+    check(once == SetupFailures("03", 1, 1) && SetupFailures.decode(once.encode()) == once)
+    // One crash retries the same page; a second consecutive crash skips it.
+    check(resumeAfterFailures(Page.WIFI, once, all) == Resume.Show(Page.WIFI))
+    val twice = once.record(Page.WIFI.id)
+    check(resumeAfterFailures(Page.WIFI, twice, all) == Resume.Show(Page.SIM))
+    check(resumeAfterFailures(Page.WIFI, twice) { it != Page.SIM } == Resume.Show(Page.TIME))
+    // A streak belongs to its page: other pages resume normally.
+    check(resumeAfterFailures(Page.TIME, twice, all) == Resume.Show(Page.TIME))
+    check(twice.record(Page.TIME.id) == SetupFailures("05", 1, 3))
+    // Drawing another page ends the streak but not the total.
+    check(twice.cleared("03") == SetupFailures(null, 0, 2) && twice.cleared("05") == twice)
+    check(SetupFailures.decode(twice.cleared("03").encode()) == SetupFailures(null, 0, 2))
+    // The last page can't be skipped, and too many failures overall end on the plain screen.
+    check(resumeAfterFailures(Page.READY, SetupFailures("14", 2, 2), all) == Resume.Safe)
+    check(resumeAfterFailures(Page.WELCOME, SetupFailures(null, 0, SetupFailures.SAFE_AFTER), all) == Resume.Safe)
+    check(resumeAfterFailures(Page.WELCOME, SetupFailures("01", 2, 2), all) == Resume.Show(Page.LANGUAGE))
+    check(SetupFailures.decode("03:99999:99999") == SetupFailures("03", 1000, 1000))
+    println("Setup recovery: crash streaks, skip, plain finish screen and encoding passed")
+}
+
+private fun checkFrpSignals() {
+    check(!frpActive(global = 0, secure = 0, block = false))
+    check(!frpActive(global = 0, secure = 0, block = null))
+    // The service and either setting each turn protection on; an unreachable service never turns it off.
+    check(frpActive(global = 0, secure = 0, block = true))
+    check(frpActive(global = 1, secure = 0, block = false))
+    check(frpActive(global = 1, secure = 0, block = null))
+    check(frpActive(global = 0, secure = 1, block = null))
+    println("FRP signals passed")
+}
+
+private fun checkHistory() {
+    val all = { _: Page -> true }
+    val h = SetupHistory()
+    // Welcome → language → Wi-Fi → time (no SIM) → restore.
+    h.forward(Page.WELCOME, Page.LANGUAGE); h.forward(Page.LANGUAGE, Page.WIFI)
+    h.forward(Page.WIFI, Page.TIME); h.forward(Page.TIME, Page.RESTORE)
+    check(h.encode() == "01,02,03,05")
+    check(SetupHistory.decode(h.encode()).encode() == h.encode())
+    // Back returns to where the user came from, even if page order differs (SIM is skipped).
+    check(h.back(Page.RESTORE) { it != Page.SIM } == Page.TIME)
+    check(h.back(Page.TIME, all) == Page.WIFI)
+    // Offline WebDAV visits Wi-Fi again, but must preserve the earlier Wi-Fi and time steps.
+    val backup = SetupHistory.decode("01,02,03,05")
+    repeat(2) {
+        backup.forward(Page.RESTORE, Page.WIFI)
+        val resumed = SetupHistory.decode(backup.encode())
+        check(resumed.returningToBackup)
+        check(resumed.back(Page.WIFI, all) == Page.RESTORE)
+        check(!resumed.returningToBackup)
+        check(resumed.back(Page.RESTORE, all) == Page.TIME)
+        check(resumed.back(Page.TIME, all) == Page.WIFI)
+        check(backup.back(Page.WIFI, all) == Page.RESTORE)
+    }
+    check(backup.encode() == "01,02,03,05")
+    // An unavailable page on the stack is skipped.
+    val g = SetupHistory(listOf("01", "02", "03", "04", "05"))
+    check(g.back(Page.TIME) { it != Page.SIM } == Page.WIFI)
+    // The eSIM detour is not recorded and its own Back returns to SIM.
+    val e = SetupHistory(listOf("03"))
+    e.forward(Page.SIM, Page.ESIM); e.forward(Page.ESIM, Page.ESIM_ACTIVATING); e.forward(Page.ESIM_ACTIVATING, Page.ESIM_READY)
+    e.forward(Page.ESIM_READY, Page.TIME)
+    check(e.encode() == "03,04")
+    check(Page.ESIM_READY.let { e.back(it, all) } == Page.SIM)
+    check(e.back(Page.TIME, all) == Page.SIM)
+    // A loop back to an earlier page trims the stack.
+    val l = SetupHistory(listOf("09", "11"))
+    l.forward(Page.THEME, Page.LOCK)
+    check(l.encode() == "12")
+    // Side pages of Welcome go back to Welcome; empty history falls back to page order.
+    check(SetupHistory().back(Page.INFO, all) == Page.WELCOME)
+    check(SetupHistory().back(Page.WIFI, all) == Page.LANGUAGE)
+    check(SetupHistory(List(40) { "02" }).size == 40 && SetupHistory().apply {
+        repeat(40) { forward(Page.entries[it % 10 + 3], Page.entries[it % 10 + 4]) }
+    }.size <= SetupHistory.MAX)
+    println("Setup history: Back to the actual previous page, detour, loops and limits passed")
+}
+
+private fun checkWheel() {
+    check(wheelIndex(0f, 60, true) == 0 && wheelIndex(59.6f, 60, true) == 0 && wheelIndex(-1f, 60, true) == 59)
+    check(wheelIndex(1.4f, 2, false) == 1 && wheelIndex(-3f, 2, false) == 0 && wheelIndex(.49f, 2, false) == 0)
+    println("Time drum index rules passed")
+}
+

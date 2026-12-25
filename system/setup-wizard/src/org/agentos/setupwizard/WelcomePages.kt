@@ -27,6 +27,8 @@ private fun WizardUi.hero(image: View, heading: Int, subheading: Int): Pair<Orbi
     gap(if (fullWelcome) 41 else 36)
     val title = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
+        // Two separate text lines: fade each one directly instead of through an offscreen layer.
+        forceHasOverlappingRendering(false)
         addView(label(text(heading), TakuText.EMPHASIS_48).apply {
             gravity = Gravity.CENTER
             isAccessibilityHeading = true
@@ -44,7 +46,7 @@ internal fun WizardUi.welcomePage() {
     // 44dp visual within a 48dp touch target, 16dp from the trailing edge.
     val inset = dp(2)
     top.addView(ImageButton(context, null, 0).apply {
-        val fill = TakuShapes.fill(context, Color.WHITE, TakuRadius.FULL)
+        val fill = TakuShapes.fill(context, TakuPalette.NEUTRAL_0, TakuRadius.FULL)
         background = InsetDrawable(fill, inset)
         scaleType = ImageView.ScaleType.CENTER
         setImageResource(R.drawable.setup_info)
@@ -93,7 +95,11 @@ internal fun WizardUi.welcomePage() {
     val emergency = Intent("com.android.phone.EmergencyDialer.DIAL")
     if (context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY_CALLING)) {
         utility(R.string.setup_emergency, R.drawable.setup_emergency) {
-            if (!launch(emergency)) message(text(R.string.setup_unavailable_action))
+            // 01.5: the dialog keeps the user on Welcome, where the emergency call stays one tap away.
+            if (!launch(emergency)) {
+                confirm(text(R.string.setup_call_failed), text(R.string.setup_call_failed_hint),
+                    text(R.string.setup_go_back), negative = text(R.string.setup_close)) { }
+            }
         }
     }
     footer.addView(utilities, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
@@ -109,7 +115,10 @@ internal fun WizardUi.infoPage() {
         val model = if (Build.MODEL.contains("lineage", ignoreCase = true)) Build.DEVICE else Build.MODEL
         valueRow(text(R.string.setup_model), model)
         valueRow(text(R.string.setup_os), "Taku OS")
-        valueRow(text(R.string.setup_version), Build.VERSION.RELEASE)
+        // 01.1: Device / System / Serial number. The serial needs READ_PRIVILEGED_PHONE_STATE.
+        val serial = runCatching { Build.getSerial() }.getOrNull()
+            ?.takeIf { it.isNotBlank() && it != Build.UNKNOWN } ?: text(R.string.setup_serial_unavailable)
+        valueRow(text(R.string.setup_serial), serial)
     }
     action(text(R.string.setup_done)) { back() }
 }
@@ -125,13 +134,57 @@ internal fun WizardUi.accessPage() {
                     Settings.System.getFloat(resolver, Settings.System.FONT_SCALE) == scale
             }
         }
-        row(text(R.string.setup_access_more)) {
-            if (!launch(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).setPackage("com.android.settings"))) {
-                message(text(R.string.setup_unavailable_action))
+    }
+    // Figma 01.2 offers Larger text only. Instead of opening Android's accessibility settings,
+    // the options a user may need to get through setup are here, as the same system settings
+    // Android's accessibility page writes. Lineage ships no screen reader.
+    group {
+        for (option in AccessOption.entries) {
+            toggle(text(option.label), option.read(context)) { enabled ->
+                saveSetting { option.write(context, enabled) && option.read(context) == enabled }
             }
         }
     }
     action(text(R.string.setup_done)) { back() }
+}
+
+/** Accessibility settings exactly as Android's accessibility page stores them. */
+internal enum class AccessOption(val label: Int) {
+    MAGNIFICATION(R.string.setup_access_magnify),
+    BOLD(R.string.setup_access_bold),
+    CONTRAST(R.string.setup_access_contrast),
+    INVERSION(R.string.setup_access_invert),
+    NO_ANIMATIONS(R.string.setup_access_animations);
+
+    fun read(context: android.content.Context): Boolean {
+        val resolver = context.contentResolver
+        return when (this) {
+            MAGNIFICATION -> Settings.Secure.getInt(resolver, "accessibility_display_magnification_enabled", 0) == 1
+            BOLD -> Settings.Secure.getInt(resolver, "font_weight_adjustment", 0) >= BOLD_ADJUSTMENT
+            CONTRAST -> Settings.Secure.getInt(resolver, "high_text_contrast_enabled", 0) == 1
+            INVERSION -> Settings.Secure.getInt(resolver, "accessibility_display_inversion_enabled", 0) == 1
+            NO_ANIMATIONS -> ANIMATION_SCALES.all { Settings.Global.getFloat(resolver, it, 1f) == 0f }
+        }
+    }
+
+    fun write(context: android.content.Context, enabled: Boolean): Boolean {
+        val resolver = context.contentResolver
+        val on = if (enabled) 1 else 0
+        return when (this) {
+            MAGNIFICATION -> Settings.Secure.putInt(resolver, "accessibility_display_magnification_enabled", on)
+            BOLD -> Settings.Secure.putInt(resolver, "font_weight_adjustment", if (enabled) BOLD_ADJUSTMENT else 0)
+            CONTRAST -> Settings.Secure.putInt(resolver, "high_text_contrast_enabled", on)
+            INVERSION -> Settings.Secure.putInt(resolver, "accessibility_display_inversion_enabled", on)
+            NO_ANIMATIONS -> ANIMATION_SCALES.all { Settings.Global.putFloat(resolver, it, if (enabled) 0f else 1f) }
+        }
+    }
+
+    private companion object {
+        // Settings' bold text: FontStyle.FONT_WEIGHT_BOLD - FONT_WEIGHT_NORMAL.
+        const val BOLD_ADJUSTMENT = 300
+        val ANIMATION_SCALES = listOf(Settings.Global.WINDOW_ANIMATION_SCALE,
+            Settings.Global.TRANSITION_ANIMATION_SCALE, Settings.Global.ANIMATOR_DURATION_SCALE)
+    }
 }
 
 internal fun WizardUi.readyPage() {

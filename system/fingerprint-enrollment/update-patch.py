@@ -46,7 +46,8 @@ def generate(clean, edited, check=False):
     folder = adapter['safe_path'](ROOT, adapter['OUTPUT'])
     if not check:
         folder.mkdir(parents=True, exist_ok=True)
-    for name, data in [('settings.patch', patch), ('manifest.json', (json.dumps(manifest, indent=2) + '\n').encode())]:
+    for name, data in [(adapter['MODULE'] + '.patch', patch),
+                       ('manifest.json', (json.dumps(manifest, indent=2) + '\n').encode())]:
         dest = adapter['safe_path'](folder, name)
         if check:
             require(dest.read_bytes() == data, f'stale generated file: {name}')
