@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Read-only check on an unlocked test device with the matching Assistant installed.
+"""Check an unlocked test device with the matching Assistant installed.
 
     python3 system/assistant/tests/activity-history-device.py --serial emulator-5554
 
-Switch between two apps first. No screen capture, injected data, permissions changes,
+Switch between two apps first or pass --exercise-switch to visit Settings and Home.
+The default is read-only. No screen capture, injected data, permissions changes,
 raw activity logging, phone numbers or message content. Queries use device time.
 """
 import argparse
@@ -25,6 +26,8 @@ def require(value, message):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial")
+    parser.add_argument("--exercise-switch", action="store_true",
+                        help="Visit Settings and Home, then verify only the new time window")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--sessions-only", action="store_true", help="Check only P0, including on builds without the timeline")
     mode.add_argument("--check-recorder", action="store_true", help="Also verify recording metadata on a build with Recorder")
@@ -44,8 +47,23 @@ def main():
 
     user = shell("am", "get-current-user")
     require(user.isdigit(), "No foreground Android user")
+    if args.exercise_switch:
+        home = shell("cmd", "package", "resolve-activity", "--brief", "--user", user,
+                     "-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME")
+        target = re.search(r"^([A-Za-z][A-Za-z0-9_.]+)/[^\s]+$", home, re.MULTILINE)
+        require(target and target[1] not in ("android", "com.android.settings"), "No default launcher")
+        shell("input", "keyevent", "KEYCODE_HOME")
+        time.sleep(1)
+        start = int(shell("date", "+%s")) * 1000
+        opened = shell("am", "start", "-W", "--user", user, "-a", "android.settings.SETTINGS",
+                       "-p", "com.android.settings")
+        require("Status: ok" in opened, "Settings did not open")
+        time.sleep(3)
+        shell("input", "keyevent", "KEYCODE_HOME")
+        time.sleep(3)
+        require(shell("am", "get-current-user") == user, "Android user changed")
     end = int(shell("date", "+%s")) * 1000
-    window = {"from": end - 3600000, "to": end, "limit": 10}
+    window = {"from": start if args.exercise_switch else end - 3600000, "to": end, "limit": 10}
 
     def read(method, data, expected_error=None):
         deadline = time.monotonic() + 35
@@ -53,9 +71,14 @@ def main():
             raw = shell("content", "call", "--user", user, "--uri", URI, "--method", method,
                         "--arg", json.dumps(data, separators=(",", ":")))
             require("result=" in raw, "Activity provider unavailable. Check the installed Assistant build.")
-            answer, _ = json.JSONDecoder().raw_decode(raw.split("result=", 1)[1])
+            try:
+                answer, _ = json.JSONDecoder().raw_decode(raw.split("result=", 1)[1])
+            except ValueError:
+                raise SystemExit("Invalid activity provider reply") from None
             if not answer["ok"]:
-                require(expected_error and answer["code"] == expected_error, "Unexpected provider error")
+                code = answer.get("code", "")
+                label = code if re.fullmatch(r"[A-Z][A-Z0-9_]{2,80}", str(code)) else "UNKNOWN"
+                require(expected_error and code == expected_error, "Provider error: " + label)
                 return
             page = answer["result"]
             if not page.get("pending"):
@@ -68,6 +91,10 @@ def main():
     sessions = read("sessions", window)
     require(sessions["coverage"] == "lower_bound", "Missed coverage caveat")
     require(sessions["items"], "No recent app sessions. Switch apps and repeat on the test device.")
+    if args.exercise_switch:
+        packages = [row["packageName"] for row in sessions["items"]]
+        require(any(pkg == "com.android.settings" and target[1] in packages[:index]
+                    for index, pkg in enumerate(packages)), "Missing Settings to Home transition")
     previous = end
     for row in sessions["items"]:
         require(window["from"] <= row["startMs"] < row["endMs"] <= previous, "Order or window mismatch")
@@ -87,9 +114,9 @@ def main():
         require(filtered["items"][:len(expected)] == expected and
                 all(r["packageName"] == package for r in filtered["items"]), "Package filter mismatch")
     read("sessions", dict(window, limit=51), "INVALID_LIMIT")
+    print("P0 session checks passed", flush=True)
     if args.sessions_only:
         require(shell("am", "get-current-user") == user, "Android user changed")
-        print("App session device checks passed")
         return
 
     activity = read("list", dict(window, types=["app_session"]))
@@ -116,7 +143,7 @@ def main():
                     "Recording metadata mismatch")
     read("list", dict(window, types=["unknown"]), "INVALID_ACTIVITY_TYPES")
     require(shell("am", "get-current-user") == user, "Android user changed")
-    print("Activity history device checks passed")
+    print("P1 timeline checks passed", flush=True)
 
 
 if __name__ == "__main__":
