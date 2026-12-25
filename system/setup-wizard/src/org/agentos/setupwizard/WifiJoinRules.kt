@@ -119,6 +119,36 @@ internal fun wifiSecurity(types: Set<Int>, sae: Boolean, owe: Boolean): WifiSecu
     }
 }
 
+// Request a fresh scan on entry and periodically while the picker is visible. Keep the
+// last good results through one missed scan, but don't list old radios indefinitely.
+internal const val WIFI_SCAN_INTERVAL_MS = 35_000L
+
+internal fun recentWifiScan(nowMs: Long, timestampUs: Long): Boolean =
+    nowMs - timestampUs / 1_000L in 0L..(2 * WIFI_SCAN_INTERVAL_MS)
+
+/** Ask the platform to resume automatic selection once per radio session. A manual join,
+ * a link already in progress or a later disconnect must not trigger another request. */
+internal class WifiDiscovery {
+    private var started = false
+    private var nextScan = 0L
+
+    enum class Request { SCAN, SCAN_AND_RECONNECT }
+
+    fun refresh(now: Long, radio: Int, visible: Boolean, joining: Boolean, disconnected: Boolean): Request? {
+        if (radio == WifiManager.WIFI_STATE_DISABLED || radio == WifiManager.WIFI_STATE_DISABLING) {
+            started = false
+            nextScan = 0L
+        }
+        if (radio != WifiManager.WIFI_STATE_ENABLED) return null
+        val reconnect = !started && disconnected && !joining
+        if (joining || !disconnected) started = true
+        if (!visible || joining || now < nextScan) return null
+        started = true
+        nextScan = now + WIFI_SCAN_INTERVAL_MS
+        return if (reconnect) Request.SCAN_AND_RECONNECT else Request.SCAN
+    }
+}
+
 /**
  * Nearby networks in the order given (strongest first): one row per name and family, like the
  * platform's Wi-Fi picker, so an open and a secured network with the same name stay apart.

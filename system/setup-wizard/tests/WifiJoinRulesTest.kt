@@ -12,6 +12,7 @@ internal fun testWifiJoinRules() {
     check(networkAccess(false, connectedWifiSsid("Studio", true, false)) == NetworkAccess.DISCONNECTED)
     check(networkAccess(false, connectedWifiSsid("Studio", false, true)) == NetworkAccess.DISCONNECTED)
     check(networkAccess(false, null) == NetworkAccess.DISCONNECTED)
+    testWifiDiscovery()
     testAuthenticationFailure()
     testWifiCancellation()
     testRadioLossDuringJoin()
@@ -257,4 +258,31 @@ private fun testCaptivePortalRules() {
     check(shouldReevaluate(1_000, null))
     check(!shouldReevaluate(1_000 + PORTAL_REEVALUATE_MS - 1, 1_000))
     check(shouldReevaluate(1_000 + PORTAL_REEVALUATE_MS, 1_000))
+}
+
+private fun testWifiDiscovery() {
+    val enabled = WifiManager.WIFI_STATE_ENABLED
+    val scan = WifiDiscovery.Request.SCAN
+    val reconnect = WifiDiscovery.Request.SCAN_AND_RECONNECT
+    val interval = WIFI_SCAN_INTERVAL_MS
+    val picker = WifiDiscovery()
+    fun refresh(now: Long, visible: Boolean = true, joining: Boolean = false, disconnected: Boolean = true) =
+        picker.refresh(now, enabled, visible, joining, disconnected)
+
+    check(refresh(0, visible = false) == null)
+    check(refresh(1) == reconnect)
+    check(refresh(2) == null) // scan result broadcasts don't start another scan
+    check(refresh(interval + 1, disconnected = false) == scan)
+    check(refresh(2 * interval + 1) == scan) // no reconnect after a manual disconnect
+    check(refresh(3 * interval + 1, joining = true) == null)
+    check(refresh(3 * interval + 2) == scan)
+    check(picker.refresh(4 * interval, WifiManager.WIFI_STATE_DISABLED, true, false, true) == null)
+    check(refresh(4 * interval + 1) == reconnect)
+
+    val restored = WifiDiscovery()
+    check(restored.refresh(1, enabled, true, true, true) == null)
+    check(restored.refresh(2, enabled, true, false, true) == scan)
+    check(WifiDiscovery().refresh(1, enabled, true, false, false) == scan)
+    check(recentWifiScan(3 * interval, interval * 1000))
+    check(!recentWifiScan(3 * interval + 1, interval * 1000))
 }

@@ -15,6 +15,7 @@ import android.net.wifi.SupplicantState
 import android.net.wifi.WifiManager
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -23,6 +24,7 @@ import android.widget.LinearLayout
 import android.view.ViewTreeObserver
 import android.view.animation.PathInterpolator
 import org.agentos.design.*
+import java.util.concurrent.atomic.AtomicBoolean
 
 // These protected broadcasts are hints only. Always query the service for current state.
 internal fun WizardUi.observe(vararg actions: String, changed: () -> Unit) {
@@ -76,7 +78,7 @@ private fun WizardUi.continueFromNetwork(cm: ConnectivityManager?, connected: Bo
         }
         return
     }
-    action(text(if (connected) R.string.setup_continue else R.string.network_offline)) { continueOffline(cm) }
+    action(text(if (connected) R.string.setup_continue else R.string.setup_skip)) { continueOffline(cm) }
 }
 
 private class WifiLink(val ip: Boolean, val network: Network?)
@@ -111,12 +113,18 @@ private fun WifiManager.connections(cm: ConnectivityManager): Connections {
     val sae = runCatching { isWpa3SaeSupported }.getOrDefault(false)
     val owe = runCatching { isEnhancedOpenSupported }.getOrDefault(false)
     val nearby = runCatching {
-        accessPoints(scanResults.sortedByDescending { it.level }.mapNotNull { result ->
+        val results = scanResults
+        val now = SystemClock.elapsedRealtime()
+        val family = info?.let { scanFamily(it.currentSecurityType) }
+        accessPoints(results.sortedByDescending { it.level }.mapNotNull { result ->
+            if (!recentWifiScan(now, result.timestamp)) return@mapNotNull null
             val name = runCatching {
                 result.wifiSsid?.bytes?.decodeToString(throwOnInvalidSequence = true)
-            }.getOrNull()?.takeIf { it.isNotBlank() && it != current } ?: return@mapNotNull null
+            }.getOrNull()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             name to result.securityTypes.toList()
-        }, sae, owe)
+        }, sae, owe).filterNot { ap ->
+            ap.ssid == current && (family == WifiFamily.OTHER || ap.security.family == family)
+        }
     }.getOrNull()
     return Connections(online, state, current, nearby, info?.networkId, portal = portal)
 }
@@ -152,6 +160,33 @@ internal fun WizardUi.wifiPage(returningToBackup: Boolean) {
         handler.removeCallbacks(update)
         handler.postDelayed(update, 150)
     }
+    val discovery = WifiDiscovery()
+    val disposed = AtomicBoolean(false)
+    var waitingForScan = false
+    val scanTimeout = Runnable { waitingForScan = false; changed() }
+    val rescan = Runnable { if (active && activity.hasWindowFocus()) changed() }
+    fun refreshNearby(latest: Connections, joining: Boolean) {
+        if (latest.loading) return
+        val request = discovery.refresh(SystemClock.elapsedRealtime(), latest.wifiState,
+            activity.hasWindowFocus(), joining, latest.connected == null && (latest.networkId ?: -1) < 0) ?: return
+        handler.removeCallbacks(rescan)
+        handler.postDelayed(rescan, WIFI_SCAN_INTERVAL_MS)
+        if (request == WifiDiscovery.Request.SCAN_AND_RECONNECT && latest.nearby.isNullOrEmpty()) {
+            // Don't flash "No networks found" before the first fresh scan. A throttled
+            // or failed scan may never deliver a broadcast, so always offer retry after 5 s.
+            waitingForScan = true
+            handler.postDelayed(scanTimeout, 5_000L)
+        }
+        wifiWrites.execute {
+            if (disposed.get()) return@execute
+            // Only Android chooses eligible saved networks. Never force-enable a profile
+            // or create one for an unfamiliar open network during discovery.
+            if (request == WifiDiscovery.Request.SCAN_AND_RECONNECT) runCatching {
+                if (wifi.savedNetworks()?.any { it.allowAutojoin } == true && !disposed.get()) wifi.reconnect()
+            }
+            if (!disposed.get()) runCatching { wifi.startScan() }
+        }
+    }
     lateinit var render: (Connections, Boolean) -> Unit
     var reading = false
     var again = false
@@ -173,10 +208,17 @@ internal fun WizardUi.wifiPage(returningToBackup: Boolean) {
         if (!active) return@render
         join.observe(latest.wifiState, latest.networkId, latest.connected)
         val connecting = join.pending
-        if (!initial && pending == connecting && (connecting != null || state == latest)) return@render
+        refreshNearby(latest, connecting != null)
+        if (waitingForScan && (latest.wifiState != WifiManager.WIFI_STATE_ENABLED ||
+                latest.connected != null || !latest.nearby.isNullOrEmpty() || connecting != null)) {
+            waitingForScan = false
+            handler.removeCallbacks(scanTimeout)
+        }
+        val display = if (waitingForScan) latest.copy(loading = true) else latest
+        if (!initial && pending == connecting && (connecting != null || state == display)) return@render
         val animate = fadeWifiMark(state.connected, latest.connected, motionEnabled)
         if (state.connected != latest.connected || connecting != null) fade.cancel()
-        state = latest
+        state = display
         pending = connecting
         body.removeAllViews()
         footer.removeAllViews()
@@ -185,7 +227,6 @@ internal fun WizardUi.wifiPage(returningToBackup: Boolean) {
         // current frame to the new glyph without restarting the animation or fading the label.
         if (animate) fade.start()
         else if (fade.isRunning) checkmark?.alpha = fade.animatedFraction
-        if (state.nearby?.isEmpty() == true) wifiReads.execute { runCatching { wifi.startScan() } }
     }
     update = Runnable { if (activity.hasWindowFocus()) read() }
     // A new pending state (Connecting…, Cancel) draws at once; the service state follows.
@@ -207,10 +248,13 @@ internal fun WizardUi.wifiPage(returningToBackup: Boolean) {
             wifiCallback, handler)
     }.isSuccess
     onDispose {
+        disposed.set(true)
         fade.cancel()
         cm.unregisterNetworkCallback(callback)
         if (watchingWifi) runCatching { cm.unregisterNetworkCallback(wifiCallback) }
         handler.removeCallbacks(update)
+        handler.removeCallbacks(rescan)
+        handler.removeCallbacks(scanTimeout)
     }
     // Supplicant changes report an authentication failure sooner than the network state does.
     observe(WifiManager.WIFI_STATE_CHANGED_ACTION, WifiManager.NETWORK_STATE_CHANGED_ACTION,

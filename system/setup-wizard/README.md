@@ -42,6 +42,12 @@ subscription), WAPI, Passpoint and DPP are explained in the wizard; they can be 
 "Add network", the last row of Available networks (also under "No networks found"), takes a name, security (None, Enhanced Open, WEP where allowed, WPA/WPA2-Personal,
 WPA3-Personal, WPA2/WPA3-Enterprise), credentials and the hidden-network flag.
 
+On entry and when Wi-Fi turns on, the wizard requests a fresh scan even if results are cached.
+While the picker has focus it requests another scan every 35 seconds and drops results older
+than 70 seconds. When disconnected it asks Android once to reconnect if any saved network allows
+auto-join. Android selects the network. An unfamiliar open network requires a tap. The footer
+offers Skip with offline confirmation until connected, then Continue.
+
 A new network is saved like one added in Settings, so the phone reconnects after a reboot. A
 network that already has a saved profile of the same family (restored, or saved in Settings) is
 joined by its network ID and never overwritten silently: if the saved credentials fail, "Re-enter
@@ -72,7 +78,9 @@ unlocked) the wizard offers "Continue offline" instead. For this sheet only, the
 portals intercept plain HTTP; it has no other network client. It runs under its own app UID, where
 WebView is allowed (WebView refuses only root, system, phone, NFC and Bluetooth UIDs).
 Agents can inspect the current state with `cmd wifi status`, `cmd wifi list-scan-results` and
-`cmd wifi list-networks`.
+`cmd wifi list-networks`. To refresh scan results use `cmd wifi start-scan`, then read the list
+again. Scans can be throttled. The emulator exposes virtual access points such as AndroidWifi.
+Check nearby physical networks and saved-network reconnection on a phone.
 The platform handles backup restore,
 [initial screen lock creation in Settings](../credential-setup/README.md) and biometric
 enrollment. The wizard never reads backup keys or lock credentials. A return
