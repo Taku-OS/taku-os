@@ -1,6 +1,13 @@
 {
  "bash system/assistant/test-app-budget-approval-host.sh": 1.7,
+ "bash system/assistant/test-calls-host.sh": 2.8,
+ "bash system/assistant/test-clock-host.sh": 2.7,
+ "bash system/assistant/test-contacts-host.sh": 5.9,
  "bash system/assistant/test-content-wellbeing-host.sh": 3.0,
+ "bash system/assistant/test-device-settings-host.sh": 4.2,
+ "bash system/assistant/test-files-host.sh": 3.8,
+ "bash system/assistant/test-photos-host.sh": 3.3,
+ "bash system/assistant/test-sms-host.sh": 2.6,
  "bash system/island/test.sh": 10.6,
  "bash system/notebook/test-place-locality-host.sh": 1.5,
  "bash system/proactivity/test.sh": 2.2,

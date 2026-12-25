@@ -55,7 +55,48 @@ Both operations require the ordinary `taku.control` permission. Errors are `PERM
 
 ### Photo library
 
-The read-only photo provider exposes published, non-trashed images from Android MediaStore, including the images shown by Gallery for that Android user. It covers images in the local published library. Cloud-only, unpublished and trashed items, videos and files outside that library are unavailable through this interface.
+ALWAYS use `taku_phone.photos` or the CLI below to search photos/videos, list albums, favorite, trash/restore, or save images. NEVER open Gallery/Google Photos to scroll or screenshot. This is the same local Android MediaStore library shown in Gallery/Google Photos for the current Android user; cloud-only media and unpublished items are unavailable. Video metadata is supported; video byte export is not. The existing image `content query` / `content read` contract below remains unchanged.
+
+`taku_phone.photos` takes an `action`: `list`, `get`, `albums`, `favorite`, `trash`, `restore`, or `save`. CLI methods map respectively to `media/list`, `media/get`, `albums/list`, `media/favorite`, `media/trash`, `media/restore`, and `media/save`. Pass JSON in `--arg`; check the JSON envelope in `Bundle.result`: `{ok:true,result:{...}}` or `{ok:false,code,message}`. Permission or source failures never mean an empty library.
+
+`media/list`, `albums/list` and `media/save` run on bounded workers. The native tool polls automatically. With the CLI, a result of `{"pending":true,"operationId":"..."}` means the operation is still running. From the same UID and Android user, replace `ID` below with that value and poll until the final result or error.
+
+```sh
+content call --user "$(am get-current-user)" --uri content://org.agentos.assistant.photos --method operation/status --arg '{"operationId":"ID"}'
+```
+
+Use `operation/cancel` with the same argument to request cancellation. Poll until the final result or `OPERATION_CANCELLED`. A save that has already published can still succeed. Check the library before retrying. Each provider accepts at most two concurrent jobs per UID and four in total. Excess work returns `OPERATION_BUSY`. The provider retains up to 16 completed results for up to two minutes in memory. Missing or expired tickets return `OPERATION_NOT_FOUND`.
+
+```sh
+P=content://org.agentos.assistant.photos
+android_user=$(am get-current-user)
+content call --user "$android_user" --uri "$P" --method media/list --arg '{"mediaType":"all","preset":"last_7_days","limit":20}'
+content call --user "$android_user" --uri "$P" --method media/list --arg '{"mediaType":"video","query":"trip"}'
+content call --user "$android_user" --uri "$P" --method albums/list --arg '{}'
+content call --user "$android_user" --uri "$P" --method media/get --arg '{"mediaId":42,"mediaType":"image"}'
+content call --user "$android_user" --uri "$P" --method media/favorite --arg '{"mediaId":42,"mediaType":"image","favorite":true}'
+content call --user "$android_user" --uri "$P" --method media/trash --arg '{"mediaId":42,"mediaType":"image"}'
+content call --user "$android_user" --uri "$P" --method media/restore --arg '{"mediaId":42,"mediaType":"image"}'
+content call --user "$android_user" --uri "$P" --method media/save --arg '{"sourcePath":"/data/local/agentos/work/result.png","album":"Taku","displayName":"result.png"}'
+```
+
+| Method | Arguments and behavior |
+| --- | --- |
+| `media/list` | Optional `mediaType`: `all` (default), `image`, `video`; exact `album`; case-insensitive `query` substring in display name, album or relative path; `favoriteOnly:false`; `includeTrashed:false`; `limit:20` (1–50); `offset:0` (nonnegative). Optional `preset`: `today`, `yesterday`, `last_7_days`, or both `from`/`to` epoch milliseconds, inclusive/exclusive. Never combine preset and range. With neither, all dates are included. Presets use the device timezone and `last_7_days` includes today plus the preceding six local days. |
+| `media/get` | Required positive integer `mediaId`; optional `mediaType:image|video`; `includeTrashed:true` by default. If type is omitted, both collections are checked; an ID matching both yields `PHOTO_AMBIGUOUS_ID` and must be retried with a type. |
+| `albums/list` | Optional `mediaType:all|image|video`, `limit:50` (1–100), `offset:0`. Non-trashed media grouped by `(album,relativePath)`, with `imageCount`, `videoCount`, `totalCount`, `latestDateMs`; newest first, then album and path. |
+| `media/favorite` | Required `mediaId` and Boolean `favorite`; optional `mediaType:image|video`. Trashed items cannot be favorited. Returns the verified updated item. |
+| `media/trash` | Required `mediaId`, optional `mediaType:image|video`. Sets system Trash and a 30-day expiry; never hard-deletes. Returns the item read back with trash explicitly included. |
+| `media/restore` | Required `mediaId`, optional `mediaType:image|video`. Includes trashed rows when locating the item, clears Trash and expiry, and returns the verified item. Already-restored items are accepted. |
+| `media/save` | Required `sourcePath`: a symlink-free regular file strictly inside `/data/local/agentos/work` or `/data/local/agentos/tmp`, without `.`/`..` path segments. Size 1–64 MiB. Magic bytes must identify JPEG, PNG, WebP or GIF; MIME never comes from the extension. `album` defaults to `Taku`: 1–64 ASCII letters/digits/spaces/hyphens/underscores or CJK characters (outer spaces trimmed), no paths or dots. Optional `displayName`: 1–120 characters, no path separators, `..`, leading dot or control characters. Omit to generate a name with the detected extension. Publishes to `Pictures/<album>/` through a pending row; a failed save removes its new row. |
+
+Lists return `{items,total,limit,offset,nextOffset}` (`nextOffset:null` at the end); media lists also return `timezone`. Media items contain `mediaId,mediaType,displayName,album,relativePath,mimeType,sizeBytes,width,height,durationMs,dateTakenMs,dateAddedMs,dateIso,isFavorite,isTrashed`. Dates in the response are milliseconds (MediaStore's seconds-based `date_added` is converted); `dateIso` and sorting use positive capture time, otherwise added time, descending with ID descending as a tie-breaker. Image `durationMs` is zero. Only non-trashed images have `readUri:content://org.agentos.assistant.photos/images/<id>` for the existing byte-reading interface. No filesystem media paths are exposed.
+
+The native tool always asks for approval for `trash` and `save`, even in full mode. Trash cards show authoritative filename, album, relative path, size and type; save cards show the source file and destination album/name. `favorite` and `restore` ask in ask mode. All four writes are blocked in read-only conversations, including queued approvals after the mode changes. Do not call `confirm_action` separately. Direct trusted CLI calls use the same store/validation but do not pass through conversation approval; use the native tool for interactive confirmation.
+
+New call errors include `INVALID_MEDIA_TYPE`, `INVALID_MEDIA_ID`, `INVALID_LIMIT`, `INVALID_OFFSET`, `INVALID_PRESET`, `INVALID_TIME_RANGE`, `INVALID_QUERY`, `INVALID_ALBUM`, `INVALID_DISPLAY_NAME`, `INVALID_ARGUMENT`, `INVALID_JSON`, `REQUEST_TOO_LARGE`, `RESULT_TOO_LARGE_NARROW_QUERY`, `PHOTO_AMBIGUOUS_ID`, `PHOTO_INVALID_SOURCE`, `PHOTO_SIZE_LIMIT`, `PHOTO_UNSUPPORTED_FORMAT`, `PHOTO_SOURCE_CHANGED`, `PHOTO_PERMISSION_DENIED`, `PHOTO_NOT_FOUND`, `PHOTO_SOURCE_UNAVAILABLE`, `PHOTO_UPDATE_NOT_VERIFIED`, `PHOTO_SAVE_FAILED`, `PHOTO_SAVE_NOT_VERIFIED`, `PHOTO_ACTION_UNSUPPORTED`, and `PHOTO_PROVIDER_ERROR`. Fix validation errors; resolve ambiguous IDs with a media type. A mutation may have taken effect before a verification error: read its state before retrying. If a save reply is lost, inspect the target album before saving again.
+
+The legacy query/read interface exposes only published, non-trashed images:
 
 Run on the device and replace the example filters and item ID with the user's actual selection. Quote each URI, and URL-encode individual filter values before constructing it.
 
@@ -78,7 +119,7 @@ Query `/images` for a list or `/images/<id>` for metadata on one item. The colum
 
 `content read --user "$android_user" --uri "$P/images/42"` writes the original image bytes to stdout. Use the same filters on the item URI to ensure it still belongs to the intended selection. For an authorized workflow that needs a local file, redirect to a private task-specific temporary path, check stderr and verify the byte count against `_size`, and remove the temporary copy when finished. An item must have a published size greater than zero and at most 64 MiB. Close the read descriptor when done so its anonymous snapshot can be freed.
 
-Root, system, ADB shell (UID 0/1000/2000) and platform-signed callers may query or read. The provider has no third-party app grant or write operation. Its errors are:
+Root, system, ADB shell (UID 0/1000/2000) and platform-signed callers may query, read or call. Ordinary third-party apps have no access, even with broad App Permission Center grants. Direct `insert`/`update`/`delete` and writable file descriptors remain unsupported; writes use the bounded `call` methods above. The legacy query/read errors are:
 
 | Code | Meaning and action |
 | --- | --- |

@@ -14,6 +14,7 @@ import android.provider.MediaStore;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
+import android.util.Log;
 import java.io.Closeable;
 import java.io.File;
 import java.io.FileDescriptor;
@@ -33,10 +34,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import org.json.JSONObject;
 
-/** Trusted callers read published images through the assistant's existing MediaStore access.
- * Materialize metadata and proxy bytes: never hand the worker MediaProvider Binder handles,
- * FUSE descriptors, filesystem access, writes, or a general-purpose privileged resolver.
+/** Trusted callers use bounded MediaStore operations through call(). The legacy image reads
+ * materialize metadata and proxy bytes: never hand the worker MediaProvider Binder handles,
+ * FUSE descriptors, filesystem access, writable fds, or a general-purpose privileged resolver.
  */
 public final class PhotoLibraryProvider extends ContentProvider {
     private static final String AUTHORITY = "org.agentos.assistant.photos";
@@ -48,6 +50,26 @@ public final class PhotoLibraryProvider extends ContentProvider {
     private final Object allocationLock = new Object();
 
     @Override public boolean onCreate() { return true; }
+
+    @Override public Bundle call(String method, String arg, Bundle extras) {
+        enforceCaller();
+        JSONObject answer;
+        try {
+            int uid = Binder.getCallingUid();
+            JSONObject input = NativeAppAccess.parseRequest(arg, 32_000);
+            long identity = Binder.clearCallingIdentity();
+            try { answer = NativeAppAccess.ok(PhotosStore.dispatch(uid, getContext(), method, input)); }
+            finally { Binder.restoreCallingIdentity(identity); }
+        } catch (Exception failure) {
+            String code = failure instanceof SecurityException ? "PHOTO_PERMISSION_DENIED" : failure.getMessage();
+            if (code == null || !code.matches("[A-Z][A-Z0-9_]{2,80}")) code = "PHOTO_PROVIDER_ERROR";
+            // Exception messages and stack traces may contain user filenames or source paths.
+            if (!(failure instanceof IllegalArgumentException || failure instanceof SecurityException))
+                Log.w("TakuPhotos", "Media operation failed (" + failure.getClass().getSimpleName() + ")");
+            answer = NativeAppAccess.error(code, code);
+        }
+        Bundle out = new Bundle(); out.putString("result", answer.toString()); return out;
+    }
 
     private void enforceCaller() {
         int uid = Binder.getCallingUid();

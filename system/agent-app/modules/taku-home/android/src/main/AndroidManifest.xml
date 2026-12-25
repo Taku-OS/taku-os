@@ -1,4 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <uses-permission android:name="org.agentos.memory.READ_INVITATION_FEED" />
   <!-- Direct Audio Engine binding and Live FGS promotion (same signing certificate). -->
   <uses-permission android:name="org.agentos.audio.USE_AUDIO" />
   <!-- Music widget: list/control active media sessions (signature|privileged; platform-signed app). -->

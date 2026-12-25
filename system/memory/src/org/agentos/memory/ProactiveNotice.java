@@ -19,7 +19,10 @@ final class ProactiveNotice {
                      org.json.JSONObject extra,Proactive.Capture capture)throws Exception{
   long id;
   synchronized(s){
-   if(capture!=null&&!capture.current(s))return -1;
+   if(capture!=null && (!capture.currentRecord(s) || !capture.ticket().claimMessage(()->{
+    try{deliver(c,s,kind,title,body,anchor,context,now,extra,capture);}
+    catch(Exception failure){android.util.Log.w("TakuMemory","Deferred reminder failed",failure);}
+   })))return -1;
    id=s.saveNudge(kind,title==null?"":title,body,anchor,context,now);
   }
   publishEvent(c,s,id,kind,title,body,anchor,now,capture);

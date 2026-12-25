@@ -71,7 +71,8 @@
     "SYSTEM_EXT/app/TakuClock/TakuClock.apk",
     "SYSTEM_EXT/app/TakuMusic/TakuMusic.apk",
     "SYSTEM_EXT/app/TakuNotebook/TakuNotebook.apk",
-    "SYSTEM_EXT/etc/default-permissions/taku-notebook.xml"
+    "SYSTEM_EXT/priv-app/TakuMemory/TakuMemory.apk",
+    "SYSTEM_EXT/etc/default-permissions/taku-memory.xml"
   ],
   "requiredProductProperties": {
     "ro.boot.vendor.overlay.theme": "com.android.internal.systemui.navbar.gestural"
@@ -133,12 +134,12 @@
     "TakuGodMode",
     "TakuAudioEngine",
     "TakuMemory",
+    "TakuNotebook",
     "TakuSurfaces",
     "TakuArrival",
     "TakuClock",
     "TakuMusic",
     "TakuWeather",
-    "TakuNotebook",
     "TakuTryOn",
     "TakuShoppingObserver",
     "TakuSurf",

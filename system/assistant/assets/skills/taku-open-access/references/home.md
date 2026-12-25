@@ -273,6 +273,10 @@ taku_call "$A" assistant/open '{"mode":"text"}'
 taku_call "$A" assistant/get
 ```
 
+IDs beginning with `memory.invite.` belong to [Memory](assistant.md#confirmed-plans-and-invitation-checks). These are live reminders. Do not republish, copy or manually retract them. Use the Memory actions to inspect a plan, correct it or ignore the invitation. Home pin and removal operations apply to the same invitation revision.
+
+Check `loading` and `error` in `feed/list` before concluding that there are no invitations. Read again if still loading or if Memory reports `MEMORY_UNAVAILABLE`. Operations on invitation IDs wait up to five seconds for a current snapshot and can return `FEED_UNAVAILABLE`. If Ask Taku returns `CARD_CHANGED` or `NOT_FOUND`, discard the old summary and let the user choose from the refreshed list. Ask Taku pre-fills the time summary including its zone. The signed Home opens the detail or local reply editor from the foreground. A successful `feed/action` records dispatch only. Android may prevent background launches. Read the [Memory actions and setup status](assistant.md#confirmed-plans-and-invitation-checks) for non-visual inspection.
+
 ```sh
 taku_call "$F" feed/list '{}'          # cards, pins, removed, eventCursor
 taku_call "$F" feed/connector-actions '{"after":"0"}' # trusted callers only

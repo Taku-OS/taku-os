@@ -1,4 +1,11 @@
-# Taku Memory 0.18.0
+# Taku Memory 0.19.0
+
+## 0.19.0 · Memories and saved items
+
+Taku Memory now includes Notebook collections, screenshots, source links, notes and arrival reminders. Search both stores in Memories. Create and edit notes in Saved, manage folders and open original posts in Manage lists. Configure screenshot capture and arrival reminders separately. Saved items do not expire with automatic memories.
+
+Full access permits direct Agent reads and writes. Ask mode requires approval for writes and read-only mode blocks them. Private memories remain local. The UI labels Agent-created memories. [Agent operations](../assistant/assets/skills/taku-open-access/references/assistant.md#personal-library) · [Upgrade from separate apps](../notebook/transfer/README.md)
+
 
 [中文](README.md) · [Content-aware titles and suggestions](../../docs/reviews/taku-memory-content-2026-10-22/README.en.md) · [Daily-app acceptance](../../docs/reviews/taku-memory-daily-apps-2026-10-22/README.md)
 
@@ -10,27 +17,35 @@ Across `0.8.0`–`0.16.0`, Taku Memory adds quantized on-device vector search (~
 
 Open **Saved memories** from the library or run `adb shell am start -n org.agentos.memory/.MemoryActivity --es page explicit`. Manual entries start private by default. You can edit, allow use, stop use or forget an entry. Forgetting removes the body and keeps identifiers to prevent replay. Original conversations and previous answers stay in the chat app. The configured retention period applies to saved memories.
 
-In chat, try “Please remember that I prefer quiet restaurants.” The `memory_remember` tool takes an exact excerpt from your current message, up to 96 UTF-16 units. Choose **Save and allow use**, **Save privately** or **Cancel** in the conversation. A successful receipt contains `id`, `revision`, `source` and `allowUse`. Retrying the same request returns the existing entry. The `memory_manage` tool asks before editing, stopping use or forgetting a shared entry. Manage private entries and longer text in the local editor. The chat flow requires a matching Assistant and Broker.
+In chat, try “Please remember that I prefer quiet restaurants.” The `memory_remember` tool takes an exact excerpt from your current message, up to 96 UTF-16 units. In ask mode, choose **Save and allow use**, **Save privately** or **Cancel** in the conversation. A successful receipt contains `id`, `revision`, `source` and `allowUse`. Retrying the same request returns the existing entry. In ask mode, `memory_manage` asks before editing, stopping use or forgetting a shared entry. Manage private entries and longer text in the local editor. The chat flow requires a matching Assistant and Broker.
 
-You can confirm several distinct excerpts from one message and choose a different permission for each. Saves and edits preserve internal spaces. Trusted manual `explicitSave` calls require `allowUse:false`. Granting access requires a choice in chat or in the local editor. Trusted callers can use `explicitRevokeAll` to withdraw all individual grants in one operation. It returns the count and preserves local entries and the general history setting.
+You can confirm several distinct excerpts from one message and choose a different permission for each. Saves and edits preserve internal spaces. Trusted manual `explicitSave` calls require `allowUse:false`. Manual entries can be shared in the local editor. Trusted callers can use `explicitRevokeAll` to withdraw all individual grants in one operation. It returns the count and preserves local entries and the general history setting.
 
 Individual consent allows first-party Agent retrieval and may share that entry with your chosen model for relevant answers. It leaves automatic capture, conversation recording and general history access unchanged. Switching off general access also revokes current individual grants. Switching it on keeps private entries private. Saved entries stay outside automatic organization. First-party search returns literal matches first and adds semantically related shared entries. The [preinstalled Agent guide](../assistant/assets/skills/taku-open-access/references/assistant.md#memory) documents commands, parameters and errors.
 
 ### Confirmed plans and incoming invitations
 
-Ask Taku to remember your timed commitment and verify the date, interval and time zone on the native prompt. Sharing a plan lets it participate immediately, even without a profile. Private entries stay out. A reschedule requires a new confirmation. Editing just the text clears the time. Calendar remains unchanged.
+Ask Taku to remember your timed commitment and specify the date, interval and time zone. Sharing a plan lets it participate immediately, even without a profile. Private entries stay out. A reschedule requires an explicit new interval. Editing just the text clears the time. Calendar remains unchanged.
 
 Under Memory settings choose one app for **Compare invitations** and grant Android notification access. When a shared plan is active, eligible notification text may go to the selected model and use quota. This permission does not enable recording. Existing capture settings, message reminders and independent event subscriptions continue to apply. Before sending notification text, Taku checks the current version, access and whether any shared plan is still within the memory retention period.
 
-The model identifies the invitee and interval. The phone compares absolute times. Ambiguous times, other people's plans and adjacent intervals create no conflicts. The correlation lasts for the active notification in the current process. Removal, disabling the source or disconnecting the listener clears it. The [Agent guide](../assistant/assets/skills/taku-open-access/references/assistant.md#confirmed-plans-and-invitation-checks) covers reads and version checks. No Home card or automatic reply is sent.
+The model identifies the invitee and interval. The phone compares absolute times. Ambiguous times, other people's plans and adjacent intervals create no conflicts. The correlation lasts for the active notification in the current process. Removal, disabling the source or disconnecting the listener clears it. The [Agent guide](../assistant/assets/skills/taku-open-access/references/assistant.md#confirmed-plans-and-invitation-checks) covers reads and version checks.
 
-Consumers can observe decision changes and revalidate a stable decision ID and current revision. Only redacted transition metadata persists. Restart withdraws previous decisions. The [structured session API](../../docs/schedule-decisions.md) accepts final observations from trusted Live Mode and Skydive adapters. No live calls or screen capture are connected yet.
+Update Memory and Taku Home together. Turn on **Schedule conflicts on Home** separately. This switch starts off and applies to new notification versions. Turning it off withdraws current cards and actions. An ordinary suggestion waits up to two seconds at delivery for a comparison. A late conflict cannot add a card after a regular reminder has claimed this version. Explicit event subscriptions remain independent.
 
-On a disposable emulator with the default deny policy and an ungranted fixture app, install Memory, Assistant and the test APK and start the Broker. Run `python3 system/memory/tests/test-invitation-access.py --serial emulator-5594` with the actual serial. The test temporarily selects the stock messaging app, checks all four trusted invitation methods before and after granting ordinary Memory read/write access, then restores the fixture settings.
+The hint under the switch and the trusted `invitationStatus.home.state` field use the same setup check. The `ready` state means local setup is complete. Model availability, quota and actual presentation depend on the next notification and its comparison. See [settings and integration checks](../../docs/reviews/memory-schedule-conflicts/README.md).
 
-### Message reminders from notifications
+Multiple shared plans overlapping a single invitation appear on one card. Overlap minutes count each minute once. Choose **View plan** to inspect the individual citations. **Correct memory** saves the text and times together and rechecks the conflict. **Ignore this conflict** hides this revision without changing the plan or its grant. **Draft reply** prepares editable wording locally from the invitation time. Copy it to use in a conversation. Taku never sends it automatically.
+
+Consumers can observe decision changes and revalidate a stable decision ID and current revision. Home stores only opaque placement and removal preferences for these transient cards. Restart withdraws previous decisions. The [structured session API](../../docs/schedule-decisions.md) accepts final observations from trusted Live Mode and Skydive adapters. No live calls or screen capture are connected yet.
+
+On a disposable emulator with the default deny policy and an ungranted fixture app, install Memory, Assistant and the test APK and start the Broker. Run `python3 system/memory/tests/test-invitation-access.py --serial emulator-5594` with the actual serial. The test temporarily selects the stock messaging app, checks all six trusted invitation methods before and after granting ordinary Memory read/write access, then restores the fixture settings.
 
 Ordinary reminders track the Android notification version even for apps outside invitation comparison. Removal or replacement cancels queued work. A repeated receipt for the same version lets the original job resume once. A missing plan, a changed comparison model or expiry of a replay marker does not cancel an ordinary reminder. Revoking source access invalidates existing work permanently. System hints, Android notifications and Home writes recheck eligibility at publication and request withdrawal if cancellation races a write.
+
+Run `bash system/memory/tests/home-conflicts/run.sh emulator-5594` with the isolated emulator serial and the existing SDK and Kotlin compiler. The test package runs the production Feed code. It checks the state collected by the UI, migration, revocation, late responses, retry, pinning, expiry and dismissal across restart.
+
+Install the matching Memory build with the same development signature first. The Home checks also read a real cross-process snapshot and cover cold start, reset, partial expiry and revocation during draft handoff. Ask Taku pre-fills only the time summary including its zone. The test uses Assistant's request validation and draft storage in a private test directory, then checks the draft and revision in a new process. Thread creation and transport are simulated. No message is sent. For notification listener integration, pass `--live-feed` after the serial on a disposable AVD without the launcher or Feed stub. This registers the test package under the real Feed authority.
 
 On an isolated emulator without the full Home app, build with `bash system/memory/build.sh` and `bash system/memory/build-tests.sh`, install the matching Memory APK and run `bash system/memory/tests/notification-delivery/run.sh emulator-5594`. The fixture occupies the Home provider authority. It controls the timing of fixed and generated card writes to verify cancellation and late acknowledgements.
 
@@ -354,7 +369,7 @@ Taku OS also exposes `content://org.agentos.memory.open-access` sharing the same
 | `status` | `{}` | Signed callers / authorized open-access readers |
 | `search` | `query`, optional `limit` (1–20) | Signed callers / authorized open-access readers with Agent queries enabled |
 | `get` | `id`, optional `history` | Same as `search` |
-| `configure` | `enabled`, `analysisEnabled`, `queryEnabled`, `proactive`, `sources`, `model`, `followSystem`, `retentionDays` (`0` = forever), `userName`, `autoOrganize`, `organizeModel` (empty = recommended, `system` = follow Taku AI, or model ID), `agentBoard`, `agentProfile`, `nudges`, `feedCards`, `feedDescribe`; debug builds also accept root-only `testNow` | Memory app or trusted system/root/Agent plane |
+| `configure` | `enabled`, `analysisEnabled`, `queryEnabled`, `proactive`, `sources`, `model`, `followSystem`, `retentionDays` (`0` = forever), `userName`, `autoOrganize`, `organizeModel` (empty = recommended, `system` = follow Taku AI, or model ID), `agentBoard`, `agentProfile`, `nudges`, `feedCards`, `feedDescribe`, `invitationCards`; debug builds also accept root-only `testNow` | Memory app or trusted system/root/Agent plane |
 | `update` | `id`, current `revision`, `title`, `body` | Memory app or trusted caller; stale revisions are rejected |
 | `forget` | `id` | Memory app or trusted caller |
 | `nudges` | Optional `days` (1–7), `limit` (1–30) | Signed callers / authorized open-access readers with Agent queries enabled; returns proactive reminders, Home card ID, `feedback`, and `reactions` |

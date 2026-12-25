@@ -105,8 +105,8 @@ URL without user information, up to 2048 characters after ASCII normalization. T
 Unknown fields and invalid input fail with `INVALID_NOTE_ARGUMENT` before a
 confirmation card opens.
 
-The phone tool is blocked in readOnly and requires native confirmation in both
-ask and full modes. The card shows the title, any summary, and the full source
+The phone tool writes directly in full mode and is blocked in readOnly.
+In ask mode, the confirmation card shows the title, any summary, and the full source
 URL and host if present. `approved`/`confirmed` fields cannot grant authority. To
 verify the save, use `notebook_query` with the title as `query` and match the
 saved ID in the results. Provider `get` accepts the ID directly.

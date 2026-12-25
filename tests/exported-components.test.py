@@ -156,16 +156,121 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
         'kind': 'provider',
         'source': 'system/assistant/src/org/agentos/assistant/AppPermissionProvider.java',
     },
-    # No generic resolver or mutations: fixed image scope, trusted UID/signature
-    # enforcement before identity clearing, bounded snapshots and read-only fds.
+    # Fixed image reads and bounded media operations: trusted caller enforcement
+    # before parsing/identity clearing, with unchanged read-only image snapshots.
     ('system/assistant/AndroidManifest.xml', 'provider', '.PhotoLibraryProvider'): {
         'kind': 'provider',
         'source': 'system/assistant/src/org/agentos/assistant/PhotoLibraryProvider.java',
+        'authorities': 'org.agentos.assistant.photos',
+        'guards': (
+            'public Bundle call(String method, String arg, Bundle extras) { enforceCaller(); JSONObject answer;',
+            'JSONObject input = NativeAppAccess.parseRequest(arg, 32_000); long identity = Binder.clearCallingIdentity();',
+            'finally { Binder.restoreCallingIdentity(identity); }',
+            'public Cursor query(Uri uri, String[] projection, String selection, String[] args, String order) { enforceCaller();',
+            'public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException { enforceCaller();',
+        ),
     },
     # Device-account data and operations require trusted system/shell or platform-signed callers.
     ('system/assistant/AndroidManifest.xml', 'provider', '.CalendarProvider'): {
         'kind': 'provider',
         'source': 'system/assistant/src/org/agentos/assistant/CalendarProvider.java',
+    },
+    # Shared call-log data stays trusted-only, before parsing or Binder identity changes.
+    ('system/assistant/AndroidManifest.xml', 'provider', '.CallsProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/CallsProvider.java',
+        'authorities': 'org.agentos.assistant.calls',
+        'guards': (
+            'enforceCaller(); JSONObject answer;',
+            'private void enforceCaller() { NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "CALLS_PERMISSION_DENIED"); }',
+            'getType(Uri u) { enforceCaller();',
+            'query(Uri u, String[] p, String s, String[] a, String sort) { enforceCaller();',
+            'insert(Uri u, ContentValues v) { enforceCaller();',
+            'update(Uri u, ContentValues v, String s, String[] a) { enforceCaller();',
+            'delete(Uri u, String s, String[] a) { enforceCaller();',
+            'JSONObject input = NativeAppAccess.parseRequest(arg, 32_000); long identity = Binder.clearCallingIdentity();',
+            'finally { Binder.restoreCallingIdentity(identity); }',
+        ),
+    },
+    # Shared contacts data stays trusted-only, before parsing or Binder identity changes.
+    ('system/assistant/AndroidManifest.xml', 'provider', '.ContactsProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/ContactsProvider.java',
+        'authorities': 'org.agentos.assistant.contacts',
+        'guards': (
+            'enforceCaller(); JSONObject answer;',
+            'private void enforceCaller() { NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "CONTACTS_PERMISSION_DENIED"); }',
+            'getType(Uri u) { enforceCaller();',
+            'query(Uri u, String[] p, String s, String[] a, String sort) { enforceCaller();',
+            'insert(Uri u, ContentValues v) { enforceCaller();',
+            'update(Uri u, ContentValues v, String s, String[] a) { enforceCaller();',
+            'delete(Uri u, String s, String[] a) { enforceCaller();',
+            'JSONObject input = NativeAppAccess.parseRequest(arg, 32_000); long identity = Binder.clearCallingIdentity();',
+            'finally { Binder.restoreCallingIdentity(identity); }',
+        ),
+    },
+    # DeskClock alarms and timers stay trusted-only, before parsing or Binder identity changes.
+    ('system/assistant/AndroidManifest.xml', 'provider', '.ClockProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/ClockProvider.java',
+        'authorities': 'org.agentos.assistant.clock',
+        'guards': (
+            'enforceCaller(); JSONObject answer;',
+            'private void enforceCaller() { NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "CLOCK_PERMISSION_DENIED"); }',
+            'getType(Uri u) { enforceCaller();',
+            'query(Uri u, String[] p, String s, String[] a, String sort) { enforceCaller();',
+            'insert(Uri u, ContentValues v) { enforceCaller();',
+            'update(Uri u, ContentValues v, String s, String[] a) { enforceCaller();',
+            'delete(Uri u, String s, String[] a) { enforceCaller();',
+            'JSONObject input = NativeAppAccess.parseRequest(arg, 32_000); long identity = Binder.clearCallingIdentity();',
+            'finally { Binder.restoreCallingIdentity(identity); }',
+        ),
+    },
+    # Native device settings authorize every entry before parsing or clearing identity.
+    ('system/assistant/AndroidManifest.xml', 'provider', '.DeviceSettingsProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/DeviceSettingsProvider.java',
+        'authorities': 'org.agentos.assistant.device-settings',
+        'guards': (
+            'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "SETTINGS_PERMISSION_DENIED");',
+            'public Bundle call(String method, String arg, Bundle extras) { enforceCaller(); JSONObject answer;',
+            'JSONObject input = NativeAppAccess.parseRequest(arg, 32_000); long identity = Binder.clearCallingIdentity();',
+            'finally { Binder.restoreCallingIdentity(identity); }',
+            'enforceCaller(); throw new UnsupportedOperationException("Use call");',
+        ),
+    },
+    # Shared files authorize before parsing/identity changes and export only private snapshots.
+    ('system/assistant/AndroidManifest.xml', 'provider', '.FilesProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/FilesProvider.java',
+        'authorities': 'org.agentos.assistant.files',
+        'guards': (
+            'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "FILES_PERMISSION_DENIED");',
+            'public Bundle call(String method, String arg, Bundle extras) { enforceCaller(); JSONObject answer;',
+            'JSONObject input = NativeAppAccess.parseRequest(arg, 32_000); long identity = Binder.clearCallingIdentity();',
+            'finally { Binder.restoreCallingIdentity(identity); }',
+            'public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException { enforceCaller();',
+            'if (!"r".equals(mode)) throw new FileNotFoundException("FILES_READ_ONLY");',
+            'if (!candidate.delete()) throw new FileNotFoundException("FILE_STAGE_UNAVAILABLE");',
+        ),
+    },
+    # SMS bodies are OTP-redacted, trusted callers are checked before parsing/identity changes;
+    # send additionally consumes an in-process, single-use UI voucher bound to recipient and body.
+    ('system/assistant/AndroidManifest.xml', 'provider', '.SmsProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/SmsProvider.java',
+        'authorities': 'org.agentos.assistant.sms',
+        'guards': (
+            'enforceCaller(); JSONObject answer;',
+            'private void enforceCaller() { NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "SMS_PERMISSION_DENIED"); }',
+            'getType(Uri u) { enforceCaller();',
+            'query(Uri u, String[] p, String s, String[] a, String sort) { enforceCaller();',
+            'insert(Uri u, ContentValues v) { enforceCaller();',
+            'update(Uri u, ContentValues v, String s, String[] a) { enforceCaller();',
+            'delete(Uri u, String s, String[] a) { enforceCaller();',
+            'JSONObject input = NativeAppAccess.parseRequest(arg, 32_000); long identity = Binder.clearCallingIdentity();',
+            'finally { Binder.restoreCallingIdentity(identity); }',
+        ),
     },
     # Media delivery enforces taku.control by Binder UID. The native submit/cancel
     # aliases additionally require root, system, or shell before accepting an internal thread/ID.
@@ -229,6 +334,10 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
     ('system/memory/AndroidManifest.xml', 'provider', '.MemoryOpenAccessProvider'): {
         'kind': 'provider',
         'source': 'system/memory/src/org/agentos/memory/MemoryOpenAccessProvider.java',
+    },
+    ('system/memory/AndroidManifest.xml', 'provider', 'org.agentos.notebook.NotebookProvider'): {
+        'kind': 'provider',
+        'source': 'system/notebook/src/org/agentos/notebook/NotebookProvider.java',
     },
     ('system/notebook/AndroidManifest.xml', 'provider', '.NotebookProvider'): {
         'kind': 'provider',
@@ -393,11 +502,15 @@ def copy_audited_tree(target_root: pathlib.Path):
 
 class ExportedComponentSecurityTests(unittest.TestCase):
     def test_repo_permissionless_exports_match_audited_registry_and_invariants(self):
-        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 38)
+        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 45)
         validate_exported_components(ROOT)
 
     def test_rejects_weakened_provider_permissions(self):
         for provider, before, after in (
+            ('DeviceSettingsProvider', 'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "SETTINGS_PERMISSION_DENIED");', 'Binder.getCallingUid();'),
+            ('DeviceSettingsProvider', 'finally { Binder.restoreCallingIdentity(identity); }', 'finally {}'),
+            ('ClockProvider', 'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "CLOCK_PERMISSION_DENIED");', 'Binder.getCallingUid();'),
+            ('ClockProvider', 'finally { Binder.restoreCallingIdentity(identity); }', 'finally {}'),
             ('PreviewProvider', '&& "receipt".equals(method)', ''),
             ('PreviewProvider', 'upload.uid != uid ||', ''),
             ('PreviewProvider', '!= PackageManager.SIGNATURE_MATCH', '== PackageManager.SIGNATURE_MATCH'),

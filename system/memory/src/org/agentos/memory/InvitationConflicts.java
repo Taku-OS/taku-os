@@ -13,6 +13,8 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import org.json.JSONArray;
@@ -69,6 +71,7 @@ final class InvitationConflicts {
     // The Assistant gives the bus RPC 10 seconds. Bound the entire reservation,
     // including queue time, independently of the later model-input lease.
     private static final long RECEIPT_TTL=12_000;
+    private static final long COMPARISON_GRACE_MS=2_000;
     private static final long INPUT_TTL=120_000;
     private static final int RECENT_VERSIONS=32;
     private static final int MAX_ACTIVE=32;
@@ -95,6 +98,7 @@ final class InvitationConflicts {
         String version,zone,token,input,state="pending",model;
         final HashSet<String> contentKeys = new HashSet<>();
         Invitation invitation;
+        Ticket owner;
         // A local comparison works even when the bus has no subscribers or dedupe log.
         // Keep only normalized versions for this notification's lifetime, never bodies.
         final LinkedHashSet<String> recent=new LinkedHashSet<>();
@@ -109,6 +113,7 @@ final class InvitationConflicts {
         }
     }
     enum Route { MESSAGE, STALE }
+    enum Delivery { UNCLAIMED, CARD, MESSAGE }
 
     private record PlanRef(String id,int revision) {}
 
@@ -118,7 +123,7 @@ final class InvitationConflicts {
     final class Ticket implements Runnable {
         // The receipt identifies one notification version. Only the corresponding capture
         // waits for this outcome. Other apps and unrelated messages are never serialized.
-        final java.util.concurrent.CompletableFuture<Route> outcome=new java.util.concurrent.CompletableFuture<>();
+        final CompletableFuture<Route> outcome=new CompletableFuture<>();
         final String key,zone,pkg;
         final long observedAt,deadline;
         final boolean comparison;
@@ -127,6 +132,13 @@ final class InvitationConflicts {
         // different version advances the revision, even without a bus subscriber.
         final String occurrenceId;
         private long sourceRevision;
+        private final long cardGeneration;
+        private Delivery delivery=Delivery.UNCLAIMED;
+        // This choice belongs to the admitted version, which can outlive its
+        // comparison entry when no plans are available or a slot is reclaimed.
+        private boolean ignored;
+        private String cardId(){return ConflictCards.cardId(occurrenceId,sourceRevision);}
+        private CompletableFuture<Void> waitingForComparison;
         private String notificationEvent, reminderEvent;
         private Proactive.Capture reminder;
         private long receiptMs;
@@ -134,7 +146,7 @@ final class InvitationConflicts {
         private java.util.Set<PlanRef> evidence=java.util.Set.of();
         private String version;
         private long lastPost;
-        Ticket(String key,String pkg,long observedAt,boolean comparison,Ticket displaced){
+        Ticket(String key,String pkg,long observedAt,boolean comparison,boolean home,Ticket displaced){
             capture=displaced==null?new CaptureLink():displaced.capture;
             Ticket owner=reminders.get(key);
             Ticket previous=owner!=null?owner:displaced;
@@ -142,6 +154,8 @@ final class InvitationConflicts {
             this.key=key;
             this.pkg=pkg;
             this.comparison=comparison;
+            cardGeneration=comparison && home && store.conflictCards.enabled()
+                    ?store.prefs.getLong("invitationCardGeneration",0):-1;
             this.observedAt=lastPost=observedAt;
             zone=ZoneId.systemDefault().getId();
             deadline=elapsed.getAsLong()+RECEIPT_TTL;
@@ -176,14 +190,68 @@ final class InvitationConflicts {
         void cancel(){
             outcome.complete(Route.STALE);
         }
+        // One owner per admitted version. Changing presentation settings cannot
+        // transfer an in-flight post or revive a previously revoked card.
+        private boolean cardsAllowed(){
+            return cardGeneration>=0 && store.conflictCards.enabled()
+                    && cardGeneration==store.prefs.getLong("invitationCardGeneration",0);
+        }
+
+        private boolean claimCard(){
+            if(!cardsAllowed() || ignored || delivery==Delivery.MESSAGE)return false;
+            delivery=Delivery.CARD;
+            return true;
+        }
+
         boolean mayRemind(){
+            synchronized(store){
+                synchronized(InvitationConflicts.this){
+                    if(reminders.get(key)!=this || !access() || (comparison && !pkg.equals(source())))return false;
+                    if(delivery==Delivery.CARD)return false;
+                    Entry e=active.get(key);
+                    if(delivery==Delivery.UNCLAIMED && cardsAllowed() && e!=null && e.owner==this && e.invitation!=null){
+                        long now=store.now();
+                        if(!evaluate(e.invitation,ScheduleMemory.active(store,now),now).isEmpty())claimCard();
+                    }
+                    return delivery!=Delivery.CARD;
+                }
+            }
+        }
+
+        // Called under the store lock immediately before saveNudge. A receipt
+        // and the publication claim must be serialized, including same-version
+        // reposts that arrive after the last model check.
+        boolean claimMessage(Runnable resume){
             synchronized(InvitationConflicts.this){
-                return reminders.get(key)==this && access() && (!comparison || pkg.equals(source()));
+                if(delivery!=Delivery.UNCLAIMED || !mayRemind())return false;
+                var receipt=pendingReceipt();
+                if(receipt!=null){
+                    receipt.thenRunAsync(resume,Proactive.io);
+                    return false;
+                }
+                if(reminders.get(key)!=this)return false;
+                Entry e=active.get(key);
+                if(cardsAllowed() && e!=null && e.owner==this && e.token!=null){
+                    // This window starts only after an ordinary suggestion is
+                    // ready. It never releases a pending receipt or blocks a worker.
+                    if(waitingForComparison==null){
+                        var window=new CompletableFuture<Void>();
+                        waitingForComparison=window;
+                        CompletableFuture.delayedExecutor(COMPARISON_GRACE_MS,TimeUnit.MILLISECONDS)
+                                .execute(()->window.complete(null));
+                    }
+                    if(!waitingForComparison.isDone()){
+                        waitingForComparison.thenRunAsync(resume,Proactive.io);
+                        return false;
+                    }
+                }
+                delivery=Delivery.MESSAGE;
+                return true;
             }
         }
         // A replacement is provisional until its own receipt is resolved. The
         // original owner can wait without holding either lock or starting over.
-        java.util.concurrent.CompletableFuture<Route> pendingReceipt(){
+        CompletableFuture<Route> pendingReceipt(){
             synchronized(InvitationConflicts.this){
                 expireReceipts();
                 Ticket next=reservations.get(key);
@@ -214,6 +282,27 @@ final class InvitationConflicts {
                 && !MemoryStore.NEVER_OBSERVED.contains(pkg);
     }
     String source(){return store.prefs.getString(SOURCE,"");}
+    // The store and input monitors cover the entire projection and each action.
+    JSONArray cardIds(){
+        JSONArray ids=new JSONArray();
+        for(Ticket owner:reminders.values())
+            if(owner.delivery==Delivery.CARD && owner.cardsAllowed())ids.put(owner.cardId());
+        return ids;
+    }
+
+    String visibleCard(Invitation invite){
+        for(Entry e:active.values()){
+            if(e.invitation==invite && e.owner!=null && e.owner==reminders.get(e.key)
+                    && e.owner.claimCard())return e.owner.cardId();
+        }
+        return null;
+    }
+
+    void ignore(String id){
+        for(Ticket owner:reminders.values())
+            if(owner.delivery==Delivery.CARD && owner.cardId().equals(id))owner.ignored=true;
+    }
+
     boolean access(){return listenerGranted.getAsBoolean();}
     synchronized void select(String pkg) throws Exception {
         if (!pkg.isEmpty()) {
@@ -293,7 +382,11 @@ final class InvitationConflicts {
 
     // Non-comparison posts use the stored row ID as their version. No text or
     // notification metadata is sent for comparison on that path.
-    synchronized Ticket posted(String key,String pkg,long at,boolean comparison) {
+    Ticket posted(String key,String pkg,long at,boolean comparison) {
+        return posted(key,pkg,at,comparison,true);
+    }
+
+    synchronized Ticket posted(String key,String pkg,long at,boolean comparison,boolean home) {
         if(key==null || key.isBlank() || at<=0)return null;
         if(comparison && (!supported(pkg) || !source().equals(pkg)))return null;
         expireReceipts();
@@ -305,11 +398,12 @@ final class InvitationConflicts {
         if((waiting!=null && at<waiting.observedAt) || (e!=null && at<e.lastPost)
                 || (owner!=null && at<owner.lastPost))return null;
         if(waiting!=null)release(key);
-        Ticket ticket=new Ticket(key,pkg,at,comparison,waiting);
+        Ticket ticket=new Ticket(key,pkg,at,comparison,home,waiting);
         reservations.put(key,ticket);
         if(waiting!=null)waiting.cancel();
         if(comparison || owner!=null && owner.comparison)store.decisions.shadowChanged(true);
-        if(!comparison && active.remove(key)!=null)store.decisions.signal();
+        if(!comparison)active.remove(key);
+        if(e!=null && (!comparison || e.invitation!=null))store.decisions.signal();
         timer.postDelayed(ticket,RECEIPT_TTL);
         return ticket;
     }
@@ -429,6 +523,7 @@ final class InvitationConflicts {
                     // cancelled reservation without shifting relative dates or the revision.
                     if(!"superseded".equals(e.state))return;
                 } else {
+                    e.owner=reminders.get(ticket.key);
                     e.remember(version);
                     e.revision++;
                     e.invitation=null;
@@ -469,6 +564,7 @@ final class InvitationConflicts {
     private void finish(Entry e,String state){
         if(e.token!=null)e.finishedAt=elapsed.getAsLong();
         e.input=null; e.token=null; e.state=state;
+        if(e.owner!=null && e.owner.waitingForComparison!=null)e.owner.waitingForComparison.complete(null);
     }
     private Entry pending(String token){
         if(token.isEmpty())return null;
