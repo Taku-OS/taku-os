@@ -37,6 +37,7 @@ final class TakuConfirmUi {
     private ViewGroup mOwner;
     private ViewGroup.LayoutParams mOriginalLayout;
     private int mIndex;
+    private Runnable mRestoreBox;
     private TakuPinPad mPad;
     private Runnable mNext;
     private boolean mAddedImeFlag;
@@ -109,6 +110,7 @@ final class TakuConfirmUi {
         mAddedImeFlag = !alpha
                 && (mHost.getWindow().getAttributes().flags & FLAG_ALT_FOCUSABLE_IM) == 0;
         if (mAddedImeFlag) mHost.getWindow().addFlags(FLAG_ALT_FOCUSABLE_IM);
+        mRestoreBox = TakuPasswordUi.suspendBox(entry);
         mOwner.removeView(entry);
         entry.setFilterTouchesWhenObscured(true);
         if (alpha) {
@@ -179,6 +181,7 @@ final class TakuConfirmUi {
             if (mPad != null) mPad.stopMotion();
             ((ViewGroup) mEntry.getParent()).removeView(mEntry);
             mOwner.addView(mEntry, mIndex, mOriginalLayout);
+            mRestoreBox.run();
             if (mAddedImeFlag) mHost.getWindow().clearFlags(FLAG_ALT_FOCUSABLE_IM);
         }
         mUi.detach();

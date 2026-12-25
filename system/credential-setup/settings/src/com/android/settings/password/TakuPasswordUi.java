@@ -12,6 +12,7 @@ import android.text.method.PasswordTransformationMethod;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -19,6 +20,7 @@ import android.widget.TextView;
 
 import com.android.settings.R;
 import com.android.settings.biometrics.fingerprint.TakuLayerColors;
+import com.google.android.material.textfield.TextInputLayout;
 
 /**
  * Presentation only. The editor, both credentials, policy, validation and persistence stay in
@@ -31,6 +33,7 @@ final class TakuPasswordUi {
     private final ViewGroup mOwner;
     private final ViewGroup.LayoutParams mOriginalLayout;
     private final int mIndex;
+    private final Runnable mRestoreBox;
     private final Runnable mNext;
     private final Runnable mRestart;
     private final TakuPinPad mPad;
@@ -68,6 +71,7 @@ final class TakuPasswordUi {
         mAddedImeFlag = !alpha
                 && (host.getWindow().getAttributes().flags & FLAG_ALT_FOCUSABLE_IM) == 0;
         if (mAddedImeFlag) host.getWindow().addFlags(FLAG_ALT_FOCUSABLE_IM);
+        mRestoreBox = suspendBox(entry);
         mOwner.removeView(entry);
         entry.setFilterTouchesWhenObscured(true);
 
@@ -79,6 +83,19 @@ final class TakuPasswordUi {
             mPad = new TakuPinPad(ui, entry, mRules, host.getText(R.string.taku_password_pin_field));
             ui.body.addView(mPad, MATCH_PARENT, MATCH_PARENT);
         }
+    }
+
+    // Material keeps its EditText reference even after reparenting. Its focus and text
+    // callbacks can put the outlined box back on both the PIN dots and the password row.
+    static Runnable suspendBox(EditText entry) {
+        for (ViewParent parent = entry.getParent(); parent != null; parent = parent.getParent()) {
+            if (parent instanceof TextInputLayout box && box.getEditText() == entry) {
+                int mode = box.getBoxBackgroundMode();
+                box.setBoxBackgroundMode(TextInputLayout.BOX_BACKGROUND_NONE);
+                return () -> box.setBoxBackgroundMode(mode);
+            }
+        }
+        return () -> {};
     }
 
     /** Policy and mismatch text, announced politely when Settings changes it. */
@@ -248,6 +265,7 @@ final class TakuPasswordUi {
         pause();
         ((ViewGroup) mEntry.getParent()).removeView(mEntry);
         mOwner.addView(mEntry, mIndex, mOriginalLayout);
+        mRestoreBox.run();
         mUi.detach();
         if (mAddedImeFlag) mHost.getWindow().clearFlags(FLAG_ALT_FOCUSABLE_IM);
     }

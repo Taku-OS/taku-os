@@ -122,6 +122,19 @@ class CredentialSetupTest(unittest.TestCase):
         self.assertIn('emptyPassword || messages == null ? "" : TextUtils.join', ui)
         self.assertIn('wrong && !pin ? mHost.getText(R.string.taku_password_password_mismatch)', ui)
 
+    def test_material_box_is_suspended_while_setup_owns_the_editor(self):
+        password = (JAVA / 'TakuPasswordUi.java').read_text()
+        confirm = (JAVA / 'TakuConfirmUi.java').read_text()
+        # TextInputLayout can restore its outline on focus / typing even after setBackground(null).
+        helper = password.split('static Runnable suspendBox(EditText entry)')[1].split('\n    }')[0]
+        self.assertIn('box.getEditText() == entry', helper)
+        self.assertIn('box.getBoxBackgroundMode()', helper)
+        self.assertIn('box.setBoxBackgroundMode(TextInputLayout.BOX_BACKGROUND_NONE)', helper)
+        self.assertIn('return () -> box.setBoxBackgroundMode(mode)', helper)
+        for source in (password, confirm):
+            self.assertLess(source.index('suspendBox(entry)'), source.index('mOwner.removeView(entry)'))
+            self.assertLess(source.index('mOwner.addView(mEntry,'), source.index('mRestoreBox.run()'))
+
     def test_setup_pin_dots_keep_focus_and_policy_errors(self):
         ui = (JAVA / 'TakuPasswordUi.java').read_text()
         pad = (JAVA / 'TakuPinPad.java').read_text()
