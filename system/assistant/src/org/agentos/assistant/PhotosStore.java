@@ -61,6 +61,48 @@ final class PhotosStore {
                 .put("limit", limit).put("offset", offset), true);
     }
 
+    /** Stateful timeline stream over MediaStore additions so multi-page scans stay linear. */
+    static Additions additions(ContentResolver resolver, long from, long to) {
+        return new Additions(resolver, from, to);
+    }
+
+    static final class Additions {
+        private final List<MediaRun> runs;
+        private int emitted;
+
+        private Additions(ContentResolver resolver, long from, long to) {
+            PhotosLogic.Window window = PhotosLogic.timeWindow(null, from, to, ZoneId.systemDefault(), System.currentTimeMillis());
+            PhotosLogic.Filter filter = new PhotosLogic.Filter("all", null, "", window, false, false);
+            runs = List.of(
+                    new MediaRun(resolver, "image", filter, DateColumn.ADDED, BATCH),
+                    new MediaRun(resolver, "video", filter, DateColumn.ADDED, BATCH));
+        }
+
+        JSONObject page(int limit, int offset) throws Exception {
+            checkCancelled();
+            if (limit < 1 || offset != emitted) throw new IllegalStateException("INVALID_PAGE");
+            JSONArray items = new JSONArray();
+            while (items.length() < limit) {
+                checkCancelled();
+                MediaRun newest = null;
+                for (MediaRun run : runs) {
+                    if (run.head() != null && (newest == null || PhotosLogic.ADDED_FIRST.compare(run.head(), newest.head()) < 0))
+                        newest = run;
+                }
+                if (newest == null) break;
+                items.put(item(newest.pop()));
+            }
+            emitted += items.length();
+            boolean more = false;
+            if (items.length() == limit) {
+                for (MediaRun run : runs) {
+                    if (run.head() != null) { more = true; break; }
+                }
+            }
+            return new JSONObject().put("items", items).put("nextOffset", more ? emitted : JSONObject.NULL);
+        }
+    }
+
     private static JSONObject list(ContentResolver resolver, JSONObject input, boolean additions) throws Exception {
         String type = PhotosLogic.mediaType(text(input, "mediaType", "all", 32, "INVALID_MEDIA_TYPE"));
         int limit = NativeAppAccess.parseLimit(input, 20, 50), offset = NativeAppAccess.parseOffset(input);

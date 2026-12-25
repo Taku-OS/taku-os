@@ -184,6 +184,15 @@ public final class PhotosStoreTest {
                 && page.getJSONArray("items").getJSONObject(1).getLong("mediaId") == 9, "Merge by added time and ID");
         check(PhotosStore.additions(timeline, 100_001, 102_000, 2, 0).getInt("total") == 0,
                 "Half-open addition window at sub-second bounds");
+        PhotosStore.Additions stream = PhotosStore.additions(timeline, 99_001, 102_001);
+        JSONObject firstStream = stream.page(2, 0);
+        check(firstStream.getInt("nextOffset") == 2 && firstStream.getJSONArray("items").getJSONObject(0).getLong("mediaId") == 7
+                && firstStream.getJSONArray("items").getJSONObject(1).getLong("mediaId") == 9, "Stateful additions first page");
+        int queriesAfterFirst = timeline.queries.size();
+        JSONObject secondStream = stream.page(2, 2);
+        check(secondStream.isNull("nextOffset") && secondStream.getJSONArray("items").length() == 1
+                && secondStream.getJSONArray("items").getJSONObject(0).getLong("mediaId") == 8
+                && timeline.queries.size() == queriesAfterFirst, "Stateful additions reuses buffered runs without re-reading");
         check(call(timeline, "media/list", new JSONObject().put("from", 100_001).put("to", 102_001))
                 .getInt("total") == 0, "Default media search keeps capture-time semantics");
         Resolver resolver = new Resolver();
