@@ -78,18 +78,22 @@ diff --git a/src/com/android/settings/password/ChooseLockPassword.java b/src/com
                  // Update the fulfillment of requirements.
                  mPasswordRequirementAdapter.setRequirements(messages, mIsErrorTooShort);
                  // set the visibility of pin_auto_confirm option accordingly
-@@ -1108,6 +1139,10 @@
+@@ -1108,6 +1139,14 @@
              setNextText(mUiStage.buttonText);
              mPasswordEntryInputDisabler.setInputEnabled(canInput);
              password.zeroize();
 +            if (mTakuPassword != null) {
++                // Only the standard PIN length hint is redundant with the four setup dots.
++                boolean pinLengthHint = !mIsAlphaMode && mUiStage == Stage.Introduction
++                        && mIsErrorTooShort && mValidationErrors.size() == 1
++                        && mValidationErrors.get(0).requirement == LockPatternUtils.MIN_LOCK_PASSWORD_SIZE;
 +                mTakuPassword.render(mUiStage != Stage.Introduction, mUiStage == Stage.ConfirmWrong,
-+                        canInput, mNextButton.isEnabled(), messages);
++                        canInput, mNextButton.isEnabled(), messages, pinLengthHint);
 +            }
          }
  
          protected int toVisibility(boolean visibleOrGone) {
-@@ -1172,6 +1207,7 @@
+@@ -1172,6 +1211,7 @@
              if (mUiStage == Stage.ConfirmWrong) {
                  mUiStage = Stage.NeedToConfirm;
              }
@@ -97,7 +101,7 @@ diff --git a/src/com/android/settings/password/ChooseLockPassword.java b/src/com
              // Schedule the UI update.
              mTextChangedHandler.notifyAfterTextChanged();
          }
-@@ -1194,6 +1230,7 @@
+@@ -1194,6 +1234,7 @@
                      getActivity().getWindow().getDecorView());
  
              mPasswordEntryInputDisabler.setInputEnabled(false);

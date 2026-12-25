@@ -93,6 +93,20 @@ class CredentialSetupTest(unittest.TestCase):
         _, patch, _ = runpy.run_path(str(ROOT / LAYER))['load_contract']()
         self.assertIn('else if (mTakuPassword == null || mIsAlphaMode)', patch.decode())
 
+    def test_setup_pin_dots_keep_focus_and_policy_errors(self):
+        ui = (JAVA / 'TakuPasswordUi.java').read_text()
+        pin = ui[ui.index('addPasswordRows();'):ui.index('ui.body.addView(mPad')]
+        self.assertIn('entry.setDefaultFocusHighlightEnabled(false)', pin)
+        self.assertIn('if (mPad != null) mEntry.requestFocus()', ui)
+        self.assertIn('mRules.setTextColor(pinLengthHint ? Color.TRANSPARENT : color)', ui)
+        self.assertIn(r'TextUtils.join("\n", messages)', ui)
+        _, patch, _ = runpy.run_path(str(ROOT / LAYER))['load_contract']()
+        hook = patch.decode().split('boolean pinLengthHint = ')[1].split(';')[0]
+        for guard in ('!mIsAlphaMode', 'mUiStage == Stage.Introduction', 'mIsErrorTooShort',
+                      'mValidationErrors.size() == 1',
+                      'mValidationErrors.get(0).requirement == LockPatternUtils.MIN_LOCK_PASSWORD_SIZE'):
+            self.assertIn(guard, hook)
+
     def test_layout_rule_holds_at_every_font_scale_and_window_height(self):
         # The column arithmetic is pure. Run it on the host for font scales up to 2.0, windows
         # from 480 dp, narrow widths and an open keyboard: nothing overlaps or shrinks, it scrolls.

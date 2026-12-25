@@ -6,6 +6,7 @@ import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 import static android.view.WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM;
 
 import android.app.Activity;
+import android.graphics.Color;
 import android.text.TextUtils;
 import android.text.method.PasswordTransformationMethod;
 import android.view.Gravity;
@@ -75,6 +76,8 @@ final class TakuPasswordUi {
             mPad = null;
             addPasswordRows();
         } else {
+            // The transparent editor still receives keys and accessibility focus over the dots.
+            entry.setDefaultFocusHighlightEnabled(false);
             mPad = new TakuPinPad(ui, entry, mRules, host.getText(R.string.taku_password_pin_field));
             ui.body.addView(mPad, MATCH_PARENT, MATCH_PARENT);
         }
@@ -140,7 +143,8 @@ final class TakuPasswordUi {
         mHost.getSystemService(InputMethodManager.class).showSoftInput(mEntry, 0);
     }
 
-    void render(boolean confirm, boolean wrong, boolean canInput, boolean enabled, String[] messages) {
+    void render(boolean confirm, boolean wrong, boolean canInput, boolean enabled, String[] messages,
+            boolean pinLengthHint) {
         boolean pin = mPad != null;
         mConfirm = confirm;
         mWrong = wrong;
@@ -176,7 +180,9 @@ final class TakuPasswordUi {
         mUi.back(confirm ? v -> {
             if (mActive && !mSaving) mRestart.run();
         } : null);
-        mRules.setTextColor(wrong ? TakuLayerColors.PASSWORD_ERROR : TakuLayerColors.LABEL_SECONDARY);
+        // Keep the hint available to TalkBack and reserve its space so the keypad stays put.
+        int color = wrong ? TakuLayerColors.PASSWORD_ERROR : TakuLayerColors.LABEL_SECONDARY;
+        mRules.setTextColor(pinLengthHint ? Color.TRANSPARENT : color);
         mRules.setTypeface(mHost.getResources().getFont(wrong ? R.font.taku_fp_medium
                 : R.font.taku_fp_regular));
         mRules.setText(wrong && !pin ? mHost.getText(R.string.taku_password_password_mismatch)

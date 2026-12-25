@@ -2,12 +2,12 @@
   "schema": "taku.credential-setup/1",
   "repository": "packages/apps/Settings",
   "revision": "3e01adbaf64049d4a67ee492739eed8257da0565",
-  "patchSha256": "16ab8f0ff5918953649fd3bc4ab84355616504e194a3554fb2ace6d2a783dcd5",
+  "patchSha256": "75f459a3bd5037c2a4662e57b5fcc431b06a4a65c8639d0e872cb7ec52f6bcb7",
   "files": [
     {
       "path": "src/com/android/settings/password/ChooseLockPassword.java",
       "beforeSha256": "e1cf390478e98f2cc26f3eb9e1c5662a095188a88afee368663d0b7ce5cd3ad6",
-      "afterSha256": "7e9a6c50f8f507bdfead435cc74248c8985716f0c9ac704e0b5bf2706c6dfb30"
+      "afterSha256": "8938f17548fed682566832dd4be3c7318beb6e38c52645711b8c8a7752a7ddbc"
     },
     {
       "path": "src/com/android/settings/password/ChooseLockPattern.java",
@@ -59,7 +59,7 @@
     "src/com/android/settings/password/TakuCredentialGate.java": "f8eaf1212cdf656c060eb62aa44831142cf85a95a078d8f0975a41be4da83b73",
     "src/com/android/settings/password/TakuCredentialLayout.java": "f10a83d35dc4556295cf3e7f06b4ab820f71027f8d47f206bd0f930b4f853eec",
     "src/com/android/settings/password/TakuCredentialUi.java": "2c81b6f4b679d76187170c2e4d69f1e24fd5613bcae38e1209307f0988bfc4e0",
-    "src/com/android/settings/password/TakuPasswordUi.java": "160574003706f9531c43dcf40414ea29ebd836ec18d6e4e5fb9ec9365f62cbb9",
+    "src/com/android/settings/password/TakuPasswordUi.java": "36090fdaab05abe9853878d8fb3a6a30fd45bc226d6ff92f4d701103512e4e0e",
     "src/com/android/settings/password/TakuPatternSizes.java": "406fbd190a2929114aa27d50658d9b0c1c48b8fc4a8c7dc8e2377efca775eb99",
     "src/com/android/settings/password/TakuPatternUi.java": "6cacdd9f1f54de86eb49b6e3cdc9af28b9dabd4ee61a3dc4c4f73ac32be9fe2d",
     "src/com/android/settings/password/TakuPinDialog.java": "d64701c4b2948325a02a8429e97a3a10673a9a504147d83cfa3207fcb0ad85ad",
