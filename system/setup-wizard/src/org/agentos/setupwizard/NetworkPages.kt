@@ -64,21 +64,38 @@ private data class Connections(
 private fun ConnectivityManager?.online(): Boolean = this != null &&
     getNetworkCapabilities(activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
 
-private fun WizardUi.continueOffline(cm: ConnectivityManager?) {
-    if (cm.online()) next()
-    else confirm(text(R.string.network_offline_title), text(R.string.network_offline_hint),
-        text(R.string.setup_continue), negative = text(R.string.setup_go_back)) { next() }
+// Seedvault borrows this page. Skip returns to the backup choices, Continue reopens
+// the picker. Neither path should replay the SIM and time steps.
+private fun WizardUi.leaveNetwork(returningToBackup: Boolean, skip: Boolean) {
+    if (returningToBackup) activity.move(forward = false, reopenBackup = !skip) else next()
 }
 
-private fun WizardUi.continueFromNetwork(cm: ConnectivityManager?, connected: Boolean, returningToBackup: Boolean) {
-    if (returningToBackup) {
-        // 06.3 → 03: back to the backup page, which reopens Seedvault. SIM and time aren't repeated.
-        action(text(R.string.network_return_backup)) {
-            activity.move(forward = false, reopenBackup = true)
+private fun WizardUi.continueFromNetwork(cm: ConnectivityManager?, returningToBackup: Boolean) {
+    fun proceed() = leaveNetwork(returningToBackup, skip = false)
+    if (cm.online()) proceed()
+    else confirm(text(R.string.network_offline_title), text(R.string.network_offline_hint),
+        text(R.string.setup_continue), negative = text(R.string.setup_go_back)) { proceed() }
+}
+
+/** Install once, outside the scroll view. Scan and connection updates only replace the body. */
+private fun WizardUi.networkFooter(cm: ConnectivityManager?, returningToBackup: Boolean) {
+    footer.orientation = LinearLayout.HORIZONTAL
+    footer.isBaselineAligned = false
+    fun button(skip: Boolean) = TakuButton(context).apply {
+        id = if (skip) R.id.setup_secondary else R.id.setup_primary
+        hierarchy = if (skip) TakuButtonHierarchy.TERTIARY else TakuButtonHierarchy.PRIMARY
+        size = TakuButtonSize.COMFORTABLE
+        text = this@networkFooter.text(if (skip) R.string.setup_skip else R.string.setup_continue)
+        if (skip) foreground = TakuShapes.fill(context, 0, TakuRadius.FULL, colors.separatorsDefault, 1f)
+        filterTouchesWhenObscured = true
+        setOnClickListener {
+            if (!active) return@setOnClickListener
+            if (skip) leaveNetwork(returningToBackup, skip = true)
+            else continueFromNetwork(cm, returningToBackup)
         }
-        return
     }
-    action(text(if (connected) R.string.setup_continue else R.string.setup_skip)) { continueOffline(cm) }
+    footer.addView(button(skip = true), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+    footer.addView(button(skip = false), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(8) })
 }
 
 private class WifiLink(val ip: Boolean, val network: Network?)
@@ -136,9 +153,9 @@ private fun sameNetwork(a: AccessPoint, b: AccessPoint?) =
 internal fun WizardUi.wifiPage(returningToBackup: Boolean) {
     val wifi = context.applicationContext.getSystemService(WifiManager::class.java)
     val cm = context.getSystemService(ConnectivityManager::class.java)
+    networkFooter(cm, returningToBackup)
     if (wifi == null || cm == null || !context.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI)) {
         header(text(R.string.network_wifi), text(R.string.network_unavailable))
-        continueFromNetwork(cm, cm.online(), returningToBackup)
         return
     }
     // Only cheap reads on the main thread. Scan results, connection info and saved networks can
@@ -221,7 +238,6 @@ internal fun WizardUi.wifiPage(returningToBackup: Boolean) {
         state = display
         pending = connecting
         body.removeAllViews()
-        footer.removeAllViews()
         checkmark = networkRows(wifi, cm, state, join, connecting, returningToBackup, ::changed, ::read)
         // A scan or validation update may replace the row midway through O06. Transfer the
         // current frame to the new glyph without restarting the animation or fading the label.
@@ -387,7 +403,13 @@ private fun WizardUi.networkRows(
         else -> note(text(R.string.network_changing))
     }
     if (pending != null) {
-        action(text(R.string.setup_cancel)) { join.cancel() }
+        body.addView(TakuButton(context).apply {
+            hierarchy = TakuButtonHierarchy.SECONDARY
+            size = TakuButtonSize.COMFORTABLE
+            text = this@networkRows.text(R.string.setup_cancel)
+            filterTouchesWhenObscured = true
+            setOnClickListener { if (active) join.cancel() }
+        }, MATCH_PARENT, WRAP_CONTENT)
     } else {
         val portal = state.portal
         if (portal != null && state.connected != null) {
@@ -396,11 +418,11 @@ private fun WizardUi.networkRows(
                 size = TakuButtonSize.COMFORTABLE
                 text = this@networkRows.text(R.string.network_sign_in)
                 setOnClickListener {
-                    if (active) signInToNetwork(portal, state.connected, { continueOffline(cm) }) { if (active) read() }
+                    if (active) signInToNetwork(portal, state.connected,
+                        { continueFromNetwork(cm, returningToBackup) }) { if (active) read() }
                 }
             }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(8) })
         }
-        continueFromNetwork(cm, connected, returningToBackup)
     }
     return checkmark
 }

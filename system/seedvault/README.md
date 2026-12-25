@@ -60,8 +60,8 @@ stays on the sources. **Wi-Fi** finishes Seedvault with this result:
 | `resultCode` | `101` (`Activity.RESULT_FIRST_USER + 100`, setupcompat's `RESULT_FIRST_SETUP_USER`) |
 | data extra | `org.agentos.setupwizard.extra.NEEDS_WIFI`, boolean, always `true` |
 
-The wizard then shows its own Wi-Fi page with **Return to backup**, which opens
-`RESTORE_BACKUP` again. Seedvault starts at the sources (06.1), or at the backup
+The wizard then shows its own Wi-Fi page. **Skip** returns to the setup backup page.
+**Continue** opens `RESTORE_BACKUP` again. Seedvault starts at the sources (06.1), or at the backup
 choice if a location was already saved. The wizard must treat `101` as neither
 success nor cancel. Seedvault never opens Android's Wi-Fi settings in setup.
 

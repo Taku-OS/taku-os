@@ -45,8 +45,10 @@ WPA3-Personal, WPA2/WPA3-Enterprise), credentials and the hidden-network flag.
 On entry and when Wi-Fi turns on, the wizard requests a fresh scan even if results are cached.
 While the picker has focus it requests another scan every 35 seconds and drops results older
 than 70 seconds. When disconnected it asks Android once to reconnect if any saved network allows
-auto-join. Android selects the network. An unfamiliar open network requires a tap. The footer
-offers Skip with offline confirmation until connected, then Continue.
+auto-join. Android selects the network. An unfamiliar open network requires a tap. The fixed
+footer always shows Skip and Continue side by side, including during a scan or join. Skip
+leaves immediately and keeps an existing connection. Continue checks internet access at tap
+time and asks for confirmation before continuing offline.
 
 A new network is saved like one added in Settings, so the phone reconnects after a reboot. A
 network that already has a saved profile of the same family (restored, or saved in Settings) is
@@ -59,7 +61,7 @@ or saved, and never a profile that existed before the attempt). A wrong password
 about a second from the network's own authentication status, instead of waiting for the 30 s
 timeout. The join belongs to the process, not the page: rotating or recreating the Activity while
 "Connecting…" (03.8: the header reads "Connecting…", "Joining <network>. This may take a moment."
-and Cancel is the primary action) keeps it. Leaving the page, Cancel or turning Wi-Fi off ends it. Every Wi-Fi service
+and Cancel appears below the network list) keeps it. Leaving the page, Cancel or turning Wi-Fi off ends it. Every Wi-Fi service
 call (scan results, connection info, saved networks, adding, updating, enabling, scanning,
 disconnecting) runs off the main thread; the list shows "Scanning…" until the first read returns.
 A failed Wi-Fi toggle, scan or disconnect, an unreadable saved-network list, and a missing
@@ -114,9 +116,9 @@ process ends after the handoff, which releases its status bar token. Failing to 
 setup HOME never blocks retiring Taku Setup's own HOME.
 
 When the backup source needs a network (Seedvault result `RESULT_FIRST_USER + 100` with
-`org.agentos.setupwizard.extra.NEEDS_WIFI`), the wizard opens its own 03 Wi-Fi page whose primary
-action is "Return to backup". The saved history keeps 06 as the origin even after a restart.
-The action reopens Seedvault, while Back returns to 06. Neither path discards the earlier time or Wi-Fi step.
+`org.agentos.setupwizard.extra.NEEDS_WIFI`), the wizard opens its own 03 Wi-Fi page.
+The saved history keeps 06 as the origin even after a restart. Continue reopens Seedvault.
+Skip and Back return to 06 without reopening the picker. Neither path repeats SIM or time setup.
 
 Back returns to the page the user actually came from (08D), not the previous page in order.
 The visited pages are kept in the per-user Secure setting `taku_setup_history` (page IDs, oldest

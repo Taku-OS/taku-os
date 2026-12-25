@@ -95,7 +95,7 @@ internal fun WizardUi.restorePage(reopenBackup: Boolean) {
             when (result) {
                 Activity.RESULT_OK -> next()
                 Activity.RESULT_CANCELED -> Unit
-                // 06.3: the chosen source needs Wi-Fi. Show 03 with "Return to backup".
+                // 06.3: the chosen source needs Wi-Fi. Continue on 03 reopens the picker.
                 SEEDVAULT_NEEDS_WIFI -> activity.show(Page.WIFI)
                 else -> message(text(R.string.security_restore_return))
             }
