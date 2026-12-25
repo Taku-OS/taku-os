@@ -82,6 +82,7 @@
   <provider android:name=".PhotoLibraryProvider" android:authorities="org.agentos.assistant.photos" android:exported="true" android:grantUriPermissions="false"/>
   <!-- First-party proactive event producers (platform-signed Taku APKs); the provider verifies the caller's signature in code. -->
   <provider android:name=".CalendarProvider" android:authorities="org.agentos.assistant.calendar" android:exported="true"/>
+  <provider android:name=".ActivityHistoryProvider" android:authorities="org.agentos.assistant.activity-history" android:exported="true" android:grantUriPermissions="false"/>
   <provider android:name=".CallsProvider" android:authorities="org.agentos.assistant.calls" android:exported="true" android:grantUriPermissions="false"/>
   <provider android:name=".MediaPlaybackProvider" android:authorities="org.agentos.assistant.media" android:exported="true" android:grantUriPermissions="false"/>
   <provider android:name=".CameraProvider" android:authorities="org.agentos.assistant.camera" android:exported="true" android:grantUriPermissions="false"/>

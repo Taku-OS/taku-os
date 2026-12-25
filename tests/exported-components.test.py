@@ -175,6 +175,28 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
         'kind': 'provider',
         'source': 'system/assistant/src/org/agentos/assistant/CalendarProvider.java',
     },
+    # History is scoped to a trusted caller and the active, unlocked profile, including when polling.
+    ('system/assistant/AndroidManifest.xml', 'provider', '.ActivityHistoryProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/ActivityHistoryProvider.java',
+        'authorities': 'org.agentos.assistant.activity-history',
+        'guards': (
+            'public Bundle call(String method, String arg, Bundle extras) { enforceCaller(); int uid = Binder.getCallingUid();',
+            'private void enforceCaller() { NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "ACTIVITY_PERMISSION_DENIED"); }',
+            'getType(Uri u) { enforceCaller();',
+            'query(Uri u, String[] p, String s, String[] a, String sort) { enforceCaller();',
+            'insert(Uri u, ContentValues v) { enforceCaller();',
+            'update(Uri u, ContentValues v, String s, String[] a) { enforceCaller();',
+            'delete(Uri u, String s, String[] a) { enforceCaller();',
+            'JSONObject input = NativeAppAccess.parseRequest(arg, 8192); long identity = Binder.clearCallingIdentity();',
+            'try { answer = NativeAppAccess.ok(dispatch(getContext(), uid, method, input)); } finally { Binder.restoreCallingIdentity(identity); }',
+            'checkProfile(context); long revision = AppBudgetAccess.read(context).revision(); if (revision < 0) throw new SecurityException("APP_NOT_ALLOWED");',
+            'checkProfile(context); JSONObject response = JOBS.call(uid, method, input, null, true, () -> execute(context, method, input));',
+            'if (!users.isUserForeground()) throw new SecurityException("USAGE_CURRENT_USER_ONLY");',
+            'if (!users.isUserUnlocked()) throw new SecurityException("USAGE_USER_LOCKED");',
+            'if (AppBudgetAccess.read(context).revision() != response.getLong("policyRevision")) throw new SecurityException("APP_NOT_ALLOWED"); checkProfile(context); return response.getJSONObject("data");',
+        ),
+    },
     # Shared call-log data stays trusted-only, before parsing or Binder identity changes.
     ('system/assistant/AndroidManifest.xml', 'provider', '.CallsProvider'): {
         'kind': 'provider',
@@ -569,7 +591,7 @@ def copy_audited_tree(target_root: pathlib.Path):
 
 class ExportedComponentSecurityTests(unittest.TestCase):
     def test_repo_permissionless_exports_match_audited_registry_and_invariants(self):
-        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 49)
+        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 50)
         validate_exported_components(ROOT)
 
     def test_rejects_weakened_provider_permissions(self):
@@ -608,6 +630,13 @@ class ExportedComponentSecurityTests(unittest.TestCase):
             ('CameraProvider', 'delete(Uri u, String s, String[] a) { enforceCaller();', 'delete(Uri u, String s, String[] a) {'),
             ('DeviceSettingsProvider', 'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "SETTINGS_PERMISSION_DENIED");', 'Binder.getCallingUid();'),
             ('DeviceSettingsProvider', 'finally { Binder.restoreCallingIdentity(identity); }', 'finally {}'),
+            ('ActivityHistoryProvider', 'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "ACTIVITY_PERMISSION_DENIED");', 'Binder.getCallingUid();'),
+            ('ActivityHistoryProvider', 'finally { Binder.restoreCallingIdentity(identity); }', 'finally {}'),
+            ('ActivityHistoryProvider', 'JOBS.call(uid, method, input,', 'JOBS.call(0, method, input,'),
+            ('ActivityHistoryProvider', 'if (!users.isUserForeground())', 'if (false)'),
+            ('ActivityHistoryProvider', 'if (!users.isUserUnlocked())', 'if (false)'),
+            ('ActivityHistoryProvider', 'AppBudgetAccess.read(context).revision() != response.getLong("policyRevision")', 'false'),
+            ('ActivityHistoryProvider', 'String sort) { enforceCaller();', 'String sort) {'),
             ('ClockProvider', 'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "CLOCK_PERMISSION_DENIED");', 'Binder.getCallingUid();'),
             ('ClockProvider', 'finally { Binder.restoreCallingIdentity(identity); }', 'finally {}'),
             ('PreviewProvider', '&& "receipt".equals(method)', ''),

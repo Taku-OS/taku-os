@@ -239,7 +239,7 @@ final class PhoneNativeTools {
     .put("packageName",string(120)).put("dailyLimitMinutes",new JSONObject().put("type","integer").put("minimum",1).put("maximum",1440))
     .put("warnAtPercent",new JSONObject().put("type","integer").put("minimum",1).put("maximum",99).put("description","Status threshold for evaluate only. Defaults to 80."))
     .put("expectedRevision",string(36)),"action","packageName"));
-  tools.put(tool("app_usage","Read current-user Android foreground activity for an installed package in [from,to), epoch ms, at most 31 days. Retention can undercount. Zero never proves no use. Includes virtual displays. For daily reminder progress use content_wellbeing with evaluate.",new JSONObject().put("packageName",string(120)).put("from",new JSONObject().put("type","integer")).put("to",new JSONObject().put("type","integer"))));
+  tools.put(ActivityHistoryBridge.usageDefinition());
   tools.put(tool("content_assess","Check quoted Instagram post labels for proposed product, place, restaurant, music and knowledge routes. Caller supplies types and evidence. No actions taken. See taku-instagram.",
     new JSONObject().put("action",new JSONObject().put("type","string").put("enum",new JSONArray().put("entities"))).put("input",new JSONObject().put("type","object")),"action","input"));
   tools.put(AudioBridge.definition());
@@ -569,7 +569,7 @@ final class PhoneNativeTools {
   }
   if(name.equals("apps"))return text(PhoneAppCatalog.query(args).toString());
   if(name.equals("content_wellbeing"))return text(PhoneContentWellbeing.execute(p,approved).toString());
-  if(name.equals("app_usage"))return text(AppUsageReader.read(args).toString());
+  if(name.equals("app_usage"))return text(ActivityHistoryBridge.usage(args).toString());
   if(name.equals("content_assess")){
    JSONObject input=args.getJSONObject("input");long now=System.currentTimeMillis();
    JSONObject result=switch(args.getString("action")){
