@@ -19,7 +19,7 @@
     "check:structure": "python3 scripts/check_structure.py && python3 -B scripts/check_soong_deps.py && python3 -B tests/soong-deps.test.py",
     "check:raw-interfaces": "python3 tests/raw-android-inventory.test.py",
     "verify": "python3 scripts/run-checks.py test check check:inventory check:raw-interfaces check:structure check:images check:emulator-runtime check:surfaces check:proactivity check:ota check:publication check:island check:design-system check:app-budget check:song",
-    "check:app-budget": "bash system/assistant/test-app-budget-approval-host.sh && bash system/assistant/test-content-wellbeing-host.sh",
+    "check:app-budget": "bash system/assistant/test-app-budget-approval-host.sh && bash system/assistant/test-content-wellbeing-host.sh && bash system/assistant/test-app-usage-sessions-host.sh && bash system/assistant/test-activity-bridge-host.sh",
     "check:surfaces": "bash system/surfaces/test.sh",
     "build:android": "bash scripts/build-android.sh",
     "build:surfaces": "bash system/surfaces/build.sh",

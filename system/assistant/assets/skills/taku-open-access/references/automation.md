@@ -44,7 +44,8 @@ it stops monitoring and removes its count. Neither editing nor re-adding a rule
 allows a second reminder that day. The app stays available. Do not schedule
 repeated checks or suspend the app.
 
-For historical usage, `taku_phone.app_usage` takes `packageName`, `from` and
+For the sequence and duration of app visits use [app sessions](activity-history.md#app-sessions).
+For single-app usage totals, `taku_phone.app_usage` takes `packageName`, `from` and
 `to` (epoch ms, start inclusive and end exclusive, up to 31 days). Android
 usage events include activities on other displays, including agent work.
 This can differ from reminder progress. Limited retention or missing events
