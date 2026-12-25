@@ -1204,65 +1204,11 @@ final class NativeBridge {
      try{visible.put("approvalDetails",CalendarBridge.approvalDetails(calendarArgs));}
      catch(IOException invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(invalid)));return;}
     }
-    if(callsArgs!=null) {
-     try{visible.put("approvalDetails",CallsBridge.approvalDetails(callsArgs));}
-     catch(IOException invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(invalid)));return;}
-    }
-    if(photosArgs!=null) {
-     try{visible.put("approvalDetails",PhotosBridge.approvalDetails(photosArgs));}
-     catch(Exception invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(invalid)));return;}
-    }
-    if(deviceSettingsArgs!=null) {
-     try{visible.put("approvalDetails",DeviceSettingsBridge.approvalDetails(deviceSettingsArgs));}
-     catch(Exception invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(invalid)));return;}
-    }
-    if(clockArgs!=null) {
-     try{visible.put("approvalDetails",ClockBridge.approvalDetails(clockArgs));}
-     catch(Exception invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(invalid)));return;}
-    }
-    if(filesArgs!=null) {
-     try{visible.put("approvalDetails",FilesBridge.approvalDetails(filesArgs));}
-     catch(Exception invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(invalid)));return;}
-    }
-    if(contactsApproval) {
-     try{visible.put("approvalDetails",ContactsBridge.approvalDetails(contactsArgs));}
-     catch(IOException invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(invalid)));return;}
-    }
-    if(recorderArgs!=null) {
-     try{
-      RecorderBridge.Approval approval=RecorderBridge.prepareApproval(visible.optJSONObject("arguments"));
-      visible.put("arguments",approval.arguments()).put("approvalDetails",approval.details());
-     }catch(Exception invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(invalid)));return;}
-    }
-    if(cameraArgs!=null) {
-     try{
-      CameraBridge.Approval approval=CameraBridge.prepareApproval(visible.optJSONObject("arguments"));
-      visible.put("arguments",approval.arguments()).put("approvalDetails",approval.details());
-     }catch(Exception invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(invalid)));return;}
-    }
-    if(mediaArgs!=null) {
-     try{
-      MediaBridge.Approval approval=MediaBridge.prepareApproval(visible.optJSONObject("arguments"));
-      visible.put("arguments",approval.arguments()).put("approvalDetails",approval.details());
-     }catch(Exception invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(invalid)));return;}
-    }
-    if(matchesTool(tool,"weather")) {
-     try{
-      WeatherBridge.Approval approval=WeatherBridge.prepareApproval(weatherArgs);
-      visible.put("arguments",approval.arguments()).put("approvalDetails",approval.details());
-     }catch(Exception invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(invalid)));return;}
-    }
-    if(notificationsApproval) {
-     try{
-      NotificationsBridge.Approval approval=NotificationsBridge.prepareApproval(notificationsArgs);
-      visible.put("arguments",approval.arguments()).put("approvalDetails",approval.details());
-     }catch(Exception invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(invalid)));return;}
-    }
-    if(smsApproval) {
-     try{
-      SmsBridge.Approval approval=SmsBridge.prepareApproval(smsArgs);
-      visible.put("arguments",approval.arguments()).put("approvalDetails",approval.details());
-     }catch(Exception invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(invalid)));return;}
+    if(callsArgs!=null||photosArgs!=null||deviceSettingsArgs!=null||clockArgs!=null
+            ||filesArgs!=null||contactsApproval||smsApproval
+            ||recorderArgs!=null||cameraArgs!=null||mediaArgs!=null||matchesTool(tool,"weather")||notificationsApproval){
+     prepareNativeApproval(server,event.get("id"),visible,mode);
+     return;
     }
     if(matchesTool(tool,"library_write")){
      try{visible.put("approvalDetails",OffDevicePolicy.approvalDetails(params.getJSONObject("arguments")));}
@@ -1295,6 +1241,66 @@ final class NativeBridge {
   }
   String key=UUID.randomUUID().toString();requests.put(key,new JSONObject().put("key",key).put("id",event.get("id")).put("method",method).put("params",params));
  } }
+ // Provider previews may run content commands for seconds. Never block the event loop or
+ // the global state lock on them. The card is published only if its original authority survives.
+ private static void prepareNativeApproval(ToolReply server,Object id,JSONObject visible,String mode){
+  String thread=visible.optString("threadId");
+  String owner=thread+"\n"+visible.optString("turnId");
+  long epoch=phoneWriteEpochs.getOrDefault(thread,0L);
+  brokerWorker(server,id,visible,"native-approval",NativeBridge::publicError,()->{},()->{
+   try {
+    String tool=visible.getString("tool");
+    JSONObject args=visible.optJSONObject("arguments");
+    if(matchesTool(tool,"calls"))visible.put("approvalDetails",CallsBridge.approvalDetails(args));
+    else if(matchesTool(tool,"photos"))visible.put("approvalDetails",PhotosBridge.approvalDetails(args));
+    else if(matchesTool(tool,"device_settings"))visible.put("approvalDetails",DeviceSettingsBridge.approvalDetails(args));
+    else if(matchesTool(tool,"clock"))visible.put("approvalDetails",ClockBridge.approvalDetails(args));
+    else if(matchesTool(tool,"files")){
+     var prepared=FilesBridge.prepareApproval(args);
+     visible.put("arguments",prepared.arguments()).put("approvalDetails",prepared.details());
+    }
+    else if(matchesTool(tool,"contacts")){
+     var prepared=ContactsBridge.prepareApproval(args);
+     visible.put("arguments",prepared.arguments()).put("approvalDetails",prepared.details());
+    }
+    else if(matchesTool(tool,"sms")){
+     var prepared=SmsBridge.prepareApproval(args);
+     visible.put("arguments",prepared.arguments()).put("approvalDetails",prepared.details());
+    }
+    else if(matchesTool(tool,"recorder")){
+     var prepared=RecorderBridge.prepareApproval(args);
+     visible.put("arguments",prepared.arguments()).put("approvalDetails",prepared.details());
+    }
+    else if(matchesTool(tool,"camera")){
+     var prepared=CameraBridge.prepareApproval(args);
+     visible.put("arguments",prepared.arguments()).put("approvalDetails",prepared.details());
+    }
+    else if(matchesTool(tool,"media")){
+     var prepared=MediaBridge.prepareApproval(args);
+     visible.put("arguments",prepared.arguments()).put("approvalDetails",prepared.details());
+    }
+    else if(matchesTool(tool,"weather")){
+     var prepared=WeatherBridge.prepareApproval(args);
+     visible.put("arguments",prepared.arguments()).put("approvalDetails",prepared.details());
+    }
+    else if(matchesTool(tool,"notifications")){
+     var prepared=NotificationsBridge.prepareApproval(args);
+     visible.put("arguments",prepared.arguments()).put("approvalDetails",prepared.details());
+    }
+    else throw new IOException("UNSUPPORTED_APPROVAL");
+   } catch(Exception error){
+    return PhoneNativeTools.rejected(visible,publicError(error));
+   }
+   try(CleanupWork.Held held=lock()){
+    if(Thread.currentThread().isInterrupted()||!phoneTurnActive(visible))return null;
+    if(epoch!=phoneWriteEpochs.getOrDefault(thread,0L)||!mode.equals(phonePermissions.getOrDefault(thread,"full"))
+        ||phonePolicyChanges.containsKey(owner)||hasPhoneQuestion(thread))
+     return PhoneNativeTools.rejected(visible,"Phone approval state changed. Request a new confirmation.");
+    queuePhoneCard(id,"phone/action/requestApproval",visible);
+    return null;
+   }
+  });
+ }
  private static boolean outboundDispatchAllowed(String thread,boolean approved){
   String mode=phonePermissions.get(thread);
   return "full".equals(mode)||"ask".equals(mode)&&approved;
