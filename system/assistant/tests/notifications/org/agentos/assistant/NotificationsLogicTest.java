@@ -6,6 +6,7 @@ import org.agentos.lab.SensitiveActionConfirmation;
 import org.json.JSONObject;
 
 public final class NotificationsLogicTest {
+    private static final String TEST_HANDLE = "n_" + "a".repeat(32);
     private static int checks;
     private static void check(boolean value, String message) { checks++; if (!value) throw new AssertionError(message); }
     private interface Work { void run() throws Exception; }
@@ -17,7 +18,7 @@ public final class NotificationsLogicTest {
         return new NotificationsLogic.Action(index, "Mark read", reply, "Write reply", ai, invocable, reply);
     }
     private static final class Fixture {
-        String key = "n_0123456789abcdef0123456789abcdef", packageName = "org.chat", appName = "Chat";
+        String key = TEST_HANDLE, packageName = "org.chat", appName = "Chat";
         String tag = "private-tag", channelId = "private-channel", groupKey = "private-group";
         long generation = 1, time = 100;
         boolean ongoing, summary, secret, clearable = true;

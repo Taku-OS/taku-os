@@ -7,6 +7,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 public final class NotificationsBridgeTest {
+    private static final String TEST_HANDLE = "n_" + "a".repeat(32);
     private static int checks;
     private static void check(boolean value, String message) { checks++; if (!value) throw new AssertionError(message); }
     private interface Work { void run() throws Exception; }
@@ -15,7 +16,7 @@ public final class NotificationsBridgeTest {
         catch (IOException expected) { check(code.equals(expected.getMessage()), expected.toString()); }
     }
     private static JSONObject write(String action) {
-        JSONObject args = new JSONObject().put("action", action).put("key", "n_0123456789abcdef0123456789abcdef");
+        JSONObject args = new JSONObject().put("action", action).put("key", TEST_HANDLE);
         if (!action.equals("dismiss")) args.put("actionIndex", 2);
         if (action.equals("reply")) args.put("text", "  Hello Alice\n😀  ");
         return args;
@@ -29,7 +30,7 @@ public final class NotificationsBridgeTest {
         return new JSONObject().put("key", "card-1").put("threadId", "t-1").put("turnId", "turn-1").put("voucher", "ui-voucher");
     }
     private static JSONObject resolved(String action) {
-        return new JSONObject().put("key", "n_0123456789abcdef0123456789abcdef").put("generation", 7)
+        return new JSONObject().put("key", TEST_HANDLE).put("generation", 7)
                 .put("packageName", "org.chat").put("appName", "Chat")
                 .put("title", "Lunch plan").put("otpRedacted", false).put("clearable", true)
                 .put("actionIndex", 2).put("actionTitle", action.equals("reply") ? "Send reply" : "Mark read")
@@ -73,11 +74,11 @@ public final class NotificationsBridgeTest {
             check(args.toString().equals(original) && approval.arguments().getLong("generation") == 7, "Preparation leaves original unchanged and pins generation");
             if (!action.equals("dismiss")) check(approval.arguments().getString("actionTitle").equals(resolved(action).getString("actionTitle")), "Action title frozen");
             args.put("action", "act").put("key", "evil").put("actionIndex", 99).put("text", "evil");
-            check(approval.arguments().getString("key").equals("n_0123456789abcdef0123456789abcdef"), "Handle frozen independently");
+            check(approval.arguments().getString("key").equals(TEST_HANDLE), "Handle frozen independently");
             fails("NOTIFICATIONS_CONFIRMATION_REQUIRED", () -> NotificationsBridge.control(approval.arguments()));
             NotificationsBridge.control(approval.arguments(), confirmation());
             JSONObject sent = new JSONObject(MemoryBridge.command[9]);
-            check(MemoryBridge.command[7].equals(action) && sent.getString("key").equals("n_0123456789abcdef0123456789abcdef")
+            check(MemoryBridge.command[7].equals(action) && sent.getString("key").equals(TEST_HANDLE)
                     && sent.getLong("generation") == 7 && sent.getJSONObject("confirmation").getString("voucher").equals("ui-voucher")
                     && !sent.toString().contains("evil"), "Only approved arguments with UI confirmation execute");
         }
@@ -86,7 +87,7 @@ public final class NotificationsBridgeTest {
         MemoryBridge.duringCall = () -> args.put("text", "changed during resolution").put("key", "changed");
         var frozen = NotificationsBridge.prepareApproval(args);
         check(frozen.arguments().getString("text").equals("  Hello Alice\n😀  ")
-                && frozen.arguments().getString("key").equals("n_0123456789abcdef0123456789abcdef"), "Snapshot taken before provider call");
+                && frozen.arguments().getString("key").equals(TEST_HANDLE), "Snapshot taken before provider call");
         response(resolved("dismiss").put("otpRedacted", true).put("title", "must never be shown"));
         var redacted = NotificationsBridge.prepareApproval(write("dismiss"));
         check(redacted.details().toString().contains("redacted") && !redacted.details().toString().contains("must never"), "Secret dismissal card has no content");
