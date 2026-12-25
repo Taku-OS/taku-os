@@ -3,13 +3,15 @@ package org.agentos.assistant
 import android.content.Context
 import android.content.SharedPreferences
 import java.io.IOException
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 
 internal object ComposerOptions {
     private val threadId = Regex("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
     private val monitor = ComposerPreferences::class.java
-    private val connectionLock = Any()
+    private val connectionLock = ReentrantLock()
     private val modelOptionKey = Regex("(?:composer\\.(?:${threadId.pattern})?\\.)?(?:model|effort|serviceTier)")
 
     private enum class Field(val key: String, val fallback: String? = null, val choices: Set<String>? = null) {
@@ -132,7 +134,7 @@ internal object ComposerOptions {
      */
     @JvmStatic
     @Throws(Exception::class)
-    fun prepareSubmission(context: Context): SubmissionOptions = synchronized(connectionLock) {
+    fun prepareSubmission(context: Context): SubmissionOptions = connectionLock.withLock {
         // Route, catalog and generation are one snapshot: a switch waits for it, and a send
         // prepared before a switch is refused by [SubmissionOptions.apply].
         if (connectionUncertain) readConnection(context)
@@ -255,21 +257,27 @@ internal object ComposerOptions {
      * marked uncertain before the RPC: every send prepared earlier, or applied meanwhile, is refused
      * ([SubmissionOptions.apply]). It stays uncertain unless the reply is committed: a lost reply may
      * still mean that the remote switch took effect, and the next preparation reads it again.
+     * Selecting Magpie has the Broker bind the assistant in the routing configuration, so a switch
+     * takes its turn with the changes made here. The Broker's catalog may still list a group that was
+     * deleted moments ago; that one is refused.
      */
     @JvmStatic
     @Throws(Exception::class)
-    fun switchConnection(context: Context, mode: String, model: String): JSONObject = synchronized(connectionLock) {
-        if (mode !in setOf("openai", "magpie") || (mode == "magpie") != model.isNotBlank() || model.length > 256)
-            invalid()
-        synchronized(monitor) {
-            connectionGeneration++
-            cachedCatalog = null
-            connectionUncertain = true
+    fun switchConnection(context: Context, mode: String, model: String): JSONObject = SceneRoutes.inTurn {
+        connectionLock.withLock {
+            if (mode !in setOf("openai", "magpie") || (mode == "magpie") != model.isNotBlank() || model.length > 256)
+                invalid()
+            if (groupDeleted(context, model)) throw IOException("GROUP_NOT_FOUND")
+            synchronized(monitor) {
+                connectionGeneration++
+                cachedCatalog = null
+                connectionUncertain = true
+            }
+            val selected = NativeClient.exchange(JSONObject().put("op", "modelConnection").put("action", "select")
+                .put("mode", mode).put("model", model))
+            commitConnection(context, selected, resetModel = true)
+            selected
         }
-        val selected = NativeClient.exchange(JSONObject().put("op", "modelConnection").put("action", "select")
-            .put("mode", mode).put("model", model))
-        commitConnection(context, selected, resetModel = true)
-        selected
     }
 
     /**
@@ -280,10 +288,22 @@ internal object ComposerOptions {
      */
     @JvmStatic
     @Throws(Exception::class)
-    fun readConnection(context: Context): JSONObject = synchronized(connectionLock) {
+    fun readConnection(context: Context): JSONObject = connectionLock.withLock {
         val state = NativeClient.exchange(JSONObject().put("op", "modelConnection").put("action", "read"))
         commitConnection(context, state, resetModel = false)
         withDefaultModel(context, state)
+    }
+
+    /**
+     * The connection's mode for a page that polls it: [readConnection]'s, or the last committed one
+     * (`unknown` before the first) while a switch or a send being prepared holds the connection.
+     */
+    @JvmStatic
+    @Throws(Exception::class)
+    fun connectionMode(context: Context): String {
+        if (!connectionLock.tryLock())
+            return context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE).getString("modelConnectionMode", null) ?: "unknown"
+        return try { readConnection(context).optString("mode", "unknown") } finally { connectionLock.unlock() }
     }
 
     /**
@@ -293,7 +313,7 @@ internal object ComposerOptions {
      */
     @JvmStatic
     @Throws(Exception::class)
-    fun setDefaultModel(context: Context, model: String?): JSONObject = synchronized(connectionLock) {
+    fun setDefaultModel(context: Context, model: String?): JSONObject = connectionLock.withLock {
         if (model != null && (model.isBlank() || model.length > 256)) invalid()
         val state = NativeClient.exchange(JSONObject().put("op", "modelConnection").put("action", "read"))
         commitConnection(context, state, resetModel = false)
@@ -352,7 +372,7 @@ internal object ComposerOptions {
         if (!editor.putString("modelConnectionMode", mode).commit()) throw IOException("COMPOSER_OPTIONS_WRITE_FAILED")
     }
 
-    private fun access(context: Context, thread: String?, options: JSONObject?): JSONObject = synchronized(connectionLock) {
+    private fun access(context: Context, thread: String?, options: JSONObject?): JSONObject = connectionLock.withLock {
         val patch = options?.let(::parsePatch)
         if (connectionUncertain) readConnection(context)
         val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)

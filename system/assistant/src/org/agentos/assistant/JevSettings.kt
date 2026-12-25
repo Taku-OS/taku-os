@@ -53,9 +53,10 @@ internal object JevSettings {
 
     /** Jev's settings now, after moving any pre-Magpie model choice over. */
     @JvmStatic
-    fun current(context: Context): Snapshot = exclusively {
-        migrateLegacyModel(context)
-        Snapshot(context, enabled(context), SceneRoutes.get(context, "jev"))
+    @JvmOverloads
+    fun current(context: Context, deadline: Deadline = Deadline(OPERATION_MS)): Snapshot {
+        migrateLegacyModel(context, deadline)
+        return exclusively { Snapshot(context, enabled(context), SceneRoutes.get(context, "jev")) }
     }
 
     /** `{models,selected,enabled}` after moving any pre-Magpie key and model choice over. */
@@ -64,7 +65,7 @@ internal object JevSettings {
     fun read(context: Context, deadline: Deadline = Deadline(OPERATION_MS)): JSONObject {
         migrateLegacyKey(context, deadline)
         val models = models(deadline)
-        val jev = current(context)
+        val jev = current(context, deadline)
         return JSONObject().put("models", models).put("selected", jev.group).put("enabled", jev.enabled)
     }
 
@@ -77,18 +78,21 @@ internal object JevSettings {
     @JvmOverloads
     fun setEnabled(context: Context, enabled: Boolean, deadline: Deadline = Deadline(OPERATION_MS)): JSONObject {
         if (enabled) {
-            val jev = current(context)
+            val jev = current(context, deadline)
             migrateLegacyKey(context, deadline)
             val groups = SceneRoutes.groups(context)
             val models = models(deadline)
             val default = if (jev.group.isEmpty()) preferredModel(models) else null
-            if (default == null) awaitListed(context, jev.group, models, deadline, jev::requireUndisturbed)
-            exclusively {
-                jev.requireUndisturbed()
-                if (default == null) saveEnabled(context, true) else {
-                    requireSameMembers(context, default, groups)
-                    switchOn(context, default)
+            if (default == null) {
+                awaitListed(context, jev.group, models, deadline, jev::requireUndisturbed)
+                exclusively {
+                    jev.requireUndisturbed()
+                    saveEnabled(context, true)
                 }
+            } else SceneRoutes.change(deadline.remainingMs()) {
+                jev.requireUndisturbed()
+                requireSameMembers(context, default, groups)
+                switchOn(context, default)
             }
         } else saveEnabled(context, false)
         return JSONObject().put("enabled", enabled)
@@ -106,7 +110,7 @@ internal object JevSettings {
         entries(groups).firstOrNull { "group/" + it.optString("id") == binding }?.optJSONArray("members")
 
     /** Binds Jev to [model] and switches it on, as one change. */
-    fun switchOn(context: Context, model: String) = exclusively {
+    fun switchOn(context: Context, model: String): Unit = SceneRoutes.change(OPERATION_MS) {
         SceneRoutes.bind(context, "jev", model, true)
         saveEnabled(context, true)
     }
@@ -115,7 +119,7 @@ internal object JevSettings {
     @JvmStatic
     @JvmOverloads
     fun testConnection(context: Context, deadline: Deadline = Deadline(OPERATION_MS)): JSONObject {
-        val jev = current(context)
+        val jev = current(context, deadline)
         jev.requireActive()
         migrateLegacyKey(context, deadline)
         awaitListed(context, jev.group, models(deadline), deadline, jev::requireActive)
@@ -212,7 +216,7 @@ internal object JevSettings {
             val first = JevApiClient().importLegacy(key, deadline)
             val provider = first.optJSONObject("add")
             if (provider == null) first else {
-                SceneRoutes.addProvider(context, provider)
+                SceneRoutes.addProvider(context, provider, deadline.remainingMs())
                 JevApiClient().importLegacy(key, deadline)
             }
         } catch (e: Exception) {
@@ -225,15 +229,23 @@ internal object JevSettings {
         try { credentials.clear() } catch (e: Exception) { Log.w(TAG, "legacy key not removed: ${e.message}") }
     }
 
-    private fun migrateLegacyModel(context: Context) {
+    private fun migrateLegacyModel(context: Context, deadline: Deadline) {
         val preferences = preferences(context)
-        val legacy = preferences.getString("jevModel", "").orEmpty()
-        if (legacy.isEmpty()) return
-        SceneRoutes.bind(context, "jev", legacy, false)
-        if (!preferences.edit().remove("jevModel").commit()) throw IOException("SETTINGS_WRITE_FAILED")
+        fun legacy() = preferences.getString("jevModel", "").orEmpty()
+        if (legacy().isEmpty()) return
+        SceneRoutes.change(deadline.remainingMs()) {
+            val legacy = legacy()
+            if (legacy.isNotEmpty()) {
+                SceneRoutes.bind(context, "jev", legacy, false)
+                if (!preferences.edit().remove("jevModel").commit()) throw IOException("SETTINGS_WRITE_FAILED")
+            }
+        }
     }
 
-    /** Runs [change] with no other change to Jev's switch or the configuration between its checks and its writes. */
+    /**
+     * Runs [change] with no other change to Jev's switch or the configuration between its checks and its writes.
+     * Only for the switch: what writes the configuration as well goes through [SceneRoutes.change].
+     */
     private inline fun <T> exclusively(change: () -> T): T = synchronized(SceneRoutes::class.java, change)
 
     private fun entries(array: JSONArray): List<JSONObject> = (0 until array.length()).map(array::getJSONObject)
