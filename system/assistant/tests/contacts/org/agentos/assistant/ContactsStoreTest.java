@@ -20,7 +20,9 @@ public final class ContactsStoreTest {
     private static final class Resolver extends ContentResolver {
         final List<Map<String,Object>> raws=new ArrayList<>(), data=new ArrayList<>();
         List<ContentProviderOperation> batch;
-        int probes, writes;
+        int probes, writes, starred;
+        long updated = 1798169522394L;
+        boolean starAtCommit, touchAtCommit;
         boolean hidden, concurrent, linkAtCommit, editDuringPreview;
         Resolver() { raw(1,false,"remote"); raw(2,false,""); }
         void raw(long id,boolean readOnly,String account) {
@@ -36,8 +38,8 @@ public final class ContactsStoreTest {
             if(optional) { probes++;if(hidden)throw new IllegalArgumentException("Invalid column "+projection[1]); }
             List<Map<String,Object>> rows;
             if(path.endsWith("/contacts")) {
-                if (editDuringPreview) raws.get(0).put("version", 8L);
-                rows=List.of(Map.of("_id",42L,"display_name","Alice","starred",0));
+                if (editDuringPreview && List.of(projection).contains("display_name")) raws.get(0).put("version", 8L);
+                rows=List.of(Map.of("_id",42L,"display_name","Alice","starred",starred,"contact_last_updated_timestamp",updated));
             }
             else if(path.endsWith("/raw_contacts")) {
                 if(!optional)check(List.of(projection).equals(List.of("_id","version","account_type","account_name")),"Android 17 compatible mandatory raw projection");
@@ -77,6 +79,14 @@ public final class ContactsStoreTest {
                         "Version assertion scoped to the selected aggregate precedes every write");
                 if (!op.values.get("version").equals(raws.get(i).get("version"))) throw new IllegalStateException("VERSION_CHANGED");
             }
+            if (starAtCommit) starred = 1;
+            if (touchAtCommit) updated++;
+            var aggregate = operations.get(raws.size() + 1);
+            check(aggregate.type.equals("assert") && aggregate.expected == 1 && aggregate.selection.equals("_id=?")
+                    && List.of(aggregate.args).equals(List.of("42")), "Assert aggregate before any write");
+            if (!aggregate.values.get("starred").equals(starred)
+                    || !aggregate.values.get("contact_last_updated_timestamp").equals(updated))
+                throw new IllegalStateException("VERSION_CHANGED");
             writes++;
             for(var op:operations) if(op.type.equals("insert")) {
                 Map<String,Object> row=new HashMap<>(op.values);row.put("contact_id",42L);data.add(row);
@@ -118,7 +128,7 @@ public final class ContactsStoreTest {
         Resolver torn = new Resolver(); torn.editDuringPreview = true;
         rejects("CONTACT_CHANGED", () -> ContactsStore.call(new Context(torn), "get", new JSONObject().put("contactId", 42)));
         for (String action : new String[]{"update","delete"}) {
-            for (String change : new String[]{"version","member","replacement"}) {
+            for (String change : new String[]{"version","member","replacement","starred","timestamp"}) {
                 Resolver selected = new Resolver();
                 var ctx = new Context(selected);
                 JSONObject preview = ContactsStore.call(ctx, "get", new JSONObject().put("contactId", 42));
@@ -126,9 +136,19 @@ public final class ContactsStoreTest {
                         .put("expectedRevision", preview.getString("revision"));
                 if (change.equals("version")) selected.raws.get(0).put("version", 8L);
                 else if (change.equals("member")) selected.raw(3,false,"sync");
+                else if (change.equals("starred")) selected.starred = 1;
+                else if (change.equals("timestamp")) selected.updated++;
                 else selected.raws.get(1).put("_id", 3L);
                 rejects("CONTACT_CHANGED", () -> ContactsStore.call(ctx, action, write));
                 check(selected.batch == null && selected.writes == 0, "Fresh approval required after " + change + " on " + action);
+            }
+            for (boolean star : new boolean[]{false, true}) {
+                Resolver race = new Resolver();
+                race.starAtCommit = star;
+                race.touchAtCommit = !star;
+                var request = new JSONObject().put("contactId",42).put("note","new");
+                rejects("VERSION_CHANGED", () -> ContactsStore.call(new Context(race), action, request));
+                check(race.writes == 0, "Aggregate change aborted " + action + " despite stable raw versions");
             }
         }
         Resolver stable = new Resolver();
