@@ -2,9 +2,11 @@
 
 Android starts the platform-signed, direct-boot-aware temporary HOME on first boot. The native
 pages use the shared Taku design system and the sky and dot artwork from Setup Handoff v0.6.
-The [boot animation](../../image/bootanimation) holds closed eyes. The launch drawable and
-the first native frame use the same pose at 420 dpi. A fresh welcome starts its 2.74 s opening
-after focus and boot handoff. If Android recreates HOME to apply a resource overlay, only
+The [boot animation](../../image/bootanimation) plays the first 1500 ms of the welcome
+(open, blink, look left and right, return to center). The launch drawable and first native
+frame match the final open eyes at 420 dpi. After boot handoff and focus the wizard plays
+the remaining 1240 ms from W04. Tapping the resting face replays the full 2740 ms. If Android
+recreates HOME to apply a resource overlay, only
 the elapsed time of an active opening survives the configuration change. Returning from
 another page restores the idle illustration. Tap the face to replay or tap during the opening
 to skip. Touch exploration skips autoplay.
@@ -250,7 +252,8 @@ sets `persist.sys.timezone` from `vendor.qemu.timezone` on boot, even with autom
 
 1. Before touching the UI, verify that HOME and the foreground activity both belong to
    `org.agentos.setupwizard` and that neither completion flag is 1. Enable boot animation
-   in the emulator for the handoff check. Record the last closed frame through the full reveal.
+   in the emulator for the handoff check. Record the wake, blink and gaze through the full
+   reveal. The centered open eyes must hold until the face shrinks, without a second wake.
    Check `logcat -b events -d` for `wm_relaunch_resume_activity` during resource updates.
    Test a configuration change during replay, skip, return from language, and changing the
    system animation scale during replay. Restore the original scale afterwards.

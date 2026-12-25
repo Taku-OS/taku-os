@@ -47,7 +47,7 @@ internal class EyeMark(context: Context) : View(context) {
         frame.eyesHalfHeight * density + 1 <= box.height / 2f
 }
 
-/** The boot ZIP holds closed eyes. W01 starts only when the focused HOME can show them. */
+/** Boot plays W01–W02. Start gathering at W04 after handoff. A tap still replays from zero. */
 internal class WelcomeMotion(
     private val ui: WizardUi,
     private val mark: EyeMark,
@@ -65,7 +65,7 @@ internal class WelcomeMotion(
     // What the full-window curtain currently draws. Redraw it only when that changes or moves.
     private var faceMode = -1
     val openingTime: Long? get() = if (opening) ui.motion.time - start else null
-    private var waitForBoot = ui.openingTime == 0L
+    private var waitForBoot = ui.openingTime == WelcomeFrame.BOOT_HANDOFF
     private var deadline = 0L
     private val curtain = object : View(ui.context) {
         override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -247,7 +247,7 @@ internal class WelcomeMotion(
             }
         } else showBars()
         // The opaque face covers the page until it starts to shrink. Keep the page invisible
-        // there, except for one frame after the blink: drawing it once under the face uploads
+        // there, except for one frame before gather: drawing it once under the face uploads
         // the sky texture, the track masks and the title and button glyphs before the reveal.
         val covered = opening && frame.shrink <= 0f
         val warm = covered && !warmed && time >= 1200

@@ -120,7 +120,7 @@ class SetupWizardActivity : Activity() {
                         val saved = Settings.Secure.getString(contentResolver, PROGRESS)
                         val openingTime = when {
                             saved == Page.WELCOME.id -> retainedOpening
-                            saved == null && !restored -> 0L
+                            saved == null && !restored -> WelcomeFrame.BOOT_HANDOFF
                             else -> null
                         }
                         retainedOpening = null

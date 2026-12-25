@@ -29,11 +29,11 @@ class BootAnimationTest(unittest.TestCase):
             self.assertEqual(struct.unpack_from('>I', png, pos)[0], zlib.crc32(name + data))
             pos += 4
         self.assertEqual(pos, len(png))
-        self.assertEqual(struct.unpack('>IIBBBBB', chunks[b'IHDR']), (180, 20, 8, 2, 0, 0, 0))
+        self.assertEqual(struct.unpack('>IIBBBBB', chunks[b'IHDR']), (280, 144, 8, 2, 0, 0, 0))
         raw = zlib.decompress(chunks[b'IDAT'])
-        stride = 1 + 180 * 3
-        self.assertEqual(len(raw), 20 * stride)
-        self.assertEqual(raw[::stride], bytes(20))
+        stride = 1 + 280 * 3
+        self.assertEqual(len(raw), 144 * stride)
+        self.assertEqual(raw[::stride], bytes(144))
         return [raw[i + 1:i + stride] for i in range(0, len(raw), stride)]
 
     def test_archive_and_handoff(self):
@@ -42,31 +42,41 @@ class BootAnimationTest(unittest.TestCase):
         with zipfile.ZipFile(rendered) as rebuilt, zipfile.ZipFile(generate.HERE / 'bootanimation.zip') as product:
             self.assertEqual(product.namelist(), rebuilt.namelist())
             self.assertEqual(product.read('desc.txt'), b'400 400 60\nc 1 0 part0 #0C0C0E\np 0 0 part1 #0C0C0E\n')
-            self.assertEqual(len(product.namelist()), 76)  # 73 frames, two trims and the descriptor.
+            self.assertEqual(len(product.namelist()), 94)  # 91 frames, two trims and the descriptor.
             self.assertTrue(all(f.compress_type == zipfile.ZIP_STORED for f in product.infolist()))
             for name in ('desc.txt', 'part0/trim.txt', 'part1/trim.txt'):
                 self.assertEqual(product.read(name), rebuilt.read(name))
-            brightness = []
-            for part, count in [('part0', 72), ('part1', 1)]:
-                self.assertEqual(product.read(part + '/trim.txt'), b'180x20+110+190\n' * count)
+            bounds = []
+            for part, count in [('part0', 90), ('part1', 1)]:
+                self.assertEqual(product.read(part + '/trim.txt'), b'280x144+60+128\n' * count)
                 for n in range(count):
                     path = f'{part}/{n:03d}.png'
                     rows = self.pixels(product.read(path))
                     self.assertEqual(rows, self.pixels(rebuilt.read(path)), path)
-                    brightness.append(rows[10][32 * 3])
-            self.assertEqual(brightness, sorted(brightness))
-            self.assertEqual(brightness[0], 12)
-            self.assertEqual(product.read('part0/071.png'), product.read('part1/000.png'))
+                    # Measure the actual ZIP pixels independently of the motion curves.
+                    lit = [(x, y) for y, row in enumerate(rows)
+                           for x, red in enumerate(row[::3]) if red > 12]
+                    xs, ys = zip(*lit)
+                    box = min(xs), min(ys), max(xs), max(ys)
+                    self.assertTrue(0 < box[0] and box[2] < 279 and 0 < box[1] and box[3] < 143, path)
+                    bounds.append(box)
+            centered = (50, 9, 229, 134)
+            self.assertEqual(bounds[0], (53, 65, 226, 78))
+            self.assertLess(bounds[11][1], centered[1])  # Opening overshoot.
+            self.assertEqual(bounds[18], centered)
+            self.assertGreater(bounds[34][1], 50)  # Brief blink.
+            self.assertEqual(bounds[40], centered)
+            self.assertEqual(bounds[54], (3, 11, 181, 137))  # Look left.
+            self.assertEqual(bounds[72], (98, 3, 276, 129))  # Look right.
+            self.assertEqual(bounds[88:], [centered] * 3)
+            self.assertEqual(product.read('part0/089.png'), product.read('part1/000.png'))
 
-        # W01 starts with two symmetric 56.7 × 12.6 px closed eyes. Include
-        # the partial edge pixels when checking their horizontal extent.
-        self.assertEqual(rows[0], bytes.fromhex('0C0C0E') * 180)
-        self.assertEqual(rows[10][32 * 3:33 * 3], bytes.fromhex('FFF7EC'))
+        # The hold matches the launch drawable at 420 dpi, including the gap.
+        self.assertEqual(rows[0], bytes.fromhex('0C0C0E') * 280)
+        self.assertEqual(rows[72][82 * 3:83 * 3], bytes.fromhex('FFF7EC'))
         self.assertEqual(rows, rows[::-1])
-        self.assertEqual(rows[10][::3], rows[10][::3][::-1])
-        self.assertEqual([x for x, r in enumerate(rows[10][::3]) if r > 12],
-                         [*range(3, 61), *range(119, 177)])
-        self.assertEqual([y for y, row in enumerate(rows) if row[32 * 3] > 12], list(range(3, 17)))
+        self.assertEqual([x for x, r in enumerate(rows[72][::3]) if r > 12],
+                         [*range(50, 114), *range(166, 230)])
 
 
 class IncrementalBootAnimationTest(unittest.TestCase):

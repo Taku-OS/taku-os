@@ -5,7 +5,7 @@
         <item name="android:windowLightNavigationBar">true</item>
         <item name="android:windowBackground">@drawable/setup_launch</item>
         <item name="android:windowSplashScreenBackground">@color/setup_sleep</item>
-        <item name="android:windowSplashScreenAnimatedIcon">@drawable/setup_closed_eyes</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/setup_open_eyes</item>
         <item name="android:windowSplashScreenAnimationDuration">0</item>
     </style>
     <!-- Only the time sheet uses platform wheels. -->

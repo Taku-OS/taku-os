@@ -99,8 +99,9 @@ For standalone emulator verification, run `bash system/taku-surf/build.sh` with 
 For boot animation, `taku-core.mk` sets `TARGET_BOOTANIMATION` to [bootanimation/bootanimation.zip](bootanimation/bootanimation.zip).
 The pinned `vendor/lineage` passes the file to the `lineage_bootanimation.prebuilt_file` Soong config.
 It installs at `/product/media/bootanimation.zip`, with `bootanimation-dark.zip` symlinked to it.
-The eyes fade in over 1.2 seconds at 60 fps and hold the opening pose of Taku Setup on a dark background
-until Android dismisses the boot surface. The trimmed frames stay centred in a 400 × 400 pixel canvas.
+At 60 fps the first 90 frames open the eyes, blink, look left and right and return to center.
+The open eyes hold until Android dismisses the boot surface. Setup continues at the 1500 ms
+gather cue, shrinking the dark background into the welcome mark. The trimmed frames stay centred in a 400 × 400 pixel canvas.
 When checking this transition on an emulator, leave boot animation enabled.
 
 Regenerate with `python3 image/bootanimation/generate.py` and check the archive using

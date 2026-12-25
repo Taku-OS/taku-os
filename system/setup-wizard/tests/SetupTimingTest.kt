@@ -21,7 +21,7 @@ internal fun testSetupTiming() {
     val face = WelcomeFrame()
     with(face) {
         sample(0, true)
-        // Closed pose shared with the last boot frame and the launch drawable.
+        // Replay starts with the closed eyes from the first boot frame.
         near(offset, 22f)
         near(width, 21.6f)
         near(height, 4.8f)
@@ -38,7 +38,13 @@ internal fun testSetupTiming() {
         near(lookX, -18f)
         sample(1200, true)
         near(lookX, 18f)
-        sample(1500, true)
+        check(WelcomeFrame.BOOT_HANDOFF == 1500L)
+        sample(WelcomeFrame.BOOT_HANDOFF, true)
+        near(width, 24f)
+        near(height, 48f)
+        near(offset, 22f)
+        near(lookY, 0f)
+        check(heading == 0f && rings == 0f && controls == 0f && footer == 0f)
         near(lookX, 0f)
         near(shrink, 0f)
         sample(1853, true)
