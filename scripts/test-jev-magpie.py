@@ -184,6 +184,11 @@ try:
  assert len(agents)==1 and all(e['image'] and e['noDraftLeak'] for e in agents),agents
  # Exercise the real Magpie management API and private-store confirmation with a synthetic legacy key.
  legacy='sk-or-v1-0123456789abcdefghijklmnopqr'
+ pending=exchange({'op':'decision','action':'importLegacy','key':legacy})
+ assert not pending['imported'] and legacy not in json.dumps(pending),'The Broker must leave the configuration to its caller'
+ config=json.loads(shell('settings','get','global','taku_system_ai_config'))
+ config['providers'].append(pending['add']);config['updated_at']=int(time.time()*1000)
+ shell('settings','put','global','taku_system_ai_config',json.dumps(config,ensure_ascii=False))
  imported=exchange({'op':'decision','action':'importLegacy','key':legacy})
  repeated=exchange({'op':'decision','action':'importLegacy','key':legacy})
  stored=json.loads(shell('cat',magpie_root+'/config/magpie/providers.json'))

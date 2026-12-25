@@ -510,18 +510,23 @@ internal class AgentViews {
                     return
                 }
                 val id = params.optString("threadId")
-                threads[id]?.let {
-                    // A finished turn's reply as the chat reads it (the reply protocol's readable text), never the raw item.
-                    val reply = if (method == "turn/completed") params.optJSONObject("turn")?.optString("id")?.takeIf(String::isNotEmpty)?.let { turn -> readableTurn(id, turn) } else null
-                    ThreadActivity.event(method, params, ThreadActivity.hasName(it), System.currentTimeMillis(), reply)
-                }
-                val raw = rawThreads[id] ?: return
                 val view = threads[id] ?: return
-                val session = replies[id] ?: return
+                val completed = method == "turn/completed"
+                if (!completed) ThreadActivity.event(method, params, ThreadActivity.hasName(view), System.currentTimeMillis(), null)
+                val raw = rawThreads[id]
+                val session = replies[id]
                 val streamed = method == "item/agentMessage/delta" || method == AgentSessionReducer.REASONING_SUMMARY_DELTA
-                if (method == "turn/started" || streamed) liveThreads.add(id)
-                if (method == "turn/completed") liveThreads.remove(id)
-                val update = session.update(raw, view, event) ?: return
+                val update = if (raw != null && session != null) {
+                    if (method == "turn/started" || streamed) liveThreads.add(id)
+                    if (completed) liveThreads.remove(id)
+                    session.update(raw, view, event)
+                } else null
+                if (completed) {
+                    // Completion can supply the final item or flush a record without a trailing newline.
+                    val reply = params.optJSONObject("turn")?.optString("id")?.takeIf(String::isNotEmpty)?.let { readableTurnOf(view, it) }
+                    ThreadActivity.event(method, params, ThreadActivity.hasName(view), System.currentTimeMillis(), reply)
+                }
+                if (update == null || session == null) return
                 for (change in update.replies) events.publish(id, "session/reply", change)
                 val terminalReply = update.replies.any { it.getJSONObject("reply").getJSONObject("lifecycle").getString("phase") != "streaming" }
                 val item = update.item

@@ -119,7 +119,7 @@ public final class NotebookStore {
             system = INBOX_ID.equals(id);
         }
 
-        JSONObject toJson() throws JSONException {
+        public JSONObject toJson() throws JSONException {
             return new JSONObject().put("id", id).put("name", name).put("rule", rule)
                     .put("count", count).put("system", system);
         }
@@ -135,6 +135,7 @@ public final class NotebookStore {
     record FilingList(String id, String name, String rule, List<FilingExample> examples) {}
 
     public static final class Entry {
+        public final int revision;
         public final String id;
         public final String kind;
         public final String title;
@@ -165,14 +166,15 @@ public final class NotebookStore {
                 String summary, String listId, String description, long savedAt,
                 boolean titleEdited, boolean listEdited, String sourceResolution, int sourceAttempts,
                 String sourceZone, boolean filingPending, String sourceEvidence) {
-            this(id, title, category, sourcePackage, sourceLabel, sourceUrl, capturedAt, sha256, mimeType, sizeBytes, summary, listId, description, savedAt, titleEdited, listEdited, sourceResolution, sourceAttempts, sourceZone, filingPending, sourceEvidence, "screenshot");
+            this(id, title, category, sourcePackage, sourceLabel, sourceUrl, capturedAt, sha256, mimeType, sizeBytes, summary, listId, description, savedAt, titleEdited, listEdited, sourceResolution, sourceAttempts, sourceZone, filingPending, sourceEvidence, "screenshot", 1);
         }
 
         Entry(String id, String title, String category, String sourcePackage, String sourceLabel,
                 String sourceUrl, long capturedAt, String sha256, String mimeType, long sizeBytes,
                 String summary, String listId, String description, long savedAt,
                 boolean titleEdited, boolean listEdited, String sourceResolution, int sourceAttempts,
-                String sourceZone, boolean filingPending, String sourceEvidence, String kind) {
+                String sourceZone, boolean filingPending, String sourceEvidence, String kind, int revision) {
+            this.revision = revision;
             this.kind = kind;
             this.id = id;
             this.title = title;
@@ -202,7 +204,7 @@ public final class NotebookStore {
             imageUri = URI.buildUpon().appendPath("images").appendPath(id).build();
         }
 
-        boolean hasImage() { return mimeType.startsWith("image/"); }
+        public boolean hasImage() { return mimeType.startsWith("image/"); }
 
         boolean needsSourceEvidence() {
             if (!hasImage()) return false;
@@ -211,13 +213,13 @@ public final class NotebookStore {
                             NotebookPostEvidence.platform(sourcePackage, sourceUrl));
         }
 
-        JSONObject toJson() throws JSONException {
+        public JSONObject toJson() throws JSONException {
             return new JSONObject().put("id", id).put("title", title)
                     .put("category", filingPending ? JSONObject.NULL : category)
                     .put("sourcePackage", sourcePackage).put("sourceLabel", sourceLabel)
                     .put("sourceHandle", sourceHandle)
                     .put("sourceUrl", sourceUrl == null ? JSONObject.NULL : sourceUrl)
-                    .put("capturedAt", capturedAt).put("kind", kind).put("hasImage", hasImage())
+                    .put("capturedAt", capturedAt).put("kind", kind).put("revision",revision).put("hasImage", hasImage())
                     .put("imageUri", hasImage() ? imageUri.toString() : JSONObject.NULL)
                     .put("sha256", sha256).put("mimeType", mimeType).put("sizeBytes", sizeBytes)
                     .put("summary", summary).put("listId", filingPending ? JSONObject.NULL : listId)
@@ -226,7 +228,48 @@ public final class NotebookStore {
         }
     }
 
-    Entry saveNote(JSONObject input) throws IOException {
+    private static Entry currentNote(NotebookCatalog catalog, String id, int revision) throws IOException {
+        Entry entry = requireEntry(catalog, id);
+        if (!"knowledge".equals(entry.kind)) throw new IllegalArgumentException("NOT_A_TEXT_NOTE");
+        if (revision != entry.revision) throw new IllegalArgumentException("NOTE_CHANGED");
+        return entry;
+    }
+
+    public void deleteNote(String id, int revision) throws IOException {
+        requireEntryId(id);
+        withCatalog(catalog -> {
+            currentNote(catalog,id,revision);
+            catalog.removeEntries(List.of(id));
+            notifyEntryChanges(List.of(id), true);
+            return null;
+        });
+        NotebookArrivalJob.onEntryChanged(context);
+    }
+
+    public Entry updateNote(String id, int revision, JSONObject input) throws IOException {
+        requireEntryId(id);
+        return withCatalog(catalog -> {
+            Entry entry = currentNote(catalog,id,revision);
+            // An omitted field retains its value. An explicit empty string clears it.
+            try {
+                if (!input.has("summary")) input.put("summary",entry.summary);
+                if (!input.has("sourceUrl") && entry.sourceUrl != null) input.put("sourceUrl",entry.sourceUrl);
+            } catch (JSONException invalid) {
+                throw new IllegalArgumentException("INVALID_NOTE_ARGUMENT",invalid);
+            }
+            NotebookNoteRequest note = NotebookNoteRequest.parse(input);
+            ContentValues values = new ContentValues();
+            values.put("title", note.title());
+            values.put("summary", note.summary());
+            if (note.sourceUrl().isEmpty()) values.putNull("source_url");
+            else values.put("source_url", note.sourceUrl());
+            catalog.updateEntries(List.of(id), values);
+            notifyEntryChanges(List.of(id), false);
+            return catalog.getEntry(id);
+        });
+    }
+
+    public Entry saveNote(JSONObject input) throws IOException {
         NotebookNoteRequest note = NotebookNoteRequest.parse(input);
         return withCatalog(catalog -> {
             String listId = note.listId();
@@ -238,7 +281,7 @@ public final class NotebookStore {
                     note.sourceUrl().isEmpty() ? null : note.sourceUrl(), now, "", "text/plain", 0,
                     note.summary(), list.id, note.description(), now, true, true,
                     "", 0,
-                    ZoneId.systemDefault().getId(), false, "", note.kind());
+                    ZoneId.systemDefault().getId(), false, "", note.kind(), 1);
             catalog.insertEntry(entry);
             notifyEntryChanges(List.of(id), true);
             return entry;
@@ -540,7 +583,7 @@ public final class NotebookStore {
                 || (entry.sourceUrl != null && entry.sourceUrl.toLowerCase(Locale.ROOT).contains(phrase));
     }
 
-    List<Entry> queryEntries(String query, String source, String listId, Long from, Long to,
+    public List<Entry> queryEntries(String query, String source, String listId, Long from, Long to,
             String sort, int limit, int offset) throws IOException {
         requirePage(limit, offset);
         if ((from != null && from < 0) || (to != null && to < 0)
@@ -690,7 +733,7 @@ public final class NotebookStore {
         });
     }
 
-    List<Entry> removeEntries(List<String> ids) throws IOException {
+    public List<Entry> removeEntries(List<String> ids) throws IOException {
         List<String> batch = requireBatch(ids);
         List<Entry> removed = withCatalog(catalog -> {
             List<Entry> entries = requireEntries(catalog, batch);
@@ -848,16 +891,65 @@ public final class NotebookStore {
         return known != null ? known : catalog.getList(INBOX_ID);
     }
 
+    void startTransfer() {
+        NotebookTransfer.start(context, directory, false);
+    }
+
+    public JSONObject transferStatus(boolean retry) throws JSONException {
+        var state = NotebookTransfer.start(context, directory, retry);
+        return new JSONObject().put("state", state.state()).put("error", state.error());
+    }
+
+    static boolean matchesDigest(File original, String expected, byte[] buffer) throws IOException {
+        MessageDigest digest = sha256();
+        try (InputStream input = Files.newInputStream(original.toPath())) {
+            for (int n; (n = input.read(buffer)) != -1;) digest.update(buffer, 0, n);
+        }
+        return hex(digest.digest()).equals(expected);
+    }
+
+    static void validateTransfer(File directory, boolean verifyImages) throws IOException {
+        NotebookCatalog catalog = NotebookCatalog.open(directory, db -> importLegacyEntries(directory, db));
+        try {
+            if (verifyImages) catalog.requireOriginals(directory);
+        } finally {
+            catalog.close();
+        }
+    }
+
+    // Called by the sole transfer worker before publishing "complete". Expensive
+    // folder recovery must not serialize provider reads behind STORE_LOCK.
+    void openTransferredCatalog() throws IOException {
+        NotebookCatalog opened = openCatalog();
+        synchronized (STORE_LOCK) {
+            sharedCatalog = opened;
+            catalogDirectory = directory;
+        }
+    }
+
+    private NotebookCatalog openCatalog() throws IOException {
+        Files.createDirectories(directory.toPath());
+        NotebookCatalog opened = NotebookCatalog.open(directory, db -> importLegacyEntries(directory, db));
+        try {
+            recoverFolders(opened);
+            return opened;
+        } catch (RuntimeException failure) {
+            opened.close();
+            throw failure;
+        }
+    }
+
     private <T> T withCatalog(CatalogWork<T> work) throws IOException {
+        var state = NotebookTransfer.start(context, directory, false);
+        if (state.state().equals("pending")) throw new IOException("NOTEBOOK_TRANSFER_PENDING");
+        if (state.state().equals("failed")) throw new IOException(state.error());
         synchronized (STORE_LOCK) {
             try {
                 if (!directory.equals(catalogDirectory)) {
-                    Files.createDirectories(directory.toPath());
-                    NotebookCatalog opened = NotebookCatalog.open(directory, this::importLegacyEntries);
+                    // Standalone legacy fixture only. Memory opens on the worker.
                     if (sharedCatalog != null) sharedCatalog.close();
-                    sharedCatalog = opened;
+                    sharedCatalog = openCatalog();
                     catalogDirectory = directory;
-                    recoverFolders(opened);
                 }
                 return work.run(sharedCatalog);
             } catch (SQLiteException failure) {
@@ -866,7 +958,7 @@ public final class NotebookStore {
         }
     }
 
-    private void importLegacyEntries(NotebookCatalog catalog) throws IOException {
+    private static void importLegacyEntries(File directory, NotebookCatalog catalog) throws IOException {
         File[] folders = directory.listFiles(file -> file.isDirectory() && validId(file.getName()));
         if (folders == null) throw new IOException("NOTEBOOK_UNAVAILABLE");
         Arrays.sort(folders, Comparator.comparing(File::getName));

@@ -258,36 +258,22 @@ internal object AiConnections {
         val model = result.optString("model")
         // The key is saved either way; say whether Magpie lists no Jev model for it or never answered.
         if (model.isEmpty()) throw IOException(if (result.optBoolean("catalog", true)) "NO_DECISION_MODEL" else "MAGPIE_UNAVAILABLE")
-        return enable(context, model)
+        JevSettings.switchOn(context, model)
+        return jevStatus(context)
     }
 
     /**
-     * Switches Jev on with a Jev model Magpie already serves (the current binding when it is still
-     * listed, else jev-latest, else any Jev), so a configured Magpie needs no key. `NO_DECISION_MODEL`
-     * when there is none, which is when onboarding asks for a key.
+     * Switches Jev on with a Jev model Magpie already serves, so a configured Magpie needs no key: the same
+     * operation as the Jev settings' switch, so a chosen model is kept or reported, never replaced.
+     * `NO_DECISION_MODEL` when none was chosen and there is none, which is when onboarding asks for a key.
      */
     @JvmStatic
-    @Synchronized
     fun enableJev(context: Context): JSONObject {
-        val models = try {
-            JevApiClient().models().getJSONArray("models")
-        } catch (e: Exception) {
-            Log.w(TAG, "decision catalog unavailable: ${e.message}")
-            throw IOException("MAGPIE_UNAVAILABLE")
+        try {
+            JevSettings.setEnabled(context, true)
+        } catch (e: IOException) {
+            throw if (e.message == "JEV_MODEL_REQUIRED") IOException("NO_DECISION_MODEL", e) else e
         }
-        val bound = SceneRoutes.get(context, "jev")
-        val listed = (0 until models.length()).map { models.getJSONObject(it).getString("id") }
-        val model = bound.takeIf { it.isNotEmpty() && it in listed }
-            ?: listed.firstOrNull { it.lowercase().endsWith("jev-latest") }
-            ?: listed.firstOrNull { it.contains("jev", ignoreCase = true) }
-            ?: throw IOException("NO_DECISION_MODEL")
-        return enable(context, model)
-    }
-
-    private fun enable(context: Context, model: String): JSONObject {
-        SceneRoutes.bind(context, "jev", model, true)
-        if (!context.getSharedPreferences("agent-settings", 0).edit().putBoolean("jevEnabled", true).commit())
-            throw IOException("SETTINGS_WRITE_FAILED")
         return jevStatus(context)
     }
 }

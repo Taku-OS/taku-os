@@ -37,7 +37,8 @@ public final class NotificationTap extends NotificationListenerService {
    // The Android post owns its reminder even when no schedule comparison is allowed.
    // A rejected reservation is an older post and must not become an untracked job.
    reserved=compare || capture;
-   var ticket=reserved?store.invitations.posted(sbn.getKey(),pkg,sbn.getPostTime(),compare):null;
+   boolean home=compare && store.conflictCards.enabled() && store.conflictCards.supportedHome();
+   var ticket=reserved?store.invitations.posted(sbn.getKey(),pkg,sbn.getPostTime(),compare,home):null;
    publishEvent(sbn,n,x,pkg,t,b,compare?ticket:null);
    if(!capture || ticket==null)return;
    long generation=store.prefs.getLong("generation",0);String label=t.isEmpty()?pkg:t;

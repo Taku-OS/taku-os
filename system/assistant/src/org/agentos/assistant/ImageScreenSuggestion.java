@@ -16,23 +16,26 @@ final class ImageScreenSuggestion {
         +"Suggestions serve the current user within Taku. Do not suggest or send messages to a group chat on the user's behalf. For meal planning, prioritize restaurant selection, routes, and reservations; even if the user is mentioned, do not suggest sending a reply for them."
         +"You may suggest help with meal planning or destination discussions even when details are incomplete. Do not execute tasks, call tools, or claim work is done."
         +"For passwords, verification codes, payment authorization, or incomprehensible content, set actionable=false and leave the other three fields empty. Use the screenshot's main language.";
-    static JevScreenDecision generate(Bitmap image,String foreground,long capturedAt,JSONObject gate) throws Exception {
+    /** [gate] is Jev's decision to look at this screen; null when the user asked, which Jev's settings do not affect. */
+    static JevScreenDecision generate(Bitmap image,String foreground,long capturedAt,JevScreenDecision gate) throws Exception {
         NativeClient.exchange(new JSONObject().put("op","systemAi").put("action","register").put("consumer",CONSUMER));
         ByteArrayOutputStream bytes=new ByteArrayOutputStream();
         if(!image.compress(Bitmap.CompressFormat.JPEG,78,bytes))throw new IllegalStateException("Could not prepare this screen");
         String data="data:image/jpeg;base64,"+Base64.encodeToString(bytes.toByteArray(),Base64.NO_WRAP);
         if(data.length()>300000)throw new IllegalStateException("This screen is too large. Open the assistant again");
+        if(gate!=null)gate.jev.requireActive();
         long started=android.os.SystemClock.elapsedRealtime();
         JSONObject result=NativeClient.exchange(new JSONObject().put("op","systemAi").put("action","generate")
-            .put("consumer",CONSUMER).put("role","image").put("prompt",PROMPT).put("image",data));
+            .put("consumer",CONSUMER).put("role","image").put("prompt",PROMPT).put("image",data),
+            gate==null?null:gate.jev::requireActive);
         ScreenSuggestionJson parsed=ScreenSuggestionJson.parse(result.getString("text"));
         JSONObject receipt=new JSONObject().put("generated",true).put("userTriggered",gate==null)
             .put("gate",gate==null?"skipped-user-request":"jev").put("model",result.getString("model"))
             .put("systemRevision",result.getLong("revision")).put("inputMode","image").put("gateway","magpie")
             .put("elapsedMs",android.os.SystemClock.elapsedRealtime()-started).put("capturedAt",capturedAt)
             .put("imageWidth",image.getWidth()).put("imageHeight",image.getHeight());
-        if(gate!=null)receipt.put("gateModel",gate.getString("model")).put("gateReceipt",gate);
-        return JevScreenDecision.generated(image,foreground,receipt,parsed,capturedAt);
+        if(gate!=null)receipt.put("gateModel",gate.receipt.getString("model")).put("gateReceipt",gate.receipt);
+        return JevScreenDecision.generated(gate==null?null:gate.jev,image,foreground,receipt,parsed,capturedAt);
     }
     static void requireCurrent(JevScreenDecision decision) throws Exception {
         JSONObject config=NativeClient.exchange(new JSONObject().put("op","systemAi").put("action","read"));

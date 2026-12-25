@@ -8,18 +8,18 @@ Notebook stores user-saved screenshots, verified source links, and notes in one 
 
 On first install, both **Screenshot actions** and **Remind me on arrival** are off by default in Notebook settings and can be enabled independently.
 
-1. In Notebook settings, enable **Screenshot actions**, photo access, and the **Taku Notebook screenshots** accessibility service.
+1. In Notebook settings, enable **Screenshot actions**, photo access, and the **Taku Memory screenshots** accessibility service.
 2. In a supported social app (X, Instagram, YouTube, TikTok, Facebook, Discord, or Xiaohongshu), press Power + Volume Down. **Reading image** appears near the front camera, followed by **Save**, **Send to…**, and **Edit**. Saving completes without waiting for a model call.
-3. Tap **Save** to store the original image and access **Go to Notebook**, **Change List**, and **Add note**. Filing, summarization, and source-post lookup run in the background while preserving any manual list or note edits.
+3. Tap **Save** to store the original image and access **View saved item**, **Change List**, and **Add note**. Filing, summarization, and source-post lookup run in the background while preserving any manual list or note edits.
 4. Tap **View source** from an item detail screen to open the verified original post (X links open in the X app when installed, or fall back to the browser).
 
 ## Build and system integration
 
-- [Android.bp](Android.bp) defines the platform-signed `system_ext` app `TakuNotebook` (`/system_ext/app/TakuNotebook`), preinstalled via [image/taku-core.mk](../../image/taku-core.mk).
+- [Android.bp](Android.bp) provides `taku-notebook-library` to [TakuMemory](../memory/Android.bp). Open Saved in Taku Memory. The existing `content://org.agentos.notebook` authority remains available. See the [upgrade path](transfer/README.md).
 - [default-permissions.xml](default-permissions.xml) grants revocable photo and notification permissions; location permissions are owned by [TakuArrival](../environment-signals/arrival/README.md).
 - The interface uses [system/design-system](../design-system/README.md) directly; Notebook keeps no copy. The WebView page loads `tokens.css` and the shared fonts from the APK, and the source sheet, screenshot overlay and captured-frame preview use the shared Kotlin components. [Android.bp](Android.bp) and [build.sh](build.sh) package the same files, with license texts in `assets/licenses/`. Styles the design system does not have stay in `library.css`, each with its reason.
 - `NotebookAppearance` decides the appearance: the page follows it through `data-taku-theme`, and native windows are built with the context from `NotebookAppearance.themed()`. The screenshot overlay is always dark, like the Dynamic Island.
-- Build with Android SDK 36, Build Tools 36.0.0, JDK 17+, and the Kotlin compiler ([kotlin-env.sh](../../scripts/kotlin-env.sh) finds it, or set `TAKU_KOTLINC`): `bash system/notebook/build.sh`. `bash system/notebook/test-host.sh` runs the host tests. For platform-signed updates, set `TAKU_NOTEBOOK_SIGNING_DIR` and pass the base APK path.
+- Run `bash system/memory/build.sh` to build the unified app. The standalone Notebook build is for migration tests only. Use `bash system/notebook/test-host.sh` for component checks.
 - Source link recovery and agent tools also require current builds of `TakuAssistant` and `TaskBroker` (`bash system/assistant/build.sh`).
 
 ## Agent and ContentProvider interface
@@ -39,7 +39,7 @@ System integrations call `content://org.agentos.notebook` (direct access for Age
 
 ## Short reproduction
 
-1. Open a public X post with author and body text, take a system screenshot, and tap **Save -> Go to Notebook**.
+1. Open a public X post with author and body text, take a system screenshot, and tap **Save -> View saved item**.
 2. Open the saved entry and verify the image, title, and list. Once **View source** appears, tap it to confirm it opens the same X post.
 3. Ask the Taku Agent to look up the saved item and verify it returns the same record and verified source URL.
 4. Enable arrival reminders and save a post mentioning a specific place. Verify location resolution via `placeReminderIntent`, inject locations on an isolated emulator moving from outside the geofence to inside it, wait for the arrival notification, and verify **View post** and **Go there** (authenticating first if a secure lock screen is enabled).
@@ -50,7 +50,7 @@ Text/link notes share the catalog and list/editor UI with screenshot entries.
 They have `hasImage:false`, `imageUri:null`, `mimeType:text/plain` and a persisted
 kind. Their `sourceResolution` is an empty string, and `sourceUrl` holds any
 supplied link. They never run screenshot filing or fabricate pose references. The phone
-`notebook_save_note` tool always requests native confirmation; provider access
+`notebook_save_note` tool writes directly in full mode and requests confirmation in ask mode; provider access
 continues to use the central permission policy above. See the preinstalled
 [TikTok skill](../assistant/assets/skills/taku-tiktok/SKILL.md#save-a-knowledge-note)
 for exact fields, limits, list defaults, commands and errors.

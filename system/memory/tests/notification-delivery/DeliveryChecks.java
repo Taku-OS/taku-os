@@ -96,6 +96,57 @@ public final class DeliveryChecks extends Instrumentation {
         }
         ProactiveNotice.settle(context,id);
     }
+    // Drive the release publication gate, including the asynchronous retry. The
+    // structured answer and ordinary suggestion belong to one admitted version.
+    private void arbitration(String scenario)throws Exception{
+        call("reset");
+        String key="arbitration-"+scenario, text="Synthetic request "+key;
+        store.prefs.edit().putBoolean("nudges",false).putBoolean("feedDescribe",false).apply();
+        long now=store.now();
+        var ticket=flow.posted(key,SOURCE,now);
+        var record=store.ingest(SOURCE,"notification",key,text,store.config().getLong("generation"),ticket);
+        var receipt=new JSONObject().put("ok",true).put("result",new JSONObject().put("notificationVersion",key));
+        flow.accepted(ticket,receipt,text);
+        var token=jobs.remove();
+        flow.input(token,flow.prepare(token).getString("model"));
+        store.prefs.edit().putBoolean("nudges",true).apply();
+        var capture=new Proactive.Capture(store,SOURCE,record.getString("id"),ticket);
+        var extra=new JSONObject().put("message",text).put("package",SOURCE).put("request",true);
+        var cards=new ConflictCards(store,flow);
+        var answer=new JSONObject().put("selection",slot("19:30","20:15").put("intent","invite_self"));
+        check(ProactiveNotice.deliver(context,store,"message",key,text,key,text,now,extra,capture)==-1,
+                "ordinary result must wait for the comparison at publication");
+        check(!store.nudges(0,100).toString().contains(key),"pending suggestion leaked into nudge history");
+        boolean late=scenario.equals("late"), repost=scenario.equals("repost");
+        if(late){
+            long limit=android.os.SystemClock.elapsedRealtime()+6000;
+            while(stored().length()==0 && android.os.SystemClock.elapsedRealtime()<limit)Thread.sleep(25);
+            check(stored().length()==1,"independent reminder never released");
+        }
+        var replacement=repost ? flow.posted(key,SOURCE,now+1) : null;
+        if(scenario.equals("removed"))flow.remove(key,now);
+        if(scenario.equals("no-overlap") || repost)answer.getJSONObject("selection").put("start",day+"T21:30").put("end",day+"T22:00");
+        flow.complete(token,answer);
+        if(repost){
+            Proactive.io.submit(()->{}).get(2,TimeUnit.SECONDS);
+            check(stored().length()==0,"model completion bypassed pending admission");
+            flow.accepted(replacement,receipt,text);
+        }
+        Proactive.io.submit(()->{}).get(3,TimeUnit.SECONDS);
+        ProactiveNotice.FEED.submit(()->{}).get(10,TimeUnit.SECONDS);
+        boolean card=scenario.equals("conflict"), ordinary=late || repost || scenario.equals("no-overlap");
+        check(cards.snapshot().getJSONArray("cards").length()==(card?1:0),"incorrect conflict projection "+scenario);
+        check(stored().length()==(ordinary?1:0),"incorrect ordinary delivery "+scenario);
+        check(store.nudges(0,100).toString().contains(key)==ordinary,"incorrect local history "+scenario);
+        if(late){
+            check(flow.read(store.now()).getJSONArray("conflicts").length()==1,"late conflict still available for inspection");
+            check(ProactiveNotice.deliver(context,store,"message",key,text,key,text,now,extra,capture)==-1,
+                    "a repeated completion cannot publish a second reminder");
+        }
+        flow.remove(key,now);
+        cases++;
+    }
+
     // Exercise the real main-handler post and SurfaceClient Messenger. Only the
     // receiving service is replaced, so the test can observe every publish.
     private void displayChecks()throws Exception{
@@ -215,6 +266,11 @@ public final class DeliveryChecks extends Instrumentation {
             exercise("replace",false,false);
             call("reset");
             displayChecks();
+            flow.select("");
+            check(jobs.size()==1 && !flow.prepare(jobs.remove()).has("model"),"replacement lost authority on deselection");
+            store.prefs.edit().putString("invitationSource",SOURCE).apply();
+            store.configure(new JSONObject().put("invitationCards",true).put("feedCards",true));
+            for(String kind:new String[]{"conflict","no-overlap","late","repost","removed"})arbitration(kind);
             result.putInt("passed",cases);
             finish(-1,result);
         }catch(Throwable e){result.putString("failure",android.util.Log.getStackTraceString(e));finish(0,result);}

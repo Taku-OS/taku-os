@@ -64,6 +64,13 @@ final class ScheduleDecisions {
 
     ScheduleDecisions(MemoryStore store){this.store=store;}
 
+    // Called under the store lock after refreshing the decision snapshot.
+    List<ConflictCards.Item> notifications(){
+        return current.values().stream()
+                .filter(d->d.state.equals("active") && d.match.invite().origin()==InvitationConflicts.Origin.NOTIFICATION)
+                .map(d->new ConflictCards.Item(d.id,d.revision,d.match)).toList();
+    }
+
     static void open(SQLiteDatabase db){
         db.execSQL("CREATE TABLE IF NOT EXISTS schedule_decisions("
                 +"seq INTEGER PRIMARY KEY AUTOINCREMENT,decision_id TEXT UNIQUE NOT NULL,"
@@ -137,6 +144,8 @@ final class ScheduleDecisions {
         signal();
     }
 
+    boolean watching(){return watching;}
+
     void signal(){
         if(!watching || !queued.compareAndSet(false,true))return;
         store.systemSettingsWorker.execute(()->{
@@ -173,6 +182,8 @@ final class ScheduleDecisions {
     JSONArray reconcile(List<Conflict> matches,Map<String,String> states,Set<String> awaiting,
                         long now,long expires) throws Exception {
         SQLiteDatabase db=store.getWritableDatabase();
+        // Reconnect even if a prior process committed a withdrawal and died before notifying.
+        boolean firstSnapshot=!recovered;
         boolean changed=recover(db,now);
         Map<Key,Decision> writes=new LinkedHashMap<>();
         Set<Key> visible=new HashSet<>();
@@ -182,12 +193,14 @@ final class ScheduleDecisions {
             if(!visible.add(key))continue;
             Decision old=current.get(key);
             Decision row=old;
-            if(old==null || !match.equals(old.match)){
+            if(old!=null && old.match!=null && old.match.invite().equals(match.invite())
+                    && old.match.plan().revision()==match.plan().revision() && old.match.plan().slot().equals(match.plan().slot())){
+                // A retention change can move the deadline without changing what the user saw.
+                row=new Decision(old.id,old.revision,match,"active","overlapping_confirmed_plan");
+                if(!row.equals(old))writes.put(key,row);
+            }else {
                 row=new Decision(old==null?"d-"+UUID.randomUUID():old.id,old==null?1:old.revision+1,
                         match,"active","overlapping_confirmed_plan");
-                writes.put(key,row);
-            }else if(!old.state.equals("active")){
-                row=old.visibility(true);
                 writes.put(key,row);
             }
             result.put(row.json());
@@ -228,7 +241,7 @@ final class ScheduleDecisions {
         current.keySet().removeIf(key->!states.containsKey(key.invitation) && !awaiting.contains(key.invitation));
         retired.clear();
         schedule(expires,now);
-        if(changed && watching)store.context.getContentResolver().notifyChange(URI,null);
+        if((firstSnapshot || changed) && watching)store.conflictCards.changed();
         return result;
     }
 

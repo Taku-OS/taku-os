@@ -2,6 +2,7 @@
  <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36"/>
  <queries><provider android:authorities="org.agentos.memory;org.agentos.memory.open-access;org.agentos.assistant.memory-gateway;org.agentos.ai"/></queries>
  <uses-permission android:name="org.agentos.assistant.permission.USE_AI"/>
+ <uses-permission android:name="org.agentos.memory.READ_INVITATION_FEED"/>
  <uses-permission android:name="android.permission.INTERNET"/>
  <application android:label="Taku 记忆合成验收" android:debuggable="true" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false">
   <activity android:name="org.agentos.memorytests.PageActivity" android:exported="true" android:launchMode="singleTop"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
