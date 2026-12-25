@@ -491,6 +491,12 @@ public final class StoreTests extends Instrumentation {
   JSONObject receipt=store.explicitAction("remember",message,false);
   String id=receipt.getString("id");
   check(receipt.getJSONObject("schedule").getString("zone").equals(zone),"confirmation stores the IANA zone");
+  var unchanged=new JSONObject().put("action","edit").put("id",id).put("revision",1)
+          .put("text","  "+message.getString("quote")+"  ");
+  JSONObject kept=store.explicitAction("explicitManage",unchanged,true);
+  check(kept.getInt("revision")==1 && !kept.has("body")
+          && ScheduleMemory.Slot.parse(kept.getJSONObject("schedule")).equals(ScheduleMemory.Slot.parse(when)),
+          "saving unchanged text keeps the original confirmed slot and revision");
   check(!store.explicitAction("remember",message,false).getBoolean("created"),"same plan exactly once");
   JSONObject moved=new JSONObject(when.toString()).put("start",day+"18:30");
   fails(()->store.explicitAction("remember",new JSONObject(message.toString()).put("schedule",moved),false),"same request cannot silently change time");
@@ -532,9 +538,17 @@ public final class StoreTests extends Instrumentation {
           .put("turn","change").put("text","评审已提前"));
   store.explicitAction("manageExplicit",edit,false);
   check(ScheduleMemory.active(store,now).get(0).slot().equals(ScheduleMemory.Slot.parse(moved)),"confirmed reschedule");
-  store.explicitAction("explicitManage",new JSONObject().put("action","edit").put("id",id).put("revision",4).put("text","不再确认时间"),true);
+  var same=edit.put("revision",4).put("previous","评审已提前");
+  same.getJSONObject("sourceTurn").put("turn","same-time");
+  check(store.explicitAction("manageExplicit",same,false).getInt("revision")==4,
+          "identical text and confirmed interval are a no-op");
+  same.put("schedule",when).getJSONObject("sourceTurn").put("turn","change-time-only");
+  var changed=store.explicitAction("manageExplicit",same,false);
+  check(changed.getInt("revision")==5 && ScheduleMemory.Slot.parse(changed.getJSONObject("schedule"))
+          .equals(ScheduleMemory.Slot.parse(when)),"a time-only correction still replaces the slot");
+  store.explicitAction("explicitManage",new JSONObject().put("action","edit").put("id",id).put("revision",5).put("text","不再确认时间"),true);
   check(ScheduleMemory.active(store,now).isEmpty(),"ordinary edit clears old time");
-  store.explicitAction("explicitManage",new JSONObject().put("id",id).put("revision",5).put("action","forget"),true);
+  store.explicitAction("explicitManage",new JSONObject().put("id",id).put("revision",6).put("action","forget"),true);
  }
 
  void immediateRecall(MemoryStore s) throws Exception {
@@ -1000,7 +1014,17 @@ public final class StoreTests extends Instrumentation {
           new ExplicitMemory.Note(note,1),true).getString("id");
   String other = store.explicit.manual("separate-room", "I prefer a hotel near transit", true).getString("id");
   JSONObject request = new JSONObject().put("id", linked);
-  check(store.agentQuery("get",request).getString("noteId").equals(note),"verified excerpt");
+  var original=store.agentQuery("get",request);
+  check(original.getString("noteId").equals(note),"verified excerpt");
+  var unchanged=store.explicitAction("explicitManage",new JSONObject().put("id",linked)
+          .put("action","edit").put("text","  "+original.getString("body")+" ").put("revision",1),true);
+  check(unchanged.getInt("revision")==1 && unchanged.getString("noteId").equals(note)
+          && unchanged.getString("source").equals(original.getString("source"))
+          && unchanged.getLong("updatedAt")==original.getLong("updatedAt")
+          && unchanged.getBoolean("allowUse") && !unchanged.has("body"),"unchanged save retains note evidence and grant");
+  var refs=new JSONArray().put(new JSONObject().put("id",linked).put("revision",1))
+          .put(new JSONObject().put("id",other).put("revision",1));
+  var citations=new JSONObject().put("refs",refs).put("groups",new JSONArray().put(refs));
   NotebookStore.change(null);
   fails(()->store.agentQuery("get",request),"unverified excerpt hidden");
   JSONObject plain = store.agentQuery("get",new JSONObject().put("id", other));
@@ -1012,7 +1036,16 @@ public final class StoreTests extends Instrumentation {
   check(!context.getBoolean("noteEvidenceAvailable") && !context.toString().contains(linked),
           "automatic context excludes unavailable evidence");
   check(!store.explicitPage(50).toString().contains(linked),"local page also suppresses unverifiable excerpts");
+  check(store.citation(citations.put("action","checkMany")).getJSONArray("counts").getInt(0)==1,
+          "unverified note excluded from citation counts");
+  for(String action:List.of("read","check")){
+   var items=store.citation(citations.put("action",action)).getJSONArray("items");
+   check(items.length()==1 && items.getJSONObject(0).getInt("index")==1
+           && !items.toString().contains(linked),"only independent citation available during outage: "+action);
+  }
   NotebookStore.reopen(Map.of(note, 1));
+  check(store.citation(citations.put("action","read")).getJSONArray("items").length()==2,
+          "verified citations recover without losing the original grant");
   check(store.agentQuery("get",request).getString("noteId").equals(note),"same-generation recovery");
   NotebookStore.change(Map.of(note, 2));
   fails(()->store.agentQuery("get",request),"changed source permanently retires old excerpt");

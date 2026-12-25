@@ -37,6 +37,11 @@ def linked_notes(tag):
         result = call("get", dict(id=entry["id"]))
         assert result["body"] == quote and result["source"] == "agent-note" and result["speaker"] == "reference"
         assert result["noteId"] == note["id"] and result["citationEligible"]
+        unchanged = call("libraryWrite", dict(action="edit", kind="memory", id=entry["id"],
+                                               revision=entry["revision"], text=" " + quote + " "))
+        assert unchanged["revision"] == entry["revision"] and unchanged["noteId"] == note["id"]
+        assert unchanged["source"] == "agent-note" and unchanged["allowUse"]
+        print("PASS unchanged Agent edit preserves source, revision and permission")
         question = "帮我订一家出差时住的酒店，房间应该怎么选？"
 
         def supplied(prompt):

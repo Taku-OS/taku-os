@@ -28,7 +28,7 @@ public final class PersonalLibraryTests extends Instrumentation {
             concurrentChange(memory, catalog, false);
             concurrentChange(memory, catalog, true);
             pages(memory);
-            result.putString("result","PASS serialized edit/delete, stale selections, pagination, late filter and destination changes");
+            result.putString("result","PASS serialized edit/delete, stale selections, unchanged editor, nonblocking launch and navigation, pagination, late filter and destination changes");
             finish(-1,result);
         } catch(Throwable failure){
             result.putString("error",android.util.Log.getStackTraceString(failure));
@@ -85,6 +85,63 @@ public final class PersonalLibraryTests extends Instrumentation {
         waitForIdleSync();
     }
 
+    private void editButton(MemoryActivity activity, JSONObject item) throws Exception {
+        runOnMainSync(()->activity.explicitEditor(item));
+        waitForIdleSync();
+        runOnMainSync(()->{
+            for(View window:android.view.inspector.WindowInspector.getGlobalWindowViews()){
+                View text=find(window,item.optString("body"));
+                if(!(text instanceof android.widget.EditText field))continue;
+                View save=window.findViewById(android.R.id.button1);
+                check(save!=null && !save.isEnabled(),"unchanged editor starts with Save disabled");
+                field.append(" changed");
+                check(save.isEnabled(),"changed text enables Save");
+                field.setText(" "+item.optString("body")+" ");
+                check(!save.isEnabled(),"reverting to the original text disables Save");
+                window.findViewById(android.R.id.button2).performClick();
+                return;
+            }
+            throw new AssertionError("missing memory editor");
+        });
+        waitForIdleSync();
+    }
+
+    private MemoryActivity openWhileBusy(MemoryStore memory) throws Exception {
+        var locked = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        FutureTask<Boolean> busy = new FutureTask<>(()->{
+            synchronized(memory){
+                locked.countDown();
+                return release.await(5,TimeUnit.SECONDS);
+            }
+        });
+        new Thread(busy,"test-memory-reader").start();
+        MemoryActivity activity;
+        try {
+            check(locked.await(2,TimeUnit.SECONDS),"store lock acquired");
+            activity=(MemoryActivity)startActivitySync(new Intent(getTargetContext(),MemoryActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("page","settings"));
+            runOnMainSync(()->{
+                activity.onNewIntent(new Intent().putExtra("tab","suggestions"));
+                activity.screen="diagnostics";
+                activity.render();
+                activity.onNewIntent(new Intent().putExtra("tab","suggestions"));
+            });
+        } finally {
+            release.countDown();
+        }
+        check(busy.get(),"launch or navigation waited on MemoryStore");
+        drain(activity);
+        check(find(activity.body,activity.getString(R.string.suggestions_intro))!=null
+                && find(activity.body,activity.getString(R.string.capture_section))==null
+                && find(activity.body,activity.getString(R.string.analysis_queue))==null,
+                "only the latest suggestions view received its results");
+        runOnMainSync(()->activity.onNewIntent(new Intent().putExtra("page","settings")));
+        drain(activity);
+        check(find(activity.body,activity.getString(R.string.capture_section))!=null,"settings loaded");
+        return activity;
+    }
+
     private void pages(MemoryStore memory) throws Exception {
         List<String> saved = new ArrayList<>();
         String prefix=UUID.randomUUID().toString().substring(0,8)+" row ";
@@ -92,12 +149,13 @@ public final class PersonalLibraryTests extends Instrumentation {
             for(int i=0;i<23;i++)synchronized(memory){
                 saved.add(memory.explicit.manual(UUID.randomUUID().toString(),prefix+i,false).getString("id"));
             }
-            MemoryActivity a=(MemoryActivity)startActivitySync(new Intent(getTargetContext(),MemoryActivity.class)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("page","explicit"));
+            MemoryActivity a=openWhileBusy(memory);
+            runOnMainSync(()->a.onNewIntent(new Intent().putExtra("page","explicit")));
             drain(a);
             View first=find(a.body,prefix+22);
             View more=find(a.body,a.getString(R.string.explicit_more));
             check(first!=null && more!=null && find(a.body,prefix+1)==null,"first page");
+            editButton(a,memory.explicit.get(saved.get(22),true,true));
             runOnMainSync(()->more.performClick());
             drain(a);
             check(first==find(a.body,prefix+22) && find(a.body,prefix+1)!=null,"append with stable views");

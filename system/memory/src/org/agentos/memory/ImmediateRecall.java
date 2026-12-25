@@ -212,6 +212,7 @@ final class ImmediateRecall {
         String sql = saved
                 ? "SELECT body,created,modified,source FROM " + ScheduleMemory.WITH_TIME
                         + " WHERE allowed=1 AND body IS NOT NULL" + ScheduleMemory.CURRENT
+                        + store.explicit.verified("id")
                 : "SELECT body,first_seen,last_seen,source FROM memories WHERE speaker='user' AND source=?";
         String revision = Integer.toString(ref.getInt("revision"));
         String[] args = saved ? new String[]{Long.toString(store.now()), id, revision}

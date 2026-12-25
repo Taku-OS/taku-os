@@ -20,7 +20,7 @@ public final class ObservationService extends AccessibilityService {
   current=this;store=MemoryStore.get(this);MemoryMaintenance.schedule(this);
   surfaces=new SurfaceClient(this,new SurfaceClient.Listener(){public void onConnected(){connected=true;store.prefs.edit().putString("surfaceStatus","connected").apply();}public void onEvent(String type,String id,long revision,String value){if(type.equals("disconnected"))connected=false;if(type.equals("error")){store.prefs.edit().putString("surfaceStatus","surface_unavailable").apply();store.changed();}}
    public void onAction(SurfaceClient.ActionEvent event){if(event.actionId().equals("accept"))accept(event.id(),(int)event.revision());else if(event.actionId().equals("open"))openSuggestions();}});
-  AnalysisJob.schedule(this);
+  store.requestAnalysis();
   try{surfaces.connect();}catch(Exception unavailable){connected=false;}
  }
  /** A proactive reminder as a system-display hint; false when the display is not connected (the caller posts a notification). */

@@ -339,15 +339,22 @@ final class ExplicitMemory {
     // Broker-confirmed edits and card corrections both replace the slot in the text-edit transaction.
     JSONObject manage(JSONObject p, boolean local, ScheduleMemory.Slot correction) throws Exception {
         String id = p.getString("id");
-        JSONObject current = get(id, local, false);
+        String action = p.getString("action");
+        JSONObject current = get(id, local, action.equals("edit"));
         int revision = p.getInt("revision");
         if (current.getInt("revision") != revision)
             throw new IllegalStateException(store.context.getString(R.string.error_memory_changed));
         ContentValues fields = new ContentValues();
-        String action = p.getString("action");
         switch (action) {
             case "edit" -> {
-                fields.put("body", checked(p.getString("text")));
+                String text = checked(p.getString("text"));
+                // SQLite fires UPDATE OF body even for identical values. Its triggers
+                // detach the source note and remove the confirmed schedule.
+                if (text.equals(current.getString("body")) && (correction == null ||
+                        current.has("schedule") && correction.equals(ScheduleMemory.Slot.parse(current.getJSONObject("schedule"))))) {
+                    return get(id, local, false);
+                }
+                fields.put("body", text);
                 if ("agent".equals(p.optString("editor"))) fields.put("source","agent");
                 else if(current.has("noteId") || "agent".equals(current.optString("source")))fields.put("source","manual");
             }
