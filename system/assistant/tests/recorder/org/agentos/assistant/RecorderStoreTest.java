@@ -44,8 +44,19 @@ public final class RecorderStoreTest {
         volatile CountDownLatch output, copying;
         long nextId = 100;
         int fullRowsRead, largeCollection;
-        boolean idOnly;
+        boolean idOnly, lookupFailed;
         @Override public Cursor query(Uri uri, String[] columns, Bundle args, CancellationSignal signal) {
+            if (uri.toString().startsWith("content://media/external/file/")) {
+                check(args.getInt(MATCH_TRASHED)==1 && args.getInt("android:query-arg-match-pending")==1
+                        && args.getString(QUERY_ARG_SQL_SELECTION)==null,"Probe all states and paths by ID");
+                if (lookupFailed) return null;
+                long id=ContentUris.parseId(uri);
+                return (Cursor) Proxy.newProxyInstance(Cursor.class.getClassLoader(),new Class<?>[]{Cursor.class},(proxy,method,values)->switch(method.getName()) {
+                    case "getCount" -> rows.stream().anyMatch(row->(long)row[0]==id) ? 1 : 0;
+                    case "close" -> null;
+                    default -> throw new AssertionError(method.getName());
+                });
+            }
             check(uri.toString().equals("content://media/external/audio/media"),"Authoritative audio collection");
             if (nullCursor) return null;
             String selection = args.getString(QUERY_ARG_SQL_SELECTION);
@@ -172,11 +183,7 @@ public final class RecorderStoreTest {
         fails("RECORDER_SAVE_PENDING",()->call(context,"stop"));
         int inserts=resolver.inserts;
         if (automatic && MediaMetadataRetriever.fail) {
-            for (String field : new String[]{"current","loaded"}) { // Simulate process recreation before retry.
-                var slot=RecorderSessions.class.getDeclaredField(field);
-                slot.setAccessible(true);
-                if (field.equals("current")) slot.set(null,null); else slot.setBoolean(null,false);
-            }
+            restart();
             check(sessionId.equals(call(context,"status").getJSONObject("pendingSave").getString("sessionId")),"Restore retry marker");
         }
         resolver.failInsert=resolver.failOutput=resolver.failPublish=MediaMetadataRetriever.fail=false;
@@ -184,6 +191,43 @@ public final class RecorderStoreTest {
         check(saved.getBoolean("stopped")&&saved.getJSONObject("recording").getLong("sizeBytes")==4,"Retry publishes original data");
         check(call(context,"stop",stop).similar(saved),"Repeated stop is idempotent");
         check(resolver.inserts==inserts+(failure.equals("output")||failure.equals("insert")?1:0),"No duplicate visible row after metadata read failed");
+        stopped(context);
+    }
+    private static void restart() throws Exception {
+        for (String field : new String[]{"current","loaded"}) { // Simulate process recreation before retry.
+            var slot=RecorderSessions.class.getDeclaredField(field);
+            slot.setAccessible(true);
+            if (field.equals("current")) slot.set(null,null); else slot.setBoolean(null,false);
+        }
+    }
+    private static void retryLostTarget(Context context, Resolver resolver, boolean pending) throws Exception {
+        String id=call(context,"start",startArgs("Lost target",300)).getString("sessionId");
+        JSONObject stop=new JSONObject().put("sessionId",id);
+        resolver.failPublish=pending;
+        MediaMetadataRetriever.fail=!pending;
+        fails("RECORDER_SAVE_NOT_VERIFIED",()->call(context,"stop",stop));
+        resolver.failPublish=MediaMetadataRetriever.fail=false;
+        int inserts=resolver.inserts;
+        Object[] target=resolver.rows.get(resolver.rows.size()-1);
+        check((int)target[10]==(pending?1:0),"Exercise both pending expiry and loss of a published item");
+        if (!pending) {
+            target[3]="Music/";
+            fails("RECORDER_SAVE_NOT_VERIFIED",()->call(context,"stop",stop));
+            check(resolver.inserts==inserts,"A moved item is not a deleted item");
+        }
+        resolver.rows.remove(target);
+        restart();
+        resolver.lookupFailed=true;
+        fails("RECORDER_SAVE_NOT_VERIFIED",()->call(context,"stop",stop));
+        resolver.lookupFailed=false;
+        android.provider.MediaStore.mounted=false;
+        fails("RECORDER_SAVE_NOT_VERIFIED",()->call(context,"stop",stop));
+        android.provider.MediaStore.mounted=true;
+        check(resolver.inserts==inserts,"An unavailable query or volume never creates another copy");
+        JSONObject saved=call(context,"stop",stop);
+        check(saved.getJSONObject("recording").getLong("id")!=(long)target[0] && saved.getJSONObject("recording").getLong("sizeBytes")==4,
+                "A missing row is republished from the private copy");
+        check(call(context,"stop",stop).similar(saved)&&resolver.inserts==inserts+1,"Republish exactly once");
         stopped(context);
     }
     private static void concurrentOperations(Context context, Resolver resolver) throws Exception {
@@ -283,6 +327,8 @@ public final class RecorderStoreTest {
             retryFailure(context,resolver,automatic,"publish");
         }
         check(resolver.deletes==2,"Only the two failed copies roll back their pending rows");
+        retryLostTarget(context,resolver,false);
+        retryLostTarget(context,resolver,true);
         concurrentOperations(context,resolver);
         int before=resolver.inserts;call(context,"start",startArgs("Deadline",1));stopped(context);
         check(resolver.inserts==before+1,"Deadline stops and publishes automatically");

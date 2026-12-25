@@ -10,6 +10,7 @@ public final class Context {
     public File getNoBackupFilesDir() { return cache; }
     public File getCacheDir() { return cache; }
     public int checkSelfPermission(String permission) {
+        if (permission.equals("android.permission.READ_MEDIA_AUDIO")) return 0;
         if (!permission.equals("android.permission.RECORD_AUDIO")) throw new AssertionError(permission);
         return micGranted ? 0 : -1;
     }

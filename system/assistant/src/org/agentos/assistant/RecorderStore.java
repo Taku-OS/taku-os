@@ -121,9 +121,13 @@ final class RecorderStore {
     static JSONObject publish(Context context, RecorderSessions.Session pending) throws Exception {
         if (pending.file.length() <= 0 || pending.file.length() > RecorderLogic.MAX_BYTES) throw new IOException("RECORDER_SAVE_FAILED");
         ContentResolver resolver = context.getContentResolver();
-        // If a row was already made visible, retry verification only. A failed metadata read
-        // must neither discard that row nor create a duplicate.
-        if (pending.targetId > 0) return verify(context, pending, true);
+        if (pending.targetId > 0) {
+            if (!targetMissing(context, pending.targetId)) return verify(context, pending, true);
+            // A deleted or expired destination cannot be verified. Keep the private file and
+            // checkpoint the reset before attempting a replacement for this same session.
+            pending.targetId = 0;
+            pending.checkpoint();
+        }
         ContentValues values = new ContentValues();
         values.put(MediaStore.MediaColumns.RELATIVE_PATH, "Recordings/");
         values.put(MediaStore.MediaColumns.DISPLAY_NAME, pending.info.title() + ".m4a");
@@ -154,6 +158,26 @@ final class RecorderStore {
             }
         }
         return verify(context, pending, false);
+    }
+
+    // The recording list hides pending, moved and reclassified files. Only an affirmative
+    // empty lookup in this user's mounted MediaStore can authorize another insert.
+    private static boolean targetMissing(Context context, long id) throws IOException {
+        Bundle args = new Bundle();
+        args.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
+        args.putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE);
+        Uri file = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL, id);
+        try (Cursor cursor = context.getContentResolver().query(file, new String[]{"_id"}, args, null)) {
+            if (cursor == null) throw new IOException("RECORDER_SAVE_NOT_VERIFIED");
+            if (cursor.getCount() != 0) return false;
+            // Inserts through the external audio collection use primary external storage.
+            if (context.checkSelfPermission(Manifest.permission.READ_MEDIA_AUDIO) != PackageManager.PERMISSION_GRANTED
+                    || !MediaStore.getExternalVolumeNames(context).contains(MediaStore.VOLUME_EXTERNAL_PRIMARY))
+                throw new IOException("RECORDER_SAVE_NOT_VERIFIED");
+            return true;
+        } catch (RuntimeException unavailable) {
+            throw new IOException("RECORDER_SAVE_NOT_VERIFIED", unavailable);
+        }
     }
 
     private static JSONObject verify(Context context, RecorderSessions.Session pending, boolean retry) throws Exception {

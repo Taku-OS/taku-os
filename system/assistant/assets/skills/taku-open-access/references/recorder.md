@@ -22,7 +22,7 @@ The foreground notification’s Stop button applies only to its original session
 
 Startup and finalization run on a worker. When `start` or `stop` returns `pending:true`, poll `status` for the returned `sessionId`. The active phases are `STARTING`, `RECORDING` and `STOPPING`. A stop during startup requests cancellation. The `pendingSave` field reports `SAVING` while publishing and `PENDING_SAVE` if a finalized file needs another attempt. Check `lastResult` for the matching session's saved metadata or error, including after an automatic stop.
 
-For `PENDING_SAVE`, retry `stop` with the exact `pendingSave.sessionId`. This reuses the private file and an existing publication target, without starting capture or creating a second visible copy. The pending save survives process restart and blocks a new recording until verified. A repeated stop of the last saved session returns its result while the process is idle.
+For `PENDING_SAVE`, retry `stop` with the exact `pendingSave.sessionId`. The recorder reuses the private file without starting capture. It retries the existing destination unless MediaStore confirms that the row was deleted or expired. In that case it publishes a replacement. An unavailable volume or failed lookup leaves the private copy pending. The pending save survives process restart and blocks a new recording until verified. A repeated stop of the last saved session returns its result while the process is idle.
 
 Trash uses MediaStore `IS_TRASHED` and a 30-day expiry, never permanent deletion. Restore clears trash/expiry. Both verify the resulting row and are idempotent. Queries including trash and restoration updates explicitly include `QUERY_ARG_MATCH_TRASHED=MATCH_INCLUDE` for Android 17.
 
