@@ -165,6 +165,17 @@ internal class WelcomeMotion(
         val animate = fade && fadeStatusBar && ui.motionEnabled
         fadeStatusBar = false
         if (!animate) return controller.show(WindowInsets.Type.statusBars())
+        // A boot-time resource change can detach HOME during W07. Android forbids
+        // starting another insets animation inside its cancellation callback.
+        fun restoreAfterCancellation() {
+            if (!ui.active || !ui.root.isAttachedToWindow) return
+            ui.root.post {
+                if (ui.active && ui.root.isAttachedToWindow && !barsHidden &&
+                    ui.root.windowInsetsController === controller) {
+                    controller.show(WindowInsets.Type.statusBars())
+                }
+            }
+        }
         try {
             controller.controlWindowInsetsAnimation(WindowInsets.Type.statusBars(), STATUS_FADE_MS,
                 android.view.animation.DecelerateInterpolator(), null,
@@ -183,11 +194,11 @@ internal class WelcomeMotion(
                     }
                     override fun onFinished(animation: android.view.WindowInsetsAnimationController) = Unit
                     override fun onCancelled(animation: android.view.WindowInsetsAnimationController?) {
-                        controller.show(WindowInsets.Type.statusBars())
+                        restoreAfterCancellation()
                     }
                 })
         } catch (_: RuntimeException) {
-            controller.show(WindowInsets.Type.statusBars())
+            restoreAfterCancellation()
         }
     }
 
