@@ -61,6 +61,6 @@ final class NotebookNoteTool {
     static void admit(JSONObject args, String permission, boolean approved) throws Exception {
         validate(args);
         if ("readOnly".equals(permission)) throw new IOException("NOTEBOOK_READ_ONLY");
-        if (!approved) throw new IOException("NOTEBOOK_CONFIRMATION_REQUIRED");
+        if (!"full".equals(permission) && !approved) throw new IOException("NOTEBOOK_CONFIRMATION_REQUIRED");
     }
 }

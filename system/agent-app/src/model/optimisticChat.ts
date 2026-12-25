@@ -1,7 +1,9 @@
-import type {MessageBlock, MessageQuote, SessionView} from './session.ts';
+import type {MessageBlock, MessageQuote, SessionView, TaskFailure} from './session.ts';
+import {isRuntimeStartFailure} from './taskMessage.ts';
 
 export const FIRST_RESPONSE_TIMEOUT_MS = 60_000;
 export type ResponseErrorKey = 'replyTimeout' | 'replyFailed';
+type StartFailure = Pick<TaskFailure, 'taskId' | 'message' | 'messageCode'>;
 export interface OptimisticSubmission {
   threadId: string;
   requestId: string;
@@ -13,7 +15,10 @@ export interface OptimisticSubmission {
   baselineTurnIds: string[];
   state: 'sending' | 'accepted' | 'failed' | 'timedOut' | 'settled' | 'stopped';
   correlationPending?: boolean;
+  /** Its text never reached a runtime, so no native record or reply can belong to it. */
   nonDeliverable?: boolean;
+  /** Why its task's runtime never started, from the session or the receipt. Closing the failure card clears it from the session only. */
+  startFailure?: StartFailure;
   taskId?: string;
   turnId?: string;
   userBlockId?: string;
@@ -38,19 +43,48 @@ export function beginOptimisticSubmission(
 /** Reasoning counts: a model that is thinking has answered the request, so it never times out as unanswered. */
 export const hasResponse = (block: MessageBlock | undefined) => Boolean(block && (block.text.trim() || block.parts?.some(part => part.card || part.localApp || part.webApp || part.replyState) || block.activity.length || block.attachments.length || block.thinking));
 
+/**
+ * Records why the runtime of the request's task never started, from the receipt's own copy of that task
+ * (ComposerDelivery.receipt). A receipt without such a failure changes nothing.
+ */
+export function recordReceiptStartFailure(request: OptimisticSubmission, receipt: Record<string, unknown>): OptimisticSubmission {
+  const taskId = typeof receipt.taskId === 'string' && receipt.taskId ? receipt.taskId : request.taskId;
+  const {messageCode, message} = (receipt.taskFailure ?? {}) as Record<string, unknown>;
+  return taskId && typeof messageCode === 'string' && isRuntimeStartFailure(messageCode)
+    ? {...request, taskId, startFailure: {taskId, messageCode, message: typeof message === 'string' ? message : ''}} : request;
+}
+
 /** A rejected steer may have been published as a new, independently identified task. */
 export function acceptOptimisticReceipt(request: OptimisticSubmission, receipt: Record<string, unknown>): OptimisticSubmission {
   const result = receipt.result;
   const fallback = request.action === 'steer' && result !== null && typeof result === 'object'
     && !Array.isArray(result) && (result as Record<string, unknown>).queuedAfterTurn === true
     && typeof receipt.taskId === 'string' && /^[0-9]+$/.test(receipt.taskId);
-  return {...request, state: ['settled', 'stopped'].includes(request.state) ? request.state : 'accepted',
-    taskId: typeof receipt.taskId === 'string' && receipt.taskId ? receipt.taskId : request.taskId,
+  const taskId = typeof receipt.taskId === 'string' && receipt.taskId ? receipt.taskId : request.taskId;
+  return {...recordReceiptStartFailure(request, receipt), state: ['settled', 'stopped'].includes(request.state) ? request.state : 'accepted', taskId,
     ...(fallback ? {action: 'sendMessage' as const, expectedTurnId: undefined} : {}), error: undefined, errorCode: undefined, errorKey: undefined};
+}
+
+const sameSubmission = (next: OptimisticSubmission, request: OptimisticSubmission) =>
+  Object.keys(next).every(key => next[key as keyof OptimisticSubmission] === request[key as keyof OptimisticSubmission]);
+
+/** The runtime start failure that ended this request's own task: the one already recorded, or the session's. */
+function startFailureOf(request: OptimisticSubmission, session: SessionView | null): StartFailure | null {
+  if (!request.taskId) return null;
+  if (request.startFailure?.taskId === request.taskId) return request.startFailure;
+  const failure = session?.id === request.threadId ? session.taskFailure : null;
+  return failure?.taskId === request.taskId && !failure.turnStarted && isRuntimeStartFailure(failure.messageCode) ? failure : null;
 }
 
 /** Correlate only this request's new native records; receipts remain the delivery authority. */
 export function reconcileOptimisticSubmission(request: OptimisticSubmission, session: SessionView | null, now = Date.now()): OptimisticSubmission {
+  const startFailure = startFailureOf(request, session);
+  // Before the nonDeliverable check: retrying an unsettled receipt of this task must fail again, not wait for a reply.
+  if (startFailure) {
+    const undelivered: OptimisticSubmission = {...request, state: 'failed', nonDeliverable: true, startFailure,
+      error: startFailure.message, errorCode: startFailure.messageCode, errorKey: 'replyFailed'};
+    return sameSubmission(undelivered, request) ? request : undelivered;
+  }
   if (request.nonDeliverable) return (request.state === 'sending' || request.state === 'accepted')
     && now - request.startedAt >= FIRST_RESPONSE_TIMEOUT_MS
     ? {...request, state: 'timedOut', errorKey: 'replyTimeout'} : request;
@@ -92,7 +126,7 @@ export function reconcileOptimisticSubmission(request: OptimisticSubmission, ses
   } else if ((request.state === 'sending' || request.state === 'accepted') && now - request.startedAt >= FIRST_RESPONSE_TIMEOUT_MS) {
     next = {...next, state: 'timedOut', errorKey: 'replyTimeout'};
   }
-  return Object.keys(next).every(key => next[key as keyof OptimisticSubmission] === request[key as keyof OptimisticSubmission]) ? request : next;
+  return sameSubmission(next, request) ? request : next;
 }
 
 /** Reopening an accepted queued task uses the gateway's thread-scoped prompt, never demo data. */

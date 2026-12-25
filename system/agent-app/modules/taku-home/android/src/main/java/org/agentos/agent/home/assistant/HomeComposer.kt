@@ -87,15 +87,22 @@ internal class HomeComposer(
   suspend fun move(draft: Draft, target: String): Draft = call("composer/move",
     thread(draft.threadId).put("revision", draft.revision).put("targetThreadId", target)).draft(target)
 
-  suspend fun handoff(threadId: String, id: String, text: String): Draft {
+  suspend fun handoff(threadId: String, id: String, text: String): Draft = handoff(threadId, id, text) {}
+
+  suspend fun handoff(threadId: String, id: String, text: String, verify: suspend () -> Unit): Draft {
     val params = thread(threadId).put("handoffId", id).put("text", text)
-    val result = try {
-      call("composer/handoff", params).draft(threadId)
-    } catch (failure: Exception) {
-      if (!deliveryCouldBeUnknown(failure)) throw failure
-      call("composer/handoff", params).draft(threadId)
+    return withContext(worker) {
+      fun deliver() = gateway.call("composer/handoff", params).draft(threadId)
+      // Authorization failures never mean delivery was attempted.
+      verify()
+      try {
+        deliver()
+      } catch (failure: Exception) {
+        if (!deliveryCouldBeUnknown(failure)) throw failure
+        verify()
+        deliver()
+      }
     }
-    return result
   }
 
   suspend fun attachMenuPhoto(draft: Draft, file: File, scan: JSONObject): Draft = withContext(worker) {

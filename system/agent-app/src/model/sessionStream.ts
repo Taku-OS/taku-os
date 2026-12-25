@@ -247,7 +247,35 @@ export function sessionRootForDisplay(state: SessionStream, sideband: Json): Jso
   return state.brokerEpoch ? streamSessionRoot(state, sideband) : sideband;
 }
 
-/** Keep completed React card/part identities when only the current item changes. */
+function sameQuote(a: SessionView['blocks'][number]['quote'], b: SessionView['blocks'][number]['quote']): boolean {
+  return a === b || (!!a && !!b && a.kind === b.kind && a.id === b.id && a.title === b.title && a.text === b.text);
+}
+
+function sameEventWake(a: SessionView['blocks'][number]['eventWake'], b: SessionView['blocks'][number]['eventWake']): boolean {
+  return a === b || (!!a && !!b && JSON.stringify(a) === JSON.stringify(b));
+}
+
+function sameQuestions(a: SessionView['questions'], b: SessionView['questions']): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  return a.every((q, i) => {
+    const other = b[i];
+    return q === other || (q.key === other.key && q.method === other.method && JSON.stringify(q.params) === JSON.stringify(other.params));
+  });
+}
+
+function sameTaskFailure(a: SessionView['taskFailure'], b: SessionView['taskFailure']): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.taskId === b.taskId && a.message === b.message && a.messageCode === b.messageCode
+    && a.prompt === b.prompt && a.hasAttachments === b.hasAttachments && a.turnStarted === b.turnStarted
+    && a.messageNotes.length === b.messageNotes.length && a.messageNotes.every((note, i) => note === b.messageNotes[i]);
+}
+
+/**
+ * Keep completed React card/part identities when only the current item changes, and return [prior]
+ * itself when a sideband poll or snapshot produced an identical [SessionView] so React bails out.
+ */
 export function retainSessionBlocks(next: SessionView, prior: SessionView | null): SessionView {
   if (!prior || prior.id !== next.id) return next;
   const old = new Map(prior.blocks.map(block => [block.id, block]));
@@ -264,9 +292,9 @@ export function retainSessionBlocks(next: SessionView, prior: SessionView | null
         && (before.card === part.card || JSON.stringify(before.card) === JSON.stringify(part.card)) ? before : part;
     });
     const sameActivity = previous.activity.length === block.activity.length && block.activity.every((item, i) => {
-      const old = previous.activity[i];
-      return old.id === item.id && old.type === item.type && old.titleKey === item.titleKey
-        && old.name === item.name && old.node === item.node && old.text === item.text && old.status === item.status;
+      const oldItem = previous.activity[i];
+      return oldItem.id === item.id && oldItem.type === item.type && oldItem.titleKey === item.titleKey
+        && oldItem.name === item.name && oldItem.node === item.node && oldItem.text === item.text && oldItem.status === item.status;
     });
     const was = previous.thinking, now = block.thinking;
     const sameThinking = was === now || !!was && !!now && was.id === now.id && was.text === now.text && was.active === now.active
@@ -277,10 +305,32 @@ export function retainSessionBlocks(next: SessionView, prior: SessionView | null
       && previous.liveCall.callId === block.liveCall.callId && previous.liveCall.title === block.liveCall.title
       && previous.liveCall.durationSec === block.liveCall.durationSec && previous.liveCall.endReason === block.liveCall.endReason
       && previous.liveCall.transcript.length === block.liveCall.transcript.length);
-    return sameThinking && sameLiveCall && previous.text === block.text && previous.active === block.active && previous.status === block.status
+    return sameThinking && sameLiveCall && previous.turnId === block.turnId && previous.role === block.role
+      && previous.text === block.text && previous.active === block.active && previous.status === block.status
+      && previous.reaction === block.reaction && sameQuote(previous.quote, block.quote) && sameEventWake(previous.eventWake, block.eventWake)
       && previous.parts.length === block.parts.length && block.parts.every((part, i) => part === previous.parts[i])
       && sameActivity && previous.attachments.length === block.attachments.length
       && block.attachments.every((attachment, i) => attachment === previous.attachments[i]) ? previous : block;
   });
+  const blocksUnchanged = prior.blocks.length === next.blocks.length
+    && next.blocks.every((block, i) => block === prior.blocks[i]);
+  if (blocksUnchanged) next.blocks = prior.blocks;
+  const turnIdsUnchanged = prior.turnIds.length === next.turnIds.length
+    && next.turnIds.every((id, i) => id === prior.turnIds[i]);
+  if (turnIdsUnchanged) next.turnIds = prior.turnIds;
+  const questionsUnchanged = sameQuestions(prior.questions, next.questions);
+  if (questionsUnchanged) next.questions = prior.questions;
+  const failureUnchanged = sameTaskFailure(prior.taskFailure, next.taskFailure);
+  if (failureUnchanged) next.taskFailure = prior.taskFailure;
+  if (blocksUnchanged && turnIdsUnchanged && questionsUnchanged && failureUnchanged
+    && prior.title === next.title && prior.running === next.running && prior.activeTurnId === next.activeTurnId
+    && prior.ready === next.ready && prior.nativePending === next.nativePending && prior.error === next.error
+    && prior.historyComplete === next.historyComplete && prior.knownEmpty === next.knownEmpty
+    && prior.historyStatus === next.historyStatus && prior.totalTurns === next.totalTurns
+    && prior.nativeOnlyRequests === next.nativeOnlyRequests && prior.queued === next.queued
+    && prior.taskId === next.taskId && prior.taskState === next.taskState
+    && prior.taskPrompt === next.taskPrompt && prior.taskTurnId === next.taskTurnId) {
+    return prior;
+  }
   return next;
 }

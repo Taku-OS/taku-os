@@ -1,5 +1,11 @@
 #!/bin/bash
 set -euo pipefail
+# Notebook is a library inside Taku Memory. Keep the old package only for migration tests.
+if [[ "${1:-}" != "--legacy-fixture" ]]; then
+    if [[ $# != 0 ]]; then echo 'Use --legacy-fixture [old.apk] only for migration tests.' >&2; exit 2; fi
+    exec bash "$(dirname "$0")/../memory/build.sh"
+fi
+shift
 [ "$#" -le 1 ] || { echo 'Usage: build.sh [installed-or-ROM-notebook.apk]' >&2; exit 2; }
 base_apk="${1:-}"
 case "$base_apk" in ""|/*) ;; *) base_apk="$PWD/$base_apk" ;; esac

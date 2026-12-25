@@ -21,6 +21,7 @@ import static org.agentos.memory.MemoryUi.*;
 public final class MemoryActivity extends Activity {
  MemoryStore store;
  MemoryUi ui;
+ LibraryPage library;
  MemoryCopy copy;
  LinearLayout root,body,list;
  ScrollView scroll;
@@ -40,9 +41,10 @@ public final class MemoryActivity extends Activity {
 
  int dp(int n){return ui.dp(n);}
  @Override public void onCreate(Bundle saved){
-  super.onCreate(saved);ui=new MemoryUi(this);copy=new MemoryCopy(this);store=MemoryStore.get(this);
+  super.onCreate(saved);ui=new MemoryUi(this);copy=new MemoryCopy(this);store=MemoryStore.get(this);library=new LibraryPage(this);
   if(saved!=null){tab=saved.getString("tab","memory");query=saved.getString("query","");category=saved.getString("category","");sourceFilter=saved.getString("source","");screen=saved.getString("screen","home");detailId=saved.getString("id","");visible=saved.getInt("visible",20);positions.put(key(),saved.getInt("scroll",0));}
   if(saved==null&&"explicit".equals(getIntent().getStringExtra("page")))screen="explicit";
+  if(saved==null&&"saved".equals(getIntent().getStringExtra("page")))tab="saved";
   if(saved==null&&"settings".equals(getIntent().getStringExtra("page")))tab="settings";
   if(saved==null&&"suggestions".equals(getIntent().getStringExtra("tab")))tab="suggestions";   // Opened from a proactive-reminder notification.
   tab=switch(tab){case "记忆"->"memory";case "建议"->"suggestions";case "设置"->"settings";default->tab;};
@@ -55,7 +57,7 @@ public final class MemoryActivity extends Activity {
   render();
  }
  @Override public void onSaveInstanceState(Bundle out){super.onSaveInstanceState(out);out.putString("tab",tab);out.putString("query",query);out.putString("category",category);out.putString("source",sourceFilter);out.putString("screen",screen);out.putString("id",detailId);out.putInt("visible",visible);out.putInt("scroll",scroll==null?0:scroll.getScrollY());}
- @Override public void onStart(){super.onStart();getContentResolver().registerContentObserver(MemoryStore.URI,true,observer);refreshContent();if(!screen.equals("explicit"))refreshSystemModel();main.post(refresh);
+ @Override public void onStart(){super.onStart();getContentResolver().registerContentObserver(MemoryStore.URI,true,observer);getContentResolver().registerContentObserver(android.net.Uri.parse("content://org.agentos.notebook"),true,observer);refreshContent();if(!screen.equals("explicit"))refreshSystemModel();main.post(refresh);
   if(store.feedOn()&&FeedCards.available(this)){Context app=getApplicationContext();ProactiveNotice.FEED.execute(()->ProactiveNotice.readBack(app,store,store.now()));}}   // Read back Home reactions; store changes notify the UI to refresh.
  @Override public void onStop(){main.removeCallbacks(refresh);getContentResolver().unregisterContentObserver(observer);super.onStop();}
  @Override public void onDestroy(){io.shutdownNow();super.onDestroy();}
@@ -75,7 +77,7 @@ public final class MemoryActivity extends Activity {
  void refreshContent(){
   if(editing||root==null||isFinishing())return;
   // Keep the keyboard, cursor and search field instance when capture or analysis updates arrive.
-  if(screen.equals("home")&&tab.equals("memory")&&list!=null){try{updateCaptureStatus();renderList();}catch(Exception e){message(s(R.string.read_error));}}
+  if(screen.equals("home")&&(tab.equals("memory")||tab.equals("saved"))&&list!=null){try{if(tab.equals("memory"))updateCaptureStatus();renderList();}catch(Exception e){message(s(R.string.read_error));}}
   else render();
  }
  void render(){
@@ -95,30 +97,45 @@ public final class MemoryActivity extends Activity {
  void homeHeader()throws Exception{
   LinearLayout h=ui.col();h.setPadding(dp(22),dp(18),dp(22),dp(6));
   LinearLayout row=ui.row();row.addView(ui.bold(tabLabel(tab),30,INK),new LinearLayout.LayoutParams(0,-2,1));row.addView(ui.brand(30,true));h.addView(row);
-  add(h,ui.text(switch(tab){case "suggestions"->s(R.string.suggestions_subtitle);case "settings"->s(R.string.settings_subtitle);default->s(R.string.memories_subtitle);},13,MUTED),8,tab.equals("memory")?16:6);
-  if(tab.equals("memory")){
+  add(h,ui.text(switch(tab){case "saved"->s(R.string.saved_subtitle);case "suggestions"->s(R.string.suggestions_subtitle);case "settings"->s(R.string.settings_subtitle);default->s(R.string.memories_subtitle);},13,MUTED),8,(tab.equals("memory")||tab.equals("saved"))?16:6);
+  if(tab.equals("memory")||tab.equals("saved")){
    LinearLayout box=ui.row();box.setPadding(dp(15),0,dp(4),0);box.setBackground(ui.shape(Color.WHITE,16,LINE));box.addView(ui.icon("search",MUTED,20));
-   search=new EditText(this);search.setTextSize(15);search.setTextColor(INK);search.setHintTextColor(MUTED);search.setHint(s(R.string.search_hint));search.setSingleLine(true);search.setFilters(new InputFilter[]{new InputFilter.LengthFilter(500)});search.setBackgroundColor(Color.TRANSPARENT);search.setPadding(dp(10),dp(14),0,dp(14));search.setText(query);search.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);box.addView(search,new LinearLayout.LayoutParams(0,-2,1));
+   search=new EditText(this);search.setTextSize(15);search.setTextColor(INK);search.setHintTextColor(MUTED);search.setHint(s(tab.equals("saved")?R.string.saved_search:R.string.search_hint));search.setSingleLine(true);search.setFilters(new InputFilter[]{new InputFilter.LengthFilter(500)});search.setBackgroundColor(Color.TRANSPARENT);search.setPadding(dp(10),dp(14),0,dp(14));search.setText(query);search.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);box.addView(search,new LinearLayout.LayoutParams(0,-2,1));
    View clear=ui.iconButton("close",s(R.string.clear_search),()->search.setText(""));clear.setVisibility(query.isEmpty()?View.GONE:View.VISIBLE);box.addView(clear);h.addView(box);
    search.setOnEditorActionListener((v,a,event)->{hideKeyboard();search.clearFocus();return true;});
-   search.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int a,int c,int f){}public void afterTextChanged(Editable e){}public void onTextChanged(CharSequence s,int a,int b,int c){query=s.toString();visible=20;clear.setVisibility(query.isEmpty()?View.GONE:View.VISIBLE);try{renderList();scroll.scrollTo(0,0);}catch(Exception ignored){}}});
+   LinearLayout captureFilters=ui.col();
+   Runnable updateFilters=()->captureFilters.setVisibility(!query.isBlank() && category.isEmpty()
+           && sourceFilter.isEmpty()?View.GONE:View.VISIBLE);
+   updateFilters.run();
+   search.addTextChangedListener(new TextWatcher(){
+    public void beforeTextChanged(CharSequence s,int a,int c,int f){}
+    public void afterTextChanged(Editable e){}
+    public void onTextChanged(CharSequence s,int a,int b,int c){
+     query=s.toString();
+     visible=20;
+     clear.setVisibility(query.isEmpty()?View.GONE:View.VISIBLE);
+     updateFilters.run();
+     try{renderList();scroll.scrollTo(0,0);}catch(Exception failure){message(MemoryActivity.this.s(R.string.read_error));}
+    }
+   });
+   if(tab.equals("saved")){root.addView(h);return;}
    HorizontalScrollView filters=new HorizontalScrollView(this);filters.setHorizontalScrollBarEnabled(false);LinearLayout chips=ui.row();
    for(String c:new String[]{"","工作","生活","出行","学习","其他","未分类"}){TextView chip=ui.pill(c.isEmpty()?s(R.string.all_categories):categoryLabel(c),c.equals(category));chip.setContentDescription(s(R.string.category_filter,c.isEmpty()?s(R.string.all_categories):categoryLabel(c)));chip.setOnClickListener(v->{hideKeyboard();category=c;visible=20;positions.put("memory",0);if(scroll!=null)scroll.scrollTo(0,0);render();});chips.addView(chip);if(c.equals(category))filters.post(()->filters.scrollTo(Math.max(0,chip.getLeft()-(filters.getWidth()-chip.getWidth())/2),0));}
-   filters.addView(chips);add(h,filters,12,10);
+   filters.addView(chips);add(captureFilters,filters,12,10);
    LinearLayout status=ui.row();captureStatus=ui.text("",12,MUTED);status.addView(captureStatus,new LinearLayout.LayoutParams(0,-2,1));updateCaptureStatus();
-   TextView filter=ui.pill(sourceFilter.isEmpty()?s(R.string.all_sources_short):source(sourceFilter)+"⌄",!sourceFilter.isEmpty());filter.setMaxLines(1);filter.setEllipsize(TextUtils.TruncateAt.END);filter.setMaxWidth(dp(160));filter.setMinHeight(dp(44));filter.setContentDescription(s(R.string.filter_sources));filter.setOnClickListener(v->sourceFilter());status.addView(filter);h.addView(status);
+   TextView filter=ui.pill(sourceFilter.isEmpty()?s(R.string.all_sources_short):source(sourceFilter)+"⌄",!sourceFilter.isEmpty());filter.setMaxLines(1);filter.setEllipsize(TextUtils.TruncateAt.END);filter.setMaxWidth(dp(160));filter.setMinHeight(dp(44));filter.setContentDescription(s(R.string.filter_sources));filter.setOnClickListener(v->sourceFilter());status.addView(filter);captureFilters.addView(status);h.addView(captureFilters);
   }
   root.addView(h);
  }
  void updateCaptureStatus()throws Exception{if(captureStatus==null)return;JSONObject st=store.status();String state=!st.getBoolean("enabled")?s(R.string.capture_paused):!st.getBoolean("observationConnected")?s(R.string.capture_disconnected):st.getJSONArray("sources").length()==0?s(R.string.capture_no_sources):s(R.string.capture_active);captureStatus.setText(s(R.string.capture_count,state,st.getInt("count")));captureStatus.setTextColor(state.equals(s(R.string.capture_active))?GREEN:MUTED);}
  void bottomNav(){
   LinearLayout nav=ui.row();nav.setBackgroundColor(Color.WHITE);nav.setPadding(dp(10),dp(8),dp(10),dp(5));
-  for(String t:new String[]{"memory","suggestions","settings"}){boolean selected=t.equals(tab);LinearLayout item=ui.col();item.setGravity(Gravity.CENTER);item.setPadding(0,dp(3),0,dp(3));item.setBackground(ui.touch(Color.TRANSPARENT,18,0));item.addView(ui.icon(t.equals("memory")?"memory":t.equals("suggestions")?"spark":"settings",selected?ORANGE:MUTED,23));TextView text=ui.text(tabLabel(t),11,selected?ORANGE:MUTED);add(item,text,5,0);text.setGravity(Gravity.CENTER);item.setContentDescription(tabLabel(t));item.setSelected(selected);item.setFocusable(true);item.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);item.setOnClickListener(v->{hideKeyboard();tab=t;screen="home";render();});nav.addView(item,new LinearLayout.LayoutParams(0,dp(58),1));}
+  for(String t:new String[]{"memory","saved","suggestions","settings"}){boolean selected=t.equals(tab);LinearLayout item=ui.col();item.setGravity(Gravity.CENTER);item.setPadding(0,dp(3),0,dp(3));item.setBackground(ui.touch(Color.TRANSPARENT,18,0));item.addView(ui.icon(t.equals("memory")?"memory":t.equals("saved")?"saved":t.equals("suggestions")?"spark":"settings",selected?ORANGE:MUTED,23));TextView text=ui.text(tabLabel(t),11,selected?ORANGE:MUTED);add(item,text,5,0);text.setGravity(Gravity.CENTER);item.setContentDescription(tabLabel(t));item.setSelected(selected);item.setFocusable(true);item.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);item.setOnClickListener(v->{hideKeyboard();tab=t;screen="home";render();});nav.addView(item,new LinearLayout.LayoutParams(0,dp(58),1));}
   rule(root);root.addView(nav);
  }
  void readingHeader(){LinearLayout bar=ui.row();bar.setPadding(dp(6),dp(4),dp(8),dp(4));bar.addView(ui.iconButton("back",s(R.string.back),this::goBack));bar.addView(ui.bold(s(switch(screen){case "explicit"->R.string.explicit_title;case "detail"->R.string.memory_detail;case "board"->R.string.board;case "profile"->R.string.user_card;default->R.string.diagnostics;}),16,INK),new LinearLayout.LayoutParams(0,-2,1));bar.addView(ui.brand(24,false));if(screen.equals("detail"))bar.addView(ui.iconButton("more",s(R.string.more_actions),this::detailMenu));root.addView(bar);}
  String s(int id,Object... args){return getString(id,args);}
- String tabLabel(String key){return s(switch(key){case "suggestions"->R.string.tab_suggestions;case "settings"->R.string.tab_settings;default->R.string.tab_memory;});}
+ String tabLabel(String key){return s(switch(key){case "saved"->R.string.tab_saved;case "suggestions"->R.string.tab_suggestions;case "settings"->R.string.tab_settings;default->R.string.tab_memory;});}
  String categoryLabel(String key){return s(switch(key){case "工作"->R.string.category_work;case "生活"->R.string.category_life;case "出行"->R.string.category_travel;case "学习"->R.string.category_learn;case "其他"->R.string.category_other;default->R.string.category_unclassified;});}
  String time(long at){return android.text.format.DateFormat.format("MM-dd HH:mm",at).toString();}
  String source(String pkg){try{return getPackageManager().getApplicationLabel(getPackageManager().getApplicationInfo(pkg,0)).toString();}catch(Exception e){return pkg;}}
@@ -131,13 +148,19 @@ public final class MemoryActivity extends Activity {
   LinearLayout row=ui.row();ImageView icon=new ImageView(this);try{icon.setImageDrawable(getPackageManager().getApplicationIcon(r.getString("source")));}catch(Exception e){icon.setImageDrawable(ui.shape(LINE,7,0));}row.addView(icon,new LinearLayout.LayoutParams(dp(22),dp(22)));TextView name=ui.text(source(r.getString("source")),12,MUTED);name.setMaxLines(1);name.setEllipsize(TextUtils.TruncateAt.END);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-2,1);p.leftMargin=dp(8);row.addView(name,p);row.addView(ui.text(android.text.format.DateFormat.format("HH:mm",r.getLong("first_seen")).toString(),12,MUTED));parent.addView(row);
  }
  void renderList()throws Exception{
-  if(list==null)return;list.removeAllViews();JSONObject page=store.browse(query,category,sourceFilter,Math.min(visible,100),0);int total=page.getInt("total");
+  if(list==null)return;list.removeAllViews();
+  if(tab.equals("saved")){library.show(list,true,0);return;}
+  JSONObject page=store.browse(query,category,sourceFilter,Math.min(visible,100),0);int total=page.getInt("total");
   boolean filtered=!query.isBlank()||!category.isEmpty()||!sourceFilter.isEmpty();
+  if(!query.isBlank()&&category.isEmpty()&&sourceFilter.isEmpty()){
+   library.show(list,false,total);
+   if(total==0)return;
+  }
   if(!filtered){
    LinearLayout entry=card(list);
    settingRow(entry,s(R.string.explicit_title),s(R.string.explicit_entry),()->{screen="explicit";render();});
   }
-  if(filtered){resultCount=ui.text(s(R.string.results_count,query.isBlank()?s(R.string.filtered_results):s(R.string.search_results),total),12,MUTED);add(list,resultCount,0,16);}
+  if(filtered&&(query.isBlank()||!category.isEmpty()||!sourceFilter.isEmpty())){resultCount=ui.text(s(R.string.results_count,query.isBlank()?s(R.string.filtered_results):s(R.string.search_results),total),12,MUTED);add(list,resultCount,0,16);}
   if(total==0){empty(list,"search",filtered?s(R.string.no_results):s(R.string.start_browsing),filtered?s(R.string.search_help):s(R.string.capture_help),filtered?s(R.string.clear_filters):s(R.string.setup_capture),()->{if(filtered){query="";category="";sourceFilter="";visible=20;}else tab="settings";render();});return;}
   JSONArray records=page.getJSONArray("items");if(visible>100){records=new JSONArray();for(int offset=0;offset<Math.min(visible,total);offset+=100){JSONArray part=store.browse(query,category,sourceFilter,100,offset).getJSONArray("items");for(int i=0;i<part.length();i++)records.put(part.getJSONObject(i));}}
   String previous="";int count=Math.min(visible,records.length());
@@ -170,7 +193,7 @@ public final class MemoryActivity extends Activity {
         JSONObject item=items.getJSONObject(i);
         boolean allowed=item.getBoolean("allowUse");
         LinearLayout panel=card(body);
-        String source=s(item.getString("source").equals("manual")?R.string.explicit_manual:R.string.explicit_chat);
+        String source=s(switch(item.getString("source")){case "agent"->R.string.agent_source;case "manual"->R.string.explicit_manual;default->R.string.explicit_chat;});
         add(panel,ui.text(s(R.string.explicit_meta,source,time(item.getLong("updatedAt")),
                 item.getInt("revision")),12,MUTED),0,10);
         add(panel,ui.bold(item.getString("body"),17,INK),0,10);
@@ -329,10 +352,27 @@ public final class MemoryActivity extends Activity {
    LinearLayout shared=card(body);
    settingRow(shared,s(R.string.explicit_shared_settings),s(R.string.explicit_settings_help),()->{screen="explicit";render();});
   }
+  LinearLayout collection=card(body);
+  settingRow(collection,s(R.string.library_settings),s(R.string.library_settings_help),library::settings);
   String invitationApp=store.invitations.source();
+  boolean listener=notificationAccess();
+  var setup=store.conflictCards.setup(invitationApp,listener);
   LinearLayout compare=card(body);
   settingRow(compare,s(R.string.invitation_title),invitationApp.isEmpty()?s(R.string.invitation_off):
-          source(invitationApp)+" · "+s(notificationAccess()?R.string.invitation_active:R.string.notification_off),this::chooseInvitationSource);
+          source(invitationApp)+" · "+s(listener?R.string.invitation_active:R.string.notification_off),this::chooseInvitationSource);
+  if(setup.enabled() || setup.supported()){
+   rule(compare);
+   int help=switch(setup.state()){
+    case HOME_UPDATE_REQUIRED -> R.string.invitation_cards_update;
+    case NOTIFICATION_ACCESS_REQUIRED -> R.string.invitation_cards_access;
+    case SOURCE_REQUIRED -> R.string.invitation_cards_source;
+    case SOURCE_UNAVAILABLE -> R.string.invitation_cards_missing;
+    case PLAN_REQUIRED -> R.string.invitation_cards_plan;
+    case READY -> R.string.invitation_cards_ready;
+    case DISABLED -> R.string.invitation_cards_help;
+   };
+   toggle(compare,s(R.string.invitation_cards),s(help),"invitationCards",setup.enabled());
+  }
   section(s(R.string.analysis_section));LinearLayout analyze=card(body);toggle(analyze,s(R.string.model_analysis),s(R.string.analysis_summary),"analysisEnabled",cfg.getBoolean("analysisEnabled"));add(analyze,ui.text(s(R.string.queue_counts,cfg.getInt("analysisQueued"),cfg.getInt("analysisInFlight")),12,cfg.getInt("analysisQueued")>0?ORANGE:MUTED),0,12);rule(analyze);settingRow(analyze,s(R.string.analysis_model),cfg.optBoolean("followsSystem")?s(R.string.follow_system_model,modelName(cfg.getString("model"))):modelName(cfg.getString("model")),this::models);rule(analyze);toggle(analyze,s(R.string.agent_access),s(R.string.agent_access_summary),"queryEnabled",cfg.getBoolean("queryEnabled"));rule(analyze);toggle(analyze,s(R.string.proactive),s(R.string.proactive_summary),"proactive",cfg.getBoolean("proactive"));
   settingRow(analyze,s(R.string.system_ai),s(R.string.system_ai_summary),this::systemAi);
   organizeSection(cfg);

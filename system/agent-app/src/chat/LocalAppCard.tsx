@@ -19,13 +19,15 @@ const MAX_POLL_MS = 12_000;
 const MAX_FAILURES = 5;
 
 /**
- * What the card knows of its app. [info] is the latest app read; a read that fails for now (the
- * gateway reconnecting, a figurine APK that does not parse yet, a menu app whose certificate cannot
- * be read yet) keeps it and counts in [failures]. [missing]: the app is gone for good, which no
- * later read changes and which wins over [info]. [pendingOpen]: a View was accepted and no read
- * has told since whether it is still in progress. [reading]: the latest read has not answered yet.
- * [reads]: how many reads have answered, whatever they said, so every answer is a change of state
- * even when a read starts and fails before the card renders again, leaving all else as it was.
+ * What the card knows of its app. [info] is the latest app read, and only an app read once can be
+ * opened; a read that fails for now (the gateway reconnecting, a figurine APK that does not parse
+ * yet, a menu app whose certificate cannot be read yet) keeps it and counts in [failures]. Without
+ * [info] such a read leaves the app unconfirmed: the card offers another read instead. [missing]:
+ * the app is gone for good, which no later read changes and which wins over [info]. [pendingOpen]: a
+ * View was accepted and no read has told since whether it is still in progress. [reading]: the latest
+ * read has not answered yet. [reads]: how many reads have answered, whatever they said, so every
+ * answer is a change of state even when a read starts and fails before the card renders again,
+ * leaving all else as it was.
  */
 interface CardState {
   info?: LocalAppInfo; missing: boolean; pendingOpen: boolean; failures: number; reading: boolean; reads: number;
@@ -50,7 +52,7 @@ const readEvent = (receipt: LocalAppReceipt): Promise<CardEvent> => readLocalApp
   (info): CardEvent => info ? {type: 'read', info} : {type: 'missing'},
   (): CardEvent => ({type: 'unreadable'}));
 
-/** The app an app kit receipt names: its title, picture and the button that opens it. */
+/** The app an app kit receipt names: its title, picture and the button that opens it, once a read has found it. */
 export function LocalAppCard({app: receipt, language}: {app: LocalAppReceipt; language: Language}) {
   const t = chatText(language), text = copy[receipt.kind];
   const [{info, missing, pendingOpen, failures, reading, reads}, dispatch] =
@@ -116,23 +118,28 @@ export function LocalAppCard({app: receipt, language}: {app: LocalAppReceipt; la
     await refresh();
   }
 
-  if (!info && !missing && !pendingOpen && failures === 0) return null;
+  if (reads === 0) return null;
   const label = <TakuText variant="label/14" color="secondary">{t(text.label)}</TakuText>;
   if (missing) return <View style={styles.card} testID="local-app-unavailable">
     {label}
     <TakuText variant="body/16-24" color="secondary">{t('localAppUnavailable')}</TakuText>
   </View>;
+  if (!info) return <View style={styles.card} testID="local-app-unreadable">
+    {label}
+    <TakuText variant="body/16-24" color="secondary" accessibilityLiveRegion="polite">{t('localAppUnreadable')}</TakuText>
+    <Button label={t('retry')} onPress={() => void refresh({fresh: true})} disabled={reading} hierarchy="secondary" size="comfortable" style={styles.action}/>
+  </View>;
   return <View style={styles.card} testID={`${kind}-app-card`}>
     <View style={styles.body}>
       <View style={styles.copy}>
         {label}
-        {!!info?.title && <TakuText variant="title/24-compact">{info.title}</TakuText>}
+        {!!info.title && <TakuText variant="title/24-compact">{info.title}</TakuText>}
         {text.description && <TakuText variant="body/16-24" color="secondary">{t(text.description)}</TakuText>}
       </View>
-      {!!info?.coverUri && !coverFailed && <Image source={{uri: info.coverUri}} style={styles.cover}
+      {!!info.coverUri && !coverFailed && <Image source={{uri: info.coverUri}} style={styles.cover}
         onError={() => setCoverFailed(true)} accessible={false}/>}
     </View>
-    <Button label={t(text.open)} onPress={open} disabled={launchState === 'opening' || waiting} size="comfortable" style={styles.open}/>
+    <Button label={t(text.open)} onPress={open} disabled={launchState === 'opening' || waiting} size="comfortable" style={styles.action}/>
     {launchState === 'failed' && <TakuText variant="body/14" color="destructive" accessibilityLiveRegion="polite">{t(text.openFailed)}</TakuText>}
   </View>;
 }
@@ -144,5 +151,5 @@ const styles = themedStyles(() => StyleSheet.create({
   body: {flexDirection: 'row', gap: space.regular, alignItems: 'center'},
   copy: {flex: 1, gap: space.compact},
   cover: {width: 88, height: 88, borderRadius: radius.mediumElements},
-  open: {alignSelf: 'flex-end'},
+  action: {alignSelf: 'flex-end'},
 }));

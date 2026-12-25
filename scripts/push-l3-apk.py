@@ -38,9 +38,9 @@ COMPONENTS = {
     "audio-engine": Component("org.agentos.audio", ("system/audio-engine/build.sh",),
                               "system/audio-engine/out/TakuAudioEngine.apk"),
     "memory": Component("org.agentos.memory", ("system/memory/build.sh",),
-                        "system/memory/out/TakuMemory.apk"),
-    "notebook": Component("org.agentos.notebook", ("system/notebook/build.sh",),
-                          "system/notebook/out/TakuNotebook.apk", version_env="TAKU_NOTEBOOK_VERSION_CODE"),
+                        "system/memory/out/TakuMemory.apk", version_env="TAKU_MEMORY_VERSION_CODE"),
+    "notebook": Component("org.agentos.memory", ("system/memory/build.sh",),
+                          "system/memory/out/TakuMemory.apk", version_env="TAKU_MEMORY_VERSION_CODE"),
     # The ROM variant relies on /system_ext JNI sidecars; a data update must carry
     # its own extractable libraries, so push the standalone packaging.
     "inputmethod": Component("org.agentos.inputmethod", ("system/inputmethod/build.sh", "arm64-v8a"),
@@ -125,6 +125,26 @@ def restore_system(args, adb, package, started):
           f"after {time.monotonic() - started:.2f}s")
 
 
+def require_notebook_bridge(adb):
+    # Replacing an APK changes the code for every user, including stopped profiles.
+    users = re.findall(r"UserInfo\{(\d+):", run(*adb, "shell", "pm", "list", "users"))
+    if not users:
+        raise ValueError("Cannot determine Android users before the Memory upgrade")
+    package = "org.agentos.notebook"
+    details = run(*adb, "shell", "dumpsys", "package", package)
+    for user in users:
+        packages = run(*adb, "shell", "pm", "list", "packages", "-u", "--user", user, package)
+        if "package:" + package not in packages.splitlines():
+            continue
+        state = re.search(rf"User {user}: (.*installed=.*)", details)
+        version = re.search(r"versionCode=(\d+)", details)
+        if not (state and "installed=true" in state[1] and "hidden=false" in state[1]
+                and re.search(r"\benabled=[01]\b", state[1]) and version and int(version[1]) >= 53
+                and "[org.agentos.notebook.transfer]:" in details):
+            raise ValueError(f"User {user} requires the enabled signed Notebook transfer APK "
+                             "before installing Memory. See system/notebook/transfer/README.md")
+
+
 def deploy(args, started):
     component = COMPONENTS[args.component]
     package, builder, artifact = component.package, component.builder, component.artifact
@@ -148,6 +168,8 @@ def deploy(args, started):
     if args.restore_system:
         restore_system(args, adb, package, started)
         return
+    if package == "org.agentos.memory" and not args.rollback:
+        require_notebook_bridge(adb)
     if args.rollback:
         candidate = saved
         metadata = json.loads(manifest.read_text())

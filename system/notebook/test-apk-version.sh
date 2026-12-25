@@ -46,8 +46,8 @@ assert_apk_version() {
 }
 
 apk="$work/system/notebook/out/TakuNotebook.apk"
-bash "$work/system/notebook/build.sh"
+bash "$work/system/notebook/build.sh" --legacy-fixture
 assert_apk_version "$apk" "$manifest_version"
 override=$((manifest_version + 29))
-TAKU_NOTEBOOK_VERSION_CODE="$override" bash "$work/system/notebook/build.sh"
+TAKU_NOTEBOOK_VERSION_CODE="$override" bash "$work/system/notebook/build.sh" --legacy-fixture
 assert_apk_version "$apk" "$override"

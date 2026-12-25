@@ -429,27 +429,86 @@ test('a failed View says so while the app is still there', async () => {
   assert.deepEqual(text(tree), ['3D Figurine', 'Nailong', 'View', 'Could not open the figurine. Try again.']);
 });
 
-test('a read that fails for now keeps the card and its button, and View reads again', async () => {
-  for (const [receipt, label, open, failed] of [
-    [figurine, '3D Figurine', 'View', 'Could not open the figurine. Try again.'],
-    [menu, 'Menu App', 'Open menu app', 'Could not open the menu app. Try again.'],
+test('an app no read has found yet offers another read instead of its open button', async () => {
+  for (const [receipt, language, unreadable, found] of [
+    [figurine, 'en', ['3D Figurine', 'Could not load', 'Try again'], ['3D Figurine', 'Nailong', 'View']],
+    [figurine, 'zh', ['3D 手办', '暂时无法加载', '重试'], ['3D 手办', 'Nailong', '查看']],
+    [menu, 'en', ['Menu App', 'Could not load', 'Try again'], ['Menu App', 'Nailong', 'Menu and ordering', 'Open menu app']],
+    [menu, 'zh', ['菜单 App', '暂时无法加载', '重试'], ['菜单 App', 'Nailong', '浏览菜单和点单', '打开菜单 App']],
   ]) {
     runtime.calls = [];
-    let reachable = false;
-    runtime.read = async () => { if (!reachable) throw new Error('BUSY'); return {title: 'Nailong'}; };
-    runtime.open = async () => { throw new Error('GATEWAY_UNAVAILABLE'); };
-    const card = mount({app: receipt, language: 'en'});
+    const reads = [];
+    runtime.read = () => new Promise((resolve, reject) => reads.push({resolve, reject}));
+    const card = mount({app: receipt, language});
+    card.render();
+    reads[0].reject(new Error('GATEWAY_UNAVAILABLE'));
     let tree = await card.settle();
-    assert.equal(find(tree, 'local-app-unavailable'), null, `${receipt.kind}: never unavailable for a failed read`);
-    assert.ok(find(tree, `${receipt.kind}-app-card`));
-    assert.equal(text(tree)[0], label);
-    assert.equal(button(tree).props.label, open);
-    reachable = true;
+    assert.ok(find(tree, 'local-app-unreadable'));
+    assert.equal(find(tree, 'local-app-unavailable'), null, 'a failed read never says the app is gone');
+    assert.deepEqual(text(tree), unreadable);
+    assert.deepEqual(timers.delays, [], 'nothing polls: the next read is the user\'s or the return to the chat');
+
     button(tree).props.onPress();
+    tree = card.render();
+    assert.deepEqual(text(tree), unreadable, 'the card stays while it reads again');
+    assert.equal(button(tree).props.disabled, true);
+    reads[1].reject(new Error('BUSY'));
     tree = await card.settle();
-    assert.ok(text(tree).includes('Nailong'), `${receipt.kind}: the retry reads the app again`);
-    assert.equal(text(tree).at(-1), failed);
-    assert.deepEqual(runtime.calls, [['read', receipt], ['open', receipt], ['read', receipt]]);
+    assert.deepEqual(text(tree), unreadable);
+    assert.equal(button(tree).props.disabled, false, 'and can be asked again after another failure');
+
+    button(tree).props.onPress();
+    reads[2].resolve({title: 'Nailong'});
+    tree = await card.settle();
+    assert.ok(find(tree, `${receipt.kind}-app-card`));
+    assert.deepEqual(text(tree), found, 'a read that finds the app brings its open button');
+    assert.deepEqual(runtime.calls, [['read', receipt], ['read', receipt], ['read', receipt]], 'and nothing was opened');
+    card.unmount();
+  }
+});
+
+test('an unconfirmed app is read again when the chat comes back, and keeps its card meanwhile', async () => {
+  const reads = [];
+  runtime.read = () => new Promise((resolve, reject) => reads.push({resolve, reject}));
+  const card = mount({app: figurine, language: 'en'});
+  card.render();
+  reads[0].reject(new Error('GATEWAY_UNAVAILABLE'));
+  await card.settle();
+  appStateChange('active');
+  let tree = card.render();
+  assert.ok(find(tree, 'local-app-unreadable'), 'the card does not vanish while the read is on its way');
+  reads[1].resolve({title: 'Nailong', opening: true});
+  tree = await card.settle();
+  assert.deepEqual(text(tree), ['3D Figurine', 'Nailong', 'View']);
+  assert.equal(button(tree).props.disabled, true, 'an install waiting for approval keeps the found app busy');
+  assert.deepEqual(timers.delays, [1500]);
+});
+
+test('an unconfirmed app that turns out gone becomes unavailable', async () => {
+  let reachable = false;
+  runtime.read = async () => { if (!reachable) throw new Error('BUSY'); return null; };
+  const card = mount({app: figurine, language: 'en'});
+  let tree = await card.settle();
+  reachable = true;
+  button(tree).props.onPress();
+  tree = await card.settle();
+  assert.ok(find(tree, 'local-app-unavailable'));
+  assert.equal(button(tree), null);
+});
+
+test('an app read once keeps its open button through a later failed read', async () => {
+  for (const receipt of [figurine, menu]) {
+    let reachable = true;
+    runtime.read = async () => { if (!reachable) throw new Error('BUSY'); return {title: 'Nailong'}; };
+    const card = mount({app: receipt, language: 'en'});
+    const confirmed = text(await card.settle());
+    reachable = false;
+    appStateChange('active');
+    const tree = await card.settle();
+    assert.ok(find(tree, `${receipt.kind}-app-card`));
+    assert.deepEqual(text(tree), confirmed);
+    assert.equal(button(tree).props.disabled, false);
+    card.unmount();
   }
 });
 
@@ -458,6 +517,7 @@ test('an app that is gone shows the card as unavailable', async () => {
   let tree = await mount({app: figurine, language: 'zh'}).settle();
   assert.ok(find(tree, 'local-app-unavailable'));
   assert.deepEqual(text(tree), ['3D 手办', '不可用']);
+  assert.equal(button(tree), null, 'and offers nothing to open');
 
   let present = true;
   runtime.read = async () => present ? {title: 'Noodle Bar'} : null;
