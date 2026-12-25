@@ -457,18 +457,28 @@ internal class AudioSessionBridge private constructor(private val context: Conte
 
     // Include the time spent waiting for the meeting FGS, before AudioManager sees its recorder.
     private var openingMicrophones = 0
+    private var voiceMemo = false
+
+    @Synchronized
+    fun reserveVoiceMemo() {
+        if (SongMicCaptureService.isActive() || microphoneBusy()) throw IOException("RESOURCE_BUSY")
+        voiceMemo = true
+    }
+
+    @Synchronized
+    fun releaseVoiceMemo() { voiceMemo = false }
 
     private class SongMicrophoneBusy : IOException("RESOURCE_BUSY")
 
     @Synchronized
-    fun microphoneBusy(): Boolean = openingMicrophones != 0 ||
+    fun microphoneBusy(): Boolean = voiceMemo || openingMicrophones != 0 ||
         sessions.values.any { it.captureHost != null || it.recorder != null }
 
     /** The visible microphone foreground service, held while any session captures. */
     private fun acquireMicrophone(session: Session) {
         synchronized(this) {
             if (session.captureHost != null) return
-            if (SongMicCaptureService.isActive()) throw SongMicrophoneBusy()
+            if (SongMicCaptureService.isActive() || voiceMemo) throw SongMicrophoneBusy()
             openingMicrophones++
         }
         // Never hold the bridge lock while the main thread starts the service.

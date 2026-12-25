@@ -283,7 +283,7 @@ internal class BackgroundScreenTasks private constructor(context: Context) : Sur
                     if (!questions.containsKey(key)) {
                         val locales = context.resources.configuration.locales
                         val locale = if (locales.isEmpty) Locale.getDefault() else locales[0]
-                        val question = Question(job, key, method, params.optString("turnId"), BackgroundQuestion.fromPending(method, params, locale), UiConfirmationVouchers.smsDecision(params))
+                        val question = Question(job, key, method, params.optString("turnId"), BackgroundQuestion.fromPending(method, params, locale), UiConfirmationVouchers.phoneApprovalDecision(params))
                         questions[key] = question
                         job.hidden = false
                         progress(job)

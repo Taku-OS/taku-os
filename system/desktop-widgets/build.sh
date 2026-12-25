@@ -16,6 +16,7 @@ for name in TakuClock TakuWeather TakuMusic; do
   source_dirs=("$component/src" "$directory/generated")
   if [[ "$component" != music ]]; then source_dirs+=(shared); fi
   sources=()
+  if [[ "$component" == weather ]]; then sources+=(../assistant/src/org/agentos/assistant/NativeProviderJobs.java); fi
   while IFS= read -r -d '' src; do sources+=("$src"); done < <(find "${source_dirs[@]}" -name '*.java' -print0)
   "$JDK/bin/javac" --release 17 -cp "$ANDROID_JAR" -d "$directory/classes" "${sources[@]}"
   "$JDK/bin/jar" --create --file "$directory/classes.jar" -C "$directory/classes" .

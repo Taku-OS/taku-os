@@ -40,7 +40,13 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/FilesBridge.java \
  system/assistant/broker/org/agentos/lab/ContactsBridge.java \
  system/assistant/broker/org/agentos/lab/SmsBridge.java \
+ system/assistant/broker/org/agentos/lab/NotificationsBridge.java \
+ system/assistant/broker/org/agentos/lab/MediaBridge.java \
+ system/assistant/broker/org/agentos/lab/WeatherBridge.java \
+ system/assistant/broker/org/agentos/lab/RecorderBridge.java \
+ system/assistant/broker/org/agentos/lab/CameraBridge.java \
  system/assistant/broker/org/agentos/lab/SmsConfirmation.java \
+ system/assistant/broker/org/agentos/lab/SensitiveActionConfirmation.java \
  system/assistant/broker/org/agentos/lab/TurnStep.java \
  system/assistant/broker/org/agentos/lab/ImeReplyError.java \
  system/assistant/broker/org/agentos/lab/MagpieGatewayAuth.java \
