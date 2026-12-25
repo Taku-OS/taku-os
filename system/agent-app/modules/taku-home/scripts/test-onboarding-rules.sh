@@ -46,16 +46,8 @@ CLASSES=$(mktemp -d "${TMPDIR:-/tmp}/taku-onboarding-tests.XXXXXX")
 trap 'rm -rf "$CLASSES"' EXIT
 compile_jvm "$CLASSES" "$CP" \
   "$MODULE/android/src/main/java/org/agentos/agent/home/onboarding/OnboardingRules.kt" \
-  "$MODULE/android/src/main/java/org/agentos/agent/home/onboarding/OnboardingDelivery.kt" \
-  "$MODULE/android/src/main/java/org/agentos/agent/home/onboarding/OnboardingCompletion.kt" \
-  "$MODULE/android/src/main/java/org/agentos/agent/home/onboarding/OnboardingLogin.kt" \
   "$MODULE/android/src/main/java/org/agentos/agent/home/assistant/HomeAssistantAccess.kt" \
   "$MODULE/android/src/test/java/org/agentos/agent/home/OnboardingRulesTest.kt" \
-  "$MODULE/android/src/test/java/org/agentos/agent/home/OnboardingLoginTest.kt" \
-  "$MODULE/android/src/test/java/org/agentos/agent/home/OnboardingCompletionTest.kt" \
-  "$MODULE/android/src/test/java/org/agentos/agent/home/OnboardingDeliveryTest.kt" \
   "$MODULE/android/src/test/java/org/agentos/agent/home/HomeAssistantSetupTest.kt"
 "$JDK/bin/java" -cp "$CLASSES:$CP:$KOTLIN_LIB/kotlin-stdlib.jar" \
-  org.junit.runner.JUnitCore org.agentos.agent.home.OnboardingRulesTest org.agentos.agent.home.OnboardingDeliveryTest \
-  org.agentos.agent.home.OnboardingLoginTest org.agentos.agent.home.OnboardingCompletionTest \
-  org.agentos.agent.home.HomeAssistantSetupTest
+  org.junit.runner.JUnitCore org.agentos.agent.home.OnboardingRulesTest org.agentos.agent.home.HomeAssistantSetupTest

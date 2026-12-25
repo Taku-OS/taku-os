@@ -8,6 +8,14 @@ import android.graphics.Canvas
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -15,25 +23,16 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -45,7 +44,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -59,51 +57,40 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.layer.GraphicsLayer
-import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.caverock.androidsvg.SVG
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.agentos.agent.home.design.TakuMotion
 import org.agentos.agent.home.design.TakuTheme
-import org.agentos.agent.home.onboarding.GooglePhase
-import org.agentos.agent.home.onboarding.GoogleSignIn
 import org.agentos.agent.home.onboarding.OnboardingAction
 import org.agentos.agent.home.onboarding.OnboardingException
 import org.agentos.agent.home.onboarding.OnboardingRepository
 import org.agentos.agent.home.onboarding.OnboardingRules
 import org.agentos.agent.home.onboarding.OnboardingStep
-import org.agentos.agent.home.onboarding.OnboardingSuggestion
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.graphics.BitmapFactory
@@ -132,46 +119,23 @@ import org.agentos.agent.home.ui.assistant.WorkingDots
  * Feed, home pages and AI entry stay behind it until [OnboardingRepository] says it is done.
  */
 @Composable
-fun BoxScope.OnboardingLayer(
-  state: OnboardingRepository.State,
-  repository: OnboardingRepository,
-  hasFeedContent: Boolean,
-  scene: GraphicsLayer,
-  onFeedPanelBottom: (Int) -> Unit,
-) {
-  if (state.facts.stored == OnboardingStep.COMPLETED && state.facts.phoneReady) {
-    val pending by repository.completionNotice.collectAsStateWithLifecycle()
-    pending?.let { notice ->
-      key(notice) {
-        OnboardingDialog(
-          title = "Setup complete",
-          description = notice.description(hasFeedContent),
-          dismissLabel = null,
-          confirmLabel = "Got it",
-          onDismiss = { repository.completion.dismiss(notice, confirmed = false) },
-          onConfirm = { repository.completion.dismiss(notice, confirmed = true) },
-        )
-      }
-    }
-    return
-  }
+fun BoxScope.OnboardingLayer(state: OnboardingRepository.State, repository: OnboardingRepository) {
   val step = state.step ?: return
   val context = LocalContext.current
-  val scope = key(step) { rememberCoroutineScope() }
-  val actions = remember(repository, scope) { OnboardingActions(context.applicationContext, repository, scope) }
+  val scope = rememberCoroutineScope()
+  val actions = remember(repository) { OnboardingActions(context.applicationContext, repository, scope) }
+  // Why a ChatGPT sign-in or a saved Jev key did not connect, once per failure. Only while the AI
+  // step shows them: a reopened setup page (ServiceSetupActivity) speaks for itself.
+  LaunchedEffect(repository, step) { if (step == OnboardingStep.CONNECT_AI) repository.notices.collect { actions.toast(it.text) } }
+
   HiddenStatusBar()
-  BackHandler { if (step == OnboardingStep.NEXT) actions.perform(OnboardingAction.BACK) }
-  if (!OnboardingRules.takesOverHome(step)) {
-    // A separate hit target *behind* the panel also catches long presses and swipes without
-    // intercepting the panel's controls or exposing a fake accessibility action.
-    Box(Modifier.fillMaxSize().pointerInput(Unit) {
-      awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } }
-    })
+  if (OnboardingRules.takesOverHome(step)) {
+    // Back does nothing: the only ways forward are the card's own actions. Nothing else of Home
+    // is composed underneath, so there is no Feed, page or AI entry to reach around the card.
+    BackHandler(enabled = true) {}
+    EmptyHome(Modifier.align(Alignment.Center))
   }
-  // The outer bounds include the panel's 8 dp top inset and its full measured height.
-  val panel = Modifier.align(Alignment.TopCenter)
-    .then(if (OnboardingRules.overFeed(step)) Modifier.onSizeChanged { onFeedPanelBottom(it.height) } else Modifier)
-  OnboardingCard(step, state, actions, hasFeedContent, scene, panel)
+  OnboardingCard(step, state, actions, Modifier.align(Alignment.TopCenter))
 }
 
 /**
@@ -186,26 +150,21 @@ internal interface ServiceKeyActions {
 
 /** Runs card actions off the main thread, one at a time, through the shared repository. */
 @Stable
-internal class OnboardingActions(val context: Context, val repository: OnboardingRepository, val scope: CoroutineScope) : ServiceKeyActions {
-  private var operationBusy by mutableStateOf(false)
-  private var startingLogin by mutableStateOf<Long?>(null)
-  // The generic busy flag can belong to another page or to a local availability check.
-  private var savingService by mutableStateOf<OnboardingService?>(null)
-  fun waitingFor(service: OnboardingService): Boolean =
-    if (service == OnboardingService.CHATGPT) startingLogin != null else savingService == service
-  override val busy: Boolean get() = operationBusy || startingLogin != null
+private class OnboardingActions(val context: Context, val repository: OnboardingRepository, val scope: CoroutineScope) : ServiceKeyActions {
+  override var busy by mutableStateOf(false)
+    private set
 
-  fun perform(action: OnboardingAction, argument: String? = null) = launchAction {
-    withContext(Dispatchers.IO) { repository.perform(action, argument) }
+  fun perform(action: OnboardingAction, name: String? = null) = launchAction {
+    withContext(Dispatchers.IO) { repository.perform(action, name) }
   }
 
   /** Always available, even while a network-dependent Connect operation is busy. */
-  fun setUpLater() {
+  fun dismiss() {
     scope.launch {
-      try { withContext(Dispatchers.IO) { repository.perform(OnboardingAction.GOOGLE_LATER) } }
+      try { withContext(Dispatchers.IO) { repository.dismiss() } }
       catch (e: CancellationException) { throw e }
       catch (e: Exception) {
-        Log.w(TAG, "deferring AI setup failed", e)
+        Log.w(TAG, "onboarding dismiss failed", e)
         toast(message((e as? OnboardingException)?.code.orEmpty()))
       }
     }
@@ -215,27 +174,9 @@ internal class OnboardingActions(val context: Context, val repository: Onboardin
    * Starts device-code sign-in; Home stays in front and the ChatGPT page shows the official link
    * and the code ([ChatGptPage]) until the account lands on the user's other device.
    */
-  fun connectChatGpt() {
-    if (busy) return
-    val ticket = repository.loginGeneration
-    startingLogin = ticket
-    scope.launch {
-      try {
-        withContext(Dispatchers.IO) { repository.connectChatGpt(ticket) }
-      } catch (e: CancellationException) {
-        throw e
-      } catch (e: Exception) {
-        if (repository.loginGeneration == ticket) toast(message((e as? OnboardingException)?.code.orEmpty()))
-      } finally {
-        if (startingLogin == ticket) startingLogin = null
-      }
-    }
-  }
+  fun connectChatGpt() = launchAction { withContext(Dispatchers.IO) { repository.connect(OnboardingService.CHATGPT) } }
 
-  fun leaveChatGpt() {
-    startingLogin = null
-    repository.leaveChatGpt()
-  }
+  fun cancelSignIn() = launchAction { withContext(Dispatchers.IO) { repository.cancelSignIn() } }
 
   /**
    * Saves a pasted Jev (TypeSafe or OpenRouter) or Fal key through the same store as its settings
@@ -244,13 +185,8 @@ internal class OnboardingActions(val context: Context, val repository: Onboardin
    */
   override fun saveKey(service: OnboardingService, key: String, onSaved: () -> Unit, onError: (String) -> Unit) =
     launchAction(onError) {
-      savingService = service
-      try {
-        withContext(Dispatchers.IO) { repository.connect(service, key) }
-        onSaved()
-      } finally {
-        savingService = null
-      }
+      withContext(Dispatchers.IO) { repository.connect(service, key) }
+      onSaved()
     }
 
   /**
@@ -260,7 +196,7 @@ internal class OnboardingActions(val context: Context, val repository: Onboardin
    */
   fun enableJev() {
     if (busy) return
-    operationBusy = true
+    busy = true
     scope.launch {
       try {
         withContext(Dispatchers.IO) { repository.connect(OnboardingService.JEV) }
@@ -274,7 +210,7 @@ internal class OnboardingActions(val context: Context, val repository: Onboardin
         Log.w(TAG, "Jev enable failed", e)
         toast(message(""))
       } finally {
-        operationBusy = false
+        busy = false
       }
     }
   }
@@ -284,7 +220,7 @@ internal class OnboardingActions(val context: Context, val repository: Onboardin
   /** Runs [block] as the one card action; a failure is shown through [onError], else a toast. */
   private fun launchAction(onError: ((String) -> Unit)? = null, block: suspend () -> Unit) {
     if (busy) return
-    operationBusy = true
+    busy = true
     val report: (String) -> Unit = onError ?: { toast(it) }
     scope.launch {
       try {
@@ -299,7 +235,7 @@ internal class OnboardingActions(val context: Context, val repository: Onboardin
         Log.w(TAG, "onboarding action failed", e)
         report(message(""))
       } finally {
-        operationBusy = false
+        busy = false
       }
     }
   }
@@ -322,11 +258,6 @@ internal fun onboardingMessage(code: String) = when (code) {
   "MAGPIE_UNAVAILABLE" -> "The model service isn’t ready yet. Try again in a moment."
   "AUDIO_UNAVAILABLE" -> "Taku Audio isn’t available right now."
   "TASK_RUNNING" -> "Taku is still finishing a task. Try again in a moment."
-  "ASSISTANT_BUSY" -> "Taku is busy. Try again when the current task finishes."
-  "DRAFT_PRESENT" -> "You have a draft. Finish it before starting a suggestion."
-  "SUGGESTION_PENDING" -> "Still checking your previous request. Tap the same suggestion to check again."
-  "SUGGESTION_UNAVAILABLE" -> "Taku couldn’t start that request. Try again or go back to explore."
-  "GOOGLE_NOT_CONNECTED" -> "Google sign-in wasn’t confirmed. Try again or skip for now."
   "AI_NOT_CONNECTED" -> "Connect ChatGPT first."
   "LOGIN_UNAVAILABLE", "ACCOUNT_UNAVAILABLE", "GATEWAY_UNAVAILABLE" -> "ChatGPT sign-in isn’t available right now. Try again."
   else -> "Something went wrong. Try again."
@@ -368,55 +299,44 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
   else -> null
 }
 
-/** Motion keys reflect visible pages, not account polls, input edits or button state. */
+/**
+ * The expanded-island card: Content/900, radius 40, 8 dp from the top and sides, padding 16.
+ * It grows out of a camera-sized pill on first show (island morph spring), and its height follows
+ * each step with the same spring while the copy cross-fades.
+ */
 @Composable
-private fun BoxScope.OnboardingCard(
-  step: OnboardingStep,
-  state: OnboardingRepository.State,
-  actions: OnboardingActions,
-  hasFeedContent: Boolean,
-  scene: GraphicsLayer,
-  modifier: Modifier,
-) {
-  var requested by rememberSaveable(step) { mutableStateOf(AiPage.INTRO) }
-  val page = if (requested == AiPage.FAL && state.services.fal == null) AiPage.JEV else requested
-  val connected = page != AiPage.INTRO && connectionOf(state.services, page.service) == Connection.CONNECTED
-  val panel = Triple(step, page, connected)
-  val connecting = step == OnboardingStep.CONNECT_AI && page != AiPage.INTRO &&
-    showConnectionPanel(page.service, connectionOf(state.services, page.service), actions.waitingFor(page.service),
-      state.signIn != null, state.needsNewCode)
-  // The Google launcher must retain the same owner through its result, even as A04 replays.
-  val googleConnected = step == OnboardingStep.GOOGLE &&
-    GoogleSignIn.status.collectAsStateWithLifecycle().value == GooglePhase.CONNECTED
-  // Full service instructions take the place of the empty Feed. Returning to the
-  // introduction must not start another dot animation.
-  if (OnboardingRules.takesOverHome(step) && (page == AiPage.INTRO || connected)) {
-    val intro = step == OnboardingStep.INTRO
-    EmptyHome(Modifier.align(Alignment.Center), intro, animateStar = intro)
-  }
-  val card = modifier
-    .imePadding()
-    .padding(horizontal = PanelInset)
-    .padding(top = PanelInset)
-    .fillMaxWidth()
-    .panelEntrance(panel to googleConnected, step, connecting)
-    .then(if (connecting) Modifier.background(TakuTheme.colors.connectingPanel)
-      else Modifier.panelBackdrop(scene, OnboardingRules.overFeed(step)))
-
-  // Drop the old subtree synchronously, including its focus, copy timers and touch handlers.
-  key(panel) {
-    Column(
-      card.verticalScroll(rememberScrollState()).padding(16.dp),
-      verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-      when (step) {
-        OnboardingStep.INTRO -> IntroStep(actions)
-        OnboardingStep.NAME -> NameStep(actions)
-        OnboardingStep.CONNECT_AI -> ConnectAiStep(state, actions, page, connecting) { requested = it }
-        OnboardingStep.GOOGLE -> GoogleStep(actions)
-        OnboardingStep.ALL_SET -> AllSetStep(state.userName, hasFeedContent, actions)
-        OnboardingStep.NEXT -> SuggestionsStep(actions)
-        OnboardingStep.COMPLETED, OnboardingStep.DISMISSED -> Unit
+private fun OnboardingCard(step: OnboardingStep, state: OnboardingRepository.State, actions: OnboardingActions, modifier: Modifier) {
+  val c = TakuTheme.colors
+  var appeared by remember { mutableStateOf(false) }
+  LaunchedEffect(Unit) { appeared = true }
+  val expanded = appeared
+  val contentAlpha by animateFloatAsState(if (expanded) 1f else 0f, tween(durationMillis = 220, delayMillis = 120), label = "onboardingContent")
+  Box(
+    modifier
+      .padding(horizontal = 8.dp)
+      .padding(top = 8.dp)
+      .animateContentSize(TakuMotion.morph())
+      .then(if (expanded) Modifier.fillMaxWidth() else Modifier.width(PILL_WIDTH).height(PILL_HEIGHT))
+      .clip(RoundedCornerShape(CARD_RADIUS))
+      .background(if (expanded) c.islandSurface else c.islandSolid),
+  ) {
+    if (!expanded) return@Box
+    AnimatedContent(
+      targetState = step,
+      transitionSpec = {
+        fadeIn(tween(220, delayMillis = 90)) togetherWith fadeOut(tween(90)) using SizeTransform(clip = false) { _, _ -> TakuMotion.morph() }
+      },
+      label = "onboardingStep",
+      modifier = Modifier.graphicsLayer { alpha = contentAlpha },
+    ) { shown ->
+      Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        when (shown) {
+          OnboardingStep.INTRO -> IntroStep(actions)
+          OnboardingStep.NAME -> NameStep(actions)
+          OnboardingStep.CONNECT_AI -> ConnectAiStep(state, actions)
+          OnboardingStep.ALL_SET -> AllSetStep(state.userName, actions)
+          OnboardingStep.COMPLETED, OnboardingStep.DISMISSED -> Unit
+        }
       }
     }
   }
@@ -425,7 +345,7 @@ private fun BoxScope.OnboardingCard(
 /** 1155:527 — the only way forward is "Set up Taku". */
 @Composable
 private fun IntroStep(actions: OnboardingActions) {
-  Message("Hi, I’m Taku, your AI agent. I can answer questions, help you plan, and get things done.")
+  Message("Hi. I’m Taku, your personal agent. I can answer questions, get things done, and keep you a step ahead.")
   Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
     IslandButton("Set up Taku", IslandButtonStyle.Brand, enabled = true) { actions.perform(OnboardingAction.SET_UP) }
   }
@@ -436,39 +356,18 @@ private fun IntroStep(actions: OnboardingActions) {
 private fun NameStep(actions: OnboardingActions) {
   val c = TakuTheme.colors
   val type = TakuTheme.type
-  var draft by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
-  var tooLong by remember { mutableStateOf(false) }
+  var draft by rememberSaveable { mutableStateOf("") }
   val focus = remember { FocusRequester() }
   val keyboard = LocalSoftwareKeyboardController.current
-  val ready = OnboardingRules.canContinue(draft.text, composing = draft.composition != null)
-  fun submit() { if (ready) actions.perform(OnboardingAction.SUBMIT_NAME, draft.text) }
+  val ready = OnboardingRules.canContinue(draft)
+  fun submit() { if (ready) actions.perform(OnboardingAction.SUBMIT_NAME, draft) }
   // The frames show the keyboard already up for this step.
   LaunchedEffect(Unit) { withFrameNanos {}; focus.requestFocus(); keyboard?.show() }
 
-  // 16.3 uses the same 216 dp panel as 16. Keep the full field width for long names
-  // and IME composition. At large font scales the header may grow independently.
-  Header(trailing = {
-    val limit = OnboardingRules.NAME_MAX
-    if (tooLong || draft.text.length == limit) {
-      val count = draft.text.length
-      BasicText(
-        if (count == limit) "$count/$limit" else "Up to $limit characters",
-        modifier = Modifier.semantics {
-          liveRegion = LiveRegionMode.Polite
-          contentDescription = "$count of $limit characters. Use up to $limit characters."
-        },
-        style = type.bodyMd.copy(color = c.islandText),
-      )
-    }
-  }) {
-    BasicText("What should I call you?", style = type.bodyXl.copy(color = c.islandText))
-  }
+  Message("What should I call you?")
   BasicTextField(
     value = draft,
-    onValueChange = {
-      tooLong = it.text.length > OnboardingRules.NAME_MAX
-      if (!tooLong) draft = it
-    },
+    onValueChange = { if (it.length <= OnboardingRules.NAME_MAX) draft = it },
     singleLine = true,
     textStyle = type.bodyLg.copy(color = c.islandTextStrong),
     cursorBrush = SolidColor(c.islandInk),
@@ -477,7 +376,7 @@ private fun NameStep(actions: OnboardingActions) {
     modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "Your name" },
     decorationBox = { field ->
       Box(Modifier.fillMaxWidth().clip(CircleShape).background(c.islandField).padding(12.dp), contentAlignment = Alignment.CenterStart) {
-        if (draft.text.isEmpty()) BasicText("Your name...", style = type.bodyLg.copy(color = c.islandPlaceholder), maxLines = 1)
+        if (draft.isEmpty()) BasicText("Your name...", style = type.bodyLg.copy(color = c.islandPlaceholder), maxLines = 1)
         field()
       }
     },
@@ -485,7 +384,7 @@ private fun NameStep(actions: OnboardingActions) {
   Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
     // "Skip for now" skips only the name; onboarding continues with the AI connection (2-0).
     IslandButton("Skip for now", IslandButtonStyle.Secondary, enabled = true) { actions.perform(OnboardingAction.SKIP_NAME) }
-    IslandButton("Continue", IslandButtonStyle.Canvas, enabled = ready, animateEnabled = true) { submit() }
+    IslandButton("Continue", IslandButtonStyle.Primary, enabled = ready) { submit() }
   }
 }
 
@@ -494,143 +393,84 @@ private fun NameStep(actions: OnboardingActions) {
  * 1379:2331/2454, Jev 1379:2556/2680, fal 1379:2782/2907). They are the card's own navigation:
  * the stored step stays `connect_ai` throughout, every connection goes through the same
  * [OnboardingRepository] calls as before, and only Continue on the last page moves on
- * (FINISH, Google sign-in). A service that is already connected shows its connected state
+ * (FINISH, "You’re all set"). A service that is already connected shows its connected state
  * with the way forward; it is not managed here.
  */
 private enum class AiPage { INTRO, CHATGPT, JEV, FAL }
 
 @Composable
-private fun ConnectAiStep(
-  state: OnboardingRepository.State,
-  actions: OnboardingActions,
-  page: AiPage,
-  connecting: Boolean,
-  show: (AiPage) -> Unit,
-) {
+private fun ConnectAiStep(state: OnboardingRepository.State, actions: OnboardingActions) {
   val services = state.services
+  var pageId by rememberSaveable { mutableStateOf(AiPage.INTRO.name) }
   // Fal is null when Taku Audio is not installed: the flow then ends at Jev.
   val pages = listOfNotNull(AiPage.CHATGPT, AiPage.JEV, AiPage.FAL.takeIf { services.fal != null })
+  val page = AiPage.valueOf(pageId).let { if (it == AiPage.FAL && services.fal == null) AiPage.JEV else it }
 
   fun open(next: AiPage) {
     when (next) {
       // Arriving at ChatGPT asks for a device code right away, as the frame shows it, but only when
       // there is no AI yet: starting a sign-in switches a working Magpie away (and is refused while
       // a task runs), so with Magpie serving, Connect waits to be tapped.
-      AiPage.CHATGPT -> if (services.chatgpt == Connection.NOT_CONNECTED && state.signIn == null && !state.needsNewCode &&
+      AiPage.CHATGPT -> if (services.chatgpt == Connection.NOT_CONNECTED && state.signIn == null &&
         state.facts.ai == AiAccess.UNAVAILABLE) actions.connectChatGpt()
       // Arriving at Jev first tries a Jev model Magpie already serves (no key needed).
       AiPage.JEV -> if (services.jev == Connection.NOT_CONNECTED) actions.enableJev()
       else -> Unit
     }
-    show(next)
+    pageId = next.name
   }
   fun forward(from: AiPage) {
     val next = pages.getOrNull(pages.indexOf(from) + 1)
-    if (next != null) open(next)
-    else if (state.canFinish) actions.perform(OnboardingAction.FINISH)
-    else actions.setUpLater()
+    if (next == null) actions.perform(OnboardingAction.FINISH) else open(next)
   }
   fun back() {
     when (page) {
       AiPage.CHATGPT -> {
         // Leaving a sign-in in progress cancels it, as Cancel did; coming back starts a new one.
-        actions.leaveChatGpt()
-        show(AiPage.INTRO)
+        if (services.chatgpt == Connection.CONNECTING) actions.cancelSignIn()
+        pageId = AiPage.INTRO.name
       }
-      AiPage.JEV -> show(AiPage.CHATGPT)
-      AiPage.FAL -> show(AiPage.JEV)
+      AiPage.JEV -> pageId = AiPage.CHATGPT.name
+      AiPage.FAL -> pageId = AiPage.JEV.name
       AiPage.INTRO -> Unit
     }
   }
   // System back follows the card's chevron; on the first page it stays a no-op (OnboardingLayer).
   BackHandler(enabled = page != AiPage.INTRO) { back() }
 
-  if (page == AiPage.INTRO) {
-    AiIntro(state.userName, actions::setUpLater) { open(AiPage.CHATGPT) }
-  } else {
-    val service = page.service
-    if (connecting) {
-      // Only ChatGPT exposes real cancellation. Leaving key setup is not a rollback.
-      if (service == OnboardingService.CHATGPT) ConnectingCard(service, "Cancel") { back() }
-      else ConnectingCard(service, "Set up later", actions::setUpLater)
-    } else {
-      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+  Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    AnimatedContent(
+      targetState = page,
+      transitionSpec = {
+        fadeIn(tween(220, delayMillis = 90)) togetherWith fadeOut(tween(90)) using SizeTransform(clip = false) { _, _ -> TakuMotion.morph() }
+      },
+      label = "onboardingAiPage",
+    ) { shown ->
+      Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        if (shown == AiPage.INTRO) {
+          AiIntro(state.userName) { open(AiPage.CHATGPT) }
+          return@Column
+        }
         BackChevron { back() }
-        LaterAction(actions::setUpLater)
+        ServiceProgress(pages, shown, services)
+        val service = shown.service
+        val next = pages.getOrNull(pages.indexOf(shown) + 1)
+        val nextLabel = next?.let { "Next: ${it.service.label}" } ?: "Continue"
+        val forwardEnabled = !actions.busy
+        if (connectionOf(services, service) == Connection.CONNECTED) {
+          ServiceTitle(service, connected = true)
+          Row(Modifier.fillMaxWidth()) {
+            IslandButton(nextLabel, IslandButtonStyle.Primary, enabled = forwardEnabled) { forward(shown) }
+          }
+        } else when (service) {
+          OnboardingService.CHATGPT -> ChatGptPage(state, actions)
+          else -> KeyPage(service, connectionOf(services, service), actions) { forward(shown) }
+        }
       }
-      ServiceProgress(pages, page, services)
     }
-    // Retry and sign-in notices belong only to the page that is still showing that service.
-    LaunchedEffect(actions, service) {
-      actions.repository.notices.collect { if (it.service == service) actions.toast(it.text) }
+    Row(Modifier.fillMaxWidth()) {
+      IslandButton("Set up later", IslandButtonStyle.Secondary, enabled = true) { actions.dismiss() }
     }
-    val connection = connectionOf(services, service)
-    if (connection == Connection.CONNECTED) {
-      ServiceTitle(service, connected = true)
-      val next = pages.getOrNull(pages.indexOf(page) + 1)
-      val label = next?.let { "Next: ${it.service.label}" } ?: "Continue"
-      Row(Modifier.fillMaxWidth()) {
-        IslandButton(label, IslandButtonStyle.Primary, enabled = !actions.busy) { forward(page) }
-      }
-    } else when (service) {
-      OnboardingService.CHATGPT -> if (!connecting) ChatGptPage(state, actions) {
-        actions.leaveChatGpt()
-        forward(page)
-      }
-      else -> KeyPageContent(service, connection, actions, connecting) { forward(page) }
-    }
-  }
-}
-
-/** 17.8, 17.11, 17.14. A device challenge or renewal always takes precedence over the wait. */
-internal fun showConnectionPanel(
-  service: OnboardingService, connection: Connection, inFlight: Boolean, hasCode: Boolean, expired: Boolean,
-): Boolean = connection != Connection.CONNECTED && (inFlight || connection == Connection.CONNECTING) &&
-  (service != OnboardingService.CHATGPT || (!hasCode && !expired))
-
-@Composable
-private fun ConnectingCard(service: OnboardingService, action: String, onAction: () -> Unit) {
-  val colors = TakuTheme.colors
-  val type = TakuTheme.type
-  Column(Modifier.fillMaxWidth().heightIn(min = 166.dp)) {
-    Eyes(colors.connectingEyes)
-    Spacer(Modifier.height(10.dp))
-    BasicText(
-      "Connecting to ${service.label}…", Modifier.padding(horizontal = 6.dp),
-      style = type.bodyXlMedium.copy(color = colors.islandInk, lineHeight = 25.sp, letterSpacing = 0.sp),
-    )
-    Spacer(Modifier.height(20.dp))
-    val position = waitingIndicator()
-    androidx.compose.foundation.Canvas(
-      Modifier.padding(horizontal = 6.dp).fillMaxWidth().height(3.dp).clip(CircleShape)
-        .background(colors.connectingTrack).progressSemantics(),
-    ) {
-      val width = size.width * (188f / 350f)
-      drawRoundRect(
-        colors.connectingIndicator, androidx.compose.ui.geometry.Offset((size.width - width) * position, 0f),
-        androidx.compose.ui.geometry.Size(width, size.height), androidx.compose.ui.geometry.CornerRadius(size.height / 2f),
-      )
-    }
-    Spacer(Modifier.height(if (service == OnboardingService.CHATGPT) 20.dp else 22.dp))
-    Box(
-      Modifier.padding(horizontal = 4.dp).fillMaxWidth().heightIn(min = 48.dp)
-        .clip(CircleShape).background(colors.islandChip).clickable(role = Role.Button, onClick = onAction),
-      contentAlignment = Alignment.Center,
-    ) {
-      BasicText(action, style = type.bodyLgMedium.copy(color = colors.islandChipText))
-    }
-  }
-}
-
-/** Keep the escape hatch accessible during pending network operations without adding a footer. */
-@Composable
-private fun LaterAction(onLater: () -> Unit) {
-  Box(
-    Modifier.heightIn(min = 32.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onLater)
-      .padding(horizontal = 8.dp),
-    contentAlignment = Alignment.Center,
-  ) {
-    BasicText("Set up later", style = TakuTheme.type.bodyMd.copy(color = TakuTheme.colors.islandText))
   }
 }
 
@@ -654,7 +494,7 @@ private fun connectionOf(services: Services, service: OnboardingService): Connec
 
 /** 1379:2239: the greeting and "Connect AI Agent", which opens the ChatGPT page. */
 @Composable
-private fun AiIntro(userName: String?, onLater: () -> Unit, onStart: () -> Unit) {
+private fun AiIntro(userName: String?, onStart: () -> Unit) {
   val c = TakuTheme.colors
   val type = TakuTheme.type
   val greeting = buildAnnotatedString {
@@ -668,7 +508,7 @@ private fun AiIntro(userName: String?, onLater: () -> Unit, onStart: () -> Unit)
   }
   // The frame draws a back chevron here; there is no step to return to from the AI step (the name
   // is saved or skipped for good), so this page keeps the eyes like the other first pages.
-  Header(trailing = { LaterAction(onLater) }) { BasicText(greeting, style = type.bodyXl.copy(color = c.islandText), minLines = 3) }
+  Header { BasicText(greeting, style = type.bodyXl.copy(color = c.islandText)) }
   Row(Modifier.fillMaxWidth()) {
     IslandButton("Connect AI Agent", IslandButtonStyle.Primary, enabled = true, onClick = onStart)
   }
@@ -727,6 +567,7 @@ internal fun ServiceTitle(service: OnboardingService, connected: Boolean) {
       BasicText(
         if (connected) "${service.label} Connected" else "Connect ${service.label}",
         style = type.headingLg.copy(color = c.islandTextStrong),
+        maxLines = 1,
       )
     }
     BasicText(subtitle, style = type.bodyMd.copy(color = c.islandText))
@@ -759,22 +600,14 @@ private fun ServiceMark(service: OnboardingService) {
  * connected state (1379:2454) when the account lands.
  */
 @Composable
-private fun ChatGptPage(state: OnboardingRepository.State, actions: OnboardingActions, onSkip: () -> Unit) {
+private fun ChatGptPage(state: OnboardingRepository.State, actions: OnboardingActions) {
   val chatgpt = state.services.chatgpt
-  var handled by remember(state.needsNewCode) { mutableStateOf(false) }
-  if (state.needsNewCode && !actions.busy && !handled) {
-    OnboardingDialog(
-      title = "Code expired or not approved",
-      description = "Request a new code to continue. Your other connections won’t change.",
-      dismissLabel = "Skip for now",
-      confirmLabel = "New code",
-      onDismiss = { handled = true; onSkip() },
-      onConfirm = { handled = true; actions.connectChatGpt() },
-    )
-  }
   val waiting = chatgpt == Connection.CONNECTING || actions.busy
-  // Never keep a previous code in the copy wells during verification or a subsequent attempt.
-  val signIn = state.signIn
+  // After approval the broker verifies for a moment and no longer reports the code; keep the last
+  // one on screen until the account lands instead of flashing back to empty wells.
+  var lastSignIn by remember { mutableStateOf(state.signIn) }
+  LaunchedEffect(state.signIn) { state.signIn?.let { lastSignIn = it } }
+  val signIn = state.signIn ?: lastSignIn.takeIf { chatgpt == Connection.CONNECTING }
   var copied by remember(signIn) { mutableStateOf<String?>(null) }
   LaunchedEffect(copied) { if (copied != null) { delay(COPIED_MS); copied = null } }
   val type = TakuTheme.type
@@ -792,14 +625,8 @@ private fun ChatGptPage(state: OnboardingRepository.State, actions: OnboardingAc
       if (signIn != null && actions.copy("Code", signIn.code)) copied = "code"
     }
   }
-  Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-    if (waiting) ConnectionNotice("Connecting to ChatGPT…")
-    else Row(Modifier.fillMaxWidth()) {
-      IslandButton("Connect", IslandButtonStyle.Primary, enabled = true) { actions.connectChatGpt() }
-    }
-    Row(Modifier.fillMaxWidth()) {
-      IslandButton("Skip for now", IslandButtonStyle.Secondary, enabled = true, onClick = onSkip)
-    }
+  Row(Modifier.fillMaxWidth()) {
+    IslandButton("Connect", IslandButtonStyle.Primary, enabled = !waiting) { actions.connectChatGpt() }
   }
 }
 
@@ -807,17 +634,10 @@ private fun ChatGptPage(state: OnboardingRepository.State, actions: OnboardingAc
  * 1379:2556 (Jev) and 1379:2782 (fal): where to get a key, then the key itself. The key is shown
  * by default and the eye masks it. While it saves (Jev can take up to ~30 s while Magpie lists the
  * model, and may keep connecting in the background after that) the field locks and Connect reads
- * "Connecting…". A failure opens a retry dialog in onboarding and stays inline in Settings.
+ * "Connecting…"; a failure is said right under the field. "Skip for now" moves on unconnected.
  */
 @Composable
 internal fun KeyPage(service: OnboardingService, connection: Connection, actions: ServiceKeyActions, onSkip: () -> Unit) {
-  KeyPageContent(service, connection, actions, waitingPanel = false, onSkip)
-}
-
-@Composable
-private fun KeyPageContent(
-  service: OnboardingService, connection: Connection, actions: ServiceKeyActions, waitingPanel: Boolean, onSkip: () -> Unit,
-) {
   val c = TakuTheme.colors
   val type = TakuTheme.type
   val (who, keysUrl) = when (service) {
@@ -840,18 +660,14 @@ private fun KeyPageContent(
     actions.saveKey(service, draft, onSaved = {}, onError = { error = it })
   }
 
-  // Keep the draft and error callback in this composition while a key is validated.
-  if (waitingPanel) return
   ServiceTitle(service, connected = false)
-  val saved = connection == Connection.SAVED_PENDING
-  if (saved) ConnectionNotice("Saved · verification pending")
   Step(1, "Sign up or sign in to $who") {
     CopyWell("link", keysUrl, type.bodyLg.copy(color = c.islandTextStrong), copied, waiting = false) {
       if (actions.copy("Link", keysUrl)) copied = true
     }
   }
   Step(2, "Create and copy an API key")
-  Step(3, if (saved) "Edit or paste the key to retry" else "Paste the key below") {
+  Step(3, "Paste the key below") {
     BasicTextField(
       value = draft,
       onValueChange = { if (it.length <= 4096) { draft = it; error = null } },
@@ -864,7 +680,7 @@ private fun KeyPageContent(
       keyboardActions = KeyboardActions(onDone = { save() }),
       modifier = Modifier.fillMaxWidth().semantics { contentDescription = "$who API key" },
       decorationBox = { field ->
-        Well {
+        Well(Modifier.height(48.dp)) {
           Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
             if (draft.isEmpty()) BasicText("API key", style = type.bodyLg.copy(color = c.islandPlaceholder), maxLines = 1)
             field()
@@ -883,34 +699,19 @@ private fun KeyPageContent(
         }
       },
     )
-    error?.let { message ->
-      if (actions is OnboardingActions) {
-        // 17.12 / 17.15. Return to the same key for editing. The dialog never
-        // receives its value, and only the explicit skip button advances.
-        OnboardingDialog(
-          title = "Couldn’t connect to ${service.label}",
-          description = message,
-          dismissLabel = "Skip for now",
-          confirmLabel = "Try again",
-          onDismiss = { error = null; onSkip() },
-          onConfirm = { error = null },
-          onCancel = { error = null },
-        )
-      } else {
-        BasicText(message, style = type.bodyMd.copy(color = c.islandTextStrong), modifier = Modifier.padding(horizontal = 12.dp))
-      }
+    error?.let {
+      BasicText(it, style = type.bodyMd.copy(color = c.islandTextStrong), modifier = Modifier.padding(horizontal = 12.dp))
     }
   }
   Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-    if (connecting) ConnectionNotice("Connecting to $who…")
-    else Row(Modifier.fillMaxWidth()) {
-      IslandButton(if (saved) "Retry" else "Connect", IslandButtonStyle.Primary, enabled = ready) { save() }
+    Row(Modifier.fillMaxWidth()) {
+      IslandButton(if (connecting) "Connecting…" else "Connect", IslandButtonStyle.Primary, enabled = ready) { save() }
     }
     // A text action, 40 dp tall: Body/Medium/lg in Surface/800, no fill.
     Box(
       Modifier
         .fillMaxWidth()
-        .heightIn(min = 40.dp)
+        .height(40.dp)
         .clip(CircleShape)
         .clickable(enabled = !actions.busy, onClick = onSkip)
         .semantics { role = Role.Button; if (actions.busy) disabled() },
@@ -948,7 +749,7 @@ private fun Well(modifier: Modifier = Modifier, content: @Composable RowScope.()
       .background(TakuTheme.colors.islandWell)
       .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
     verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(10.dp),
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
     content = content,
   )
 }
@@ -983,158 +784,108 @@ private fun CopyWell(what: String, value: String?, style: TextStyle, copied: Boo
   }
 }
 
-/** 19.1 / 19.4 — both paths require an explicit choice on the greeting. */
+/**
+ * 1341:782 "You’re all set": over the real Feed. "I’ll explore", or a tap on any Feed card
+ * ([org.agentos.agent.home.ui.HomeController.feedCardTapped]), completes onboarding and the card leaves.
+ */
 @Composable
-private fun AllSetStep(userName: String?, hasFeedContent: Boolean, actions: OnboardingActions) {
+private fun AllSetStep(userName: String?, actions: OnboardingActions) {
   val c = TakuTheme.colors
   val type = TakuTheme.type
   val text = buildAnnotatedString {
-    append("You’re all set")
-    if (userName != null) {
-      append(", ")
+    if (userName == null) append("You’re all set.")
+    else {
+      append("You’re all set, ")
       withStyle(SpanStyle(fontFamily = type.bodyXlMedium.fontFamily, fontWeight = type.bodyXlMedium.fontWeight, color = c.islandTextStrong)) { append(userName) }
+      append(".")
     }
-    append(".\n")
-    append(if (hasFeedContent) "Hold a card to pin it or ask Taku."
-      else "Your Feed is ready. Connect your apps later, or try a suggestion now.")
+    append("\nHold any card to pin it, remove it, or ask Taku.")
   }
-  Header { BasicText(text, style = type.bodyXl.copy(color = c.islandText), minLines = 3) }
+  Header { BasicText(text, style = type.bodyXl.copy(color = c.islandText)) }
   Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-    IslandButton("I’ll explore", IslandButtonStyle.Secondary, enabled = !actions.busy, compact = true) {
-      actions.perform(OnboardingAction.EXPLORE)
-    }
-    IslandButton("Let’s do something", IslandButtonStyle.Canvas, enabled = !actions.busy, compact = true) {
-      actions.perform(OnboardingAction.NEXT)
-    }
-  }
-}
-
-/** 19.2 / 19.5 — each explicit tap starts a real assistant request. */
-@Composable
-private fun SuggestionsStep(actions: OnboardingActions) {
-  Message("Let’s make today a little easier.\nWhat shall we start with?")
-  // Keep the design widths when all labels fit. At large font scales a wrapped
-  // label can otherwise run into the rounded ends of the pill.
-  val measurer = rememberTextMeasurer()
-  val style = TakuTheme.type.bodyLgMedium
-  val gap = 8.dp
-  val density = LocalDensity.current
-  val suggestions = OnboardingSuggestion.entries
-  fun weightOf(suggestion: OnboardingSuggestion) = when (suggestion) {
-    OnboardingSuggestion.CATCH_UP -> 114f
-    OnboardingSuggestion.PLAN_DAY -> 110f
-    OnboardingSuggestion.COMMUTE -> 116f
-  }
-  BoxWithConstraints(Modifier.widthIn(max = 356.dp).fillMaxWidth()) {
-    val usable = constraints.maxWidth - (suggestions.size - 1) * with(density) { gap.roundToPx() }
-    val stack = suggestions.any { suggestion ->
-      val label = measurer.measure(suggestion.label, style, softWrap = false)
-      label.size.width + 2 * with(density) { 6.dp.roundToPx() } > usable * weightOf(suggestion) / 340f
-    }
-    if (stack) {
-      Column(verticalArrangement = Arrangement.spacedBy(gap)) {
-        for (suggestion in suggestions) SuggestionPill(Modifier.fillMaxWidth(), suggestion, actions)
-      }
-    } else {
-      Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(gap)) {
-        for (suggestion in suggestions) {
-          SuggestionPill(Modifier.weight(weightOf(suggestion)).fillMaxHeight(), suggestion, actions)
-        }
-      }
-    }
+    IslandButton("I’ll explore", IslandButtonStyle.Primary, enabled = !actions.busy) { actions.perform(OnboardingAction.EXPLORE) }
   }
 }
 
 @Composable
-private fun SuggestionPill(modifier: Modifier, suggestion: OnboardingSuggestion, actions: OnboardingActions) {
-  IslandPill(
-    modifier, suggestion.label, IslandButtonStyle.Secondary,
-    enabled = !actions.busy, animateEnabled = false, compact = true,
-  ) {
-    actions.perform(OnboardingAction.SUGGEST, suggestion.id)
-  }
-}
-
-@Composable
-internal fun Message(text: String) = Message(text, minLines = 1)
-
-@Composable
-internal fun Message(text: String, minLines: Int) {
+private fun Message(text: String) {
   val c = TakuTheme.colors
-  Header { BasicText(text, style = TakuTheme.type.bodyXl.copy(color = c.islandText), minLines = minLines) }
+  Header { BasicText(text, style = TakuTheme.type.bodyXl.copy(color = c.islandText)) }
 }
 
 /** Eyes over the message, 4 dp apart (Figma 1155:531). */
 @Composable
-private fun Header(trailing: (@Composable () -> Unit)? = null, message: @Composable () -> Unit) {
+private fun Header(message: @Composable () -> Unit) {
   Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-      Eyes()
-      trailing?.invoke()
-    }
+    Eyes()
     message()
   }
 }
 
 /** Two 6×12 Main/Surface/Default pills, 4 dp apart, centred in a 32 dp box (Figma "Eyes"). */
 @Composable
-private fun Eyes(ink: Color = TakuTheme.colors.islandInk) {
+private fun Eyes() {
+  val ink = TakuTheme.colors.islandInk
   Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
-    Row(Modifier.blink(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
       repeat(2) { Box(Modifier.width(6.dp).height(12.dp).clip(CircleShape).background(ink)) }
     }
   }
 }
 
-internal enum class IslandButtonStyle { Brand, Primary, Canvas, Google, Secondary }
+internal enum class IslandButtonStyle { Brand, Primary, Secondary }
 
 /** Full-width pill action: 12/8 dp padding, Body/Medium/lg (Figma 1155:539, 1155:861, 1155:863). */
 @Composable
-internal fun RowScope.IslandButton(
-  label: String,
-  style: IslandButtonStyle,
-  enabled: Boolean,
-  animateEnabled: Boolean = false,
-  compact: Boolean = false,
-  onClick: () -> Unit,
-) {
-  IslandPill(Modifier.weight(1f), label, style, enabled, animateEnabled, compact, onClick)
-}
-
-@Composable
-private fun IslandPill(
-  modifier: Modifier,
-  label: String,
-  style: IslandButtonStyle,
-  enabled: Boolean,
-  animateEnabled: Boolean,
-  compact: Boolean,
-  onClick: () -> Unit,
-) {
+internal fun RowScope.IslandButton(label: String, style: IslandButtonStyle, enabled: Boolean, onClick: () -> Unit) {
   val c = TakuTheme.colors
-  val (fill, ink) = when (style) {
-    IslandButtonStyle.Brand -> c.islandBrand to c.islandActionText
-    IslandButtonStyle.Canvas -> c.onboardingAction to c.islandActionText
-    IslandButtonStyle.Google, IslandButtonStyle.Primary -> c.islandAction to c.islandActionText
-    IslandButtonStyle.Secondary -> c.islandChip to c.islandChipText
+  val (fill, ink) = when {
+    !enabled -> c.islandActionDisabled to c.islandActionDisabledText
+    style == IslandButtonStyle.Brand -> c.islandBrand to c.islandActionText
+    style == IslandButtonStyle.Primary -> c.islandAction to c.islandActionText
+    else -> c.islandChip to c.islandChipText
   }
-  val progress = if (animateEnabled) buttonProgress(enabled) else if (enabled) 1f else 0f
-  Row(
-    modifier
+  Box(
+    Modifier
+      .weight(1f)
       .clip(CircleShape)
-      .background(lerp(c.islandActionDisabled, fill, progress))
+      .background(fill)
       .clickable(enabled = enabled, onClick = onClick)
       .semantics { role = Role.Button; if (!enabled) disabled() }
-      .heightIn(min = 40.dp)
-      .padding(horizontal = if (compact) 6.dp else 12.dp, vertical = 8.dp),
-    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-    verticalAlignment = Alignment.CenterVertically,
+      .padding(horizontal = 12.dp, vertical = 8.dp),
+    contentAlignment = Alignment.Center,
   ) {
-    if (style == IslandButtonStyle.Google) SvgAsset("onboarding/google.svg", 16.dp, 16.dp)
-    BasicText(
-      label,
-      style = TakuTheme.type.bodyLgMedium.copy(color = lerp(c.islandActionDisabledText, ink, progress), textAlign = TextAlign.Center),
-    )
+    BasicText(label, style = TakuTheme.type.bodyLgMedium.copy(color = ink), maxLines = 1)
+  }
+}
+
+/** The empty Home under the card (Figma 1155:542): dot-pixel star, title and hint, centred. */
+@Composable
+private fun EmptyHome(modifier: Modifier) {
+  val c = TakuTheme.colors
+  val type = TakuTheme.type
+  Column(
+    modifier.fillMaxWidth().padding(horizontal = 16.dp),
+    horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.spacedBy(24.dp),
+  ) {
+    DotStar()
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+      BasicText("Your Day, In One Place", style = type.headingXl.copy(color = c.textPrimary, textAlign = TextAlign.Center), modifier = Modifier.fillMaxWidth())
+      BasicText(
+        "Important updates and things to do appear here.\nConnect your apps to make this Feed yours.",
+        style = type.bodyLg.copy(color = c.textTertiary, textAlign = TextAlign.Center),
+        modifier = Modifier.fillMaxWidth(),
+      )
+    }
+  }
+}
+
+/** "Star · dot pixel · 4px / gap 1px" (1155:545): 13 rows of the original Figma row SVGs. */
+@Composable
+private fun DotStar() {
+  Column(Modifier.size(64.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+    for ((row, width) in STAR_ROWS) SvgAsset("onboarding/star-row-$row.svg", width.dp, 4.dp)
   }
 }
 
@@ -1187,3 +938,8 @@ private const val COPIED_MS = 2_000L
 /** Where each service's API keys are made (Figma 1379:2659, 1382:3245). */
 private const val JEV_KEYS_URL = "https://console.typesafe.ai/keys"
 private const val FAL_KEYS_URL = "https://fal.ai/dashboard/keys"
+/** Collapsed island pill the card grows from (Figma 4-connecting compact pill height). */
+private val PILL_WIDTH = 128.dp
+private val PILL_HEIGHT = 32.dp
+/** Row SVG and its width, top to bottom (Figma rows 1–13). */
+private val STAR_ROWS = listOf(1 to 4, 1 to 4, 3 to 14, 3 to 14, 5 to 24, 6 to 44, 7 to 64, 6 to 44, 5 to 24, 3 to 14, 3 to 14, 1 to 4, 1 to 4)

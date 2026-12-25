@@ -6,7 +6,6 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
-import org.agentos.agent.home.MainThread
 import org.agentos.agent.home.TakuCallerAccess
 import org.json.JSONObject
 
@@ -20,7 +19,7 @@ import org.json.JSONObject
  * Callers: Agents and ADB (root, system, shell) and platform-signed components have full access.
  * A third-party app needs App Permission Center `taku.control` (default deny), and even then it
  * never handles credentials: the pending ChatGPT device code and URL are left out of its answers,
- * and starting a sign-in, sending a starter prompt or saving a key is refused (`PERMISSION_DENIED`), as Taku
+ * and starting a sign-in or saving a Jev or Fal key is refused (`PERMISSION_DENIED`), as Taku
  * Audio refuses Fal key changes.
  */
 class OnboardingProvider : ContentProvider() {
@@ -98,44 +97,11 @@ class OnboardingProvider : ContentProvider() {
         "onboarding/finish" -> { only(); repo.perform(OnboardingAction.FINISH) }
         "onboarding/dismiss" -> { only(); repo.dismiss() }
         "onboarding/explore" -> { only(); repo.perform(OnboardingAction.EXPLORE) }
-        "onboarding/google-later" -> { only(); repo.perform(OnboardingAction.GOOGLE_LATER) }
-        "onboarding/google-connect" -> {
-          if (!trusted) throw OnboardingException("PERMISSION_DENIED", "only trusted callers may open Google sign-in")
-          only()
-          if (repo.state.value.step != OnboardingStep.GOOGLE) throw OnboardingException("WRONG_STEP", "Google sign-in requires step google")
-          GoogleSignIn.request()
-        }
-        "onboarding/google-connected" -> {
-          if (!trusted) throw OnboardingException("PERMISSION_DENIED", "only trusted callers may confirm Google sign-in")
-          only()
-          // This is Continue, never an assertion from the caller. The repository checks Android's result.
-          repo.perform(OnboardingAction.GOOGLE_CONNECTED)
-        }
-        "onboarding/google-skip" -> { only(); repo.perform(OnboardingAction.GOOGLE_SKIP) }
-        "onboarding/next" -> { only(); repo.perform(OnboardingAction.NEXT) }
-        "onboarding/back" -> { only(); repo.perform(OnboardingAction.BACK) }
-        "onboarding/suggest" -> {
-          // Submitting to the session is trusted-only, as in assistant/ask.
-          if (!trusted) throw OnboardingException("PERMISSION_DENIED", "only trusted callers can choose a prompt")
-          only("id")
-          repo.perform(OnboardingAction.SUGGEST, p.optString("id"))
-        }
-        "onboarding/acknowledge", "onboarding/close-completion" -> {
-          if (!trusted) throw OnboardingException("PERMISSION_DENIED", "only trusted callers can close setup confirmation")
-          only()
-          val notice = repo.completionNotice.value
-          if (notice == null || !MainThread.mutate { repo.completion.dismiss(notice, method == "onboarding/acknowledge") })
-            throw OnboardingException("WRONG_STEP", "no setup confirmation is showing")
-        }
         "onboarding/reset" -> { only(); repo.reset() }
         else -> throw OnboardingException("UNKNOWN_METHOD", "unknown method $method")
       }
       // The offline escape must not wait for a broker/account refresh before replying.
-      val described = repo.describe(refreshSources = method !in setOf(
-        "onboarding/dismiss", "onboarding/google-later", "onboarding/google-skip",
-        "onboarding/google-connect", "onboarding/google-connected",
-        "onboarding/acknowledge", "onboarding/close-completion",
-      ))
+      val described = repo.describe(refreshSources = method != "onboarding/dismiss")
       if (!trusted) described.put("chatgptSignIn", JSONObject.NULL)
       out.putString("result", JSONObject().put("ok", true).put("result", described).toString())
     } catch (e: OnboardingException) {

@@ -18,7 +18,6 @@
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
   <permission android:name="org.agentos.permission.BIND_ISLAND_CONTENT" android:protectionLevel="signature" />
   <queries>
-    <package android:name="com.google.android.gms" />
     <provider android:authorities="org.taku.musicwidgets.control" />
     <package android:name="com.whatsapp" />
     <package android:name="org.lineageos.aperture" />

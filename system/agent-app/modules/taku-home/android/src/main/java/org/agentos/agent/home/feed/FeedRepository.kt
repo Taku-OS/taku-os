@@ -37,8 +37,8 @@ data class FeedState(
 
 object FeedWelcome {
   const val app = "Taku AI"
-  const val title = "Your day, in one place"
-  const val message = "Important updates and things to do appear here.\nConnect your apps to make this Feed yours."
+  const val title = "How can I help you?"
+  const val message = "Ask a question, plan your day, or get something done with Taku."
   const val actionLabel = "Ask Taku"
 
   fun toJson() = JSONObject().put("type", "ask-taku").put("app", app).put("title", title).put("message", message)
