@@ -199,7 +199,7 @@ internal fun WizardUi.wifiPage(returningToBackup: Boolean) {
             // Only Android chooses eligible saved networks. Never force-enable a profile
             // or create one for an unfamiliar open network during discovery.
             if (request == WifiDiscovery.Request.SCAN_AND_RECONNECT) runCatching {
-                if (wifi.savedNetworks()?.any { it.allowAutojoin } == true && !disposed.get()) wifi.reconnect()
+                if (!wifi.savedNetworks().isNullOrEmpty() && !disposed.get()) wifi.reconnect()
             }
             if (!disposed.get()) runCatching { wifi.startScan() }
         }
