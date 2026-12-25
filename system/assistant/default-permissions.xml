@@ -1,5 +1,6 @@
 <exceptions>
     <exception package="org.agentos.assistant">
+        <permission name="android.permission.CAMERA" fixed="false"/>
         <permission name="android.permission.READ_CALENDAR" fixed="false"/>
         <permission name="android.permission.WRITE_CALENDAR" fixed="false"/>
         <permission name="android.permission.READ_SMS" fixed="false"/>
@@ -11,6 +12,7 @@
         <permission name="android.permission.WRITE_CONTACTS" fixed="false"/>
         <permission name="android.permission.READ_MEDIA_IMAGES" fixed="false"/>
         <permission name="android.permission.READ_MEDIA_VIDEO" fixed="false"/>
+        <permission name="android.permission.READ_MEDIA_AUDIO" fixed="false"/>
         <permission name="android.permission.BLUETOOTH_CONNECT" fixed="false"/>
     </exception>
 </exceptions>

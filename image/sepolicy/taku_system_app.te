@@ -9,6 +9,8 @@ allow taku_system_app app_api_service:service_manager find;
 allow taku_system_app system_api_service:service_manager find;
 # SmsStore uses SubscriptionManager (isub) and SmsManager (isms) for confirmed SMS sends.
 allow taku_system_app radio_service:service_manager find;
+# CameraStore uses CameraManager (cameraserver) for torch control and approved photo capture.
+allow taku_system_app cameraserver_service:service_manager find;
 # AudioRecord, MediaExtractor and MediaCodec use these native services outside the API groups.
 allow taku_system_app audioserver_service:service_manager find;
 allow taku_system_app mediaextractor_service:service_manager find;

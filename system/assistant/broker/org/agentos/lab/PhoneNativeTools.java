@@ -258,6 +258,11 @@ final class PhoneNativeTools {
 
   tools.put(FilesBridge.definition());
   tools.put(SmsBridge.definition());
+  tools.put(NotificationsBridge.definition());
+  tools.put(MediaBridge.definition());
+  tools.put(WeatherBridge.definition());
+  tools.put(RecorderBridge.definition());
+  tools.put(CameraBridge.definition());
   tools.put(LocationBridge.definition());
   tools.put(TravelPlanBridge.definition());
   tools.put(PhoneSurf.definition());
@@ -346,11 +351,65 @@ final class PhoneNativeTools {
  static Dispatch bindForDispatch(JSONObject call,boolean approved,JSONObject spotifyHandoff) {
   return bindForDispatch(call,approved,spotifyHandoff,null);
  }
- static Dispatch bindForDispatch(JSONObject call,boolean approved,JSONObject spotifyHandoff,JSONObject smsConfirmation) {
-  try { return bindSnapshotForDispatch(new JSONObject(call.toString()),approved,spotifyHandoff,smsConfirmation); }
+ static Dispatch bindForDispatch(JSONObject call,boolean approved,JSONObject spotifyHandoff,JSONObject actionConfirmation) {
+  try { return bindSnapshotForDispatch(new JSONObject(call.toString()),approved,spotifyHandoff,actionConfirmation); }
   catch(Exception invalid) { return () -> failure("INVALID_ARGUMENT"); }
  }
- private static Dispatch bindSnapshotForDispatch(JSONObject call,boolean approved,JSONObject spotifyHandoff,JSONObject smsConfirmation) {
+ private static Dispatch bindSnapshotForDispatch(JSONObject call,boolean approved,JSONObject spotifyHandoff,JSONObject actionConfirmation) {
+  if(toolName(call).equals("weather")) {
+   String snapshot=call.optJSONObject("arguments")==null?"{}":call.optJSONObject("arguments").toString();
+   return () -> {
+    if(!NativeBridge.phoneTurnActive(call))throw new IOException("TURN_NOT_ACTIVE");
+    JSONObject args=new JSONObject(snapshot);
+    String mode=NativeBridge.phonePermission(call.optString("threadId"));
+    if(!WeatherBridge.observation(args)&&!("full".equals(mode)||"ask".equals(mode)&&approved))
+     throw new IOException("WEATHER_CONFIRMATION_REQUIRED");
+    return text(WeatherBridge.control(args).toString());
+   };
+  }
+  if(toolName(call).equals("media")) {
+   String snapshot=call.optJSONObject("arguments")==null?"{}":call.optJSONObject("arguments").toString();
+   return () -> {
+    if(!NativeBridge.phoneTurnActive(call))throw new IOException("TURN_NOT_ACTIVE");
+    JSONObject args=new JSONObject(snapshot);
+    String mode=NativeBridge.phonePermission(call.optString("threadId"));
+    if(!MediaBridge.observation(args)&&("readOnly".equals(mode)||"ask".equals(mode)&&!approved))
+     throw new IOException("MEDIA_CONFIRMATION_REQUIRED");
+    return text(MediaBridge.control(args).toString());
+   };
+  }
+  if(toolName(call).equals("recorder")) {
+   String snapshot=call.optJSONObject("arguments")==null?"{}":call.optJSONObject("arguments").toString();
+   return () -> {
+    if(!NativeBridge.phoneTurnActive(call))throw new IOException("TURN_NOT_ACTIVE");
+    JSONObject args=new JSONObject(snapshot);
+    String mode=NativeBridge.phonePermission(call.optString("threadId"));
+    if(!RecorderBridge.observation(args)&&("readOnly".equals(mode)||!approved&&("ask".equals(mode)||RecorderBridge.requiresApproval(args))))
+     throw new IOException("RECORDER_CONFIRMATION_REQUIRED");
+    return text(RecorderBridge.control(args,actionConfirmation).toString());
+   };
+  }
+  if(toolName(call).equals("camera")) {
+   String snapshot=call.optJSONObject("arguments")==null?"{}":call.optJSONObject("arguments").toString();
+   return () -> {
+    if(!NativeBridge.phoneTurnActive(call))throw new IOException("TURN_NOT_ACTIVE");
+    JSONObject args=new JSONObject(snapshot);
+    String mode=NativeBridge.phonePermission(call.optString("threadId"));
+    if(!CameraBridge.observation(args)&&("readOnly".equals(mode)||!approved&&("ask".equals(mode)||CameraBridge.requiresApproval(args))))
+     throw new IOException("CAMERA_CONFIRMATION_REQUIRED");
+    return text(CameraBridge.control(args,actionConfirmation).toString());
+   };
+  }
+  if(toolName(call).equals("notifications")) {
+   String snapshot=call.optJSONObject("arguments")==null?"{}":call.optJSONObject("arguments").toString();
+   return () -> {
+    if(!NativeBridge.phoneTurnActive(call))throw new IOException("TURN_NOT_ACTIVE");
+    JSONObject args=new JSONObject(snapshot);
+    if(!NotificationsBridge.observation(args)&&(!approved||"readOnly".equals(NativeBridge.phonePermission(call.optString("threadId")))))
+     throw new IOException("NOTIFICATIONS_CONFIRMATION_REQUIRED");
+    return text(NotificationsBridge.control(args,actionConfirmation).toString());
+   };
+  }
   if(toolName(call).equals("sms")) {
    String snapshot=call.optJSONObject("arguments")==null?"{}":call.optJSONObject("arguments").toString();
    return () -> {
@@ -358,7 +417,7 @@ final class PhoneNativeTools {
     JSONObject args=new JSONObject(snapshot);
     if(!SmsBridge.observation(args)&&(!approved||"readOnly".equals(NativeBridge.phonePermission(call.optString("threadId")))))
      throw new IOException("SMS_CONFIRMATION_REQUIRED");
-    return text(SmsBridge.control(args,smsConfirmation).toString());
+    return text(SmsBridge.control(args,actionConfirmation).toString());
    };
   }
   if(toolName(call).equals("food_delivery")) {
@@ -459,10 +518,36 @@ final class PhoneNativeTools {
   if(name.equals("contacts"))return text(ContactsBridge.control(args).toString());
   if(name.equals("clock"))return text(ClockBridge.control(args).toString());
 
+  if(name.equals("media")){
+   if(!MediaBridge.observation(args)&&!"full".equals(NativeBridge.phonePermission(p.optString("threadId"))))
+    throw new IOException("MEDIA_CONFIRMATION_REQUIRED");
+   return text(MediaBridge.control(args).toString());
+  }
+  if(name.equals("weather")){
+   if(!WeatherBridge.observation(args)&&!"full".equals(NativeBridge.phonePermission(p.optString("threadId"))))
+    throw new IOException("WEATHER_CONFIRMATION_REQUIRED");
+   return text(WeatherBridge.control(args).toString());
+  }
   if(name.equals("device_settings"))return text(DeviceSettingsBridge.control(args).toString());
 
   if(name.equals("files"))return text(FilesBridge.control(args).toString());
   if(name.equals("sms"))return text(SmsBridge.control(args).toString());
+  if(name.equals("recorder")){
+   String recorderMode=NativeBridge.phonePermission(p.optString("threadId"));
+   if(!RecorderBridge.observation(args)&&("readOnly".equals(recorderMode)||"ask".equals(recorderMode)||RecorderBridge.requiresApproval(args)))
+    throw new IOException("RECORDER_CONFIRMATION_REQUIRED");
+   return text(RecorderBridge.control(args).toString());
+  }
+  if(name.equals("camera")){
+   String cameraMode=NativeBridge.phonePermission(p.optString("threadId"));
+   if(!CameraBridge.observation(args)&&("readOnly".equals(cameraMode)||"ask".equals(cameraMode)||CameraBridge.requiresApproval(args)))
+    throw new IOException("CAMERA_CONFIRMATION_REQUIRED");
+   return text(CameraBridge.control(args).toString());
+  }
+  if(name.equals("notifications")){
+   if(!NotificationsBridge.observation(args))throw new IOException("NOTIFICATIONS_CONFIRMATION_REQUIRED");
+   return text(NotificationsBridge.control(args).toString());
+  }
   if(name.equals("location"))return LocationBridge.tool(p.optString("threadId"),args);
   if(name.equals("travel_plan"))return text(TravelPlanBridge.control(p.optString("threadId"),args).toString());
   if(name.equals("save_video"))return text(MediaDeliveryBridge.save(p.getString("threadId"),args).toString());

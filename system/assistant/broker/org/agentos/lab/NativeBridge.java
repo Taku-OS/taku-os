@@ -1127,6 +1127,14 @@ final class NativeBridge {
    boolean contactsApproval=ContactsBridge.requiresApproval(contactsArgs);
    JSONObject smsArgs=matchesTool(tool,"sms")?params.optJSONObject("arguments"):null;
    boolean smsApproval=SmsBridge.requiresApproval(smsArgs);
+   JSONObject recorderArgs=matchesTool(tool,"recorder")?params.optJSONObject("arguments"):null;
+   boolean recorderApproval=RecorderBridge.requiresApproval(recorderArgs);
+   JSONObject cameraArgs=matchesTool(tool,"camera")?params.optJSONObject("arguments"):null;
+   boolean cameraApproval=CameraBridge.requiresApproval(cameraArgs);
+   JSONObject mediaArgs=matchesTool(tool,"media")?params.optJSONObject("arguments"):null;
+   JSONObject weatherArgs=matchesTool(tool,"weather")?params.optJSONObject("arguments"):null;
+   JSONObject notificationsArgs=matchesTool(tool,"notifications")?params.optJSONObject("arguments"):null;
+   boolean notificationsApproval=NotificationsBridge.requiresApproval(notificationsArgs);
    if(matchesTool(tool,"slack"))observation=params.optJSONObject("arguments")!=null
      && "extract_signals".equals(params.getJSONObject("arguments").optString("action"));
    boolean notebookApproval=mode.equals("ask")&&matchesTool(tool,"notebook_save_note");
@@ -1142,6 +1150,11 @@ final class NativeBridge {
    if(matchesTool(tool,"files"))observation=FilesBridge.observation(filesArgs);
    if(matchesTool(tool,"contacts"))observation=ContactsBridge.observation(contactsArgs);
    if(matchesTool(tool,"sms"))observation=SmsBridge.observation(smsArgs);
+   if(matchesTool(tool,"recorder"))observation=RecorderBridge.observation(recorderArgs);
+   if(matchesTool(tool,"camera"))observation=CameraBridge.observation(cameraArgs);
+   if(matchesTool(tool,"media"))observation=MediaBridge.observation(mediaArgs);
+   if(matchesTool(tool,"weather"))observation=WeatherBridge.observation(weatherArgs);
+   if(matchesTool(tool,"notifications"))observation=NotificationsBridge.observation(notificationsArgs);
    if(matchesTool(tool,"location"))observation=LocationBridge.observation(params.optJSONObject("arguments"));
    if(matchesTool(tool,"travel_plan"))observation=TravelPlanBridge.observation(params.optJSONObject("arguments"));
    if(surf!=null)observation=!surf.request().action().write;
@@ -1177,7 +1190,7 @@ final class NativeBridge {
     try{params=PhoneNativeTools.bindActionTarget(params);}
     catch(Exception denied){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(denied)));return;}
    }
-   if(!observation&&(mode.equals("ask")||calendarApproval||callsApproval||photosApproval||clockApproval||deviceSettingsApproval||filesApproval||contactsApproval||smsApproval||notebookApproval||matchesTool(tool,"content_wellbeing"))){
+   if(!observation&&(mode.equals("ask")||calendarApproval||callsApproval||photosApproval||clockApproval||deviceSettingsApproval||filesApproval||contactsApproval||smsApproval||notificationsApproval||recorderApproval||cameraApproval||notebookApproval||matchesTool(tool,"content_wellbeing"))){
     JSONObject visible=new JSONObject(params.toString()).put("reason",phoneApprovalReason(tool,params.optJSONObject("arguments")));
     // Details are generated from the very arguments that will run on acceptance.
     visible.remove("approvalDetails");
@@ -1192,7 +1205,8 @@ final class NativeBridge {
      catch(IOException invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(invalid)));return;}
     }
     if(callsArgs!=null||photosArgs!=null||deviceSettingsArgs!=null||clockArgs!=null
-            ||filesArgs!=null||contactsApproval||smsApproval){
+            ||filesArgs!=null||contactsApproval||smsApproval
+            ||recorderArgs!=null||cameraArgs!=null||mediaArgs!=null||matchesTool(tool,"weather")||notificationsApproval){
      prepareNativeApproval(server,event.get("id"),visible,mode);
      return;
     }
@@ -1204,10 +1218,12 @@ final class NativeBridge {
      try{visible.put("approvalDetails",NotebookNoteTool.prepareApproval(visible.optJSONObject("arguments")));}
      catch(IOException invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,invalid.getMessage()));return;}
     }
+    // The user approves exactly what leaves the device: every argument, in full, or nothing is sent.
+    // Weather's complete disclosure above also names the configured location and external destination.
     // Show the actual packages for local workspace changes too. The native card
     // owns approval of this exact call, regardless of the originating runtime.
     boolean workspaceChange=matchesTool(tool,"request_apps")||matchesTool(tool,"release_apps");
-    if(!publicDiscussion&&(workspaceChange||song||outbound||OffDevicePolicy.sendsArguments(tool))) {
+    if(!publicDiscussion&&!matchesTool(tool,"weather")&&(workspaceChange||song||outbound||OffDevicePolicy.sendsArguments(tool))) {
      try{visible.put("approvalDetails",OffDevicePolicy.approvalDetails(params.optJSONObject("arguments")));}
      catch(IOException tooLarge){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,"TOO_LARGE_TO_CONFIRM: the approval card cannot show these arguments in full (at most "+OffDevicePolicy.DETAILS+" parts of "+OffDevicePolicy.DETAIL_CHARS+" characters); nothing was sent. Shorten them"));return;}
     }
@@ -1249,6 +1265,26 @@ final class NativeBridge {
     }
     else if(matchesTool(tool,"sms")){
      var prepared=SmsBridge.prepareApproval(args);
+     visible.put("arguments",prepared.arguments()).put("approvalDetails",prepared.details());
+    }
+    else if(matchesTool(tool,"recorder")){
+     var prepared=RecorderBridge.prepareApproval(args);
+     visible.put("arguments",prepared.arguments()).put("approvalDetails",prepared.details());
+    }
+    else if(matchesTool(tool,"camera")){
+     var prepared=CameraBridge.prepareApproval(args);
+     visible.put("arguments",prepared.arguments()).put("approvalDetails",prepared.details());
+    }
+    else if(matchesTool(tool,"media")){
+     var prepared=MediaBridge.prepareApproval(args);
+     visible.put("arguments",prepared.arguments()).put("approvalDetails",prepared.details());
+    }
+    else if(matchesTool(tool,"weather")){
+     var prepared=WeatherBridge.prepareApproval(args);
+     visible.put("arguments",prepared.arguments()).put("approvalDetails",prepared.details());
+    }
+    else if(matchesTool(tool,"notifications")){
+     var prepared=NotificationsBridge.prepareApproval(args);
      visible.put("arguments",prepared.arguments()).put("approvalDetails",prepared.details());
     }
     else throw new IOException("UNSUPPORTED_APPROVAL");
@@ -1324,7 +1360,8 @@ final class NativeBridge {
  private static boolean outboundWebResource(JSONObject params){
   String tool=params.optString("tool");
   JSONObject args=params.optJSONObject("arguments");
-  return matchesTool(tool,"fetch_card_image")||matchesTool(tool,"surf")&&args!=null
+  return matchesTool(tool,"weather")&&!WeatherBridge.observation(args)
+      ||matchesTool(tool,"fetch_card_image")||matchesTool(tool,"surf")&&args!=null
       &&"webapp_inspect".equals(args.optString("action"));
  }
  private static String phoneApprovalReason(String tool,JSONObject args){
@@ -1350,6 +1387,11 @@ final class NativeBridge {
   if(matchesTool(tool,"files")&&args!=null)return FilesBridge.approvalReason(args);
   if(matchesTool(tool,"contacts")&&args!=null)return ContactsBridge.approvalReason(args);
   if(matchesTool(tool,"sms")&&args!=null)return SmsBridge.approvalReason(args);
+  if(matchesTool(tool,"recorder")&&args!=null)return RecorderBridge.approvalReason(args);
+  if(matchesTool(tool,"camera")&&args!=null)return CameraBridge.approvalReason(args);
+  if(matchesTool(tool,"media")&&args!=null)return MediaBridge.approvalReason(args);
+  if(matchesTool(tool,"weather")&&args!=null)return WeatherBridge.approvalReason(args);
+  if(matchesTool(tool,"notifications")&&args!=null)return NotificationsBridge.approvalReason(args);
   if(matchesTool(tool,"surf")){
    if(args!=null&&"webapp_inspect".equals(args.optString("action")))
     return "Allow Surf to request the manifest and icons for this open page?";
@@ -1474,7 +1516,17 @@ final class NativeBridge {
  }
  static volatile UiVoucherVerifier uiVoucherVerifier = TakuProxyRelay::consumeUiVoucher;
  // Only respond() can attach a UI voucher; model-supplied arguments can never populate this table.
- private static final java.util.IdentityHashMap<JSONObject,JSONObject> smsConfirmations=new java.util.IdentityHashMap<>();
+ private static final java.util.IdentityHashMap<JSONObject,JSONObject> actionConfirmations=new java.util.IdentityHashMap<>();
+ private static String providerVoucherError(JSONObject params) {
+  if (params == null) return null;
+  String tool = params.optString("tool");
+  JSONObject args = params.optJSONObject("arguments");
+  if (matchesTool(tool, "sms") && SmsBridge.sends(args)) return "SMS_CONFIRMATION_REQUIRED";
+  if (matchesTool(tool, "recorder") && RecorderBridge.requiresVoucher(args)) return "RECORDER_CONFIRMATION_REQUIRED";
+  if (matchesTool(tool, "camera") && CameraBridge.requiresVoucher(args)) return "CAMERA_CONFIRMATION_REQUIRED";
+  if (matchesTool(tool, "notifications") && NotificationsBridge.requiresVoucher(args)) return "NOTIFICATIONS_CONFIRMATION_REQUIRED";
+  return null;
+ }
 
  private static boolean isTurnActiveNow(JSONObject params) {
   try (CleanupWork.Held held = lock()) { return phoneTurnActive(params); }
@@ -1731,7 +1783,14 @@ final class NativeBridge {
   String tool=params.optString("tool");
   return params.optString("namespace").equals("taku_panel")||tool.startsWith("taku_panel.")||tool.startsWith("taku_panel/")||tool.startsWith("taku_panel__");
  }
- static boolean phoneTurnActive(JSONObject params){if(SessionRemovalRuntime.pending(params.optString("threadId")))return false;JSONObject s=state.get(params.optString("threadId"));String turn=params.optString("turnId");return s!=null&&!turn.isEmpty()&&turn.equals(s.optString("activeTurnId"))&&!turn.equals(s.optString("phoneStoppedTurnId"));}
+ static boolean phoneTurnActive(JSONObject params){
+  try(CleanupWork.Held held=lock()){
+   if(SessionRemovalRuntime.pending(params.optString("threadId")))return false;
+   JSONObject s=state.get(params.optString("threadId"));
+   String turn=params.optString("turnId");
+   return s!=null&&!turn.isEmpty()&&turn.equals(s.optString("activeTurnId"))&&!turn.equals(s.optString("phoneStoppedTurnId"));
+  }
+ }
  /** Seal later phone calls without interrupting the handoff worker. An ended turn has no input to seal. */
  static void sealReviewInputs(JSONObject params)throws Exception { try (CleanupWork.Held held = lock()) {
   if(phoneTurnActive(params)) markPhoneTurnStopped(params.getString("threadId"),params.getString("turnId"));
@@ -1748,7 +1807,12 @@ final class NativeBridge {
     ||matchesTool(tool,"photos")&&!PhotosBridge.observation(args)
     ||matchesTool(tool,"clock")&&!ClockBridge.observation(args)
     ||matchesTool(tool,"files")&&!FilesBridge.observation(args)
-    ||matchesTool(tool,"device_settings")&&!DeviceSettingsBridge.observation(args);
+    ||matchesTool(tool,"device_settings")&&!DeviceSettingsBridge.observation(args)
+    ||matchesTool(tool,"notifications")&&!NotificationsBridge.observation(args)
+    ||matchesTool(tool,"media")&&!MediaBridge.observation(args)
+    ||matchesTool(tool,"recorder")&&!RecorderBridge.observation(args)
+    ||matchesTool(tool,"camera")&&!CameraBridge.observation(args)
+    ||matchesTool(tool,"weather")&&!WeatherBridge.observation(args);
   if(!mutation)return action;
   long epoch=phoneWriteEpochs.getOrDefault(thread,0L);
   return ()->{
@@ -1774,7 +1838,7 @@ final class NativeBridge {
  private static void executePhone(ToolReply server,Object id,JSONObject params,boolean approved,long inspectionDeadline,
                                  JSONObject spotifyHandoff){ try (CleanupWork.Held held14 = lock()) {
   String tool=params.optString("tool");
-  JSONObject smsConfirmation=smsConfirmations.remove(params);
+  JSONObject actionConfirmation=actionConfirmations.remove(params);
   if(!phoneTurnActive(params)){try{server.nativeReply(id,inactivePhoneTool(params,"This execution turn has stopped; the phone operation was not performed"));}catch(Exception ignored){}return;}
   String owner=params.optString("threadId")+"\n"+params.optString("turnId");
   boolean inspectTool=matchesTool(tool,"inspect_ui");
@@ -1806,6 +1870,11 @@ final class NativeBridge {
    try{server.nativeReply(id,PhoneNativeTools.rejected(params,"This contacts operation requires approval in a writable conversation"));}catch(Exception ignored){}
    return;
   }
+  if(changes.isEmpty()&&matchesTool(tool,"notifications")&&!NotificationsBridge.observation(params.optJSONObject("arguments"))
+      &&(!approved||"readOnly".equals(phonePermissions.get(params.optString("threadId"))))) {
+   try{server.nativeReply(id,PhoneNativeTools.rejected(params,"This notification operation requires approval in a writable conversation"));}catch(Exception ignored){}
+   return;
+  }
   if(changes.isEmpty()&&matchesTool(tool,"sms")&&!SmsBridge.observation(params.optJSONObject("arguments"))
       &&(!approved||"readOnly".equals(phonePermissions.get(params.optString("threadId"))))) {
    try{server.nativeReply(id,PhoneNativeTools.rejected(params,"This SMS operation requires approval in a writable conversation"));}catch(Exception ignored){}
@@ -1817,6 +1886,32 @@ final class NativeBridge {
     try{server.nativeReply(id,PhoneNativeTools.rejected(params,"This call-log operation requires a writable conversation and the applicable approval"));}catch(Exception ignored){}
     return;
    }
+  }
+  if(changes.isEmpty()&&matchesTool(tool,"recorder")&&!RecorderBridge.observation(params.optJSONObject("arguments"))){
+   String mode=phonePermissions.getOrDefault(params.optString("threadId"),"full");
+   if("readOnly".equals(mode)||!approved&&("ask".equals(mode)||RecorderBridge.requiresApproval(params.optJSONObject("arguments")))){
+    try{server.nativeReply(id,PhoneNativeTools.rejected(params,"This recorder operation requires a writable conversation and the applicable approval"));}catch(Exception ignored){}
+    return;
+   }
+  }
+  if(changes.isEmpty()&&matchesTool(tool,"camera")&&!CameraBridge.observation(params.optJSONObject("arguments"))){
+   String mode=phonePermissions.getOrDefault(params.optString("threadId"),"full");
+   if("readOnly".equals(mode)||!approved&&("ask".equals(mode)||CameraBridge.requiresApproval(params.optJSONObject("arguments")))){
+    try{server.nativeReply(id,PhoneNativeTools.rejected(params,"This camera operation requires a writable conversation and the applicable approval"));}catch(Exception ignored){}
+    return;
+   }
+  }
+  if(changes.isEmpty()&&matchesTool(tool,"media")&&!MediaBridge.observation(params.optJSONObject("arguments"))){
+   String mode=phonePermissions.getOrDefault(params.optString("threadId"),"full");
+   if("readOnly".equals(mode)||!approved&&"ask".equals(mode)){
+    try{server.nativeReply(id,PhoneNativeTools.rejected(params,"This media operation requires a writable conversation and approval in ask mode"));}catch(Exception ignored){}
+    return;
+   }
+  }
+  if(changes.isEmpty()&&matchesTool(tool,"weather")&&!WeatherBridge.observation(params.optJSONObject("arguments"))
+      &&!outboundDispatchAllowed(params.optString("threadId"),approved)){
+   try{server.nativeReply(id,PhoneNativeTools.rejected(params,"This weather operation requires a writable conversation and approval in ask mode"));}catch(Exception ignored){}
+   return;
   }
   if(changes.isEmpty()&&matchesTool(tool,"device_settings")&&!DeviceSettingsBridge.observation(params.optJSONObject("arguments"))){
    String mode=phonePermissions.getOrDefault(params.optString("threadId"),"full");
@@ -1856,11 +1951,11 @@ final class NativeBridge {
   PhoneNativeTools.Dispatch subjectCrop=subjectCrops.remove(params);
   boolean turnBound = matchesTool(tool,"library_search") || matchesTool(tool,"library_write") || matchesTool(tool,"memory_search") || matchesTool(tool,"memory_get") || subjectCrop!=null || outbound || search!=null || surfTool || inspectTool || shortcutTool || vaultTool
       || matchesTool(tool,"content_wellbeing") || matchesTool(tool,"app_usage")
-      || matchesTool(tool,"identify_song") || matchesTool(tool,"calls") || matchesTool(tool,"clock") || matchesTool(tool,"device_settings") || matchesTool(tool,"files") || matchesTool(tool,"photos") || matchesTool(tool,"contacts") || matchesTool(tool,"sms")
-      || matchesTool(tool,"payment_split") || matchesTool(tool,"notebook_save_note")
+      || matchesTool(tool,"identify_song") || matchesTool(tool,"calls") || matchesTool(tool,"clock") || matchesTool(tool,"device_settings") || matchesTool(tool,"files") || matchesTool(tool,"photos") || matchesTool(tool,"contacts") || matchesTool(tool,"sms") || matchesTool(tool,"notifications") || matchesTool(tool,"media") || matchesTool(tool,"recorder") || matchesTool(tool,"camera")
+      || matchesTool(tool,"payment_split") || matchesTool(tool,"notebook_save_note") || matchesTool(tool,"weather")
       || matchesTool(tool,"memory_remember") || matchesTool(tool,"memory_manage") || PhoneNativeTools.observedAction(params);
   PhoneNativeTools.Dispatch dispatch=guardPhoneDispatch(params,approved,
-      PhoneNativeTools.bindForDispatch(params,approved,spotifyHandoff,smsConfirmation));
+      PhoneNativeTools.bindForDispatch(params,approved,spotifyHandoff,actionConfirmation));
   Thread worker=new Thread(()->{
    try{
     if(Thread.currentThread().isInterrupted()){if(preparedShortcut!=null)preparedShortcut.clearInputs();return;}
@@ -2031,13 +2126,14 @@ final class NativeBridge {
    if(destination(r.get("id"))==null)throw new IOException("The runtime is temporarily unavailable. Check the latest task status");
    String marker=method.equals("phone/confirmAction")?brokerMarker(params):null;
    PendingBrokerAction pending=pendingBrokerActions.get(key);
-   if(method.equals("phone/action/requestApproval")&&matchesTool(params.optString("tool"),"sms")
-       &&SmsBridge.sends(params.optJSONObject("arguments"))&&"accept".equals(payload.optString("decision"))){
-    if(uiVoucher==null||uiVoucher.isEmpty())throw new IOException("SMS_CONFIRMATION_REQUIRED");
-    // Do not consume here: SmsProvider verifies this exact recipient/body binding at the send boundary.
-    smsConfirmations.put(params,new JSONObject().put("key",key).put("threadId",params.optString("threadId"))
+   String voucherError=method.equals("phone/action/requestApproval")&&"accept".equals(payload.optString("decision"))
+       ?providerVoucherError(params):null;
+   if(voucherError!=null){
+    if(uiVoucher==null||uiVoucher.isEmpty())throw new IOException(voucherError);
+    // Do not consume here: the target provider verifies the exact bound parameters at execution.
+    actionConfirmations.put(params,new JSONObject().put("key",key).put("threadId",params.optString("threadId"))
       .put("turnId",params.optString("turnId")).put("voucher",uiVoucher));
-    try{return respondLocked(key,payload,null);}finally{smsConfirmations.remove(params);}
+    try{return respondLocked(key,payload,null);}finally{actionConfirmations.remove(params);}
    }
    if(memoryChoices.containsKey(params)){
     int choice=PhoneAskUser.answer(params.getJSONObject("arguments"),payload).getInt("optionIndex");

@@ -50,3 +50,8 @@ f37c05bddb159c34abd076eac34016254b79d2d7:image/credential-setup/manifest.json:ge
 f37c05bddb159c34abd076eac34016254b79d2d7:image/credential-setup/manifest.json:generic-api-key:44
 f37c05bddb159c34abd076eac34016254b79d2d7:image/credential-setup/manifest.json:generic-api-key:45
 f37c05bddb159c34abd076eac34016254b79d2d7:image/seedvault-setup/manifest.json:generic-api-key:23
+# Synthetic notification handles (n_ and the hex alphabet repeated twice) from the old host tests.
+# Only these historical lines. Current fixtures construct a dummy handle.
+ffc3f7339224eb3d490d795c8de09a71ef248cc4:system/assistant/tests/notifications/org/agentos/assistant/NotificationsLogicTest.java:generic-api-key:20
+ffc3f7339224eb3d490d795c8de09a71ef248cc4:system/assistant/tests/notifications/org/agentos/lab/NotificationsBridgeTest.java:generic-api-key:18
+ffc3f7339224eb3d490d795c8de09a71ef248cc4:system/assistant/tests/notifications/org/agentos/lab/NotificationsBridgeTest.java:generic-api-key:32

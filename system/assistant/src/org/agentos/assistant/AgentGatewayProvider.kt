@@ -418,7 +418,7 @@ class AgentGatewayProvider : ContentProvider() {
                 val decision = when {
                     pending.optString("method") == "phone/confirmAction" && response.optString("decision") == "confirm" -> "confirm"
                     pending.optString("method") == "phone/action/requestApproval" && response.optString("decision") == "accept" ->
-                        UiConfirmationVouchers.smsDecision(params)
+                        UiConfirmationVouchers.phoneApprovalDecision(params)
                     pending.optString("method") == "phone/askUser" && params.optBoolean("memoryChoice") ->
                         "memory:" + response.getInt("optionIndex")
                     else -> null

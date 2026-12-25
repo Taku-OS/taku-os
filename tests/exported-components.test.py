@@ -239,6 +239,73 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
             'enforceCaller(); throw new UnsupportedOperationException("Use call");',
         ),
     },
+    # Shared live notifications have no per-app owner; every entry is trusted-only before parsing.
+    ('system/assistant/AndroidManifest.xml', 'provider', '.NotificationsProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/NotificationsProvider.java',
+        'authorities': 'org.agentos.assistant.notifications',
+        'guards': (
+            'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "NOTIFICATIONS_PERMISSION_DENIED");',
+            'public Bundle call(String method, String arg, Bundle extras) { enforceCaller(); JSONObject answer;',
+            'JSONObject input = NativeAppAccess.parseRequest(arg, 32_000); long identity = Binder.clearCallingIdentity();',
+            'finally { Binder.restoreCallingIdentity(identity); }',
+            'public Cursor query(Uri u, String[] p, String s, String[] a, String sort) { enforceCaller();',
+            'public String getType(Uri u) { enforceCaller();',
+            'public Uri insert(Uri u, ContentValues v) { enforceCaller();',
+            'public int update(Uri u, ContentValues v, String s, String[] a) { enforceCaller();',
+            'public int delete(Uri u, String s, String[] a) { enforceCaller();',
+        ),
+    },
+    # Local audio and session access is trusted-only on every provider entry.
+    ('system/assistant/AndroidManifest.xml', 'provider', '.MediaPlaybackProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/MediaPlaybackProvider.java',
+        'authorities': 'org.agentos.assistant.media',
+        'guards': (
+            'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "MEDIA_PERMISSION_DENIED");',
+            'public Bundle call(String method, String arg, Bundle extras) { enforceCaller(); JSONObject answer;',
+            'JSONObject input = NativeAppAccess.parseRequest(arg, 32_000); long identity = Binder.clearCallingIdentity();',
+            'finally { Binder.restoreCallingIdentity(identity); }',
+            'public Cursor query(Uri u, String[] p, String s, String[] a, String sort) { enforceCaller();',
+            'public String getType(Uri u) { enforceCaller();',
+            'public Uri insert(Uri u, ContentValues v) { enforceCaller();',
+            'public int update(Uri u, ContentValues v, String s, String[] a) { enforceCaller();',
+            'public int delete(Uri u, String s, String[] a) { enforceCaller();',
+        ),
+    },
+    # Voice recordings and microphone operations are trusted-only on every provider entry.
+    ('system/assistant/AndroidManifest.xml', 'provider', '.RecorderProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/RecorderProvider.java',
+        'authorities': 'org.agentos.assistant.recorder',
+        'guards': (
+            'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "RECORDER_PERMISSION_DENIED");',
+            'public Bundle call(String method, String arg, Bundle extras) { enforceCaller(); JSONObject answer;',
+            'JSONObject input = NativeAppAccess.parseRequest(arg, 32_000); long identity = Binder.clearCallingIdentity();',
+            'finally { Binder.restoreCallingIdentity(identity); }',
+            'public Cursor query(Uri u, String[] p, String s, String[] a, String sort) { enforceCaller();',
+            'public String getType(Uri u) { enforceCaller();',
+            'public Uri insert(Uri u, ContentValues v) { enforceCaller();',
+            'public int update(Uri u, ContentValues v, String s, String[] a) { enforceCaller();',
+            'public int delete(Uri u, String s, String[] a) { enforceCaller();',
+        ),
+    },
+    ('system/assistant/AndroidManifest.xml', 'provider', '.CameraProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/CameraProvider.java',
+        'authorities': 'org.agentos.assistant.camera',
+        'guards': (
+            'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "CAMERA_PERMISSION_DENIED");',
+            'public Bundle call(String method, String arg, Bundle extras) { enforceCaller(); JSONObject answer;',
+            'JSONObject input = NativeAppAccess.parseRequest(arg, 32_000); long identity = Binder.clearCallingIdentity();',
+            'finally { Binder.restoreCallingIdentity(identity); }',
+            'public Cursor query(Uri u, String[] p, String s, String[] a, String sort) { enforceCaller();',
+            'public String getType(Uri u) { enforceCaller();',
+            'public Uri insert(Uri u, ContentValues v) { enforceCaller();',
+            'public int update(Uri u, ContentValues v, String s, String[] a) { enforceCaller();',
+            'public int delete(Uri u, String s, String[] a) { enforceCaller();',
+        ),
+    },
     # Shared files authorize before parsing/identity changes and export only private snapshots.
     ('system/assistant/AndroidManifest.xml', 'provider', '.FilesProvider'): {
         'kind': 'provider',
@@ -502,11 +569,43 @@ def copy_audited_tree(target_root: pathlib.Path):
 
 class ExportedComponentSecurityTests(unittest.TestCase):
     def test_repo_permissionless_exports_match_audited_registry_and_invariants(self):
-        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 45)
+        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 49)
         validate_exported_components(ROOT)
 
     def test_rejects_weakened_provider_permissions(self):
         for provider, before, after in (
+            ('NotificationsProvider', 'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "NOTIFICATIONS_PERMISSION_DENIED");', 'Binder.getCallingUid();'),
+            ('NotificationsProvider', 'finally { Binder.restoreCallingIdentity(identity); }', 'finally {}'),
+            ('NotificationsProvider', 'Bundle extras) {\n        enforceCaller();', 'Bundle extras) {'),
+            ('NotificationsProvider', 'String sort) { enforceCaller();', 'String sort) {'),
+            ('NotificationsProvider', 'getType(Uri u) { enforceCaller();', 'getType(Uri u) {'),
+            ('NotificationsProvider', 'insert(Uri u, ContentValues v) { enforceCaller();', 'insert(Uri u, ContentValues v) {'),
+            ('NotificationsProvider', 'update(Uri u, ContentValues v, String s, String[] a) { enforceCaller();', 'update(Uri u, ContentValues v, String s, String[] a) {'),
+            ('NotificationsProvider', 'delete(Uri u, String s, String[] a) { enforceCaller();', 'delete(Uri u, String s, String[] a) {'),
+            ('MediaPlaybackProvider', 'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "MEDIA_PERMISSION_DENIED");', 'Binder.getCallingUid();'),
+            ('MediaPlaybackProvider', 'finally { Binder.restoreCallingIdentity(identity); }', 'finally {}'),
+            ('MediaPlaybackProvider', 'Bundle extras) {\n        enforceCaller();', 'Bundle extras) {'),
+            ('MediaPlaybackProvider', 'String sort) { enforceCaller();', 'String sort) {'),
+            ('MediaPlaybackProvider', 'getType(Uri u) { enforceCaller();', 'getType(Uri u) {'),
+            ('MediaPlaybackProvider', 'insert(Uri u, ContentValues v) { enforceCaller();', 'insert(Uri u, ContentValues v) {'),
+            ('MediaPlaybackProvider', 'update(Uri u, ContentValues v, String s, String[] a) { enforceCaller();', 'update(Uri u, ContentValues v, String s, String[] a) {'),
+            ('MediaPlaybackProvider', 'delete(Uri u, String s, String[] a) { enforceCaller();', 'delete(Uri u, String s, String[] a) {'),
+            ('RecorderProvider', 'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "RECORDER_PERMISSION_DENIED");', 'Binder.getCallingUid();'),
+            ('RecorderProvider', 'finally { Binder.restoreCallingIdentity(identity); }', 'finally {}'),
+            ('RecorderProvider', 'Bundle extras) {\n        enforceCaller();', 'Bundle extras) {'),
+            ('RecorderProvider', 'String sort) { enforceCaller();', 'String sort) {'),
+            ('RecorderProvider', 'getType(Uri u) { enforceCaller();', 'getType(Uri u) {'),
+            ('RecorderProvider', 'insert(Uri u, ContentValues v) { enforceCaller();', 'insert(Uri u, ContentValues v) {'),
+            ('RecorderProvider', 'update(Uri u, ContentValues v, String s, String[] a) { enforceCaller();', 'update(Uri u, ContentValues v, String s, String[] a) {'),
+            ('RecorderProvider', 'delete(Uri u, String s, String[] a) { enforceCaller();', 'delete(Uri u, String s, String[] a) {'),
+            ('CameraProvider', 'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "CAMERA_PERMISSION_DENIED");', 'Binder.getCallingUid();'),
+            ('CameraProvider', 'finally { Binder.restoreCallingIdentity(identity); }', 'finally {}'),
+            ('CameraProvider', 'Bundle extras) {\n        enforceCaller();', 'Bundle extras) {'),
+            ('CameraProvider', 'String sort) { enforceCaller();', 'String sort) {'),
+            ('CameraProvider', 'getType(Uri u) { enforceCaller();', 'getType(Uri u) {'),
+            ('CameraProvider', 'insert(Uri u, ContentValues v) { enforceCaller();', 'insert(Uri u, ContentValues v) {'),
+            ('CameraProvider', 'update(Uri u, ContentValues v, String s, String[] a) { enforceCaller();', 'update(Uri u, ContentValues v, String s, String[] a) {'),
+            ('CameraProvider', 'delete(Uri u, String s, String[] a) { enforceCaller();', 'delete(Uri u, String s, String[] a) {'),
             ('DeviceSettingsProvider', 'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "SETTINGS_PERMISSION_DENIED");', 'Binder.getCallingUid();'),
             ('DeviceSettingsProvider', 'finally { Binder.restoreCallingIdentity(identity); }', 'finally {}'),
             ('ClockProvider', 'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "CLOCK_PERMISSION_DENIED");', 'Binder.getCallingUid();'),
@@ -543,6 +642,78 @@ class ExportedComponentSecurityTests(unittest.TestCase):
                 self.assertIn(before, text)
                 source.write_text(text.replace(before, after, 1), encoding='utf-8')
                 with self.assertRaisesRegex(AssertionError, re.escape(provider) + ' missing audited guard'):
+                    validate_exported_components(tmp)
+
+    def test_notification_listener_binding_is_system_protected(self):
+        tree = ET.parse(ROOT / 'system/assistant/AndroidManifest.xml')
+        service = next(s for s in tree.findall('application/service')
+                       if s.get(f'{ANDROID_NS}name') == '.NotificationAccessService')
+        self.assertEqual(service.get(f'{ANDROID_NS}permission'), 'android.permission.BIND_NOTIFICATION_LISTENER_SERVICE')
+        self.assertEqual(service.get(f'{ANDROID_NS}exported'), 'true')
+        self.assertEqual([a.get(f'{ANDROID_NS}name') for a in service.findall('intent-filter/action')],
+                         ['android.service.notification.NotificationListenerService'])
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            copy_audited_tree(tmp)
+            manifest = tmp / 'system/assistant/AndroidManifest.xml'
+            manifest.write_text(manifest.read_text().replace('android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"', ''))
+            with self.assertRaisesRegex(AssertionError, 'Unreviewed permissionless'):
+                validate_exported_components(tmp)
+
+    def test_rejects_notifications_uri_grants_or_authority_changes(self):
+        for before, after in (
+            ('android:authorities="org.agentos.assistant.notifications"', 'android:authorities="org.agentos.assistant.any"'),
+            ('android:grantUriPermissions="false"', 'android:grantUriPermissions="true"'),
+        ):
+            with self.subTest(change=after), tempfile.TemporaryDirectory() as tmpdir:
+                tmp = pathlib.Path(tmpdir)
+                copy_audited_tree(tmp)
+                manifest = tmp / 'system/assistant/AndroidManifest.xml'
+                lines = manifest.read_text().splitlines()
+                manifest.write_text('\n'.join(line.replace(before, after) if '.NotificationsProvider' in line else line for line in lines))
+                with self.assertRaisesRegex(AssertionError, 'Unexpected provider URI scope'):
+                    validate_exported_components(tmp)
+
+    def test_rejects_media_uri_grants_or_authority_changes(self):
+        for before, after in (
+            ('android:authorities="org.agentos.assistant.media"', 'android:authorities="org.agentos.assistant.any"'),
+            ('android:grantUriPermissions="false"', 'android:grantUriPermissions="true"'),
+        ):
+            with self.subTest(change=after), tempfile.TemporaryDirectory() as tmpdir:
+                tmp = pathlib.Path(tmpdir)
+                copy_audited_tree(tmp)
+                manifest = tmp / 'system/assistant/AndroidManifest.xml'
+                lines = manifest.read_text().splitlines()
+                manifest.write_text('\n'.join(line.replace(before, after) if '.MediaPlaybackProvider' in line else line for line in lines))
+                with self.assertRaisesRegex(AssertionError, 'Unexpected provider URI scope'):
+                    validate_exported_components(tmp)
+
+    def test_rejects_recorder_uri_grants_or_authority_changes(self):
+        for before, after in (
+            ('android:authorities="org.agentos.assistant.recorder"', 'android:authorities="org.agentos.assistant.any"'),
+            ('android:grantUriPermissions="false"', 'android:grantUriPermissions="true"'),
+        ):
+            with self.subTest(change=after), tempfile.TemporaryDirectory() as tmpdir:
+                tmp = pathlib.Path(tmpdir)
+                copy_audited_tree(tmp)
+                manifest = tmp / 'system/assistant/AndroidManifest.xml'
+                lines = manifest.read_text().splitlines()
+                manifest.write_text('\n'.join(line.replace(before, after) if '.RecorderProvider' in line else line for line in lines))
+                with self.assertRaisesRegex(AssertionError, 'Unexpected provider URI scope'):
+                    validate_exported_components(tmp)
+
+    def test_rejects_camera_uri_grants_or_authority_changes(self):
+        for before, after in (
+            ('android:authorities="org.agentos.assistant.camera"', 'android:authorities="org.agentos.assistant.any"'),
+            ('android:grantUriPermissions="false"', 'android:grantUriPermissions="true"'),
+        ):
+            with self.subTest(change=after), tempfile.TemporaryDirectory() as tmpdir:
+                tmp = pathlib.Path(tmpdir)
+                copy_audited_tree(tmp)
+                manifest = tmp / 'system/assistant/AndroidManifest.xml'
+                lines = manifest.read_text().splitlines()
+                manifest.write_text('\n'.join(line.replace(before, after) if '.CameraProvider' in line else line for line in lines))
+                with self.assertRaisesRegex(AssertionError, 'Unexpected provider URI scope'):
                     validate_exported_components(tmp)
 
     def test_rejects_changed_provider_uri_scope(self):

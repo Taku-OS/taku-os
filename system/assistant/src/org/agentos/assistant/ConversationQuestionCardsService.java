@@ -127,7 +127,7 @@ public final class ConversationQuestionCardsService extends Service implements S
                 if (!cards.containsKey(id)) {
                     String method = request.getString("method");
                     cards.put(id, new Card(key, method, params.optString("threadId"), params.optString("turnId"),
-                            BackgroundQuestion.fromPending(method, params, locale), UiConfirmationVouchers.smsDecision(params)));
+                            BackgroundQuestion.fromPending(method, params, locale), UiConfirmationVouchers.phoneApprovalDecision(params)));
                 }
                 live.add(id);
             } catch (Exception invalid) { /* A malformed question cannot be presented or answered. */ }

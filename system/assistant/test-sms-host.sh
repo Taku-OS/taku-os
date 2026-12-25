@@ -10,6 +10,7 @@ mkdir -p "$task_out/classes"
 "$JDK/bin/javac" --release 17 -d "$task_out/classes" \
  system/assistant/broker/org/agentos/lab/OneTimeCodeFilter.java \
  system/assistant/broker/org/agentos/lab/SmsConfirmation.java \
+ system/assistant/broker/org/agentos/lab/SensitiveActionConfirmation.java \
  system/assistant/src/org/agentos/assistant/SmsLogic.java
 "$JDK/bin/javac" --release 17 -cp "$task_out/classes:$task_out/json.jar:$ANDROID_JAR" -d "$task_out/classes" \
  system/assistant/src/org/agentos/assistant/NativeProviderJobs.java \
