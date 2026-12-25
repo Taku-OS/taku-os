@@ -249,6 +249,15 @@ final class PhoneNativeTools {
       .put("duration_seconds",new JSONObject().put("type","integer").put("minimum",5).put("maximum",10).put("default",8))
       .put("attachmentId",string(36).put("pattern","^"+OffDevicePolicy.SONG_UUID+"$")),"action"));
   tools.put(CalendarBridge.definition());
+  tools.put(CallsBridge.definition());
+  tools.put(PhotosBridge.definition());
+  tools.put(ContactsBridge.definition());
+  tools.put(ClockBridge.definition());
+
+  tools.put(DeviceSettingsBridge.definition());
+
+  tools.put(FilesBridge.definition());
+  tools.put(SmsBridge.definition());
   tools.put(LocationBridge.definition());
   tools.put(TravelPlanBridge.definition());
   tools.put(PhoneSurf.definition());
@@ -335,6 +344,23 @@ final class PhoneNativeTools {
   return bindForDispatch(call,approved,null);
  }
  static Dispatch bindForDispatch(JSONObject call,boolean approved,JSONObject spotifyHandoff) {
+  return bindForDispatch(call,approved,spotifyHandoff,null);
+ }
+ static Dispatch bindForDispatch(JSONObject call,boolean approved,JSONObject spotifyHandoff,JSONObject smsConfirmation) {
+  try { return bindSnapshotForDispatch(new JSONObject(call.toString()),approved,spotifyHandoff,smsConfirmation); }
+  catch(Exception invalid) { return () -> failure("INVALID_ARGUMENT"); }
+ }
+ private static Dispatch bindSnapshotForDispatch(JSONObject call,boolean approved,JSONObject spotifyHandoff,JSONObject smsConfirmation) {
+  if(toolName(call).equals("sms")) {
+   String snapshot=call.optJSONObject("arguments")==null?"{}":call.optJSONObject("arguments").toString();
+   return () -> {
+    if(!NativeBridge.phoneTurnActive(call))throw new IOException("TURN_NOT_ACTIVE");
+    JSONObject args=new JSONObject(snapshot);
+    if(!SmsBridge.observation(args)&&(!approved||"readOnly".equals(NativeBridge.phonePermission(call.optString("threadId")))))
+     throw new IOException("SMS_CONFIRMATION_REQUIRED");
+    return text(SmsBridge.control(args,smsConfirmation).toString());
+   };
+  }
   if(toolName(call).equals("food_delivery")) {
    JSONObject frozen;
    try { frozen=new JSONObject(call.toString()); } catch(Exception invalid) { return () -> failure("FOOD_DELIVERY_INVALID_ARGUMENT"); }
@@ -428,6 +454,15 @@ final class PhoneNativeTools {
   }
   if(name.equals("shopping_compare"))return lookupResult(new ShoppingCompareProxy().compare(args));
   if(name.equals("calendar"))return text(CalendarBridge.control(args).toString());
+  if(name.equals("calls"))return text(CallsBridge.control(args).toString());
+  if(name.equals("photos"))return text(PhotosBridge.control(args).toString());
+  if(name.equals("contacts"))return text(ContactsBridge.control(args).toString());
+  if(name.equals("clock"))return text(ClockBridge.control(args).toString());
+
+  if(name.equals("device_settings"))return text(DeviceSettingsBridge.control(args).toString());
+
+  if(name.equals("files"))return text(FilesBridge.control(args).toString());
+  if(name.equals("sms"))return text(SmsBridge.control(args).toString());
   if(name.equals("location"))return LocationBridge.tool(p.optString("threadId"),args);
   if(name.equals("travel_plan"))return text(TravelPlanBridge.control(p.optString("threadId"),args).toString());
   if(name.equals("save_video"))return text(MediaDeliveryBridge.save(p.getString("threadId"),args).toString());

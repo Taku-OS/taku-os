@@ -1,0 +1,121 @@
+diff --git a/AndroidManifest.xml b/AndroidManifest.xml
+index c2d1927..0a874bb 100644
+--- a/AndroidManifest.xml
++++ b/AndroidManifest.xml
+@@ -167,7 +167,8 @@
+             android:name=".provider.ClockProvider"
+             android:authorities="${applicationId}"
+             android:directBootAware="true"
+-            android:exported="false" />
++            android:exported="true"
++            android:permission="org.agentos.permission.ACCESS_DESKCLOCK" />
+
+         <receiver
+             android:name=".AlarmInitReceiver"
+diff --git a/src/com/android/deskclock/provider/ClockProvider.java b/src/com/android/deskclock/provider/ClockProvider.java
+index a41f69a..37c1bcb 100644
+--- a/src/com/android/deskclock/provider/ClockProvider.java
++++ b/src/com/android/deskclock/provider/ClockProvider.java
+@@ -31,14 +31,19 @@ import android.database.Cursor;
+ import android.database.sqlite.SQLiteDatabase;
+ import android.database.sqlite.SQLiteQueryBuilder;
+ import android.net.Uri;
++import android.os.Binder;
++import android.os.Bundle;
+ import android.text.TextUtils;
+ import android.util.ArrayMap;
+
+ import androidx.annotation.NonNull;
+
+ import com.android.deskclock.LogUtils;
++import com.android.deskclock.alarms.AlarmStateManager;
++import com.android.deskclock.data.Weekdays;
+
+ import java.util.Map;
++import java.util.Calendar;
+
+ public class ClockProvider extends ContentProvider {
+
+@@ -139,6 +144,82 @@ public class ClockProvider extends ContentProvider {
+         return true;
+     }
+
++    /** Signature-only mutations use the same alarm lifecycle as the DeskClock GUI. */
++    @Override
++    public synchronized Bundle call(String method, String arg, Bundle extras) {
++        final Context context = getContext();
++        // ContentProvider.call does not enforce manifest read/write permissions itself.
++        context.enforceCallingOrSelfPermission("org.agentos.permission.ACCESS_DESKCLOCK",
++                "CLOCK_PERMISSION_DENIED");
++        if (!"delete_alarm".equals(method) && !"set_enabled".equals(method)
++                && !"update_alarm".equals(method)) {
++            throw new IllegalArgumentException("CLOCK_ACTION_UNSUPPORTED");
++        }
++        final long alarmId;
++        try { alarmId = Long.parseLong(arg); }
++        catch (RuntimeException invalid) { throw new IllegalArgumentException("INVALID_ALARM_ID"); }
++        if (alarmId <= 0) throw new IllegalArgumentException("INVALID_ALARM_ID");
++        final long identity = Binder.clearCallingIdentity();
++        final SQLiteDatabase db = mOpenHelper.getWritableDatabase();
++        try {
++            db.beginTransaction();
++            try {
++                final ContentResolver cr = context.getContentResolver();
++                final Alarm alarm = Alarm.getAlarm(cr, alarmId);
++                if (alarm == null) throw new IllegalArgumentException("ALARM_NOT_FOUND");
++                if ("delete_alarm".equals(method)) {
++                    AlarmStateManager.deleteAllInstances(context, alarmId);
++                    if (!Alarm.deleteAlarm(cr, alarmId)) throw new IllegalStateException("ALARM_DELETE_NOT_VERIFIED");
++                } else {
++                    if (extras == null || extras.isEmpty()) throw new IllegalArgumentException("INVALID_ARGUMENT");
++                    if ("set_enabled".equals(method) && (extras.size() != 1 || !extras.containsKey("enabled")))
++                        throw new IllegalArgumentException("INVALID_ARGUMENT");
++                    for (String key : extras.keySet()) {
++                        final Object value = extras.get(key);
++                        switch (key) {
++                            case "hour": alarm.hour = integer(value, 23); break;
++                            case "minutes": alarm.minutes = integer(value, 59); break;
++                            case "daysOfWeek": alarm.daysOfWeek = Weekdays.fromBits(integer(value, 127)); break;
++                            case "enabled": alarm.enabled = flag(value); break;
++                            case "vibrate": alarm.vibrate = flag(value); break;
++                            case "deleteAfterUse": alarm.deleteAfterUse = flag(value); break;
++                            case "label":
++                                if (!(value instanceof String) || ((String) value).length() > 200)
++                                    throw new IllegalArgumentException("INVALID_LABEL");
++                                alarm.label = (String) value; break;
++                            default: throw new IllegalArgumentException("INVALID_ARGUMENT");
++                        }
++                    }
++                    // Preserve alert, increasingVolume and every field not explicitly supplied.
++                    Alarm.updateAlarm(cr, alarm);
++                    AlarmStateManager.deleteAllInstances(context, alarmId);
++                    if (alarm.enabled) {
++                        AlarmInstance instance = AlarmInstance.addInstance(cr,
++                                alarm.createInstanceAfter(Calendar.getInstance()));
++                        AlarmStateManager.registerInstance(context, instance, true);
++                    }
++                    // deleteAllInstances and registerInstance(..., true) each updateNextAlarm.
++                    // updateNextAlarm itself is private in the pinned upstream revision.
++                }
++                db.setTransactionSuccessful();
++                Bundle result = new Bundle();
++                result.putLong("alarmId", alarmId);
++                return result;
++            } finally { db.endTransaction(); }
++        } finally { Binder.restoreCallingIdentity(identity); }
++    }
++
++    private static int integer(Object value, int max) {
++        if (!(value instanceof Integer) || (Integer) value < 0 || (Integer) value > max)
++            throw new IllegalArgumentException("INVALID_ARGUMENT");
++        return (Integer) value;
++    }
++
++    private static boolean flag(Object value) {
++        if (!(value instanceof Boolean)) throw new IllegalArgumentException("INVALID_ARGUMENT");
++        return (Boolean) value;
++    }
++
+     @Override
+     public Cursor query(@NonNull Uri uri, String[] projectionIn, String selection,
+             String[] selectionArgs, String sort) {

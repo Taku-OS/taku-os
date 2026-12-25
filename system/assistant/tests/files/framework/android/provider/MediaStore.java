@@ -1,0 +1,9 @@
+package android.provider;
+import android.net.Uri;
+public final class MediaStore {
+    public static final String QUERY_ARG_MATCH_TRASHED = "android:query-arg-match-trashed";
+    public static final int MATCH_INCLUDE = 1;
+    public static final class Files {
+        public static Uri getContentUri(String volume) { return Uri.parse("content://media/" + volume + "/file"); }
+    }
+}

@@ -926,10 +926,18 @@ public final class NotebookStore {
         return new JSONObject().put("state", state.state()).put("error", state.error());
     }
 
-    static void validateTransfer(File directory) throws IOException {
+    static boolean matchesDigest(File original, String expected, byte[] buffer) throws IOException {
+        MessageDigest digest = sha256();
+        try (InputStream input = Files.newInputStream(original.toPath())) {
+            for (int n; (n = input.read(buffer)) != -1;) digest.update(buffer, 0, n);
+        }
+        return hex(digest.digest()).equals(expected);
+    }
+
+    static void validateTransfer(File directory, boolean verifyImages) throws IOException {
         NotebookCatalog catalog = NotebookCatalog.open(directory, db -> importLegacyEntries(directory, db));
         try {
-            catalog.requireOriginals(directory);
+            if (verifyImages) catalog.requireOriginals(directory);
         } finally {
             catalog.close();
         }

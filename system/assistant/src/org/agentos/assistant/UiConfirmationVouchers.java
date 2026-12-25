@@ -7,6 +7,8 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import org.agentos.lab.SmsConfirmation;
+import org.json.JSONObject;
 
 /**
  * In-memory, one-time confirmation vouchers minted exclusively inside {@code org.agentos.assistant}
@@ -45,6 +47,17 @@ public final class UiConfirmationVouchers {
     }
 
     private UiConfirmationVouchers() {}
+
+    /** Called only by trusted UI action handlers using the broker's frozen pending-card arguments. */
+    public static String smsDecision(JSONObject params) {
+        String tool = params.optString("tool");
+        if (!(tool.equals("sms") || tool.endsWith(".sms") || tool.endsWith("/sms") || tool.endsWith("__sms"))) return null;
+        JSONObject args = params.optJSONObject("arguments");
+        if (args == null || !"send".equals(args.optString("action"))) return null;
+        if (!(args.opt("address") instanceof String address) || !(args.opt("body") instanceof String body)
+                || args.has("contactId") || args.has("threadId")) throw new IllegalArgumentException("SMS_CONFIRMATION_REQUIRED");
+        return SmsConfirmation.decision(address, body);
+    }
 
     public static synchronized String issue(String key, String threadId, String turnId, String decision) {
         if (key == null || key.isBlank() || decision == null || decision.isBlank()) {

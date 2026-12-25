@@ -82,10 +82,11 @@ final class NotebookTransfer {
         }
         copyInventory(resolver, staging);
         Files.createFile(validating.toPath());
-        NotebookStore.validateTransfer(staging);
+        NotebookStore.validateTransfer(staging, true);
         Files.move(staging.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE);
         // Open at the installed path too. Never expose the catalog before acknowledging it.
-        NotebookStore.validateTransfer(target);
+        // The verified files moved atomically. Only SQLite needs reopening.
+        NotebookStore.validateTransfer(target, false);
         var done = resolver.call(SOURCE, "complete", null, null);
         if (done == null || !done.getBoolean("done")) throw new IOException("NOTEBOOK_RECEIPT_FAILED");
         Files.delete(pending.toPath());
