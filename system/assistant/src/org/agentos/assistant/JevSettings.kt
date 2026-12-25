@@ -29,9 +29,12 @@ internal object JevSettings {
      * Jev's switch and group as an operation found them. Whatever the operation waited for, it asks here
      * whether they still stand before it acts on them.
      */
-    class Snapshot internal constructor(private val context: Context, @JvmField val enabled: Boolean, @JvmField val group: String) {
-        private val switchOffsBefore = switchOffs
-
+    class Snapshot internal constructor(
+        private val context: Context,
+        @JvmField val enabled: Boolean,
+        @JvmField val group: String,
+        private val switchOffsBefore: Int,
+    ) {
         /** For switching Jev on: the group is still the one that was checked, and nobody switched Jev off meanwhile. */
         internal fun requireUndisturbed() = exclusively {
             if (switchOffs != switchOffsBefore) throw IOException("SETTINGS_CHANGED")
@@ -51,12 +54,16 @@ internal object JevSettings {
         }
     }
 
-    /** Jev's settings now, after moving any pre-Magpie model choice over. */
+    /**
+     * Jev's settings now, after moving any pre-Magpie model choice over. That may wait for a turn, which switching
+     * Jev off does not, so switch-offs count from before it.
+     */
     @JvmStatic
     @JvmOverloads
     fun current(context: Context, deadline: Deadline = Deadline(OPERATION_MS)): Snapshot {
+        val switchOffsBefore = exclusively { switchOffs }
         migrateLegacyModel(context, deadline)
-        return exclusively { Snapshot(context, enabled(context), SceneRoutes.get(context, "jev")) }
+        return exclusively { Snapshot(context, enabled(context), SceneRoutes.get(context, "jev"), switchOffsBefore) }
     }
 
     /** `{models,selected,enabled}` after moving any pre-Magpie key and model choice over. */
@@ -79,6 +86,7 @@ internal object JevSettings {
     fun setEnabled(context: Context, enabled: Boolean, deadline: Deadline = Deadline(OPERATION_MS)): JSONObject {
         if (enabled) {
             val jev = current(context, deadline)
+            jev.requireUndisturbed()
             migrateLegacyKey(context, deadline)
             val groups = SceneRoutes.groups(context)
             val models = models(deadline)

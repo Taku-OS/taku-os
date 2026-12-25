@@ -197,16 +197,18 @@ public final class SystemAiUiBridgeTest {
     public static void main(String[] args) {
         try { run(); }
         catch (Throwable failure) { failure.printStackTrace(); System.exit(1); }
-        System.out.println("PASS SystemAiUiBridgeTest: one configuration read, readings beside slow operations, bindings checked again, concurrent groups, a connection switch beside other changes, the Taku AI switch, all changes at once");
+        System.out.println("PASS SystemAiUiBridgeTest: one configuration read, readings beside slow operations, the default connection, bindings checked again, concurrent groups, a connection switch beside other changes, Jev switched off meanwhile, the Taku AI switch, all changes at once");
         System.exit(0); // The client's idle threads outlive the test.
     }
     private static void run() throws Exception {
         aReadingTakesTheConfigurationOnce();
         aSlowOperationHoldsUpNoReading();
+        theDefaultConnectionIsKnownOnceRead();
         aBindingIsCheckedAgainInItsTurn();
         theAssistantIsBoundInMagpieModeOnly();
         groupsSavedAtTheSameTimeAreAllKept();
         aSwitchKeepsWhatIsChangedMeanwhile();
+        switchingJevOffEndsASwitchingOnThatWaitsForItsTurn();
         aGroupIsNotDeletedWhileItIsSelected();
         theTakuAiSwitchReportsWhatItReplaced();
         everyChangeAtOnce();
@@ -258,6 +260,22 @@ public final class SystemAiUiBridgeTest {
             check(!stalled.running().isDone(), one.getKey() + " did not wait");
             stalled.release();
         }
+    }
+
+    /** ChatGPT, which nobody had to select: reading it the first time records it, and changes nothing sends depend on. */
+    private static void theDefaultConnectionIsKnownOnceRead() throws Exception {
+        phone();
+        context = new Context();
+        broker.mode = "openai";
+        long generation = ComposerOptions.INSTANCE.getConnectionGeneration();
+        for (String known : List.of("unknown", "openai")) {
+            Stalled reading = Stalled.at("modelConnection/read", () -> manage("readConnection"));
+            JSONObject state = (JSONObject) ended("readSystemAi beside readConnection", start(SystemAiUiBridgeTest::read));
+            check(!reading.running().isDone(), "readConnection did not wait");
+            same(known, state.getString("assistantMode"));
+            same("openai", ((JSONObject) reading.release()).getString("mode"));
+        }
+        same(generation, ComposerOptions.INSTANCE.getConnectionGeneration());
     }
 
     private static void aBindingIsCheckedAgainInItsTurn() throws Exception {
@@ -331,6 +349,38 @@ public final class SystemAiUiBridgeTest {
         same("group/mine", binding("memory.text"));
         same("[\"" + JEV + "\"]", members(binding("jev")));
         check(JevSettings.enabled(context), "Jev is on");
+    }
+
+    /** Jev's model from before Magpie is moved over in a turn; switching Jev off does not wait for that turn and still counts. */
+    private static void switchingJevOffEndsASwitchingOnThatWaitsForItsTurn() throws Exception {
+        phone();
+        android.content.SharedPreferences preferences = context.getSharedPreferences("agent-settings", 0);
+        preferences.edit().putString("jevModel", "group/spare").commit();
+        Stalled switching = Stalled.at("modelConnection/select", () -> select("magpie", "group/text"));
+        AtomicReference<Thread> enabler = new AtomicReference<>();
+        CompletableFuture<Object> enabling = start(() -> { enabler.set(Thread.currentThread()); return set("setJev", true); });
+        awaitWaitingIn("migrateLegacyModel", enabler);
+        ended("switching Jev off", start(() -> set("setJev", false)));
+        check(!switching.running().isDone() && !enabling.isDone(), "switching Jev off waited for the switch");
+        switching.release();
+        fails("SETTINGS_CHANGED", () -> ended("setJev", enabling));
+        check(!JevSettings.enabled(context), "Jev was switched on again");
+        // The model was moved over all the same, and a later request switches Jev on.
+        same("group/spare", binding("jev"));
+        check(!preferences.contains("jevModel"), "the old model choice is still there");
+        set("setJev", true);
+        check(JevSettings.enabled(context), "Jev is on");
+    }
+    /** Returns once [thread] waits for something within [method]. */
+    private static void awaitWaitingIn(String method, AtomicReference<Thread> thread) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline) {
+            Thread waiting = thread.get();
+            if (waiting != null && waiting.getState() == Thread.State.TIMED_WAITING)
+                for (StackTraceElement frame : waiting.getStackTrace()) if (frame.getMethodName().equals(method)) return;
+            Thread.sleep(5);
+        }
+        throw new AssertionError("nothing waits in " + method);
     }
 
     private static void aGroupIsNotDeletedWhileItIsSelected() throws Exception {

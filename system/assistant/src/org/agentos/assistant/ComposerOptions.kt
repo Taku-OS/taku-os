@@ -296,7 +296,7 @@ internal object ComposerOptions {
 
     /**
      * The connection's mode for a page that polls it: [readConnection]'s, or the last committed one
-     * (`unknown` before the first) while a switch or a send being prepared holds the connection.
+     * (`unknown` before the first) while a switch, another reading or a send being prepared holds the connection.
      */
     @JvmStatic
     @Throws(Exception::class)
@@ -341,14 +341,17 @@ internal object ComposerOptions {
     private fun syncConnection(context: Context, state: JSONObject, resetModel: Boolean) = synchronized(monitor) {
         val mode = state.getString("mode")
         val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
-        val previous = prefs.getString("modelConnectionMode", "openai") ?: "openai"
+        val recorded = prefs.getString("modelConnectionMode", null)
+        val previous = recorded ?: "openai"
         val changed = mode != previous
         // The assistant binding can change without a mode switch (a routing group renamed,
         // deleted or rebound); the global model follows it.
         val follow = mode == "magpie" && prefs.getString(Field.MODEL.key, null) != state.getString("model").takeUnless(String::isEmpty)
-        if (!changed && !resetModel && !follow) return@synchronized
+        val affectsSends = changed || resetModel || follow
+        // The default mode is recorded once the Broker confirms it ([connectionMode]); sends already assumed it.
+        if (!affectsSends && mode == recorded) return@synchronized
         // Sends prepared before this point were built for the previous mode or binding.
-        connectionGeneration++
+        if (affectsSends) connectionGeneration++
         if (changed) cachedCatalog = null
         val editor = prefs.edit()
         if (changed) {
