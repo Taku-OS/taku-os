@@ -65,12 +65,8 @@ final class SmsBridge {
     }
 
     private static JSONObject callProvider(String method, JSONObject args) throws Exception {
-        String output = MemoryBridge.command("/system/bin/content", "call", "--user", Integer.toString(PhoneAppCatalog.currentUser()),
-                "--uri", "content://org.agentos.assistant.sms", "--method", method, "--arg", args.toString());
-        JSONObject envelope = MemoryBridge.contentResult(output);
-        if (envelope == null) throw new IOException("SMS_PROVIDER_UNAVAILABLE");
-        if (!envelope.optBoolean("ok")) throw new IOException(envelope.optString("code", "SMS_PROVIDER_ERROR"));
-        return envelope.getJSONObject("result");
+        return NativeProviderCall.call("content://org.agentos.assistant.sms", method, args,
+                "SMS_PROVIDER_UNAVAILABLE", "SMS_PROVIDER_ERROR");
     }
 
     static JSONObject definition() throws Exception {

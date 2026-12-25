@@ -21,7 +21,7 @@ public final class ContactsStoreTest {
         final List<Map<String,Object>> raws=new ArrayList<>(), data=new ArrayList<>();
         List<ContentProviderOperation> batch;
         int probes, writes;
-        boolean hidden, concurrent;
+        boolean hidden, concurrent, linkAtCommit, editDuringPreview;
         Resolver() { raw(1,false,"remote"); raw(2,false,""); }
         void raw(long id,boolean readOnly,String account) {
             raws.add(new HashMap<>(Map.of("_id",id,"version",7L,"account_type",account,"account_name",account,
@@ -35,7 +35,10 @@ public final class ContactsStoreTest {
             boolean optional=List.of(projection).contains("raw_contact_is_read_only")||List.of(projection).contains("is_read_only");
             if(optional) { probes++;if(hidden)throw new IllegalArgumentException("Invalid column "+projection[1]); }
             List<Map<String,Object>> rows;
-            if(path.endsWith("/contacts"))rows=List.of(Map.of("_id",42L,"display_name","Alice","starred",0));
+            if(path.endsWith("/contacts")) {
+                if (editDuringPreview) raws.get(0).put("version", 8L);
+                rows=List.of(Map.of("_id",42L,"display_name","Alice","starred",0));
+            }
             else if(path.endsWith("/raw_contacts")) {
                 if(!optional)check(List.of(projection).equals(List.of("_id","version","account_type","account_name")),"Android 17 compatible mandatory raw projection");
                 rows=raws;
@@ -61,11 +64,19 @@ public final class ContactsStoreTest {
         @Override public ContentProviderResult[] applyBatch(String authority,ArrayList<ContentProviderOperation> operations) {
             batch=operations;
             check(authority.equals("com.android.contacts"),"Authoritative batch");
+            if (linkAtCommit) raw(3, false, "new");
+            if (concurrent) raws.get(0).put("version", 8L);
+            var count = operations.get(0);
+            check(count.type.equals("assert") && count.selection.equals("contact_id=? AND deleted=0")
+                    && List.of(count.args).equals(List.of("42")), "Assert entire non-deleted membership");
+            if (count.expected != raws.size()) throw new IllegalStateException("VERSION_CHANGED");
             for(int i=0;i<raws.size();i++) {
-                var op=operations.get(i);
-                check(op.type.equals("assert")&&op.expected==1&&op.values.get("version").equals(7L),"Version assertion precedes every write");
+                var op=operations.get(i+1);
+                check(op.type.equals("assert") && op.expected==1 && op.selection.equals("contact_id=? AND deleted=0 AND _id=?")
+                        && List.of(op.args).equals(List.of("42",raws.get(i).get("_id").toString())),
+                        "Version assertion scoped to the selected aggregate precedes every write");
+                if (!op.values.get("version").equals(raws.get(i).get("version"))) throw new IllegalStateException("VERSION_CHANGED");
             }
-            if(concurrent)throw new IllegalStateException("VERSION_CHANGED");
             writes++;
             for(var op:operations) if(op.type.equals("insert")) {
                 Map<String,Object> row=new HashMap<>(op.values);row.put("contact_id",42L);data.add(row);
@@ -104,6 +115,30 @@ public final class ContactsStoreTest {
         Resolver allReadonly=new Resolver();allReadonly.raws.forEach(row->row.put("raw_contact_is_read_only",1));
         rejects("CONTACT_NOT_WRITABLE",()->update(allReadonly,"{\"note\":\"new\"}"));
         rejects("CONTACT_NOT_WRITABLE",()->ContactsStore.call(new Context(allReadonly),"delete",new JSONObject().put("contactId",42)));
+        Resolver torn = new Resolver(); torn.editDuringPreview = true;
+        rejects("CONTACT_CHANGED", () -> ContactsStore.call(new Context(torn), "get", new JSONObject().put("contactId", 42)));
+        for (String action : new String[]{"update","delete"}) {
+            for (String change : new String[]{"version","member","replacement"}) {
+                Resolver selected = new Resolver();
+                var ctx = new Context(selected);
+                JSONObject preview = ContactsStore.call(ctx, "get", new JSONObject().put("contactId", 42));
+                var write = new JSONObject().put("contactId", 42).put("note","new")
+                        .put("expectedRevision", preview.getString("revision"));
+                if (change.equals("version")) selected.raws.get(0).put("version", 8L);
+                else if (change.equals("member")) selected.raw(3,false,"sync");
+                else selected.raws.get(1).put("_id", 3L);
+                rejects("CONTACT_CHANGED", () -> ContactsStore.call(ctx, action, write));
+                check(selected.batch == null && selected.writes == 0, "Fresh approval required after " + change + " on " + action);
+            }
+        }
+        Resolver stable = new Resolver();
+        var ctx = new Context(stable);
+        String approved = ContactsStore.call(ctx, "get", new JSONObject().put("contactId", 42)).getString("revision");
+        check(ContactsStore.call(ctx, "update", new JSONObject().put("contactId", 42).put("note","new")
+                .put("expectedRevision",approved)).getString("note").equals("new"), "Unchanged approval remains writable");
+        Resolver linked = new Resolver(); linked.linkAtCommit = true;
+        rejects("VERSION_CHANGED", () -> update(linked, "{\"note\":\"new\"}"));
+        check(linked.writes == 0, "New aggregate members abort the batch");
         Resolver concurrent=new Resolver();concurrent.concurrent=true;
         rejects("VERSION_CHANGED",()->update(concurrent,"{\"note\":\"new\"}"));
         check(concurrent.writes==0&&concurrent.data.isEmpty(),"Concurrent version changes abort before mutation");

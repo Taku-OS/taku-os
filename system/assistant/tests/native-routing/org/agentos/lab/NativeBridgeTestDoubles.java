@@ -172,6 +172,7 @@ final class ModelConnection {
 }
 final class TakuChatMemory { static String typed(JSONArray input) {return null;} static void request(String method,JSONObject params,boolean userWords,java.util.concurrent.CompletableFuture<JSONObject> result) {} static void taskTurn(JSONObject task,JSONObject params) {} static void event(JSONObject event) {} static void switched(boolean on) {} }
 final class MemoryBridge {
+    static volatile java.util.concurrent.CountDownLatch previewStarted, previewRelease;
     static JSONObject provider(String method, JSONObject params) { throw new AssertionError(method); }
     static JSONObject lastSmsRequest;
     static String locationOutput;
@@ -192,7 +193,7 @@ final class MemoryBridge {
                     .put("sizeBytes", 12345).put("mimeType", "image/jpeg")).toString();
         }
         if (args.length == 10 && args[5].equals("content://org.agentos.assistant.files") && args[7].equals("get")) {
-            return new JSONObject().put("ok", true).put("result", new JSONObject().put("fileId", 42).put("displayName", "Invoice.pdf")
+            return new JSONObject().put("ok", true).put("result", new JSONObject().put("fileId", 42).put("revision", "file-version").put("displayName", "Invoice.pdf")
                     .put("relativePath", "Download/Receipts/").put("mimeType", "application/pdf").put("sizeBytes", 12345)).toString();
         }
         if (args.length == 10 && args[5].equals("content://org.agentos.assistant.device-settings") && args[7].equals("status")) {
@@ -211,7 +212,12 @@ final class MemoryBridge {
                     .put("days", new JSONArray().put("mon")).put("label", "Wake up").put("enabled", true).put("vibrate", true)).toString();
         }
         if (args.length == 10 && args[5].equals("content://org.agentos.assistant.contacts") && args[7].equals("get")) {
-            return new JSONObject().put("ok", true).put("result", new JSONObject().put("contactId", 42)
+            if (NativeBridge.lockHeld()) throw new AssertionError("Contact preview held the broker lock");
+            if (previewStarted != null) {
+                previewStarted.countDown();
+                if (!previewRelease.await(3, java.util.concurrent.TimeUnit.SECONDS)) throw new AssertionError("Stalled preview");
+            }
+            return new JSONObject().put("ok", true).put("result", new JSONObject().put("contactId", 42).put("revision", "contact-version")
                     .put("displayName", "Alice").put("phones", new JSONArray().put(new JSONObject().put("suffix", "0123")))).toString();
         }
         if (args.length == 10 && args[5].equals("content://org.agentos.assistant.calls") && args[7].equals("get")) {

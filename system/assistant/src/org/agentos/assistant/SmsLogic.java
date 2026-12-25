@@ -25,7 +25,7 @@ final class SmsLogic {
         boolean contactKnown() { return !contactName.isEmpty(); }
     }
 
-    record Thread(Message latest, int messageCount, int unreadCount, List<Message> messages) {
+    record Thread(Message latest, int messageCount, int unreadCount) {
         String latestSnippet() {
             String body = latest.body();
             int end = Math.min(body.length(), 160);
@@ -83,7 +83,7 @@ final class SmsLogic {
             group.sort(NEWEST_FIRST);
             int unread = (int) group.stream().filter(message -> !message.isRead()).count();
             if (unreadOnly && unread == 0 || group.stream().noneMatch(message -> matchesQuery(message, query))) continue;
-            threads.add(new Thread(group.get(0), group.size(), unread, List.copyOf(group)));
+            threads.add(new Thread(group.get(0), group.size(), unread));
         }
         threads.sort(Comparator.comparingLong((Thread thread) -> thread.latest().dateMs())
                 .thenComparingLong(thread -> thread.latest().threadId()).reversed());

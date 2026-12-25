@@ -44,10 +44,23 @@ final class DeviceSettingsStore {
         default void pause(long millis) throws InterruptedException { Thread.sleep(millis); }
     }
 
-    static JSONObject call(Context context, String method, JSONObject input) throws Exception {
-        return call(new Device(context), method, input);
+    private static final NativeProviderJobs JOBS = new NativeProviderJobs("DeviceSettingsWrite", 4, 2);
+
+    static JSONObject dispatch(int uid, Context context, String method, JSONObject input) throws Exception {
+        return dispatch(uid, new Device(context), method, input);
     }
-    static synchronized JSONObject call(Source source, String method, JSONObject input) throws Exception {
+
+    static JSONObject dispatch(int uid, Source source, String method, JSONObject input) throws Exception {
+        String resource = switch (method == null ? "" : method) {
+            case "display/set", "volume/set", "dnd/set", "connectivity/set" -> method;
+            default -> null;
+        };
+        if (resource != null || NativeProviderJobs.handles(method))
+            return JOBS.call(uid, method, input, resource, false, () -> call(source, method, input));
+        return call(source, method, input);
+    }
+
+    static JSONObject call(Source source, String method, JSONObject input) throws Exception {
         Map<String, Object> fields = new LinkedHashMap<>();
         for (var keys = input.keys(); keys.hasNext();) { String key = keys.next(); fields.put(key, input.get(key)); }
         DeviceSettingsLogic.validate(method, fields);

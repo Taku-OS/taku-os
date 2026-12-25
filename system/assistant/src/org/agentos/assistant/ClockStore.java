@@ -45,12 +45,24 @@ final class ClockStore {
         default void pause(long millis) throws InterruptedException { Thread.sleep(millis); }
     }
 
-    static JSONObject call(Context context, String method, JSONObject input) throws Exception {
-        return call(new Device(context), method, input);
+    private static final NativeProviderJobs JOBS = new NativeProviderJobs("ClockWrite", 4, 2);
+
+    static JSONObject dispatch(int uid, Context context, String method, JSONObject input) throws Exception {
+        return dispatch(uid, new Device(context), method, input);
     }
 
-    // Serialize our own read/modify/schedule sequences, including the bounded asynchronous readback.
-    static synchronized JSONObject call(Source source, String method, JSONObject input) throws Exception {
+    static JSONObject dispatch(int uid, Source source, String method, JSONObject input) throws Exception {
+        String resource = switch (method == null ? "" : method) {
+            case "alarms/create", "alarms/update", "alarms/toggle", "alarms/delete" -> "alarms";
+            case "timer/set", "timer/dismiss" -> "timer";
+            default -> null;
+        };
+        if (resource != null || NativeProviderJobs.handles(method))
+            return JOBS.call(uid, method, input, resource, false, () -> call(source, method, input));
+        return call(source, method, input);
+    }
+
+    static JSONObject call(Source source, String method, JSONObject input) throws Exception {
         try {
             return switch (method == null ? "" : method) {
                 case "alarms/list" -> list(source, input);

@@ -36,15 +36,23 @@ public final class ContactsBridgeTest {
         check(Arrays.equals(Arrays.copyOf(MemoryBridge.command, 9), new String[]{"/system/bin/content", "call", "--user", "10", "--uri",
                 "content://org.agentos.assistant.contacts", "--method", "search", "--arg"}), "Exact current-user CLI");
         check(new JSONObject(MemoryBridge.command[9]).getString("query").equals("Alice") && !new JSONObject(MemoryBridge.command[9]).has("action"), "Method split from payload");
-        JSONObject current = new JSONObject().put("contactId", 42).put("displayName", "Alice\n\u202eExample")
+        JSONObject current = new JSONObject().put("contactId", 42).put("revision", "42:5@7").put("displayName", "Alice\n\u202eExample")
                 .put("phones", new JSONArray().put(new JSONObject().put("number", "+12025550123").put("suffix", "0123")));
         MemoryBridge.result.put("result", current);
         for (String action : new String[]{"update", "delete"}) {
             JSONObject mutation = new JSONObject().put("action", action).put("contactId", 42).put("organization", "");
-            String details = ContactsBridge.approvalDetails(mutation).toString();
+            mutation.put("expectedRevision", "forged").put("approvedUser", 99);
+            var approval = ContactsBridge.prepareApproval(mutation);
+            String details = approval.details().toString();
             check(details.contains("Alice") && details.contains("0123") && !details.contains("12025550123") && !details.contains("\u202e"), "Authoritative safe identity preview");
             check(MemoryBridge.command[7].equals("get") && new JSONObject(MemoryBridge.command[9]).length() == 1, "Lookup strictly by ID");
             check(ContactsBridge.approvalReason(mutation).contains("42"), "ID in reason");
+            ContactsBridge.control(approval.arguments());
+            JSONObject write = new JSONObject(MemoryBridge.command[9]);
+            check(write.getString("expectedRevision").equals("42:5@7") && !write.has("approvedUser"), "Dispatch binds the provider revision");
+            check(mutation.getString("expectedRevision").equals("forged"), "Do not mutate model arguments");
+            fails("CONTACT_CHANGED", () -> ContactsBridge.control(mutation));
+            fails("CONTACT_CHANGED", () -> ContactsBridge.control(approval.arguments().put("approvedUser", 11)));
             if (action.equals("update")) check(details.contains("organization") && details.contains("Proposed changes"), "Explicit clearing preview");
             else check(details.contains("all of its raw contact"), "Deletion scope");
         }
@@ -53,7 +61,7 @@ public final class ContactsBridgeTest {
                 .put("emails", new JSONArray().put(new JSONObject().put("address", "a@example.com")))
                 .put("organization", "Example").put("title", "Manager").put("note", "😀".repeat(1000)).put("starred", false);
         MemoryBridge.command = null;
-        JSONArray details = ContactsBridge.approvalDetails(create);
+        JSONArray details = ContactsBridge.prepareApproval(create).details();
         String joined = ""; for (int i = 0; i < details.length(); i++) {
             String block = details.getString(i);
             check(block.length() <= 2000 && !Character.isHighSurrogate(block.charAt(block.length() - 1)), "Card block bound and complete Unicode characters");
@@ -63,12 +71,12 @@ public final class ContactsBridgeTest {
         check(preview.getString("note").length() == 2000 && preview.getJSONArray("phones").getJSONObject(0).getString("number").equals("+12025550123")
                 && preview.getJSONArray("emails").getJSONObject(0).getString("address").equals("a@example.com") && !preview.getBoolean("starred"), "Exact complete create values");
         check(MemoryBridge.command == null, "Create preview needs no provider read");
-        fails("TOO_LARGE_TO_CONFIRM", () -> ContactsBridge.approvalDetails(new JSONObject().put("action", "create").put("note", "x".repeat(16000))));
-        fails("INVALID_ARGUMENT", () -> ContactsBridge.approvalDetails(new JSONObject().put("action", "create")));
-        fails("INVALID_CONTACT_ID", () -> ContactsBridge.approvalDetails(new JSONObject().put("action", "delete").put("contactId", "42")));
+        fails("TOO_LARGE_TO_CONFIRM", () -> ContactsBridge.prepareApproval(new JSONObject().put("action", "create").put("note", "x".repeat(16000))));
+        fails("INVALID_ARGUMENT", () -> ContactsBridge.prepareApproval(new JSONObject().put("action", "create")));
+        fails("INVALID_CONTACT_ID", () -> ContactsBridge.prepareApproval(new JSONObject().put("action", "delete").put("contactId", "42")));
         MemoryBridge.result = new JSONObject().put("ok", false).put("code", "CONTACTS_PERMISSION_DENIED");
         fails("CONTACTS_PERMISSION_DENIED", () -> ContactsBridge.control(input));
-        fails("CONTACTS_PERMISSION_DENIED", () -> ContactsBridge.approvalDetails(new JSONObject().put("action", "delete").put("contactId", 42)));
+        fails("CONTACTS_PERMISSION_DENIED", () -> ContactsBridge.prepareApproval(new JSONObject().put("action", "delete").put("contactId", 42)));
         MemoryBridge.result = null;
         fails("CONTACTS_PROVIDER_UNAVAILABLE", () -> ContactsBridge.control(input));
         fails("CONTACTS_ACTION_UNSUPPORTED", () -> ContactsBridge.control(new JSONObject().put("action", "dial")));

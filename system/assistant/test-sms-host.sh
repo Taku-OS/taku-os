@@ -12,14 +12,18 @@ mkdir -p "$task_out/classes"
  system/assistant/broker/org/agentos/lab/SmsConfirmation.java \
  system/assistant/src/org/agentos/assistant/SmsLogic.java
 "$JDK/bin/javac" --release 17 -cp "$task_out/classes:$task_out/json.jar:$ANDROID_JAR" -d "$task_out/classes" \
+ system/assistant/src/org/agentos/assistant/NativeProviderJobs.java \
  system/assistant/src/org/agentos/assistant/NativeAppAccess.java \
  system/assistant/src/org/agentos/assistant/UiConfirmationVouchers.java \
  system/assistant/src/org/agentos/assistant/SmsStore.java \
  system/assistant/src/org/agentos/assistant/SmsProvider.java \
  system/assistant/tests/calls/org/agentos/assistant/NativeAppTestDoubles.java \
  system/assistant/tests/sms/org/agentos/assistant/SmsLogicTest.java \
+ system/assistant/tests/sms/org/agentos/assistant/SmsStoreTest.java \
+ system/assistant/broker/org/agentos/lab/NativeProviderCall.java \
  system/assistant/broker/org/agentos/lab/SmsBridge.java \
  system/assistant/broker/org/agentos/lab/OffDevicePolicy.java \
  system/assistant/tests/sms/org/agentos/lab/SmsBridgeTest.java
 "$JDK/bin/java" -cp "$task_out/classes:$task_out/json.jar:$ANDROID_JAR" org.agentos.assistant.SmsLogicTest
+"$JDK/bin/java" -cp "$task_out/classes:$task_out/json.jar:$ANDROID_JAR" org.agentos.assistant.SmsStoreTest
 "$JDK/bin/java" -cp "$task_out/classes:$task_out/json.jar:$ANDROID_JAR" org.agentos.lab.SmsBridgeTest

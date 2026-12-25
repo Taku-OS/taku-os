@@ -59,6 +59,14 @@ ALWAYS use `taku_phone.photos` or the CLI below to search photos/videos, list al
 
 `taku_phone.photos` takes an `action`: `list`, `get`, `albums`, `favorite`, `trash`, `restore`, or `save`. CLI methods map respectively to `media/list`, `media/get`, `albums/list`, `media/favorite`, `media/trash`, `media/restore`, and `media/save`. Pass JSON in `--arg`; check the JSON envelope in `Bundle.result`: `{ok:true,result:{...}}` or `{ok:false,code,message}`. Permission or source failures never mean an empty library.
 
+`media/list`, `albums/list` and `media/save` run on bounded workers. The native tool polls automatically. With the CLI, a result of `{"pending":true,"operationId":"..."}` means the operation is still running. From the same UID and Android user, replace `ID` below with that value and poll until the final result or error.
+
+```sh
+content call --user "$(am get-current-user)" --uri content://org.agentos.assistant.photos --method operation/status --arg '{"operationId":"ID"}'
+```
+
+Use `operation/cancel` with the same argument to request cancellation. Poll until the final result or `OPERATION_CANCELLED`. A save that has already published can still succeed. Check the library before retrying. Each provider accepts at most two concurrent jobs per UID and four in total. Excess work returns `OPERATION_BUSY`. The provider retains up to 16 completed results for up to two minutes in memory. Missing or expired tickets return `OPERATION_NOT_FOUND`.
+
 ```sh
 P=content://org.agentos.assistant.photos
 android_user=$(am get-current-user)

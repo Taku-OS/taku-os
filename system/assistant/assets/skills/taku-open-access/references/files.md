@@ -16,7 +16,7 @@ Authority: `content://org.agentos.assistant.files`. Tool `action` and provider `
 | `trash` | Required `fileId`. Sets system trash and expiry to now + 30 days, then reads back with trash included. Returns the verified record; never permanently deletes. |
 | `restore` | Required `fileId`. Finds the row including trash, clears trash and expiry, then reads back. Returns the verified record. |
 
-Records contain `{fileId,collection,displayName,relativePath,mimeType,extension,sizeBytes,dateAddedMs,dateModifiedMs,dateIso,isTrashed,textReadable}`. Non-trashed records also include `readUri: "content://org.agentos.assistant.files/items/<fileId>"`. A readUri is a scoped provider endpoint, not a raw storage path or a grant to an ordinary app.
+Records contain `{fileId,collection,displayName,relativePath,mimeType,extension,sizeBytes,dateAddedMs,dateModifiedMs,dateIso,isTrashed,textReadable,revision}`. Non-trashed records also include `readUri: "content://org.agentos.assistant.files/items/<fileId>"`. A readUri is a scoped provider endpoint, not a raw storage path or a grant to an ordinary app.
 
 `extension` is lowercase without a leading dot. Filters accept 1..16 ASCII letters/digits, normalized to lowercase; `.pdf`, wildcards and path separators are invalid. `mimePrefix` accepts 1..128 characters from `[a-zA-Z0-9.+/-]`, e.g. `application/pdf` or `text/`; comparisons are case-insensitive. `query` is a case-insensitive substring over displayName, relativePath and mimeType, at most 256 characters. Collection names are case-insensitive with surrounding whitespace removed. Booleans must be JSON booleans; IDs, offsets and times must be JSON integers, not strings or decimals.
 
@@ -47,13 +47,13 @@ snapshot=$(mktemp /data/local/agentos/tmp/document-XXXXXX)
 content read --user "$U" --uri content://org.agentos.assistant.files/items/42 > "$snapshot"
 ```
 
-Binary reads accept only `content://org.agentos.assistant.files/items/<positiveId>` and mode `r`, with no query, fragment, extra path or encoded path aliases. The item must still be in scope, non-trashed, and `0 < sizeBytes <= 32 MiB`. The provider returns a copied, read-only private snapshot with its staging filename unlinked before copying. It never shares MediaProvider/FUSE FDs. There are at most two simultaneous snapshot copies; storage reserves 64 MiB. After reading, process the local snapshot with the appropriate PDF/binary tool; do not claim `read_text` extracted a PDF. Retain or remove the local copy according to the task's needs.
+Binary reads accept only `content://org.agentos.assistant.files/items/<positiveId>` and mode `r`, with no query, fragment, extra path or encoded path aliases. The item must still be in scope, non-trashed, and `0 < sizeBytes <= 32 MiB`. The provider returns a copied, read-only private snapshot with its staging filename unlinked before copying. It never shares MediaProvider/FUSE FDs. At most two copies run simultaneously. The provider reserves 64 MiB of free space. Open snapshots, including copies in progress, are limited to four handles and 64 MiB per UID, eight handles and 128 MiB in total. Close the descriptor promptly to return capacity. Failed and cancelled opens release their reservations. After reading, process the local snapshot with the appropriate PDF/binary tool; do not claim `read_text` extracted a PDF. Retain or remove the local copy according to the task's needs.
 
 ## Approval and access
 
-`trash` ALWAYS asks native approval, including full mode, showing the authoritative filename, relativePath, MIME type and size fetched by ID. `restore` asks in ask mode. Both writes are blocked in read-only conversations, including queued approval after a mode change. Do not call `confirm_action` separately. Conversation agents must use the native tool for mutations so the raw trusted CLI cannot bypass approval.
+`trash` ALWAYS asks native approval, including full mode, showing the authoritative filename, relativePath, MIME type and size fetched by ID. `restore` asks in ask mode. Approval binds the Android user and file revision. The write checks the volume, file ID, MediaStore generation and previous trash state in the same update. Both writes are blocked in read-only conversations, including queued approval after a mode change. Do not call `confirm_action` separately. Conversation agents must use the native tool for mutations so the raw trusted CLI cannot bypass approval.
 
-For explicitly authorized administration outside a conversation, the equivalent CLI writes are:
+For explicitly authorized administration outside a conversation, the equivalent CLI writes follow. To require an earlier selection, pass the exact `revision` string from `get` as `expectedRevision` on `trash` or `restore`. Without it the CLI conditions the update on the version read at the start of that call.
 
 ```sh
 F=content://org.agentos.assistant.files
@@ -62,7 +62,7 @@ content call --user "$U" --uri "$F" --method trash --arg '{"fileId":42}'
 content call --user "$U" --uri "$F" --method restore --arg '{"fileId":42}'
 ```
 
-UID 0/1000/2000 and platform-signed components are trusted. Ordinary apps, including those with broad App Permission Center grants, receive `SecurityException: FILES_PERMISSION_DENIED`; URI grants are disabled. Authorization precedes argument parsing and Binder identity changes. Calls return JSON in `Bundle.result`: `{ok:true,result:...}` or `{ok:false,code,message}`. Check `ok`; permission/source failures are never empty lists. Requests are limited to 32,000 characters and responses to 450,000 UTF-8 bytes. Writes are verified but not transactional with concurrent GUI actions: refresh state after a lost response or verification error before retrying.
+UID 0/1000/2000 and platform-signed components are trusted. Ordinary apps, including those with broad App Permission Center grants, receive `SecurityException: FILES_PERMISSION_DENIED`; URI grants are disabled. Authorization precedes argument parsing and Binder identity changes. Calls return JSON in `Bundle.result`: `{ok:true,result:...}` or `{ok:false,code,message}`. Check `ok`; permission/source failures are never empty lists. Requests are limited to 32,000 characters and responses to 450,000 UTF-8 bytes. The write is conditional. The later verification read can still race with other changes. Refresh state after a lost response or verification error before retrying.
 
 | Error | Meaning |
 | --- | --- |
@@ -74,6 +74,7 @@ UID 0/1000/2000 and platform-signed components are trusted. Ordinary apps, inclu
 | `FILE_NOT_FOUND` | Missing, excluded, or (for reads) trashed file. |
 | `FILE_NOT_TEXT`, `FILE_TOO_LARGE` | Unsupported text format/encoding or text input above 1 MiB. |
 | `FILES_INVALID_URI`, `FILES_READ_ONLY`, `FILE_SIZE_LIMIT` | Invalid binary URI, non-read mode, or size outside 1 byte..32 MiB. |
+| `FILE_CHANGED` | The user or selected file changed, or the file was already in the requested state. Refresh the selection and obtain fresh approval before retrying. |
 | `FILE_CHANGED_DURING_READ`, `FILE_UPDATE_NOT_VERIFIED` | Read changed concurrently or mutation did not verify; refresh before retrying. |
 | `FILE_READ_BUSY`, `FILE_NO_SPACE`, `FILE_STAGE_UNAVAILABLE`, `FILE_STAGE_CHANGED` | Snapshot capacity, storage or private staging failure; no partial FD is returned. |
 | `FILES_SOURCE_UNAVAILABLE`, `FILES_PROVIDER_ERROR` | Missing provider/cursor/response or unexpected internal failure. |

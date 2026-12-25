@@ -1014,13 +1014,45 @@ public final class NativeBridgeRoutingTest {
         }
     }
 
+    private static void moduleRequest(CodexAppServer server,JSONObject event) throws Exception {
+        NativeBridge.request(server,event);
+        String thread=event.getJSONObject("params").getString("threadId");
+        long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(3);
+        while(System.nanoTime()<end){
+            try(CleanupWork.Held guard=NativeBridge.lock()){
+                if(NativeBridge.hasPhoneQuestion(thread)||server.replies.containsKey(event.get("id")))return;
+            }
+            Thread.sleep(2);
+        }
+        throw new AssertionError("No approval or reply for "+event.get("id"));
+    }
+
+    private static void slowNativeApproval(CodexAppServer server) throws Exception {
+        String thread="slow-preview", turn="first";start(thread,turn);
+        NativeBridge.setPhonePermission(thread,"ask");
+        MemoryBridge.previewStarted=new java.util.concurrent.CountDownLatch(1);
+        MemoryBridge.previewRelease=new java.util.concurrent.CountDownLatch(1);
+        try {
+            NativeBridge.request(server,call(21990,thread,turn,"contacts",new JSONObject().put("action","delete").put("contactId",42)));
+            check(MemoryBridge.previewStarted.await(2,TimeUnit.SECONDS),"Provider preview runs outside the lock");
+            NativeBridge.setPhonePermission(thread,"readOnly");
+            NativeBridge.setPhonePermission(thread,"ask");
+            MemoryBridge.previewRelease.countDown();
+            awaitReply(server,21990);awaitCleanup();
+            check(!server.replies.get(21990).getBoolean("success")&&!NativeBridge.hasPhoneQuestion(thread),
+                    "A slow preview cannot outlive a permission change, even if ask is restored");
+        } finally {
+            MemoryBridge.previewRelease.countDown();MemoryBridge.previewStarted=null;complete(thread,turn);
+        }
+    }
+
     private static void callsPhonePermissions(CodexAppServer server) throws Exception {
         String thread="calls-thread",turn="calls-turn";start(thread,turn);
         int id=19800,before=PhoneNativeTools.executions.get();
         NativeBridge.setPhonePermission(thread,"readOnly");
         for(String action:new String[]{"list","list_missed","get","mark_read","dial_prepare","unknown"}){
             int request=id++;JSONObject args=new JSONObject().put("action",action).put("callId",42);
-            NativeBridge.request(server,call(request,thread,turn,"taku_phone.calls",args));
+            moduleRequest(server,call(request,thread,turn,"taku_phone.calls",args));
             awaitReply(server,request);
             check(server.replies.get(request).getBoolean("success")==CallsBridge.observation(args),"Calls read-only gate: "+action);
         }
@@ -1028,7 +1060,7 @@ public final class NativeBridgeRoutingTest {
         for(String mode:new String[]{"ask","full"}){
             NativeBridge.setPhonePermission(thread,mode);
             int request=id++;
-            NativeBridge.request(server,call(request,thread,turn,"taku_phone__calls",new JSONObject().put("action","dial_prepare").put("callId",42)));
+            moduleRequest(server,call(request,thread,turn,"taku_phone__calls",new JSONObject().put("action","dial_prepare").put("callId",42)));
             JSONObject pending=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
             check(pending.getJSONArray("approvalDetails").toString().contains("Alice")
                     &&pending.getJSONArray("approvalDetails").toString().contains("will not auto-call"),"Dial approval uses provider data in "+mode);
@@ -1037,17 +1069,17 @@ public final class NativeBridgeRoutingTest {
         }
         NativeBridge.setPhonePermission(thread,"ask");
         int read=id++;
-        NativeBridge.request(server,call(read,thread,turn,"calls",new JSONObject().put("action","mark_read").put("callId",42)));
+        moduleRequest(server,call(read,thread,turn,"calls",new JSONObject().put("action","mark_read").put("callId",42)));
         check(!server.replies.containsKey(read)&&NativeBridge.hasPhoneQuestion(thread),"mark_read asks in ask mode");
         NativeBridge.setPhonePermission(thread,"readOnly");
         NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
         check(!server.replies.get(read).getBoolean("success"),"Permission change prevents queued mark_read");
         NativeBridge.setPhonePermission(thread,"full");
         int direct=id++;
-        NativeBridge.request(server,call(direct,thread,turn,"calls",new JSONObject().put("action","mark_read").put("callId",42)));
+        moduleRequest(server,call(direct,thread,turn,"calls",new JSONObject().put("action","mark_read").put("callId",42)));
         awaitReply(server,direct);check(server.replies.get(direct).getBoolean("success"),"Full-mode mark_read dispatches");
         int dial=id++;
-        NativeBridge.request(server,call(dial,thread,turn,"calls",new JSONObject().put("action","dial_prepare").put("callId",42)));
+        moduleRequest(server,call(dial,thread,turn,"calls",new JSONObject().put("action","dial_prepare").put("callId",42)));
         NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
         awaitReply(server,dial);check(server.replies.get(dial).getBoolean("success"),"Approved dial dispatches");
         awaitCleanup();check(PhoneNativeTools.executions.get()==before+5,"Only approved/authorized calls dispatch");
@@ -1060,7 +1092,7 @@ public final class NativeBridgeRoutingTest {
         NativeBridge.setPhonePermission(thread,"readOnly");
         for(String action:new String[]{"threads","list","search","get","draft_prepare","send","unknown"}){
             int request=id++;JSONObject args=new JSONObject().put("action",action).put("contactId",42).put("body","Hello Alice").put("query","hello");
-            NativeBridge.request(server,call(request,thread,turn,"taku_phone.sms",args));
+            moduleRequest(server,call(request,thread,turn,"taku_phone.sms",args));
             awaitReply(server,request);
             check(server.replies.get(request).getBoolean("success")==SmsBridge.observation(args),"SMS read-only gate: "+action);
         }
@@ -1069,7 +1101,7 @@ public final class NativeBridgeRoutingTest {
             for(String action:new String[]{"draft_prepare","send"}){
                 JSONObject args=new JSONObject().put("action",action).put("contactId",42).put("body","Hello Alice");
                 int request=id++;
-                NativeBridge.request(server,call(request,thread,turn,"taku_phone__sms",args));
+                moduleRequest(server,call(request,thread,turn,"taku_phone__sms",args));
                 JSONObject pending=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
                 check(pending.getJSONArray("approvalDetails").toString().contains("Alice")
                         &&pending.getJSONArray("approvalDetails").toString().contains("0123")
@@ -1079,7 +1111,7 @@ public final class NativeBridgeRoutingTest {
                 NativeBridge.respond(key(thread),new JSONObject().put("decision","cancel"));
                 check(!server.replies.get(request).getBoolean("success"),"SMS cancellation never dispatches");
                 request=id++;
-                NativeBridge.request(server,call(request,thread,turn,"sms",args));
+                moduleRequest(server,call(request,thread,turn,"sms",args));
                 String card=key(thread);
                 if(action.equals("send")){
                     try{NativeBridge.respond(card,new JSONObject().put("decision","accept"));throw new AssertionError("SMS approval needs UI voucher");}
@@ -1096,12 +1128,12 @@ public final class NativeBridgeRoutingTest {
             }
         }
         JSONObject args=new JSONObject().put("action","send").put("address","+12025550123").put("body","Hello Alice");
-        int forged=id++;NativeBridge.request(server,call(forged,thread,turn,"sms",args));
+        int forged=id++;moduleRequest(server,call(forged,thread,turn,"sms",args));
         NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"),"forged");
         awaitReply(server,forged);check(!server.replies.get(forged).getBoolean("success"),"Execution-side provider rejects forged token");
         int direct=id++;NativeBridge.executePhone(server,direct,call(direct,thread,turn,"sms",args).getJSONObject("params"));
         awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Direct dispatch cannot bypass native approval");
-        int changed=id++;NativeBridge.request(server,call(changed,thread,turn,"sms",args));
+        int changed=id++;moduleRequest(server,call(changed,thread,turn,"sms",args));
         NativeBridge.setPhonePermission(thread,"readOnly");
         NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"),"real-ui-voucher");
         awaitReply(server,changed);check(!server.replies.get(changed).getBoolean("success"),"Read-only transition blocks queued SMS send");
@@ -1114,7 +1146,7 @@ public final class NativeBridgeRoutingTest {
         NativeBridge.setPhonePermission(thread,"readOnly");
         for(String action:new String[]{"list","get","albums","favorite","trash","restore","save","unknown"}){
             int request=id++;JSONObject args=new JSONObject().put("action",action).put("mediaId",42).put("favorite",true);
-            NativeBridge.request(server,call(request,thread,turn,"taku_phone.photos",args));
+            moduleRequest(server,call(request,thread,turn,"taku_phone.photos",args));
             awaitReply(server,request);
             check(server.replies.get(request).getBoolean("success")==PhotosBridge.observation(args),"Photos read-only gate: "+action);
         }
@@ -1125,7 +1157,7 @@ public final class NativeBridgeRoutingTest {
                 JSONObject args=new JSONObject().put("action",action).put("mediaId",42).put("mediaType","image")
                         .put("sourcePath","/data/local/agentos/work/result.png").put("album","旅行");
                 int request=id++;
-                NativeBridge.request(server,call(request,thread,turn,"taku_phone__photos",args));
+                moduleRequest(server,call(request,thread,turn,"taku_phone__photos",args));
                 check(!server.replies.containsKey(request)&&NativeBridge.hasPhoneQuestion(thread),"Photos mandatory approval in "+mode+": "+action);
                 String details=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params").getJSONArray("approvalDetails").toString();
                 check(action.equals("trash")?details.contains("Trip.jpg")&&details.contains("12345")&&details.contains("image/jpeg")
@@ -1133,7 +1165,7 @@ public final class NativeBridgeRoutingTest {
                 NativeBridge.respond(key(thread),new JSONObject().put("decision","cancel"));
                 check(!server.replies.get(request).getBoolean("success"),"Cancelled photo mutation never dispatches");
                 request=id++;
-                NativeBridge.request(server,call(request,thread,turn,"taku_phone/photos",args));
+                moduleRequest(server,call(request,thread,turn,"taku_phone/photos",args));
                 NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
                 awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Accepted photo mutation dispatches");
                 int direct=id++;
@@ -1145,13 +1177,13 @@ public final class NativeBridgeRoutingTest {
             JSONObject args=new JSONObject().put("action",action).put("mediaId",42).put("favorite",false);
             NativeBridge.setPhonePermission(thread,"ask");
             int request=id++;
-            NativeBridge.request(server,call(request,thread,turn,"photos",args));
+            moduleRequest(server,call(request,thread,turn,"photos",args));
             check(!server.replies.containsKey(request)&&NativeBridge.hasPhoneQuestion(thread),action+" asks in ask mode");
             NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
             awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Accepted "+action);
             NativeBridge.setPhonePermission(thread,"full");
             request=id++;
-            NativeBridge.request(server,call(request,thread,turn,"photos",args));
+            moduleRequest(server,call(request,thread,turn,"photos",args));
             awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),action+" runs in full mode");
         }
         for(String action:new String[]{"favorite","trash","restore","save"}){
@@ -1159,7 +1191,7 @@ public final class NativeBridgeRoutingTest {
                     .put("sourcePath","/data/local/agentos/tmp/result.png");
             NativeBridge.setPhonePermission(thread,"ask");
             int request=id++;
-            NativeBridge.request(server,call(request,thread,turn,"photos",args));
+            moduleRequest(server,call(request,thread,turn,"photos",args));
             NativeBridge.setPhonePermission(thread,"readOnly");
             NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
             awaitReply(server,request);check(!server.replies.get(request).getBoolean("success"),"Read-only transition prevents queued "+action);
@@ -1177,7 +1209,7 @@ public final class NativeBridgeRoutingTest {
         NativeBridge.setPhonePermission(thread,"readOnly");
         for(String action:new String[]{"list_alarms","get_alarm","next_alarm","create_alarm","update_alarm","toggle_alarm","delete_alarm","set_timer","dismiss_timer","unknown"}){
             int request=id++;JSONObject args=new JSONObject().put("action",action).put("alarmId",42).put("enabled",true);
-            NativeBridge.request(server,call(request,thread,turn,"taku_phone.clock",args));
+            moduleRequest(server,call(request,thread,turn,"taku_phone.clock",args));
             awaitReply(server,request);
             check(server.replies.get(request).getBoolean("success")==ClockBridge.observation(args),"Clock read-only gate: "+action);
         }
@@ -1186,14 +1218,14 @@ public final class NativeBridgeRoutingTest {
             NativeBridge.setPhonePermission(thread,mode);
             JSONObject args=new JSONObject().put("action","delete_alarm").put("alarmId",42);
             int request=id++;
-            NativeBridge.request(server,call(request,thread,turn,"taku_phone__clock",args));
+            moduleRequest(server,call(request,thread,turn,"taku_phone__clock",args));
             check(!server.replies.containsKey(request)&&NativeBridge.hasPhoneQuestion(thread),"Clock deletion always asks in "+mode);
             String details=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params").getJSONArray("approvalDetails").toString();
             check(details.contains("07:30")&&details.contains("mon")&&details.contains("Wake up"),"Clock deletion shows current time/days/label");
             NativeBridge.respond(key(thread),new JSONObject().put("decision","cancel"));
             check(!server.replies.get(request).getBoolean("success"),"Cancelled alarm deletion never dispatches");
             request=id++;
-            NativeBridge.request(server,call(request,thread,turn,"taku_phone/clock",args));
+            moduleRequest(server,call(request,thread,turn,"taku_phone/clock",args));
             NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
             awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Accepted alarm deletion dispatches");
             int direct=id++;
@@ -1208,13 +1240,13 @@ public final class NativeBridgeRoutingTest {
             NativeBridge.executePhone(server,direct,call(direct,thread,turn,"clock",args).getJSONObject("params"));
             awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Ask mode direct dispatch blocked: "+action);
             int request=id++;
-            NativeBridge.request(server,call(request,thread,turn,"clock",args));
+            moduleRequest(server,call(request,thread,turn,"clock",args));
             check(!server.replies.containsKey(request)&&NativeBridge.hasPhoneQuestion(thread),action+" asks in ask mode");
             NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
             awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Accepted "+action);
             NativeBridge.setPhonePermission(thread,"full");
             request=id++;
-            NativeBridge.request(server,call(request,thread,turn,"clock",args));
+            moduleRequest(server,call(request,thread,turn,"clock",args));
             awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),action+" runs in full mode");
         }
         for(String action:new String[]{"create_alarm","update_alarm","toggle_alarm","delete_alarm","set_timer","dismiss_timer"}){
@@ -1222,7 +1254,7 @@ public final class NativeBridgeRoutingTest {
                     .put("hour",8).put("minutes",0).put("durationSeconds",90);
             NativeBridge.setPhonePermission(thread,"ask");
             int request=id++;
-            NativeBridge.request(server,call(request,thread,turn,"clock",args));
+            moduleRequest(server,call(request,thread,turn,"clock",args));
             NativeBridge.setPhonePermission(thread,"readOnly");
             NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
             awaitReply(server,request);check(!server.replies.get(request).getBoolean("success"),"Read-only transition prevents queued "+action);
@@ -1240,7 +1272,7 @@ public final class NativeBridgeRoutingTest {
         NativeBridge.setPhonePermission(thread,"readOnly");
         for(String action:new String[]{"list","get","read_text","trash","restore","unknown"}){
             int request=id++;JSONObject args=new JSONObject().put("action",action).put("fileId",42);
-            NativeBridge.request(server,call(request,thread,turn,"taku_phone.files",args));
+            moduleRequest(server,call(request,thread,turn,"taku_phone.files",args));
             awaitReply(server,request);
             check(server.replies.get(request).getBoolean("success")==FilesBridge.observation(args),"Files read-only gate: "+action);
         }
@@ -1249,14 +1281,14 @@ public final class NativeBridgeRoutingTest {
             NativeBridge.setPhonePermission(thread,mode);
             JSONObject args=new JSONObject().put("action","trash").put("fileId",42);
             int request=id++;
-            NativeBridge.request(server,call(request,thread,turn,"taku_phone__files",args));
+            moduleRequest(server,call(request,thread,turn,"taku_phone__files",args));
             check(!server.replies.containsKey(request)&&NativeBridge.hasPhoneQuestion(thread),"Files trash always asks in "+mode);
             String details=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params").getJSONArray("approvalDetails").toString();
             check(details.contains("Invoice.pdf")&&details.contains("Download/Receipts/")&&details.contains("application/pdf")&&details.contains("12345"),"Files trash shows current filename/path/MIME/size");
             NativeBridge.respond(key(thread),new JSONObject().put("decision","cancel"));
             check(!server.replies.get(request).getBoolean("success"),"Cancelled file trash never dispatches");
             request=id++;
-            NativeBridge.request(server,call(request,thread,turn,"taku_phone/files",args));
+            moduleRequest(server,call(request,thread,turn,"taku_phone/files",args));
             NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
             awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Accepted file trash dispatches");
             int direct=id++;
@@ -1270,20 +1302,20 @@ public final class NativeBridgeRoutingTest {
             NativeBridge.executePhone(server,direct,call(direct,thread,turn,"files",args).getJSONObject("params"));
             awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Ask mode direct dispatch blocked: "+action);
             int request=id++;
-            NativeBridge.request(server,call(request,thread,turn,"files",args));
+            moduleRequest(server,call(request,thread,turn,"files",args));
             check(!server.replies.containsKey(request)&&NativeBridge.hasPhoneQuestion(thread),action+" asks in ask mode");
             NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
             awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Accepted "+action);
             NativeBridge.setPhonePermission(thread,"full");
             request=id++;
-            NativeBridge.request(server,call(request,thread,turn,"files",args));
+            moduleRequest(server,call(request,thread,turn,"files",args));
             awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),action+" runs in full mode");
         }
         for(String action:new String[]{"trash","restore"}){
             JSONObject args=new JSONObject().put("action",action).put("fileId",42);
             NativeBridge.setPhonePermission(thread,"ask");
             int request=id++;
-            NativeBridge.request(server,call(request,thread,turn,"files",args));
+            moduleRequest(server,call(request,thread,turn,"files",args));
             NativeBridge.setPhonePermission(thread,"readOnly");
             NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
             awaitReply(server,request);check(!server.replies.get(request).getBoolean("success"),"Read-only transition prevents queued "+action);
@@ -1317,7 +1349,7 @@ public final class NativeBridgeRoutingTest {
             NativeBridge.setPhonePermission(thread,mode);
             for(String alias:new String[]{"device_settings","taku_phone.device_settings","taku_phone/device_settings","taku_phone__device_settings"}) {
                 int request=id++;
-                NativeBridge.request(server,call(request,thread,turn,alias,new JSONObject().put("action","status")));
+                moduleRequest(server,call(request,thread,turn,alias,new JSONObject().put("action","status")));
                 awaitReply(server,request);check(server.replies.get(request).getBoolean("success")&&!NativeBridge.hasPhoneQuestion(thread),"Status without approval in "+mode+" via "+alias);
                 expected++;
             }
@@ -1328,7 +1360,7 @@ public final class NativeBridgeRoutingTest {
         writes.add(new JSONObject().put("action","unknown"));
         for(JSONObject args:writes) {
             int request=id++;
-            NativeBridge.request(server,call(request,thread,turn,"taku_phone.device_settings",args));
+            moduleRequest(server,call(request,thread,turn,"taku_phone.device_settings",args));
             awaitReply(server,request);check(!server.replies.get(request).getBoolean("success"),"Read-only settings write rejected: "+args);
             int direct=id++;
             NativeBridge.executePhone(server,direct,call(direct,thread,turn,"device_settings",args).getJSONObject("params"));
@@ -1338,7 +1370,7 @@ public final class NativeBridgeRoutingTest {
             NativeBridge.setPhonePermission(thread,mode);
             for(JSONObject args:dangerous) {
                 int request=id++;
-                NativeBridge.request(server,call(request,thread,turn,"taku_phone__device_settings",args));
+                moduleRequest(server,call(request,thread,turn,"taku_phone__device_settings",args));
                 check(!server.replies.containsKey(request)&&NativeBridge.hasPhoneQuestion(thread),"Dangerous settings always asks in "+mode);
                 String details=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params").getJSONArray("approvalDetails").toString();
                 check(details.contains("Current")&&details.contains("Requested"),"Settings shows authoritative current and requested state");
@@ -1351,7 +1383,7 @@ public final class NativeBridgeRoutingTest {
                 NativeBridge.executePhone(server,direct,call(direct,thread,turn,"device_settings",args).getJSONObject("params"));
                 awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Direct call cannot bypass mandatory approval");
                 request=id++;
-                NativeBridge.request(server,call(request,thread,turn,"taku_phone/device_settings",args));
+                moduleRequest(server,call(request,thread,turn,"taku_phone/device_settings",args));
                 NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
                 awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Approved settings dispatched to endpoint");expected++;
             }
@@ -1362,17 +1394,17 @@ public final class NativeBridgeRoutingTest {
             NativeBridge.executePhone(server,direct,call(direct,thread,turn,"device_settings",args).getJSONObject("params"));
             awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Ask mode direct settings write rejected");
             int request=id++;
-            NativeBridge.request(server,call(request,thread,turn,"device_settings",args));
+            moduleRequest(server,call(request,thread,turn,"device_settings",args));
             check(!server.replies.containsKey(request)&&NativeBridge.hasPhoneQuestion(thread),"Ordinary settings asks in ask mode");
             NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
             awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Accepted ordinary setting dispatches");expected++;
             NativeBridge.setPhonePermission(thread,"full");request=id++;
-            NativeBridge.request(server,call(request,thread,turn,"device_settings",args));
+            moduleRequest(server,call(request,thread,turn,"device_settings",args));
             awaitReply(server,request);check(server.replies.get(request).getBoolean("success")&&!NativeBridge.hasPhoneQuestion(thread),"Ordinary setting runs in full mode");expected++;
         }
         for(JSONObject args:new JSONObject[]{dangerous[0],dangerous[1],dangerous[2],ordinary[0]}) {
             NativeBridge.setPhonePermission(thread,"ask");int request=id++;
-            NativeBridge.request(server,call(request,thread,turn,"device_settings",args));
+            moduleRequest(server,call(request,thread,turn,"device_settings",args));
             NativeBridge.setPhonePermission(thread,"readOnly");
             NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
             awaitReply(server,request);check(!server.replies.get(request).getBoolean("success"),"Read-only transition prevents queued settings write");
@@ -1387,7 +1419,7 @@ public final class NativeBridgeRoutingTest {
         NativeBridge.setPhonePermission(thread,"readOnly");
         for(String action:new String[]{"search","get","create","update","delete","unknown"}){
             int request=id++;JSONObject args=new JSONObject().put("action",action).put("contactId",42).put("displayName","New Alice");
-            NativeBridge.request(server,call(request,thread,turn,"taku_phone.contacts",args));
+            moduleRequest(server,call(request,thread,turn,"taku_phone.contacts",args));
             awaitReply(server,request);
             check(server.replies.get(request).getBoolean("success")==ContactsBridge.observation(args),"Contacts read-only gate: "+action);
         }
@@ -1397,15 +1429,16 @@ public final class NativeBridgeRoutingTest {
             for(String action:new String[]{"create","update","delete"}){
                 JSONObject args=new JSONObject().put("action",action).put("contactId",42).put("displayName","New Alice");
                 int request=id++;
-                NativeBridge.request(server,call(request,thread,turn,"taku_phone__contacts",args));
+                moduleRequest(server,call(request,thread,turn,"taku_phone__contacts",args));
                 check(!server.replies.containsKey(request)&&NativeBridge.hasPhoneQuestion(thread),"Every contacts mutation asks in "+mode+": "+action);
                 JSONObject visible=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
+                if(!action.equals("create"))check("contact-version".equals(visible.getJSONObject("arguments").getString("expectedRevision")),"Contact revision pinned");
                 String details=visible.getJSONArray("approvalDetails").toString();
                 check(action.equals("create")?details.contains("New Alice"):details.contains("Alice")&&details.contains("0123"),"Contacts approval uses exact/current data");
                 NativeBridge.respond(key(thread),new JSONObject().put("decision","cancel"));
                 check(!server.replies.get(request).getBoolean("success"),"Cancelled contacts mutation stays blocked");
                 request=id++;
-                NativeBridge.request(server,call(request,thread,turn,"taku_phone/contacts",args));
+                moduleRequest(server,call(request,thread,turn,"taku_phone/contacts",args));
                 NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
                 awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Approved contacts mutation dispatches: "+action);
             }
@@ -1415,7 +1448,7 @@ public final class NativeBridgeRoutingTest {
         NativeBridge.executePhone(server,direct,call(direct,thread,turn,"contacts",args).getJSONObject("params"));
         awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Direct dispatch cannot bypass mandatory contacts approval");
         int changed=id++;
-        NativeBridge.request(server,call(changed,thread,turn,"contacts",args));
+        moduleRequest(server,call(changed,thread,turn,"contacts",args));
         NativeBridge.setPhonePermission(thread,"readOnly");
         NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
         awaitReply(server,changed);check(!server.replies.get(changed).getBoolean("success"),"Read-only transition blocks an already queued contacts write");
@@ -2557,6 +2590,7 @@ public final class NativeBridgeRoutingTest {
             clockPhonePermissions(server);
             filesPhonePermissions(server);
             deviceSettingsPhonePermissions(server);
+            slowNativeApproval(server);
             contactsPhonePermissions(server);
             smsPhonePermissions(server);
             revokedBeforeDispatch(server);

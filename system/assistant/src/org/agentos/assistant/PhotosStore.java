@@ -28,6 +28,15 @@ final class PhotosStore {
         VIDEO_COLUMNS[IMAGE_COLUMNS.length] = "duration";
     }
 
+    private static final NativeProviderJobs JOBS = new NativeProviderJobs("PhotosQuery", 4, 2);
+
+    static JSONObject dispatch(int uid, Context context, String method, JSONObject input) throws Exception {
+        if ("media/list".equals(method) || "albums/list".equals(method) || "media/save".equals(method)
+                || NativeProviderJobs.handles(method))
+            return JOBS.call(uid, method, input, null, true, () -> call(context, method, input));
+        return call(context, method, input);
+    }
+
     static JSONObject call(Context context, String method, JSONObject input) throws Exception {
         ContentResolver resolver = context.getContentResolver();
         try {
@@ -52,57 +61,175 @@ final class PhotosStore {
         PhotosLogic.Filter filter = new PhotosLogic.Filter(type, text(input, "album", null, 255, "INVALID_ALBUM"),
                 text(input, "query", "", 256, "INVALID_QUERY"), window,
                 flag(input, "favoriteOnly", false), flag(input, "includeTrashed", false));
-        PhotosLogic.Page<PhotosLogic.Media> page = PhotosLogic.list(read(resolver, type, null, filter.includeTrashed()), filter, limit, offset);
+        // MediaStore exposes two date columns with different units. Merge independently sorted
+        // runs instead of relying on a non-portable SQL expression or loading the full library.
+        List<MediaRun> runs = new ArrayList<>();
+        boolean search = !filter.query().isEmpty();
+        int total = 0;
+        for (String kind : kinds(type)) for (boolean fallback : new boolean[]{false, true}) {
+            MediaRun run = new MediaRun(resolver, kind, filter, fallback, search ? BATCH : limit);
+            runs.add(run);
+            if (!search) total += run.count();
+        }
         JSONArray items = new JSONArray();
-        for (PhotosLogic.Media row : page.items()) items.put(item(row));
-        return page(items, page).put("timezone", zone.getId());
+        int matched = 0;
+        while (search || (offset < total && items.length() < limit)) {
+            MediaRun newest = null;
+            for (MediaRun run : runs) {
+                if (run.head() != null && (newest == null || PhotosLogic.NEWEST_FIRST.compare(run.head(), newest.head()) < 0))
+                    newest = run;
+            }
+            if (newest == null) break;
+            PhotosLogic.Media row = newest.pop();
+            if (matched++ >= offset && items.length() < limit) items.put(item(row));
+        }
+        // Unicode-aware substring queries cannot be delegated to SQLite's ASCII-only LIKE.
+        if (search) total = matched;
+        return page(items, total, limit, offset).put("timezone", zone.getId());
+    }
+
+    private static final int BATCH = 128;
+
+    private static List<String> kinds(String type) {
+        return type.equals("all") ? List.of("image", "video") : List.of(type);
+    }
+
+    private static void checkCancelled() {
+        if (Thread.currentThread().isInterrupted()) throw new IllegalStateException("OPERATION_CANCELLED");
+    }
+
+    private static Bundle selection(String sql, List<String> values, boolean includeTrashed) {
+        Bundle args = new Bundle();
+        args.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, sql);
+        if (!values.isEmpty()) args.putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, values.toArray(new String[0]));
+        if (includeTrashed) args.putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE);
+        return args;
+    }
+
+    private static Cursor query(ContentResolver resolver, String kind, String[] columns, Bundle args) {
+        checkCancelled();
+        Cursor cursor = resolver.query(collection(kind), columns, args, null);
+        if (cursor == null) throw new IllegalStateException("PHOTO_SOURCE_UNAVAILABLE");
+        return cursor;
+    }
+
+    private static PhotosLogic.Media media(Cursor cursor, String kind) {
+        return new PhotosLogic.Media(cursor.getLong(0), kind, cursor.getString(1), cursor.getString(2),
+                cursor.getString(3), cursor.getString(4), cursor.getLong(5), cursor.getInt(6), cursor.getInt(7),
+                kind.equals("video") ? cursor.getLong(13) : 0, cursor.getLong(8), cursor.getLong(9),
+                cursor.getInt(10) != 0, cursor.getInt(11) != 0);
+    }
+
+    private static final class MediaRun {
+        final ContentResolver resolver;
+        final String kind, date, sql;
+        final PhotosLogic.Filter filter;
+        final List<String> values = new ArrayList<>();
+        final java.util.ArrayDeque<PhotosLogic.Media> rows = new java.util.ArrayDeque<>();
+        final int batch;
+        int offset;
+        boolean done;
+
+        MediaRun(ContentResolver resolver, String kind, PhotosLogic.Filter filter, boolean fallback, int batch) {
+            this.resolver = resolver; this.kind = kind; this.filter = filter; this.batch = batch;
+            date = fallback ? "date_added" : "datetaken";
+            String where = "is_pending=0" + (filter.includeTrashed() ? "" : " AND is_trashed=0")
+                    + (fallback ? " AND (datetaken IS NULL OR datetaken<=0)" : " AND datetaken>0");
+            if (filter.favoriteOnly()) where += " AND is_favorite=1";
+            if (filter.album() != null) {
+                where += filter.album().isEmpty() ? " AND (bucket_display_name IS NULL OR bucket_display_name=?)" : " AND bucket_display_name=?";
+                values.add(filter.album());
+            }
+            if (filter.window() != null) {
+                where += " AND " + date + ">=? AND " + date + "<?";
+                for (long bound : new long[]{filter.window().from(), filter.window().to()})
+                    values.add(Long.toString(fallback ? bound / 1000 + (bound % 1000 > 0 ? 1 : 0) : bound));
+            }
+            sql = where;
+        }
+
+        int count() {
+            try (Cursor cursor = query(resolver, kind, new String[]{"_id"}, selection(sql, values, filter.includeTrashed()))) {
+                return cursor.getCount();
+            }
+        }
+
+        PhotosLogic.Media head() {
+            while (rows.isEmpty() && !done) {
+                Bundle args = selection(sql, values, filter.includeTrashed());
+                args.putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, date + " DESC, _id DESC");
+                args.putInt(ContentResolver.QUERY_ARG_LIMIT, batch);
+                args.putInt(ContentResolver.QUERY_ARG_OFFSET, offset);
+                int read = 0;
+                try (Cursor cursor = query(resolver, kind, kind.equals("video") ? VIDEO_COLUMNS : IMAGE_COLUMNS, args)) {
+                    while (read < batch && cursor.moveToNext()) {
+                        checkCancelled();
+                        PhotosLogic.Media row = media(cursor, kind);
+                        if (cursor.getInt(12) == 0 && PhotosLogic.matches(row, filter)) rows.add(row);
+                        read++;
+                    }
+                }
+                offset += read;
+                done = read < batch;
+            }
+            return rows.peek();
+        }
+
+        PhotosLogic.Media pop() { return rows.remove(); }
     }
 
     private static JSONObject albums(ContentResolver resolver, JSONObject input) throws Exception {
         String type = PhotosLogic.mediaType(text(input, "mediaType", "all", 32, "INVALID_MEDIA_TYPE"));
         int limit = NativeAppAccess.parseLimit(input, 50, 100), offset = NativeAppAccess.parseOffset(input);
-        PhotosLogic.Page<PhotosLogic.Album> page = PhotosLogic.albums(read(resolver, type, null, false), type, limit, offset);
+        PhotosLogic.Albums groups = new PhotosLogic.Albums();
+        String[] columns = {"bucket_display_name", "relative_path", "datetaken", "date_added"};
+        for (String kind : kinds(type)) {
+            for (int start = 0; ; start += BATCH) {
+                Bundle args = selection("is_pending=0 AND is_trashed=0", List.of(), false);
+                args.putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, "_id DESC");
+                args.putInt(ContentResolver.QUERY_ARG_LIMIT, BATCH);
+                args.putInt(ContentResolver.QUERY_ARG_OFFSET, start);
+                int read = 0;
+                try (Cursor cursor = query(resolver, kind, columns, args)) {
+                    while (read < BATCH && cursor.moveToNext()) {
+                        checkCancelled();
+                        long taken = cursor.getLong(2);
+                        groups.add(cursor.getString(0), cursor.getString(1), kind, taken > 0 ? taken : cursor.getLong(3) * 1000);
+                        read++;
+                    }
+                }
+                if (read < BATCH) break;
+            }
+        }
+        PhotosLogic.Page<PhotosLogic.Album> page = groups.page(limit, offset);
         JSONArray items = new JSONArray();
         for (PhotosLogic.Album album : page.items()) items.put(new JSONObject().put("album", album.album())
                 .put("relativePath", album.relativePath()).put("imageCount", album.imageCount()).put("videoCount", album.videoCount())
                 .put("totalCount", album.totalCount()).put("latestDateMs", album.latestDateMs()));
-        return page(items, page);
+        return page(items, page.total(), limit, offset);
     }
 
-    private static JSONObject page(JSONArray items, PhotosLogic.Page<?> page) throws Exception {
-        return new JSONObject().put("items", items).put("total", page.total()).put("limit", page.limit()).put("offset", page.offset())
-                .put("nextOffset", page.nextOffset() == null ? JSONObject.NULL : page.nextOffset());
-    }
-
-    private static List<PhotosLogic.Media> read(ContentResolver resolver, String type, Long id, boolean includeTrashed) {
-        List<PhotosLogic.Media> rows = new ArrayList<>();
-        for (String kind : type.equals("all") ? List.of("image", "video") : List.of(type)) {
-            Bundle args = new Bundle();
-            String selection = "is_pending=0" + (includeTrashed ? "" : " AND is_trashed=0") + (id == null ? "" : " AND _id=?");
-            args.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection);
-            if (id != null) args.putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, new String[]{Long.toString(id)});
-            // SQL alone cannot expose trash: MediaProvider otherwise adds its own exclusion.
-            if (includeTrashed) args.putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE);
-            boolean video = kind.equals("video");
-            try (Cursor cursor = resolver.query(collection(kind), video ? VIDEO_COLUMNS : IMAGE_COLUMNS, args, null)) {
-                if (cursor == null) throw new IllegalStateException("PHOTO_SOURCE_UNAVAILABLE");
-                while (cursor.moveToNext()) {
-                    if (cursor.getInt(12) != 0 || !includeTrashed && cursor.getInt(11) != 0) continue;
-                    rows.add(new PhotosLogic.Media(cursor.getLong(0), kind, cursor.getString(1), cursor.getString(2),
-                            cursor.getString(3), cursor.getString(4), cursor.getLong(5), cursor.getInt(6), cursor.getInt(7),
-                            video ? cursor.getLong(13) : 0, cursor.getLong(8), cursor.getLong(9),
-                            cursor.getInt(10) != 0, cursor.getInt(11) != 0));
-                }
-            }
-        }
-        return rows;
+    private static JSONObject page(JSONArray items, int total, int limit, int offset) throws Exception {
+        long end = (long) offset + items.length();
+        return new JSONObject().put("items", items).put("total", total).put("limit", limit).put("offset", offset)
+                .put("nextOffset", end < total && items.length() > 0 ? end : JSONObject.NULL);
     }
 
     private static PhotosLogic.Media get(ContentResolver resolver, long id, String type, boolean includeTrashed) {
-        List<PhotosLogic.Media> found = read(resolver, type, id, includeTrashed);
-        if (found.isEmpty()) throw new IllegalArgumentException("PHOTO_NOT_FOUND");
-        if (found.size() != 1) throw new IllegalArgumentException("PHOTO_AMBIGUOUS_ID");
-        return found.get(0);
+        PhotosLogic.Media found = null;
+        for (String kind : kinds(type)) {
+            Bundle args = selection("is_pending=0 AND _id=?" + (includeTrashed ? "" : " AND is_trashed=0"),
+                    List.of(Long.toString(id)), includeTrashed);
+            try (Cursor cursor = query(resolver, kind, kind.equals("video") ? VIDEO_COLUMNS : IMAGE_COLUMNS, args)) {
+                while (cursor.moveToNext()) {
+                    if (cursor.getInt(12) != 0 || !includeTrashed && cursor.getInt(11) != 0) continue;
+                    if (found != null) throw new IllegalArgumentException("PHOTO_AMBIGUOUS_ID");
+                    found = media(cursor, kind);
+                }
+            }
+        }
+        if (found == null) throw new IllegalArgumentException("PHOTO_NOT_FOUND");
+        return found;
     }
 
     static JSONObject item(PhotosLogic.Media row) throws Exception {
@@ -162,6 +289,7 @@ final class PhotosStore {
                 if (output == null) throw new IllegalStateException("PHOTO_SAVE_FAILED");
                 source.copyTo(output);
             }
+            checkCancelled();
             ContentValues publish = new ContentValues(); publish.put(MediaStore.MediaColumns.IS_PENDING, 0);
             if (resolver.update(pending, publish, null, null) != 1) throw new IllegalStateException("PHOTO_SAVE_NOT_VERIFIED");
             PhotosLogic.Media saved = get(resolver, ContentUris.parseId(pending), "image", false);

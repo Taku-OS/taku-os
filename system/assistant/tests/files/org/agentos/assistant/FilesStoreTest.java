@@ -41,19 +41,20 @@ public final class FilesStoreTest {
             if (nullStream) return null;
             return new ByteArrayInputStream(bytes) { @Override public void close() { closes++; } };
         }
-        @Override public int setTrashed(long id, boolean trash, Long expiry) {
+        @Override public int setTrashed(FilesLogic.FileItem selected, boolean trash, Long expiry) {
+            long id = selected.fileId();
             if (denyWrite) throw new SecurityException("private path");
             updates++; expires = expiry;
             var old = rows.get(id);
             if (!ignoreWrite && updated == 1) rows.put(id, new FilesLogic.FileItem(id, old.displayName(), old.relativePath(), old.mimeType(),
-                    old.sizeBytes(), old.dateAddedMs(), old.dateModifiedMs(), trash));
+                    old.sizeBytes(), old.dateAddedMs(), old.dateModifiedMs(), trash, old.volume(), old.generation() + 1));
             if (removeAfterWrite) rows.remove(id);
             return updated;
         }
         @Override public ZoneId zone() { return ZoneId.of("Asia/Shanghai"); }
         @Override public long nowMs() { return 1798084800000L; }
         void put(long id, String name, String path, String mime, long size, boolean trash) {
-            rows.put(id, new FilesLogic.FileItem(id, name, path, mime, size, 1000, 2000, trash));
+            rows.put(id, new FilesLogic.FileItem(id, name, path, mime, size, 1000, 2000, trash, "external_primary", 1));
         }
     }
 
@@ -104,6 +105,11 @@ public final class FilesStoreTest {
         source.nullStream = true; fails("FILE_NOT_FOUND", () -> call(source, "read_text", "{\"fileId\":1}")); source.nullStream = false;
         source.denyOpen = true; fails("FILES_PERMISSION_DENIED", () -> call(source, "read_text", "{\"fileId\":1}")); source.denyOpen = false;
 
+        int updatesBefore = source.updates;
+        fails("FILE_CHANGED", () -> call(source, "restore", "{\"fileId\":2}"));
+        fails("FILE_CHANGED", () -> call(source, "trash", "{\"fileId\":3}"));
+        fails("FILE_CHANGED", () -> call(source, "trash", "{\"fileId\":2,\"expectedRevision\":\"external_primary:2:0:0\"}"));
+        check(source.updates == updatesBefore, "A stale selection or trash state must not write");
         source.includes.clear();
         row = call(source, "trash", "{\"fileId\":2}");
         check(row.getBoolean("isTrashed") && !row.has("readUri") && source.expires == source.nowMs() / 1000 + 30L * 86400, "Trash with 30-day expiry");
@@ -111,7 +117,7 @@ public final class FilesStoreTest {
         source.includes.clear(); row = call(source, "restore", "{\"fileId\":2}");
         check(!row.getBoolean("isTrashed") && row.has("readUri") && source.expires == null && source.includes.equals(List.of(true, true)), "Restore finds trash, clears expiry and verifies");
         source.ignoreWrite = true; fails("FILE_UPDATE_NOT_VERIFIED", () -> call(source, "trash", "{\"fileId\":2}")); source.ignoreWrite = false;
-        source.updated = 0; fails("FILE_UPDATE_NOT_VERIFIED", () -> call(source, "trash", "{\"fileId\":2}")); source.updated = 1;
+        source.updated = 0; fails("FILE_CHANGED", () -> call(source, "trash", "{\"fileId\":2}")); source.updated = 1;
         source.denyWrite = true; fails("FILES_PERMISSION_DENIED", () -> call(source, "trash", "{\"fileId\":2}")); source.denyWrite = false;
         source.removeAfterWrite = true; fails("FILE_UPDATE_NOT_VERIFIED", () -> call(source, "trash", "{\"fileId\":2}")); source.removeAfterWrite = false;
         source.denied = true; fails("FILES_PERMISSION_DENIED", () -> call(source, "list", "{}")); source.denied = false;
