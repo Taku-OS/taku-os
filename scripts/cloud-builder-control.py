@@ -23,6 +23,13 @@ INSTANCE = 'taku-os-builder'
 INSTANCE_ID = '8380192091917522630'
 WORKFLOW = '.github/workflows/taku-cloud-control.yml'
 REPOSITORY = 'Taku-OS/taku-os'
+AUTHORIZED_ACTORS = frozenset((
+    'hotblacktealatte',
+    'quantvela',
+    'jw-12138',
+    'karr77',
+    'programmerguys',
+))
 BASE = 'https://compute.googleapis.com/compute/v1/projects/' + PROJECT
 INSTANCE_PATH = '/zones/' + ZONE + '/instances/' + INSTANCE
 
@@ -47,6 +54,10 @@ def request_context(env):
     require(re.fullmatch(r'[0-9a-f]{40}', env.get('GITHUB_SHA', ''))
             and re.fullmatch(r'[1-9][0-9]*', env.get('GITHUB_RUN_ID', ''))
             and re.fullmatch(r'[1-9][0-9]*', env.get('GITHUB_RUN_ATTEMPT', '')), 'Invalid workflow provenance')
+    actor = (env.get('GITHUB_ACTOR') or '').strip()
+    triggering_actor = (env.get('GITHUB_TRIGGERING_ACTOR') or '').strip()
+    require(actor.lower() in AUTHORIZED_ACTORS and triggering_actor.lower() in AUTHORIZED_ACTORS,
+            'Only authorized infra operators can control the production builder')
     return {'requestId': request_id, 'operation': env['OPERATION'],
             'github': {'repository': REPOSITORY, 'workflow': WORKFLOW,
                        'runId': env['GITHUB_RUN_ID'], 'runAttempt': env['GITHUB_RUN_ATTEMPT'],

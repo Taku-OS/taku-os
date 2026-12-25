@@ -44,6 +44,8 @@ compile_jvm "$OUTPUT/classes" "$ANDROID_JAR:$JSON_JAR" \
   system/assistant/src/org/agentos/assistant/ClawJobs.java \
   system/assistant/src/org/agentos/assistant/ClawIdentity.java \
   system/assistant/src/org/agentos/assistant/AgentOpenAccessPolicy.java \
+  system/assistant/broker/org/agentos/lab/SmsConfirmation.java \
+  system/assistant/broker/org/agentos/lab/SensitiveActionConfirmation.java \
   system/assistant/src/org/agentos/assistant/UiConfirmationVouchers.java \
   system/assistant/src/org/agentos/assistant/TakuServiceRequest.kt \
   system/surfaces/contract/org/agentos/surfaces/SurfaceSpec.java \

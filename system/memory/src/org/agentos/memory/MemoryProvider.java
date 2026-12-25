@@ -13,6 +13,7 @@ public final class MemoryProvider extends ContentProvider {
   // initializing ONNX after an update. No prompt or recalled text is cached.
   new Thread(()->{
    MemoryStore store=MemoryStore.get(app);
+   store.requestAnalysis();
    boolean needed;
    synchronized(store){
     needed=store.explicit.shared() || (store.prefs.getBoolean("queryEnabled",false)
@@ -20,7 +21,7 @@ public final class MemoryProvider extends ContentProvider {
    }
    if(needed)Recall.embedder(app);
   },"memory-prepare-recall").start();
-  MemoryMaintenance.schedule(app);AnalysisJob.schedule(app);return true;
+  MemoryMaintenance.schedule(app);return true;
  }
  @Override public Bundle call(String method,String arg,Bundle extras){
   try{

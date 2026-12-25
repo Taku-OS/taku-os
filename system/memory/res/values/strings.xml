@@ -1,4 +1,21 @@
 <resources>
+ <string name="personal_recent">Recent shared memories</string>
+ <string name="capture_recent">Recent captures</string>
+ <string name="excerpt_access">Allow Taku to share this excerpt with the selected model for relevant replies. Saved-item tools can still find the original note.</string>
+ <string name="note_remember">Remember excerpt</string>
+ <string name="excerpt_from">From “%1$s”</string>
+ <string name="excerpt_help">Keep one continuous passage of up to 500 characters. Editing or deleting the original note removes this excerpt.</string>
+ <string name="excerpt_invalid">Keep a continuous quote from the title or body.</string>
+ <string name="excerpt_length">Shorten the excerpt to 500 characters or less.</string>
+ <string name="excerpt_source">Note excerpt</string>
+ <string name="agent_excerpt">Taku · Note excerpt</string>
+ <string name="excerpt_open">Open original note</string>
+ <string name="excerpt_edit">Saving an edit makes this an independent memory that stays when the original note changes.</string>
+ <string name="personal_totals">%1$d available for replies  ·  %2$d private</string>
+ <string name="personal_all">All</string>
+ <string name="personal_shared">Shared</string>
+ <string name="personal_private">Private</string>
+ <string name="personal_none">No memories in this group</string>
  <string name="note_changed">This note changed. Copy any edits you want to keep, then reopen it.</string>
  <string name="more_explicit">More saved memories</string>
  <string name="service_unavailable">Service temporarily unavailable</string>
@@ -437,4 +454,5 @@
  <string name="transfer_pending">Moving saved items to Memory…</string>
  <string name="transfer_failed">Transfer stopped. The original library is still on this device. Repair missing originals before retrying.</string>
  <string name="transfer_retry">Retry transfer</string>
+ <string name="notes_unavailable">Note excerpts are hidden until Saved is available again.</string>
 </resources>

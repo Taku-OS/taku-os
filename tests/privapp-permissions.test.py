@@ -93,6 +93,26 @@ class PrivilegedPermissions(unittest.TestCase):
         with self.archive() as z, self.assertRaisesRegex(ValueError, 'not fully allowed: org.agentos.assistant'):
             G['audit'](z, G['permission_definitions'](self.tree), self.badge(z))
 
+    def test_camera_runtime_and_foreground_permissions_need_no_privileged_allowlist(self):
+        names = ('android.permission.CAMERA', 'android.permission.FOREGROUND_SERVICE_CAMERA')
+        attr = '{http://schemas.android.com/apk/res/android}name'
+        manifest = ET.parse(ROOT / 'system/assistant/AndroidManifest.xml').getroot()
+        requested = {element.get(attr) for element in manifest.findall('uses-permission')}
+        defaults = ET.parse(ROOT / 'system/assistant/default-permissions.xml').getroot()
+        grants = defaults.find("exception[@package='org.agentos.assistant']")
+        self.assertTrue(set(names) <= requested)
+        self.assertEqual(grants.find("permission[@name='android.permission.CAMERA']").get('fixed'), 'false')
+        policy = ET.parse(ROOT / 'system/assistant/privapp-permissions.xml').getroot()
+        self.assertTrue(set(names).isdisjoint({element.get('name') for element in policy.iter('permission')}))
+        # CAMERA is dangerous (0x1); FOREGROUND_SERVICE_CAMERA is normal/instant (0x1000).
+        tree = self.tree
+        for index, (name, level) in enumerate(zip(names, ('00000001', '00001000')), 3):
+            tree += f'E: permission (line={index})\n A: android:name(0x01010003)="{name}"\n A: android:protectionLevel(0x01010009)=0x{level}\n'
+            self.badging[b'assistant-apk'] += f"uses-permission: name='{name}'\n"
+        with self.archive() as z:
+            report = G['audit'](z, G['permission_definitions'](tree), self.badge(z))
+            self.assertEqual(report['applications']['org.agentos.assistant']['requiredPrivilegedPermissions'], [])
+
     def test_setup_wizard_privileged_requests_need_the_system_ext_policy(self):
         wizard = ROOT / 'system/setup-wizard'
         manifest = ET.parse(wizard / 'AndroidManifest.xml').getroot()

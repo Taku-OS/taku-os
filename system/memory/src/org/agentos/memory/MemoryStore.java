@@ -133,6 +133,7 @@ final class MemoryStore extends SQLiteOpenHelper {
   * changes queryEnabled or expands access to old captures, profiles, or graphs. */
  synchronized JSONObject agentQuery(String method, JSONObject p) throws Exception {
     JSONObject result = agentResult(method, p);
+    if (!explicit.notesAvailable()) result.put("noteEvidenceAvailable", false);
     // Mark only first-party tool results, under the same lock as the read.
     if (method.equals("get")) immediate.markCitationEligibility(result);
     if (method.equals("search")) {
@@ -309,9 +310,15 @@ final class MemoryStore extends SQLiteOpenHelper {
  }
  boolean pruning;   // prune → remove → read must not recurse into prune while retention is enabled.
  synchronized void prune(){
+  explicit.reconcileNotes();
+  pruneExpired();
+ }
+ // Capture records and the analysis queue have no note links. Keep retention
+ // enforced on these paths without opening or waiting on the notebook catalog.
+ private void pruneExpired(){
   if(pruning)return;pruning=true;try{pruneOnce();}finally{pruning=false;}
  }
- void pruneOnce(){
+ private void pruneOnce(){
   SQLiteDatabase d=getWritableDatabase();d.delete("forgotten","until_at<?",new String[]{""+System.currentTimeMillis()});
   long until=retentionStartMillis();if(until==Long.MIN_VALUE)return;
   List<String> old=new ArrayList<>();
@@ -592,7 +599,7 @@ final class MemoryStore extends SQLiteOpenHelper {
   if(!policy.allows(id,past))throw new IllegalArgumentException(context.getString(R.string.error_memory_not_found));
   r.put("validity",policy.state(id)).put("fullText",fullText(r.optString("lines"))).put("seenAt",localTime(r.getLong("first_seen")));r.remove("lines");r.remove("fresh");return r;
  }
- synchronized JSONObject read(String id,boolean history)throws Exception{requireId(id);prune();return readRow(id,history);}
+ synchronized JSONObject read(String id,boolean history)throws Exception{requireId(id);pruneExpired();return readRow(id,history);}
  synchronized JSONObject readRow(String id,boolean history)throws Exception{
   return readRow(id,history,true);
  }
@@ -632,7 +639,7 @@ final class MemoryStore extends SQLiteOpenHelper {
   * Retention and expired forget marks before a search, at most once a minute: prune takes the store lock and a write
   * transaction, so on every search it queued reads behind ingestion. The 15-minute maintenance job prunes as well.
   */
- void pruneSoon(){long t=System.currentTimeMillis();if(t-lastPrune<60000L)return;lastPrune=t;prune();}
+ void pruneSoon(){long t=System.currentTimeMillis();if(t-lastPrune<60000L){explicit.reconcileNotes();return;}lastPrune=t;prune();}
  synchronized JSONObject evidenceItem(String id)throws Exception{
   try(Cursor c=getReadableDatabase().rawQuery("SELECT rowid,id,source,title,head,body,first_seen,last_seen,revision,category,speaker FROM memories WHERE id=?",new String[]{id})){
    if(!c.moveToFirst())throw new IllegalArgumentException(context.getString(R.string.error_memory_not_found));String title=c.getString(3),full=(c.getString(4).isEmpty()?"":c.getString(4)+"\n")+c.getString(5);
@@ -977,8 +984,8 @@ final class MemoryStore extends SQLiteOpenHelper {
   try(Cursor c=getReadableDatabase().query("memories",null,where.toString(),selection,null,null,"last_seen DESC,id DESC",page)){while(c.moveToNext()){JSONObject o=row(c);o.put("text",visible(o.optString("title"),o.optString("head"),o.optString("body")));a.put(o);}}
   return new JSONObject().put("items",a).put("total",count);
  }
- synchronized List<String> recordedSources(){prune();List<String> result=new ArrayList<>();try(Cursor c=getReadableDatabase().rawQuery("SELECT DISTINCT source FROM memories ORDER BY source",null)){while(c.moveToNext())result.add(c.getString(0));}return result;}
- synchronized JSONArray suggestionRecords()throws Exception{prune();JSONArray a=new JSONArray();try(Cursor c=getReadableDatabase().rawQuery("SELECT * FROM memories WHERE task_id<>'' OR suggested_at>0 ORDER BY last_seen DESC,id DESC LIMIT 1000",null)){while(c.moveToNext())a.put(row(c));}return a;}
+ synchronized List<String> recordedSources(){pruneExpired();List<String> result=new ArrayList<>();try(Cursor c=getReadableDatabase().rawQuery("SELECT DISTINCT source FROM memories ORDER BY source",null)){while(c.moveToNext())result.add(c.getString(0));}return result;}
+ synchronized JSONArray suggestionRecords()throws Exception{pruneExpired();JSONArray a=new JSONArray();try(Cursor c=getReadableDatabase().rawQuery("SELECT * FROM memories WHERE task_id<>'' OR suggested_at>0 ORDER BY last_seen DESC,id DESC LIMIT 1000",null)){while(c.moveToNext())a.put(row(c));}return a;}
  // Keep the old version in local management. An edit may make the new revision
  // readable, but must not restore a previously excluded version through history.
  void replaceContent(SQLiteDatabase db,JSONObject old,String title,String body,boolean localHistory)throws Exception{
@@ -1189,7 +1196,7 @@ final class MemoryStore extends SQLiteOpenHelper {
  }
  synchronized long budgetDelay(long now){long start=prefs.getLong("analysisHourStart",0),last=prefs.getLong("analysisLast",0);long wait=Math.max(0,last+15000-now);if(start>0&&now-start<3600000&&prefs.getInt("analysisCount",0)>=60)wait=Math.max(wait,start+3600000-now);return wait;}
  synchronized long queueDelay(long now){
-  prune();cleanQueue();if(!prefs.getBoolean("analysisEnabled",false)||(effectiveModel().isEmpty()&&!followsSystem()))return -1;
+  pruneExpired();cleanQueue();if(!prefs.getBoolean("analysisEnabled",false)||(effectiveModel().isEmpty()&&!followsSystem()))return -1;
   long due=Long.MAX_VALUE;try(Cursor c=getReadableDatabase().rawQuery("SELECT due_at,lease,lease_until FROM analysis_queue",null)){while(c.moveToNext())due=Math.min(due,c.getString(1).isEmpty()?c.getLong(0):Math.max(c.getLong(0),c.getLong(2)));}
   return due==Long.MAX_VALUE?-1:Math.max(Math.max(0,due-now),budgetDelay(now));
  }
@@ -1225,6 +1232,6 @@ final class MemoryStore extends SQLiteOpenHelper {
  static boolean actionable(String kind){return kind.equals("organize")||kind.equals("summarize");}
  void requireId(String id){if(!id.matches("[a-f0-9-]{36}"))throw new IllegalArgumentException(context.getString(R.string.error_invalid_memory_id));}
  static JSONObject row(Cursor c)throws Exception{JSONObject o=new JSONObject();for(int i=0;i<c.getColumnCount();i++){switch(c.getType(i)){case Cursor.FIELD_TYPE_INTEGER:o.put(c.getColumnName(i),c.getLong(i));break;case Cursor.FIELD_TYPE_FLOAT:o.put(c.getColumnName(i),c.getDouble(i));break;default:o.put(c.getColumnName(i),c.isNull(i)?JSONObject.NULL:c.getString(i));}}return o;}
- void requestAnalysis(){new android.os.Handler(android.os.Looper.getMainLooper()).post(()->AnalysisJob.schedule(context));}
+ void requestAnalysis(){systemSettingsWorker.execute(()->AnalysisJob.schedule(context));}
  void changed(){notification.run();}
 }

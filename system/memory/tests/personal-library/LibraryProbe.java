@@ -18,6 +18,10 @@ public class LibraryProbe {
    JSONObject query=dispatch("library_search",new JSONObject().put("query",tag),true);
    if(!query.getJSONArray("saved").getJSONObject(0).getString("id").equals(note.getString("id")) || !query.getJSONArray("memories").toString().contains(entry.getString("id")))throw new AssertionError("Missing result");
    System.out.println("PASS production Broker library_write and library_search for both stores");
+   JSONObject linked=dispatch("library_write",new JSONObject().put("kind","memory").put("action","create")
+         .put("operationId",turn+"-excerpt").put("noteId",note.getString("id")).put("noteRevision",note.getInt("revision"))
+         .put("text",tag),true);
+   if(!linked.getString("source").equals("agent-note"))throw new AssertionError("Missing note source");
    JSONObject remove=new JSONObject().put("kind","note").put("action","delete").put("id",note.getString("id")).put("revision",note.getInt("revision"));
    NativeBridge.setPhonePermission(thread,"readOnly");
    dispatch("library_write",remove,false);
@@ -25,6 +29,9 @@ public class LibraryProbe {
    dispatch("library_write",remove,false);
    NativeBridge.setPhonePermission(thread,"full");
    dispatch("library_write",remove,true);
+   JSONObject after=dispatch("library_search",new JSONObject().put("query",tag),true);
+   if(after.getJSONArray("memories").toString().contains(linked.getString("id")))throw new AssertionError("Stale note");
+   System.out.println("PASS Agent-linked excerpt and source withdrawal");
    dispatch("library_write",new JSONObject().put("kind","memory").put("action","delete").put("id",entry.getString("id")).put("revision",entry.getInt("revision")),true);
    System.out.println("PASS write modes and deletion via the production phone tools");
    System.exit(0);

@@ -25,9 +25,12 @@ Update the Assistant and Task Broker alongside Memory for the new tools and Note
 
 Run `python3 system/notebook/transfer/test-upgrade.py` with `ANDROID_SERIAL` set to a fresh rooted AVD after building the legacy fixture, bridge and Memory APKs. The test installs the separate Notebook, mixes a note with an image, exercises missing, truncated and same-size corrupted originals, pauses the source during concurrent calls and restarts with a broken pending database. The stopped secondary user is covered separately in `tests/push-l3-apk.test.py`.
 
-After installing the merged APK on a disposable AVD, run the following from the repository root. The first script exercises both provider interfaces, including revocation of a synthetic private entry. It leaves that entry in the local editor on the disposable AVD. The second uses the built production Broker in a temporary process. It creates, retrieves and deletes synthetic items without contacting a model or a chat account.
+After installing the merged APK on a disposable AVD, run the following from the repository root. Use an isolated library without other shared hotel preferences. The first script exercises both providers, the bundled on-device retrieval model, linked-note corrections and revocation of a synthetic private entry. It leaves that private entry in the local editor. The second uses the built production Broker in a temporary process. It creates, retrieves and deletes synthetic items without contacting an online model or a chat account.
+
 
 ```bash
 python3 system/memory/tests/test-personal-library.py --serial "$ANDROID_SERIAL"
 bash system/memory/tests/personal-library/run.sh "$ANDROID_SERIAL"
+# With the matching development Memory APK installed and its classes still in out/
+bash system/memory/tests/personal-library/test-pages.sh "$ANDROID_SERIAL"
 ```

@@ -220,6 +220,18 @@ final class NotebookCatalog {
         }
     }
 
+    java.util.Map<String,Integer> noteRevisions(List<String> ids) {
+        var result = new HashMap<String,Integer>();
+        for (int i=0; i<ids.size(); i+=500) {
+            List<String> batch = ids.subList(i,Math.min(ids.size(),i+500));
+            try (Cursor rows=database.rawQuery("SELECT id,revision FROM entries WHERE kind='knowledge' AND "
+                    + idsClause("id",batch),batch.toArray(new String[0]))) {
+                while (rows.moveToNext()) result.put(rows.getString(0),rows.getInt(1));
+            }
+        }
+        return result;
+    }
+
     List<NotebookStore.Entry> getEntries(List<String> ids) {
         try (Cursor rows = database.rawQuery(ENTRY_COLUMNS + "WHERE " + idsClause("e.id", ids),
                 ids.toArray(new String[0]))) {

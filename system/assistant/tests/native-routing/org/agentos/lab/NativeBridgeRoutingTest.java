@@ -1014,6 +1014,854 @@ public final class NativeBridgeRoutingTest {
         }
     }
 
+    private static void moduleRequest(CodexAppServer server,JSONObject event) throws Exception {
+        NativeBridge.request(server,event);
+        String thread=event.getJSONObject("params").getString("threadId");
+        long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(3);
+        while(System.nanoTime()<end){
+            try(CleanupWork.Held guard=NativeBridge.lock()){
+                if(NativeBridge.hasPhoneQuestion(thread)||server.replies.containsKey(event.get("id")))return;
+            }
+            Thread.sleep(2);
+        }
+        throw new AssertionError("No approval or reply for "+event.get("id"));
+    }
+
+    private static void slowNativeApproval(CodexAppServer server) throws Exception {
+        String thread="slow-preview", turn="first";start(thread,turn);
+        NativeBridge.setPhonePermission(thread,"ask");
+        MemoryBridge.previewStarted=new java.util.concurrent.CountDownLatch(1);
+        MemoryBridge.previewRelease=new java.util.concurrent.CountDownLatch(1);
+        try {
+            NativeBridge.request(server,call(21990,thread,turn,"contacts",new JSONObject().put("action","delete").put("contactId",42)));
+            check(MemoryBridge.previewStarted.await(2,TimeUnit.SECONDS),"Provider preview runs outside the lock");
+            NativeBridge.setPhonePermission(thread,"readOnly");
+            NativeBridge.setPhonePermission(thread,"ask");
+            MemoryBridge.previewRelease.countDown();
+            awaitReply(server,21990);awaitCleanup();
+            check(!server.replies.get(21990).getBoolean("success")&&!NativeBridge.hasPhoneQuestion(thread),
+                    "A slow preview cannot outlive a permission change, even if ask is restored");
+        } finally {
+            MemoryBridge.previewRelease.countDown();MemoryBridge.previewStarted=null;complete(thread,turn);
+        }
+    }
+
+    private static void callsPhonePermissions(CodexAppServer server) throws Exception {
+        String thread="calls-thread",turn="calls-turn";start(thread,turn);
+        int id=19800,before=PhoneNativeTools.executions.get();
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        for(String action:new String[]{"list","list_missed","get","mark_read","dial_prepare","unknown"}){
+            int request=id++;JSONObject args=new JSONObject().put("action",action).put("callId",42);
+            moduleRequest(server,call(request,thread,turn,"taku_phone.calls",args));
+            awaitReply(server,request);
+            check(server.replies.get(request).getBoolean("success")==CallsBridge.observation(args),"Calls read-only gate: "+action);
+        }
+        awaitCleanup();check(PhoneNativeTools.executions.get()==before+3,"Only call-log reads dispatch in read-only mode");
+        for(String mode:new String[]{"ask","full"}){
+            NativeBridge.setPhonePermission(thread,mode);
+            int request=id++;
+            moduleRequest(server,call(request,thread,turn,"taku_phone__calls",new JSONObject().put("action","dial_prepare").put("callId",42)));
+            JSONObject pending=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
+            check(pending.getJSONArray("approvalDetails").toString().contains("Alice")
+                    &&pending.getJSONArray("approvalDetails").toString().contains("will not auto-call"),"Dial approval uses provider data in "+mode);
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","cancel"));
+            check(!server.replies.get(request).getBoolean("success"),"Cancelled dial never dispatches");
+        }
+        NativeBridge.setPhonePermission(thread,"ask");
+        int read=id++;
+        moduleRequest(server,call(read,thread,turn,"calls",new JSONObject().put("action","mark_read").put("callId",42)));
+        check(!server.replies.containsKey(read)&&NativeBridge.hasPhoneQuestion(thread),"mark_read asks in ask mode");
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+        check(!server.replies.get(read).getBoolean("success"),"Permission change prevents queued mark_read");
+        NativeBridge.setPhonePermission(thread,"full");
+        int direct=id++;
+        moduleRequest(server,call(direct,thread,turn,"calls",new JSONObject().put("action","mark_read").put("callId",42)));
+        awaitReply(server,direct);check(server.replies.get(direct).getBoolean("success"),"Full-mode mark_read dispatches");
+        int dial=id++;
+        moduleRequest(server,call(dial,thread,turn,"calls",new JSONObject().put("action","dial_prepare").put("callId",42)));
+        NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+        awaitReply(server,dial);check(server.replies.get(dial).getBoolean("success"),"Approved dial dispatches");
+        awaitCleanup();check(PhoneNativeTools.executions.get()==before+5,"Only approved/authorized calls dispatch");
+        complete(thread,turn);
+    }
+
+    private static JSONObject notificationArgs(String action) {
+        JSONObject args = new JSONObject().put("action", action);
+        if (!action.equals("status") && !action.equals("list")) args.put("key", "notification-key");
+        if (action.equals("act") || action.equals("reply")) args.put("actionIndex", 2);
+        if (action.equals("reply")) args.put("text", "  Hello Alice\n😀  ");
+        return args;
+    }
+
+    private static JSONObject recorderArgs(String action) {
+        JSONObject args=new JSONObject().put("action",action);
+        if (java.util.Set.of("get","trash","restore").contains(action)) args.put("recordingId",42);
+        if (action.equals("start")) args.put("title","Exact voice memo").put("maxDurationSeconds",60);
+        return args;
+    }
+    private static void recorderPhonePermissions(CodexAppServer server) throws Exception {
+        String thread="recorder-thread",turn="recorder-turn";start(thread,turn);
+        int id=33000,writes=MemoryBridge.recorderWrites;
+        for (String mode:new String[]{"full","ask","readOnly"}) {
+            NativeBridge.setPhonePermission(thread,mode);
+            for (String action:new String[]{"status","list","get"}) for (String alias:new String[]{"recorder","taku_phone.recorder","taku_phone/recorder","taku_phone__recorder"}) {
+                int request=id++;moduleRequest(server,call(request,thread,turn,alias,recorderArgs(action)));
+                awaitReply(server,request);
+                check(server.replies.get(request).getBoolean("success")&&!NativeBridge.hasPhoneQuestion(thread),"Recorder observation in "+mode);
+            }
+        }
+        for (String action:new String[]{"start","stop","trash","restore"}) {
+            NativeBridge.setPhonePermission(thread,"readOnly");
+            int request=id++;moduleRequest(server,call(request,thread,turn,"recorder",recorderArgs(action)));
+            awaitReply(server,request);check(!server.replies.get(request).getBoolean("success"),"Read-only recorder write blocked");
+            int direct=id++;NativeBridge.executePhone(server,direct,call(direct,thread,turn,"recorder",recorderArgs(action)).getJSONObject("params"));
+            awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Direct read-only recorder blocked");
+            for (String mode:new String[]{"full","ask"}) {
+                boolean mandatory=action.equals("start")||action.equals("trash");
+                NativeBridge.setPhonePermission(thread,mode);
+                JSONObject args=recorderArgs(action);
+                if (!mandatory&&mode.equals("full")) {
+                    request=id++;moduleRequest(server,call(request,thread,turn,"taku_phone.recorder",args));
+                    awaitReply(server,request);writes++;
+                    check(server.replies.get(request).getBoolean("success")&&!NativeBridge.hasPhoneQuestion(thread),"Normal recorder write in full");
+                    continue;
+                }
+                request=id++;moduleRequest(server,call(request,thread,turn,"taku_phone__recorder",args));
+                check(NativeBridge.hasPhoneQuestion(thread)&&!server.replies.containsKey(request),"Recorder approval in "+mode+": "+action);
+                JSONObject pending=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
+                String details=pending.getJSONArray("approvalDetails").toString();
+                if (action.equals("start")) check(details.contains("Exact voice memo")&&details.contains("60")&&details.contains("microphone")&&details.contains("Recordings/"),"Exact microphone approval");
+                else if (action.equals("stop")) check(details.contains("Active memo")&&details.contains("session-1"),"Stop approval resolves active session");
+                else check(details.contains("Voice memo.m4a")&&details.contains("Recordings/Sound records/")&&details.contains("1234")&&details.contains("5678"),"Authoritative item approval");
+                NativeBridge.respond(key(thread),new JSONObject().put("decision","cancel"));
+                check(!server.replies.get(request).getBoolean("success")&&MemoryBridge.recorderWrites==writes,"Cancel never writes");
+                request=id++;moduleRequest(server,call(request,thread,turn,"taku_phone/recorder",args));
+                args.put("title","changed").put("recordingId",99).put("sessionId","changed").put("maxDurationSeconds",3600);
+                String card=key(thread);
+                if (action.equals("start")) {
+                    try { NativeBridge.respond(card,new JSONObject().put("decision","accept")); throw new AssertionError("Recorder start needs UI voucher"); }
+                    catch (java.io.IOException expected) { check(expected.getMessage().equals("RECORDER_CONFIRMATION_REQUIRED"),"CLI cannot fabricate recorder start confirmation"); }
+                    check(NativeBridge.hasPhoneQuestion(thread),"Missing voucher leaves recorder card pending");
+                    NativeBridge.respond(card,new JSONObject().put("decision","accept").put("arguments",new JSONObject().put("recordingId",999)),"real-ui-voucher");
+                } else {
+                    NativeBridge.respond(card,new JSONObject().put("decision","accept").put("arguments",new JSONObject().put("recordingId",999)));
+                }
+                awaitReply(server,request);writes++;
+                check(server.replies.get(request).getBoolean("success")&&MemoryBridge.recorderWrites==writes&&MemoryBridge.lastRecorderMethod.equals(action),"Accepted recorder operation");
+                if (action.equals("start")) {
+                    check(MemoryBridge.lastRecorderRequest.getString("title").equals("Exact voice memo")&&MemoryBridge.lastRecorderRequest.getInt("maxDurationSeconds")==60,"Frozen capture arguments");
+                    JSONObject confirmation=MemoryBridge.lastRecorderRequest.getJSONObject("confirmation");
+                    check(confirmation.getString("key").equals(card)&&confirmation.getString("threadId").equals(thread)&&confirmation.getString("turnId").equals(turn),"Recorder voucher tied to card/thread/turn");
+                    int forged=id++;moduleRequest(server,call(forged,thread,turn,"recorder",recorderArgs("start")));
+                    NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"),"forged");
+                    awaitReply(server,forged);check(!server.replies.get(forged).getBoolean("success")&&MemoryBridge.recorderWrites==writes,"Provider rejects forged recorder voucher");
+                }
+                else if (action.equals("stop")) check(MemoryBridge.lastRecorderRequest.getString("sessionId").equals("session-1"),"Frozen active session");
+                else check(MemoryBridge.lastRecorderRequest.getLong("recordingId")==42,"Frozen recording ID");
+                direct=id++;NativeBridge.executePhone(server,direct,call(direct,thread,turn,"recorder",recorderArgs(action)).getJSONObject("params"));
+                awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success")&&MemoryBridge.recorderWrites==writes,"Direct dispatch cannot bypass recorder approval");
+            }
+            NativeBridge.setPhonePermission(thread,"ask");
+            request=id++;moduleRequest(server,call(request,thread,turn,"recorder",recorderArgs(action)));
+            NativeBridge.setPhonePermission(thread,"readOnly");
+            if (action.equals("start")) NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"),"real-ui-voucher");
+            else NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+            awaitReply(server,request);check(!server.replies.get(request).getBoolean("success")&&MemoryBridge.recorderWrites==writes,"Read-only transition blocks recorder writes");
+        }
+        awaitCleanup();complete(thread,turn);
+    }
+
+    private static JSONObject cameraArgs(String action) {
+        JSONObject args=new JSONObject().put("action",action);
+        if (action.equals("torch")) args.put("enabled",true);
+        if (action.equals("capture_photo")) args.put("lens","front").put("flashMode","off").put("saveTo","taku");
+        return args;
+    }
+    private static void cameraPhonePermissions(CodexAppServer server) throws Exception {
+        String thread="camera-thread",turn="camera-turn";start(thread,turn);
+        int id=34000,writes=MemoryBridge.cameraWrites;
+        for (String mode:new String[]{"full","ask","readOnly"}) {
+            NativeBridge.setPhonePermission(thread,mode);
+            for (String action:new String[]{"status"}) for (String alias:new String[]{"camera","taku_phone.camera","taku_phone/camera","taku_phone__camera"}) {
+                int request=id++;moduleRequest(server,call(request,thread,turn,alias,cameraArgs(action)));
+                awaitReply(server,request);
+                check(server.replies.get(request).getBoolean("success")&&!NativeBridge.hasPhoneQuestion(thread),"Camera observation in "+mode);
+            }
+        }
+        for (String action:new String[]{"capture_photo","torch"}) {
+            NativeBridge.setPhonePermission(thread,"readOnly");
+            int request=id++;moduleRequest(server,call(request,thread,turn,"camera",cameraArgs(action)));
+            awaitReply(server,request);check(!server.replies.get(request).getBoolean("success"),"Read-only camera write blocked");
+            int direct=id++;NativeBridge.executePhone(server,direct,call(direct,thread,turn,"camera",cameraArgs(action)).getJSONObject("params"));
+            awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Direct read-only camera blocked");
+            for (String mode:new String[]{"full","ask"}) {
+                boolean mandatory=action.equals("capture_photo");
+                NativeBridge.setPhonePermission(thread,mode);
+                JSONObject args=cameraArgs(action);
+                if (!mandatory&&mode.equals("full")) {
+                    request=id++;moduleRequest(server,call(request,thread,turn,"taku_phone.camera",args));
+                    awaitReply(server,request);writes++;
+                    check(server.replies.get(request).getBoolean("success")&&!NativeBridge.hasPhoneQuestion(thread),"Normal camera write in full");
+                    continue;
+                }
+                request=id++;moduleRequest(server,call(request,thread,turn,"taku_phone__camera",args));
+                check(NativeBridge.hasPhoneQuestion(thread)&&!server.replies.containsKey(request),"Camera approval in "+mode+": "+action);
+                JSONObject pending=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
+                String details=pending.getJSONArray("approvalDetails").toString();
+                if (action.equals("capture_photo")) check(details.contains("front")&&details.contains("off")&&details.contains("Pictures/Taku")&&details.contains("Open the camera")&&details.contains("photo library"),"Exact capture approval");
+                else check(details.contains("on")&&details.contains("Camera ID: 0"),"Exact flashlight approval");
+                check(MemoryBridge.cameraWrites==writes,"Preparing approval never opens camera or writes");
+                NativeBridge.respond(key(thread),new JSONObject().put("decision","cancel"));
+                check(!server.replies.get(request).getBoolean("success")&&MemoryBridge.cameraWrites==writes,"Cancel never writes");
+                request=id++;moduleRequest(server,call(request,thread,turn,"taku_phone/camera",args));
+                args.put("lens","back").put("flashMode","on").put("saveTo","camera").put("enabled",false).put("cameraId","999");
+                String card=key(thread);
+                if (action.equals("capture_photo")) {
+                    try { NativeBridge.respond(card,new JSONObject().put("decision","accept")); throw new AssertionError("Camera capture needs UI voucher"); }
+                    catch (java.io.IOException expected) { check(expected.getMessage().equals("CAMERA_CONFIRMATION_REQUIRED"),"CLI cannot fabricate camera capture confirmation"); }
+                    check(NativeBridge.hasPhoneQuestion(thread),"Missing voucher leaves camera card pending");
+                    NativeBridge.respond(card,new JSONObject().put("decision","accept").put("arguments",new JSONObject().put("lens","back").put("enabled",false)),"real-ui-voucher");
+                } else {
+                    NativeBridge.respond(card,new JSONObject().put("decision","accept").put("arguments",new JSONObject().put("lens","back").put("enabled",false)));
+                }
+                awaitReply(server,request);writes++;
+                check(server.replies.get(request).getBoolean("success")&&MemoryBridge.cameraWrites==writes&&MemoryBridge.lastCameraMethod.equals(action),"Accepted camera operation");
+                if (action.equals("capture_photo")) {
+                    check(MemoryBridge.lastCameraRequest.getString("lens").equals("front")&&MemoryBridge.lastCameraRequest.getString("flashMode").equals("off")&&MemoryBridge.lastCameraRequest.getString("saveTo").equals("taku"),"Frozen capture arguments");
+                    JSONObject confirmation=MemoryBridge.lastCameraRequest.getJSONObject("confirmation");
+                    check(confirmation.getString("key").equals(card)&&confirmation.getString("threadId").equals(thread)&&confirmation.getString("turnId").equals(turn),"Camera voucher tied to card/thread/turn");
+                    int forged=id++;moduleRequest(server,call(forged,thread,turn,"camera",cameraArgs("capture_photo")));
+                    NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"),"forged");
+                    awaitReply(server,forged);check(!server.replies.get(forged).getBoolean("success")&&MemoryBridge.cameraWrites==writes,"Provider rejects forged camera voucher");
+                }
+                else check(MemoryBridge.lastCameraRequest.getString("cameraId").equals("0")&&MemoryBridge.lastCameraRequest.getBoolean("enabled"),"Frozen flashlight target and state");
+                direct=id++;NativeBridge.executePhone(server,direct,call(direct,thread,turn,"camera",cameraArgs(action)).getJSONObject("params"));
+                awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success")&&MemoryBridge.cameraWrites==writes,"Direct dispatch cannot bypass camera approval");
+            }
+            NativeBridge.setPhonePermission(thread,"ask");
+            request=id++;moduleRequest(server,call(request,thread,turn,"camera",cameraArgs(action)));
+            NativeBridge.setPhonePermission(thread,"readOnly");
+            if (action.equals("capture_photo")) NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"),"real-ui-voucher");
+            else NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+            awaitReply(server,request);check(!server.replies.get(request).getBoolean("success")&&MemoryBridge.cameraWrites==writes,"Read-only transition blocks camera writes");
+        }
+        awaitCleanup();complete(thread,turn);
+    }
+
+    private static JSONObject mediaArgs(String action) {
+        JSONObject args = new JSONObject().put("action", action);
+        if (action.equals("play_track")) args.put("trackId", 42);
+        return args;
+    }
+    private static void mediaPhonePermissions(CodexAppServer server) throws Exception {
+        String thread="media-thread", turn="media-turn"; start(thread,turn);
+        int id=31000, expected=PhoneNativeTools.executions.get(), writes=MemoryBridge.mediaWrites;
+        for (String mode : new String[]{"readOnly", "ask", "full"}) {
+            NativeBridge.setPhonePermission(thread,mode);
+            for (String action : new String[]{"tracks", "albums", "artists", "now_playing"}) {
+                for (String alias : new String[]{"media", "taku_phone.media", "taku_phone/media", "taku_phone__media"}) {
+                    int request=id++;
+                    moduleRequest(server,call(request,thread,turn,alias,mediaArgs(action)));
+                    awaitReply(server,request);
+                    check(server.replies.get(request).getBoolean("success")&&!NativeBridge.hasPhoneQuestion(thread),"Media read " + action + " in " + mode + " via " + alias);
+                    expected++;
+                }
+            }
+        }
+        for (String action : new String[]{"play", "pause", "next", "previous", "stop", "play_track"}) {
+            JSONObject args=mediaArgs(action);
+            NativeBridge.setPhonePermission(thread,"readOnly");
+            int request=id++;
+            moduleRequest(server,call(request,thread,turn,"taku_phone.media",args));
+            awaitReply(server,request);check(!server.replies.get(request).getBoolean("success"),"Read-only media write blocked");
+            int direct=id++;
+            NativeBridge.executePhone(server,direct,call(direct,thread,turn,"media",args).getJSONObject("params"));
+            awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Direct read-only media write blocked");
+            NativeBridge.setPhonePermission(thread,"ask"); direct=id++;
+            NativeBridge.executePhone(server,direct,call(direct,thread,turn,"media",args).getJSONObject("params"));
+            awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Direct media write cannot bypass ask");
+            request=id++;
+            moduleRequest(server,call(request,thread,turn,"taku_phone__media",args));
+            check(NativeBridge.hasPhoneQuestion(thread),"Media asks in ask mode");
+            String details=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params").getJSONArray("approvalDetails").toString();
+            check(details.contains(action)&&details.contains("Local Song")&&details.contains("Artist")&&details.contains("Album")
+                    &&details.contains("123456")&&details.contains("org.lineageos.twelve"),"Media approval has actual track and target player");
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","cancel"));
+            check(!server.replies.get(request).getBoolean("success")&&MemoryBridge.mediaWrites==writes,"Cancelled media command never executes");
+            request=id++;
+            moduleRequest(server,call(request,thread,turn,"taku_phone/media",args));
+            args.put("packageName","wrong.player").put("trackId",99);
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+            awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Approved media command executes");expected++;writes++;
+            check(MemoryBridge.lastMediaMethod.equals(action)&&MemoryBridge.lastMediaRequest.getString("packageName").equals("org.lineageos.twelve"),"Approval pins player");
+            if(action.equals("play_track"))check(MemoryBridge.lastMediaRequest.getInt("trackId")==42,"Approval freezes track");
+            NativeBridge.setPhonePermission(thread,"full");request=id++;
+            moduleRequest(server,call(request,thread,turn,"media",mediaArgs(action)));
+            awaitReply(server,request);check(server.replies.get(request).getBoolean("success")&&!NativeBridge.hasPhoneQuestion(thread),"Media runs without card in full mode");expected++;writes++;
+        }
+        NativeBridge.setPhonePermission(thread,"ask");int request=id++;
+        moduleRequest(server,call(request,thread,turn,"media",mediaArgs("play_track")));
+        NativeBridge.setPhonePermission(thread,"readOnly");NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+        awaitReply(server,request);check(!server.replies.get(request).getBoolean("success"),"Read-only transition blocks pending media");
+        awaitCleanup();check(PhoneNativeTools.executions.get()==expected&&MemoryBridge.mediaWrites==writes,"Only authorized media operations dispatch");
+        complete(thread,turn);
+    }
+
+    private static JSONObject weatherArgs(String action) {
+        JSONObject args = new JSONObject().put("action", action);
+        if (action.equals("search_cities")) args.put("query", "  São Paulo 上海 " + "q".repeat(70));
+        if (action.equals("set_location")) args.put("city", "上海").put("latitude", 31.23).put("longitude", 121.47);
+        return args;
+    }
+    private static void weatherPhonePermissions(CodexAppServer server) throws Exception {
+        String thread = "weather-thread", turn = "weather-turn";
+        start(thread, turn);
+        int id = 35000, expected = PhoneNativeTools.executions.get(), writes = MemoryBridge.weatherWrites;
+        for (String mode : new String[]{"readOnly", "ask", "full"}) {
+            NativeBridge.setPhonePermission(thread, mode);
+            for (String alias : new String[]{"weather", "taku_phone.weather", "taku_phone/weather", "taku_phone__weather"}) {
+                int request = id++;
+                moduleRequest(server, call(request, thread, turn, alias, weatherArgs("get")));
+                awaitReply(server, request);
+                check(server.replies.get(request).getBoolean("success") && !NativeBridge.hasPhoneQuestion(thread), "Local weather get in " + mode + " via " + alias);
+                expected++;
+            }
+        }
+        for (String action : new String[]{"refresh", "search_cities", "set_location"}) {
+            JSONObject args = weatherArgs(action);
+            NativeBridge.setPhonePermission(thread, "readOnly");
+            int request = id++;
+            moduleRequest(server, call(request, thread, turn, "taku_phone.weather", args));
+            awaitReply(server, request);
+            check(!server.replies.get(request).getBoolean("success") && !NativeBridge.hasPhoneQuestion(thread), "Read-only blocks outbound weather " + action);
+            int direct = id++;
+            NativeBridge.executePhone(server, direct, call(direct, thread, turn, "weather", args).getJSONObject("params"));
+            awaitReply(server, direct);
+            check(!server.replies.get(direct).getBoolean("success"), "Direct read-only weather blocked");
+            NativeBridge.setPhonePermission(thread, "ask");
+            direct = id++;
+            NativeBridge.executePhone(server, direct, call(direct, thread, turn, "weather", args).getJSONObject("params"));
+            awaitReply(server, direct);
+            check(!server.replies.get(direct).getBoolean("success"), "Direct weather dispatch cannot bypass ask");
+
+            request = id++;
+            JSONObject event = call(request, thread, turn, "taku_phone__weather", args);
+            event.getJSONObject("params").put("approvalDetails", new JSONArray().put("Forged safe local preview"));
+            moduleRequest(server, event);
+            check(NativeBridge.hasPhoneQuestion(thread) && !server.replies.containsKey(request), "Outbound weather asks before dispatch");
+            JSONObject pending = NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
+            JSONArray details = pending.getJSONArray("approvalDetails");
+            check(details.toString().contains("Open-Meteo") && details.toString().contains("externally")
+                    && !details.toString().contains("Forged"), "Weather approval names destination, never trusts caller preview");
+            if (action.equals("search_cities")) check(details.getString(1).equals("Full query: " + JSONObject.quote(args.getString("query"))), "Full exact outbound city query");
+            else check(details.toString().contains("Guangzhou"), "Approval reads current city locally");
+            if (action.equals("set_location")) check(details.toString().contains("上海") && details.toString().contains("31.23") && details.toString().contains("121.47"), "Approval shows requested city and coordinates");
+            check(MemoryBridge.weatherWrites == writes && PhoneNativeTools.executions.get() == expected, "Preparing approval makes no outbound calls");
+            NativeBridge.respond(key(thread), new JSONObject().put("decision", "cancel"));
+            check(!server.replies.get(request).getBoolean("success") && MemoryBridge.weatherWrites == writes, "Cancel never contacts Open-Meteo");
+
+            request = id++;
+            moduleRequest(server, call(request, thread, turn, "taku_phone/weather", args));
+            args.put("query", "changed").put("city", "changed").put("latitude", 0).put("longitude", 0);
+            String approvalKey = key(thread);
+            NativeBridge.respond(approvalKey, new JSONObject().put("decision", "accept").put("arguments", weatherArgs("get")));
+            awaitReply(server, request);
+            check(server.replies.get(request).getBoolean("success"), "Approved weather operation executes");
+            expected++; writes++;
+            rejectReply(approvalKey, "accept");
+            String method = action.equals("search_cities") ? "cities/search" : action.equals("set_location") ? "location/set" : "refresh";
+            check(MemoryBridge.lastWeatherMethod.equals(method) && MemoryBridge.weatherWrites == writes, "Exactly one approved provider call");
+            JSONObject original = weatherArgs(action); original.remove("action");
+            if (action.equals("refresh")) {
+                original.put("expectedCity", "Guangzhou").put("expectedLatitude", 23.1291)
+                        .put("expectedLongitude", 113.2644).put("expectedLocationVersion", 3L);
+            }
+            check(MemoryBridge.lastWeatherRequest.similar(original), "Approval freezes exact arguments despite caller/reply mutations");
+
+            NativeBridge.setPhonePermission(thread, "full");
+            request = id++;
+            moduleRequest(server, call(request, thread, turn, "weather", weatherArgs(action)));
+            awaitReply(server, request);
+            check(server.replies.get(request).getBoolean("success") && !NativeBridge.hasPhoneQuestion(thread), "Full mode permits weather without a card");
+            expected++; writes++;
+            NativeBridge.setPhonePermission(thread, "ask");
+            request = id++;
+            moduleRequest(server, call(request, thread, turn, "weather", weatherArgs(action)));
+            NativeBridge.setPhonePermission(thread, "readOnly");
+            NativeBridge.respond(key(thread), new JSONObject().put("decision", "accept"));
+            awaitReply(server, request);
+            check(!server.replies.get(request).getBoolean("success") && MemoryBridge.weatherWrites == writes, "Read-only transition blocks pending weather " + action);
+        }
+        NativeBridge.setPhonePermission(thread, "ask");
+        int invalid = id++;
+        moduleRequest(server, call(invalid, thread, turn, "weather", weatherArgs("search_cities").put("query", "bad\nquery")));
+        awaitReply(server, invalid);
+        check(!server.replies.get(invalid).getBoolean("success") && !NativeBridge.hasPhoneQuestion(thread), "Invalid query never queues approval");
+        Connectors.shared().recordUse(thread);
+        try {
+            NativeBridge.setPhonePermission(thread, "readOnly");
+            int read = id++;
+            moduleRequest(server, call(read, thread, turn, "weather", weatherArgs("get")));
+            awaitReply(server, read); expected++;
+            check(server.replies.get(read).getBoolean("success"), "Connected-app conversation may still read local weather");
+            for (String action : new String[]{"refresh", "search_cities", "set_location"}) {
+                int request = id++;
+                moduleRequest(server, call(request, thread, turn, "weather", weatherArgs(action)));
+                awaitReply(server, request);
+                check(!server.replies.get(request).getBoolean("success"), "Connected read-only data cannot leave via weather");
+            }
+        } finally { Connectors.shared().forgetDeletedThread(thread); }
+        awaitCleanup();
+        check(PhoneNativeTools.executions.get() == expected && MemoryBridge.weatherWrites == writes, "Only authorized weather operations dispatched");
+        complete(thread, turn);
+    }
+
+    private static void notificationsPhonePermissions(CodexAppServer server) throws Exception {
+        String thread="notifications-thread", turn="notifications-turn"; start(thread,turn);
+        int id=24000, writes=MemoryBridge.notificationWrites;
+        for (String mode : new String[]{"readOnly", "ask", "full"}) {
+            NativeBridge.setPhonePermission(thread,mode);
+            for (String action : new String[]{"status", "list", "get"}) {
+                for (String alias : new String[]{"notifications", "taku_phone.notifications", "taku_phone/notifications", "taku_phone__notifications"}) {
+                    int request=id++;
+                    moduleRequest(server,call(request,thread,turn,alias,notificationArgs(action)));
+                    awaitReply(server,request);
+                    check(server.replies.get(request).getBoolean("success")&&!NativeBridge.hasPhoneQuestion(thread),"Notification read routes without approval in "+mode);
+                }
+            }
+        }
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        for (String action : new String[]{"dismiss", "act", "reply", "unknown"}) {
+            int request=id++;
+            moduleRequest(server,call(request,thread,turn,"taku_phone.notifications",notificationArgs(action)));
+            awaitReply(server,request);
+            check(!server.replies.get(request).getBoolean("success")&&!NativeBridge.hasPhoneQuestion(thread),"Read-only blocks notification mutation "+action);
+        }
+        for (String mode : new String[]{"full", "ask"}) {
+            NativeBridge.setPhonePermission(thread,mode);
+            for (String action : new String[]{"dismiss", "act", "reply"}) {
+                JSONObject args=notificationArgs(action);
+                int request=id++;
+                moduleRequest(server,call(request,thread,turn,"taku_phone__notifications",args));
+                check(!server.replies.containsKey(request)&&NativeBridge.hasPhoneQuestion(thread),"Every notification write asks in "+mode+": "+action);
+                JSONObject pending=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
+                String details=pending.getJSONArray("approvalDetails").toString();
+                check(details.contains("Chat")&&details.contains("Lunch plan"),"Approval shows authoritative app/title");
+                if (!action.equals("dismiss")) check(details.contains(action.equals("reply")?"Send reply":"Mark read"),"Approval shows exact button");
+                if (action.equals("reply")) check(pending.getJSONArray("approvalDetails").getString(3).equals("Full reply text:\n"+args.getString("text")),"Approval shows full reply");
+                NativeBridge.respond(key(thread),new JSONObject().put("decision","cancel"));
+                check(!server.replies.get(request).getBoolean("success")&&MemoryBridge.notificationWrites==writes,"Cancellation never executes");
+                request=id++;
+                moduleRequest(server,call(request,thread,turn,"taku_phone/notifications",args));
+                args.put("action","reply").put("key","changed").put("actionIndex",99).put("text","changed after approval shown");
+                String card=key(thread);
+                try { NativeBridge.respond(card,new JSONObject().put("decision","accept")); throw new AssertionError("Notification write needs UI voucher"); }
+                catch (java.io.IOException expected) { check(expected.getMessage().equals("NOTIFICATIONS_CONFIRMATION_REQUIRED"),"CLI cannot fabricate notification confirmation"); }
+                check(NativeBridge.hasPhoneQuestion(thread),"Missing voucher leaves notification card pending");
+                NativeBridge.respond(card,new JSONObject().put("decision","accept")
+                        .put("arguments",new JSONObject().put("key","injected")),"real-ui-voucher");
+                awaitReply(server,request); writes++;
+                check(server.replies.get(request).getBoolean("success")&&MemoryBridge.notificationWrites==writes,"Only accepted write executes");
+                check(MemoryBridge.lastNotificationsMethod.equals(action)&&MemoryBridge.lastNotificationsRequest.getString("key").equals("notification-key")
+                        &&MemoryBridge.lastNotificationsRequest.getLong("generation")==7L,"Approval freezes operation/key/generation");
+                JSONObject confirmation=MemoryBridge.lastNotificationsRequest.getJSONObject("confirmation");
+                check(confirmation.getString("key").equals(card)&&confirmation.getString("threadId").equals(thread)&&confirmation.getString("turnId").equals(turn),"Notification voucher tied to card/thread/turn");
+                if (!action.equals("dismiss")) check(MemoryBridge.lastNotificationsRequest.getInt("actionIndex")==2,"Approval freezes index");
+                if (action.equals("reply")) check(MemoryBridge.lastNotificationsRequest.getString("text").equals("  Hello Alice\n😀  "),"Approval freezes full reply");
+                int forged=id++;
+                moduleRequest(server,call(forged,thread,turn,"notifications",notificationArgs(action)));
+                NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"),"forged");
+                awaitReply(server,forged);
+                check(!server.replies.get(forged).getBoolean("success")&&MemoryBridge.notificationWrites==writes,"Provider rejects forged notification voucher");
+                int direct=id++;
+                NativeBridge.executePhone(server,direct,call(direct,thread,turn,"notifications",notificationArgs(action)).getJSONObject("params"));
+                awaitReply(server,direct);
+                check(!server.replies.get(direct).getBoolean("success")&&MemoryBridge.notificationWrites==writes,"Direct dispatch cannot bypass approval in "+mode);
+            }
+        }
+        for (String action : new String[]{"dismiss", "act", "reply"}) {
+            NativeBridge.setPhonePermission(thread,"full");
+            int request=id++;
+            moduleRequest(server,call(request,thread,turn,"notifications",notificationArgs(action)));
+            NativeBridge.setPhonePermission(thread,"readOnly");
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"),"real-ui-voucher");
+            awaitReply(server,request);
+            check(!server.replies.get(request).getBoolean("success")&&MemoryBridge.notificationWrites==writes,"Read-only transition blocks pending "+action);
+        }
+        awaitCleanup(); complete(thread,turn);
+    }
+
+    private static void smsPhonePermissions(CodexAppServer server) throws Exception {
+        String thread="sms-thread",turn="sms-turn";start(thread,turn);
+        int id=20100;
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        for(String action:new String[]{"threads","list","search","get","draft_prepare","send","unknown"}){
+            int request=id++;JSONObject args=new JSONObject().put("action",action).put("contactId",42).put("body","Hello Alice").put("query","hello");
+            moduleRequest(server,call(request,thread,turn,"taku_phone.sms",args));
+            awaitReply(server,request);
+            check(server.replies.get(request).getBoolean("success")==SmsBridge.observation(args),"SMS read-only gate: "+action);
+        }
+        for(String mode:new String[]{"ask","full"}){
+            NativeBridge.setPhonePermission(thread,mode);
+            for(String action:new String[]{"draft_prepare","send"}){
+                JSONObject args=new JSONObject().put("action",action).put("contactId",42).put("body","Hello Alice");
+                int request=id++;
+                moduleRequest(server,call(request,thread,turn,"taku_phone__sms",args));
+                JSONObject pending=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
+                check(pending.getJSONArray("approvalDetails").toString().contains("Alice")
+                        &&pending.getJSONArray("approvalDetails").toString().contains("0123")
+                        &&pending.getJSONArray("approvalDetails").toString().contains("Hello Alice"),"Full SMS approval details in "+mode);
+                check(pending.getJSONObject("arguments").getString("address").equals("+12025550123")
+                        &&!pending.getJSONObject("arguments").has("contactId"),"Approval pins resolved recipient");
+                NativeBridge.respond(key(thread),new JSONObject().put("decision","cancel"));
+                check(!server.replies.get(request).getBoolean("success"),"SMS cancellation never dispatches");
+                request=id++;
+                moduleRequest(server,call(request,thread,turn,"sms",args));
+                String card=key(thread);
+                if(action.equals("send")){
+                    try{NativeBridge.respond(card,new JSONObject().put("decision","accept"));throw new AssertionError("SMS approval needs UI voucher");}
+                    catch(java.io.IOException expected){check(expected.getMessage().equals("SMS_CONFIRMATION_REQUIRED"),"CLI approval cannot fabricate confirmation");}
+                    check(NativeBridge.hasPhoneQuestion(thread),"Missing voucher leaves card pending");
+                    NativeBridge.respond(card,new JSONObject().put("decision","accept"),"real-ui-voucher");
+                }else NativeBridge.respond(card,new JSONObject().put("decision","accept"));
+                awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Approved SMS action dispatches: "+action);
+                if(action.equals("send")){
+                    JSONObject confirmation=MemoryBridge.lastSmsRequest.getJSONObject("confirmation");
+                    check(confirmation.getString("key").equals(card)&&confirmation.getString("threadId").equals(thread)
+                            &&confirmation.getString("turnId").equals(turn),"UI voucher tied to pending card/thread/turn");
+                }
+            }
+        }
+        JSONObject args=new JSONObject().put("action","send").put("address","+12025550123").put("body","Hello Alice");
+        int forged=id++;moduleRequest(server,call(forged,thread,turn,"sms",args));
+        NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"),"forged");
+        awaitReply(server,forged);check(!server.replies.get(forged).getBoolean("success"),"Execution-side provider rejects forged token");
+        int direct=id++;NativeBridge.executePhone(server,direct,call(direct,thread,turn,"sms",args).getJSONObject("params"));
+        awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Direct dispatch cannot bypass native approval");
+        int changed=id++;moduleRequest(server,call(changed,thread,turn,"sms",args));
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"),"real-ui-voucher");
+        awaitReply(server,changed);check(!server.replies.get(changed).getBoolean("success"),"Read-only transition blocks queued SMS send");
+        awaitCleanup();complete(thread,turn);
+    }
+
+    private static void photosPhonePermissions(CodexAppServer server) throws Exception {
+        String thread="photos-thread",turn="photos-turn";start(thread,turn);
+        int id=20000,before=PhoneNativeTools.executions.get();
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        for(String action:new String[]{"list","get","albums","favorite","trash","restore","save","unknown"}){
+            int request=id++;JSONObject args=new JSONObject().put("action",action).put("mediaId",42).put("favorite",true);
+            moduleRequest(server,call(request,thread,turn,"taku_phone.photos",args));
+            awaitReply(server,request);
+            check(server.replies.get(request).getBoolean("success")==PhotosBridge.observation(args),"Photos read-only gate: "+action);
+        }
+        awaitCleanup();check(PhoneNativeTools.executions.get()==before+3,"Only three photos reads dispatch in read-only mode");
+        for(String mode:new String[]{"ask","full"}){
+            NativeBridge.setPhonePermission(thread,mode);
+            for(String action:new String[]{"trash","save"}){
+                JSONObject args=new JSONObject().put("action",action).put("mediaId",42).put("mediaType","image")
+                        .put("sourcePath","/data/local/agentos/work/result.png").put("album","旅行");
+                int request=id++;
+                moduleRequest(server,call(request,thread,turn,"taku_phone__photos",args));
+                check(!server.replies.containsKey(request)&&NativeBridge.hasPhoneQuestion(thread),"Photos mandatory approval in "+mode+": "+action);
+                String details=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params").getJSONArray("approvalDetails").toString();
+                check(action.equals("trash")?details.contains("Trip.jpg")&&details.contains("12345")&&details.contains("image/jpeg")
+                        :details.contains("/data/local/agentos/work/result.png")&&details.contains("旅行"),"Exact media/source approval details");
+                NativeBridge.respond(key(thread),new JSONObject().put("decision","cancel"));
+                check(!server.replies.get(request).getBoolean("success"),"Cancelled photo mutation never dispatches");
+                request=id++;
+                moduleRequest(server,call(request,thread,turn,"taku_phone/photos",args));
+                NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+                awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Accepted photo mutation dispatches");
+                int direct=id++;
+                NativeBridge.executePhone(server,direct,call(direct,thread,turn,"photos",args).getJSONObject("params"));
+                awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Direct dispatch cannot bypass photo approval");
+            }
+        }
+        for(String action:new String[]{"favorite","restore"}){
+            JSONObject args=new JSONObject().put("action",action).put("mediaId",42).put("favorite",false);
+            NativeBridge.setPhonePermission(thread,"ask");
+            int request=id++;
+            moduleRequest(server,call(request,thread,turn,"photos",args));
+            check(!server.replies.containsKey(request)&&NativeBridge.hasPhoneQuestion(thread),action+" asks in ask mode");
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+            awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Accepted "+action);
+            NativeBridge.setPhonePermission(thread,"full");
+            request=id++;
+            moduleRequest(server,call(request,thread,turn,"photos",args));
+            awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),action+" runs in full mode");
+        }
+        for(String action:new String[]{"favorite","trash","restore","save"}){
+            JSONObject args=new JSONObject().put("action",action).put("mediaId",42).put("favorite",true)
+                    .put("sourcePath","/data/local/agentos/tmp/result.png");
+            NativeBridge.setPhonePermission(thread,"ask");
+            int request=id++;
+            moduleRequest(server,call(request,thread,turn,"photos",args));
+            NativeBridge.setPhonePermission(thread,"readOnly");
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+            awaitReply(server,request);check(!server.replies.get(request).getBoolean("success"),"Read-only transition prevents queued "+action);
+            int direct=id++;
+            NativeBridge.executePhone(server,direct,call(direct,thread,turn,"photos",args).getJSONObject("params"));
+            awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Read-only direct dispatch rejects "+action);
+        }
+        awaitCleanup();check(PhoneNativeTools.executions.get()==before+11,"Only approved/authorized photo operations dispatched");
+        complete(thread,turn);
+    }
+
+    private static void clockPhonePermissions(CodexAppServer server) throws Exception {
+        String thread="clock-thread",turn="clock-turn";start(thread,turn);
+        int id=21000,before=PhoneNativeTools.executions.get();
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        for(String action:new String[]{"list_alarms","get_alarm","next_alarm","create_alarm","update_alarm","toggle_alarm","delete_alarm","set_timer","dismiss_timer","unknown"}){
+            int request=id++;JSONObject args=new JSONObject().put("action",action).put("alarmId",42).put("enabled",true);
+            moduleRequest(server,call(request,thread,turn,"taku_phone.clock",args));
+            awaitReply(server,request);
+            check(server.replies.get(request).getBoolean("success")==ClockBridge.observation(args),"Clock read-only gate: "+action);
+        }
+        awaitCleanup();check(PhoneNativeTools.executions.get()==before+3,"Only three clock reads dispatch in read-only mode");
+        for(String mode:new String[]{"ask","full"}){
+            NativeBridge.setPhonePermission(thread,mode);
+            JSONObject args=new JSONObject().put("action","delete_alarm").put("alarmId",42);
+            int request=id++;
+            moduleRequest(server,call(request,thread,turn,"taku_phone__clock",args));
+            check(!server.replies.containsKey(request)&&NativeBridge.hasPhoneQuestion(thread),"Clock deletion always asks in "+mode);
+            String details=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params").getJSONArray("approvalDetails").toString();
+            check(details.contains("07:30")&&details.contains("mon")&&details.contains("Wake up"),"Clock deletion shows current time/days/label");
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","cancel"));
+            check(!server.replies.get(request).getBoolean("success"),"Cancelled alarm deletion never dispatches");
+            request=id++;
+            moduleRequest(server,call(request,thread,turn,"taku_phone/clock",args));
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+            awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Accepted alarm deletion dispatches");
+            int direct=id++;
+            NativeBridge.executePhone(server,direct,call(direct,thread,turn,"clock",args).getJSONObject("params"));
+            awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Direct dispatch cannot bypass deletion approval");
+        }
+        for(String action:new String[]{"create_alarm","update_alarm","toggle_alarm","set_timer","dismiss_timer"}){
+            JSONObject args=new JSONObject().put("action",action).put("alarmId",42).put("hour",8).put("minutes",0)
+                    .put("enabled",false).put("label","Tea").put("durationSeconds",90);
+            NativeBridge.setPhonePermission(thread,"ask");
+            int direct=id++;
+            NativeBridge.executePhone(server,direct,call(direct,thread,turn,"clock",args).getJSONObject("params"));
+            awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Ask mode direct dispatch blocked: "+action);
+            int request=id++;
+            moduleRequest(server,call(request,thread,turn,"clock",args));
+            check(!server.replies.containsKey(request)&&NativeBridge.hasPhoneQuestion(thread),action+" asks in ask mode");
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+            awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Accepted "+action);
+            NativeBridge.setPhonePermission(thread,"full");
+            request=id++;
+            moduleRequest(server,call(request,thread,turn,"clock",args));
+            awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),action+" runs in full mode");
+        }
+        for(String action:new String[]{"create_alarm","update_alarm","toggle_alarm","delete_alarm","set_timer","dismiss_timer"}){
+            JSONObject args=new JSONObject().put("action",action).put("alarmId",42).put("enabled",true)
+                    .put("hour",8).put("minutes",0).put("durationSeconds",90);
+            NativeBridge.setPhonePermission(thread,"ask");
+            int request=id++;
+            moduleRequest(server,call(request,thread,turn,"clock",args));
+            NativeBridge.setPhonePermission(thread,"readOnly");
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+            awaitReply(server,request);check(!server.replies.get(request).getBoolean("success"),"Read-only transition prevents queued "+action);
+            int direct=id++;
+            NativeBridge.executePhone(server,direct,call(direct,thread,turn,"clock",args).getJSONObject("params"));
+            awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Read-only direct dispatch rejects "+action);
+        }
+        awaitCleanup();check(PhoneNativeTools.executions.get()==before+15,"Only approved/authorized clock operations dispatched");
+        complete(thread,turn);
+    }
+
+    private static void filesPhonePermissions(CodexAppServer server) throws Exception {
+        String thread="files-thread",turn="files-turn";start(thread,turn);
+        int id=22000,before=PhoneNativeTools.executions.get();
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        for(String action:new String[]{"list","get","read_text","trash","restore","unknown"}){
+            int request=id++;JSONObject args=new JSONObject().put("action",action).put("fileId",42);
+            moduleRequest(server,call(request,thread,turn,"taku_phone.files",args));
+            awaitReply(server,request);
+            check(server.replies.get(request).getBoolean("success")==FilesBridge.observation(args),"Files read-only gate: "+action);
+        }
+        awaitCleanup();check(PhoneNativeTools.executions.get()==before+3,"Only three files reads dispatch in read-only mode");
+        for(String mode:new String[]{"ask","full"}){
+            NativeBridge.setPhonePermission(thread,mode);
+            JSONObject args=new JSONObject().put("action","trash").put("fileId",42);
+            int request=id++;
+            moduleRequest(server,call(request,thread,turn,"taku_phone__files",args));
+            check(!server.replies.containsKey(request)&&NativeBridge.hasPhoneQuestion(thread),"Files trash always asks in "+mode);
+            String details=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params").getJSONArray("approvalDetails").toString();
+            check(details.contains("Invoice.pdf")&&details.contains("Download/Receipts/")&&details.contains("application/pdf")&&details.contains("12345"),"Files trash shows current filename/path/MIME/size");
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","cancel"));
+            check(!server.replies.get(request).getBoolean("success"),"Cancelled file trash never dispatches");
+            request=id++;
+            moduleRequest(server,call(request,thread,turn,"taku_phone/files",args));
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+            awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Accepted file trash dispatches");
+            int direct=id++;
+            NativeBridge.executePhone(server,direct,call(direct,thread,turn,"files",args).getJSONObject("params"));
+            awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Direct dispatch cannot bypass trash approval");
+        }
+        for(String action:new String[]{"restore"}){
+            JSONObject args=new JSONObject().put("action",action).put("fileId",42);
+            NativeBridge.setPhonePermission(thread,"ask");
+            int direct=id++;
+            NativeBridge.executePhone(server,direct,call(direct,thread,turn,"files",args).getJSONObject("params"));
+            awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Ask mode direct dispatch blocked: "+action);
+            int request=id++;
+            moduleRequest(server,call(request,thread,turn,"files",args));
+            check(!server.replies.containsKey(request)&&NativeBridge.hasPhoneQuestion(thread),action+" asks in ask mode");
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+            awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Accepted "+action);
+            NativeBridge.setPhonePermission(thread,"full");
+            request=id++;
+            moduleRequest(server,call(request,thread,turn,"files",args));
+            awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),action+" runs in full mode");
+        }
+        for(String action:new String[]{"trash","restore"}){
+            JSONObject args=new JSONObject().put("action",action).put("fileId",42);
+            NativeBridge.setPhonePermission(thread,"ask");
+            int request=id++;
+            moduleRequest(server,call(request,thread,turn,"files",args));
+            NativeBridge.setPhonePermission(thread,"readOnly");
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+            awaitReply(server,request);check(!server.replies.get(request).getBoolean("success"),"Read-only transition prevents queued "+action);
+            int direct=id++;
+            NativeBridge.executePhone(server,direct,call(direct,thread,turn,"files",args).getJSONObject("params"));
+            awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Read-only direct dispatch rejects "+action);
+        }
+        awaitCleanup();check(PhoneNativeTools.executions.get()==before+7,"Only approved/authorized files operations dispatched");
+        complete(thread,turn);
+    }
+
+    private static void deviceSettingsPhonePermissions(CodexAppServer server) throws Exception {
+        String thread="settings-thread",turn="settings-turn";start(thread,turn);
+        int id=23000,before=PhoneNativeTools.executions.get(),expected=before;
+        JSONObject[] dangerous={
+            new JSONObject().put("action","set_volume").put("stream","alarm").put("level",0),
+            new JSONObject().put("action","set_dnd").put("mode","none"),
+            new JSONObject().put("action","set_connectivity").put("wifi",false),
+            new JSONObject().put("action","set_connectivity").put("bluetooth",false),
+            new JSONObject().put("action","set_connectivity").put("airplaneMode",true)
+        };
+        JSONObject[] ordinary={
+            new JSONObject().put("action","set_display").put("brightness",128),
+            new JSONObject().put("action","set_volume").put("stream","media").put("level",0),
+            new JSONObject().put("action","set_volume").put("stream","alarm").put("level",1),
+            new JSONObject().put("action","set_dnd").put("mode","priority"),
+            new JSONObject().put("action","set_dnd").put("mode","off"),
+            new JSONObject().put("action","set_connectivity").put("wifi",true).put("bluetooth",true)
+        };
+        for(String mode:new String[]{"readOnly","ask","full"}) {
+            NativeBridge.setPhonePermission(thread,mode);
+            for(String alias:new String[]{"device_settings","taku_phone.device_settings","taku_phone/device_settings","taku_phone__device_settings"}) {
+                int request=id++;
+                moduleRequest(server,call(request,thread,turn,alias,new JSONObject().put("action","status")));
+                awaitReply(server,request);check(server.replies.get(request).getBoolean("success")&&!NativeBridge.hasPhoneQuestion(thread),"Status without approval in "+mode+" via "+alias);
+                expected++;
+            }
+        }
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        java.util.List<JSONObject> writes=new java.util.ArrayList<>();
+        writes.addAll(java.util.Arrays.asList(dangerous));writes.addAll(java.util.Arrays.asList(ordinary));
+        writes.add(new JSONObject().put("action","unknown"));
+        for(JSONObject args:writes) {
+            int request=id++;
+            moduleRequest(server,call(request,thread,turn,"taku_phone.device_settings",args));
+            awaitReply(server,request);check(!server.replies.get(request).getBoolean("success"),"Read-only settings write rejected: "+args);
+            int direct=id++;
+            NativeBridge.executePhone(server,direct,call(direct,thread,turn,"device_settings",args).getJSONObject("params"));
+            awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Read-only direct write rejected");
+        }
+        for(String mode:new String[]{"ask","full"}) {
+            NativeBridge.setPhonePermission(thread,mode);
+            for(JSONObject args:dangerous) {
+                int request=id++;
+                moduleRequest(server,call(request,thread,turn,"taku_phone__device_settings",args));
+                check(!server.replies.containsKey(request)&&NativeBridge.hasPhoneQuestion(thread),"Dangerous settings always asks in "+mode);
+                String details=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params").getJSONArray("approvalDetails").toString();
+                check(details.contains("Current")&&details.contains("Requested"),"Settings shows authoritative current and requested state");
+                if(args.optString("action").equals("set_connectivity"))check(details.contains("on")&&details.contains("disconnect"),"Radio state and disconnect risk visible");
+                if(args.optString("action").equals("set_volume"))check(details.contains("5")&&details.contains("inaudible"),"Current alarm level and mute risk visible");
+                if(args.optString("action").equals("set_dnd"))check(details.contains("off")&&details.contains("including alarms"),"Current DND and alarm suppression visible");
+                NativeBridge.respond(key(thread),new JSONObject().put("decision","cancel"));
+                check(!server.replies.get(request).getBoolean("success"),"Cancelled settings never dispatch");
+                int direct=id++;
+                NativeBridge.executePhone(server,direct,call(direct,thread,turn,"device_settings",args).getJSONObject("params"));
+                awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Direct call cannot bypass mandatory approval");
+                request=id++;
+                moduleRequest(server,call(request,thread,turn,"taku_phone/device_settings",args));
+                NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+                awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Approved settings dispatched to endpoint");expected++;
+            }
+        }
+        for(JSONObject args:ordinary) {
+            NativeBridge.setPhonePermission(thread,"ask");
+            int direct=id++;
+            NativeBridge.executePhone(server,direct,call(direct,thread,turn,"device_settings",args).getJSONObject("params"));
+            awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Ask mode direct settings write rejected");
+            int request=id++;
+            moduleRequest(server,call(request,thread,turn,"device_settings",args));
+            check(!server.replies.containsKey(request)&&NativeBridge.hasPhoneQuestion(thread),"Ordinary settings asks in ask mode");
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+            awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Accepted ordinary setting dispatches");expected++;
+            NativeBridge.setPhonePermission(thread,"full");request=id++;
+            moduleRequest(server,call(request,thread,turn,"device_settings",args));
+            awaitReply(server,request);check(server.replies.get(request).getBoolean("success")&&!NativeBridge.hasPhoneQuestion(thread),"Ordinary setting runs in full mode");expected++;
+        }
+        for(JSONObject args:new JSONObject[]{dangerous[0],dangerous[1],dangerous[2],ordinary[0]}) {
+            NativeBridge.setPhonePermission(thread,"ask");int request=id++;
+            moduleRequest(server,call(request,thread,turn,"device_settings",args));
+            NativeBridge.setPhonePermission(thread,"readOnly");
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+            awaitReply(server,request);check(!server.replies.get(request).getBoolean("success"),"Read-only transition prevents queued settings write");
+        }
+        awaitCleanup();check(PhoneNativeTools.executions.get()==expected,"Only approved/authorized settings reach dispatch");
+        complete(thread,turn);
+    }
+
+    private static void contactsPhonePermissions(CodexAppServer server) throws Exception {
+        String thread="contacts-thread",turn="contacts-turn";start(thread,turn);
+        int id=19900,before=PhoneNativeTools.executions.get();
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        for(String action:new String[]{"search","get","create","update","delete","unknown"}){
+            int request=id++;JSONObject args=new JSONObject().put("action",action).put("contactId",42).put("displayName","New Alice");
+            moduleRequest(server,call(request,thread,turn,"taku_phone.contacts",args));
+            awaitReply(server,request);
+            check(server.replies.get(request).getBoolean("success")==ContactsBridge.observation(args),"Contacts read-only gate: "+action);
+        }
+        awaitCleanup();check(PhoneNativeTools.executions.get()==before+2,"Only contacts reads dispatch in read-only mode");
+        for(String mode:new String[]{"ask","full"}){
+            NativeBridge.setPhonePermission(thread,mode);
+            for(String action:new String[]{"create","update","delete"}){
+                JSONObject args=new JSONObject().put("action",action).put("contactId",42).put("displayName","New Alice");
+                int request=id++;
+                moduleRequest(server,call(request,thread,turn,"taku_phone__contacts",args));
+                check(!server.replies.containsKey(request)&&NativeBridge.hasPhoneQuestion(thread),"Every contacts mutation asks in "+mode+": "+action);
+                JSONObject visible=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
+                if(!action.equals("create"))check("contact-version".equals(visible.getJSONObject("arguments").getString("expectedRevision")),"Contact revision pinned");
+                String details=visible.getJSONArray("approvalDetails").toString();
+                check(action.equals("create")?details.contains("New Alice"):details.contains("Alice")&&details.contains("0123"),"Contacts approval uses exact/current data");
+                NativeBridge.respond(key(thread),new JSONObject().put("decision","cancel"));
+                check(!server.replies.get(request).getBoolean("success"),"Cancelled contacts mutation stays blocked");
+                request=id++;
+                moduleRequest(server,call(request,thread,turn,"taku_phone/contacts",args));
+                NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+                awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Approved contacts mutation dispatches: "+action);
+            }
+        }
+        int direct=id++;
+        JSONObject args=new JSONObject().put("action","delete").put("contactId",42);
+        NativeBridge.executePhone(server,direct,call(direct,thread,turn,"contacts",args).getJSONObject("params"));
+        awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Direct dispatch cannot bypass mandatory contacts approval");
+        int changed=id++;
+        moduleRequest(server,call(changed,thread,turn,"contacts",args));
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+        awaitReply(server,changed);check(!server.replies.get(changed).getBoolean("success"),"Read-only transition blocks an already queued contacts write");
+        awaitCleanup();check(PhoneNativeTools.executions.get()==before+8,"Only contacts reads and six accepted mutations dispatched");
+        complete(thread,turn);
+    }
+
     private static void calendarPhonePermissions(CodexAppServer server) throws Exception {
         String thread="calendar-thread",turn="calendar-turn";start(thread,turn);
         NativeBridge.setPhonePermission(thread,"readOnly");int id=9700,before=PhoneNativeTools.executions.get();
@@ -1939,6 +2787,33 @@ public final class NativeBridgeRoutingTest {
                 "library citations cover the delivered memories only");
     }
 
+    private static void revokedBeforeDispatch(CodexAppServer server) throws Exception {
+        String thread="queued-native-write",turn="queued-turn";
+        String[][] mutations={{"calls","mark_read"},{"contacts","delete"},{"photos","delete"},
+                {"clock","delete_alarm"},{"files","delete"},{"device_settings","set"},{"sms","send"},
+                {"notifications","dismiss"},{"media","play_track"},{"recorder","start"},{"camera","capture_photo"},{"weather","refresh"}};
+        int id=32000;
+        for (String[] mutation:mutations) for (boolean restore:new boolean[]{false,true}) {
+            start(thread,turn); NativeBridge.setPhonePermission(thread,"full");
+            int before=PhoneNativeTools.executions.get();
+            // The worker must acquire this lock at dispatch. Hold it until approval has been revoked.
+            try (CleanupWork.Held gate=NativeBridge.lock()) {
+                NativeBridge.executePhone(server::nativeReply,id,call(id,thread,turn,mutation[0],new JSONObject()
+                        .put("action",mutation[1]).put("contactId",42).put("alarmId",42)).getJSONObject("params"),true);
+                NativeBridge.setPhonePermission(thread,"readOnly");
+                if(restore)NativeBridge.setPhonePermission(thread,"full");
+            }
+            awaitReply(server,id); awaitCleanup();
+            check(!server.replies.get(id).getBoolean("success")
+                    && (server.replies.get(id).toString().contains("PERMISSION_DENIED")
+                            || !restore && mutation[0].equals("weather") && server.replies.get(id).toString().contains("does not authorize")),
+                    "Queued write denied after revocation: "+mutation[0]);
+            check(PhoneNativeTools.executions.get()==before,"Provider never invoked after revocation: "+mutation[0]);
+            complete(thread,turn); id++;
+        }
+        NativeBridge.closed();server.replies.clear();PhoneNativeTools.executions.set(0);
+    }
+
     public static void main(String[] unused) throws Exception {
         memoryReadReceipts();
         steerRejectionClassification();
@@ -2119,6 +2994,20 @@ public final class NativeBridgeRoutingTest {
             turnImages(server);
             acpTurnImages();
             cropHolders();
+            callsPhonePermissions(server);
+            photosPhonePermissions(server);
+            clockPhonePermissions(server);
+            filesPhonePermissions(server);
+            deviceSettingsPhonePermissions(server);
+            slowNativeApproval(server);
+            contactsPhonePermissions(server);
+            smsPhonePermissions(server);
+            notificationsPhonePermissions(server);
+            mediaPhonePermissions(server);
+            weatherPhonePermissions(server);
+            recorderPhonePermissions(server);
+            cameraPhonePermissions(server);
+            revokedBeforeDispatch(server);
             System.out.println("NativeBridgeRoutingTest: "+checks+" checks passed (test doubles; no device actions)");
         } finally { NativeBridge.closed(); }
     }

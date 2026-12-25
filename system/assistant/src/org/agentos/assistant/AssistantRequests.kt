@@ -26,7 +26,13 @@ internal object AssistantRequests {
          */
         val uiOnly: Boolean
             get() = (method == "phone/confirmAction" && brokerMarkers.any(params::has)) ||
-                    (method == "phone/askUser" && params.optBoolean("memoryChoice"))
+                    (method == "phone/askUser" && params.optBoolean("memoryChoice")) ||
+                    (method == "phone/action/requestApproval" && requiresPhoneVoucher())
+        private fun requiresPhoneVoucher(): Boolean = try {
+            UiConfirmationVouchers.phoneApprovalDecision(params) != null
+        } catch (_: IllegalArgumentException) {
+            true
+        }
         fun questions(): List<JSONObject> {
             val rows = params.getJSONArray("questions")
             if (rows.length() !in 1..32) throw IOException("REQUEST_UNAVAILABLE")
@@ -315,6 +321,8 @@ internal object AssistantRequests {
         }
         val decision = when {
             request.method == "phone/askUser" && request.uiOnly -> "memory:" + normalized.getInt("optionIndex")
+            request.method == "phone/action/requestApproval" && normalized.optString("decision") == "accept" ->
+                UiConfirmationVouchers.phoneApprovalDecision(request.params)
             normalized.optString("decision") == "confirm" -> "confirm"
             else -> null
         }

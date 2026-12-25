@@ -46,6 +46,7 @@ internal class BackgroundScreenTasks private constructor(context: Context) : Sur
         val method: String,
         val turnId: String,
         val presentation: BackgroundQuestion,
+        val smsDecision: String?,
     ) {
         var revision = 0L
         var answering = false
@@ -127,6 +128,9 @@ internal class BackgroundScreenTasks private constructor(context: Context) : Sur
                 if (question.method == "phone/confirmAction" && response.optString("decision") == "confirm") {
                     TakuAccountTokenServer.ensureStarted(context)
                     msg.put("uiVoucher", UiConfirmationVouchers.issue(question.key, question.job.thread, question.turnId, "confirm"))
+                }
+                if (question.method == "phone/action/requestApproval" && response.optString("decision") == "accept" && question.smsDecision != null) {
+                    msg.put("uiVoucher", UiConfirmationVouchers.issue(question.key, question.job.thread, question.turnId, question.smsDecision))
                 }
                 NativeClient.async(msg, object : NativeClient.Callback {
                     override fun ready(value: JSONObject) {
@@ -279,7 +283,7 @@ internal class BackgroundScreenTasks private constructor(context: Context) : Sur
                     if (!questions.containsKey(key)) {
                         val locales = context.resources.configuration.locales
                         val locale = if (locales.isEmpty) Locale.getDefault() else locales[0]
-                        val question = Question(job, key, method, params.optString("turnId"), BackgroundQuestion.fromPending(method, params, locale))
+                        val question = Question(job, key, method, params.optString("turnId"), BackgroundQuestion.fromPending(method, params, locale), UiConfirmationVouchers.phoneApprovalDecision(params))
                         questions[key] = question
                         job.hidden = false
                         progress(job)

@@ -1,4 +1,21 @@
 <resources>
+ <string name="personal_recent">最近允许使用的记忆</string>
+ <string name="capture_recent">最近的自动记录</string>
+ <string name="excerpt_access">勾选后，Taku 可在相关回答中把这段摘录提供给所选模型。原笔记仍可通过收藏工具查找。</string>
+ <string name="note_remember">记住摘录</string>
+ <string name="excerpt_from">摘自「%1$s」</string>
+ <string name="excerpt_help">保留你想记住的一段连续原文，最多 500 个字符。原笔记修改或删除后，这条摘录会自动移除。</string>
+ <string name="excerpt_invalid">请保留标题或正文中的一段连续原文。</string>
+ <string name="excerpt_length">请将摘录缩短到 500 个字符以内。</string>
+ <string name="excerpt_source">笔记摘录</string>
+ <string name="agent_excerpt">由 Taku 摘自笔记</string>
+ <string name="excerpt_open">查看原笔记</string>
+ <string name="excerpt_edit">修改后会作为一条独立记忆保存，之后不再随原笔记移除。</string>
+ <string name="personal_totals">%1$d 条可用于回答  ·  %2$d 条仅本机</string>
+ <string name="personal_all">全部</string>
+ <string name="personal_shared">可用于回答</string>
+ <string name="personal_private">仅本机</string>
+ <string name="personal_none">此分类下没有记忆</string>
  <string name="note_changed">笔记已更新，请复制需要保留的修改后重新打开。</string>
  <string name="more_explicit">更多保存的记忆</string>
  <string name="service_unavailable">服务暂时不可用</string>
@@ -437,4 +454,5 @@
  <string name="transfer_pending">正在将收藏迁移至记忆…</string>
  <string name="transfer_failed">迁移中断，原收藏仍保留在设备上。若缺少原图，请先修复再重试。</string>
  <string name="transfer_retry">重试迁移</string>
+ <string name="notes_unavailable">收藏暂不可用，恢复后将重新核对笔记摘录。</string>
 </resources>

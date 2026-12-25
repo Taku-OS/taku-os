@@ -38,16 +38,18 @@ public final class ConversationQuestionCardsService extends Service implements S
         final String threadId;
         final String turnId;
         final BackgroundQuestion question;
+        final String smsDecision;
         long revision;
         boolean shown, hidden, answering;
 
-        Card(String key, String method, String threadId, String turnId, BackgroundQuestion question) {
+        Card(String key, String method, String threadId, String turnId, BackgroundQuestion question, String smsDecision) {
             this.key = key;
             this.id = "ask-" + key;
             this.method = method;
             this.threadId = threadId;
             this.turnId = turnId;
             this.question = question;
+            this.smsDecision = smsDecision;
         }
 
         boolean canShow() { return !shown && !hidden && !answering; }
@@ -125,7 +127,7 @@ public final class ConversationQuestionCardsService extends Service implements S
                 if (!cards.containsKey(id)) {
                     String method = request.getString("method");
                     cards.put(id, new Card(key, method, params.optString("threadId"), params.optString("turnId"),
-                            BackgroundQuestion.fromPending(method, params, locale)));
+                            BackgroundQuestion.fromPending(method, params, locale), UiConfirmationVouchers.phoneApprovalDecision(params)));
                 }
                 live.add(id);
             } catch (Exception invalid) { /* A malformed question cannot be presented or answered. */ }
@@ -184,6 +186,9 @@ public final class ConversationQuestionCardsService extends Service implements S
             if ("phone/confirmAction".equals(card.method) && "confirm".equals(response.optString("decision"))) {
                 TakuAccountTokenServer.ensureStarted(this);
                 voucher = UiConfirmationVouchers.issue(card.key, card.threadId, card.turnId, "confirm");
+            }
+            if ("phone/action/requestApproval".equals(card.method) && "accept".equals(response.optString("decision")) && card.smsDecision != null) {
+                voucher = UiConfirmationVouchers.issue(card.key, card.threadId, card.turnId, card.smsDecision);
             }
             NativeClient.respond(card.key, response, voucher, new NativeClient.Callback() {
                 @Override public void ready(JSONObject value) { answerFinished(card); }

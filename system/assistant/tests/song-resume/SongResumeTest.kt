@@ -52,7 +52,14 @@ fun main(args: Array<String>) {
     // A new start and an engine-side RESOURCE_BUSY retain their original failure semantics.
     val start = bridge.command(JSONObject(scope.toString()).put("operation", "start"))
     check(start.getString("status") == "failed" && start.getString("error") == "RESOURCE_BUSY")
+    check(runCatching { bridge.reserveVoiceMemo() }.exceptionOrNull()?.message == "RESOURCE_BUSY")
     SongMicCaptureService.active = false
+    bridge.reserveVoiceMemo()
+    check(bridge.microphoneBusy())
+    check(runCatching { bridge.command(resume) }.exceptionOrNull()?.message == "RESOURCE_BUSY")
+    check(saved.readText() == original && AudioCaptureService.acquisitions == 0)
+    bridge.releaseVoiceMemo()
+    check(!bridge.microphoneBusy())
     Messenger.busy = true
     val failed = bridge.command(pausedMeeting())
     check(failed.getString("status") == "failed" && failed.getString("error") == "RESOURCE_BUSY")
@@ -63,5 +70,6 @@ fun main(args: Array<String>) {
     check(running.getString("status") == "running" && bridge.microphoneBusy())
     check(running.getString("resourceId") == resume.getString("sessionId"))
     check(running.getString("text") == "saved transcript" && running.getLong("elapsedMs") == 1234L)
+    check(runCatching { bridge.reserveVoiceMemo() }.exceptionOrNull()?.message == "RESOURCE_BUSY")
     println("Meeting resume after song microphone contention passed.")
 }

@@ -7,6 +7,9 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import org.agentos.lab.SensitiveActionConfirmation;
+import org.agentos.lab.SmsConfirmation;
+import org.json.JSONObject;
 
 /**
  * In-memory, one-time confirmation vouchers minted exclusively inside {@code org.agentos.assistant}
@@ -45,6 +48,98 @@ public final class UiConfirmationVouchers {
     }
 
     private UiConfirmationVouchers() {}
+
+    private static boolean matchesTool(String tool, String name) {
+        return tool.equals(name) || tool.endsWith("." + name) || tool.endsWith("/" + name) || tool.endsWith("__" + name);
+    }
+
+    /** Called only by trusted UI action handlers using the broker's frozen pending-card arguments. */
+    public static String smsDecision(JSONObject params) {
+        if (params == null) return null;
+        String tool = params.optString("tool");
+        if (!matchesTool(tool, "sms")) return null;
+        JSONObject args = params.optJSONObject("arguments");
+        if (args == null || !"send".equals(args.optString("action"))) return null;
+        if (!(args.opt("address") instanceof String address) || !(args.opt("body") instanceof String body)
+                || args.has("contactId") || args.has("threadId")) throw new IllegalArgumentException("SMS_CONFIRMATION_REQUIRED");
+        return SmsConfirmation.decision(address, body);
+    }
+
+    /** Exact decision bound to frozen arguments for every provider-enforced UI confirmation voucher. */
+    public static String phoneApprovalDecision(JSONObject params) {
+        if (params == null) return null;
+        String sms = smsDecision(params);
+        if (sms != null) return sms;
+        String tool = params.optString("tool");
+        JSONObject args = params.optJSONObject("arguments");
+        if (args == null) return null;
+        String action = args.optString("action");
+        if (matchesTool(tool, "recorder") && "start".equals(action)) {
+            if (!(args.opt("title") instanceof String title)) throw new IllegalArgumentException("RECORDER_CONFIRMATION_REQUIRED");
+            Object duration = args.opt("maxDurationSeconds");
+            if (!(duration instanceof Integer || duration instanceof Long)) throw new IllegalArgumentException("RECORDER_CONFIRMATION_REQUIRED");
+            long seconds = ((Number) duration).longValue();
+            if (seconds < 1 || seconds > 3600) throw new IllegalArgumentException("RECORDER_CONFIRMATION_REQUIRED");
+            return SensitiveActionConfirmation.recorderStartDecision(title, (int) seconds);
+        }
+        if (matchesTool(tool, "camera") && "capture_photo".equals(action)) {
+            if (!(args.opt("lens") instanceof String lens) || !(args.opt("flashMode") instanceof String flashMode)
+                    || !(args.opt("saveTo") instanceof String saveTo)) {
+                throw new IllegalArgumentException("CAMERA_CONFIRMATION_REQUIRED");
+            }
+            return SensitiveActionConfirmation.cameraCaptureDecision(lens, flashMode, saveTo);
+        }
+        if (matchesTool(tool, "notifications")) {
+            if ("dismiss".equals(action)) {
+                return SensitiveActionConfirmation.notificationDismissDecision(
+                        notificationHandle(args), notificationGeneration(args));
+            }
+            if ("act".equals(action)) {
+                return SensitiveActionConfirmation.notificationActDecision(
+                        notificationHandle(args), notificationGeneration(args),
+                        notificationActionIndex(args), notificationActionTitle(args));
+            }
+            if ("reply".equals(action)) {
+                if (!(args.opt("text") instanceof String text)) throw new IllegalArgumentException("NOTIFICATIONS_CONFIRMATION_REQUIRED");
+                return SensitiveActionConfirmation.notificationReplyDecision(
+                        notificationHandle(args), notificationGeneration(args),
+                        notificationActionIndex(args), notificationActionTitle(args), text);
+            }
+        }
+        return null;
+    }
+
+    private static String notificationHandle(JSONObject args) {
+        if (!(args.opt("key") instanceof String key) || key.isBlank()) {
+            throw new IllegalArgumentException("NOTIFICATIONS_CONFIRMATION_REQUIRED");
+        }
+        return key;
+    }
+
+    private static long notificationGeneration(JSONObject args) {
+        Object value = args.opt("generation");
+        if (!(value instanceof Integer || value instanceof Long) || ((Number) value).longValue() <= 0) {
+            throw new IllegalArgumentException("NOTIFICATIONS_CONFIRMATION_REQUIRED");
+        }
+        return ((Number) value).longValue();
+    }
+
+    private static int notificationActionIndex(JSONObject args) {
+        Object value = args.opt("actionIndex");
+        if (!(value instanceof Integer || value instanceof Long)) {
+            throw new IllegalArgumentException("NOTIFICATIONS_CONFIRMATION_REQUIRED");
+        }
+        long index = ((Number) value).longValue();
+        if (index < 0 || index > Integer.MAX_VALUE) throw new IllegalArgumentException("NOTIFICATIONS_CONFIRMATION_REQUIRED");
+        return (int) index;
+    }
+
+    private static String notificationActionTitle(JSONObject args) {
+        if (!(args.opt("actionTitle") instanceof String title)) {
+            throw new IllegalArgumentException("NOTIFICATIONS_CONFIRMATION_REQUIRED");
+        }
+        return title;
+    }
 
     public static synchronized String issue(String key, String threadId, String turnId, String decision) {
         if (key == null || key.isBlank() || decision == null || decision.isBlank()) {

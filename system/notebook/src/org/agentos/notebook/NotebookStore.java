@@ -504,7 +504,17 @@ public final class NotebookStore {
         }
     }
 
+    // Both providers share the same application process and catalog lock. A cold
+    // Memory process always reconciles persisted links before its first read.
+    private static volatile long catalogGeneration;
+    public static long generation() { return catalogGeneration; }
+
+    public java.util.Map<String,Integer> noteRevisions(List<String> ids) throws IOException {
+        return withCatalog(catalog -> catalog.noteRevisions(ids));
+    }
+
     private void notifyEntryChanges(List<String> ids, boolean listCountsChanged) {
+        catalogGeneration++;
         List<Uri> changed = new ArrayList<>();
         for (String id : ids) changed.add(ENTRIES_URI.buildUpon().appendPath(id).build());
         if (listCountsChanged) changed.add(LISTS_URI);
@@ -626,6 +636,22 @@ public final class NotebookStore {
     List<Entry> pendingAnalysisEntries(int limit) throws IOException {
         requirePage(limit, 0);
         return withCatalog(catalog -> catalog.pendingAnalysisEntries(limit));
+    }
+
+    @FunctionalInterface
+    public interface ExcerptWriter<T> {
+        T save(Entry current) throws Exception;
+    }
+
+    // Callers acquire the owning MemoryStore first. Notebook writers never acquire
+    // MemoryStore. Keep this monitor through the linked-memory transaction.
+    public <T> T withCurrentNote(String id, int revision, ExcerptWriter<T> writer) throws Exception {
+        synchronized (STORE_LOCK) {
+            Entry current = get(id);
+            if (current == null || current.revision != revision) throw new IllegalArgumentException("NOTE_CHANGED");
+            if (!"knowledge".equals(current.kind)) throw new IllegalArgumentException("NOT_A_TEXT_NOTE");
+            return writer.save(current);
+        }
     }
 
     public Entry get(String id) throws IOException {

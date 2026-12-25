@@ -3,6 +3,7 @@ package org.agentos.memory;
 import android.content.ContentValues;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import org.agentos.notebook.NotebookStore;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -20,7 +21,22 @@ final class ExplicitMemory {
     static final int MAX_TEXT = 500;
     private static final String TABLE = "explicit_memory";
     private static final String COLUMNS = "id,revision,body,allowed,source,created,modified";
+    private static final String SELECT = "SELECT " + COLUMNS + ScheduleMemory.TIME_COLUMNS
+            + ",note_id,note_revision FROM " + ScheduleMemory.WITH_TIME
+            + " LEFT JOIN note_evidence ON explicit_id=id";
     private final MemoryStore store;
+    private long lastCatalog = -1;
+    private boolean notesAvailable = true;
+
+    boolean notesAvailable() { return notesAvailable; }
+
+    // Keep both the grant and its link during an outage. The same exclusion is
+    // used for direct reads, lexical results, counts and vector candidates.
+    String verified(String id) {
+        return notesAvailable ? "" : " AND " + id + " NOT IN (SELECT explicit_id FROM note_evidence)";
+    }
+
+    record Note(String id, int revision) {}
 
     ExplicitMemory(MemoryStore store) { this.store = store; }
 
@@ -30,9 +46,48 @@ final class ExplicitMemory {
                 + "revision INTEGER NOT NULL, body TEXT, allowed INTEGER NOT NULL, "
                 + "source TEXT NOT NULL, created INTEGER NOT NULL, modified INTEGER NOT NULL)");
         ScheduleMemory.open(db);
+        db.execSQL("CREATE TABLE IF NOT EXISTS note_evidence(explicit_id TEXT PRIMARY KEY,"
+                + "note_id TEXT NOT NULL,note_revision INTEGER NOT NULL)");
+        db.execSQL("CREATE TRIGGER IF NOT EXISTS clear_note_evidence AFTER UPDATE OF body ON explicit_memory"
+                + " BEGIN DELETE FROM note_evidence WHERE explicit_id=OLD.id; END");
         db.execSQL("CREATE INDEX IF NOT EXISTS explicit_by_turn ON explicit_memory(turn_key)");
         db.execSQL("CREATE TABLE IF NOT EXISTS explicit_captures(utterance TEXT PRIMARY KEY,turn_key TEXT NOT NULL)");
         db.execSQL("CREATE INDEX IF NOT EXISTS explicit_reply ON explicit_captures(turn_key)");
+    }
+
+    // A link authorizes a specific excerpt of a particular revision. Never
+    // silently replace it with the new contents or grant access to the whole note.
+    void reconcileNotes() {
+        long generation = NotebookStore.generation();
+        if (notesAvailable && generation == lastCatalog) return;
+        var links = new java.util.HashMap<String,Note>();
+        SQLiteDatabase db = store.getWritableDatabase();
+        try (Cursor rows = db.rawQuery("SELECT explicit_id,note_id,note_revision FROM note_evidence",null)) {
+            while (rows.moveToNext()) links.put(rows.getString(0),new Note(rows.getString(1),rows.getInt(2)));
+        }
+        if (!links.isEmpty()) {
+            try {
+                var current = new NotebookStore(store.context).noteRevisions(
+                        links.values().stream().map(Note::id).distinct().toList());
+                links.values().removeIf(note -> current.getOrDefault(note.id,0)==note.revision);
+            } catch (java.io.IOException error) {
+                notesAvailable = false;
+                return; // Leave the generation unconsumed for the next read.
+            }
+        }
+        if (!links.isEmpty()) {
+            db.beginTransaction();
+            try {
+                for (String id : links.keySet())
+                    db.execSQL("UPDATE explicit_memory SET body=NULL,allowed=0,modified=?,revision=revision+1 WHERE id=?",
+                            new Object[]{store.now(),id});
+                store.markRevoked();
+                db.setTransactionSuccessful();
+            } finally { db.endTransaction(); }
+            store.changed();
+        }
+        notesAvailable = true;
+        lastCatalog = generation;
     }
 
     // Keep only the operation and turn identities after forgetting. An old retry or a
@@ -56,7 +111,7 @@ final class ExplicitMemory {
     }
 
     boolean shared() {
-        return exists("allowed=?", "1");
+        return exists("allowed=?" + verified("id"), "1");
     }
 
     private String checked(String raw) {
@@ -149,16 +204,26 @@ final class ExplicitMemory {
         }
     }
 
+    JSONObject excerpt(String operation,String text,boolean allow,Note note,boolean agent) throws Exception {
+        if(operation.isBlank() || operation.length()>128)throw new IllegalArgumentException("INVALID_OPERATION_ID");
+        return save((agent?"agent:":"manual:")+operation,null,null,checked(text),allow,null,note);
+    }
+
     private JSONObject save(String operation, ChatTurn turn, String utterance, String text, boolean allow, ScheduleMemory.Slot slot) throws Exception {
+        return save(operation,turn,utterance,text,allow,slot,null);
+    }
+
+    private JSONObject save(String operation, ChatTurn turn, String utterance, String text, boolean allow,
+                            ScheduleMemory.Slot slot,Note note) throws Exception {
         SQLiteDatabase db = store.getWritableDatabase();
         JSONObject receipt;
         db.beginTransaction();
         try {
-            try (Cursor c = db.rawQuery("SELECT " + COLUMNS + ScheduleMemory.TIME_COLUMNS + " FROM " + ScheduleMemory.WITH_TIME + " WHERE operation=?",
+            try (Cursor c = db.rawQuery(SELECT + " WHERE operation=?",
                     new String[]{operation})) {
                 if (c.moveToFirst()) {
                     if (c.isNull(2)) throw new IllegalStateException("MEMORY_FORGOTTEN");
-                    if (!text.equals(c.getString(2)) || allow != (c.getInt(3) == 1)
+                    if (!java.util.Objects.equals(note,link(c)) || !text.equals(c.getString(2)) || allow != (c.getInt(3) == 1)
                             || !java.util.Objects.equals(slot, ScheduleMemory.slot(c,7)))
                         throw new IllegalStateException("MEMORY_ALREADY_CHANGED");
                     receipt = item(c, false).put("created", false);
@@ -176,13 +241,18 @@ final class ExplicitMemory {
             values.put("operation", operation);
             values.put("turn_key", turn == null ? null : turn.key());
             values.put("body", text);
-            values.put("source", turn != null ? "taku-chat" : operation.startsWith("agent:") ? "agent" : "manual");
+            boolean agent=operation.startsWith("agent:");
+            String source=turn!=null?"taku-chat":agent?"agent":"manual";
+            if(note!=null)source=agent?"agent-note":"note";
+            values.put("source",source);
             values.put("created", at);
             values.put("modified", at);
             values.put("revision", 1);
             values.put("allowed", allow);
             db.insertOrThrow(TABLE, null, values);
             if (slot != null) ScheduleMemory.attach(db,id,slot);
+            if (note != null) db.execSQL("INSERT INTO note_evidence VALUES(?,?,?)",
+                    new Object[]{id,note.id,note.revision});
             receipt = get(id, true, false).put("created", true);
             db.setTransactionSuccessful();
         } finally {
@@ -194,6 +264,8 @@ final class ExplicitMemory {
         return receipt;
     }
 
+    private static Note link(Cursor c) { return c.isNull(10)?null:new Note(c.getString(10),c.getInt(11)); }
+
     private JSONObject item(Cursor c, boolean includeText) throws Exception {
         JSONObject o = new JSONObject().put("id", c.getString(0)).put("revision", c.getInt(1))
                 .put("kind", "explicit").put("allowUse", c.getInt(3) == 1)
@@ -201,13 +273,16 @@ final class ExplicitMemory {
                 .put("updatedAt", c.getLong(6)).put("seenAt", MemoryStore.localTime(c.getLong(5)));
         ScheduleMemory.Slot slot=ScheduleMemory.slot(c,7);
         if (slot!=null) o.put("schedule",slot.json(store.now()));
-        if (includeText) o.put("body", c.getString(2)).put("speaker", "agent".equals(c.getString(4))?"assistant":"user");
+        Note note=link(c);
+        if(note!=null)o.put("noteId",note.id).put("noteRevision",note.revision);
+        if (includeText) o.put("body", c.getString(2)).put("speaker",
+                note!=null?"reference":"agent".equals(c.getString(4))?"assistant":"user");
         return o;
     }
 
     JSONObject get(String id, boolean local, boolean includeText) throws Exception {
-        try (Cursor c = store.getReadableDatabase().rawQuery("SELECT " + COLUMNS + ScheduleMemory.TIME_COLUMNS + " FROM " + ScheduleMemory.WITH_TIME
-                + " WHERE id=? AND body IS NOT NULL" + (local ? "" : " AND allowed=1"), new String[]{id})) {
+        try (Cursor c = store.getReadableDatabase().rawQuery(SELECT
+                + " WHERE id=? AND body IS NOT NULL" + verified("id") + (local ? "" : " AND allowed=1"), new String[]{id})) {
             if (!c.moveToFirst()) throw new IllegalArgumentException(store.context.getString(R.string.error_memory_not_found));
             return item(c, includeText);
         }
@@ -218,10 +293,26 @@ final class ExplicitMemory {
     }
 
     JSONArray list(boolean local, String query, Recall.Scope scope, int limit, int offset, boolean current) throws Exception {
+        return list(local,query,scope,limit,offset,current,null);
+    }
+
+    record Totals(int shared,int privateCount) {}
+
+    Totals totals() {
+        try(Cursor row=store.getReadableDatabase().rawQuery(
+                "SELECT count(*),coalesce(sum(allowed),0) FROM explicit_memory WHERE body IS NOT NULL" + verified("id"),null)){
+            row.moveToFirst();
+            return new Totals(row.getInt(1),row.getInt(0)-row.getInt(1));
+        }
+    }
+
+    JSONArray list(boolean local,String query,Recall.Scope scope,int limit,int offset,boolean current,Boolean allowed) throws Exception {
         if (query.length() > 500) throw new IllegalArgumentException(store.context.getString(R.string.error_query_too_long));
         List<String> args = new ArrayList<>(List.of(Long.toString(scope.from), Long.toString(scope.to)));
         StringBuilder where = new StringBuilder("body IS NOT NULL AND created BETWEEN ? AND ?");
+        where.append(verified("id"));
         if (!local) where.append(" AND allowed=1");
+        else if (allowed!=null) where.append(allowed?" AND allowed=1":" AND allowed=0");
         if (current) {
             where.append(ScheduleMemory.CURRENT);
             args.add(Long.toString(store.now()));
@@ -233,7 +324,7 @@ final class ExplicitMemory {
         args.add(Integer.toString(limit));
         args.add(Integer.toString(offset));
         JSONArray result = new JSONArray();
-        try (Cursor c = store.getReadableDatabase().rawQuery("SELECT " + COLUMNS + ScheduleMemory.TIME_COLUMNS + " FROM " + ScheduleMemory.WITH_TIME
+        try (Cursor c = store.getReadableDatabase().rawQuery(SELECT
                 + " WHERE " + where + " ORDER BY modified DESC,explicit_memory.rowid DESC LIMIT ? OFFSET ?",
                 args.toArray(new String[0]))) {
             while (c.moveToNext()) result.put(item(c, true));
@@ -248,16 +339,24 @@ final class ExplicitMemory {
     // Broker-confirmed edits and card corrections both replace the slot in the text-edit transaction.
     JSONObject manage(JSONObject p, boolean local, ScheduleMemory.Slot correction) throws Exception {
         String id = p.getString("id");
-        JSONObject current = get(id, local, false);
+        String action = p.getString("action");
+        JSONObject current = get(id, local, action.equals("edit"));
         int revision = p.getInt("revision");
         if (current.getInt("revision") != revision)
             throw new IllegalStateException(store.context.getString(R.string.error_memory_changed));
         ContentValues fields = new ContentValues();
-        String action = p.getString("action");
         switch (action) {
             case "edit" -> {
-                fields.put("body", checked(p.getString("text")));
+                String text = checked(p.getString("text"));
+                // SQLite fires UPDATE OF body even for identical values. Its triggers
+                // detach the source note and remove the confirmed schedule.
+                if (text.equals(current.getString("body")) && (correction == null ||
+                        current.has("schedule") && correction.equals(ScheduleMemory.Slot.parse(current.getJSONObject("schedule"))))) {
+                    return get(id, local, false);
+                }
+                fields.put("body", text);
                 if ("agent".equals(p.optString("editor"))) fields.put("source","agent");
+                else if(current.has("noteId") || "agent".equals(current.optString("source")))fields.put("source","manual");
             }
             case "use" -> {
                 boolean allow = p.getBoolean("allowUse");
