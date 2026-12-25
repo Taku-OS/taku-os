@@ -27,96 +27,18 @@
         }
       },
       "ui": {
-        "catalog": "taku-feed-1",
-        "spec": {
-          "root": "card",
-          "elements": {
-            "card": {
-              "type": "Column",
-              "props": {
-                "gap": 12
-              },
-              "children": [
-                "header",
-                "row"
-              ]
-            },
-            "header": {
-              "type": "AppHeader",
-              "props": {
-                "title": "Weather",
-                "trailingIcon": "locate",
-                "trailing": "Halifax"
-              },
-              "children": []
-            },
-            "row": {
-              "type": "Row",
-              "props": {
-                "gap": 12
-              },
-              "children": [
-                "icon",
-                "value",
-                "spacer",
-                "detail"
-              ]
-            },
-            "icon": {
-              "type": "Icon",
-              "props": {
-                "name": "sun",
-                "size": 32,
-                "label": "Sunny"
-              },
-              "children": []
-            },
-            "value": {
-              "type": "Value",
-              "props": {
-                "text": "23°",
-                "size": "xl"
-              },
-              "children": []
-            },
-            "spacer": {
-              "type": "Spacer",
-              "props": {
-                "flex": 1
-              },
-              "children": []
-            },
-            "detail": {
-              "type": "Column",
-              "props": {
-                "align": "end"
-              },
-              "children": [
-                "cond",
-                "range"
-              ]
-            },
-            "cond": {
-              "type": "Text",
-              "props": {
-                "text": "Sunny",
-                "variant": "body-md",
-                "tone": "secondary"
-              },
-              "children": []
-            },
-            "range": {
-              "type": "Text",
-              "props": {
-                "text": "H 25° · L 17°",
-                "variant": "body-sm",
-                "tone": "tertiary"
-              },
-              "children": []
-            }
+        "catalog": "taku-nsh-1",
+        "project": {
+          "presentationRef": "feed:weather-now",
+          "projectId": "taku.sample.weather-now",
+          "projectRevision": 1,
+          "artifactKey": "taku-sample-weather-now-v1",
+          "params": {
+            "summary": "Sunny and 23° in Halifax right now; high 25°, low 17°.",
+            "app": "Weather",
+            "state": {}
           }
-        },
-        "state": {}
+        }
       },
       "glance": {
         "kind": "weather",
@@ -162,80 +84,18 @@
         }
       },
       "ui": {
-        "catalog": "taku-feed-1",
-        "spec": {
-          "root": "card",
-          "elements": {
-            "card": {
-              "type": "Row",
-              "props": {
-                "gap": 12
-              },
-              "children": [
-                "cover",
-                "text",
-                "play"
-              ]
-            },
-            "cover": {
-              "type": "Image",
-              "props": {
-                "src": "asset:feed/music/cover-brat-overlay.webp",
-                "alt": "brat album cover",
-                "width": 40,
-                "height": 40,
-                "radius": 8
-              },
-              "children": []
-            },
-            "text": {
-              "type": "Column",
-              "props": {
-                "flex": 1
-              },
-              "children": [
-                "title",
-                "artist"
-              ]
-            },
-            "title": {
-              "type": "Text",
-              "props": {
-                "text": "365",
-                "variant": "body-lg-medium",
-                "lines": 1
-              },
-              "children": []
-            },
-            "artist": {
-              "type": "Text",
-              "props": {
-                "text": "Charli xx",
-                "variant": "body-sm",
-                "tone": "secondary",
-                "lines": 1
-              },
-              "children": []
-            },
-            "play": {
-              "type": "IconButton",
-              "props": {
-                "icon": "play",
-                "label": "Play"
-              },
-              "children": [],
-              "on": {
-                "press": {
-                  "action": "dispatch",
-                  "params": {
-                    "actionId": "playPause"
-                  }
-                }
-              }
-            }
+        "catalog": "taku-nsh-1",
+        "project": {
+          "presentationRef": "feed:music-now-playing",
+          "projectId": "taku.sample.music-now-playing",
+          "projectRevision": 1,
+          "artifactKey": "taku-sample-music-now-playing-v1",
+          "params": {
+            "summary": "“365” by Charli xcx (from brat) is paused.",
+            "app": "Now playing",
+            "state": {}
           }
-        },
-        "state": {}
+        }
       }
     },
     {
@@ -265,68 +125,18 @@
         }
       },
       "ui": {
-        "catalog": "taku-feed-1",
-        "spec": {
-          "root": "card",
-          "elements": {
-            "card": {
-              "type": "Row",
-              "props": {
-                "gap": 12
-              },
-              "children": [
-                "icon",
-                "label",
-                "value",
-                "spacer",
-                "window"
-              ]
-            },
-            "icon": {
-              "type": "Icon",
-              "props": {
-                "name": "moon",
-                "size": 32,
-                "label": "Sleep"
-              },
-              "children": []
-            },
-            "label": {
-              "type": "Text",
-              "props": {
-                "text": "Sleep",
-                "variant": "body-xl",
-                "tone": "secondary"
-              },
-              "children": []
-            },
-            "value": {
-              "type": "Value",
-              "props": {
-                "text": "8h21m",
-                "size": "xl"
-              },
-              "children": []
-            },
-            "spacer": {
-              "type": "Spacer",
-              "props": {
-                "flex": 1
-              },
-              "children": []
-            },
-            "window": {
-              "type": "Text",
-              "props": {
-                "text": "11:48 PM – 8:09 AM",
-                "variant": "body-sm",
-                "tone": "tertiary"
-              },
-              "children": []
-            }
+        "catalog": "taku-nsh-1",
+        "project": {
+          "presentationRef": "feed:sleep-last-night",
+          "projectId": "taku.sample.sleep-last-night",
+          "projectRevision": 1,
+          "artifactKey": "taku-sample-sleep-last-night-v1",
+          "params": {
+            "summary": "You slept 8h21m last night (11:48 PM – 8:09 AM).",
+            "app": "Sleep",
+            "state": {}
           }
-        },
-        "state": {}
+        }
       },
       "glance": {
         "kind": "sleep",
@@ -455,68 +265,18 @@
         }
       },
       "ui": {
-        "catalog": "taku-feed-1",
-        "spec": {
-          "root": "card",
-          "elements": {
-            "card": {
-              "type": "Column",
-              "props": {
-                "gap": 12
-              },
-              "children": [
-                "header",
-                "row",
-                "bar"
-              ]
-            },
-            "header": {
-              "type": "AppHeader",
-              "props": {
-                "title": "My Car",
-                "trailing": "Parked"
-              },
-              "children": []
-            },
-            "row": {
-              "type": "Row",
-              "props": {
-                "gap": 8,
-                "align": "end"
-              },
-              "children": [
-                "value",
-                "caption"
-              ]
-            },
-            "value": {
-              "type": "Value",
-              "props": {
-                "text": "82%",
-                "size": "2xl"
-              },
-              "children": []
-            },
-            "caption": {
-              "type": "Text",
-              "props": {
-                "text": "Battery",
-                "variant": "body-sm",
-                "tone": "secondary"
-              },
-              "children": []
-            },
-            "bar": {
-              "type": "ProgressBar",
-              "props": {
-                "value": 0.82,
-                "tone": "green"
-              },
-              "children": []
-            }
+        "catalog": "taku-nsh-1",
+        "project": {
+          "presentationRef": "feed:car-my-car",
+          "projectId": "taku.sample.car-my-car",
+          "projectRevision": 1,
+          "artifactKey": "taku-sample-car-my-car-v1",
+          "params": {
+            "summary": "Your car is parked and charged to 82%.",
+            "app": "My Car",
+            "state": {}
           }
-        },
-        "state": {}
+        }
       }
     },
     {
@@ -598,342 +358,20 @@
         }
       },
       "ui": {
-        "catalog": "taku-feed-1",
-        "spec": {
-          "root": "card",
-          "elements": {
-            "card": {
-              "type": "Column",
-              "props": {
-                "gap": 12
-              },
-              "children": [
-                "pager",
-                "buttons0",
-                "buttons1",
-                "buttons2",
-                "dots"
-              ]
-            },
-            "pager": {
-              "type": "Pager",
-              "props": {
-                "index": {
-                  "$bindState": "/ui/page"
-                }
-              },
-              "children": [
-                "page0",
-                "page1",
-                "page2"
-              ]
-            },
-            "page0": {
-              "type": "Column",
-              "props": {
-                "gap": 12
-              },
-              "children": [
-                "header0",
-                "inset0"
-              ]
-            },
-            "header0": {
-              "type": "AppHeader",
-              "props": {
-                "icon": "asset:feed/slack/logo.svg",
-                "title": "Slack",
-                "trailing": "Message 1/3"
-              },
-              "children": []
-            },
-            "inset0": {
-              "type": "Inset",
-              "props": {
-                "tag": {
-                  "label": "@You",
-                  "tone": "quiet"
-                }
-              },
-              "children": [
-                "quote0"
-              ]
-            },
-            "quote0": {
-              "type": "MessageQuote",
-              "props": {
-                "avatar": "asset:feed/slack/avatar-jack.webp",
-                "author": "Jack",
-                "time": "11:11 AM",
-                "channel": "#UIUX",
-                "text": "@Dekid The final mockups are ready.\nCan you review it today?"
-              },
-              "children": []
-            },
-            "buttons0": {
-              "type": "Row",
-              "props": {
-                "gap": 8
-              },
-              "children": [
-                "task0",
-                "reply0"
-              ],
-              "visible": {
-                "$state": "/ui/page",
-                "eq": 0
+        "catalog": "taku-nsh-1",
+        "project": {
+          "presentationRef": "feed:slack-uiux",
+          "projectId": "taku.sample.slack-uiux",
+          "projectRevision": 1,
+          "artifactKey": "taku-sample-slack-uiux-v1",
+          "params": {
+            "summary": "Jack asked in #UIUX whether you can review the final mockups today; 2 more relevant Slack messages.",
+            "app": "Slack",
+            "state": {
+              "ui": {
+                "page": 0
               }
-            },
-            "task0": {
-              "type": "Button",
-              "props": {
-                "label": "Add to tasks",
-                "variant": "secondary",
-                "flex": 1
-              },
-              "children": [],
-              "on": {
-                "press": {
-                  "action": "dispatch",
-                  "params": {
-                    "actionId": "addTask0",
-                    "select": [
-                      "/ui/page"
-                    ]
-                  }
-                }
-              }
-            },
-            "reply0": {
-              "type": "Button",
-              "props": {
-                "label": "Reply",
-                "variant": "primary",
-                "icon": "sparkle",
-                "flex": 1
-              },
-              "children": [],
-              "on": {
-                "press": {
-                  "action": "dispatch",
-                  "params": {
-                    "actionId": "reply0",
-                    "select": [
-                      "/ui/page"
-                    ]
-                  }
-                }
-              }
-            },
-            "page1": {
-              "type": "Column",
-              "props": {
-                "gap": 12
-              },
-              "children": [
-                "header1",
-                "inset1"
-              ]
-            },
-            "header1": {
-              "type": "AppHeader",
-              "props": {
-                "icon": "asset:feed/slack/logo.svg",
-                "title": "Slack",
-                "trailing": "Message 2/3"
-              },
-              "children": []
-            },
-            "inset1": {
-              "type": "Inset",
-              "props": {
-                "tag": {
-                  "label": "Relevant",
-                  "tone": "ai"
-                }
-              },
-              "children": [
-                "quote1"
-              ]
-            },
-            "quote1": {
-              "type": "MessageQuote",
-              "props": {
-                "avatar": "asset:feed/slack/avatar-mary.webp",
-                "author": "Mary",
-                "time": "10:42 AM",
-                "channel": "#Product",
-                "text": "The Feed scope is still open for today’s review. We need to decide whether the travel flow is part of this prototype."
-              },
-              "children": []
-            },
-            "buttons1": {
-              "type": "Row",
-              "props": {
-                "gap": 8
-              },
-              "children": [
-                "task1",
-                "reply1"
-              ],
-              "visible": {
-                "$state": "/ui/page",
-                "eq": 1
-              }
-            },
-            "task1": {
-              "type": "Button",
-              "props": {
-                "label": "Add to tasks",
-                "variant": "secondary",
-                "flex": 1
-              },
-              "children": [],
-              "on": {
-                "press": {
-                  "action": "dispatch",
-                  "params": {
-                    "actionId": "addTask1",
-                    "select": [
-                      "/ui/page"
-                    ]
-                  }
-                }
-              }
-            },
-            "reply1": {
-              "type": "Button",
-              "props": {
-                "label": "Reply",
-                "variant": "primary",
-                "icon": "sparkle",
-                "flex": 1
-              },
-              "children": [],
-              "on": {
-                "press": {
-                  "action": "dispatch",
-                  "params": {
-                    "actionId": "reply1",
-                    "select": [
-                      "/ui/page"
-                    ]
-                  }
-                }
-              }
-            },
-            "page2": {
-              "type": "Column",
-              "props": {
-                "gap": 12
-              },
-              "children": [
-                "header2",
-                "inset2"
-              ]
-            },
-            "header2": {
-              "type": "AppHeader",
-              "props": {
-                "icon": "asset:feed/slack/logo.svg",
-                "title": "Slack",
-                "trailing": "Message 3/3"
-              },
-              "children": []
-            },
-            "inset2": {
-              "type": "Inset",
-              "props": {
-                "tag": {
-                  "label": "Relevant",
-                  "tone": "ai"
-                }
-              },
-              "children": [
-                "quote2"
-              ]
-            },
-            "quote2": {
-              "type": "MessageQuote",
-              "props": {
-                "avatar": "asset:feed/slack/avatar-jack.webp",
-                "author": "Jack",
-                "time": "9:58 AM",
-                "channel": "#UIUX",
-                "text": "Design crit moved to 3 PM in the Harbour room. I’ll share the Figma link in the thread."
-              },
-              "children": []
-            },
-            "buttons2": {
-              "type": "Row",
-              "props": {
-                "gap": 8
-              },
-              "children": [
-                "task2",
-                "reply2"
-              ],
-              "visible": {
-                "$state": "/ui/page",
-                "eq": 2
-              }
-            },
-            "task2": {
-              "type": "Button",
-              "props": {
-                "label": "Add to tasks",
-                "variant": "secondary",
-                "flex": 1
-              },
-              "children": [],
-              "on": {
-                "press": {
-                  "action": "dispatch",
-                  "params": {
-                    "actionId": "addTask2",
-                    "select": [
-                      "/ui/page"
-                    ]
-                  }
-                }
-              }
-            },
-            "reply2": {
-              "type": "Button",
-              "props": {
-                "label": "Reply",
-                "variant": "primary",
-                "icon": "sparkle",
-                "flex": 1
-              },
-              "children": [],
-              "on": {
-                "press": {
-                  "action": "dispatch",
-                  "params": {
-                    "actionId": "reply2",
-                    "select": [
-                      "/ui/page"
-                    ]
-                  }
-                }
-              }
-            },
-            "dots": {
-              "type": "Dots",
-              "props": {
-                "count": 3,
-                "index": {
-                  "$state": "/ui/page"
-                }
-              },
-              "children": []
             }
-          }
-        },
-        "state": {
-          "ui": {
-            "page": 0
           }
         }
       }
@@ -971,29 +409,18 @@
         }
       },
       "ui": {
-        "catalog": "taku-feed-1",
-        "spec": {
-          "root": "slide",
-          "elements": {
-            "slide": {
-              "type": "SlideToAct",
-              "props": {
-                "label": "Slide to lock my house",
-                "icon": "unlock"
-              },
-              "children": [],
-              "on": {
-                "complete": {
-                  "action": "dispatch",
-                  "params": {
-                    "actionId": "lock"
-                  }
-                }
-              }
-            }
+        "catalog": "taku-nsh-1",
+        "project": {
+          "presentationRef": "feed:home-lock",
+          "projectId": "taku.sample.home-lock",
+          "projectRevision": 1,
+          "artifactKey": "taku-sample-home-lock-v1",
+          "params": {
+            "summary": "Everyone has left home; slide to ask Taku to lock the house.",
+            "app": "Home",
+            "state": {}
           }
-        },
-        "state": {}
+        }
       }
     },
     {
@@ -1031,93 +458,20 @@
         }
       },
       "ui": {
-        "catalog": "taku-feed-1",
-        "spec": {
-          "root": "card",
-          "elements": {
-            "card": {
-              "type": "Column",
-              "props": {
-                "gap": 8,
-                "flex": 1
-              },
-              "children": [
-                "list",
-                "progress"
-              ]
-            },
-            "list": {
-              "type": "Column",
-              "props": {
-                "gap": 12,
-                "flex": 1
-              },
-              "children": [
-                "header",
-                "items"
-              ]
-            },
-            "header": {
-              "type": "AppHeader",
-              "props": {
-                "icon": "asset:feed/icons/list.svg",
-                "title": "Today",
-                "count": "6"
-              },
-              "children": []
-            },
-            "items": {
-              "type": "Checklist",
-              "props": {
-                "items": [
-                  {
-                    "id": "food",
-                    "label": "Order food"
-                  },
-                  {
-                    "id": "meeting",
-                    "label": "Prep the meeting"
-                  },
-                  {
-                    "id": "review",
-                    "label": "UI Review"
-                  },
-                  {
-                    "id": "dishes",
-                    "label": "Clean the dishes"
-                  }
-                ],
-                "checked": {
-                  "$bindState": "/ui/done"
-                },
-                "fade": true
-              },
-              "children": [],
-              "on": {
-                "change": {
-                  "action": "dispatch",
-                  "params": {
-                    "actionId": "completeTasks",
-                    "select": [
-                      "/ui/done"
-                    ]
-                  }
-                }
+        "catalog": "taku-nsh-1",
+        "project": {
+          "presentationRef": "feed:todo-today",
+          "projectId": "taku.sample.todo-today",
+          "projectRevision": 1,
+          "artifactKey": "taku-sample-todo-today-v1",
+          "params": {
+            "summary": "6 tasks today, 2 done: order food, prep the meeting, UI review, clean the dishes are open.",
+            "app": "Today",
+            "state": {
+              "ui": {
+                "done": []
               }
-            },
-            "progress": {
-              "type": "ProgressBar",
-              "props": {
-                "value": 0.3333333333333333,
-                "tone": "green"
-              },
-              "children": []
             }
-          }
-        },
-        "state": {
-          "ui": {
-            "done": []
           }
         }
       }
@@ -1158,97 +512,18 @@
         }
       },
       "ui": {
-        "catalog": "taku-feed-1",
-        "spec": {
-          "root": "card",
-          "elements": {
-            "card": {
-              "type": "Column",
-              "props": {
-                "gap": 12,
-                "flex": 1
-              },
-              "children": [
-                "header",
-                "gauge",
-                "chargers"
-              ]
-            },
-            "header": {
-              "type": "AppHeader",
-              "props": {
-                "icon": "asset:feed/tesla/logo.svg",
-                "title": "Model Y",
-                "gap": 8
-              },
-              "children": []
-            },
-            "gauge": {
-              "type": "ArcGauge",
-              "props": {
-                "value": 0.31,
-                "tone": "brand"
-              },
-              "children": [
-                "value",
-                "caption"
-              ]
-            },
-            "value": {
-              "type": "Value",
-              "props": {
-                "text": "31%",
-                "size": "2xl"
-              },
-              "children": []
-            },
-            "caption": {
-              "type": "Row",
-              "props": {
-                "gap": 2
-              },
-              "children": [
-                "bolt",
-                "battery"
-              ]
-            },
-            "bolt": {
-              "type": "Icon",
-              "props": {
-                "name": "lightning",
-                "size": 12
-              },
-              "children": []
-            },
-            "battery": {
-              "type": "Text",
-              "props": {
-                "text": "Battery",
-                "variant": "body-sm",
-                "tone": "secondary"
-              },
-              "children": []
-            },
-            "chargers": {
-              "type": "Button",
-              "props": {
-                "label": "Find chargers",
-                "variant": "secondary",
-                "size": "md"
-              },
-              "children": [],
-              "on": {
-                "press": {
-                  "action": "dispatch",
-                  "params": {
-                    "actionId": "findChargers"
-                  }
-                }
-              }
-            }
+        "catalog": "taku-nsh-1",
+        "project": {
+          "presentationRef": "feed:tesla-model-y",
+          "projectId": "taku.sample.tesla-model-y",
+          "projectRevision": 1,
+          "artifactKey": "taku-sample-tesla-model-y-v1",
+          "params": {
+            "summary": "Model Y battery is at 31%.",
+            "app": "Tesla",
+            "state": {}
           }
-        },
-        "state": {}
+        }
       }
     },
     {
@@ -1295,178 +570,20 @@
         }
       },
       "ui": {
-        "catalog": "taku-feed-1",
-        "spec": {
-          "root": "card",
-          "elements": {
-            "card": {
-              "type": "Column",
-              "props": {
-                "gap": 12
-              },
-              "children": [
-                "header",
-                "body",
-                "buttons"
-              ]
-            },
-            "header": {
-              "type": "AppHeader",
-              "props": {
-                "icon": "asset:feed/starbucks/logo.svg",
-                "title": "Starbucks",
-                "trailingIcon": "locate",
-                "trailing": "Spring Garden Rd 5244"
-              },
-              "children": []
-            },
-            "body": {
-              "type": "Row",
-              "props": {
-                "gap": 8,
-                "align": "stretch"
-              },
-              "children": [
-                "image",
-                "details"
-              ]
-            },
-            "image": {
-              "type": "ProductImage",
-              "props": {
-                "src": "asset:feed/starbucks/iced-latte.webp",
-                "alt": "Iced Latte",
-                "shadow": true,
-                "flex": 1
-              },
-              "children": []
-            },
-            "details": {
-              "type": "Column",
-              "props": {
-                "flex": 1,
-                "justify": "between"
-              },
-              "children": [
-                "titleBlock",
-                "size",
-                "price"
-              ]
-            },
-            "titleBlock": {
-              "type": "Column",
-              "props": {
-                "gap": 4
-              },
-              "children": [
-                "title",
-                "tags"
-              ]
-            },
-            "title": {
-              "type": "Text",
-              "props": {
-                "text": "Iced Latte",
-                "variant": "body-xl-medium",
-                "lines": 1
-              },
-              "children": []
-            },
-            "tags": {
-              "type": "Tags",
-              "props": {
-                "items": [
-                  "2% Milk",
-                  "2 Shots",
-                  "Espresso"
-                ]
-              },
-              "children": []
-            },
-            "size": {
-              "type": "Segmented",
-              "props": {
-                "options": [
-                  {
-                    "id": "tall",
-                    "label": "Tall"
-                  },
-                  {
-                    "id": "grande",
-                    "label": "Grande"
-                  },
-                  {
-                    "id": "venti",
-                    "label": "Venti"
-                  }
-                ],
-                "value": {
-                  "$bindState": "/ui/size"
-                }
-              },
-              "children": []
-            },
-            "price": {
-              "type": "Value",
-              "props": {
-                "text": "$5.5",
-                "size": "xl"
-              },
-              "children": []
-            },
-            "buttons": {
-              "type": "Row",
-              "props": {
-                "gap": 8
-              },
-              "children": [
-                "customize",
-                "order"
-              ]
-            },
-            "customize": {
-              "type": "Button",
-              "props": {
-                "label": "Customize",
-                "variant": "secondary",
-                "flex": 1
-              },
-              "children": [],
-              "on": {
-                "press": {
-                  "action": "dispatch",
-                  "params": {
-                    "actionId": "customize"
-                  }
-                }
-              }
-            },
-            "order": {
-              "type": "Button",
-              "props": {
-                "label": "Order now",
-                "variant": "primary",
-                "icon": "sparkle",
-                "flex": 1
-              },
-              "children": [],
-              "on": {
-                "press": {
-                  "action": "dispatch",
-                  "params": {
-                    "actionId": "orderNow",
-                    "select": [
-                      "/ui/size"
-                    ]
-                  }
-                }
+        "catalog": "taku-nsh-1",
+        "project": {
+          "presentationRef": "feed:starbucks-reorder",
+          "projectId": "taku.sample.starbucks-reorder",
+          "projectRevision": 1,
+          "artifactKey": "taku-sample-starbucks-reorder-v1",
+          "params": {
+            "summary": "Reorder your usual Iced Latte (2% milk, 2 shots) from Starbucks Spring Garden Rd 5244 for $5.50.",
+            "app": "Starbucks",
+            "state": {
+              "ui": {
+                "size": "tall"
               }
             }
-          }
-        },
-        "state": {
-          "ui": {
-            "size": "tall"
           }
         }
       }
@@ -1515,176 +632,18 @@
         }
       },
       "ui": {
-        "catalog": "taku-feed-1",
-        "spec": {
-          "root": "card",
-          "elements": {
-            "card": {
-              "type": "Column",
-              "props": {
-                "gap": 12
-              },
-              "children": [
-                "header",
-                "map",
-                "buttons"
-              ]
-            },
-            "header": {
-              "type": "AppHeader",
-              "props": {
-                "wordmark": "asset:feed/uber/wordmark.svg",
-                "wordmarkWidth": 46.09,
-                "title": "Uber",
-                "trailingIcon": "locate",
-                "trailing": "Home"
-              },
-              "children": []
-            },
-            "map": {
-              "type": "MapRoute",
-              "props": {
-                "height": 267,
-                "art": {
-                  "width": 636.1,
-                  "height": 665.69,
-                  "offsetY": -59.5
-                },
-                "layers": [
-                  {
-                    "src": "asset:feed/uber/map-green-areas.svg",
-                    "x": 160.46,
-                    "y": 213.79,
-                    "width": 223.44,
-                    "height": 218.85
-                  },
-                  {
-                    "src": "asset:feed/uber/map-street-lines.svg",
-                    "x": -1.99,
-                    "y": -3.04,
-                    "width": 635.53,
-                    "height": 664.51
-                  },
-                  {
-                    "src": "asset:feed/uber/map-water.svg",
-                    "x": 0.35,
-                    "y": 437.1,
-                    "width": 636.8,
-                    "height": 157.73
-                  },
-                  {
-                    "src": "asset:feed/uber/map-main-roads.svg",
-                    "x": -1.06,
-                    "y": -3.23,
-                    "width": 642.5,
-                    "height": 653.78
-                  },
-                  {
-                    "src": "asset:feed/uber/map-route.svg",
-                    "x": 184.05,
-                    "y": 278.26,
-                    "width": 260,
-                    "height": 120.57
-                  }
-                ],
-                "callouts": [
-                  {
-                    "x": 12,
-                    "y": 56,
-                    "eta": "4",
-                    "etaUnit": "MIN",
-                    "title": "Home",
-                    "subtitle": "1480 Brenton st..."
-                  },
-                  {
-                    "x": 199,
-                    "y": 8,
-                    "title": "Office",
-                    "subtitle": "1061 Marginal Rd..."
-                  }
-                ]
-              },
-              "children": [
-                "option"
-              ]
-            },
-            "option": {
-              "type": "OptionRow",
-              "props": {
-                "image": "asset:feed/uber/car-uberx.webp",
-                "title": "UberX",
-                "badgeIcon": "passenger",
-                "badgeText": "4",
-                "meta": [
-                  "9:35",
-                  "4 min"
-                ],
-                "price": "$5.5",
-                "subprice": "Tax $1.2",
-                "tag": {
-                  "label": "Faster",
-                  "tone": "solid",
-                  "icon": "lightning-white"
-                }
-              },
-              "children": [],
-              "on": {
-                "press": {
-                  "action": "dispatch",
-                  "params": {
-                    "actionId": "editRide"
-                  }
-                }
-              }
-            },
-            "buttons": {
-              "type": "Row",
-              "props": {
-                "gap": 8
-              },
-              "children": [
-                "edit",
-                "request"
-              ]
-            },
-            "edit": {
-              "type": "Button",
-              "props": {
-                "label": "Edit ride",
-                "variant": "secondary",
-                "flex": 1
-              },
-              "children": [],
-              "on": {
-                "press": {
-                  "action": "dispatch",
-                  "params": {
-                    "actionId": "editRide"
-                  }
-                }
-              }
-            },
-            "request": {
-              "type": "Button",
-              "props": {
-                "label": "Request UberX",
-                "variant": "primary",
-                "icon": "sparkle",
-                "flex": 1
-              },
-              "children": [],
-              "on": {
-                "press": {
-                  "action": "dispatch",
-                  "params": {
-                    "actionId": "requestRide"
-                  }
-                }
-              }
-            }
+        "catalog": "taku-nsh-1",
+        "project": {
+          "presentationRef": "feed:uber-home",
+          "projectId": "taku.sample.uber-home",
+          "projectRevision": 1,
+          "artifactKey": "taku-sample-uber-home-v1",
+          "params": {
+            "summary": "UberX from the office (1061 Marginal Rd) to home (1480 Brenton St): 4 min away, $5.50 plus $1.20 tax.",
+            "app": "Uber",
+            "state": {}
           }
-        },
-        "state": {}
+        }
       }
     },
     {
@@ -1724,66 +683,18 @@
         }
       },
       "ui": {
-        "catalog": "taku-feed-1",
-        "spec": {
-          "root": "card",
-          "elements": {
-            "card": {
-              "type": "Column",
-              "props": {
-                "gap": 12
-              },
-              "children": [
-                "header",
-                "stack"
-              ]
-            },
-            "header": {
-              "type": "AppHeader",
-              "props": {
-                "icon": "asset:feed/instagram/logo.svg",
-                "title": "Instagram",
-                "trailing": "3 Posts for you"
-              },
-              "children": []
-            },
-            "stack": {
-              "type": "MediaStack",
-              "props": {
-                "posts": [
-                  {
-                    "author": "Malicool",
-                    "avatar": "asset:feed/instagram/avatar-malicool.webp",
-                    "image": "asset:feed/instagram/post-malicool.webp",
-                    "likes": "12"
-                  },
-                  {
-                    "author": "Dizzy",
-                    "avatar": "asset:feed/instagram/avatar-dizzy.webp",
-                    "image": "asset:feed/instagram/post-dizzy.webp",
-                    "likes": "368"
-                  },
-                  {
-                    "author": "Malicool",
-                    "avatar": "asset:feed/instagram/avatar-malicool.webp",
-                    "image": "asset:feed/instagram/post-back-right.webp",
-                    "likes": "12"
-                  }
-                ]
-              },
-              "children": [],
-              "on": {
-                "press": {
-                  "action": "dispatch",
-                  "params": {
-                    "actionId": "openPosts"
-                  }
-                }
-              }
-            }
+        "catalog": "taku-nsh-1",
+        "project": {
+          "presentationRef": "feed:instagram-digest",
+          "projectId": "taku.sample.instagram-digest",
+          "projectRevision": 1,
+          "artifactKey": "taku-sample-instagram-digest-v1",
+          "params": {
+            "summary": "3 Instagram posts picked for you, from Malicool and Dizzy.",
+            "app": "Instagram",
+            "state": {}
           }
-        },
-        "state": {}
+        }
       }
     }
   ]

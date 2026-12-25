@@ -10,6 +10,8 @@ import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {AppState, ScrollView, StyleSheet, View} from 'react-native';
 import {useLocales} from 'expo-localization';
 import {GenUiCard} from '../components/GenUiCard';
+import {NshGenUiSurface} from '../components/NshGenUiSurface';
+import {genuiGetView, type NshProjectRef} from '../model/nshGenUi';
 import {FeedButton, FeedStatus, FeedText} from '../feed/feedVisual';
 import {spacing} from '../feed/feedTokens';
 import {languageFor} from '../i18n';
@@ -23,7 +25,7 @@ import {onPanelNavigation, onPanelsChanged, panelNavigationNow, type PanelNaviga
 import type {PanelDetail} from '../model/panel';
 
 type Load = {kind: 'loading'} | {kind: 'missing'} | {kind: 'failed'; code: string}
-  | {kind: 'ready'; detail: PanelDetail; presentation?: CardPresentation};
+  | {kind: 'ready'; detail: PanelDetail; presentation?: CardPresentation; nshProject?: NshProjectRef};
 
 const errorCode = (error: unknown): string => {
   const value = record(error).code;
@@ -59,14 +61,34 @@ export default function TakuPanelRoot({panelId, title, insetTop = 0, insetBottom
           if (next.generation !== readGeneration.current) continue;
           const detail = await getPanel(next.panelId);
           if (next.generation !== readGeneration.current) continue;
-          const raw = record(record(await callAgent<{snapshot: unknown}>('readMatter', {matterId: detail.panel.matterId})).snapshot);
-          if (next.generation !== readGeneration.current) continue;
-          const presentation = parseMatterPresentation(raw.presentation, detail.panel.originThreadId);
-          if (presentation) {
-            ensureCard(detail.panel.originThreadId, presentation);
-            applyMatterSnapshot(raw);
+          const nshView = await genuiGetView(`panel:${next.panelId}`).catch(() => null);
+          const nshProject: NshProjectRef | undefined =
+            nshView && nshView.projectId && nshView.artifactKey && nshView.projectRevision > 0
+              ? {
+                  schema: 'taku.nsh-genui/1',
+                  presentationRef: nshView.presentationRef,
+                  projectId: nshView.projectId,
+                  projectRevision: nshView.projectRevision,
+                  artifactKey: nshView.artifactKey,
+                  ...(nshView.params ? {params: nshView.params} : {}),
+                  fallbackText: nshView.fallbackText,
+                }
+              : undefined;
+          let presentation: CardPresentation | null = null;
+          if (!detail.panel.matterId.startsWith('nsh:')) {
+            try {
+              const raw = record(record(await callAgent<{snapshot: unknown}>('readMatter', {matterId: detail.panel.matterId})).snapshot);
+              if (next.generation !== readGeneration.current) continue;
+              presentation = parseMatterPresentation(raw.presentation, detail.panel.originThreadId);
+              if (presentation) {
+                ensureCard(detail.panel.originThreadId, presentation);
+                applyMatterSnapshot(raw);
+              }
+            } catch (matterErr) {
+              if (!nshProject) throw matterErr;
+            }
           }
-          setLoad({kind: 'ready', detail, ...(presentation ? {presentation} : {})});
+          setLoad({kind: 'ready', detail, ...(presentation ? {presentation} : {}), ...(nshProject ? {nshProject} : {})});
         } catch (error) {
           if (next.generation !== readGeneration.current) continue;
           const code = errorCode(error);
@@ -114,7 +136,7 @@ export default function TakuPanelRoot({panelId, title, insetTop = 0, insetBottom
   </>);
   if (load.kind === 'loading') return status(<FeedStatus state="pending" text={t('loading')}/>);
 
-  const {detail, presentation} = load;
+  const {detail, presentation, nshProject} = load;
   const source = detail.sourceState;
   const sourceText = source.state === 'offline' ? `${t('panelSourceOffline')}${timeText(source.observedAt, language) ? ` · ${timeText(source.observedAt, language)}` : ''}`
     : source.state === 'thread-unavailable' ? t('panelSourceThreadUnavailable')
@@ -138,12 +160,14 @@ export default function TakuPanelRoot({panelId, title, insetTop = 0, insetBottom
       {heading}
       {!!sourceText && <FeedStatus state={source.state === 'current' ? 'info' : 'error'} text={sourceText}/>}
       {!!updateText && rejectedUpdate && <FeedStatus state="error" text={updateText}/>}
-      {presentation
-        ? <GenUiCard threadId={detail.panel.originThreadId} presentation={presentation} language={language} active={selected} surface="panel"/>
-        : <FeedStatus state="error" text={t('panelUnavailable')}/>}
+      {nshProject
+        ? <NshGenUiSurface project={nshProject} surface="panels" height={460} fallbackText={detail.panel.title || t('panelUnavailable')}/>
+        : presentation
+          ? <GenUiCard threadId={detail.panel.originThreadId} presentation={presentation} language={language} active={selected} surface="panel"/>
+          : <FeedStatus state="error" text={t('panelUnavailable')}/>}
       <View style={styles.actions}>
         <FeedButton label={t('panelContinue')} variant="primary" size="md" busy={continuing}
-          disabled={!detail.capabilities.canContinue || !presentation} onPress={continueEditing}/>
+          disabled={!detail.capabilities.canContinue || (!presentation && !nshProject)} onPress={continueEditing}/>
       </View>
       {!!updateText && !rejectedUpdate && <FeedText text={updateText} variant="body-sm" tone="tertiary"/>}
       {!!actionError && <FeedStatus state="error" text={actionError}/>}

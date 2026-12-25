@@ -26,16 +26,20 @@ internal class PanelRegistry(private val context: Context, private val runtime: 
         }
         if (operation == "get") {
             val record = runtime.state { panel(input.getString("panelId")) }
-            val availability = services.threadState(record.getString("originThreadId"))
+            val originThreadId = record.getString("originThreadId")
+            val availability = if (originThreadId == "nsh-genui") "current" else services.threadState(originThreadId)
             return runtime.state {
                 val current = panel(record.getString("panelId"))
-                val matter = store.get("matters", current.getString("matterId"))
-                val sourceState = JSONObject().put("state", if (matter == null) "unavailable" else availability)
-                if (matter != null) sourceState.put("observedAt", matter.getJSONObject("meta").optLong("observedAt"))
-                if (availability == "thread-unavailable") sourceState.put("code", "SOURCE_THREAD_NOT_FOUND")
-                if (matter == null) sourceState.put("code", "SOURCE_UNAVAILABLE")
+                val matterId = current.getString("matterId")
+                val isNsh = matterId.startsWith("nsh:")
+                val matter = if (isNsh) null else store.get("matters", matterId)
+                val sourceState = JSONObject().put("state", if (isNsh) "current" else if (matter == null) "unavailable" else availability)
+                if (isNsh) sourceState.put("observedAt", current.optLong("updatedAt"))
+                else if (matter != null) sourceState.put("observedAt", matter.getJSONObject("meta").optLong("observedAt"))
+                if (!isNsh && availability == "thread-unavailable") sourceState.put("code", "SOURCE_THREAD_NOT_FOUND")
+                if (!isNsh && matter == null) sourceState.put("code", "SOURCE_UNAVAILABLE")
                 JSONObject().put("panel", current).put("sourceState", sourceState).put("updateReceipt", latestUpdate(current.getString("panelId")) ?: JSONObject.NULL)
-                    .put("capabilities", JSONObject().put("canOpen", true).put("canContinue", availability != "thread-unavailable").put("canUnpin", true))
+                    .put("capabilities", JSONObject().put("canOpen", true).put("canContinue", originThreadId != "nsh-genui" && availability != "thread-unavailable").put("canUnpin", true))
                     .put("listRevision", revision())
             }
         }
@@ -75,6 +79,78 @@ internal class PanelRegistry(private val context: Context, private val runtime: 
                 store.put("panel_receipts", request, JSONObject().put("operation", operation).put("hash", hash).put("result", result))
                 result
             }
+        }
+        services.notifyDirectory()
+        return result
+    }
+
+    @Throws(Exception::class)
+    fun upsertNshPanel(
+        rawPanelId: String,
+        rawTitle: String,
+        originThreadId: String,
+        projectId: String,
+        projectRevision: Long,
+        artifactKey: String,
+    ): JSONObject {
+        val rawSlug = rawPanelId.trim()
+        val panelId = nshPanelUuid(rawSlug)
+        val legacyKey = rawSlug.replace(Regex("[^A-Za-z0-9._-]"), "-").take(64)
+        val cleanTitle = rawTitle.trim().ifBlank { rawSlug.ifBlank { panelId } }
+        val boundedTitle = cleanTitle.substring(0, cleanTitle.offsetByCodePoints(0, minOf(120, cleanTitle.codePointCount(0, cleanTitle.length))))
+        val thread = originThreadId.trim().ifBlank { "nsh-genui" }
+        val now = System.currentTimeMillis()
+        val result = runtime.state(true) {
+            if (legacyKey.isNotEmpty() && legacyKey != panelId && store.get("panel_records", legacyKey) != null) {
+                store.remove("panel_records", legacyKey)
+            }
+            val existing = store.get("panel_records", panelId)
+            val record = if (existing != null) {
+                val existingThread = existing.optString("originThreadId", "")
+                val nextThread = if (thread != "nsh-genui") thread else existingThread.ifBlank { "nsh-genui" }
+                val nextSourceVersion = maxOf(existing.optLong("sourceVersion", 0L) + 1L, projectRevision)
+                existing
+                    .put("originThreadId", nextThread)
+                    .put("title", boundedTitle)
+                    .put("sourceVersion", nextSourceVersion)
+                    .put("metadataRevision", existing.optLong("metadataRevision", 0L) + 1L)
+                    .put("updatedAt", now)
+                    .put(
+                        "nshGenUi",
+                        JSONObject()
+                            .put("presentationRef", "panel:$panelId")
+                            .put("slug", rawSlug)
+                            .put("projectId", projectId)
+                            .put("projectRevision", projectRevision)
+                            .put("artifactKey", artifactKey),
+                    )
+            } else {
+                val rows = store.all("panel_records")
+                var position = 0L
+                for (i in 0 until rows.length()) position = maxOf(position, rows.getJSONObject(i).getLong("position") + 1)
+                JSONObject()
+                    .put("panelId", panelId)
+                    .put("originThreadId", thread)
+                    .put("matterId", "nsh:$panelId")
+                    .put("sourceVersion", projectRevision)
+                    .put("metadataRevision", 0L)
+                    .put("title", boundedTitle)
+                    .put("position", position)
+                    .put("createdAt", now)
+                    .put("updatedAt", now)
+                    .put(
+                        "nshGenUi",
+                        JSONObject()
+                            .put("presentationRef", "panel:$panelId")
+                            .put("slug", rawSlug)
+                            .put("projectId", projectId)
+                            .put("projectRevision", projectRevision)
+                            .put("artifactKey", artifactKey),
+                    )
+            }
+            store.put("panel_records", panelId, record)
+            val rev = advance()
+            JSONObject().put("panel", record).put("listRevision", rev)
         }
         services.notifyDirectory()
         return result
@@ -318,8 +394,47 @@ internal class PanelRegistry(private val context: Context, private val runtime: 
     private fun panelContext(target: JSONObject): String {
         val record = panel(target.getString("panelId"))
         val matterId = target.getString("matterId")
-        val matter = store.get("matters", matterId)
         val content = JSONObject()
+        if (matterId.startsWith("nsh:")) {
+            val nshMeta = record.optJSONObject("nshGenUi") ?: JSONObject()
+            val presRef = nshMeta.optString("presentationRef", "panel:${record.getString("panelId")}")
+            val projectId = nshMeta.optString("projectId", "")
+            val projectRevision = nshMeta.optLong("projectRevision", 0L)
+            val nshPayload = JSONObject()
+                .put("panelId", record.getString("panelId"))
+                .put("title", record.optString("title", ""))
+                .put("presentationRef", presRef)
+                .put("slug", nshMeta.optString("slug", ""))
+                .put("projectId", projectId)
+                .put("projectRevision", projectRevision)
+                .put("artifactKey", nshMeta.optString("artifactKey", ""))
+                .put(
+                    "editInstruction",
+                    "Update this NSH Panel in place by submitting a new NSH TSX revision via genui(action='submit_project') " +
+                        "(or content call genui/builds/submit) with presentationRef='$presRef' and expectedProjectRevision=$projectRevision.",
+                )
+            if (projectId.isNotEmpty() && projectRevision > 0L) {
+                runCatching {
+                    val proj = GenUiCoordinator.get(context).call(
+                        "genui/projects/get",
+                        JSONObject().put("projectId", projectId).put("projectRevision", projectRevision),
+                        "u0",
+                    )
+                    nshPayload.put("entry", proj.optString("entry", "App.tsx"))
+                    nshPayload.put("files", proj.optJSONObject("files") ?: JSONObject())
+                    nshPayload.put("purpose", proj.optString("purpose", ""))
+                }
+            }
+            content.put("nshPanel", nshPayload)
+            return ComposerInput.panelContext(
+                record.getString("title"),
+                record.getString("panelId"),
+                matterId,
+                record.getLong("sourceVersion"),
+                content,
+            )
+        }
+        val matter = store.get("matters", matterId)
         if (matter == null) content.put("card", JSONObject.NULL).put("unavailable", true)
         else {
             content.put("card", PanelProtocol.copy(matter.optJSONObject("request") ?: matter.getJSONObject("baseRequest")))
@@ -375,5 +490,19 @@ internal class PanelRegistry(private val context: Context, private val runtime: 
     }
     companion object {
         @JvmStatic fun get(context: Context): PanelRegistry = MatterRuntime.get(context).panels
+
+        @JvmStatic
+        fun nshPanelUuid(rawPanelId: String): String {
+            val trimmed = rawPanelId.trim()
+            return try {
+                UUID.fromString(trimmed).toString()
+            } catch (_: Exception) {
+                if (trimmed.isEmpty()) {
+                    UUID.randomUUID().toString()
+                } else {
+                    UUID.nameUUIDFromBytes("taku-nsh-panel:$trimmed".toByteArray(Charsets.UTF_8)).toString()
+                }
+            }
+        }
     }
 }

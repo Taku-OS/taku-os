@@ -23,7 +23,26 @@ final class FeedCheck {
    if(have==null||!norm(want.optString("label")).equals(norm(have.optString("label"))))return "action "+k+" label changed";
    if(!same(want.optJSONObject("intent"),have.optJSONObject("intent")))return "action "+k+" intent changed";
   }
-  JSONObject ui=card.optJSONObject("ui"),spec=ui==null?null:ui.optJSONObject("spec"),el=spec==null?null:spec.optJSONObject("elements");
+  JSONObject ui=card.optJSONObject("ui");
+  if(ui==null)return "no body";
+  if("taku-nsh-1".equals(ui.optString("catalog"))){
+   JSONObject project=ui.optJSONObject("project");
+   if(project==null||project.optString("projectId").isBlank()||project.optString("artifactKey").isBlank()||project.optLong("projectRevision",0L)<=0L){
+    return "no body";
+   }
+   JSONObject params=project.optJSONObject("params");
+   JSONObject paramActions=params==null?null:params.optJSONObject("actions");
+   if(paramActions!=null&&!keys(paramActions).containsAll(keys(actions))){
+    return "no button for "+diff(keys(actions),keys(paramActions));
+   }
+   StringBuilder shown=new StringBuilder();
+   collect(card.optString("summary"),shown);
+   collect(params,shown);
+   String all=norm(shown.toString());
+   for(String t:texts){String need=head(norm(t));if(!need.isEmpty()&&!all.contains(need))return "missing text: "+need;}
+   return null;
+  }
+  JSONObject spec=ui.optJSONObject("spec"),el=spec==null?null:spec.optJSONObject("elements");
   if(el==null)return "no body";
   Set<String> pressed=new TreeSet<>();StringBuilder shown=new StringBuilder();
   collect(ui.opt("state"),shown);   // Text may also reside in state and bind to components.

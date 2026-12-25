@@ -9,7 +9,7 @@ class FeedPresentationTest {
   private fun card(id: String) = FeedCard.parse(JSONObject("""
     {"schema":"taku.feed-card/1","id":"$id","source":{"id":"agent","app":"Notes"},
      "summary":"A note","pin":{"label":"Note","icon":{"kind":"pixel","glyph":"chat"}},
-     "ui":{"catalog":"taku-feed-1","spec":{"root":"r","elements":{"r":{"type":"Text","props":{"text":"Hi"}}}}}}
+     "ui":{"catalog":"taku-nsh-1","project":{"presentationRef":"feed:$id","projectId":"taku.test.$id","projectRevision":1,"artifactKey":"taku-test-v1"}}}
   """))
 
   @Test fun moreThanOneThousandDismissalsSurvivePersistenceWithoutResurrectingCards() {

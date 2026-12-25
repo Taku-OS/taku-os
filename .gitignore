@@ -57,3 +57,6 @@ evidence/**/*.jsonl
 
 /system/localapp-installer/prebuilt/
 /system/web-preview/assets/three.*.min.js
+/system/nsh-genui/downloads/
+/system/nsh-genui/prebuilt/
+/system/nsh-genui/compiler-jni/target/

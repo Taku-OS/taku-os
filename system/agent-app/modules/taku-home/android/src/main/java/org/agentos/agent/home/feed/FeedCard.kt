@@ -98,6 +98,7 @@ data class FeedCard(
 
   companion object {
     const val SCHEMA = "taku.feed-card/1"
+    const val NSH_CATALOG = "taku-nsh-1"
     private val ID = Regex("^[A-Za-z0-9._:-]{1,96}$")
     private val DINING_RESERVATION = Regex("dining\\.reservation\\.(?:[0-9a-f]{24}|[0-9a-f]{40})")
     private val SOURCES = setOf("sample", "agent", "recommendation", "system")
@@ -107,7 +108,7 @@ data class FeedCard(
     fun isValidId(id: String) = ID.matches(id)
 
     /** Parses and validates; the returned card's [json] is a defensive copy. */
-    fun parse(input: JSONObject, forcedSource: String? = null): FeedCard {
+    fun parse(input: JSONObject, forcedSource: String? = null, allowLegacyRead: Boolean = false): FeedCard {
       val raw = JSONObject(input.toString())
       if (raw.toString().length > MAX_BYTES) fail("CARD_TOO_LARGE", "card exceeds $MAX_BYTES bytes")
       if (raw.optString("schema") != SCHEMA) fail("INVALID_CARD", "schema must be $SCHEMA")
@@ -129,22 +130,38 @@ data class FeedCard(
         else -> fail("INVALID_CARD", "layout.surface must be card, control or media")
       }
       val ui = raw.optJSONObject("ui") ?: fail("INVALID_CARD", "ui is required")
-      if (ui.optString("catalog") != "taku-feed-1") fail("INVALID_CARD", "ui.catalog must be taku-feed-1")
-      val spec = ui.optJSONObject("spec") ?: fail("INVALID_CARD", "ui.spec is required")
-      val elements = spec.optJSONObject("elements") ?: fail("INVALID_CARD", "ui.spec.elements is required")
-      val root = spec.optString("root")
-      if (!elements.has(root)) fail("INVALID_CARD", "ui.spec.root must name an element")
+      // The system Connector still publishes interactive reminders through the spec catalog.
+      val connector = sourceId == "agent" && id.startsWith("rec.connector.")
+      val catalog = ui.optString("catalog")
+      if (catalog == "taku-feed-1") {
+        if (connector) {
+          val spec = ui.optJSONObject("spec") ?: fail("INVALID_CARD", "ui.spec is required")
+          val elements = spec.optJSONObject("elements") ?: fail("INVALID_CARD", "ui.spec.elements is required")
+          if (!elements.has(spec.optString("root"))) fail("INVALID_CARD", "ui.spec.root must name an element")
+        } else if (!allowLegacyRead) {
+          fail("LEGACY_FORMAT_RETIRED", "Legacy taku-feed-1 publication is retired; publish ui.catalog=taku-nsh-1 with an NSH project reference")
+        }
+      } else {
+        if (catalog != NSH_CATALOG) fail("INVALID_CARD", "ui.catalog must be $NSH_CATALOG")
+        val project = ui.optJSONObject("project") ?: fail("INVALID_CARD", "ui.project is required for $NSH_CATALOG")
+        if (project.optString("projectId").isBlank()) fail("INVALID_CARD", "ui.project.projectId is required")
+        if (project.optLong("projectRevision", 0L) <= 0L) fail("INVALID_CARD", "ui.project.projectRevision must be >= 1")
+        if (project.optString("artifactKey").isBlank()) fail("INVALID_CARD", "ui.project.artifactKey is required")
+        if (project.optString("presentationRef").isBlank()) project.put("presentationRef", "feed:$id")
+      }
       val actionJson = raw.optJSONObject("actions") ?: JSONObject()
       val nativeDining = sourceId == "agent" && source.optString("package") == "com.opentable" &&
-        DINING_RESERVATION.matches(id) && root == "card" &&
-        elements.optJSONObject(root)?.optString("type") == "Column" &&
-        elements.optJSONObject(root)?.optJSONArray("children") != null &&
-        elements.optJSONObject("share")?.optJSONObject("on")?.optJSONObject("press")
-          ?.optJSONObject("params")?.optString("actionId") == "share" &&
+        DINING_RESERVATION.matches(id) &&
         actionJson.optJSONObject("share")?.optJSONObject("intent")?.optString("type") == "share-text"
-      if (nativeDining) addDiningShareConfirmation(actionJson, elements, root)
+      if (nativeDining) {
+        val confirmId = Intent.ConfirmDiningShare.ID
+        if (!actionJson.has(confirmId)) {
+          actionJson.put(confirmId, JSONObject().put("label", "I sent it to the original group")
+            .put("intent", JSONObject().put("type", confirmId)))
+        }
+      }
       // Only automatic reminders cards, which the system assistant publishes, may offer a reply.
-      val actions = parseActions(actionJson, nativeDining, connector = sourceId == "agent" && id.startsWith("rec.connector."))
+      val actions = parseActions(actionJson, nativeDining, connector = connector)
       val pin = parsePin(raw.optJSONObject("pin") ?: fail("INVALID_CARD", "pin is required"), actions)
       val expires = if (raw.isNull("expiresAt") || !raw.has("expiresAt")) null else raw.getLong("expiresAt")
       return FeedCard(
@@ -181,7 +198,7 @@ data class FeedCard(
         }
       }
       val ui = objectAt(input, "ui")!!
-      stringAt(ui, "catalog", true); objectAt(ui, "spec"); objectAt(ui, "state", false)
+      stringAt(ui, "catalog", true); objectAt(ui, "project"); objectAt(ui, "state", false)
       val pin = objectAt(input, "pin")!!
       stringAt(pin, "label"); stringAt(pin, "detail"); stringAt(pin, "value")
       val icon = objectAt(pin, "icon")!!
@@ -221,20 +238,6 @@ data class FeedCard(
         PinTrailing(it.optString("icon", "play"), actionId)
       }
       return Pin(label, detail, value, icon, trailing)
-    }
-
-    // Decorate existing stored receipts when Home reads them, preserving remove/pin state.
-    private fun addDiningShareConfirmation(actions: JSONObject, elements: JSONObject, root: String) {
-      val children = elements.getJSONObject(root).getJSONArray("children")
-      val actionId = Intent.ConfirmDiningShare.ID
-      val label = "I sent it to the original group"
-      actions.put(actionId, JSONObject().put("label", label).put("intent", JSONObject().put("type", actionId)))
-      elements.put(actionId, JSONObject().put("type", "Button")
-        .put("props", JSONObject().put("label", label).put("variant", "secondary"))
-        .put("children", JSONArray())
-        .put("on", JSONObject().put("press", JSONObject().put("action", "dispatch")
-          .put("params", JSONObject().put("actionId", actionId)))))
-      if ((0 until children.length()).none { children.optString(it) == actionId }) children.put(actionId)
     }
 
     private fun parseActions(o: JSONObject, nativeDining: Boolean, connector: Boolean): Map<String, CardAction> = buildMap {

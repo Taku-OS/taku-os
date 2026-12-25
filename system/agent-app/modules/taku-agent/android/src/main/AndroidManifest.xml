@@ -9,6 +9,8 @@
     <provider android:authorities="org.agentos.memory.open-access" />
     <package android:name="org.agentos.audio" />
     <package android:name="org.agentos.inputmethod" />
+    <package android:name="org.agentos.nshgenui" />
+    <provider android:authorities="org.agentos.nshgenui.host" />
     <intent>
       <action android:name="org.agentos.generated.menu.OPEN" />
       <category android:name="android.intent.category.DEFAULT" />

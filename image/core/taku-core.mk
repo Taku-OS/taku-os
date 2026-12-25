@@ -38,6 +38,7 @@ _taku_core_packages := \
     TakuMemory \
     TakuInputMethod \
     TakuWebPreview \
+    TakuNshGenUi \
     taku-web \
     TakuLocalInstaller \
     taku-appkit-native-tools \
@@ -98,6 +99,7 @@ TAKU_NATIVE_ABI ?= arm64
 TAKU_ARM64_ONLY_PACKAGES := \
     taku-appkit-native-tools \
     TakuInputMethod \
+    TakuNshGenUi \
     TakuAudioEngine \
     taku-magpie-runtime \
     taku-codex-runtime \

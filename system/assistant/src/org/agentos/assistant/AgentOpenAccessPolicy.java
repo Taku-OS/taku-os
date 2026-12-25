@@ -22,7 +22,8 @@ public final class AgentOpenAccessPolicy {
             "composer/read", "composer/receipt", "composer/options/read",
             "skills/read", "skills/community/catalog", "skills/community/detail",
             "skills/community/check-update", "skills/credentials/status",
-            "runtime/list", "runtime/read", "runtime/account/read");
+            "runtime/list", "runtime/read", "runtime/account/read",
+            "genui/capabilities");
 
     /**
      * Methods that hand out or replace a credential, or spend the owner's data or account: trusted
@@ -61,7 +62,8 @@ public final class AgentOpenAccessPolicy {
                 || method.startsWith("shortcuts/") || method.startsWith("recordings/")
                 // Event bindings can let an event start an agent turn, and buffers hold outside content.
                 || method.startsWith("events/")
-                || method.startsWith("runtime/");
+                || method.startsWith("runtime/")
+                || method.startsWith("genui/");
         return ROOT_METHODS.contains(method) || sensitiveFamily && !CONTROL_READS.contains(method)
                 ? "taku.root" : "taku.control";
     }

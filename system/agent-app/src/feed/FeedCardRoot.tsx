@@ -1,4 +1,4 @@
-/** `TakuFeedCard` root: renders one FeedCard body (`taku.feed-card/1`) for the native Home shell. */
+/** `TakuFeedCard` root: renders one FeedCard body (`taku.feed-card/1`) using NSH GenUI (`taku-nsh-1`) or readable fallback for historical records. */
 import React, {Component, useCallback, useEffect, useMemo, useState, type ReactNode} from 'react';
 import {StyleSheet, View} from 'react-native';
 import {JSONUIProvider, Renderer, createStateStore, type Spec} from '@json-render/react-native';
@@ -8,11 +8,21 @@ import {FeedStatus, FeedText} from './feedVisual';
 import {CardSurfaceContext, CardThemeContext} from './cardTheme';
 import {dispatchAction, getCard, onCardChanged, reportCardHeight, type DispatchResult} from './native';
 
+import {extractNshProjectRef, type NshProjectRef} from '../model/nshGenUi';
+import {NshGenUiSurface} from '../components/NshGenUiSurface';
+
 export type FeedCard = {
-  schema: 'taku.feed-card/1'; id: string; summary: string;
+  schema: 'taku.feed-card/1';
+  id: string;
+  summary: string;
   source: {id: string; app: string; package?: string; icon?: string};
-  layout?: {span?: 'full' | 'half'; surface?: 'card' | 'control'};
-  ui: {catalog: string; spec: Spec; state?: Record<string, unknown>};
+  layout?: {span?: 'full' | 'half'; surface?: 'card' | 'control' | 'media'};
+  ui: {
+    catalog: string;
+    project?: Partial<NshProjectRef>;
+    spec?: Spec;
+    state?: Record<string, unknown>;
+  };
   actions?: Record<string, {label?: string; intent: {type: string}}>;
   [key: string]: unknown;
 };
@@ -21,8 +31,14 @@ export function parseFeedCard(json: string | null): FeedCard | null {
   if (!json) return null;
   try {
     const card = JSON.parse(json);
-    return card?.schema === 'taku.feed-card/1' && card.ui?.spec ? card as FeedCard : null;
-  } catch { return null; }
+    if (card?.schema !== 'taku.feed-card/1' || !card.ui) return null;
+    if (card.ui.catalog === 'taku-nsh-1' && card.ui.project) return card as FeedCard;
+    // Historical legacy cards are still parseable strictly to render their stored readable summary.
+    if (typeof card.summary === 'string' && card.summary.trim().length > 0) return card as FeedCard;
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 function Summary({text}: {text: string}) {
@@ -37,9 +53,10 @@ class CardBoundary extends Component<{fallback: string; children: ReactNode}, {f
   render() { return this.state.failed ? <Summary text={this.props.fallback}/> : this.props.children; }
 }
 
-/** Pure card body: shared by the native root and the web gallery. */
-export function FeedCardView({card, onDispatch, onHeight}: {
+/** The existing Connector flow needs its interactive actions, including email replies. */
+function ConnectorCardView({card, spec, onDispatch, onHeight}: {
   card: FeedCard;
+  spec: Spec;
   onDispatch: (actionId: string, values: Record<string, unknown>) => Promise<DispatchResult>;
   onHeight?: (height: number) => void;
 }) {
@@ -49,8 +66,8 @@ export function FeedCardView({card, onDispatch, onHeight}: {
   const store = useMemo(() => createStateStore(JSON.parse(stateKey)), [card.id, stateKey]);
   const [actionError, setActionError] = useState<string | null>(null);
   const issues = useMemo(() => card.ui.catalog === 'taku-feed-1'
-    ? validateFeedSpec(card.ui.spec, card.ui.state ?? {}, new Set(Object.keys(card.actions ?? {})))
-    : [{element: '(card)', message: `unsupported catalog ${card.ui.catalog}`}], [card]);
+    ? validateFeedSpec(spec, card.ui.state ?? {}, new Set(Object.keys(card.actions ?? {})))
+    : [{element: '(card)', message: `unsupported catalog ${card.ui.catalog}`}], [card, spec]);
   useEffect(() => { if (issues.length) console.warn(`[feed] ${card.id} spec rejected`, issues); }, [card.id, issues]);
   const handlers = useMemo(() => ({
     dispatch: async (params: Record<string, unknown>) => {
@@ -70,7 +87,7 @@ export function FeedCardView({card, onDispatch, onHeight}: {
       {issues.length ? <Summary text={card.summary}/> : <CardBoundary key={card.id} fallback={card.summary}>
         <JSONUIProvider registry={feedRegistry} store={store} handlers={handlers}>
           <FeedBackdrop.Provider value={backdrop}>
-            <Renderer spec={card.ui.spec} registry={feedRegistry} includeStandard={false}/>
+            <Renderer spec={spec} registry={feedRegistry} includeStandard={false}/>
           </FeedBackdrop.Provider>
         </JSONUIProvider>
       </CardBoundary>}
@@ -79,14 +96,74 @@ export function FeedCardView({card, onDispatch, onHeight}: {
   </View>;
 }
 
+function SummaryFallback({text}: {text: string}) {
+  return (
+    <View style={styles.fallback} testID="feed-legacy-summary">
+      <FeedText text={text || 'Card content is unavailable.'} tone="secondary"/>
+    </View>
+  );
+}
+
+/** Pure card body: renders NSH project via SurfaceControlViewHost, or readable fallback for legacy cards. */
+export function FeedCardView({card, onDispatch, onHeight}: {
+  card: FeedCard;
+  onDispatch: (actionId: string, values: Record<string, unknown>) => Promise<DispatchResult>;
+  onHeight?: (height: number) => void;
+}) {
+  if (card.source?.id === 'agent' && card.id.startsWith('rec.connector.') && card.ui.catalog === 'taku-feed-1' && card.ui.spec) {
+    return <ConnectorCardView card={card} spec={card.ui.spec} onDispatch={onDispatch} onHeight={onHeight}/>;
+  }
+  return <NshCardView card={card} onHeight={onHeight}/>;
+}
+
+function NshCardView({card, onHeight}: {card: FeedCard; onHeight?: (height: number) => void}) {
+  const project = useMemo(() => {
+    if (card.ui.catalog !== 'taku-nsh-1') return null;
+    const raw = card.ui.project ?? {};
+    return extractNshProjectRef({
+      schema: 'taku.nsh-genui/1',
+      presentationRef: raw.presentationRef ?? `feed:${card.id}`,
+      projectId: raw.projectId,
+      projectRevision: raw.projectRevision ?? 1,
+      artifactKey: raw.artifactKey,
+      buildId: raw.buildId,
+      params: raw.params ?? card.ui.state,
+      fallbackText: card.summary,
+    });
+  }, [card]);
+
+  const half = card.layout?.span === 'half';
+  return (
+    <View
+      collapsable={false}
+      style={[styles.root, half && styles.half]}
+      onLayout={(e) => onHeight?.(e.nativeEvent.layout.height)}
+    >
+      <CardThemeContext.Provider value="light">
+        <CardSurfaceContext.Provider value="feed">
+          {project ? (
+            <NshGenUiSurface
+              project={project}
+              surface="feed"
+              height={half ? 180 : 280}
+              fallbackText={card.summary}
+            />
+          ) : (
+            <SummaryFallback text={card.summary}/>
+          )}
+        </CardSurfaceContext.Provider>
+      </CardThemeContext.Provider>
+    </View>
+  );
+}
+
 /** Registered with AppRegistry as `TakuFeedCard`; initial props `{cardId}`. */
 export default function FeedCardRoot({cardId}: {cardId: string}) {
   const [version, setVersion] = useState(0);
-  // version is the change signal from onCardChanged; the card itself is read from native.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const card = useMemo(() => parseFeedCard(getCard(cardId)), [cardId, version]);
   useEffect(() => {
-    const subscription = onCardChanged(cardId, () => setVersion(v => v + 1));
+    const subscription = onCardChanged(cardId, () => setVersion((v) => v + 1));
     return () => subscription.remove();
   }, [cardId]);
   const onDispatch = useCallback((actionId: string, values: Record<string, unknown>) => dispatchAction(cardId, actionId, values), [cardId]);
@@ -98,5 +175,6 @@ export default function FeedCardRoot({cardId}: {cardId: string}) {
 const styles = StyleSheet.create({
   root: {backgroundColor: 'transparent', alignSelf: 'stretch'},
   half: {aspectRatio: 1},
+  fallback: {padding: 12},
   error: {marginTop: 8},
 });

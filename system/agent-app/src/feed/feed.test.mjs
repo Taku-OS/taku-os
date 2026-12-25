@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {existsSync, readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
-import {ICONS, dispatchedActionIds, feedCatalog, validateFeedSpec} from './feedCatalog.ts';
+import {ICONS, validateFeedSpec} from './feedCatalog.ts';
 import {levelAt, splitValue} from './value.ts';
 
 const assetRoot = fileURLToPath(new URL('../../modules/taku-home/android/src/main/assets/feed/', import.meta.url));
@@ -54,16 +54,16 @@ for (const card of sample.cards) {
       for (const field of fields) assert.ok(action.intent[field], `${id}: intent.${field}`);
       if (action.intent.type === 'open-url') assert.match(action.intent.url, /^https:\/\//);
     }
-    assert.equal(card.ui.catalog, 'taku-feed-1');
+    assert.equal(card.ui.catalog, 'taku-nsh-1');
   });
 
-  test(`${card.id} body validates against taku-feed-1`, () => {
-    assert.equal(feedCatalog.validate(card.ui.spec).success, true);
-    assert.deepEqual(validateFeedSpec(card.ui.spec, card.ui.state, new Set(Object.keys(card.actions))), []);
-    const dispatched = Object.values(card.ui.spec.elements).flatMap(element => Object.values(element.on ?? {}).flatMap(binding => dispatchedActionIds(binding.params)));
-    for (const id of dispatched) assert.ok(card.actions[id], `dispatch ${id} exists in actions`);
-    const buttons = Object.values(card.ui.spec.elements).filter(element => ['Button', 'IconButton', 'SlideToAct'].includes(element.type));
-    for (const button of buttons) assert.ok(button.on, `${button.type} ${button.props.label} dispatches an action`);
+  test(`${card.id} body carries a valid taku-nsh-1 project reference`, () => {
+    const project = card.ui.project;
+    assert.ok(project && typeof project === 'object', 'ui.project');
+    assert.equal(project.presentationRef, `feed:${card.id}`);
+    assert.ok(typeof project.projectId === 'string' && project.projectId.length > 0, 'projectId');
+    assert.ok(Number.isInteger(project.projectRevision) && project.projectRevision >= 1, 'projectRevision');
+    assert.ok(typeof project.artifactKey === 'string' && project.artifactKey.length > 0, 'artifactKey');
   });
 
   test(`${card.id} asset references exist`, () => {

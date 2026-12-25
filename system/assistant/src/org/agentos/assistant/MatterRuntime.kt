@@ -352,6 +352,7 @@ internal class MatterRuntime(
         val manifest = if (manifestFile.isFile) evidence(manifestFile, 8 * 1024 * 1024) else null
         val taskState = if (terminal) evidence(File(directory, "state.json")) else null
         val done = if (terminal) File(directory, "done").readText().trim() else ""
+        val isNshPanel = bound.getString("matterId").startsWith("nsh:")
         var verified: JSONObject? = null
         var failure: String? = null
         if (terminal) try {
@@ -363,34 +364,36 @@ internal class MatterRuntime(
             for (key in arrayOf("panelId", "originThreadId", "matterId", "sourceVersion", "requestId"))
                 if (canonical(target.get(key)) != canonical(bound.get(key))) throw IOException("SOURCE_CHANGED")
             if (request.optString("id") != taskId || request.optString("conversationId") != bound.getString("originThreadId") || taskState!!.optString("id") != taskId || taskState.optString("state") != done) throw IOException("SOURCE_CHANGED")
-            val completion = manifest ?: throw IOException("SOURCE_UNAVAILABLE")
-            PanelProtocol.exact(completion, setOf("schema", "taskId", "threadId", "turnId", "status", "candidates", "reply", "code"))
-            if (completion.optString("schema") != "taku.panel-completion/1" || completion.optString("taskId") != taskId || completion.optString("threadId") != bound.getString("originThreadId") || completion.optString("status") != done) throw IOException("SOURCE_CHANGED")
-            if (completion.optString("turnId") != info.optString("turnId") || info.optString("threadId").isNotEmpty() && info.getString("threadId") != bound.getString("originThreadId")) throw IOException("SOURCE_CHANGED")
-            if (done == "completed") {
-                if (info.optString("threadId") != completion.getString("threadId") || info.optString("turnId").isEmpty() || info.getString("turnId") != completion.getString("turnId")) throw IOException("SOURCE_CHANGED")
-                val candidates = completion.getJSONArray("candidates")
-                val identities = HashSet<String>()
-                for (i in 0 until candidates.length()) {
-                    val candidate = candidates.getJSONObject(i)
-                    PanelProtocol.exact(candidate, setOf("replyId", "key", "revision", "contractHash", "anchorOrdinal"))
-                    if (!identities.add(candidate.getString("replyId")) || !candidate.getString("replyId").matches(Regex("reply-[a-f0-9]{32}")) ||
-                        !candidate.getString("key").matches(Regex("[a-z0-9-]{1,64}")) || candidate.getString("contractHash") != services.contractHash()) throw IOException("SOURCE_CHANGED")
-                    PanelProtocol.number(candidate, "revision"); PanelProtocol.number(candidate, "anchorOrdinal")
-                }
-                if (candidates.length() != 1) {
-                    val expected = if (candidates.length() == 0) "REPLY_INCOMPLETE" else "PANEL_UPDATE_AMBIGUOUS"
-                    if (!completion.isNull("reply") || completion.optString("code") != expected) throw IOException("SOURCE_CHANGED")
-                    throw IOException(expected)
-                }
-                if (completion.has("code")) throw IOException("SOURCE_CHANGED")
-                val reply = completion.getJSONObject("reply")
-                validatePrimary(reply, completion.getString("threadId"), completion.getString("turnId"))
-                val candidate = candidates.getJSONObject(0)
-                if (candidate.getString("replyId") != reply.getString("id") || candidate.getString("key") != reply.getString("key") || candidate.getLong("revision") != reply.getLong("revision") ||
-                    candidate.getString("contractHash") != reply.getJSONObject("provenance").getString("contractHash") || candidate.getLong("anchorOrdinal") != reply.getJSONObject("provenance").getLong("anchorOrdinal")) throw IOException("SOURCE_CHANGED")
-                verified = reply
-            } else if (completion.getJSONArray("candidates").length() != 0 || !completion.isNull("reply")) throw IOException("SOURCE_CHANGED")
+            if (!isNshPanel) {
+                val completion = manifest ?: throw IOException("SOURCE_UNAVAILABLE")
+                PanelProtocol.exact(completion, setOf("schema", "taskId", "threadId", "turnId", "status", "candidates", "reply", "code"))
+                if (completion.optString("schema") != "taku.panel-completion/1" || completion.optString("taskId") != taskId || completion.optString("threadId") != bound.getString("originThreadId") || completion.optString("status") != done) throw IOException("SOURCE_CHANGED")
+                if (completion.optString("turnId") != info.optString("turnId") || info.optString("threadId").isNotEmpty() && info.getString("threadId") != bound.getString("originThreadId")) throw IOException("SOURCE_CHANGED")
+                if (done == "completed") {
+                    if (info.optString("threadId") != completion.getString("threadId") || info.optString("turnId").isEmpty() || info.getString("turnId") != completion.getString("turnId")) throw IOException("SOURCE_CHANGED")
+                    val candidates = completion.getJSONArray("candidates")
+                    val identities = HashSet<String>()
+                    for (i in 0 until candidates.length()) {
+                        val candidate = candidates.getJSONObject(i)
+                        PanelProtocol.exact(candidate, setOf("replyId", "key", "revision", "contractHash", "anchorOrdinal"))
+                        if (!identities.add(candidate.getString("replyId")) || !candidate.getString("replyId").matches(Regex("reply-[a-f0-9]{32}")) ||
+                            !candidate.getString("key").matches(Regex("[a-z0-9-]{1,64}")) || candidate.getString("contractHash") != services.contractHash()) throw IOException("SOURCE_CHANGED")
+                        PanelProtocol.number(candidate, "revision"); PanelProtocol.number(candidate, "anchorOrdinal")
+                    }
+                    if (candidates.length() != 1) {
+                        val expected = if (candidates.length() == 0) "REPLY_INCOMPLETE" else "PANEL_UPDATE_AMBIGUOUS"
+                        if (!completion.isNull("reply") || completion.optString("code") != expected) throw IOException("SOURCE_CHANGED")
+                        throw IOException(expected)
+                    }
+                    if (completion.has("code")) throw IOException("SOURCE_CHANGED")
+                    val reply = completion.getJSONObject("reply")
+                    validatePrimary(reply, completion.getString("threadId"), completion.getString("turnId"))
+                    val candidate = candidates.getJSONObject(0)
+                    if (candidate.getString("replyId") != reply.getString("id") || candidate.getString("key") != reply.getString("key") || candidate.getLong("revision") != reply.getLong("revision") ||
+                        candidate.getString("contractHash") != reply.getJSONObject("provenance").getString("contractHash") || candidate.getLong("anchorOrdinal") != reply.getJSONObject("provenance").getLong("anchorOrdinal")) throw IOException("SOURCE_CHANGED")
+                    verified = reply
+                } else if (completion.getJSONArray("candidates").length() != 0 || !completion.isNull("reply")) throw IOException("SOURCE_CHANGED")
+            }
         } catch (invalid: Exception) { failure = invalid.message?.takeIf { it.matches(Regex("[A-Z_]+")) } ?: "SOURCE_CHANGED" }
         state(true, true) {
             val update = store.get("panel_updates", bound.getString("requestId")) ?: return@state
@@ -401,7 +404,18 @@ internal class MatterRuntime(
             if (manifest?.optJSONArray("candidates") != null) update.put("candidates", manifest.getJSONArray("candidates"))
             if (failure != null) panels.settle(update, "rejected", failure)
             else if (done != "completed") panels.settle(update, if (done == "cancelled") "interrupted" else "failed", done.uppercase(java.util.Locale.ROOT))
-            else {
+            else if (isNshPanel) {
+                val current = store.get("panel_records", update.getString("panelId"))
+                when {
+                    current == null -> panels.settle(update, "unpinned", "PANEL_NOT_FOUND")
+                    current.getLong("sourceVersion") > update.getLong("sourceVersion") || current.optLong("updatedAt", 0L) >= update.optLong("createdAt", 0L) -> {
+                        update.put("publishedMatterId", current.getString("matterId"))
+                            .put("publishedSourceVersion", current.getLong("sourceVersion"))
+                        panels.settle(update, "published", null)
+                    }
+                    else -> panels.settle(update, "rejected", "REPLY_INCOMPLETE")
+                }
+            } else {
                 val current = store.get("panel_records", update.getString("panelId"))
                 val nextId = update.getString("originThreadId") + "/" + verified!!.getString("key")
                 val other = store.panelForMatter(nextId)

@@ -201,7 +201,8 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 }
                 return transport(out, new JSONObject().put("ok", true).put("result", result), caller);
             }
-            if (arg != null && arg.length() > AgentGatewayProtocol.MAX_REQUEST) throw new IOException("INVALID_ARGUMENT");
+            int maxReq = method.equals("genui/builds/submit") ? MAX_RESULT_BYTES : AgentGatewayProtocol.MAX_REQUEST;
+            if (arg != null && arg.length() > maxReq) throw new IOException("INVALID_ARGUMENT");
             JSONObject input = arg == null || arg.isEmpty() ? new JSONObject() : new JSONObject(arg);
             if (method.startsWith("taku_relay/")) {
                 JSONObject result = TakuRelayControl.openAccess(context, method, input);
@@ -227,6 +228,10 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 result = ContentBudgetManager.execute(context, input);
             }
             else if (method.startsWith("panels/")) result = PanelRegistry.get(getContext()).call(method.substring(7), input);
+            else if (method.startsWith("genui/")) {
+                String ownerKey = "u" + (caller / 100_000);
+                result = GenUiCoordinator.get(context).call(method, input, ownerKey);
+            }
             else if (method.startsWith("events/")) {
                 if (input.has("op") || input.has("action")) throw new IOException("UNSUPPORTED_PARAMETER");
                 result = TaskNotifications.events(context, method.substring(7), input);

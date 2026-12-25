@@ -33,6 +33,7 @@ final class PhoneNativeTools {
   understandVideo.getJSONObject("inputSchema").put("required",new JSONArray().put("url").put("question"));
   tools.put(understandVideo);
   tools.put(PhoneSlack.definition());
+  tools.put(PhoneGenUi.definition());
   tools.put(tool("device_info","Read actual Android version, model and independent display id.",new JSONObject()));
   tools.put(tool("apps","Discover actual apps on this Android device and its current user before choosing apps for a task. Query a visible name (including Chinese) or package name; an empty query lists launcher apps. Results are paginated and refreshed from PackageManager. Installed/launchable/allowed do not prove login, background compatibility or business capabilities. This read-only discovery needs no execution screen.",new JSONObject()
     .put("query",new JSONObject().put("type","string").put("maxLength",200))
@@ -425,6 +426,7 @@ final class PhoneNativeTools {
    catch(InterruptedException stopped){throw stopped;}
    catch(Exception invalid){return PhoneSurf.failure(invalid);}
   }
+  if(name.equals("genui"))return PhoneGenUi.execute(p);
   if(name.equals("shopping_compare"))return lookupResult(new ShoppingCompareProxy().compare(args));
   if(name.equals("calendar"))return text(CalendarBridge.control(args).toString());
   if(name.equals("location"))return LocationBridge.tool(p.optString("threadId"),args);

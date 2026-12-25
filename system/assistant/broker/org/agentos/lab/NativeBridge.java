@@ -848,6 +848,8 @@ final class NativeBridge {
   if(method.equals("turn/completed")){JSONObject completed=p.getJSONObject("turn");String turn=completed.getString("id");PhoneGestures.endTurn(thread,turn);cancelPhoneWorkers(thread,turn);
    turnMedia.remove(thread+"\n"+turn);
    PhoneNativeTools.actionTurnEnded(thread,turn);
+   if("completed".equals(completed.optString("status")))PhoneGenUi.clearTurnBuild(turn);
+   else PhoneGenUi.cancelTurnBuild(turn);
    phonePolicyChanges.remove(thread+"\n"+turn);
    boolean current=turn.equals(s.optString("activeTurnId"));
    requests.values().removeIf(q->{JSONObject params=q.optJSONObject("params");if(params!=null&&thread.equals(params.optString("threadId"))&&(turn.equals(params.optString("turnId"))||(current&&params.optString("turnId").isEmpty()))){releaseBrokerAction(q);return true;}return false;});

@@ -97,7 +97,7 @@ internal class FeedStore(context: Context) : SQLiteOpenHelper(
       val legacyInvites = mutableListOf<String>()
       db.rawQuery("SELECT id, json FROM published_cards ORDER BY ordinal", null).use { cursor ->
         while (cursor.moveToNext()) {
-          val card = FeedCard.parse(JSONObject(cursor.getString(1)), forcedSource = "agent")
+          val card = FeedCard.parse(JSONObject(cursor.getString(1)), forcedSource = "agent", allowLegacyRead = true)
           require(card.id == cursor.getString(0)) { "stored card identity mismatch" }
           if (card.id.startsWith(MemoryFeed.PREFIX) &&
               card.json.optJSONObject("source")?.optString("package") == MemoryFeed.PACKAGE) {
@@ -249,7 +249,7 @@ internal class FeedStore(context: Context) : SQLiteOpenHelper(
     try {
       preferences = legacy?.let { FeedPreferences.parse(it) } ?: FeedPreferences()
       cards = legacy?.getJSONArray("published")?.let { array ->
-        (0 until array.length()).map { FeedCard.parse(array.getJSONObject(it), forcedSource = "agent") }
+        (0 until array.length()).map { FeedCard.parse(array.getJSONObject(it), forcedSource = "agent", allowLegacyRead = true) }
       } ?: emptyList()
       actions = legacy?.getJSONArray("actions") ?: JSONArray()
       for (index in 0 until actions.length()) actions.getJSONObject(index)

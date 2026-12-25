@@ -27,6 +27,34 @@ final class HarnessContext {
             Use the actual values and omit the line when any field is missing or ambiguous.
             Finding candidates does not authorize sending a poll. A booking requires later confirmation.
             """;
+    private static final String NSH_GENUI_GUIDANCE = """
+
+            When the user asks to create, design, or show a visual card, widget, weather card,
+            chart, dashboard, calculator, tracker, or interactive UI (for example "create an
+            iOS-like weather card"):
+            - Do NOT use the retired legacy JSON @taku.reply card blocks or matter(present) to
+              build custom UI cards; legacy JSON cards cannot render custom layouts or controls.
+            - Instead, author a real NSH TSX UI using the `genui` tool (action="submit_project").
+              If `genui` is not in this conversation's tool list (an older resumed thread), submit
+              the exact same JSON payload via shell:
+              content call --uri content://org.agentos.assistant.open-access --method genui/builds/submit --arg '<json>'
+              including `"threadId":"$CODEX_THREAD_ID"`, and using presentationRef "chat:$CODEX_THREAD_ID"
+              for an inline Chat card or "panel:<slug>" for a Home Panel.
+            - Target surface via `presentationRef`:
+              * Omit `presentationRef` (default `chat:<threadId>:<turnId>`) to render INLINE inside
+                this Chat reply.
+              * Use `panel:<slug>` to publish/update a live interactive Panel page on Home Panels.
+              * Use `feed:<slug>` to publish an inline card on Home Feed.
+              * Do NOT call `open_build` — Chat, Panels, and Feed render inline automatically.
+            - NSH v0.10.1 TSX syntax:
+              * `import { mount, signal, Text, View, Scroll } from "nsh";`
+              * Read signals with `s()`, write with `s.set(next)` (NEVER `useState` or `s.value`).
+              * ALWAYS call `mount(App);` at the bottom of `App.tsx` (export default alone renders blank).
+              * Charts: `import { Plot, Bar, Grid, PlotAxis } from "nsh/base/plot";` with
+                `<Plot data={rows()} xScale={{ type: "band", paddingInner: 0.3, paddingOuter: 0.2 }} yScale={{ type: "linear", domain: [lo, hi] }} style={{ height: 180 }}><Bar value="temp" cornerRadii={4} style={{ fill: "#FF5A1F" }} /><PlotAxis placement="bottom" /><PlotAxis placement="left" /></Plot>`.
+            - Keep your text reply concise (1-2 sentences); the interactive NSH card itself renders
+              inline in the chat message or Panel.
+            """;
     private static HarnessStore store;
     static boolean auditIncomplete;
     static synchronized HarnessStore store() throws Exception {
@@ -186,7 +214,7 @@ final class HarnessContext {
         JSONObject contract=primary?HarnessCatalog.replyContract():null;
         JSONObject replyMode=new JSONObject().put("mode",primary?"primary-card":"upstream-schema");
         if(primary)replyMode.put("protocol",contract.getString("protocol")).put("catalogVersion",contract.getString("catalogVersion"))
-                .put("contractHash",contract.getString("contractHash")).put("instructions",contract.getString("prompt")+"\n"+UiCardRequest.ROLES+DINING_CANDIDATES);
+                .put("contractHash",contract.getString("contractHash")).put("instructions",contract.getString("prompt")+"\n"+UiCardRequest.ROLES+DINING_CANDIDATES+NSH_GENUI_GUIDANCE);
         else replyMode.put("instructions","Primary reply framing is disabled for this turn. Follow the caller's outputSchema or realtime protocol; do not emit @taku.reply framing.");
         value.put("replyContract",replyMode);
         append(server,thread,"context-update",value,HarnessStore.auditSnapshot(value));
@@ -240,6 +268,19 @@ final class HarnessContext {
                 .put("nativeTurnId",turn).put("taskId",task).put("snapshot",state.optString("current"))
                 .put("memorySelection",state.optJSONObject("memorySelection"))
                 .put("prefixHash",state.optString("prefixHash")));
+        if (thread != null && !thread.isEmpty() && turn != null && !turn.isEmpty()) {
+            final String arg = new JSONObject().put("threadId", thread).put("turnId", turn).toString();
+            Thread notify = new Thread(() -> {
+                try {
+                    new ProcessBuilder("/system/bin/content", "call",
+                            "--uri", "content://org.agentos.assistant.open-access",
+                            "--method", "genui/turns/active",
+                            "--arg", arg).redirectErrorStream(true).start().waitFor();
+                } catch (Exception ignored) {}
+            }, "genui-active-turn");
+            notify.setDaemon(true);
+            notify.start();
+        }
     }
     static void event(JSONObject event) throws Exception {
         JSONObject params=event.optJSONObject("params");if(params==null)return;

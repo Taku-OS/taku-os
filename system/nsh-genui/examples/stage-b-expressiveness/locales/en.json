@@ -1,0 +1,10 @@
+{
+  "title": "Stage B Expressiveness",
+  "subtitle": "Plot, Editor, RichEditor, i18n, List & Custom Font",
+  "switchLang": "Switch to 中文",
+  "tabPlot": "Plot",
+  "tabEditor": "Editor",
+  "tabRich": "Rich",
+  "tabList": "List",
+  "itemsCount": "%{count} virtualized rows"
+}

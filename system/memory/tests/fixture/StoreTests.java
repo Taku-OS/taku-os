@@ -855,17 +855,17 @@ public final class StoreTests extends Instrumentation {
         "requests offer a reply even without a scheduling conflict");
   JSONObject parcel=FeedCards.message(c,"memory.nudge.9","驿站","您的包裹已到小区驿站，取件码 6-1-3305","明晚 21:00 前取表哥寄的请柬。",FeedCards.MessageKind.NOTICE,"",now);
   for(JSONObject card:List.of(brief,chat,parcel))feedCardValid(card);
-  JSONObject be=brief.getJSONObject("ui").getJSONObject("spec").getJSONObject("elements");
-  check(be.has("item0")&&be.has("item1")&&!be.has("item2")&&!be.has("pager")&&brief.getJSONObject("actions").getJSONObject("plan").getJSONObject("intent").getString("prompt").contains("打车报销"),"the bedtime card lists the brief's items and hands them to Taku as a draft");
+  JSONObject bp=brief.getJSONObject("ui").getJSONObject("project").getJSONObject("params");
+  check(bp.getJSONArray("items").length()==2&&brief.getJSONObject("actions").getJSONObject("plan").getJSONObject("intent").getString("prompt").contains("打车报销"),"the bedtime card lists the brief's items and hands them to Taku as a draft");
   JSONObject longBrief=FeedCards.evening(c,"memory.brief.10","",List.of("一","二","三","四","五","六","七"),now);feedCardValid(longBrief);
-  JSONObject le=longBrief.getJSONObject("ui").getJSONObject("spec").getJSONObject("elements");
-  check(le.has("pager")&&le.getJSONObject("pager").getJSONArray("children").length()==3&&le.getJSONObject("dots").getJSONObject("props").getInt("count")==3&&le.has("item6"),"a long brief pages three items at a time with dots");
+  JSONObject lp=longBrief.getJSONObject("ui").getJSONObject("project").getJSONObject("params");
+  check(lp.getJSONArray("items").length()==7&&lp.getJSONObject("state").getJSONObject("ui").getInt("page")==0,"a long brief preserves all items and initial page state for NSH paging");
   check(brief.getLong("expiresAt")>now+86400000L-1&&brief.getJSONObject("pin").getString("detail").length()<=32,"the bedtime card expires after tomorrow and fits the pinned pill");
-  JSONObject ce=chat.getJSONObject("ui").getJSONObject("spec").getJSONObject("elements");
-  check(ce.has("tags")&&chat.getJSONObject("actions").getJSONObject("open").getJSONObject("intent").getString("package").equals("com.tencent.mm"),"a clash card is tagged and opens the app the message came from");
+  JSONObject chatParams=chat.getJSONObject("ui").getJSONObject("project").getJSONObject("params");
+  check("CONFLICT".equals(chatParams.getString("kind"))&&chat.getJSONObject("actions").getJSONObject("open").getJSONObject("intent").getString("package").equals("com.tencent.mm"),"a clash card is tagged and opens the app the message came from");
   String prompt=chat.getJSONObject("actions").getJSONObject("go").getJSONObject("intent").getString("prompt");
   check(prompt.contains("明晚一起吃个饭吧")&&prompt.contains("19:00"),"the reply draft carries the message and what memory said, unchanged");
-  check(parcel.getJSONObject("actions").getJSONObject("hide").getJSONObject("intent").getString("type").equals("dismiss")&&!parcel.getJSONObject("ui").getJSONObject("spec").getJSONObject("elements").has("tags"),"without a known app the secondary button hides the card; no clash, no tag");
+  check(parcel.getJSONObject("actions").getJSONObject("hide").getJSONObject("intent").getString("type").equals("dismiss")&&"NOTICE".equals(parcel.getJSONObject("ui").getJSONObject("project").getJSONObject("params").getString("kind")),"without a known app the secondary button hides the card; no clash, no tag");
   check(FeedCards.cut("一二三四五六七八九十",5).equals("一二三四…")&&FeedCards.cut("abc",5).equals("abc"),"text is cut by characters with an ellipsis");
   // 首页按 UTF-16 数长度（emoji 占两个），超了会拒收整张卡
   check(FeedCards.cut("ab😀cd",4).equals("ab…")&&FeedCards.cut("abc😀d",4).equals("abc…")&&FeedCards.cut("😀😀😀",4).equals("😀…")&&FeedCards.cut("😀😀",4).equals("😀😀"),"a cut counts UTF-16 units and never splits an emoji");
@@ -959,13 +959,12 @@ public final class StoreTests extends Instrumentation {
   check(FeedCheck.check(t,chat.actions,chat.texts)==null,"a trailing line break in the hand-off prompt is not a change");
   t=new JSONObject(fixedChat.toString());t.getJSONObject("actions").put("web",new JSONObject().put("label","查看").put("intent",new JSONObject().put("type","open-url").put("url","https://example.com")));
   check(String.valueOf(FeedCheck.check(t,chat.actions,chat.texts)).startsWith("actions"),"an added action is caught");
-  t=new JSONObject(fixedChat.toString());t.getJSONObject("ui").getJSONObject("spec").getJSONObject("elements").getJSONObject("say").getJSONObject("props").put("text","记得明晚和婷婷吃饭");
+  t=new JSONObject(fixedChat.toString());t.put("summary","记得明晚和婷婷吃饭");t.getJSONObject("ui").getJSONObject("project").getJSONObject("params").put("summary","记得明晚和婷婷吃饭").put("say","记得明晚和婷婷吃饭");
   check(String.valueOf(FeedCheck.check(t,chat.actions,chat.texts)).startsWith("missing text"),"a reworded reminder is caught");
-  t=new JSONObject(fixedChat.toString());t.getJSONObject("ui").getJSONObject("spec").getJSONObject("elements").getJSONObject("go").remove("on");
+  t=new JSONObject(fixedChat.toString());t.getJSONObject("ui").getJSONObject("project").getJSONObject("params").getJSONObject("actions").remove("go");
   check(String.valueOf(FeedCheck.check(t,chat.actions,chat.texts)).startsWith("no button"),"an action without a button is caught");
-  t=new JSONObject(fixedChat.toString());JSONObject say=t.getJSONObject("ui").getJSONObject("spec").getJSONObject("elements").getJSONObject("say").getJSONObject("props");
-  t.getJSONObject("ui").put("state",new JSONObject().put("say",say.getString("text")));say.put("text",new JSONObject().put("$state","/say"));
-  check(FeedCheck.check(t,chat.actions,chat.texts)==null,"text kept in state and bound to the component counts");
+  t=new JSONObject(fixedChat.toString());
+  check(FeedCheck.check(t,chat.actions,chat.texts)==null,"text kept in NSH project params counts");
   check(FeedCheck.check(null,chat.actions,chat.texts)!=null,"no card fails");
  }
  static JSONObject cardOf(JSONArray rows,long id)throws Exception{for(int i=0;i<rows.length();i++)if(rows.getJSONObject(i).getLong("id")==id)return rows.getJSONObject(i);return null;}
@@ -976,18 +975,8 @@ public final class StoreTests extends Instrumentation {
   check(!card.getString("summary").isBlank()&&card.toString().length()<256*1024,id+": summary and size");
   JSONObject pin=card.getJSONObject("pin");
   check(pin.getString("label").length()<=24&&pin.optString("detail").length()<=32&&pin.getJSONObject("icon").getString("kind").equals("pixel"),id+": pin");
-  JSONObject ui=card.getJSONObject("ui"),spec=ui.getJSONObject("spec"),el=spec.getJSONObject("elements"),actions=card.getJSONObject("actions");
-  check(ui.getString("catalog").equals("taku-feed-1")&&el.has(spec.getString("root")),id+": catalog and root");
-  Set<String> reach=new HashSet<>();Deque<String> todo=new ArrayDeque<>(List.of(spec.getString("root")));
-  while(!todo.isEmpty()){String k=todo.pop();if(!reach.add(k))continue;JSONArray ch=el.getJSONObject(k).getJSONArray("children");for(int i=0;i<ch.length();i++){check(el.has(ch.getString(i)),id+": child "+ch.getString(i)+" exists");todo.push(ch.getString(i));}}
-  for(Iterator<String> it=el.keys();it.hasNext();){String k=it.next();JSONObject e=el.getJSONObject(k),p=e.getJSONObject("props");String type=e.getString("type");
-   check(FeedCards.TYPES.contains(type)&&reach.contains(k),id+": "+k+" is a known, reachable component");
-   if(type.equals("Button"))check(p.getString("label").length()<=32,id+": button label");
-   if(type.equals("Tags"))for(int i=0;i<p.getJSONArray("items").length();i++)check(p.getJSONArray("items").getString(i).length()<=24,id+": tag length");
-   if(type.equals("Checklist"))check(p.getJSONArray("items").length()<=12,id+": checklist size");
-   if(type.equals("Text"))check(p.optInt("lines",1)>=1&&p.optInt("lines",1)<=12,id+": text lines");
-   JSONObject on=e.optJSONObject("on");if(on!=null)for(Iterator<String> ev=on.keys();ev.hasNext();){JSONObject b=on.getJSONObject(ev.next());check(b.getString("action").equals("dispatch")&&actions.has(b.getJSONObject("params").getString("actionId")),id+": "+k+" dispatches a declared action");}
-  }
+  JSONObject ui=card.getJSONObject("ui"),project=ui.getJSONObject("project"),actions=card.getJSONObject("actions");
+  check(ui.getString("catalog").equals("taku-nsh-1")&&!project.getString("projectId").isBlank()&&!project.getString("artifactKey").isBlank()&&project.getLong("projectRevision")>=1,id+": taku-nsh-1 project");
   for(Iterator<String> it=actions.keys();it.hasNext();){JSONObject in=actions.getJSONObject(it.next()).getJSONObject("intent");String ty=in.getString("type");
    check(ty.equals("dismiss")||ty.equals("none")||(ty.equals("ask-taku")&&!in.getString("prompt").isBlank())||(ty.equals("open-app")&&!in.getString("package").isBlank()),id+": intent "+ty);}
  }

@@ -17,6 +17,13 @@
       "license": "MIT"
     },
     {
+      "path": "system/nsh-genui/downloads/nsh-embed-android.zip",
+      "url": "https://github.com/longbridge/nsh/releases/download/v0.10.1/nsh-embed-android.zip",
+      "sha256": "0ca6a19943dd2a2bbde5deb31962554875a0c6e41e157e8a350dc4931d68b888",
+      "bytes": 168311038,
+      "license": "Apache-2.0"
+    },
+    {
       "path": "system/localapp-installer/downloads/apksig.jar",
       "url": "https://dl.google.com/dl/android/maven2/com/android/tools/build/apksig/8.10.1/apksig-8.10.1.jar",
       "sha256": "c070ed1394629d74641aa0906f60b2ffa1ee77e6366a1f93437f59717b1aeb89",

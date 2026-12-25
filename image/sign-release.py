@@ -524,9 +524,9 @@ def verify_signed_target_files(path: Path, certificates: dict[str, str], develop
                 require(signers, f"{name} has no signer")
                 leaked = forbidden_dev.intersection(signers)
                 require(not leaked, f"{name} is still signed with a development key")
-                if base == "TakuWebPreview.apk":
+                if base in ("TakuWebPreview.apk", "TakuNshGenUi.apk"):
                     require(certificates["platform"] not in signers,
-                            "TakuWebPreview must not be signed with the release platform key")
+                            f"{base[:-4]} must not be signed with the release platform key")
                 if base in platform_apks:
                     platform_apks[base] = signers
                 if base in independent_apks:

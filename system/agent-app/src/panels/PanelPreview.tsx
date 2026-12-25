@@ -8,6 +8,8 @@ import React, {useEffect, useState} from 'react';
 import {ActivityIndicator, Image, ScrollView, StyleSheet, Text, View, useWindowDimensions, type StyleProp, type ViewStyle} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {GenUiCard} from '../components/GenUiCard';
+import {NshGenUiSurface} from '../components/NshGenUiSurface';
+import {genuiGetView, type NshProjectRef} from '../model/nshGenUi';
 import {chatColors, chatType, themedStyles} from '../chat/chatTheme';
 import {imageUri} from '../feed/assets';
 import {containsChinese} from '../theme';
@@ -33,16 +35,45 @@ export function homePanelLayout(width: number, height: number, insets: {top: num
   return {width, height, top, bottom: 150 + insets.bottom, side: 16, cardWidth: width - 32};
 }
 
-type Card = {state: 'loading' | 'missing' | 'failed'} | {state: 'ready'; presentation: CardPresentation};
+type Card =
+  | {state: 'loading' | 'missing' | 'failed'}
+  | {state: 'ready'; presentation: CardPresentation}
+  | {state: 'nsh'; nshProject: NshProjectRef};
 
-/** Reads the panel's current matter once per source version and seeds the card store with it. */
-export function usePanelCard(panel: Pick<PanelRecord, 'matterId' | 'originThreadId' | 'sourceVersion'> | null): Card {
+/** Reads the panel's current NSH GenUI binding or matter once per source version. */
+export function usePanelCard(panel: Pick<PanelRecord, 'panelId' | 'matterId' | 'originThreadId' | 'sourceVersion'> | null): Card {
   const [card, setCard] = useState<{key: string; card: Card} | null>(null);
-  const key = panel ? `${panel.matterId}/${panel.sourceVersion}` : '';
+  const key = panel ? `${panel.panelId}/${panel.matterId}/${panel.sourceVersion}` : '';
   useEffect(() => {
     if (!panel) return;
     let current = true;
-    void callAgent<{snapshot: unknown}>('readMatter', {matterId: panel.matterId}).then(result => {
+    const load = async () => {
+      const nshView = await genuiGetView(`panel:${panel.panelId}`).catch(() => null);
+      if (nshView && nshView.projectId && nshView.artifactKey && nshView.projectRevision > 0) {
+        if (current) {
+          setCard({
+            key,
+            card: {
+              state: 'nsh',
+              nshProject: {
+                schema: 'taku.nsh-genui/1',
+                presentationRef: nshView.presentationRef,
+                projectId: nshView.projectId,
+                projectRevision: nshView.projectRevision,
+                artifactKey: nshView.artifactKey,
+                ...(nshView.params ? {params: nshView.params} : {}),
+                fallbackText: nshView.fallbackText,
+              },
+            },
+          });
+        }
+        return;
+      }
+      if (panel.matterId.startsWith('nsh:')) {
+        if (current) setCard({key, card: {state: 'missing'}});
+        return;
+      }
+      const result = await callAgent<{snapshot: unknown}>('readMatter', {matterId: panel.matterId});
       const raw = record(record(result).snapshot);
       const presentation = parseMatterPresentation(raw.presentation, panel.originThreadId);
       if (presentation) {
@@ -50,9 +81,10 @@ export function usePanelCard(panel: Pick<PanelRecord, 'matterId' | 'originThread
         applyMatterSnapshot(raw);
       }
       if (current) setCard({key, card: presentation ? {state: 'ready', presentation} : {state: 'missing'}});
-    }, () => { if (current) setCard({key, card: {state: 'failed'}}); });
+    };
+    void load().catch(() => { if (current) setCard({key, card: {state: 'failed'}}); });
     return () => { current = false; };
-    // The key covers the matter and its source version; the rest of the record is not read here.
+    // The key covers the panel, matter, and source version; the rest of the record is not read here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
   return card?.key === key ? card.card : {state: 'loading'};
@@ -64,6 +96,9 @@ export function PanelCardView({panel, card, language, active, preload, width = P
   /** Inside a tile, which already draws the placeholder surface. */
   bare?: boolean;
 }) {
+  if (card.state === 'nsh') return <View style={{width}}>
+    <NshGenUiSurface project={card.nshProject} surface="panels" height={420}/>
+  </View>;
   if (card.state === 'ready') return <View style={{width}}>
     <GenUiCard threadId={panel.originThreadId} presentation={card.presentation} language={language} active={active} preload={preload} surface="panel"/>
   </View>;
@@ -98,7 +133,7 @@ function PanelScene({panel, card, language, interactive}: {
  * [radius] corners: the 3-1 tile (24 dp) or the 3-2 detail frame (32 dp).
  */
 export function PanelPreview({panel, language, height, radius = 24, interactive = false, card: given, style}: {
-  panel: Pick<PanelRecord, 'matterId' | 'originThreadId' | 'sourceVersion' | 'title'>; language: 'en' | 'zh'; height: number; radius?: number; interactive?: boolean; card?: Card; style?: StyleProp<ViewStyle>;
+  panel: Pick<PanelRecord, 'panelId' | 'matterId' | 'originThreadId' | 'sourceVersion' | 'title'>; language: 'en' | 'zh'; height: number; radius?: number; interactive?: boolean; card?: Card; style?: StyleProp<ViewStyle>;
 }) {
   const own = usePanelCard(given ? null : panel);
   const screen = useWindowDimensions();

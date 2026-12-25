@@ -83,7 +83,7 @@ export function PanelDetailScreen() {
     {detail && <View style={[styles.actions, {bottom: actionsBottom}]}>
       <PillButton testID="panel-open" label={t('openPanel')} busy={opening} disabled={!detail.capabilities.canOpen} onPress={open} style={styles.grow}/>
       <PillButton testID="panel-edit" label={t('editWithTaku')} variant="primary" icon="ai" iconSize={16}
-        disabled={!detail.capabilities.canContinue || card.state !== 'ready'} onPress={() => actions.edit(detail.panel)} style={styles.grow}/>
+        disabled={!detail.capabilities.canContinue || (card.state !== 'ready' && card.state !== 'nsh')} onPress={() => actions.edit(detail.panel)} style={styles.grow}/>
     </View>}
     {menu && detail && <>
       <Pressable testID="panel-detail-menu-scrim" style={StyleSheet.absoluteFill} accessibilityLabel={t('done')} onPress={() => setMenu(false)}/>

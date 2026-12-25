@@ -44,6 +44,8 @@ import {TakuThemeProvider} from '../design-system';
 import {RoundButton} from '../chat/ChatOverlays';
 import {LocalAppCard} from '../chat/LocalAppCard';
 import {WebAppCard} from '../chat/WebAppCard';
+import {NshGenUiSurface} from './NshGenUiSurface';
+import {genuiGetView, type NshProjectRef} from '../model/nshGenUi';
 import {useDictation, type DictationFailure} from '../chat/useDictation';
 import {dictationFailureText, failureOf, insertDictation, type DraftSelection} from '../chat/dictationText';
 import {useReplySpeechState, useVoiceChatFocus} from '../chat/useVoiceChatFocus';
@@ -251,6 +253,40 @@ type ViewHandle = React.ComponentRef<typeof View>;
 const hasBody = (block: ChatMessageBlock) => !!block.text || !!block.parts?.some(part => part.card || part.localApp || part.webApp || part.replyState);
 
 
+function ChatTurnNshSurface({threadId, turnId, status, active}: {threadId: string; turnId: string; status: string; active: boolean}) {
+  const [project, setProject] = useState<NshProjectRef | null>(null);
+  useEffect(() => {
+    if (!threadId || !turnId || turnId.startsWith('optimistic/')) return;
+    let alive = true;
+    const load = async () => {
+      try {
+        const view = await genuiGetView(`chat:${threadId}:${turnId}`);
+        if (!alive) return;
+        if (view.projectId && view.artifactKey && view.projectRevision > 0) {
+          setProject({
+            schema: 'taku.nsh-genui/1',
+            presentationRef: view.presentationRef,
+            projectId: view.projectId,
+            projectRevision: view.projectRevision,
+            artifactKey: view.artifactKey,
+            ...(view.buildId ? {buildId: view.buildId} : {}),
+            ...(view.params ? {params: view.params} : {}),
+            fallbackText: view.fallbackText,
+          });
+        }
+      } catch {
+        // turn has no NSH GenUI binding
+      }
+    };
+    void load();
+    if (!active) return () => { alive = false; };
+    const timer = setInterval(() => { void load(); }, 1500);
+    return () => { alive = false; clearInterval(timer); };
+  }, [active, status, threadId, turnId]);
+  if (!project) return null;
+  return <NshGenUiSurface project={project} surface="chat" height={420} fallbackText={project.fallbackText}/>;
+}
+
 const blockKey = (block: ChatMessageBlock) => block.id;
 
 const MessageBody = memo(function MessageBody({block, language, maxBubbleWidth, renderMarkdown, renderCard, demand}: {block: ChatMessageBlock; language: Language; maxBubbleWidth: number; renderMarkdown?: AgentChatScreenProps['renderMarkdown']; renderCard?: AgentChatScreenProps['renderCard']; demand: CardDemand}) {
@@ -277,7 +313,7 @@ function WorkStatus({text}: {text: string}) {
   </View>;
 }
 
-const Message = memo(function Message({block, language, maxBubbleWidth, fontScale, renderMarkdown, renderCard, demand, onLongPressReply, onOpenLiveCall}: {block: ChatMessageBlock; language: Language; maxBubbleWidth: number; fontScale: number; renderMarkdown?: AgentChatScreenProps['renderMarkdown']; renderCard?: AgentChatScreenProps['renderCard']; demand: CardDemand; onLongPressReply?: (block: ChatMessageBlock, body: ViewHandle) => void; onOpenLiveCall?: (record: LiveCallRecord) => void}) {
+const Message = memo(function Message({block, sessionId, language, maxBubbleWidth, fontScale, renderMarkdown, renderCard, demand, onLongPressReply, onOpenLiveCall}: {block: ChatMessageBlock; sessionId: string; language: Language; maxBubbleWidth: number; fontScale: number; renderMarkdown?: AgentChatScreenProps['renderMarkdown']; renderCard?: AgentChatScreenProps['renderCard']; demand: CardDemand; onLongPressReply?: (block: ChatMessageBlock, body: ViewHandle) => void; onOpenLiveCall?: (record: LiveCallRecord) => void}) {
   const mine = useRef<ViewHandle>(null);
   const t = textFor(language);
   const body = useRef<ViewHandle>(null);
@@ -349,6 +385,9 @@ const Message = memo(function Message({block, language, maxBubbleWidth, fontScal
       {hasBody(block) && <MessageBody block={block} language={language} maxBubbleWidth={maxBubbleWidth} renderMarkdown={renderMarkdown} renderCard={renderCard} demand={demand}/>}
       {!!responseError && <Label accessibilityLiveRegion="polite" role="meta" style={{color: colors.error}}>{responseError}</Label>}
     </Pressable>}
+    {!!sessionId && !!block.turnId && (
+      <ChatTurnNshSurface threadId={sessionId} turnId={block.turnId} status={block.status} active={Boolean(block.active)}/>
+    )}
     {step && <WorkStatus text={workStatusText(step, key => t(key as TextKey))}/>}
     {showState && <View style={styles.stateRow}><Label role="meta" style={{color: block.status === 'failed' ? colors.error : colors.secondary}}>{t(block.status === 'stopped' ? (hasText || block.activity.length ? 'responseStopped' : 'requestStopped') : statusKey[block.status])}</Label></View>}
   </View>;
@@ -1064,7 +1103,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const rowLanguage: Language = language === 'zh' ? 'zh' : 'en';
   const renderMessageItem = useCallback(({item: block, index}: {item: ChatMessageBlock; index: number}) => {
     // Reasoning is not shown (BUG-0061); while it runs, the work status says Taku is thinking.
-    const messageNode = <Message block={block} language={rowLanguage} maxBubbleWidth={maxBubbleWidth} fontScale={fontScale}
+    const messageNode = <Message block={block} sessionId={sessionId} language={rowLanguage} maxBubbleWidth={maxBubbleWidth} fontScale={fontScale}
       renderMarkdown={renderMarkdown} renderCard={renderCard}
       demand={rowDemand(demandBand, index)} onLongPressReply={openReplyMenu} onOpenLiveCall={setSelectedCall}/>;
     if (pinnedTurn && (block.id === pinnedTurn.userId || block.id === pinnedTurn.assistantId)) {
@@ -1078,7 +1117,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       }}>{messageNode}</View>;
     }
     return messageNode;
-  }, [demandBand, fontScale, maxBubbleWidth, openReplyMenu, pinnedTurn, renderCard, renderMarkdown, rowLanguage, setSelectedCall, viewKey]);
+  }, [demandBand, fontScale, maxBubbleWidth, openReplyMenu, pinnedTurn, renderCard, renderMarkdown, rowLanguage, sessionId, setSelectedCall, viewKey]);
   // A suggestion starts the request in the composer; the user still sends it.
   const suggestEdit = (text: string) => {
     props.onDraftChange(text);

@@ -84,7 +84,11 @@ export type AgentAction =
   | 'runtime/account/read' | 'runtime/account/save' | 'runtime/account/clear' | 'runtime/account/login' | 'runtime/account/cancel' | 'runtime/account/auth'
   // The event bus's user surface: `{operation, args}`, see model/proactiveEvents.
   | 'events'
-  | 'figurine/read' | 'figurine/view';
+  | 'figurine/read' | 'figurine/view'
+  // On-device NSH GenUI compilation coordinator, project reuse, and live view controls.
+  | 'genui/capabilities' | 'genui/projects/find' | 'genui/projects/get'
+  | 'genui/builds/submit' | 'genui/builds/list' | 'genui/builds/get' | 'genui/builds/cancel' | 'genui/builds/open'
+  | 'genui/views/get' | 'genui/views/pushData' | 'genui/views/dispatch' | 'genui/views/receipts/get';
 
 /** App Permission Center request/response contract; each of the four actions resolves with `AppPermissionsSnapshot`. */
 export type {

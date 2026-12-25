@@ -16,6 +16,7 @@ EXPECTED_ANDROID_SDK='37'
 
 WEB_APK = 'SYSTEM_EXT/app/TakuWebPreview/TakuWebPreview.apk'
 WEB_CLI = 'SYSTEM_EXT/bin/taku-web'
+NSH_GENUI_APK = 'SYSTEM_EXT/app/TakuNshGenUi/TakuNshGenUi.apk'
 
 
 def has_dex_class(apk, descriptor):
@@ -56,6 +57,31 @@ def verify_web_preview(archive, platform_sha256):
                 'certificateSha256': hashlib.sha256(cert).hexdigest()}
     except (KeyError, OSError, json.JSONDecodeError, zipfile.BadZipFile, core_gate['CoreViolation']) as error:
         raise SystemExit('Invalid Web preview integration: ' + str(error))
+
+
+def verify_nsh_genui(archive, platform_sha256):
+    """Verify isolated non-privileged NSH GenUI APK identity, zero network perms, and assets."""
+    try:
+        raw = archive.read(NSH_GENUI_APK)
+        cert = core_gate['apk_signer_certificate'](raw)
+        if not cert or not platform_sha256 or hashlib.sha256(cert).hexdigest() == platform_sha256:
+            raise SystemExit('NSH GenUI requires a non-platform signing certificate')
+        with zipfile.ZipFile(io.BytesIO(raw)) as apk:
+            manifest = apk.read('AndroidManifest.xml')
+            if not any('manifest'.encode(encoding) in manifest for encoding in ('utf-8', 'utf-16le')):
+                raise SystemExit('Missing NSH GenUI manifest root')
+            if any(token.encode(encoding) in manifest for encoding in ('utf-8', 'utf-16le')
+                   for token in ('sharedUserId', 'android.permission.INTERNET', 'android.permission.ACCESS_NETWORK_STATE')):
+                raise SystemExit('NSH GenUI must not request network permissions or a shared UID')
+            for desc in (b'Lorg/agentos/nshgenui/CompilerProvider;', b'Lorg/agentos/nshgenui/RenderHostProvider;'):
+                if not has_dex_class(apk, desc):
+                    raise SystemExit('Missing NSH GenUI component in APK: ' + desc.decode())
+            if 'assets/taku-ui/index.tsx' not in apk.namelist():
+                raise SystemExit('Missing bundled taku-ui in NSH GenUI APK')
+        return {'apkSha256': hashlib.sha256(raw).hexdigest(),
+                'certificateSha256': hashlib.sha256(cert).hexdigest()}
+    except (KeyError, OSError, zipfile.BadZipFile, core_gate['CoreViolation']) as error:
+        raise SystemExit('Invalid NSH GenUI integration: ' + str(error))
 
 
 def _parse_security_patch(value, label):
@@ -226,6 +252,7 @@ google_apps_integration=None
 carrier_defaults_integration=None
 agent_ui_integration=None
 web_preview_integration=None
+nsh_genui_integration=None
 release_variant_evidence=None
 core_integration=None
 device_integration=None
@@ -435,6 +462,9 @@ with zipfile.ZipFile(packages[0]) as archive:
     if 'system/web-preview/Android.bp' in inputs or WEB_APK in names or WEB_CLI in names:
         web_preview_integration = verify_web_preview(archive, core_integration['signatures']['platformCertificateSha256'])
         assistant_assets.append(skill_root + 'references/web.md')
+    if 'system/nsh-genui/Android.bp' in inputs or NSH_GENUI_APK in names:
+        nsh_genui_integration = verify_nsh_genui(archive, core_integration['signatures']['platformCertificateSha256'])
+        assistant_assets.append('assets/skills/taku-open-access/references/genui.md')
     music_skill = 'assets/skills/taku-music-widgets/SKILL.md'
     if (expected_root / music_skill).is_file():
         assistant_assets.append(music_skill)
@@ -462,6 +492,8 @@ with zipfile.ZipFile(packages[0]) as archive:
                         raise SystemExit('Hardened TakuAssistant.apk must not declare JevTestTrigger')
             if web_preview_integration and not has_dex_class(apk, b'Lorg/agentos/assistant/WebPreviewGateway;'):
                 raise SystemExit('Missing WebPreviewGateway in TakuAssistant')
+            if nsh_genui_integration and not has_dex_class(apk, b'Lorg/agentos/assistant/GenUiCoordinator;'):
+                raise SystemExit('Missing GenUiCoordinator in TakuAssistant')
             for entry in assistant_assets:
                 actual=apk.read(entry)
                 if actual!=(expected_root/entry).read_bytes():raise SystemExit('Agent asset differs from immutable source: '+entry)
@@ -586,6 +618,7 @@ if google_apps_integration:receipt['googleAppsIntegration']=google_apps_integrat
 if carrier_defaults_integration:receipt['carrierDefaultsIntegration']=carrier_defaults_integration
 if agent_ui_integration:receipt['agentUiIntegration']=agent_ui_integration
 if web_preview_integration:receipt['webPreviewIntegration']=web_preview_integration
+if nsh_genui_integration:receipt['nshGenUiIntegration']=nsh_genui_integration
 if release_variant_evidence:
     receipt['releaseVariant']=release_variant_evidence
     state['releaseVariant']=release_variant_evidence['variant']

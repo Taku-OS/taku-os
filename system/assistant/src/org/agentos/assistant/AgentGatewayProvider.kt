@@ -148,7 +148,7 @@ class AgentGatewayProvider : ContentProvider() {
             throw SecurityException("System budget broker only")
         if (legacyBudget || method.startsWith("composer/") || method.startsWith("workspaces/") || method.startsWith("capture/") ||
             method.startsWith("accounts/") || method.startsWith("requests/") || method.startsWith("live/") ||
-            method.startsWith("runtime/") ||
+            method.startsWith("runtime/") || method.startsWith("genui/") ||
             // A figurine app installs for the owner, as the local app installer accepts.
             method.startsWith("figurine/") ||
             // Event bindings can start an agent turn and their log holds other apps' content: owner only, as on open access.
@@ -187,12 +187,16 @@ class AgentGatewayProvider : ContentProvider() {
                     if (bytes.size.toLong() != size) throw IOException("INVALID_CALL_FILE")
                     AgentGatewayProtocol.request(method, String(bytes, StandardCharsets.UTF_8))
                 }
+            } else if (method.startsWith("genui/")) {
+                if (arg != null && arg.length > MAX_RESULT_BYTES) throw IOException("REQUEST_TOO_LARGE")
+                request = if (arg.isNullOrBlank()) JSONObject() else JSONObject(arg)
             } else request = AgentGatewayProtocol.request(method, arg)
             val result = when {
                 method == AgentGatewayProtocol.COMPOSER_ATTACH -> ComposerAttachments.attach(context!!, request, extras, callerUid, callerPid)
                 method == AgentGatewayProtocol.LIVE_SEND_MESSAGE -> liveSend(request, extras)
                 method.startsWith("accounts/") -> AssistantAccounts.command(context!!, method, request, extras, challenge = true)
                 method.startsWith("runtime/") -> RuntimeUiBridge.execute(method, request, extras)
+                method.startsWith("genui/") -> GenUiCoordinator.get(context!!).call(method, request, "u" + (callerUid / 100_000))
                 method == "manageAssistant" -> AssistantManagement.execute(context!!, request, extras)
                 method == "relayControl" -> TakuRelayControl.gateway(context!!, request)
                 method in TakuAccountUi.ACTIONS -> TakuAccountUi.execute(context!!, method, request, extras)

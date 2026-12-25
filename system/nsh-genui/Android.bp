@@ -1,0 +1,35 @@
+android_library_import {
+    name: "taku-nsh-runtime",
+    aars: ["downloads/nsh.aar"],
+    sdk_version: "current",
+    extract_jni: true,
+}
+
+cc_prebuilt_library_shared {
+    name: "libtaku_nsh_compiler",
+    arch: {
+        arm64: {
+            srcs: ["prebuilt/arm64-v8a/libtaku_nsh_compiler.so"],
+        },
+    },
+    strip: { none: true },
+    check_elf_files: false,
+    sdk_version: "current",
+    stl: "none",
+}
+
+android_app {
+    name: "TakuNshGenUi",
+    manifest: "AndroidManifest.xml",
+    srcs: ["src/**/*.kt"],
+    asset_dirs: ["assets"],
+    static_libs: ["taku-nsh-runtime"],
+    jni_libs: ["libtaku_nsh_compiler"],
+    static_kotlin_stdlib: true,
+    sdk_version: "current",
+    system_ext_specific: true,
+    // Keep non-privileged app UID off platform signature.
+    certificate: "testkey",
+    optimize: { enabled: false },
+    dex_preopt: { enabled: false },
+}

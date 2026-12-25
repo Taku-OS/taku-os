@@ -34,6 +34,7 @@ Start with the caller rules and shell helpers in this file. Open **only the rele
 | Walk the setup cards, replay onboarding or check ChatGPT and Jev connections | [First-run onboarding](references/home.md#first-run-onboarding) · [Onboarding accounts and Jev](references/home.md#onboarding-accounts-and-jev) |
 | Read or change Feed cards, app placement, folders, widgets, weather, alarms and media | [Home feed](references/home.md#home-feed) · [Home layout](references/home.md#home-apps-layout-and-widgets) · [Android App Widgets](references/home.md#standard-android-app-widgets) |
 | Pin or open a Panel, act on a matter, edit card state or read a large result URI | [Panels](references/home.md#panels) |
+| <a name="nsh-genui"></a>Compile, reuse, inspect or operate on-device NSH TSX GenUI projects across Chat, Panels and Feed | [On-device NSH GenUI](references/genui.md) |
 | Identify a song from nearby audio, an attachment or a local file | [Song identification](references/song-recognition.md) |
 | Configure audio, Live Talk privacy, dictation or reply playback | [Taku Audio](references/voice.md#taku-audio-settings) · [Live Talk privacy](references/voice.md#live-talk-privacy-choices) · [Chat voice](references/voice.md#full-chat-dictation-and-reply-playback) |
 | Use the Home Assistant, gesture handle, temporary voice, Dynamic Island or handoff to chat | [Assistant gestures](references/voice.md#assistant-gestures) · [Home AI and Dynamic Island](references/voice.md#home-ai-entry-and-dynamic-island) · [Card dismissal](references/voice.md#native-assistant-card-dismissal) |
@@ -88,7 +89,7 @@ including in auto and yolo mode: `taku.root` always needs a manual grant for tha
 bound to its signing certificate (a reinstalled, differently signed app loses it).
 `allowRootInYolo` is always `false`; setting it returns `ROOT_FOR_ALL_UNSUPPORTED`.
 
-The family read exceptions remain `taku.control`: `requests/list`, `requests/read`,
+The family read exceptions remain `taku.control`: `requests/list`, `requests/read`, `genui/capabilities`,
 `accounts/read`, `accounts/keys`, `composer/read`, `composer/receipt`,
 `composer/options/read`, `skills/read`, `skills/community/catalog`,
 `skills/community/detail`, `skills/community/check-update` and

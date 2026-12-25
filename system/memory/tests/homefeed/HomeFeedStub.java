@@ -24,6 +24,7 @@ import java.util.regex.*;
  * It takes the home feed's authority: uninstall it before installing the real home app.
  */
 public final class HomeFeedStub extends ContentProvider {
+ private static final String GENERATED_TEMPLATE="taku-stub-generated-v1";
  static final Pattern ID=Pattern.compile("^[A-Za-z0-9._:-]{1,96}$");
  /** The summary the description asks for, in either language (FeedCards.rules / feed_describe_rules). */
  static final Pattern SUMMARY=Pattern.compile("(?:summary 原样写这句：|Write summary exactly as: )(.*?)(?:。只用|\\. Use only)");
@@ -45,7 +46,7 @@ public final class HomeFeedStub extends ContentProvider {
      id=card.optString("id");
      if(!"taku.feed-card/1".equals(card.optString("schema")))throw new Fail("INVALID_CARD","schema");
      if(!ID.matcher(id).matches())throw new Fail("INVALID_CARD","id");
-     JSONObject ui=card.optJSONObject("ui");if(ui==null||!"taku-feed-1".equals(ui.optString("catalog"))||ui.optJSONObject("spec")==null)throw new Fail("INVALID_CARD","ui");
+     JSONObject ui=card.optJSONObject("ui");if(ui==null||!"taku-nsh-1".equals(ui.optString("catalog"))||ui.optJSONObject("project")==null)throw new Fail("INVALID_CARD","ui");
      if(card.optString("summary").isBlank())throw new Fail("INVALID_CARD","summary");
      card.getJSONObject("source").put("id","agent");   // the home feed forces Agent-published cards to source "agent"
      boolean replaced=cards.has(id);cards.put(id,card);removed.remove(id);   // 同一 id 再发布会从 removed 里拿掉，卡片重新出现
@@ -77,7 +78,7 @@ public final class HomeFeedStub extends ContentProvider {
      JSONObject card=new JSONObject().put("schema","taku.feed-card/1").put("id",id).put("source",new JSONObject().put("id","agent").put("app","Taku"))
       .put("layout",new JSONObject().put("span","full").put("surface","card")).put("rank",top+0.01).put("createdAt",System.currentTimeMillis()).put("expiresAt",JSONObject.NULL).put("pinned",false)
       .put("summary",summary).put("pin",new JSONObject().put("label",summary.substring(0,Math.min(24,summary.length()))).put("icon",new JSONObject().put("kind","pixel").put("glyph","list")))
-      .put("ui",new JSONObject().put("catalog","taku-feed-1").put("spec",new JSONObject().put("root","card").put("elements",el)).put("state",new JSONObject())).put("actions",actions);
+      .put("ui",new JSONObject().put("catalog","taku-nsh-1").put("project",new JSONObject().put("presentationRef","feed:"+id).put("projectId","taku.stub.generated").put("projectRevision",1).put("artifactKey",GENERATED_TEMPLATE).put("params",new JSONObject().put("summary",summary).put("prompt",prompt).put("actions",actions)))).put("actions",actions);
      cards.put(id,card);
      JSONArray prompts=new JSONArray(sp.getString("prompts","[]"));prompts.put(new JSONObject().put("id",id).put("mode",mode).put("prompt",prompt));while(prompts.length()>20)prompts.remove(0);
      sp.edit().putString("prompts",prompts.toString()).commit();

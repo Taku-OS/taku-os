@@ -98,6 +98,12 @@ class ArtifactBoundary(unittest.TestCase):
                             reference = 'assets/skills/taku-app-development/references/web.md'
                             if omit != reference:
                                 nested.writestr(reference, (ROOT / 'system/assistant' / reference).read_bytes())
+                        if 'TakuNshGenUi' in (signers or {}):
+                            if omit != 'coordinator':
+                                nested.writestr('classes.dex', b'Lorg/agentos/assistant/GenUiCoordinator;')
+                            genui_ref = 'assets/skills/taku-open-access/references/genui.md'
+                            if omit != genui_ref:
+                                nested.writestr(genui_ref, (ROOT / 'system/assistant' / genui_ref).read_bytes())
                     content=memory.getvalue()
                 if name.endswith('agentos-task-broker.jar'):
                     memory=io.BytesIO()
@@ -235,6 +241,51 @@ class ArtifactBoundary(unittest.TestCase):
                     else:
                         self.assertEqual(result.returncode, 0, result.stderr)
                         self.assertEqual(json.loads(receipt.read_text())['webPreviewIntegration']['libraries'], hashes)
+
+    def test_declared_nsh_genui_requires_non_platform_isolated_apk(self):
+        apk = 'SYSTEM_EXT/app/TakuNshGenUi/TakuNshGenUi.apk'
+        genui_ref = 'assets/skills/taku-open-access/references/genui.md'
+        with tempfile.TemporaryDirectory() as tmp:
+            snapshot = pathlib.Path(tmp)
+            (snapshot / 'image').mkdir()
+            script = snapshot / 'image/verify-artifacts.py'
+            script.write_bytes((ROOT / 'image/verify-artifacts.py').read_bytes())
+            for name in ('image/core', 'image/devices', 'image/app-kit-files.txt', 'system', 'tooling'):
+                (snapshot / name).symlink_to(ROOT / name)
+            (snapshot / 'input-manifest.json').write_text(json.dumps({
+                'files': [{'path': 'system/nsh-genui/Android.bp'}]}))
+            for fault, message in [
+                (None, None), ('missing-apk', apk), ('platform', 'non-platform signing'),
+                ('internet', 'network permissions'), ('shared', 'network permissions'),
+                ('dex', 'Missing NSH GenUI component'), ('taku-ui', 'Missing bundled taku-ui'),
+                ('coordinator', 'Missing GenUiCoordinator'), (genui_ref, genui_ref),
+            ]:
+                with self.subTest(fault=fault):
+                    payload = io.BytesIO()
+                    with zipfile.ZipFile(payload, 'w') as app:
+                        manifest = b'<manifest/>'
+                        if fault == 'internet':
+                            manifest = b'<manifest><uses-permission name="android.permission.INTERNET"/></manifest>'
+                        if fault == 'shared':
+                            manifest = b'<manifest android:sharedUserId="android.uid.system"/>'
+                        app.writestr('AndroidManifest.xml', manifest)
+                        if fault != 'dex':
+                            app.writestr('classes.dex', b'Lorg/agentos/nshgenui/CompilerProvider;\nLorg/agentos/nshgenui/RenderHostProvider;')
+                        if fault != 'taku-ui':
+                            app.writestr('assets/taku-ui/index.tsx', b'export const TAKU_UI_VERSION = "1.0.0";')
+                    entries = {} if fault == 'missing-apk' else {apk: payload.getvalue()}
+                    cert = AOSP_TEST_CERTIFICATE if fault == 'platform' else apk_signing_fixture.OTHER_CERTIFICATE
+                    product, results = self.fixture(omit=fault, extra_entries=entries, signers={'TakuNshGenUi': cert})
+                    result = subprocess.run([sys.executable, str(script), str(product), str(results)],
+                                            capture_output=True, text=True)
+                    receipt = results / 'baseline-receipt.json'
+                    if message:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn(message, result.stderr)
+                        self.assertFalse(receipt.exists())
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertIn('nshGenUiIntegration', json.loads(receipt.read_text()))
 
     def test_gesture_navigation_is_part_of_the_image(self):
         for omit,message in [('gesture-default','Gesture navigation is not the default'),
