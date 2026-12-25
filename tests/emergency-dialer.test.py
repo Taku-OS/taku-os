@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = 'apply-emergency-dialer.py'
@@ -138,6 +139,22 @@ class EmergencyDialerTest(unittest.TestCase):
         for name in ('ANNOUNCE', 'EXTRA_DIGITS'):
             value = re.search(name + r' = ("[^"]+")', self.style).group(1)
             self.assertIn(value, receiver)
+
+    def test_transparent_number_row_and_native_delete_beside_call(self):
+        _, _, files = LAYER['load_contract']()
+        icon = ET.fromstring(files[LAYER['DELETE_ICON']])
+        android = '{http://schemas.android.com/apk/res/android}'
+        self.assertEqual([icon.get(android + d) for d in ('width', 'height')], ['24dp', '24dp'])
+        self.assertIn('field.setBackground(null)', self.style)
+        self.assertIn('delete.setImageResource(R.drawable.taku_emergency_delete)', self.style)
+        self.assertIn('Gravity.BOTTOM | Gravity.RIGHT', self.style)
+        self.assertIn('field.removeView(delete)', self.style)
+        self.assertIn('panel.addView(delete, action)', self.style)
+        # Upstream keeps one reference for both gestures and the empty-number state.
+        source = (FIXTURES / HOOK).read_text()
+        for binding in ('mDelete = findViewById(R.id.deleteButton)', 'mDelete.setOnClickListener(this)',
+                        'mDelete.setOnLongClickListener(this)', 'mDelete.setEnabled(notEmpty)'):
+            self.assertIn(binding, source)
 
     def test_system_still_owns_dialing_and_dialogs(self):
         self.assertEqual([line.strip() for line in self.style.splitlines() if 'setOnClickListener' in line],

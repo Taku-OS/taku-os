@@ -13,10 +13,11 @@
   "additions": {
     "res/drawable-nodpi/taku_emergency_sky.png": "14975f2f9aa44841c4766850bf22f4140436c25a22b7e31dcea2cb18e8ad617d",
     "res/drawable/taku_emergency_back.xml": "c774a56b151fa48d1566a44bfdc31441e9b20c8f35c05b169cccc175b10eb64e",
+    "res/drawable/taku_emergency_delete.xml": "9cb999f25e4d62cc98759dcb9c3b28b4a79ee9ddba22ce1afd60f1f9eabc1e1e",
     "res/font/taku_emergency_medium.ttf": "bb9e176e81d3e1e38c0de464f523c4c42aae15b48b5437437ffd514bb0b03ea4",
     "res/font/taku_emergency_regular.ttf": "0a4cb26adfce0ba2d7a9fb9f1458f03bddef3e4dc915e7c5b7982a9c879cb095",
     "res/font/taku_emergency_space.ttf": "3da1d59fcfe5b66b0c6b41c437c564b6cdd110abdff5471e85e487aee336975a",
-    "src/com/android/phone/TakuEmergencyStyle.java": "943f96a96dba662d51b53dbedd4f169b53a870255354335f1e30393e98285074",
+    "src/com/android/phone/TakuEmergencyStyle.java": "dbb5016ec495b030eeba01323784965b71f21dfe5d2486700b6ae910e23e1c86",
     "src/com/android/phone/TakuLayerColors.java": "96532e84b5d9516733929bc98e4f0a814ae98e60f2a5956802e20e7baf35b132"
   }
 }

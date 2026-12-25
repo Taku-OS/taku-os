@@ -30,6 +30,7 @@ import android.view.ViewTreeObserver;
 import android.view.Window;
 import android.view.WindowInsetsController;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -221,13 +222,16 @@ final class TakuEmergencyStyle {
                 || !(pad.getParent() instanceof LinearLayout)) return false;
         LinearLayout column = (LinearLayout) pad.getParent();
         LinearLayout grid = pad.requireViewById(R.id.dialpad);
-        View field = pad.requireViewById(R.id.digits_container);
+        LinearLayout field = pad.requireViewById(R.id.digits_container);
         TextView digits = field.requireViewById(R.id.digits);
         ImageView delete = field.requireViewById(R.id.deleteButton);
         ImageView call = panel.requireViewById(R.id.floating_action_button);
         ImageView voicemail = grid.requireViewById(R.id.dialpad_key_voicemail);
+        FrameLayout callSlot = panel.requireViewById(R.id.floating_action_button_container);
         if (grid.getChildCount() != 5 || keyIds.length != 12 || field.getParent() != pad
-                || grid.getParent() != pad) return false;
+                || grid.getParent() != pad || delete.getParent() != field
+                || !(panel instanceof FrameLayout) || callSlot.getParent() != panel
+                || call.getParent() != callSlot || callSlot.getHeight() < dp(48)) return false;
 
         // Keep the native bottom spacer for the floating call action.
         int bottom = grid.getChildAt(4).getHeight();
@@ -259,23 +263,40 @@ final class TakuEmergencyStyle {
         column.addView(header, 0, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(132)));
 
-        // Only the two separator backgrounds change. Leave the native resizing and WFC hint intact.
+        // Keep the native weighted number view, its auto-sizing and Wi-Fi calling hint.
         topDivider.setBackgroundColor(Color.TRANSPARENT);
         divider.setBackgroundColor(Color.TRANSPARENT);
-        field.setBackground(round(SURFACE, 24));
+        field.setBackground(null);
         LinearLayout.LayoutParams entry = (LinearLayout.LayoutParams) field.getLayoutParams();
         entry.setMargins(dp(16), 0, dp(16), 0);
         field.setLayoutParams(entry);
         digits.setTypeface(mDisplay);
         digits.setTextColor(INK);
         digits.setHintTextColor(SECONDARY);
-        delete.setImageTintList(new ColorStateList(new int[][] {
-                {-android.R.attr.state_enabled}, {}}, new int[] {TakuLayerColors.EMERGENCY_DISABLED, INK}));
         call.setBackgroundTintList(ColorStateList.valueOf(TakuLayerColors.EMERGENCY_CALL));
         call.setImageTintList(ColorStateList.valueOf(TakuLayerColors.ON_ACTION_PRIMARY));
 
         // Same 100 x 72 dp caps and 12 dp gutters as the setup PIN pad at full size.
         int side = Math.max(dp(12), (grid.getWidth() - dp(336)) / 2);
+        // DialpadView is always LTR. Align Delete with # and center it vertically on Call.
+        // Move the original button so TeleService retains both click listeners and enabled state.
+        int cell = (grid.getWidth() - 2 * side) / 3;
+        int keyWidth = cell - dp(12);
+        int keyHeight = Math.min(dp(72), bottom);
+        FrameLayout.LayoutParams action = new FrameLayout.LayoutParams(
+                keyWidth, keyHeight, Gravity.BOTTOM | Gravity.RIGHT);
+        action.rightMargin = side + (cell - keyWidth) / 2;
+        action.bottomMargin = ((FrameLayout.LayoutParams) callSlot.getLayoutParams()).bottomMargin
+                + (callSlot.getHeight() - keyHeight) / 2;
+        delete.setImageResource(R.drawable.taku_emergency_delete);
+        delete.setScaleType(ImageView.ScaleType.CENTER);
+        delete.setImageTintList(new ColorStateList(new int[][] {
+                {-android.R.attr.state_enabled}, {}}, new int[] {TakuLayerColors.EMERGENCY_DISABLED, INK}));
+        delete.setBackground(button(Color.TRANSPARENT, 36, 0));
+        delete.setPaddingRelative(0, 0, 0, 0);
+        field.removeView(delete);
+        panel.addView(delete, action);
+
         grid.setPadding(side, 0, side, 0);
         grid.getLayoutParams().height = 4 * row + bottom;
         grid.requestLayout();

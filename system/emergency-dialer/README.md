@@ -19,6 +19,11 @@ wizard is platform-signed, the intent has no data and `user_setup_complete` is 0
 | "Not an emergency number" | Stock dark alert | Taku card: centered title, body, full-width black pill |
 | Call placed | - | After `TelecomManager.placeCall` returns, an explicit identity-sharing broadcast tells Dialer's [in-call layer](../emergency-incall/README.md) the dialed digits |
 
+In the setup layout, digits appear centered directly over the wallpaper. The original
+Delete button sits beside Call, aligned under the # key. To check without placing a call,
+open Emergency call from Welcome, enter 456, tap Delete to leave 45, then hold Delete to
+clear the number. Check that Delete is disabled again and Back returns to Welcome.
+
 Every entry point catches `RuntimeException` and `Error` and keeps the stock screen; logs carry
 the failure class only. Nothing here can delay or change the call.
 
