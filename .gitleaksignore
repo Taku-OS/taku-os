@@ -65,3 +65,5 @@ f37c05bddb159c34abd076eac34016254b79d2d7:image/seedvault-setup/manifest.json:gen
 # SHA-256 digests verified against the corresponding credential setup sources in 39ec60728.
 39ec60728b367c8a152772d2bb11ab3addc73197:image/credential-setup/manifest.json:generic-api-key:44
 39ec60728b367c8a152772d2bb11ab3addc73197:image/credential-setup/manifest.json:generic-api-key:45
+# SHA-256 verified against TakuPasswordUi.java in d3b50caae.
+d3b50caae41ce902465426c399dffd31e1f91d46:image/credential-setup/manifest.json:generic-api-key:62
