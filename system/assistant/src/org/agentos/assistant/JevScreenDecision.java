@@ -9,6 +9,8 @@ import java.io.ByteArrayOutputStream;
 /** One explicitly requested screen decision. No continuous capture, key, or raw response is retained. */
 final class JevScreenDecision {
     static final long MAX_AGE_MS = 120000;
+    /** The Jev settings this screen was analyzed under; null when the user asked for the suggestion. */
+    final JevSettings.Snapshot jev;
     final Bitmap screenshot;
     final String request, foreground, suggestion;
     final JSONObject receipt;
@@ -16,9 +18,9 @@ final class JevScreenDecision {
     final boolean actionable;
     private String generatedPrompt = "";
 
-    private JevScreenDecision(Bitmap screenshot, String request, String foreground, JSONObject receipt,
+    private JevScreenDecision(JevSettings.Snapshot jev, Bitmap screenshot, String request, String foreground, JSONObject receipt,
             String suggestion, boolean actionable, long capturedAt) {
-        this.screenshot = screenshot; this.request = request; this.foreground = foreground;
+        this.jev = jev; this.screenshot = screenshot; this.request = request; this.foreground = foreground;
         this.receipt = receipt; this.suggestion = suggestion; this.actionable = actionable;
         this.capturedAt = capturedAt;
     }
@@ -57,7 +59,7 @@ final class JevScreenDecision {
         return new JSONObject().put("screen", screen).put("next_step", action);
     }
 
-    static JevScreenDecision analyze(JSONObject model, Bitmap image, String pageText, String request, String foreground, long capturedAt) throws Exception {
+    static JevScreenDecision analyze(JevSettings.Snapshot jev, Bitmap image, String pageText, String request, String foreground, long capturedAt) throws Exception {
         boolean images = true; // Jev consumes the image directly; never fall back to a transcript.
         JSONArray state = new JSONArray().put("User request: " + (request.isEmpty() ? "(none)" : request)
                 + "\nForeground app: " + foreground);
@@ -67,21 +69,22 @@ final class JevScreenDecision {
             state.put(new JSONObject().put("type", "image_url").put("image_url", new JSONObject()
                     .put("url", "data:image/jpeg;base64," + Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP))));
         }
+        jev.requireActive();
         long started = android.os.SystemClock.elapsedRealtime();
-        JSONObject response = new JevApiClient().decide(model.getString("id"), state, questions(!request.isEmpty()), true);
+        JSONObject response = new JevApiClient().decide(jev.group, state, questions(!request.isEmpty()), true, jev::requireActive);
         JSONObject answers = response.getJSONObject("answers");
         JSONObject screen = answers.getJSONObject("screen"), next = answers.getJSONObject("next_step");
         String kind = next.getString("choice");
         double confidence = next.getDouble("confidence");
         String suggestion = suggestion(kind, request);
         boolean actionable = confidence >= .65 && !suggestion.isEmpty();
-        JSONObject receipt = new JSONObject().put("model", model.getString("id")).put("gateway", "magpie")
+        JSONObject receipt = new JSONObject().put("model", jev.group).put("gateway", "magpie")
                 .put("inputMode", images ? "image" : "assist-text")
                 .put("screen", screen.getString("choice")).put("screenConfidence", screen.getDouble("confidence"))
                 .put("decision", kind).put("confidence", confidence)
                 .put("elapsedMs", android.os.SystemClock.elapsedRealtime() - started)
                 .put("capturedAt", capturedAt).put("imageWidth", image.getWidth()).put("imageHeight", image.getHeight());
-        return new JevScreenDecision(image, request, foreground, receipt, suggestion, actionable, capturedAt);
+        return new JevScreenDecision(jev, image, request, foreground, receipt, suggestion, actionable, capturedAt);
     }
 
     static String suggestion(String kind, String request) {
@@ -95,8 +98,8 @@ final class JevScreenDecision {
 
     boolean expired() { return android.os.SystemClock.elapsedRealtime() - capturedAt > MAX_AGE_MS; }
 
-    static JevScreenDecision generated(Bitmap image,String foreground,JSONObject receipt,ScreenSuggestionJson parsed,long capturedAt) {
-        JevScreenDecision decision=new JevScreenDecision(image,"",foreground,receipt,
+    static JevScreenDecision generated(JevSettings.Snapshot jev,Bitmap image,String foreground,JSONObject receipt,ScreenSuggestionJson parsed,long capturedAt) {
+        JevScreenDecision decision=new JevScreenDecision(jev,image,"",foreground,receipt,
                 parsed.title+"\n"+parsed.suggestion,parsed.actionable,capturedAt);
         decision.generatedPrompt=parsed.task;
         return decision;

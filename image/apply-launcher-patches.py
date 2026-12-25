@@ -13,7 +13,7 @@ import pathlib
 import subprocess
 
 SCHEMA = "taku.launcher3-patch/1"
-UPSTREAM = "818f72b74e6f914cbca2b465776d6d20f960ee87"
+UPSTREAM = "e8af433fa8f0dcfeb01d304e827dd3f5d990d5d1"
 REPOSITORY = "packages/apps/Launcher3"
 PATCH = "nav-handle-double-tap.patch"
 TARGETS = {
@@ -72,7 +72,7 @@ def inspect_sources(source_root, manifest):
 
 
 def migrate_legacy_version(source_root, manifest_path, manifest, name, expected_digest):
-    """Only the exact, fully applied v1 patch may be upgraded. Unknown/partial edits stay intact."""
+    """Only an exact, fully applied predecessor patch may be upgraded. Unknown/partial edits stay intact."""
     repository = pathlib.Path(source_root) / REPOSITORY
     legacy_path = pathlib.Path(manifest_path).parent / name
     require(digest(legacy_path) == expected_digest, "Legacy manifest bytes differ")
@@ -95,6 +95,8 @@ def migrate_legacy_version(source_root, manifest_path, manifest, name, expected_
 
 def migrate_legacy(source_root, manifest_path, manifest):
     for name, checksum in (
+        ("previous-setup-gestures-manifest.json", "185feb71062fc103ace8aefb23b680fcf4392ebebcb54da6f33131c345eb0282"),
+        ("previous-setup-manifest.json", "5e2479166b1c800df27785655f17f2791b3966ff12418ce8783a25f182c8db85"),
         ("previous-home-manifest.json", "1028e79e36fe20a353f66b0725c220e0bb8185495748a3366d31ade490d8d2e9"),
         ("legacy-manifest.json", "1b3bd205a78dddc0fac9001f96d30ad62bc5f9cce0e064cfd990e00561a9e76f"),
     ):

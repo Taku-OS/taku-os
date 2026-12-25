@@ -160,7 +160,9 @@ public final class TaskBroker {
     static String messageCode(String message) {
         if (message == null) return null;
         TurnFailure failure = message.startsWith("[TURN_") ? TurnFailure.fromMessage(message) : null;
-        return failure != null ? failure.name() : MESSAGE_CODES.get(message);
+        if (failure != null) return failure.name();
+        RuntimeStartFailure start = RuntimeStartFailure.fromMessage(message);
+        return start != null ? start.name() : MESSAGE_CODES.get(message);
     }
 
     private interface Binding { void bind() throws IOException; }
@@ -202,7 +204,9 @@ public final class TaskBroker {
     }
 
     // Proposal delivery must see command failures to retain its durable retry marker.
+    // The automatic reminders conversation is hidden: its turns are never announced.
     private static void dispatchTaskUpdate(String id) throws Exception {
+        if (FeedTurns.hiddenTask(TASKS, id)) return;
         command("/system/bin/am", "broadcast", "-a", "org.agentos.assistant.TASK_UPDATE",
                 "-n", "org.agentos.assistant/.TaskNotificationReceiver", "--es", "task_id", id);
     }
@@ -274,7 +278,10 @@ public final class TaskBroker {
         // Before the native socket: agent tools and the user surface may use the bus as soon as they are served.
         // The bus runs its own one-second timer, since this loop is blocked while a task runs. Before
         // recoverInterrupted, so a turn the restart ends as failed still reaches `subagent` bindings.
-        ProactiveEvents.install(new File(ROOT, "events"), TASKS, TaskBroker::dispatchTaskUpdate);
+        ProactiveEvents.install(new File(ROOT, "events"), TASKS, TaskBroker::dispatchTaskUpdate,
+                () -> MemoryProviderClient.call("decisionInputs", "{}"));
+        // Reads the connected apps' event queue into the bus on its own thread; it only starts a timer here.
+        ConnectorEvents.install();
         recoverInterrupted();
         retirePanelCapabilities();
         AccountBridge.start();

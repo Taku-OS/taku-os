@@ -1,9 +1,9 @@
 {
   "schema": "taku.launcher3-patch/1",
-  "upstreamCommit": "818f72b74e6f914cbca2b465776d6d20f960ee87",
+  "upstreamCommit": "e8af433fa8f0dcfeb01d304e827dd3f5d990d5d1",
   "repository": "packages/apps/Launcher3",
   "patch": "nav-handle-double-tap.patch",
-  "patchSha256": "8f2512669dcbeb10ea0bb49f426f3b5d74bc0c8e496c8f9e616510b76f98ca86",
+  "patchSha256": "e66d31ebdfd10d2bfe2e2c4be00e644d2d50840752630dba92c83047c29c6efd",
   "purpose": "Taku Agent owns assistant entry and HOME; Quickstep retains real overview/gesture services with an explicit new-home target.",
   "files": [
     {
@@ -14,22 +14,22 @@
     {
       "path": "quickstep/src/com/android/quickstep/TakuNavHandleBridge.java",
       "beforeSha256": null,
-      "afterSha256": "8837270ac6a99d2f7ea85b43dc0a5b2d34d311535b7b7e54a45fa6ec98181290"
+      "afterSha256": "ccfcf1f8099dfe583b983d884358bbc5f2124c09b4ebe7cac0806fefca27202e"
     },
     {
       "path": "quickstep/src/com/android/quickstep/TouchInteractionHandler.java",
       "beforeSha256": "84fee597d301e24e2237a58329aa3ed25fedc104e1fc77d36e0192518b282df2",
-      "afterSha256": "d0b5da6d5e9ae9a1b7ab29c47aead69742dea4d1c90ac65e38dbfa856d3c2043"
+      "afterSha256": "ca8cdd1757701a170c65e8421f3c2e93bc2075b7f7ea3e20a84cb9319711e813"
     },
     {
       "path": "quickstep/src/com/android/quickstep/inputconsumers/NavHandleLongPressInputConsumer.java",
       "beforeSha256": "0107066e36bc1bb5ffce7d9d118ab3813b880f9bcfe280960d5c8ce747ea0438",
-      "afterSha256": "4f560204cbbaf1bbf2d1f57b9972e1d84aa5c37de72be83cddde8a0a18c0a980"
+      "afterSha256": "a2e93f0fe9c316807536bba2258da65504de5dcbd2ae72f06fee641d74d80588"
     },
     {
       "path": "quickstep/src/com/android/quickstep/OverviewComponentObserver.java",
       "beforeSha256": "a94703d973e14ba8e1f43ab07d7eacaa0e32f8b5668d16bff1c6843dd4877893",
-      "afterSha256": "695a1b214f3fbeae0afa685edb64a1d1136c53d4ac9de8cc3be919399450788e"
+      "afterSha256": "422e900593c1c6f909e971af05f19737e6d9366474eac3b0401ed3b60b8c59ee"
     }
   ]
 }

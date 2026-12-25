@@ -6,12 +6,33 @@ import org.json.JSONObject;
 public final class TaskNotificationPolicy {
     private TaskNotificationPolicy() {}
 
+    public enum Kind {
+        RUNNING,
+        PROPOSAL,
+        NEEDS_USER,
+        COMPLETED,
+        FAILED,
+        CANCELLED
+    }
+
     public sealed interface Decision permits Post, Cancel {
         String tag();
         int id();
     }
-    public record Post(String tag, int id, String title, String body, boolean ongoing,
-                       boolean autoCancel, String groupKey) implements Decision {}
+
+    public record Post(
+            String tag,
+            int id,
+            Kind kind,
+            String title,
+            String subText,
+            String body,
+            boolean ongoing,
+            boolean autoCancel,
+            String groupKey,
+            boolean proposalActions)
+            implements Decision {}
+
     public record Cancel(String tag, int id) implements Decision {}
 
     /** Only our per-task slot; never a media, shortcut, workspace or group-summary notice. */
@@ -48,26 +69,56 @@ public final class TaskNotificationPolicy {
     }
 
     public static Decision decide(String taskId, JSONObject state, long nowMs) {
+        return decide(taskId, state, nowMs, false);
+    }
+
+    public static Decision decide(String taskId, JSONObject state, long nowMs, boolean zh) {
         if (taskId == null || !taskId.matches("[0-9]{1,20}")) throw new IllegalArgumentException("INVALID_TASK_ID");
         String tag = "task-" + taskId;
         if (state.optBoolean("threadRemoved")) return new Cancel(tag, 1);
         String status = state.optString("state");
+        boolean eventProposal = state.optBoolean("eventProposal");
         // The installed broker writes declined proposals as cancelled, with this exact message.
-        if (state.optBoolean("eventProposal") && status.equals("cancelled")
+        if (eventProposal && status.equals("cancelled")
                 && state.optString("message").equals("Event proposal declined. Nothing was run.")) return new Cancel(tag, 1);
         if (status.equals("needs_user") && state.optLong("snoozeUntil") > nowMs) return new Cancel(tag, 1);
-        String title = switch (status) {
-            case "running" -> "Taku is running in the background";
-            case "needs_user" -> "Taku needs your attention";
-            case "cancelled" -> "Taku stopped";
-            case "failed" -> "Taku execution failed";
-            case "completed" -> "Taku completed";
+        Kind kind = switch (status) {
+            case "running" -> Kind.RUNNING;
+            case "needs_user" -> eventProposal ? Kind.PROPOSAL : Kind.NEEDS_USER;
+            case "cancelled" -> Kind.CANCELLED;
+            case "failed" -> Kind.FAILED;
+            case "completed" -> Kind.COMPLETED;
             default -> null; // queued, declined, expired and unknown states are never success.
         };
-        if (title == null) return new Cancel(tag, 1);
-        boolean running = status.equals("running");
-        return new Post(tag, 1, title, state.optString(running ? "prompt" : "message"),
-                running, !running, "taku_tasks");
+        if (kind == null) return new Cancel(tag, 1);
+        String title = switch (kind) {
+            case RUNNING -> zh ? "后台处理中" : "Working in background";
+            case PROPOSAL -> zh ? "待你确认" : "New suggestion";
+            case NEEDS_USER -> zh ? "需要你确认" : "Needs your input";
+            case COMPLETED -> zh ? "已完成" : "Task finished";
+            case FAILED -> zh ? "未能完成" : "Couldn't finish task";
+            case CANCELLED -> zh ? "已停止" : "Task stopped";
+        };
+        String subText = switch (kind) {
+            case RUNNING -> zh ? "运行中" : "Running";
+            case PROPOSAL -> zh ? "建议" : "Suggestion";
+            case NEEDS_USER -> zh ? "待处理" : "Action needed";
+            case COMPLETED -> zh ? "已完成" : "Completed";
+            case FAILED -> zh ? "失败" : "Failed";
+            case CANCELLED -> zh ? "已停止" : "Stopped";
+        };
+        boolean running = kind == Kind.RUNNING;
+        return new Post(
+                tag,
+                1,
+                kind,
+                title,
+                subText,
+                state.optString(running ? "prompt" : "message"),
+                running,
+                !running,
+                "taku_tasks",
+                kind == Kind.PROPOSAL);
     }
 
     /** Old brokers expire proposals only in the bus, leaving state.json as needs_user. */

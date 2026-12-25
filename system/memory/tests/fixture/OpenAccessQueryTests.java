@@ -1,6 +1,7 @@
 package org.agentos.memory;
 
 import android.app.Instrumentation;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
@@ -13,7 +14,14 @@ import org.json.JSONObject;
  */
 public final class OpenAccessQueryTests extends Instrumentation {
  int checks;boolean fixture,granted;
- @Override public void onCreate(Bundle b){super.onCreate(b);fixture=b!=null&&"synthetic-emulator".equals(b.getString("fixture"));granted=b!=null&&"granted".equals(b.getString("access"));start();}
+ private String decision;
+ @Override public void onCreate(Bundle b){
+  super.onCreate(b);
+  fixture=b!=null&&"synthetic-emulator".equals(b.getString("fixture"));
+  granted=b!=null&&"granted".equals(b.getString("access"));
+  decision=b==null?"d-test/1":b.getString("decision","d-test/1");
+  start();
+ }
  void check(boolean value,String message){checks++;if(!value)throw new AssertionError(message);}
  JSONObject call(String method,JSONObject parameters)throws Exception{
   Bundle result=getTargetContext().getContentResolver().call(Uri.parse("content://org.agentos.memory.open-access"),method,parameters.toString(),null);
@@ -22,14 +30,26 @@ public final class OpenAccessQueryTests extends Instrumentation {
  @Override public void onStart(){Bundle out=new Bundle();Throwable failure=null;try{
   check(fixture&&"ranchu".equals(android.os.Build.HARDWARE),"requires explicit isolated emulator fixture");
   check(android.os.Process.myUid()>=10000&&getTargetContext().checkSelfPermission("org.agentos.memory.ACCESS_MEMORY")!=PackageManager.PERMISSION_GRANTED,"must run without the signature permission");
-  JSONObject cfg=call("configure",new JSONObject().put("queryEnabled",true));
+  check(getTargetContext().checkSelfPermission("org.agentos.memory.READ_INVITATION_FEED")!=PackageManager.PERMISSION_GRANTED,"ordinary Memory scopes cannot grant live Home access");
+  // Both routes must be denied before Memory evaluates the reference, even
+  // if a caller already knows a current ID and revision.
+  for(String page:new String[]{"detail","draft"}){
+   Intent link=new Intent(Intent.ACTION_VIEW,Uri.parse("taku-memory://conflict/"+decision+"/"+page))
+           .setPackage("org.agentos.memory").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+   boolean denied=false;
+   try{getTargetContext().startActivity(link);}
+   catch(SecurityException expected){denied=true;}
+   check(denied,"ordinary app could launch "+page);
+  }
+  JSONObject cfg=call("configure",new JSONObject().put("queryEnabled",true).put("invitationCards",true));
   check(!cfg.getBoolean("ok")&&"PERMISSION_DENIED".equals(cfg.optString("code")),"ordinary app must never modify global Memory settings");
   JSONObject status=call("status",new JSONObject());
   check(status.getBoolean("ok")==granted,"verify ordinary memory.read against the expected test mode");
-  for(String method:new String[]{"invitationStatus","invitationChanges","invitationCheck","invitationSource"}){
+  for(String method:new String[]{"invitationStatus","invitationChanges","invitationCheck","invitationSource","invitationAction","invitationHome"}){
    JSONObject request=switch(method){
     case "invitationSource" -> new JSONObject().put("packageName","");
     case "invitationChanges" -> new JSONObject().put("after",0);
+    case "invitationAction" -> new JSONObject().put("decisionId","d-test").put("decisionRevision",1).put("action","detail");
     case "invitationCheck" -> new JSONObject().put("decisionId","d-test").put("decisionRevision",1);
     default -> new JSONObject();
    };

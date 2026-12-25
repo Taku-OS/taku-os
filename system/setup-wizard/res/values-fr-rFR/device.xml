@@ -1,0 +1,16 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="device_title">Paramètres de l’appareil</string>
+    <string name="device_hint">Consultez les options disponibles sur ce téléphone. Vous pourrez les modifier plus tard dans les paramètres.</string>
+    <string name="device_preferences">Préférences de l’appareil</string>
+    <string name="device_defaults">Conserver les réglages par défaut actuels</string>
+    <string name="recovery_title">Mises à jour de Recovery</string>
+    <string name="recovery_hint">Choisissez si vous souhaitez mettre à jour Lineage Recovery en même temps que le système.</string>
+    <string name="recovery_name">Lineage Recovery</string>
+    <string name="recovery_devices">Uniquement sur les appareils compatibles</string>
+    <string name="recovery_enable">Mettre à jour avec le système</string>
+    <string name="recovery_keep">Garder la version actuelle</string>
+    <string name="recovery_error">Impossible de vérifier cette modification. Réessayez ou continuez et vérifiez le réglage plus tard.</string>
+    <string name="lock_confirmed">Verrouillage de l’écran configuré</string>
+    <string name="lock_without_biometrics">Le déverrouillage biométrique est indisponible sur cet appareil. Vous pouvez toujours utiliser le verrouillage de l’écran.</string>
+</resources>

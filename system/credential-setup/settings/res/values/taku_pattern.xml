@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="taku_pattern_size">Pattern size</string>
+    <string name="taku_pattern_size_hint">Choose a grid. Use at least four dots for your pattern.</string>
+    <string name="taku_pattern_choose">Choose a pattern</string>
+    <string name="taku_pattern_grid_hint">Draw across at least four dots on the %1$d × %1$d grid.</string>
+    <string name="taku_pattern_drawing">Keep drawing</string>
+    <string name="taku_pattern_draw_hint">Connect at least four different dots.</string>
+    <string name="taku_pattern_short">Try a longer pattern</string>
+    <string name="taku_pattern_short_hint">Use at least four dots. Lift your finger and try again.</string>
+    <string name="taku_pattern_recorded">Pattern recorded</string>
+    <string name="taku_pattern_recorded_hint">Remember this pattern. You’ll need it to unlock your phone.</string>
+    <string name="taku_pattern_confirm_title">Confirm your pattern</string>
+    <string name="taku_pattern_confirm_hint">Draw the same pattern again.</string>
+    <string name="taku_pattern_mismatch">Patterns don’t match</string>
+    <string name="taku_pattern_mismatch_hint">Try drawing your pattern again.</string>
+    <string name="taku_pattern_retry">Try again</string>
+    <string name="taku_pattern_continue">Continue</string>
+    <string name="taku_pattern_confirm">Confirm</string>
+</resources>

@@ -19,7 +19,10 @@ final class ProactiveNotice {
                      org.json.JSONObject extra,Proactive.Capture capture)throws Exception{
   long id;
   synchronized(s){
-   if(capture!=null&&!capture.current(s))return -1;
+   if(capture!=null && (!capture.currentRecord(s) || !capture.ticket().claimMessage(()->{
+    try{deliver(c,s,kind,title,body,anchor,context,now,extra,capture);}
+    catch(Exception failure){android.util.Log.w("TakuMemory","Deferred reminder failed",failure);}
+   })))return -1;
    id=s.saveNudge(kind,title==null?"":title,body,anchor,context,now);
   }
   publishEvent(c,s,id,kind,title,body,anchor,now,capture);
@@ -64,7 +67,10 @@ final class ProactiveNotice {
   try{
    org.json.JSONObject fields=new org.json.JSONObject().put("nudgeId",id).put("kind",kind).put("title",title==null?"":title)
     .put("body",body==null?"":body.length()>4000?body.substring(0,4000):body).put("anchor",anchor==null?"":anchor).put("createdAt",now);
-   EventSourceClient.publish(c,"memory_nudge",fields,null,capture,()->capture==null || capture.current(s));
+   if(capture!=null)capture.ticket().reminderObserved(capture,null);
+   EventSourceClient.publish(c,"memory_nudge",fields,
+           capture==null?null:receipt->capture.ticket().reminderObserved(capture,receipt),
+           capture,()->capture==null || capture.current(s));
   }catch(Exception e){android.util.Log.w("TakuMemory","Reminder event not published",e);}
  }
  static Notification build(Context c,long id,String heading,String body,boolean ask){

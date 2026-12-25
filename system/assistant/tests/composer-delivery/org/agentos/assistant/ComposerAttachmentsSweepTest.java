@@ -25,6 +25,7 @@ public final class ComposerAttachmentsSweepTest {
             Context context = new Context(files.toFile());
             SharedPreferences prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE);
             File folder = Files.createDirectories(files.resolve("composer-attachments")).toFile();
+            testNewTaskPreview(context, prefs, folder);
             File leftover = new File(Files.createDirectories(files.resolve("composer-attachments/.sweep")).toFile(), UUID.randomUUID().toString());
             File unreferenced = file(folder, UUID.randomUUID().toString(), OLD);
             File referenced = file(folder, UUID.randomUUID().toString(), OLD);
@@ -62,6 +63,22 @@ public final class ComposerAttachmentsSweepTest {
             }
         }
         System.out.println("PASS ComposerAttachmentsSweepTest: unreferenced stale files freed outside the composer lock, references kept");
+    }
+
+    private static void testNewTaskPreview(Context context, SharedPreferences prefs, File folder) throws Exception {
+        File photo = new File(folder, UUID.randomUUID() + ".jpg");
+        var image = new java.awt.image.BufferedImage(32, 24, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        javax.imageio.ImageIO.write(image, "jpg", photo);
+        ComposerState.addAttachment(prefs, ComposerPreferences.NEW_TASK, "", new JSONObject()
+                .put("name", "Photo").put("path", photo.getPath()).put("mime", "image/jpeg"));
+        byte[] preview = ComposerAttachments.thumbnail(context, ComposerPreferences.NEW_TASK, photo.getName());
+        check(javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(preview)).getWidth() == 32, "New task preview");
+        try {
+            ComposerAttachments.thumbnail(context, "", photo.getName());
+            throw new AssertionError("Home must not read the New task photo");
+        } catch (Exception expected) {
+            check("ATTACHMENT_UNAVAILABLE".equals(expected.getMessage()), "different draft slot");
+        }
     }
 
     private static File file(File folder, String name, long modified) throws Exception {

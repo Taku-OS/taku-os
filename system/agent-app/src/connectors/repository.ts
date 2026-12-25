@@ -5,7 +5,8 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {AppState} from 'react-native';
 import {AgentGatewayError, callAgent} from '../native/agent';
-import {parseConnectorDetail, parseConnectorList, type ConnectorApp, type ConnectorDetail, type ConnectorList, type ConnectorPolicy, type ConnectorRisk} from './model';
+import {parseConnectorDetail, parseConnectorList,
+  type ConnectorApp, type ConnectorDetail, type ConnectorList, type ConnectorPolicy, type ConnectorRisk} from './model';
 
 export type ConnectResult = {state: 'authorizing'; authorizeUrl?: string};
 export type ConnectorGateway = {
@@ -16,6 +17,11 @@ export type ConnectorGateway = {
   detail(id: string): Promise<ConnectorDetail>;
   /** Chooses the permission for the app's tools of one kind. */
   permit(id: string, risk: ConnectorRisk, policy: ConnectorPolicy): Promise<void>;
+  /**
+   * Switches the app's automatic reminders on or off: the broker switches its default triggers,
+   * starts or stops reading it, and withdraws its Feed cards when off.
+   */
+  setReminders(id: string, enabled: boolean): Promise<void>;
 };
 
 export const connectorGateway: ConnectorGateway = {
@@ -27,6 +33,7 @@ export const connectorGateway: ConnectorGateway = {
   disconnect: async id => { await callAgent('connectors', {operation: 'disconnect', id}); },
   detail: async id => parseConnectorDetail(await callAgent('connectors', {operation: 'detail', id})),
   permit: async (id, risk, policy) => { await callAgent('connectors', {operation: 'permit', id, risk, policy}); },
+  setReminders: async (id, enabled) => { await callAgent('connectors', {operation: 'reminders', id, enabled}); },
 };
 
 export const connectorErrorCode = (error: unknown): string => error instanceof AgentGatewayError ? error.code : 'GATEWAY_UNAVAILABLE';
@@ -107,4 +114,33 @@ export function useConnectorDetail(gateway: ConnectorGateway, id: string, connec
     await load();
   }, [gateway, id, load, before]);
   return {detail: state.id === id ? state.detail : null, loading: state.loading, error: state.error, saveError: state.id === id ? state.saveError : '', permit};
+}
+
+export type ConnectorRemindersState = {
+  /** The switch's position: the broker's, or the one just chosen while it is being saved. */
+  on: boolean; saving: boolean;
+  /** Why the last switch did not take; empty after the next. */
+  error: string;
+  toggle: (enabled: boolean) => Promise<void>;
+};
+
+/**
+ * An app's automatic reminders switch, starting from the list's [reminders] (on unless switched
+ * off). The switch moves at once; one that did not take goes back and leaves [error].
+ */
+export function useConnectorReminders(gateway: ConnectorGateway, id: string, reminders: boolean | undefined): ConnectorRemindersState {
+  const [state, setState] = useState({id, on: reminders ?? true, saving: false, error: ''});
+  // A new app, or a fresh list, sets the switch again.
+  useEffect(() => { setState({id, on: reminders ?? true, saving: false, error: ''}); }, [id, reminders]);
+  const toggle = useCallback(async (enabled: boolean) => {
+    setState(current => ({...current, on: enabled, saving: true, error: ''}));
+    try {
+      await gateway.setReminders(id, enabled);
+      setState(current => ({...current, saving: false}));
+    } catch (error) {
+      setState(current => ({...current, on: !enabled, saving: false, error: connectorErrorCode(error)}));
+    }
+  }, [gateway, id]);
+  const mine = state.id === id;
+  return {on: mine ? state.on : reminders ?? true, saving: mine && state.saving, error: mine ? state.error : '', toggle};
 }

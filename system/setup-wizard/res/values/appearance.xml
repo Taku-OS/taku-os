@@ -1,0 +1,17 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="appearance_theme_title">Choose a theme</string>
+    <string name="appearance_theme_subtitle">Preview how your phone will look.</string>
+    <string name="appearance_dark">Dark</string>
+    <string name="appearance_light">Light</string>
+    <string name="appearance_black">Pure black background</string>
+    <string name="appearance_sunny">Sunny in %1$s</string>
+    <string name="appearance_nav_title">Get around</string>
+    <string name="appearance_gestures">Gestures</string>
+    <string name="appearance_buttons">3-button</string>
+    <string name="appearance_hide_hint">Hide gesture hint</string>
+    <string name="appearance_swipe">Swipe up to go home. Swipe from either edge to go back.</string>
+    <string name="appearance_tap">Use Back, Home and Recents at the bottom of the screen.</string>
+    <string name="appearance_error">Couldn’t apply all changes</string>
+    <string name="appearance_error_detail">Try again, or skip this step and check your choices in Settings later.</string>
+</resources>

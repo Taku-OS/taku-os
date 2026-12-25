@@ -37,4 +37,7 @@ internal class LaunchRoute {
   }
 
   @Synchronized fun path(): Path? = path
+
+  /** Advances with every route observed or cleared, so a later one always has a greater value. */
+  @Synchronized fun generation(): Long = generation
 }

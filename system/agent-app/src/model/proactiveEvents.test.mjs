@@ -136,8 +136,8 @@ test('gateway and bus codes map onto the errors the screens explain', () => {
 
 test('private sources follow the bus registry, and the page’s defaults ask first for them', () => {
   const read = status();
-  assert.deepEqual(P0_SOURCES.filter(source => isPrivateSource(source, read)), ['notification', 'location_arrival', 'calendar', 'memory_nudge']);
-  assert.deepEqual(P0_SOURCES.filter(source => isPrivateSource(source, null)), ['notification', 'location_arrival', 'calendar', 'memory_nudge']);
+  assert.deepEqual(P0_SOURCES.filter(source => isPrivateSource(source, read)), ['notification', 'location_arrival', 'calendar', 'memory_nudge', 'live_tryon']);
+  assert.deepEqual(P0_SOURCES.filter(source => isPrivateSource(source, null)), ['notification', 'location_arrival', 'calendar', 'memory_nudge', 'live_tryon']);
   // A registry that opens a source to agents is believed over the built-in list.
   const opened = {...read, firstPartySources: read.firstPartySources.map(entry => entry.source === 'calendar' ? {...entry, bindableBy: 'user_or_agent'} : entry)};
   assert.equal(isPrivateSource('calendar', opened), false);
@@ -352,4 +352,15 @@ test('a late answer never replaces a newer one', () => {
   assert.equal(gate.accept(change), true);
   assert.equal(gate.accept(read), false);
   assert.equal(gate.accept(gate.issue()), true);
+});
+
+
+test('LIVE invitations have explicit grant, fixed delivery and bilingual consent', () => {
+  assert.deepEqual(defaultBindingSpec('live_tryon', MAIN), {threadId: MAIN, source: 'live_tryon', matchKey: '*',
+    cadence: 'immediate', authorization: 'proposal', permissionMode: 'readOnly'});
+  for (const copy of [en, zh]) {
+    assert.notEqual(copy.source('live_tryon'), 'live_tryon');
+    assert.ok(copy('liveChoiceHint').includes('60'));
+    assert.ok(copy('liveGrantTail').includes('60'));
+  }
 });

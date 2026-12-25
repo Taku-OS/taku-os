@@ -166,7 +166,8 @@ python3 /taku/image/prepare-reference-cache.py --source-root /src --reference-ro
 timing sync
 phase source-sync
 # Let all in-flight checkouts finish on an error; fail-fast can leave Git locks.
-repo sync --detach -c -j4 --optimized-fetch --no-clone-bundle
+# --force-sync allows pinned manifest updates to switch upstream remotes (e.g. AOSP to LineageOS forks).
+repo sync --detach --force-sync -c -j4 --optimized-fetch --no-clone-bundle
 repo manifest -r -o /results/resolved-manifest.xml
 
 timing kernel
@@ -312,6 +313,7 @@ if [ -f /src/vendor/taku/pixel-camera-runtime/product.mk ]; then
     m -j"$jobs" system_ext_sepolicy.cil
     phase compile
 fi
+python3 /taku/image/bootanimation/invalidate.py --source-root /src
 m -j"$jobs" target-files-package bacon
 set -u
 

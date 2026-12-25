@@ -18,7 +18,8 @@ public final class NotebookNoteToolTest {
                 .put("summary", "An attributed summary").put("sourceUrl", "https://example.com/video");
         for (String mode : new String[]{"ask", "full"}) {
             NotebookNoteTool.admit(note, mode, true);
-            rejects(note, mode, false, "NOTEBOOK_CONFIRMATION_REQUIRED");
+            if ("ask".equals(mode)) rejects(note, mode, false, "NOTEBOOK_CONFIRMATION_REQUIRED");
+            else NotebookNoteTool.admit(note, mode, false);
         }
         rejects(note, "readOnly", true, "NOTEBOOK_READ_ONLY");
         for (String field : new String[]{"approved", "confirmed", "listId", "image", "dedupeKey", "description"}) {

@@ -119,6 +119,10 @@ export type RuntimeAccount = {
   authKind?: string;
   configured?: boolean;
   magpieModel?: string;
+  openCode?: boolean;
+  directModel?: string;
+  goModel?: string;
+  goModels?: string[];
   keyMasked?: string;
   baseUrl?: string;
   supportsSubscription?: boolean;
@@ -193,7 +197,8 @@ export function runtimeDownload(runtime: AgentRuntime, active: boolean, t: Setti
     pause: transferring && !checking && d.remainingBytes > 0,
     install: idle && !runtime.installed ? t(d.state === 'paused' ? 'rtResume' : d.state === 'failed'
       ? 'retry' : d.remainingBytes ? 'rtDownload' : 'rtInstall') : null,
-    remove: (idle || (!pending && d.state === 'installed')) && !active && (runtime.installed || d.state === 'paused' || d.state === 'failed'),
+    remove: !active && !pending && (runtime.installed && d.state === 'installed' ||
+      (d.state === 'paused' || d.state === 'failed') && d.downloadedBytes > 0),
     fallback: active && !runtime.installed && !pending,
   };
 }
@@ -251,6 +256,26 @@ export function compatible(scene: string, group: ModelGroup, models: SystemAiMod
   return !!(scene === 'ime.vision' || scene === 'screen' ? model.imageInput : model.textInput);
 }
 
+export type JevChoice = {key: string; label: string; note: string; selected: boolean; bind: {action: 'bindSystemAi' | 'bindSystemAiModel'; params: {scene: 'jev'; group?: string; model?: string}}};
+
+/**
+ * What can decide for Jev: the compatible groups, then each decision model none of them serves alone
+ * (Taku Credits' jev-latest comes without a group); choosing such a model gives it one.
+ */
+export function jevChoices(state: Pick<SystemAiState, 'bindings' | 'groups' | 'models'>, t: SettingsText): JevChoice[] {
+  const bound = boundGroup(state, 'jev');
+  const groups = state.groups.filter(group => compatible('jev', group, state.models));
+  const servesOnly = (group: ModelGroup | undefined, id: string) => group?.members?.length === 1 && group.members[0] === id;
+  const models = state.models.filter(model => model.kind === 'decision' && model.textInput && !model.id.startsWith('group/')
+    && !groups.some(group => servesOnly(group, model.id)));
+  return [
+    ...groups.map((group): JevChoice => ({key: group.id, label: groupName(group, t), note: membersLine(group, state.models, t), selected: bound?.id === group.id,
+      bind: {action: 'bindSystemAi', params: {scene: 'jev', group: group.id}}})),
+    ...models.map((model): JevChoice => ({key: model.id, label: modelName(model.id, state.models, t), note: model.id, selected: servesOnly(bound, model.id),
+      bind: {action: 'bindSystemAiModel', params: {scene: 'jev', model: model.id}}})),
+  ];
+}
+
 export type BindingView = {value: string; unavailable: boolean};
 
 export function bindingView(state: Pick<SystemAiState, 'bindings' | 'groups'>, scene: string, t: SettingsText): BindingView {
@@ -268,6 +293,26 @@ export type RuntimeStatus = {label: string; tone: 'active' | 'idle' | 'error'; s
 
 const signingInPhases = ['starting', 'pending', 'verifying'];
 
+/** The bundled adapter accepts automatic routing and a restricted model ID alphabet. */
+export function runtimeMagpieModels(account: RuntimeAccount, models: SystemAiModel[], t: SettingsText) {
+  if (!account.openCode) return models;
+  const valid = (id: string) => /^[A-Za-z0-9._/-]{1,160}$/.test(id);
+  const choices = models.filter(model => valid(model.id));
+  const saved = account.magpieModel;
+  if (account.configured && saved && valid(saved) && !choices.some(model => model.id === saved)) {
+    choices.unshift({id: saved, name: saved});
+  }
+  return [{id: '', name: t('rtMagpieAuto')}, ...choices];
+}
+
+export function magpieAccountParams(account: RuntimeAccount, id: string, magpieModel: string) {
+  return {id, connectionMode: 'magpie', authKind: 'none', magpieModel, baseUrl: account.openCode ? '' : account.baseUrl ?? ''};
+}
+
+export function goAccountParams(id: string, goModel: string) {
+  return {id, connectionMode: 'direct', authKind: 'subscription', goModel};
+}
+
 /** How a runtime is connected, for its row in Account. */
 export function runtimeStatus(runtime: AgentRuntime, t: SettingsText): RuntimeStatus {
   const account = runtime.account ?? {};
@@ -275,8 +320,9 @@ export function runtimeStatus(runtime: AgentRuntime, t: SettingsText): RuntimeSt
   const signingIn = signingInPhases.includes(subscription.phase ?? '');
   if (signingIn) return {label: t('runtimeSigningIn'), tone: 'idle', signingIn, connected: false};
   if (!runtime.installed && runtime.id !== CODEX) return {label: t('runtimeNotInstalled'), tone: 'idle', signingIn, connected: false};
+  if (account.openCode && !account.configured) return {label: t('rtSetup'), tone: 'idle', signingIn, connected: false};
   if (account.connectionMode === 'magpie') return {label: t('runtimeViaMagpie'), tone: 'active', signingIn, connected: true};
-  if (subscription.connected) {
+  if (subscription.connected && (!account.openCode || account.authKind === 'subscription')) {
     const plan = planName(subscription.plan ?? '');
     return {label: plan ? t('runtimeSignedInPlan', {plan}) : t('runtimeSignedIn'), tone: 'active', signingIn, connected: true};
   }
@@ -292,7 +338,7 @@ export function runtimeEntry(runtime: AgentRuntime, active: boolean, t: Settings
   const status = runtimeStatus(runtime, t);
   const files = runtimeDownload(runtime, active, t);
   const missing = runtime.id !== CODEX && !runtime.installed;
-  const bridge = runtime.builtIn === false;
+  const bridge = runtime.builtIn === false && !runtime.account?.openCode;
   const setup = runtime.id !== CODEX && !bridge && !status.connected;
   const state = runtime.download?.state;
   const unavailable = missing && (!files || state === 'unavailable' || state === 'installed');

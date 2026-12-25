@@ -8,7 +8,12 @@ import java.nio.file.StandardCopyOption;
 final class TaskRequests {
     static volatile java.util.function.BiConsumer<File,String> beforeWrite;
     static org.json.JSONObject publishedOptions;
-    static org.json.JSONObject control(String method, org.json.JSONObject params) { throw new AssertionError(method); }
+    /** The broker's answer to `thread/read`; a test that expects no broker call leaves it null. */
+    static java.util.function.UnaryOperator<org.json.JSONObject> threadRead;
+    static org.json.JSONObject control(String method, org.json.JSONObject params) {
+        if (threadRead == null || !"thread/read".equals(method)) throw new AssertionError(method);
+        return threadRead.apply(params);
+    }
     static String submit(String prompt, String foreground, android.graphics.Bitmap image, String thread,
                          org.json.JSONObject options, BeforePublish before) throws Exception {
         before.persist("123");

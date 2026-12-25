@@ -2,7 +2,7 @@
 """Unit tests for scripts/nightly_pipeline.py and .github/workflows/taku-nightly.yml."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr
 import hashlib
 import http.server
 import importlib.util
@@ -10,10 +10,12 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+import types
 import unittest
 from unittest import mock
 import urllib.parse
@@ -237,6 +239,18 @@ class NightlyPipelineTests(unittest.TestCase):
                 NP.publish_acp_downloads(r2, root)
                 self.assertEqual(len(server.objects), 2)
                 self.assertEqual(sum(method == "PUT" for method, _, _ in server.requests), 2)
+                (root / "opencode").write_bytes(b"opencode")
+                digest = NP.sha256_bytes(b"opencode")
+                key = f"runtimes/sha256/{digest}/opencode"
+                with (root / "downloads.txt").open("a") as manifest:
+                    manifest.write(f"\nopencode {digest} 8 {NP.DEFAULT_PUBLIC_URL}/{key}")
+                NP.publish_acp_downloads(r2, root)
+                self.assertEqual(server.objects[key][0], b"opencode")
+                self.assertEqual(len(server.objects), 3)
+                (root / "opencode").write_bytes(b"tampered")
+                with self.assertRaisesRegex(NP.NightlyError, "Bad ACP pin for opencode"):
+                    NP.publish_acp_downloads(r2, root)
+                (root / "opencode").write_bytes(b"opencode")
                 (root / "node").write_bytes(b"tampered")
                 with self.assertRaises(NP.NightlyError):
                     NP.publish_acp_downloads(r2, root)
@@ -971,6 +985,7 @@ class NightlyPipelineTests(unittest.TestCase):
 
             with mock.patch.object(NP, "_seal_emulator_input", return_value=root / "emu-input"), \
                  mock.patch.object(NP, "overlay_mount", side_effect=fake_overlay), \
+                 mock.patch.object(NP, "_sync_platform_source_if_needed", return_value=False) as mock_sync, \
                  mock.patch.object(NP, "_reset_patched_aosp_repos"), \
                  mock.patch.object(NP, "docker_run_checked", side_effect=fake_docker):
                 out = NP.build_gsi_target(
@@ -985,6 +1000,7 @@ class NightlyPipelineTests(unittest.TestCase):
                     status_cb=lambda *_a, **_k: None,
                 )
 
+            mock_sync.assert_called_once()
             files = out["files"]
             self.assertEqual(set(files.keys()), {"dsuZip", "systemImgGz", "dsuManifest", "dsuSha256Sums"})
             self.assertEqual(files["dsuSha256Sums"]["r2RelKey"], "gsi_arm64/SHA256SUMS")
@@ -1434,6 +1450,7 @@ class NightlyPipelineTests(unittest.TestCase):
                     "TAKU_NIGHTLY_R2_SECRET_ACCESS_KEY": secret_val,
                     "TAKU_NIGHTLY_BASE_DIR": str(base_dir),
                     "TAKU_NIGHTLY_PUBLIC_URL": "https://nightly.taku.ai",
+                    "TAKU_NIGHTLY_MIN_FREE_GIB": "0",
                     "LARK_WEBHOOK_URL": "https://open.larksuite.com/open-apis/bot/v2/hook/" + hashlib.sha256(b"hook").hexdigest()[:16],
                 }
                 with mock.patch.dict(os.environ, env_patch, clear=False), \
@@ -1517,6 +1534,7 @@ class NightlyPipelineTests(unittest.TestCase):
                     "TAKU_NIGHTLY_R2_BUCKET": "taku-os-nightly",
                     "TAKU_NIGHTLY_BASE_DIR": str(base_dir),
                     "TAKU_NIGHTLY_PUBLIC_URL": "https://nightly.taku.ai",
+                    "TAKU_NIGHTLY_MIN_FREE_GIB": "0",
                     "LARK_WEBHOOK_URL": "",
                 }
                 with mock.patch.dict(os.environ, env_patch, clear=False), \
@@ -1658,16 +1676,188 @@ class NightlyPipelineTests(unittest.TestCase):
 
     def test_build_tokay_sign_check_failure_is_redacted_and_saved_locally(self):
         with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
             error, work_dir = self._build_tokay_until_sign_check(
-                Path(tmp), installed_tools=NP.REQUIRED_OTA_HOST_TOOLS, docker_run_checked=None)
+                root, installed_tools=NP.REQUIRED_OTA_HOST_TOOLS, docker_run_checked=None)
 
             self.assertNotIn("SENSITIVE_KEY_DIAG_NEVER_PUBLIC", error.public_message or "")
             self.assertNotIn("SENSITIVE_KEY_DIAG_NEVER_PUBLIC", str(error))
             self.assertIn("Sensitive stage sign-release-check", error.public_message or "")
-            local_log = work_dir / "tokay/results/sign-check.log"
+            self.assertIn("20261221080000-sign-check.log", error.public_message or "")
+            # Must persist under base_dir/private-logs even after work_dir is removed by run_build_job finally.
+            shutil.rmtree(work_dir, ignore_errors=True)
+            private_dir = root / "base/private-logs"
+            self.assertEqual(private_dir.stat().st_mode & 0o777, 0o700)
+            local_log = private_dir / "20261221080000-sign-check.log"
             self.assertTrue(local_log.is_file())
             self.assertEqual(local_log.stat().st_mode & 0o777, 0o600)
             self.assertIn("SENSITIVE_KEY_DIAG_NEVER_PUBLIC", local_log.read_text(encoding="utf-8"))
+
+    def test_sensitive_stage_docker_log_mode_0600_and_prune(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp) / "base"
+            log_path = NP._private_stage_log_path(base_dir, "20261223120000", "sign-release")
+
+            def fake_run(cmd, **kw):
+                if cmd[0] == "docker" and cmd[1] == "run":
+                    kw["stdout"].write(b"PRIVATE_SIGNING_OUTPUT\n")
+                    kw["stdout"].flush()
+                    return subprocess.CompletedProcess(cmd, 1)
+                return subprocess.CompletedProcess(cmd, 0)
+
+            stderr_buf = io.StringIO()
+            with mock.patch.object(NP.subprocess, "run", side_effect=fake_run), \
+                 redirect_stderr(stderr_buf):
+                with self.assertRaises(NP.NightlyError) as ctx:
+                    NP.docker_run_checked(
+                        container_name="taku-test-sign-priv",
+                        image="img:1",
+                        mounts=[],
+                        env={},
+                        cmd=["true"],
+                        log_path=log_path,
+                        sensitive_stage="sign-release",
+                    )
+
+            self.assertEqual(log_path.stat().st_mode & 0o777, 0o600)
+            self.assertIn("PRIVATE_SIGNING_OUTPUT", log_path.read_text(encoding="utf-8"))
+            self.assertIn("20261223120000-sign-release.log", ctx.exception.public_message or "")
+            self.assertNotIn(str(base_dir), ctx.exception.public_message or "")
+            self.assertNotIn("PRIVATE_SIGNING_OUTPUT", ctx.exception.public_message or "")
+            self.assertNotIn("PRIVATE_SIGNING_OUTPUT", stderr_buf.getvalue())
+
+            for idx in range(5):
+                p = NP._private_stage_log_path(base_dir, f"2026122312000{idx}", "sign-release")
+                p.write_text(f"log-{idx}\n", encoding="utf-8")
+            NP._prune_private_logs(base_dir, keep_count=2)
+            remaining = sorted(p.name for p in (base_dir / "private-logs").glob("*.log"))
+            self.assertEqual(remaining, ["20261223120003-sign-release.log", "20261223120004-sign-release.log"])
+
+    def test_tmpfs_mount_root_lifecycle_and_fallbacks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mnt = root / "signed-tmpfs"
+            fb = root / "fallback"
+            calls: list[list[str]] = []
+            mounted = False
+
+            def fake_run(cmd, **kw):
+                nonlocal mounted
+                calls.append(cmd)
+                if cmd[0] == "mountpoint":
+                    return subprocess.CompletedProcess(cmd, 0 if mounted else 1)
+                if cmd[0] == "mount":
+                    mounted = True
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+                if cmd[0] == "umount":
+                    mounted = False
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with mock.patch.object(NP.os, "geteuid", return_value=0), \
+                 mock.patch.object(NP, "_read_mem_available_gib", return_value=180.0), \
+                 mock.patch.object(NP.subprocess, "run", side_effect=fake_run):
+                with NP.tmpfs_mount(mnt, fallback_dir=fb, size_gib=48) as (out_dir, on_tmpfs):
+                    self.assertTrue(on_tmpfs)
+                    self.assertEqual(out_dir, mnt)
+                    self.assertTrue(mounted)
+            self.assertFalse(mounted)
+            self.assertFalse(mnt.exists())
+            self.assertTrue(any(c[:4] == ["mount", "-t", "tmpfs", "-o"] and "size=48G,mode=0700" in c for c in calls))
+            self.assertTrue(any(c[0] == "umount" for c in calls))
+
+            # Low RAM falls back cleanly without calling mount.
+            calls.clear()
+            with mock.patch.object(NP.os, "geteuid", return_value=0), \
+                 mock.patch.object(NP, "_read_mem_available_gib", return_value=16.0), \
+                 mock.patch.object(NP.subprocess, "run", side_effect=fake_run):
+                with NP.tmpfs_mount(mnt, fallback_dir=fb, size_gib=48) as (out_dir, on_tmpfs):
+                    self.assertFalse(on_tmpfs)
+                    self.assertEqual(out_dir, fb)
+                    self.assertTrue(fb.is_dir())
+            self.assertEqual(calls, [])
+
+            # Mount failure falls back cleanly.
+            def failing_mount(cmd, **kw):
+                if cmd[0] == "mountpoint":
+                    return subprocess.CompletedProcess(cmd, 1)
+                if cmd[0] == "mount":
+                    return subprocess.CompletedProcess(cmd, 32, stdout="", stderr="permission denied")
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with mock.patch.object(NP.os, "geteuid", return_value=0), \
+                 mock.patch.object(NP, "_read_mem_available_gib", return_value=180.0), \
+                 mock.patch.object(NP.subprocess, "run", side_effect=failing_mount):
+                with NP.tmpfs_mount(mnt, fallback_dir=fb, size_gib=48) as (out_dir, on_tmpfs):
+                    self.assertFalse(on_tmpfs)
+                    self.assertEqual(out_dir, fb)
+                    self.assertEqual(fb.stat().st_mode & 0o777, 0o700)
+
+            # Busy stale mount refuses to stack a second mount and falls back cleanly.
+            def busy_stale_mount(cmd, **kw):
+                if cmd[0] == "mountpoint":
+                    return subprocess.CompletedProcess(cmd, 0)
+                if cmd[0] == "umount":
+                    return subprocess.CompletedProcess(cmd, 32, stdout="", stderr="target is busy")
+                if cmd[0] == "mount":
+                    raise AssertionError("Must not stack mount when stale umount fails")
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with mock.patch.object(NP.os, "geteuid", return_value=0), \
+                 mock.patch.object(NP, "_read_mem_available_gib", return_value=180.0), \
+                 mock.patch.object(NP.subprocess, "run", side_effect=busy_stale_mount):
+                with NP.tmpfs_mount(mnt, fallback_dir=fb, size_gib=48) as (out_dir, on_tmpfs):
+                    self.assertFalse(on_tmpfs)
+                    self.assertEqual(out_dir, fb)
+
+            # Symlink fallback dir must be rejected and never traversed/deleted.
+            victim = root / "victim"
+            victim.mkdir()
+            sentinel = victim / "keep.txt"
+            sentinel.write_text("do-not-delete", encoding="utf-8")
+            sym_fb = root / "sym-fallback"
+            sym_fb.symlink_to(victim)
+            with mock.patch.object(NP.os, "geteuid", return_value=1000):
+                with self.assertRaises(NP.NightlyError):
+                    with NP.tmpfs_mount(mnt, fallback_dir=sym_fb, size_gib=48):
+                        pass
+            self.assertTrue(sentinel.is_file())
+
+    def test_move_file_atomic_handles_exdev(self):
+        import errno as _errno
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "src.bin"
+            dst = root / "sub/dst.bin"
+            payload = b"signed-ota-payload" * 1024
+            src.write_bytes(payload)
+
+            def raise_exdev(self_path, target):
+                raise OSError(_errno.EXDEV, "Invalid cross-device link")
+
+            with mock.patch.object(Path, "replace", raise_exdev):
+                NP._move_file_atomic(src, dst)
+
+            self.assertFalse(src.exists())
+            self.assertTrue(dst.is_file())
+            self.assertEqual(dst.read_bytes(), payload)
+
+    def test_check_disk_headroom_fails_fast_when_low(self):
+        gib = 1024 ** 3
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            low_usage = types.SimpleNamespace(total=1000 * gib, used=982 * gib, free=18 * gib)
+            with mock.patch.object(NP.shutil, "disk_usage", return_value=low_usage):
+                with self.assertRaises(NP.NightlyError) as ctx:
+                    NP._check_disk_headroom(p, min_free_gib=30.0, stage="preparing")
+            self.assertIn("Insufficient disk space", ctx.exception.public_message or "")
+            self.assertIn("18.0 GiB free < 30.0 GiB required", ctx.exception.public_message or "")
+            self.assertNotIn(str(p), ctx.exception.public_message or "")
+
+            ok_usage = types.SimpleNamespace(total=1000 * gib, used=600 * gib, free=400 * gib)
+            with mock.patch.object(NP.shutil, "disk_usage", return_value=ok_usage):
+                free = NP._check_disk_headroom(p, min_free_gib=30.0, stage="preparing")
+            self.assertAlmostEqual(free, 400.0, places=1)
 
     def test_required_ota_host_tools_cover_release_signing(self):
         spec = importlib.util.spec_from_file_location("sign_release_tools", ROOT / "image/sign-release.py")
@@ -1728,6 +1918,299 @@ class NightlyPipelineTests(unittest.TestCase):
         self.assertLess(body.index("packaged = pub.package_release("), binding)
         self.assertLess(binding, body.index("src_recovery.replace(recovery_out)"))
         self.assertIn('signed_dir / "release-signing.json"', body[binding:binding + 200])
+
+    @staticmethod
+    def _write_synthetic_platform_lock(repo: Path, manifest_commit: str, projects: dict[str, str]) -> None:
+        manifest_dir = repo / "image/manifests"
+        manifest_dir.mkdir(parents=True, exist_ok=True)
+        entries = "\n".join(
+            f'  <project name="LineageOS/{p.replace("/", "_")}" path="{p}" revision="{rev}" />'
+            for p, rev in sorted(projects.items())
+        )
+        manifest_xml = f'<?xml version="1.0" encoding="UTF-8"?>\n<manifest>\n{entries}\n</manifest>\n'
+        manifest_path = manifest_dir / "platform.xml"
+        manifest_path.write_text(manifest_xml, encoding="utf-8")
+        lock = {
+            "manifestCommit": manifest_commit,
+            "platformManifestSha256": hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
+        }
+        (repo / "image/source-lock.json").write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8")
+
+    @staticmethod
+    def _write_repo_project_head(source_root: Path, rel_path: str, head_value: str, *, style: str = "symlink") -> None:
+        repo_dir = source_root / rel_path
+        repo_dir.mkdir(parents=True, exist_ok=True)
+        if style == "symlink":
+            gitdir = source_root / ".repo/projects" / f"{rel_path}.git"
+            gitdir.mkdir(parents=True, exist_ok=True)
+            (gitdir / "HEAD").write_text(head_value + "\n", encoding="utf-8")
+            rel_target = os.path.relpath(gitdir, repo_dir)
+            (repo_dir / ".git").symlink_to(rel_target)
+        elif style == "gitfile":
+            gitdir = source_root / ".repo/projects" / f"{rel_path}.git"
+            gitdir.mkdir(parents=True, exist_ok=True)
+            (gitdir / "HEAD").write_text(head_value + "\n", encoding="utf-8")
+            rel_target = os.path.relpath(gitdir, repo_dir)
+            (repo_dir / ".git").write_text(f"gitdir: {rel_target}\n", encoding="utf-8")
+        else:
+            gitdir = repo_dir / ".git"
+            gitdir.mkdir(parents=True, exist_ok=True)
+            (gitdir / "HEAD").write_text(head_value + "\n", encoding="utf-8")
+
+    def test_load_platform_manifest_pins_and_drift_detection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            merged = root / "merged"
+            merged.mkdir()
+            rev_fw = "1" * 40
+            rev_vl = "2" * 40
+            rev_soong = "3" * 40
+            self._write_synthetic_platform_lock(
+                repo,
+                COMMIT_A,
+                {
+                    "frameworks/base": rev_fw,
+                    "vendor/lineage": rev_vl,
+                    "build/soong": rev_soong,
+                },
+            )
+            commit, pins = NP._load_platform_manifest_pins(repo)
+            self.assertEqual(commit, COMMIT_A)
+            self.assertEqual(pins, {"frameworks/base": rev_fw, "vendor/lineage": rev_vl, "build/soong": rev_soong})
+
+            self._write_repo_project_head(merged, "frameworks/base", rev_fw, style="symlink")
+            self._write_repo_project_head(merged, "vendor/lineage", rev_vl, style="gitfile")
+            self._write_repo_project_head(merged, "build/soong", rev_soong, style="dir")
+            self.assertEqual(NP._find_platform_manifest_drift(merged, pins), [])
+
+            # Symbolic ref HEAD is treated as drifted.
+            (merged / ".repo/projects/frameworks/base.git/HEAD").write_text("ref: refs/heads/lineage-24.0\n", encoding="utf-8")
+            drift = NP._find_platform_manifest_drift(merged, pins)
+            self.assertEqual(drift, [("frameworks/base", None, rev_fw)])
+
+            # Symlink escaping source_root must be rejected (treated as missing/drifted).
+            outside = root / "outside.git"
+            outside.mkdir()
+            (outside / "HEAD").write_text(rev_fw + "\n", encoding="utf-8")
+            (merged / "frameworks/base/.git").unlink()
+            (merged / "frameworks/base/.git").symlink_to(outside)
+            self.assertIsNone(NP._read_repo_project_head(merged, "frameworks/base"))
+
+            # Tampered platform.xml fails closed against source-lock.json.
+            (repo / "image/manifests/platform.xml").write_text("<manifest/>\n", encoding="utf-8")
+            with self.assertRaisesRegex(NP.NightlyError, "does not match image/source-lock.json"):
+                NP._load_platform_manifest_pins(repo)
+
+    def test_sync_platform_source_skips_when_matched_and_syncs_when_drifted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            merged = root / "merged"
+            base_dir = root / "base"
+            results_dir = root / "results"
+            input_dir = root / "input"
+            for d in (merged, base_dir, results_dir, input_dir):
+                d.mkdir(parents=True)
+
+            old_rev = "7" * 40
+            new_rev = "a" * 40
+            self._write_synthetic_platform_lock(repo, COMMIT_B, {"frameworks/base": new_rev, "vendor/lineage": new_rev})
+            self._write_repo_project_head(merged, "frameworks/base", new_rev)
+            self._write_repo_project_head(merged, "vendor/lineage", new_rev)
+
+            phases: list[str] = []
+            with mock.patch.object(NP, "docker_run_checked") as mock_docker:
+                synced = NP._sync_platform_source_if_needed(
+                    target="emu64a",
+                    repo=repo,
+                    merged=merged,
+                    input_dir=input_dir,
+                    base_dir=base_dir,
+                    results_dir=results_dir,
+                    build_number="20261224010000",
+                    builder_image="img:1",
+                    status_cb=lambda p, **_k: phases.append(p),
+                )
+            self.assertFalse(synced)
+            mock_docker.assert_not_called()
+            self.assertEqual(phases, [])
+
+            # Introduce drift and simulate repo sync updating HEADs inside merged.
+            (merged / ".repo/projects/frameworks/base.git/HEAD").write_text(old_rev + "\n", encoding="utf-8")
+            calls: list[dict[str, object]] = []
+
+            def fake_sync_docker(**kw):
+                calls.append(kw)
+                (merged / ".repo/projects/frameworks/base.git/HEAD").write_text(new_rev + "\n", encoding="utf-8")
+
+            with mock.patch.object(NP, "docker_run_checked", side_effect=fake_sync_docker):
+                synced = NP._sync_platform_source_if_needed(
+                    target="emu64a",
+                    repo=repo,
+                    merged=merged,
+                    input_dir=input_dir,
+                    base_dir=base_dir,
+                    results_dir=results_dir,
+                    build_number="20261224010000",
+                    builder_image="img:1",
+                    status_cb=lambda p, **_k: phases.append(p),
+                )
+            self.assertTrue(synced)
+            self.assertEqual(phases, ["syncing:emu64a"])
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0]["network"], "bridge")
+            self.assertEqual(calls[0]["container_name"], "taku-nightly-emu64a-sync-20261224010000")
+            sync_cmd = calls[0]["cmd"]
+            self.assertIn("repo sync --detach --force-sync", sync_cmd[2])
+            self.assertIn("rm -f .repo/local_manifests/taku-devices.xml", sync_cmd[2])
+            self.assertEqual(tuple(sync_cmd[4:]), NP.PRE_SYNC_RESET_REPOS)
+            self.assertIn("build/soong", NP.PRE_SYNC_RESET_REPOS)
+            self.assertIn("build/blueprint", NP.PRE_SYNC_RESET_REPOS)
+            self.assertIn("device/google/caimito", NP.PRE_SYNC_RESET_REPOS)
+
+            # Post-sync remaining drift must fail closed.
+            (merged / ".repo/projects/frameworks/base.git/HEAD").write_text(old_rev + "\n", encoding="utf-8")
+            with mock.patch.object(NP, "docker_run_checked"):
+                with self.assertRaisesRegex(NP.NightlyError, "still drifted after repo sync"):
+                    NP._sync_platform_source_if_needed(
+                        target="emu64a",
+                        repo=repo,
+                        merged=merged,
+                        input_dir=input_dir,
+                        base_dir=base_dir,
+                        results_dir=results_dir,
+                        build_number="20261224010000",
+                        builder_image="img:1",
+                        status_cb=lambda *_a, **_k: None,
+                    )
+
+    def test_build_emulator_target_syncs_before_build_and_gsi_cleans_upper_on_sync_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            base_dir = root / "base"
+            work_dir = root / "work"
+            build_number = "20261224020000"
+            order: list[str] = []
+
+            @contextmanager
+            def fake_overlay(bdir: Path, name: str):
+                upper = bdir / name / "upper"
+                work = bdir / name / "work"
+                merged = bdir / name / "merged"
+                for d in (upper, work, merged):
+                    d.mkdir(parents=True, exist_ok=True)
+                yield merged
+
+            def fake_sync(**kw):
+                order.append(f"sync:{kw['target']}")
+                return True
+
+            def fake_reset(**kw):
+                order.append("reset")
+
+            def fake_docker(**kw):
+                order.append(f"docker:{kw['network']}")
+                results_dir = work_dir / "emu64a/results"
+                (results_dir / "images.tar.gz").write_bytes(b"tar")
+                (results_dir / "images.json").write_text(json.dumps({"product": "lineage_taku_emu_arm64"}), encoding="utf-8")
+
+            with mock.patch.object(NP, "_seal_emulator_input", return_value=root / "emu-input"), \
+                 mock.patch.object(NP, "overlay_mount", side_effect=fake_overlay), \
+                 mock.patch.object(NP, "_sync_platform_source_if_needed", side_effect=fake_sync), \
+                 mock.patch.object(NP, "_reset_patched_aosp_repos", side_effect=fake_reset), \
+                 mock.patch.object(NP, "docker_run_checked", side_effect=fake_docker):
+                out = NP.build_emulator_target(
+                    target="emu64a",
+                    arch="arm64",
+                    repo=repo,
+                    base_dir=base_dir,
+                    work_dir=work_dir,
+                    build_number=build_number,
+                    builder_image="img:1",
+                    asset_cache=root / "cache",
+                    appkit_archive="",
+                    sub_env={},
+                    status_cb=lambda *_a, **_k: None,
+                )
+            self.assertEqual(order, ["sync:emu64a", "reset", "docker:none"])
+            self.assertEqual(out["target"], "emu64a")
+
+            # Verify gsi_arm64 still removes upper/work even when platform sync fails.
+            with mock.patch.object(NP, "_seal_emulator_input", return_value=root / "emu-input"), \
+                 mock.patch.object(NP, "overlay_mount", side_effect=fake_overlay), \
+                 mock.patch.object(NP, "_sync_platform_source_if_needed", side_effect=NP.NightlyError("sync boom")):
+                with self.assertRaisesRegex(NP.NightlyError, "sync boom"):
+                    NP.build_gsi_target(
+                        repo=repo,
+                        base_dir=base_dir,
+                        work_dir=work_dir,
+                        build_number=build_number,
+                        builder_image="img:1",
+                        asset_cache=root / "cache",
+                        appkit_archive="",
+                        sub_env={},
+                        status_cb=lambda *_a, **_k: None,
+                    )
+            self.assertFalse((base_dir / "gsi_arm64/upper").exists())
+            self.assertFalse((base_dir / "gsi_arm64/work").exists())
+
+    def test_emu64a_and_gsi_build_scripts_read_platform_xml_and_apply_build_workarounds(self):
+        import re as _re
+        for rel in ("image/devices/emu64a/build.sh", "image/gsi/build.sh"):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertEqual(_re.findall(r"\b[0-9a-f]{40}\b", text), [],
+                             f"{rel} must derive platform pins from platform.xml rather than hardcoding SHAs")
+            self.assertIn("/taku/image/source-lock.json /taku/image/manifests/platform.xml frameworks/base vendor/lineage", text)
+            self.assertIn("python3 /taku/image/apply-build-workarounds.py --source-root /src --results-dir /results", text)
+            # Extract and execute the inline pin-check snippet against synthetic git repos.
+            marker = "python3 - /taku/image/source-lock.json /taku/image/manifests/platform.xml frameworks/base vendor/lineage <<'PY'\n"
+            self.assertIn(marker, text)
+            snippet = text.split(marker, 1)[1].split("\nPY\n", 1)[0]
+            with tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                src = base / "src"
+                taku = base / "taku"
+                revs: dict[str, str] = {}
+                for sub in ("frameworks/base", "vendor/lineage"):
+                    d = src / sub
+                    d.mkdir(parents=True)
+                    subprocess.run(["git", "-C", str(d), "init", "-q"], check=True)
+                    subprocess.run(["git", "-C", str(d), "config", "user.name", "Test"], check=True)
+                    subprocess.run(["git", "-C", str(d), "config", "user.email", "test@example.invalid"], check=True)
+                    (d / "README").write_text(sub, encoding="utf-8")
+                    subprocess.run(["git", "-C", str(d), "add", "README"], check=True)
+                    subprocess.run(["git", "-C", str(d), "commit", "-qm", "init"], check=True)
+                    revs[sub] = subprocess.check_output(["git", "-C", str(d), "rev-parse", "HEAD"], text=True).strip()
+                self._write_synthetic_platform_lock(taku, COMMIT_A, revs)
+                ok = subprocess.run(
+                    [sys.executable, "-c", snippet, str(taku / "image/source-lock.json"),
+                     str(taku / "image/manifests/platform.xml"), "frameworks/base", "vendor/lineage"],
+                    cwd=src, capture_output=True, text=True,
+                )
+                self.assertEqual(ok.returncode, 0, ok.stderr)
+
+                # Mismatched HEAD must fail closed with clear diagnostic.
+                self._write_synthetic_platform_lock(taku, COMMIT_A, {**revs, "frameworks/base": "f" * 40})
+                bad = subprocess.run(
+                    [sys.executable, "-c", snippet, str(taku / "image/source-lock.json"),
+                     str(taku / "image/manifests/platform.xml"), "frameworks/base", "vendor/lineage"],
+                    cwd=src, capture_output=True, text=True,
+                )
+                self.assertNotEqual(bad.returncode, 0)
+                self.assertIn("frameworks/base: expected pinned " + "f" * 40, bad.stderr)
+
+                # Tampered platform.xml must fail closed against source-lock.json.
+                (taku / "image/manifests/platform.xml").write_text("<manifest/>\n", encoding="utf-8")
+                tampered = subprocess.run(
+                    [sys.executable, "-c", snippet, str(taku / "image/source-lock.json"),
+                     str(taku / "image/manifests/platform.xml"), "frameworks/base", "vendor/lineage"],
+                    cwd=src, capture_output=True, text=True,
+                )
+                self.assertNotEqual(tampered.returncode, 0)
+                self.assertIn("does not match source-lock.json", tampered.stderr)
 
 if __name__ == "__main__":
     unittest.main()

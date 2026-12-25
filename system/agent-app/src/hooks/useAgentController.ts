@@ -3,22 +3,71 @@ import {AppState, BackHandler} from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {useLocales} from 'expo-localization';
 import {getPanel} from '../panels/client';
-import {callAgent, closeAgent, consumePanelLaunch, isPanelLaunchConsumed, launchPanelTarget, launchThreadId, newRequestId, onOpenThread, selectConversation, setHandoffCandidate, subscribeSession, watchConversationVisible, AgentGatewayError, type PanelTarget} from '../native/agent';
+import {callAgent, closeAgent, consumePanelLaunch, conversationRoute, isPanelLaunchConsumed, launchPanelTarget, launchThreadId, newRequestId, onOpenThread, selectConversation, setHandoffCandidate, subscribeSession, watchConversationVisible, AgentGatewayError, type PanelTarget} from '../native/agent';
 import {handoffCandidate, sendInFlight} from '../model/islandHandoff';
 import {onComposerAttachment, pickComposerAttachment, type ComposerPickerKind} from '../native/composerPicker';
 import {continuedSessionRoot, dismissedSessionRoot, projectSession, projectThreads, projectWorkspaces, record, string, NATIVE_PENDING, type Json, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
 import {isAcceptedReceipt, isNotSentReceipt, pendingKey, preserveAndReleaseUnconfirmed, unconfirmedArchivePrefix, type PendingSubmission} from './submission';
-import {ComposerDraft, isDraftRevisionConflict, parseComposerSnapshot, type ComposerQuote, type ComposerSnapshot, type ComposerSubmission} from './composerDraft';
+import {ComposerDraft, findFirstMove, forgetFirstMove, isDraftRevisionConflict, isEmptyDraft, lookupPending, parseComposerSnapshot, storeFirstMove, submissionTarget,
+  type ComposerAttachment, type ComposerPlugin, type ComposerQuote, type ComposerRecovery, type ComposerSnapshot, type ComposerSubmission, type FirstMove, type Reconciled, type Sending} from './composerDraft';
+import {sameThreads, sameWorkspaces} from '../chat/renderStability';
 import {readCurrent, restoreConversation, retryingRead, type RetryingRead} from './readLifecycle';
 import {sessionReadOptions} from './sessionRead';
 import {emptySessionStream, reduceSessionBatch, retainSessionBlocks, streamCursor, streamSessionRoot, sessionRootForDisplay, reconcileStreamHistory} from '../model/sessionStream';
-import {acceptOptimisticReceipt, beginOptimisticSubmission, reconcileOptimisticSubmission, recoverQueuedSubmission, FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
-import {isMainConversation, resolveSingleChatStartup, shouldClaimPrimaryThread} from '../model/singleChat';
+import {acceptOptimisticReceipt, beginOptimisticSubmission, reconcileOptimisticSubmission, recordReceiptStartFailure, recoverQueuedSubmission, FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
+import {isMainConversation, NEW_TASK, resolveSingleChatStartup, shouldClaimPrimaryThread, threadOf, type SettleTaskThread} from '../model/singleChat';
 import {NO_PRIMARY_THREAD, PRIMARY_THREAD} from './primaryThread';
 import {appendHomeDrafts} from '../chat/homeDraft';
 
+let nextTaskPage = 0;
+const GUARDED_PRIMARY = 'taku.agent.guardedPrimary.v1';
 const SELECTED = 'taku.agent.selected.v1';
-type Action = 'busy' | 'creatingTask';
+/** A conversation to open once the running action ends, with the Panel it is opened for; the latest request wins. */
+type PendingOpen = {id: string; target: PanelTarget | null; open: () => void};
+/** The thread a page's first message goes to, with its [move] there until the page has gone on in it. */
+type FirstThread = {id: string; move?: FirstMove};
+
+/** The stored guard that keeps a new task from becoming TAKU's conversation, with what storage and startup held before it. */
+type PrimaryGuard = {key: string; previous: string | null; legacySelected: string | null};
+/**
+ * The attempts to create a New task thread, by a first message or by a call that creates its own.
+ * They outlive the screen that began them, so the one mounted next shares them.
+ * [created]: the threads New task got here, which the startup rule never takes for TAKU's conversation.
+ * [unnamed]: one may exist whose ID never came (a lost answer, a call that creates its own).
+ * [creating] counts the attempts that have not ended: a listing may already show their thread under
+ * an ID not known yet. [relist] asks again for the listing that could not decide meanwhile.
+ * [guard] is the one those attempts share while it can still be taken back: until one of them may
+ * have created a thread, or TAKU's conversation is set. [guardSteps] keeps its reads and writes in order.
+ */
+const newTasks = {created: new Set<string>(), unnamed: false, creating: 0, relist: undefined as (() => void) | undefined,
+  guard: undefined as PrimaryGuard | undefined, guardSteps: Promise.resolve()};
+
+function inGuardOrder<T>(step: () => Promise<T>): Promise<T> {
+  const done = newTasks.guardSteps.then(step);
+  newTasks.guardSteps = done.then(() => {}, () => {});
+  return done;
+}
+
+/** Ends one attempt. The guard is taken back when every attempt it covered was refused. */
+const settleTaskThread: SettleTaskThread = outcome => inGuardOrder(async () => {
+  if (outcome !== 'refused') {
+    if (outcome === 'unnamed') newTasks.unnamed = true;
+    else newTasks.created.add(outcome.id);
+    newTasks.guard = undefined;
+  } else if (newTasks.creating === 1 && newTasks.guard) {
+    const {key, previous} = newTasks.guard;
+    newTasks.guard = undefined;
+    // A guard that cannot be taken back only keeps a restart from promoting a conversation.
+    await (previous === null ? AsyncStorage.removeItem(key) : AsyncStorage.setItem(key, previous)).catch(() => {});
+  }
+  if (--newTasks.creating) return;
+  const relist = newTasks.relist;
+  newTasks.relist = undefined;
+  relist?.();
+});
+
+/** Refusals that say an earlier attempt's thread can no longer take the first message. */
+const FIRST_THREAD_SPENT = ['THREAD_UNAVAILABLE', 'DRAFT_TARGET_OCCUPIED'];
 
 /** The assistant's record of TAKU's conversation: an ID, '' for none yet, null when unset, undefined when unreadable. */
 const sharedMainThread = (value: unknown): string | null | undefined =>
@@ -46,29 +95,27 @@ const primaryHeld = (selected: string, held: string | null) => held !== null && 
  * it ([primaryHeld]), or an existing conversation whose runtime state has not arrived (its first
  * session read not yet back, or a pending first frame, whose full read follows at once). A streamed
  * snapshot shows the history sooner but carries no runtime state, so only that read releases it.
- * The empty new conversation has no such read.
+ * A conversation without a thread (TAKU's empty one, New task) has no such read.
  */
 const deliveryHeld = (selected: string, held: string | null, session: SessionView | null, firstReadSettled: boolean) =>
-  primaryHeld(selected, held) || Boolean(selected) && (!firstReadSettled || session?.id === selected && session.nativePending);
+  primaryHeld(selected, held) || Boolean(threadOf(selected)) && (!firstReadSettled || session?.id === selected && session.nativePending);
 /** A continue publishes one new task: optimistic correlation treats it as a fresh message. */
 type ChatSubmission = {threadId: string; requestId: string; text: string; action: 'sendMessage' | 'steer'; expectedTurnId?: string};
 const asChatSubmission = (pending: PendingSubmission): ChatSubmission => ({
   threadId: pending.threadId, requestId: pending.requestId, text: pending.text,
   action: pending.action === 'continue' ? 'sendMessage' : pending.action, expectedTurnId: pending.expectedTurnId});
-const submissionTarget = (pending: ComposerSubmission) => ({
-  action: pending.action,
-  ...(pending.expectedTurnId ? {expectedTurnId: pending.expectedTurnId} : {}),
-  ...(pending.action === 'continue' ? {panelId: pending.panel?.panelId, expectedSourceVersion: pending.panel?.expectedSourceVersion} : {}),
-});
 const unconfirmedArchiveKey = (threadId: string, requestId: string) => `${unconfirmedArchivePrefix(threadId)}${requestId}`;
 
 /** Gateway failures after which a submission may still be in flight (as HomeComposer.deliveryCouldBeUnknown). */
 const deliveryMayBeUnknown = ['GATEWAY_UNAVAILABLE', 'NATIVE_UNAVAILABLE', 'INVALID_RESPONSE', 'RUNTIME_UNAVAILABLE',
   'RESULT_EXPIRED', 'RESULT_TOO_LARGE', 'RESPONSE_TOO_LARGE', 'DRAFT_SAVE_FAILED'];
-const lookupPending = (pending: ComposerSubmission) => callAgent('composer/receipt', {
-  threadId: pending.threadId, requestId: pending.requestId,
-  ...(pending.attachmentIds ? {} : {text: pending.text, ...submissionTarget(pending)}),
-});
+const definitelyRefused = (problem: unknown): problem is AgentGatewayError =>
+  problem instanceof AgentGatewayError && /^[A-Z][A-Z_]{2,80}$/.test(problem.code) && !deliveryMayBeUnknown.includes(problem.code);
+/** The gateway answered that [requestId] was not submitted and never will be. */
+class NotSubmitted extends AgentGatewayError {
+  readonly requestId: string;
+  constructor(requestId: string, code: string) { super('Request was not submitted', code); this.requestId = requestId; }
+}
 
 /**
  * The Panel's current source version once its last update has settled; an edit bound to an older
@@ -83,16 +130,26 @@ async function settledSourceVersion(panelId: string): Promise<number> {
   throw new AgentGatewayError('The last Panel change is still being applied', 'PANEL_UPDATE_PENDING');
 }
 
+const EMPTY_WORKSPACES: WorkspaceView[] = [];
+const EMPTY_OPTIMISTIC: OptimisticSubmission[] = [];
+const EMPTY_ATTACHMENTS: readonly ComposerAttachment[] = [];
+const EMPTY_PLUGINS: readonly ComposerPlugin[] = [];
+const EMPTY_RECOVERY: readonly ComposerRecovery[] = [];
+
 export function useAgentController() {
   const [session, setSession] = useState<SessionView | null>(null);
   // The conversation can be ready before its history index. Only a successful listing can be empty.
   const [threads, setThreads] = useState<ThreadSummary[] | null>(null);
-  const [workspaces, setWorkspaces] = useState<WorkspaceView[]>([]);
+  const [workspaces, setWorkspaces] = useState<WorkspaceView[]>(EMPTY_WORKSPACES);
   const [selected, setSelected] = useState('');
   const [primaryThreadId, setPrimaryThreadId] = useState('');
   const [conversationKey, setConversationKey] = useState('new');
-  const [optimisticSubmissions, setOptimisticSubmissions] = useState<OptimisticSubmission[]>([]);
-  const visibleOptimisticSubmissions = useMemo(() => optimisticSubmissions.filter(request => request.threadId === selected), [optimisticSubmissions, selected]);
+  const [optimisticSubmissions, setOptimisticSubmissions] = useState<OptimisticSubmission[]>(EMPTY_OPTIMISTIC);
+  const visibleOptimisticSubmissions = useMemo(() => {
+    if (!optimisticSubmissions.length) return EMPTY_OPTIMISTIC;
+    const matched = optimisticSubmissions.filter(request => request.threadId === selected);
+    return matched.length ? matched : EMPTY_OPTIMISTIC;
+  }, [optimisticSubmissions, selected]);
   const [draft, setDraft] = useState('');
   const [draftSnapshot, setDraftSnapshot] = useState<ComposerSnapshot>();
   const [loading, setLoading] = useState(true);
@@ -102,9 +159,17 @@ export function useAgentController() {
   const firstReadSettledRef = useRef(false);
   const setFirstReadSettled = useCallback((value: boolean) => { firstReadSettledRef.current = value; setFirstReadSettledState(value); }, []);
   const [restoring, setRestoring] = useState(true);
+  /** A message is on its way, from the tap on Send or Retry to the end of that action, whatever is opened meanwhile. */
+  const [sending, setSending] = useState(false);
+  /** The entry on screen takes the next message although an action runs: not on a page that is only waiting to be left. */
+  const [acceptsNext, setAcceptsNextState] = useState(false);
+  const acceptsNextRef = useRef(false);
+  const setAcceptsNext = useCallback((value: boolean) => {
+    acceptsNextRef.current = value;
+    if (mounted.current) setAcceptsNextState(value);
+  }, []);
   const [pendingSubmission, setPendingSubmission] = useState<ComposerSubmission | null>(null);
-  const [activity, setActivity] = useState<Action | null>(null);
-  const [taskCreationFailed, setTaskCreationFailed] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [draftError, setDraftError] = useState('');
   const [readError, setReadError] = useState('');
@@ -125,7 +190,7 @@ export function useAgentController() {
   }, [externalOpenListeners]);
   const locale = useLocales()[0]?.languageCode;
   const zh = locale === 'zh';
-  const mounted = useRef(true), generation = useRef(0), navigationRevision = useRef(0), actionRunning = useRef<Action | null>(null);
+  const mounted = useRef(true), generation = useRef(0), navigationRevision = useRef(0), actionRunning = useRef(false);
   const selectedRef = useRef(''), primaryThreadRef = useRef(''), draftRef = useRef(''), sessionRef = useRef<SessionView | null>(null), taskRef = useRef<Json>({});
   const streamRef = useRef({state: emptySessionStream(''), healthy: false, failed: false});
   const sidebandRef = useRef<Json>({});
@@ -133,11 +198,17 @@ export function useAgentController() {
   const navigationWrites = useRef(Promise.resolve());
   const selectionWrites = useRef(Promise.resolve());
   const historyRevision = useRef(0);
-  /** A conversation to open once the running action ends: a thread id, '' for a new one, null for none. */
-  const pendingOpen = useRef<string | null>(null);
-  const pendingTaskCreation = useRef<(() => void) | null>(null);
+  const pendingOpen = useRef<PendingOpen | null>(null);
+  /** A Live binding that arrived while an action ran ([followLiveThread]); a [pendingOpen] replaces it. */
+  const pendingLiveThread = useRef<(() => Promise<void>) | null>(null);
   const isNavigationCurrent = useCallback((revision: number) =>
     mounted.current && navigationRevision.current === revision && pendingOpen.current === null, []);
+  /** The native route the chat last chose ([nameConversation]); a different one is an outside request not announced yet. */
+  const followedRoute = useRef('');
+  /** By the page a first message is sent from ('' or [NEW_TASK]): the thread its next attempt goes to. */
+  const firstThreads = useRef(new Map<string, FirstThread>());
+  /** A floating call can reopen the exact page it came from. */
+  const newTaskPage = useRef('');
   const launchFailure = useRef<unknown>(null);
   /** Navigation context only: the panel whose original conversation this send continues. */
   const panelTarget = useRef<PanelTarget | null>(null);
@@ -173,9 +244,9 @@ export function useAgentController() {
   /**
    * Requests from outside the chat for the next message: Ask Taku text from Home, a plugin from the
    * Plugin Market. Each waits for the conversation it goes into ([applyIncoming]), then is applied once.
-   * The plugin is bound to the conversation its first attempt went to ([threadId], null before it).
+   * The plugin is bound to the conversation its first attempt went to ([openConversationId], null before it).
    */
-  const incoming = useRef<{drafts: string[]; plugin: {id: string; threadId: string | null} | null}>({drafts: [], plugin: null});
+  const incoming = useRef<{drafts: string[]; plugin: {id: string; conversation: string | null} | null}>({drafts: [], plugin: null});
   const [incomingArrivals, setIncomingArrivals] = useState(0);
   const addingIncomingPlugin = useRef(false);
   /** The message a failed plugin or quote change showed, which that draft's next successful change clears. */
@@ -252,6 +323,7 @@ export function useAgentController() {
       PLUGIN_LIMIT: ['A message can use up to 4 plugins.', '每条消息最多使用 4 个插件。'],
       PANEL_UPDATE_PENDING: ['The last Panel change is still being applied. Send again in a moment.', '上一次面板修改仍在应用中，请稍后再发送。'],
       ATTACHMENT_ACCESS_DENIED: ['Taku could not get access to that file. Choose it again.', 'Taku 无法访问该文件，请重新选择。'],
+      DRAFT_TARGET_OCCUPIED: ['That conversation already has content. Your draft stays here.', '该会话已有内容，草稿仍保留在此处。'],
       PICKER_UNAVAILABLE: ['The attachment picker could not open. Please try again.', '无法打开附件选择器，请重试。'],
       PICKER_BUSY: ['An attachment picker is already open.', '附件选择器已经打开。'],
     };
@@ -262,7 +334,7 @@ export function useAgentController() {
 
   const composer = useCallback((id: string) => {
     let slot = drafts.get(id);
-    if (!slot) { slot = new ComposerDraft(id); drafts.set(id, slot); }
+    if (!slot) { slot = new ComposerDraft(id, id === NEW_TASK); drafts.set(id, slot); }
     return slot;
   }, [drafts]);
 
@@ -271,29 +343,42 @@ export function useAgentController() {
     setDraft(text);
   }, []);
 
-  const saveDraft = useCallback(async (id: string, value: string) => {
-    const slot = composer(id), ticket = generation.current;
-    slot.setText(value);
-    showDraft(value);
+  /** The one way a draft reaches the composer; one of a conversation not open stays out of it. */
+  const showSlot = useCallback((slot: ComposerDraft) => {
+    if (!mounted.current || selectedRef.current !== slot.threadId) return;
+    const {text, shown, request} = slot.holder;
+    showDraft(text);
+    setDraftSnapshot(draftReady.current ? shown : undefined);
+    setPendingSubmission(request ?? null);
+  }, [showDraft]);
+
+  const flushDraft = useCallback(async (slot: ComposerDraft) => {
+    const ticket = generation.current;
+    const isCurrent = () => mounted.current && generation.current === ticket && selectedRef.current === slot.threadId;
     try {
-      const snapshot = await slot.flush();
-      if (mounted.current && generation.current === ticket) {
-        setDraftSnapshot(snapshot);
-        setDraftError('');
-      }
+      await slot.holder.flush();
+      if (isCurrent()) { showSlot(slot); setDraftError(''); }
     } catch (problem) {
-      if (mounted.current && generation.current === ticket) {
-        if (isDraftRevisionConflict(problem)) { setDraftSnapshot(slot.snapshot); showDraft(slot.text); }
+      if (isCurrent()) {
+        if (isDraftRevisionConflict(problem)) showSlot(slot);
         const code = isDraftRevisionConflict(problem) ? 'DRAFT_REVISION_CONFLICT' : 'DRAFT_SAVE_UNAVAILABLE';
         setDraftError(messageRef.current(new AgentGatewayError('Draft save failed', code)));
       }
       throw problem;
     }
-  }, [composer, showDraft]);
+  }, [showSlot]);
+
+  const saveDraft = useCallback(async (id: string, value: string) => {
+    const slot = composer(id);
+    slot.holder.setText(value);
+    showDraft(value);
+    await flushDraft(slot);
+  }, [composer, flushDraft, showDraft]);
 
   const draftSelection = generation.current;
   const updateDraft = useCallback((value: string) => {
-    if (!draftReady.current || actionRunning.current || generation.current !== draftSelection || selectedRef.current !== selected) return false;
+    if (generation.current !== draftSelection || selectedRef.current !== selected) return false;
+    if (!acceptsNextRef.current && (!draftReady.current || actionRunning.current)) return false;
     void saveDraft(selected, value).catch(() => {});
     return true;
   }, [draftSelection, saveDraft, selected]);
@@ -303,89 +388,120 @@ export function useAgentController() {
         selectedRef.current !== expected.threadId || draftRef.current !== expected.text) return false;
     const slot = composer(expected.threadId);
     const applied = await slot.applyDictation(value, expected);
-    if (mounted.current && generation.current === draftSelection) {
-      setDraftSnapshot(slot.snapshot);
-      showDraft(slot.text);
-    }
+    if (generation.current === draftSelection) showSlot(slot);
     return applied;
-  }, [composer, draftSelection, showDraft]);
+  }, [composer, draftSelection, showSlot]);
 
   const syncNativeSelection = useCallback((id: string, ticket: number) => {
     const resume = navigationWrites.current.catch(() => {}).then(async () => {
       // The chat reads the session itself; the selection alone is written here.
-      if (id && mounted.current && generation.current === ticket) await callAgent('resumeThread', {threadId: id, selectOnly: true});
+      if (threadOf(id) && mounted.current && generation.current === ticket) await callAgent('resumeThread', {threadId: id, selectOnly: true});
     });
     navigationWrites.current = resume;
     return resume;
   }, []);
 
+  /** The conversation on screen: its thread, '' for TAKU's empty one, or this one New task page. */
+  const openConversationId = useCallback(() =>
+    selectedRef.current === NEW_TASK ? newTaskPage.current : selectedRef.current, []);
+
   /**
-   * Restores [id]'s saved draft for selection [ticket]: the native draft, and the receipt of a
-   * request still pending there, read under the request ID it already has. Nothing is submitted or
-   * given a new request ID here. Resolves whether the draft is ready for this selection.
+   * Tells the native side which conversation the chat shows. A request from outside that arrived after
+   * [since] is newer and keeps its place, with its Panel: it opens as soon as it is announced.
    */
-  const restoreDraft = useCallback(async (id: string, slot: ComposerDraft, ticket: number): Promise<boolean> => {
+  const nameConversation = useCallback((id: string, since = followedRoute.current) => {
+    const route = selectConversation(threadOf(id) || null, since);
+    if (route) followedRoute.current = route;
+    return Boolean(route);
+  }, []);
+
+  /** Shows what [ComposerDraft.reconcile] found out: the request that is over, the one that owns the draft now, and the next message. */
+  const showReconciled = useCallback((slot: ComposerDraft, {settled, saveError, pendingReceipt}: Reconciled) => {
+    if (settled) {
+      const {request, receipt} = settled;
+      updateOptimistic(requests => requests.flatMap(item => item.requestId !== request.requestId ? [item]
+        : isAcceptedReceipt(request, receipt) ? [reconcileOptimisticSubmission(acceptOptimisticReceipt(item, receipt), sessionRef.current)]
+          : isNotSentReceipt(request, receipt) ? [{...item, state: 'failed', nonDeliverable: true}] : []));
+    }
+    if (!mounted.current || selectedRef.current !== slot.threadId) return;
+    const pending = slot.request;
+    if (pending) {
+      const unconfirmed = messageRef.current(new AgentGatewayError('Unconfirmed delivery', 'UNKNOWN_DELIVERY'));
+      if (!slot.sending) {
+        const restoreFailure = (row: OptimisticSubmission) => {
+          if (!pendingReceipt || !isAcceptedReceipt(pending, pendingReceipt) || row.requestId !== pending.requestId) return row;
+          const recorded = recordReceiptStartFailure(row, pendingReceipt);
+          return recorded === row ? row : reconcileOptimisticSubmission(recorded, null);
+        };
+        updateOptimistic(requests => requests.some(request => request.requestId === pending.requestId)
+          ? pendingReceipt ? requests.map(restoreFailure) : requests
+          : [...requests, restoreFailure({...beginOptimisticSubmission(asChatSubmission(pending), null), startedAt: pending.startedAt || Date.now(),
+            baselineBlockIds: pending.baselineBlockIds || [], baselineTurnIds: pending.baselineTurnIds || [],
+            correlationPending: !pending.baselineBlockIds, state: 'failed', errorKey: 'replyFailed', error: unconfirmed})]);
+        setError(unconfirmed);
+      }
+    } else if (settled) {
+      const waiting = ['UNKNOWN_DELIVERY', 'PENDING_DIFFERENT'].map(code => messageRef.current(new AgentGatewayError('Settled', code)));
+      setError(current => waiting.includes(current) ? '' : current);
+    }
+    setDraftError(saveError ? messageRef.current(saveError) : '');
+    showSlot(slot);
+  }, [showSlot, updateOptimistic]);
+
+  /** Continues [source], which [move] brought to its target as [moved]; the page it left starts over with a new draft. */
+  const continueInTarget = useCallback(async (source: ComposerDraft, move: FirstMove, moved: ComposerSnapshot) => {
+    const target = composer(move.target);
+    target.takeOver(source, moved, move);
+    await target.claimNext(source, move);
+    drafts.delete(move.source);
+  }, [composer, drafts]);
+
+  /**
+   * Finds out where an unfinished [move] left its draft, for either end of it, and brings what was
+   * typed after that message there too. Until this is done neither end saves that text as its draft.
+   */
+  const settleFirstMove = useCallback(async (move: FirstMove, isCurrent: () => boolean): Promise<ComposerSnapshot | undefined> => {
+    const source = composer(move.source), moved = await source.movedInto(move);
+    if (!isCurrent()) return;
+    if (moved) {
+      await continueInTarget(source, move, moved);
+      return moved;
+    }
+    await forgetFirstMove(move);
+    firstThreads.current.set(move.source, {id: move.target});
+  }, [composer, continueInTarget]);
+
+  /**
+   * Restores [id]'s saved draft for selection [ticket]: the native draft, and what became of a
+   * request still pending there, read under the request ID it already has. Nothing is submitted or
+   * given a new request ID here. Resolves whether the draft is ready for this selection, or the
+   * draft as the thread that turned out to hold it has it ([FirstThread]).
+   */
+  const restoreDraft = useCallback(async (id: string, slot: ComposerDraft, ticket: number): Promise<boolean | {moved: ComposerSnapshot}> => {
     const isCurrent = () => mounted.current && generation.current === ticket;
-    let restored = false;
+    let restored: boolean | {moved: ComposerSnapshot} = false;
     setRestoring(true);
     await readCurrent({
       isCurrent,
       read: async () => {
         await selectionWrites.current;
         if (!isCurrent()) return;
-        const [draftRead, stored] = await Promise.all([slot.restore(), id ? AsyncStorage.getItem(pendingKey(id)) : Promise.resolve(null)]);
+        const move = firstThreads.current.get(id)?.move ?? await findFirstMove(id);
         if (!isCurrent()) return;
-        const pendingValue = stored ?? (slot.snapshot?.pending ? JSON.stringify(slot.snapshot.pending) : null);
-        if (!pendingValue) return [draftRead, null] as const;
-        try {
-          const pending = JSON.parse(pendingValue) as ComposerSubmission;
-          if (pending.threadId !== id) return [draftRead, stored] as const;
-          const receipt = await lookupPending(pending);
-          const remove = async () => {
-            if (await AsyncStorage.getItem(pendingKey(id)) === stored) await AsyncStorage.removeItem(pendingKey(id));
-          };
-          if (pending.attachmentIds && (isAcceptedReceipt(pending, receipt) || isNotSentReceipt(pending, receipt)))
-            await callAgent('composer/settle', {threadId: id, requestId: pending.requestId});
-          if (isAcceptedReceipt(pending, receipt)) {
-            if (pending.panel?.launchId) await consumePanelLaunch(pending.panel.launchId);
-            if (pending.attachmentIds) { await slot.restore(); await remove(); }
-            else await slot.retireAccepted(pending, remove);
-            return [draftRead, null] as const;
-          }
-          if (isNotSentReceipt(pending, receipt)) {
-            await remove();
-            if (!pending.attachmentIds) await slot.restore();
-            return [draftRead, null] as const;
-          }
-        } catch { /* Preserve the pending content until its receipt can be read. */ }
-        return [draftRead, pendingValue] as const;
+        const moved = move && await settleFirstMove(move, isCurrent);
+        if (!isCurrent()) return;
+        return moved && move.source === id ? {moved} : slot.restore();
       },
       accept: result => {
         if (!result) return;
-        const [restoredDraft, pendingValue] = result;
-        if (pendingValue) {
-          try {
-            const pending = JSON.parse(pendingValue) as ComposerSubmission;
-            if (pending.threadId === id && typeof pending.text === 'string' && typeof pending.requestId === 'string') {
-              const gatewayPending = slot.snapshot?.pending;
-              if (gatewayPending?.requestId === pending.requestId) pending.text = gatewayPending.text;
-              setPendingSubmission(pending);
-              updateOptimistic(requests => requests.some(request => request.requestId === pending.requestId) ? requests
-                : [...requests, {...beginOptimisticSubmission(asChatSubmission(pending), null), startedAt: pending.startedAt || Date.now(),
-                  baselineBlockIds: pending.baselineBlockIds || [], baselineTurnIds: pending.baselineTurnIds || [],
-                  correlationPending: !pending.baselineBlockIds, state: 'failed', errorKey: 'replyFailed',
-                  error: messageRef.current(new AgentGatewayError('Unconfirmed delivery', 'UNKNOWN_DELIVERY'))}]);
-              setError(messageRef.current(new AgentGatewayError('Unconfirmed delivery', 'UNKNOWN_DELIVERY')));
-            }
-          } catch { setError(messageRef.current(new AgentGatewayError('Unconfirmed delivery', 'UNKNOWN_DELIVERY'))); }
-        }
-        showDraft(slot.text);
-        setDraftSnapshot(slot.snapshot);
+        if ('moved' in result) { restored = result; return; }
         // A restore that succeeds, the first or a retry, clears the restore failure it replaces.
-        setDraftError(restoredDraft.saveError ? messageRef.current(restoredDraft.saveError) : '');
         draftFailed.current = false;
         draftReady.current = true;
         setDraftAvailable(true);
+        // The page [id]'s first message came from has gone on here: its next message is another one's first.
+        for (const [source, first] of firstThreads.current) if (first.move?.target === id) firstThreads.current.delete(source);
+        showReconciled(slot, result);
         restored = true;
       },
       // A missing receipt read must never enable a new request ID. Release the spinner, keep Send guarded.
@@ -396,7 +512,7 @@ export function useAgentController() {
       settled: () => setRestoring(false),
     });
     return restored;
-  }, [showDraft, updateOptimistic]);
+  }, [settleFirstMove, showReconciled]);
 
   /**
    * Retries the open selection's failed draft restore (on its session read, a return to the app, or
@@ -408,25 +524,24 @@ export function useAgentController() {
     void restore.read.retry();
   }, []);
 
-  const select = useCallback(async (id: string, preserveConversationKey = false) => {
+  const select = useCallback(async function open(id: string, preserveConversationKey = false): Promise<void> {
     if (!mounted.current) return;
     if (panelTarget.current && panelTarget.current.originThreadId !== id) assignPanelTarget(null);
     const ticket = ++generation.current;
     // The previous selection's restore, and the retry it may have scheduled, end here.
     draftRestore.current?.read.cancel();
-    setTaskCreationFailed(false);
     const slot = composer(id);
     draftReady.current = false; draftFailed.current = false; setDraftAvailable(false); setRestoring(true); setPendingSubmission(null);
     selectedRef.current = id;
-    if (!preserveConversationKey) setConversationKey(id || 'new');
+    if (!preserveConversationKey) setConversationKey(openConversationId() || 'new');
     streamRef.current = {state: emptySessionStream(id), healthy: false, failed: false};
     sidebandRef.current = {};
     setSelected(id); setSession(null); sessionRef.current = null; taskRef.current = {};
     // Reopening the already-selected thread also invalidates the previous polling ticket.
     setRefreshRevision(value => value + 1);
-    setWorkspaces([]); setWorkspaceError(''); setError(''); setReadError(''); setSelectionError(''); setLoading(Boolean(id)); setFirstReadSettled(false);
+    setWorkspaces(prev => prev.length ? EMPTY_WORKSPACES : prev); setWorkspaceError(''); setError(''); setReadError(''); setSelectionError(''); setLoading(Boolean(threadOf(id))); setFirstReadSettled(false);
     setDraftError('');
-    showDraft(slot.text);
+    showDraft(slot.holder.text);
     setDraftSnapshot(undefined);
     // Native settings and the frontend keep the same selected conversation.
     // A slow earlier resume must finish before a later selection writes the preference.
@@ -434,13 +549,31 @@ export function useAgentController() {
       if (mounted.current && generation.current === ticket) setSelectionError(messageRef.current(e));
     });
     selectionWrites.current = selectionWrites.current.catch(() => {}).then(async () => {
-      if (mounted.current && generation.current === ticket) await AsyncStorage.setItem(SELECTED, id);
+      if (mounted.current && generation.current === ticket) await AsyncStorage.setItem(SELECTED, threadOf(id));
     });
-    const read = retryingRead(() => restoreDraft(id, slot, ticket),
-      {retries: DRAFT_RETRIES, pauseMs: failures => DRAFT_RETRY_MS * 2 ** (failures - 1), now: () => Date.now(), schedule: scheduleRetry});
+    const read = retryingRead(async () => {
+      const restored = await restoreDraft(id, slot, ticket);
+      if (typeof restored === 'boolean') return restored;
+      if (!mounted.current || generation.current !== ticket || pendingOpen.current) return false;
+      // The first message is in its thread already, unsent: the page goes on there.
+      updateOptimistic(requests => requests.filter(request => request.threadId !== id));
+      const {moved} = restored;
+      nameConversation(moved.threadId);
+      // Not left to the restore that opening it starts: another choice may drop that one.
+      void composer(moved.threadId).reconcile().catch(() => {});
+      await open(moved.threadId, true);
+      return true;
+    }, {retries: DRAFT_RETRIES, pauseMs: failures => DRAFT_RETRY_MS * 2 ** (failures - 1), now: () => Date.now(), schedule: scheduleRetry});
     draftRestore.current = {ticket, read};
     await read.run();
-  }, [assignPanelTarget, composer, restoreDraft, setFirstReadSettled, showDraft, syncNativeSelection]);
+  }, [assignPanelTarget, composer, nameConversation, openConversationId, restoreDraft, setFirstReadSettled, showDraft, syncNativeSelection, updateOptimistic]);
+
+  /** Takes [id] as TAKU's conversation on this screen only; what storage holds stays, an open attempt's guard included. */
+  const showPrimaryThread = useCallback((id: string) => {
+    primaryRevision.current++;
+    primaryThreadRef.current = id;
+    if (mounted.current) setPrimaryThreadId(id);
+  }, []);
 
   /**
    * The one writer of TAKU's conversation here, whether this app set it or followed the assistant's
@@ -449,11 +582,11 @@ export function useAgentController() {
    * that never had a main conversation.
    */
   const adoptPrimaryThread = useCallback((id: string) => {
-    primaryRevision.current++;
-    primaryThreadRef.current = id;
-    if (mounted.current) setPrimaryThreadId(id);
+    showPrimaryThread(id);
+    // What a guard replaced is older than this.
+    newTasks.guard = undefined;
     void AsyncStorage.setItem(PRIMARY_THREAD, id || NO_PRIMARY_THREAD).catch(() => {});
-  }, []);
+  }, [showPrimaryThread]);
 
   /**
    * The one place the hold on TAKU's conversation opened from this app's copy ends. [confirmed]: the
@@ -499,21 +632,26 @@ export function useAgentController() {
    * the list): this app's copy while [threads] still has it, carried over to the assistant once;
    * otherwise the startup rule's pick from [threads], or none yet, recorded here and there. Only
    * while nothing set TAKU's conversation here since startup. Resolves whether TAKU's conversation is
-   * settled: this app's copy is never confirmed without a listing that has it.
+   * settled: this app's copy is never confirmed without a listing that has it, nor anything while a
+   * new task's thread is being created, which [threads] may show already: [relist] is called after that.
    */
-  const adoptUnrecordedPrimary = useCallback((threads: readonly ThreadSummary[] | null) => {
+  const adoptUnrecordedPrimary = useCallback((threads: readonly ThreadSummary[] | null, relist: () => void) => {
     // A listing answering after the screen went away records nothing.
     if (!mounted.current) return false;
     const copy = startupPrimary.current;
     if (!copy || primaryRevision.current !== copy.revision) return true;
+    if (newTasks.creating) { newTasks.relist = relist; return false; }
     const local = copy.local;
     if (local && !threads) return false;
     startupPrimary.current = null;
     const id = local !== null && (local === '' || threads?.some(thread => thread.id === local)) ? local
-      : resolveSingleChatStartup({storedPrimaryId: null, legacySelectedId: copy.legacySelected, threads: threads ?? []}).primaryThreadId;
-    // A device that never recorded TAKU and lists nothing has nothing to record.
-    if (local === null && !id) return true;
+      : resolveSingleChatStartup({storedPrimaryId: null, legacySelectedId: copy.legacySelected,
+        // The conversation open before this start is older than any new task; no other is sure to be.
+        threads: (threads ?? []).filter(({id}) => newTasks.unnamed ? id === copy.legacySelected : !newTasks.created.has(id))}).primaryThreadId;
+    // A device that never recorded TAKU and has no conversation has nothing to record.
+    if (local === null && !id && !newTasks.created.size && !newTasks.unnamed) return true;
     if (id !== primaryThreadRef.current) adoptPrimaryThread(id);
+    if (local) void AsyncStorage.removeItem(GUARDED_PRIMARY).catch(() => {});
     void callAgent('setMainThread', {threadId: id}).catch(() => {});
     return true;
   }, [adoptPrimaryThread]);
@@ -522,7 +660,7 @@ export function useAgentController() {
    * Reads the conversation list and TAKU's conversation with it. Only the latest listing answers:
    * an older one never moves TAKU's conversation or ends its hold, since a newer one is on its way.
    */
-  const loadThreads = useCallback(async (): Promise<ThreadListing> => {
+  const loadThreads = useCallback(async function load(): Promise<ThreadListing> {
     const ticket = ++historyRevision.current, revision = primaryRevision.current;
     const latest = () => historyRevision.current === ticket;
     let listed: Json | null = null, threads: ThreadSummary[] | null = null;
@@ -533,7 +671,10 @@ export function useAgentController() {
       if (mounted.current && latest())
         setHistoryError(messageRef.current(new AgentGatewayError('History list unavailable', 'HISTORY_UNAVAILABLE')));
     }
-    if (threads && mounted.current && latest()) { setThreads(threads); setHistoryError(''); }
+    if (threads && mounted.current && latest()) {
+      setThreads(prev => sameThreads(prev, threads) ? prev : threads);
+      setHistoryError('');
+    }
     // The listing names TAKU's conversation by the assistant's rule; an older assistant, or one
     // whose list could not be read, is asked on its own.
     const mainThread = threads && listed && 'mainThread' in listed ? sharedMainThread(listed.mainThread) : await readMainThread();
@@ -544,7 +685,7 @@ export function useAgentController() {
         startupPrimary.current = null;
         followMainThread(threads, mainThread, revision);
         settleProvisionalPrimary(true);
-      } else if (mainThread === null && adoptUnrecordedPrimary(threads)) settleProvisionalPrimary(true);
+      } else if (mainThread === null && adoptUnrecordedPrimary(threads, () => { if (mounted.current) void load(); })) settleProvisionalPrimary(true);
     }
     return {threads, mainThread};
   }, [adoptUnrecordedPrimary, followMainThread, settleProvisionalPrimary]);
@@ -579,7 +720,7 @@ export function useAgentController() {
 
   // Native reads this when the chat stops: a running turn goes to the island (BUG-0027).
   // The chat's own message row exists from the tap, so leaving right after Send still hands off.
-  const candidate = handoffCandidate(selected, session, pendingSubmission?.threadId ?? null, optimisticSubmissions);
+  const candidate = handoffCandidate(threadOf(selected), session, pendingSubmission?.threadId ?? null, optimisticSubmissions);
   const handoffThread = candidate?.threadId ?? '', handoffTurn = candidate?.turnId ?? '', handoffTask = candidate?.taskId ?? '';
   const handoffKnown = candidate?.knownTurnIds ? JSON.stringify(candidate.knownTurnIds) : '';
   const handoffSending = sendInFlight(selected, optimisticSubmissions);
@@ -604,36 +745,54 @@ export function useAgentController() {
       for (const listener of externalOpenListeners) listener();
       setExternalOpens(count => count + 1);
       if (problem) {
-        pendingTaskCreation.current = null;
+        pendingOpen.current = null;
         launchFailure.current = problem;
         setError(messageRef.current(problem));
         return;
       }
       launchFailure.current = null;
-      assignPanelTarget(target);
       // The route names the conversation to open: nothing waits for a listing to confirm it.
       settleProvisionalPrimary(false);
-      // An outside route can replace a new task immediately, invalidating its in-flight draft read.
-      if (actionRunning.current === 'busy') pendingOpen.current = id;
-      else void select(id).catch(e => { if (mounted.current && selectedRef.current === id) setError(messageRef.current(e)); });
+      // Its Panel is attached as it opens, so what the running action still does to its own conversation leaves it alone.
+      const open = () => {
+        assignPanelTarget(target);
+        void select(id).catch(e => { if (mounted.current && selectedRef.current === id) setError(messageRef.current(e)); });
+      };
+      if (actionRunning.current) pendingOpen.current = {id, target, open};
+      else open();
     });
     const initialGeneration = generation.current;
+    followedRoute.current = conversationRoute();
     void (async () => {
       try {
+        // Which conversation is TAKU is learned first, whatever the user opens meanwhile.
+        const localPrimary = await inGuardOrder(async () => {
+          const [storedPrimary, storedSelected, storedGuarded] = await Promise.all([
+            AsyncStorage.getItem(PRIMARY_THREAD), AsyncStorage.getItem(SELECTED), AsyncStorage.getItem(GUARDED_PRIMARY),
+          ]);
+          if (!mounted.current) return;
+          // An attempt an earlier screen began can still be refused: its guard is not a record.
+          const {guard} = newTasks;
+          const recordedPrimary = guard?.key === PRIMARY_THREAD ? guard.previous : storedPrimary;
+          const guarded = guard?.key === GUARDED_PRIMARY ? guard.previous : storedGuarded;
+          // null: never recorded (an upgrade). '': TAKU was started afresh and has no thread yet.
+          const local = recordedPrimary === NO_PRIMARY_THREAD ? '' : recordedPrimary;
+          if (local && guarded === local) newTasks.unnamed = true;
+          if (local) showPrimaryThread(local);
+          // A task opened before a restart can itself be the last selection.
+          const legacySelected = guard ? guard.legacySelected : newTasks.unnamed ? null : storedSelected;
+          startupPrimary.current = {local, legacySelected, revision: primaryRevision.current};
+          return local;
+        });
         const target = await launchPanelTarget();
-        if (!mounted.current || generation.current !== initialGeneration) return;
+        if (!mounted.current) return;
+        if (generation.current !== initialGeneration) { refreshThreads(); return; }
         assignPanelTarget(target);
         const explicitRoute = panelTarget.current?.originThreadId || launchThreadId();
-        const [recordedPrimary, legacySelected] = await Promise.all([AsyncStorage.getItem(PRIMARY_THREAD), AsyncStorage.getItem(SELECTED)]);
-        if (!mounted.current || generation.current !== initialGeneration) return;
-        // null: never recorded (an upgrade). '': TAKU was started afresh and has no thread yet.
         // The assistant's record (shared with Home and the side key) wins. It comes with the
         // conversation list, which can take long while a task runs, so a route or this app's own
         // copy opens at once and the listing settles TAKU's conversation meanwhile ([loadThreads]).
-        const localPrimary = recordedPrimary === NO_PRIMARY_THREAD ? '' : recordedPrimary;
         const opening = explicitRoute || localPrimary || '';
-        if (localPrimary) adoptPrimaryThread(localPrimary);
-        startupPrimary.current = {local: localPrimary, legacySelected, revision: primaryRevision.current};
         // Opened on this app's own copy, or on the empty conversation while it has none: sends, Home
         // drafts and plugins there wait until the latest listing settles TAKU's conversation, which
         // opens the conversation TAKU now is if it moved, left the list or was set since.
@@ -670,10 +829,10 @@ export function useAgentController() {
       listener.remove(); visibility.remove(); openListener.remove();
     };
     // Locale changes do not recreate the session or discard a draft.
-  }, [adoptPrimaryThread, assignPanelTarget, externalOpenListeners, holdUnconfirmedPrimary, loadThreads, select, settleProvisionalPrimary]);
+  }, [assignPanelTarget, externalOpenListeners, holdUnconfirmedPrimary, loadThreads, refreshThreads, select, settleProvisionalPrimary, showPrimaryThread]);
 
   useEffect(() => {
-    if (!selected || !visible) return;
+    if (!threadOf(selected) || !visible) return;
     let cancelled = false, retry: ReturnType<typeof setTimeout> | undefined;
     let subscription: {remove(): void} | undefined, failures = 0;
     const ticket = generation.current;
@@ -719,7 +878,7 @@ export function useAgentController() {
   }, [selected, visible, refreshRevision, reconcileOptimistic]);
 
   useEffect(() => {
-    if (!selected || !visible) return;
+    if (!threadOf(selected) || !visible) return;
     let cancelled = false, timer: ReturnType<typeof setTimeout> | undefined;
     // afterPending: a first frame came without its runtime state, so the next read, at once, is a full one.
     let cacheFirst = true, hydrate = true, failures = 0, afterPending = false;
@@ -781,11 +940,18 @@ export function useAgentController() {
     return () => { cancelled = true; if (timer) clearTimeout(timer); };
   }, [selected, visible, refreshRevision, reconcileOptimistic, retryDraftRestore, setFirstReadSettled]);
 
-  // Back in the app, a draft that could not be restored is tried again.
-  useEffect(() => { if (visible) retryDraftRestore(); }, [visible, retryDraftRestore]);
+  // Back in the app, a draft that could not be restored is tried again, and one that was may have been
+  // sent, settled or changed by Home or an agent meanwhile. A running action reconciles its own.
+  useEffect(() => {
+    if (!visible) return;
+    if (!draftReady.current) { retryDraftRestore(); return; }
+    if (actionRunning.current) return;
+    const ticket = generation.current, slot = composer(selectedRef.current);
+    void slot.reconcile().then(result => { if (generation.current === ticket) showReconciled(slot, result); }, () => {});
+  }, [composer, visible, retryDraftRestore, showReconciled]);
 
   useEffect(() => {
-    if (!selected || !visible) return;
+    if (!threadOf(selected) || !visible) return;
     let cancelled = false, timer: ReturnType<typeof setTimeout> | undefined, failures = 0;
     const ticket = generation.current;
     const isCurrent = () => !cancelled && mounted.current && generation.current === ticket;
@@ -795,12 +961,13 @@ export function useAgentController() {
         read: async () => projectWorkspaces(await callAgent('getWorkspaces', {threadId: selected})),
         accept: screens => {
           failures = 0;
-          setWorkspaces(screens.filter(screen => screen.threadId === selected));
+          const filtered = screens.filter(screen => screen.threadId === selected);
+          setWorkspaces(prev => sameWorkspaces(prev, filtered) ? prev : (filtered.length ? filtered : EMPTY_WORKSPACES));
           setWorkspaceError('');
         },
         reject: () => {
           ++failures;
-          setWorkspaces([]);
+          setWorkspaces(prev => prev.length ? EMPTY_WORKSPACES : prev);
           setWorkspaceError(messageRef.current(new AgentGatewayError('Workspace unavailable', 'WORKSPACE_UNAVAILABLE')));
         },
       });
@@ -812,18 +979,13 @@ export function useAgentController() {
   }, [selected, visible, refreshRevision]);
 
   /** Resolves true once [operation] completed; false when another action held it off or it threw. */
-  const run = useCallback(async (operation: () => Promise<void>, action: Action = 'busy'): Promise<boolean> => {
+  const run = useCallback(async (operation: () => Promise<void>): Promise<boolean> => {
     if (actionRunning.current) return false;
-    const nav = navigationRevision.current;
-    actionRunning.current = action; setActivity(action);
-    if (action !== 'creatingTask') setError('');
+    actionRunning.current = true; setBusy(true);
+    setError('');
     try { await operation(); return true; }
     catch (e) {
       if (!mounted.current) return false;
-      if (action === 'creatingTask') {
-        if (isNavigationCurrent(nav)) setTaskCreationFailed(true);
-        return false;
-      }
       // A draft that could not be restored is the restore's own error, which its retry clears.
       if (e instanceof AgentGatewayError && e.code === 'DRAFT_RESTORE_UNAVAILABLE') setDraftError(message(e));
       else setError(message(e));
@@ -831,17 +993,20 @@ export function useAgentController() {
       return false;
     }
     finally {
-      actionRunning.current = null;
+      // Still part of the action: the page a Live binding leaves takes no edit or send meanwhile.
+      for (let follow = pendingLiveThread.current; follow; follow = pendingLiveThread.current) {
+        pendingLiveThread.current = null;
+        await follow();
+      }
+      actionRunning.current = false;
       if (mounted.current) {
-        setActivity(null);
-        const id = pendingOpen.current; pendingOpen.current = null;
-        const createTask = pendingTaskCreation.current; pendingTaskCreation.current = null;
-        if (id === '') selectConversation(null);
-        if (id !== null) void select(id).catch(e => { if (selectedRef.current === id) setError(messageRef.current(e)); });
-        else createTask?.();
+        setBusy(false);
+        const next = pendingOpen.current?.open;
+        pendingOpen.current = null;
+        next?.();
       }
     }
-  }, [isNavigationCurrent, message, select]);
+  }, [message]);
 
   /**
    * Draft actions need the restored draft. Without it they stop before run(), which clears the
@@ -857,17 +1022,28 @@ export function useAgentController() {
   /** The one guard of a new message and of an unconfirmed one retried or released ([deliveryHeld]). */
   const deliveryHeldNow = useCallback(() => deliveryHeld(selectedRef.current, unconfirmedPrimary.current, sessionRef.current, firstReadSettledRef.current), []);
 
-  const changeAttachments = useCallback((operation: (draft: ComposerSnapshot) => Promise<ComposerSnapshot | null>) => draftBlocked() ? Promise.resolve() : run(async () => {
-    if (!draftReady.current) return;
+  /**
+   * The one guard of what goes with the next message (attachments, plugins, a quote): it is kept in
+   * the saved draft, which takes none while it belongs to a message whose delivery is not confirmed.
+   * Asked before anything opens or changes, and says why not.
+   */
+  const canChangeExtras = useCallback(() => {
+    if (draftBlocked() || actionRunning.current) return false;
+    if (!composer(selectedRef.current).request) return true;
+    if (mounted.current) setError(messageRef.current(new AgentGatewayError('The draft belongs to an unconfirmed message', 'PENDING_DIFFERENT')));
+    return false;
+  }, [composer, draftBlocked]);
+
+  const changeAttachments = useCallback((operation: (draft: ComposerSnapshot) => Promise<ComposerSnapshot | null>) => !canChangeExtras() ? Promise.resolve() : run(async () => {
     const id = selectedRef.current, ticket = generation.current, slot = composer(id);
     try { await slot.mutate(operation); }
     catch (problem) {
       if (isDraftRevisionConflict(problem)) await slot.restore();
       throw problem;
     } finally {
-      if (mounted.current && generation.current === ticket) { setDraftSnapshot(slot.snapshot); showDraft(slot.text); }
+      if (generation.current === ticket) showSlot(slot);
     }
-  }), [composer, draftBlocked, run, showDraft]);
+  }), [canChangeExtras, composer, run, showSlot]);
 
   const pickAttachment = useCallback(async (kind: ComposerPickerKind) => {
     let refused = '';
@@ -887,12 +1063,12 @@ export function useAgentController() {
     const subscription = onComposerAttachment(threadId => {
       if (threadId !== selectedRef.current || !draftReady.current) return;
       const ticket = generation.current, slot = composer(threadId);
-      void slot.restore().then(() => {
-        if (mounted.current && generation.current === ticket) { setDraftSnapshot(slot.snapshot); showDraft(slot.text); }
+      void slot.restore().then(result => {
+        if (generation.current === ticket) showReconciled(slot, result);
       }, () => {});
     });
     return () => subscription.remove();
-  }, [composer, showDraft]);
+  }, [composer, showReconciled]);
 
   const removeAttachment = useCallback((attachmentId: string) => changeAttachments(async ({threadId, revision}) =>
     parseComposerSnapshot(await callAgent('composer/removeAttachment', {threadId, expectedRevision: revision, attachmentId}), threadId)), [changeAttachments]);
@@ -900,9 +1076,9 @@ export function useAgentController() {
   // and changes the same selection the chip shows.
   // A plugin chip changes while the user types: it goes through the draft's own queue, never the
   // busy action lock, so the input stays editable and keeps the keyboard (issue #52 item 2).
-  /** Resolves whether the draft took the change: false when it could take none yet (not restored, an action running) or it failed. */
+  /** Resolves whether the draft took the change: false when it could take none yet ([canChangeExtras]) or it failed. */
   const changePlugins = useCallback(async (operation: (draft: ComposerSnapshot) => Promise<ComposerSnapshot | null>) => {
-    if (!draftReady.current || actionRunning.current) return false;
+    if (!canChangeExtras()) return false;
     const id = selectedRef.current, ticket = generation.current, slot = composer(id);
     try {
       await slot.mutate(operation);
@@ -918,11 +1094,24 @@ export function useAgentController() {
       if (mounted.current) { composerChangeError.current = messageRef.current(problem); setError(composerChangeError.current); }
       return false;
     } finally {
-      if (mounted.current && generation.current === ticket) { setDraftSnapshot(slot.snapshot); showDraft(slot.text); }
+      if (generation.current === ticket) showSlot(slot);
     }
-  }, [composer, showDraft]);
-  const addPlugin = useCallback((pluginId: string) => changePlugins(async ({threadId, revision}) =>
-    parseComposerSnapshot(await callAgent('composer/plugin/add', {threadId, expectedRevision: revision, pluginId}), threadId)), [changePlugins]);
+  }, [canChangeExtras, composer, showSlot]);
+  /**
+   * Adds a plugin and, only once the draft took it, removes the `@query` it was picked with:
+   * [mention] is the whole text at that moment and without the query. Text changed since stays.
+   */
+  const addPlugin = useCallback(async (pluginId: string, mention?: {text: string; without: string}) => {
+    const slot = composer(selectedRef.current);
+    const added = await changePlugins(async ({threadId, revision}) =>
+      parseComposerSnapshot(await callAgent('composer/plugin/add', {threadId, expectedRevision: revision, pluginId}), threadId));
+    if (added && mention && slot.text === mention.text) {
+      slot.setText(mention.without);
+      showSlot(slot);
+      await flushDraft(slot).catch(() => {});
+    }
+    return added;
+  }, [changePlugins, composer, flushDraft, showSlot]);
   const removePlugin = useCallback((pluginId: string) => changePlugins(async ({threadId, revision}) =>
     parseComposerSnapshot(await callAgent('composer/plugin/remove', {threadId, expectedRevision: revision, pluginId}), threadId)), [changePlugins]);
   /**
@@ -942,8 +1131,11 @@ export function useAgentController() {
     const plugin = queued.plugin;
     if (!plugin || addingIncomingPlugin.current) return;
     // A plugin the draft refused is tried again only in the conversation it was first added to.
-    if (plugin.threadId === null) plugin.threadId = selectedRef.current;
-    else if (plugin.threadId !== selectedRef.current) return;
+    // For New task that is this one page: sent, left or opened again, the plugin does not follow.
+    if (plugin.conversation === null) plugin.conversation = openConversationId();
+    else if (plugin.conversation !== openConversationId()) return;
+    // Queued until the message before it is settled.
+    if (composer(selectedRef.current).request) return;
     addingIncomingPlugin.current = true;
     void addPlugin(plugin.id).then(added => {
       addingIncomingPlugin.current = false;
@@ -952,9 +1144,9 @@ export function useAgentController() {
         if (incoming.current.plugin && mounted.current) setIncomingArrivals(count => count + 1);
       } else if (added) incoming.current.plugin = null;
     });
-  }, [addPlugin, saveDraft]);
+  }, [addPlugin, composer, openConversationId, saveDraft]);
   // A failed plugin add is tried again as the conversation, an action or the app's visibility changes.
-  useEffect(applyIncoming, [applyIncoming, incomingArrivals, selected, draftAvailable, activity, heldPrimary, visible]);
+  useEffect(applyIncoming, [applyIncoming, incomingArrivals, selected, draftAvailable, busy, heldPrimary, visible, pendingSubmission]);
   /** Ask Taku from Home: editable text for the next message, never sent by itself (issue #35). */
   const receiveDraft = useCallback((text: string) => {
     if (!text.trim()) return;
@@ -965,7 +1157,7 @@ export function useAgentController() {
   }, [retryDraftRestore]);
   /** Chat with Taku from the Plugin Market: that plugin goes with the next message. */
   const receivePlugin = useCallback((pluginId: string) => {
-    incoming.current.plugin = {id: pluginId, threadId: null};
+    incoming.current.plugin = {id: pluginId, conversation: null};
     setIncomingArrivals(count => count + 1);
   }, []);
   // A quote (long press → Quote) is draft state like a plugin chip, through the same queue.
@@ -974,28 +1166,116 @@ export function useAgentController() {
   const clearQuote = useCallback(() => changePlugins(async ({threadId, revision, quote}) => quote
     ? parseComposerSnapshot(await callAgent('composer/quote/clear', {threadId, expectedRevision: revision}), threadId) : null), [changePlugins]);
 
-  const create = useCallback(async (
-    nav: number,
-    move?: {revision: string; requestId: string},
-  ) => {
-    const result = await callAgent('createThread');
-    const id = string(record(result.thread).id);
-    if (!id) throw new AgentGatewayError('Missing session ID');
-    // Only a first send carries a draft. Its delivery must survive a change of destination.
-    const asIndependentTask = !move;
-    if (shouldClaimPrimaryThread(primaryThreadRef.current, asIndependentTask)) {
-      persistPrimaryThread(id);
+  /**
+   * Until startup confirms a local thread, keep it eligible but forbid promoting a newly created
+   * task if it turns out to be archived.
+   */
+  const protectPrimary = useCallback(async () => {
+    if (newTasks.guard) return;
+    const local = primaryThreadRef.current, revision = primaryRevision.current, startup = startupPrimary.current;
+    if (local && startup?.revision !== revision) return;
+    const key = local ? GUARDED_PRIMARY : PRIMARY_THREAD, value = local || NO_PRIMARY_THREAD;
+    const previous = await AsyncStorage.getItem(key);
+    if (revision !== primaryRevision.current || previous === value) return;
+    newTasks.guard = {key, previous, legacySelected: startup?.legacySelected ?? null};
+    try { await AsyncStorage.setItem(key, value); }
+    catch (problem) { newTasks.guard = undefined; throw problem; }
+  }, []);
+
+  /**
+   * Begins one attempt to create a New task thread: once this resolves, the guard is stored. Until
+   * the attempt is settled no listing decides which conversation is TAKU.
+   */
+  const beginTaskThread = useCallback(async (): Promise<SettleTaskThread> => {
+    newTasks.creating++;
+    try { await inGuardOrder(protectPrimary); }
+    catch (problem) { await settleTaskThread('refused'); throw problem; }
+    return settleTaskThread;
+  }, [protectPrimary]);
+
+  /**
+   * Creates the thread of a first message sent from [source]. TAKU claims its own, also in place of
+   * one that can no longer take the message ([replaced]); a new task's never becomes TAKU's.
+   */
+  const createFirstThread = useCallback(async (source: string, replaced = '') => {
+    const request = async () => {
+      const id = string(record((await callAgent('createThread')).thread).id);
+      if (!id) throw new AgentGatewayError('Missing session ID');
+      return id;
+    };
+    let id: string;
+    if (source === NEW_TASK) {
+      const settle = await beginTaskThread();
+      try { id = await request(); }
+      catch (problem) {
+        await settle(definitelyRefused(problem) ? 'refused' : 'unnamed');
+        throw problem;
+      }
+      await settle({id});
+    } else {
+      id = await request();
+      if (shouldClaimPrimaryThread(primaryThreadRef.current === replaced ? '' : primaryThreadRef.current, false)) persistPrimaryThread(id);
     }
-    const draft = move ? await composer('').move(move.revision, id) : null;
-    if (move) updateOptimistic(requests => requests.map(request => request.requestId === move.requestId ? {...request, threadId: id} : request));
-    if (isNavigationCurrent(nav)) await select(id, Boolean(move));
+    drafts.set(id, new ComposerDraft(id, true));
+    firstThreads.current.set(source, {id});
+    return id;
+  }, [beginTaskThread, drafts, persistPrimaryThread]);
+
+  /**
+   * Moves the draft of [source], a page without a thread, at [revision] into the thread [target],
+   * with what was typed after it. A refusal leaves both on the page. When the outcome is unknown, or
+   * what was typed could not follow yet, the page finds them again.
+   */
+  const moveDraft = useCallback(async (source: string, target: string, revision: string, nav: number) => {
+    const slot = composer(source), move: FirstMove = {source, sourceRevision: revision, target, handoffId: newRequestId()};
+    await storeFirstMove(move);
+    let moved: ComposerSnapshot | null | undefined, problem: unknown;
+    try { moved = await slot.move(move); }
+    catch (failure) {
+      problem = failure;
+      moved = definitelyRefused(failure) ? null : await slot.movedInto(move).catch(() => undefined);
+    }
+    if (moved === null) {
+      await forgetFirstMove(move);
+      throw problem;
+    }
+    if (moved) try {
+      await continueInTarget(slot, move, moved);
+      firstThreads.current.delete(source);
+      return moved;
+    } catch (failure) { problem = failure; }
+    firstThreads.current.set(source, {id: target, move});
+    // Nothing is edited or sent until the draft is found.
+    if (isNavigationCurrent(nav)) await select(source, true);
+    throw problem;
+  }, [composer, continueInTarget, isNavigationCurrent, select]);
+
+  /**
+   * Puts a first message sent from TAKU's empty conversation or the New task page ([source]) into its
+   * thread, created now or left by an attempt that failed. The delivery survives a change of destination.
+   */
+  const create = useCallback(async (source: string, nav: number, move: {revision: string; requestId: string}) => {
+    const earlier = firstThreads.current.get(source)?.id;
+    let id = earlier ?? await createFirstThread(source), draft: ComposerSnapshot;
+    try { draft = await moveDraft(source, id, move.revision, nav); }
+    catch (problem) {
+      if (!earlier || firstThreads.current.get(source)?.move
+          || !(problem instanceof AgentGatewayError) || !FIRST_THREAD_SPENT.includes(problem.code)) throw problem;
+      id = await createFirstThread(source, earlier);
+      draft = await moveDraft(source, id, move.revision, nav);
+    }
+    // Earlier attempts that never got a thread stay behind with the page they failed on.
+    updateOptimistic(requests => requests.filter(request => request.requestId === move.requestId || request.threadId !== source)
+      .map(request => request.requestId === move.requestId ? {...request, threadId: id} : request));
+    if (isNavigationCurrent(nav)) await select(id, true);
     // Draft hydration can outlive this navigation, even when a panel reopens the very same thread.
     const superseded = !isNavigationCurrent(nav) || selectedRef.current !== id;
-    if (!superseded) selectConversation(id);
+    if (!superseded) nameConversation(id);
     if (mounted.current) refreshThreads();
     return {id, draft, superseded};
-  }, [composer, isNavigationCurrent, persistPrimaryThread, refreshThreads, select, updateOptimistic]);
+  }, [createFirstThread, isNavigationCurrent, moveDraft, nameConversation, refreshThreads, select, updateOptimistic]);
 
+  /** Hands [pending] to the gateway, or finds out what became of it. Returns only once it was accepted; [conduct] settles the draft. */
   const deliver = useCallback(async (pending: ComposerSubmission, lookupOnly = false) => {
     const id = pending.threadId, ticket = generation.current;
     const isCurrent = () => mounted.current && generation.current === ticket && selectedRef.current === id;
@@ -1010,8 +1290,7 @@ export function useAgentController() {
         // (busy, a stale draft or panel, an unavailable model), the request was not sent. A
         // transport failure proves nothing, since the submission may still be reserved after the
         // lookup; it stays unconfirmed, and retrying resubmits it under the same request ID.
-        if (receipt.state === 'missing' && failure instanceof AgentGatewayError && /^[A-Z][A-Z_]{2,80}$/.test(failure.code)
-            && !deliveryMayBeUnknown.includes(failure.code))
+        if (receipt.state === 'missing' && definitelyRefused(failure))
           return {...params, state: 'notSent', code: failure.code};
         return receipt;
       }
@@ -1024,18 +1303,7 @@ export function useAgentController() {
       updateOptimistic(requests => requests.map(request => request.requestId === pending.requestId
         ? {...request, state: 'failed', nonDeliverable: true, errorKey: 'replyFailed', errorCode: undefined,
           error: messageRef.current(new AgentGatewayError('Request was not submitted', string(receipt.code)))} : request));
-      if (pending.attachmentIds) {
-        try { await callAgent('composer/settle', params); }
-        catch (error) { if (!(error instanceof AgentGatewayError) || error.code !== 'REQUEST_UNAVAILABLE') throw error; }
-      }
-      await AsyncStorage.removeItem(pendingKey(id));
-      if (!pending.attachmentIds) {
-        const slot = composer(id);
-        await slot.restore();
-        if (isCurrent()) { showDraft(slot.text); setDraftSnapshot(slot.snapshot); }
-      }
-      if (isCurrent()) setPendingSubmission(null);
-      throw new AgentGatewayError('Request was not submitted', string(receipt.code));
+      throw new NotSubmitted(pending.requestId, string(receipt.code));
     }
     if (!isAcceptedReceipt(pending, receipt)) throw new AgentGatewayError('Unknown delivery', 'UNKNOWN_DELIVERY');
     if (pending.action === 'continue') {
@@ -1054,29 +1322,61 @@ export function useAgentController() {
     }
     updateOptimistic(requests => requests.map(request => request.requestId === pending.requestId
       ? reconcileOptimisticSubmission(acceptOptimisticReceipt(request, receipt), sessionRef.current) : request));
-    const slot = composer(id);
-    if (pending.attachmentIds) {
-      await callAgent('composer/settle', params);
-      await slot.restore();
-      await AsyncStorage.removeItem(pendingKey(id));
-    } else await slot.retireAccepted(pending, () => AsyncStorage.removeItem(pendingKey(id)));
-    if (isCurrent()) {
-      setPendingSubmission(null);
-      showDraft(slot.text);
-      setDraftSnapshot(slot.snapshot);
+  }, [updateOptimistic]);
+
+  /**
+   * Runs one [delivery] of [slot]'s message, new or retried: the only way into [ComposerDraft.beginSend]
+   * and out of it again. However the delivery ends, the draft is reconciled before the action does.
+   */
+  const conduct = useCallback(async (slot: ComposerDraft, requestId: string, delivery: (current: Sending) => Promise<void>) => {
+    const current = slot.beginSend();
+    setSending(true);
+    setAcceptsNext(true);
+    showSlot(slot);
+    let failure: {problem: unknown} | undefined, result: Reconciled = {};
+    const fail = (problem: unknown) => {
+      failure = {problem};
+      updateOptimistic(requests => requests.map(request => request.requestId === requestId
+        ? reconcileOptimisticSubmission({...request, state: 'failed', nonDeliverable: request.nonDeliverable || !current.request,
+          error: message(problem), errorCode: undefined, errorKey: 'replyFailed'}, sessionRef.current) : request));
+    };
+    try { await delivery(current); }
+    catch (problem) { fail(problem); }
+    // The message may be in its thread by now.
+    const {slot: draft} = current;
+    if (firstThreads.current.get(draft.threadId)?.move) draft.leaveSend();
+    else try {
+      result = await draft.reconcile({ended: true, over: failure?.problem instanceof NotSubmitted ? failure.problem.requestId : undefined});
+    } catch { /* Kept with its owner; opening the conversation or returning to it reconciles it again. */ }
+    if (mounted.current) setSending(false);
+    setAcceptsNext(false);
+    const {settled, saveError} = result;
+    if (failure && settled && isAcceptedReceipt(settled.request, settled.receipt)) {
+      // The receipt came after the delivery had given up on it.
+      failure = undefined;
+      showReconciled(draft, {settled, saveError});
+    } else {
+      if (!failure && draft.request?.requestId === requestId) fail(new AgentGatewayError('Unknown delivery', 'UNKNOWN_DELIVERY'));
+      if (saveError && mounted.current && selectedRef.current === draft.threadId) setDraftError(messageRef.current(saveError));
+      showSlot(draft);
     }
-    setRefreshRevision(v => v + 1);
+    if (failure) throw failure.problem;
+    if (mounted.current) setRefreshRevision(v => v + 1);
     void loadThreads();
-  }, [composer, loadThreads, showDraft, updateOptimistic]);
+  }, [loadThreads, message, setAcceptsNext, showReconciled, showSlot, updateOptimistic]);
 
   const submit = useCallback(async (text: string) => {
     if (launchFailure.current) throw launchFailure.current;
     if (!draftReady.current) return;
-    if ((!text && !composer(selectedRef.current).snapshot?.attachments.length) || text.length > 16000) return;
     let id = selectedRef.current;
+    const slot = composer(id);
+    // Text whose save failed earlier has to be the saved draft before it can be sent.
+    if (slot.hasNext && !slot.request) await flushDraft(slot);
+    const draft = slot.shown;
+    if ((!text && !draft?.attachments.length) || text.length > 16000) return;
     const current = sessionRef.current;
-    const existingPending = pendingSubmission?.threadId === id ? pendingSubmission : null;
-    if (existingPending && existingPending.text !== text) throw new AgentGatewayError('Pending message differs', 'PENDING_DIFFERENT');
+    const existingPending = slot.request;
+    if (existingPending && (slot.hasNext || existingPending.text !== text)) throw new AgentGatewayError('Pending message differs', 'PENDING_DIFFERENT');
     if (!existingPending && ['queued', 'running'].includes(string(taskRef.current.state)) && !current?.activeTurnId)
       throw new AgentGatewayError('Task is queued', 'QUEUED');
     if (!existingPending && !current?.activeTurnId && optimisticRef.current.some(request => request.threadId === id
@@ -1095,33 +1395,32 @@ export function useAgentController() {
       ...(!continuing && current?.activeTurnId ? {expectedTurnId: current.activeTurnId} : {})};
     const requestId = pending.requestId;
     // The quote the composer shows now is the one this send carries (its id is fixed after the flush).
-    const draftQuote = composer(id).snapshot?.quote;
+    const draftQuote = draft?.quote;
     const sendingQuote = !existingPending && draftQuote ? {kind: draftQuote.kind, id: draftQuote.id, text: draftQuote.text, ...(draftQuote.title ? {title: draftQuote.title} : {})} : undefined;
-    if (!existingPending) {
-      const optimistic = beginOptimisticSubmission(asChatSubmission(pending), current);
+    const optimistic = beginOptimisticSubmission(asChatSubmission(pending), current);
+    if (!existingPending)
       pending = {...pending, startedAt: optimistic.startedAt, baselineBlockIds: optimistic.baselineBlockIds, baselineTurnIds: optimistic.baselineTurnIds};
-    }
-    // Publish both chat rows before the first storage, thread-creation or gateway await.
+    // Publish both chat rows, and empty the composer they came from, before the first storage, thread-creation or gateway await.
     updateOptimistic(requests => {
       const previous = requests.find(request => request.requestId === requestId);
       return previous ? requests.map(request => request === previous
         ? {...request, state: 'sending', startedAt: Date.now(), error: undefined, errorCode: undefined, errorKey: undefined} : request)
-        : [...requests, {...beginOptimisticSubmission(asChatSubmission(pending), current), ...(sendingQuote ? {quote: sendingQuote} : {})}];
+        : [...requests, {...optimistic, ...(sendingQuote ? {quote: sendingQuote} : {})}];
     });
-    let deliveryAttempted = false;
     const nav = navigationRevision.current;
-    try {
-      let sentDraft: ComposerSnapshot | null = await composer(id).flush();
+    await conduct(slot, requestId, async current => {
+      let sentDraft: ComposerSnapshot = await slot.saveSent();
       setDraftError('');
-      if (!id) {
-        const created = await create(nav, {revision: sentDraft.revision, requestId});
+      if (!threadOf(id)) {
+        const created = await create(id, nav, {revision: sentDraft.revision, requestId});
         // The new conversation opened here must have its draft restored before anything is sent to it.
         if (!created.superseded && !draftReady.current) throw new AgentGatewayError('Draft restore failed', 'DRAFT_RESTORE_UNAVAILABLE');
         ({id, draft: sentDraft} = created);
+        if (created.superseded) setAcceptsNext(false);
       }
       pending = {...pending, threadId: id};
       if (!existingPending) {
-        if (!sentDraft || sentDraft.text.trim() !== text) throw new AgentGatewayError('Draft changed before submission', 'DRAFT_REVISION_CONFLICT');
+        if (sentDraft.text.trim() !== text) throw new AgentGatewayError('Draft changed before submission', 'DRAFT_REVISION_CONFLICT');
         pending.draftRevision = sentDraft.revision;
         pending.attachmentIds = sentDraft.attachments.map(item => item.id);
         pending.pluginIds = sentDraft.plugins.map(item => item.id);
@@ -1140,68 +1439,41 @@ export function useAgentController() {
         // Persist BEFORE crossing IPC; an interrupted UI can only retry the same request ID.
         await AsyncStorage.setItem(pendingKey(id), JSON.stringify(pending));
       }
-      setPendingSubmission(pending);
-      deliveryAttempted = true;
+      current.request = pending;
+      showSlot(current.slot);
       await deliver(pending, Boolean(existingPending || existing));
-    } catch (problem) {
-      updateOptimistic(requests => requests.map(request => request.requestId === requestId
-        ? reconcileOptimisticSubmission({...request, state: 'failed', nonDeliverable: request.nonDeliverable || !deliveryAttempted,
-          error: message(problem), errorCode: undefined, errorKey: 'replyFailed'}, sessionRef.current) : request));
-      throw problem;
-    }
-  }, [assignPanelTarget, composer, create, deliver, message, pendingSubmission, updateOptimistic]);
+    });
+  }, [assignPanelTarget, composer, conduct, create, deliver, flushDraft, setAcceptsNext, showSlot, updateOptimistic]);
 
   const send = useCallback(() => draftBlocked() || deliveryHeldNow() ? Promise.resolve() : run(() => submit(draftRef.current.trim())),
     [deliveryHeldNow, draftBlocked, run, submit]);
 
   const retrySubmission = useCallback(() => draftBlocked() || deliveryHeldNow() ? Promise.resolve() : run(async () => {
-    if (!draftReady.current) return;
-    const id = selectedRef.current;
-    const stored = await AsyncStorage.getItem(pendingKey(id));
-    const pending = stored ? JSON.parse(stored) as ComposerSubmission : pendingSubmission;
-    if (!pending) { setPendingSubmission(null); return; }
-    if (pending.threadId !== id) throw new AgentGatewayError('Pending message differs', 'PENDING_DIFFERENT');
+    const slot = composer(selectedRef.current), pending = slot.request;
+    if (!pending) { showSlot(slot); return; }
     updateOptimistic(requests => requests.map(request => request.requestId === pending.requestId
       ? {...request, state: 'sending', startedAt: Date.now(), error: undefined, errorCode: undefined, errorKey: undefined} : request));
-    try { await deliver(pending, true); }
-    catch (problem) {
-      updateOptimistic(requests => requests.map(request => request.requestId === pending.requestId
-        ? reconcileOptimisticSubmission({...request, state: 'failed', error: message(problem), errorCode: undefined, errorKey: 'replyFailed'}, sessionRef.current) : request));
-      throw problem;
-    }
-  }), [deliver, deliveryHeldNow, draftBlocked, message, pendingSubmission, run, updateOptimistic]);
+    await conduct(slot, pending.requestId, () => deliver(pending, true));
+  }), [composer, conduct, deliver, deliveryHeldNow, draftBlocked, run, showSlot, updateOptimistic]);
 
   const continueWithoutResending = useCallback(() => draftBlocked() || deliveryHeldNow() ? Promise.resolve() : run(async () => {
-    if (!draftReady.current) return;
-    const id = selectedRef.current;
-    const stored = await AsyncStorage.getItem(pendingKey(id));
-    const pending = stored ? JSON.parse(stored) as ComposerSubmission : pendingSubmission;
-    if (!pending) { setPendingSubmission(null); return; }
-    if (pending.threadId !== id || !pending.requestId || pending.requestId !== pendingSubmission?.requestId)
-      throw new AgentGatewayError('Pending message changed', 'PENDING_DIFFERENT');
+    const id = selectedRef.current, slot = composer(id), pending = slot.request;
+    if (!pending) { showSlot(slot); return; }
+    if (pending.requestId !== pendingSubmission?.requestId) throw new AgentGatewayError('Pending message changed', 'PENDING_DIFFERENT');
     if (pending.attachmentIds) {
-      const slot = composer(id);
       try { await callAgent('composer/release', {threadId: id, requestId: pending.requestId}); }
       catch (error) { if (!(error instanceof AgentGatewayError) || error.code !== 'REQUEST_UNAVAILABLE') throw error; }
-      await slot.restore();
-      if (selectedRef.current === id) { showDraft(slot.text); setDraftSnapshot(slot.snapshot); }
-      if (stored && await AsyncStorage.getItem(pendingKey(id)) === stored) await AsyncStorage.removeItem(pendingKey(id));
-    }
-    const archive = unconfirmedArchiveKey(id, pending.requestId);
-    if (stored && !pending.attachmentIds) {
-      await preserveAndReleaseUnconfirmed(stored, {
+    } else {
+      const stored = await AsyncStorage.getItem(pendingKey(id)), archive = unconfirmedArchiveKey(id, pending.requestId);
+      if (stored) await preserveAndReleaseUnconfirmed(stored, {
         readPending: () => AsyncStorage.getItem(pendingKey(id)),
         readArchive: () => AsyncStorage.getItem(archive),
         writeArchive: value => AsyncStorage.setItem(archive, value),
         removePending: () => AsyncStorage.removeItem(pendingKey(id)),
       });
-      const slot = composer(id);
-      await slot.restore();
-      if (selectedRef.current === id) { showDraft(slot.text); setDraftSnapshot(slot.snapshot); }
     }
-    updateOptimistic(requests => requests.filter(request => request.requestId !== pending.requestId));
-    if (selectedRef.current === id) { setPendingSubmission(null); setError(''); }
-  }), [composer, deliveryHeldNow, draftBlocked, pendingSubmission, run, showDraft, updateOptimistic]);
+    showReconciled(slot, await slot.restore(pending.requestId));
+  }), [composer, deliveryHeldNow, draftBlocked, pendingSubmission, run, showReconciled, showSlot]);
 
   const restoreFailedTask = useCallback((taskId: string) => changeAttachments(async ({threadId, revision}) => {
     if (sessionRef.current?.id !== threadId || sessionRef.current.taskFailure?.taskId !== taskId)
@@ -1244,7 +1516,7 @@ export function useAgentController() {
         launchFailure.current = null;
         const id = target?.originThreadId || launchThreadId() || selectedRef.current;
         await select(id);
-        if (pendingOpen.current === id) pendingOpen.current = null;
+        if (pendingOpen.current?.id === id && pendingOpen.current.target?.launchId === target?.launchId) pendingOpen.current = null;
       } catch (problem) {
         launchFailure.current = problem;
         throw problem;
@@ -1256,37 +1528,77 @@ export function useAgentController() {
     await select(selectedRef.current);
   }), [assignPanelTarget, loadThreads, run, select]);
 
-  const createTaskThread = useCallback((onCreated?: () => void) => {
-    // A tap during a send waits for it. Further taps belong to that same request, even before React renders.
-    if (actionRunning.current === 'creatingTask' || pendingTaskCreation.current) return;
-    setTaskCreationFailed(false);
-    const queuedAt = navigationRevision.current;
-    const openTask = () => {
-      if (!isNavigationCurrent(queuedAt)) return;
-      const nav = ++navigationRevision.current;
-      void run(async () => {
-        const created = await create(nav);
-        if (created.superseded || !isNavigationCurrent(nav)) return;
-        launchFailure.current = null;
-        onCreated?.();
-      }, 'creatingTask');
-    };
-    if (actionRunning.current) {
-      pendingTaskCreation.current = openTask;
-      setActivity('creatingTask');
-    } else openTask();
-  }, [create, isNavigationCurrent, run]);
-
-  const selectMainChat = useCallback(() => {
-    if (actionRunning.current) return;
+  /**
+   * Opens the conversation the user chose, once a running action ends: that action keeps its
+   * conversation until then. The native side is told at once, so that whatever arrives from outside
+   * later is newer. [choice] is read again as it opens, since TAKU may get its thread meanwhile.
+   */
+  const openChosen = useCallback((choice: () => string, page?: string) => {
     ++navigationRevision.current;
-    // TAKU's own thread, or the empty conversation while it has none. A Task is never promoted.
-    const target = primaryThreadRef.current;
-    selectConversation(target || null);
-    assignPanelTarget(null);
-    launchFailure.current = null;
-    void select(target).catch(e => { if (selectedRef.current === target) setError(message(e)); });
-  }, [assignPanelTarget, message, select]);
+    const chosen = choice();
+    nameConversation(chosen, conversationRoute());
+    const open = () => {
+      const id = choice();
+      if (id !== chosen) nameConversation(id);
+      if (id === NEW_TASK) newTaskPage.current = page ?? `new-task/${++nextTaskPage}`;
+      assignPanelTarget(null);
+      launchFailure.current = null;
+      void select(id).catch(e => { if (selectedRef.current === id) setError(messageRef.current(e)); });
+    };
+    if (actionRunning.current) pendingOpen.current = {id: chosen, target: null, open};
+    else open();
+  }, [assignPanelTarget, nameConversation, select]);
+
+  /**
+   * Opens the thread the Live call on this page got. A binding is automatic: only the route this chat
+   * already follows can yield to it, and only while no newer call replaced its own ([isLatestCall]).
+   * A running action keeps its page, so the binding waits for its end and then opens only if the page
+   * and the route are still those it arrived at. What is on the page unsent goes along; a draft the
+   * thread cannot take keeps the page open.
+   */
+  const followLiveThread = useCallback((id: string, isLatestCall: () => boolean) => {
+    const source = selectedRef.current;
+    if (threadOf(source) || pendingOpen.current) return;
+    const page = openConversationId(), nav = navigationRevision.current, route = followedRoute.current;
+    const isExpected = () => openConversationId() === page && isNavigationCurrent(nav) && isLatestCall();
+    const open = () => {
+      settleProvisionalPrimary(false);
+      ++navigationRevision.current;
+      void select(id).catch(e => { if (selectedRef.current === id) setError(messageRef.current(e)); });
+    };
+    const follow = () => { if (isExpected() && nameConversation(id, route)) open(); };
+    pendingLiveThread.current = async () => {
+      if (!isExpected()) return;
+      if (!draftReady.current) { follow(); return; }
+      try {
+        const slot = composer(source);
+        await slot.flush();
+        const draft = slot.snapshot;
+        if (!draft || isEmptyDraft(draft)) { follow(); return; }
+        if (!isExpected() || conversationRoute() !== route) return;
+        await moveDraft(source, id, draft.revision, nav);
+      } catch (problem) {
+        if (isNavigationCurrent(nav)) setError(messageRef.current(problem));
+        return;
+      }
+      // Attempts that never got a thread stay behind with the page they failed on.
+      updateOptimistic(requests => requests.filter(request => request.threadId !== source));
+      if (!isNavigationCurrent(nav)) return;
+      // A newer call took the page over during the move: it stays for that call, without the draft that left it.
+      if (!isLatestCall()) { await select(source, true); return; }
+      // The page is empty now, so it is left even when a newer route is about to be announced.
+      nameConversation(id, route);
+      open();
+    };
+    // On an idle page the move is an action of its own, so nothing is edited or sent during it.
+    if (!actionRunning.current) void run(async () => {});
+  }, [composer, isNavigationCurrent, moveDraft, nameConversation, openConversationId, run, select, settleProvisionalPrimary, updateOptimistic]);
+
+  /** The New task page. Nothing is created for it until its first message ([create]). */
+  const openNewTask = useCallback(() => openChosen(() => NEW_TASK), [openChosen]);
+
+  /** TAKU's own thread, or the empty conversation while it has none. A Task is never promoted. */
+  const selectMainChat = useCallback(() => openChosen(() => primaryThreadRef.current), [openChosen]);
 
   /**
    * TAKU continues in a new conversation: the way out when its own thread can no longer answer
@@ -1300,7 +1612,12 @@ export function useAgentController() {
       const source = selectedRef.current, session = sessionRef.current;
       if (taskId !== undefined && (session?.id !== source || session.taskFailure?.taskId !== taskId))
         throw new AgentGatewayError('Task changed', 'TASK_FAILURE_CHANGED');
+      // Whatever is opened from outside while this runs is newer: it opens afterwards, with its Panel.
+      const nav = navigationRevision.current, route = conversationRoute();
       const restoreAttachments = session?.taskFailure?.hasAttachments && taskId !== undefined;
+      const move = await findFirstMove('');
+      if (move) await settleFirstMove(move, () => true);
+      firstThreads.current.delete('');
       const fresh = composer('');
       await fresh.restore();
       const freshEmpty = !fresh.text.trim() && !fresh.snapshot?.attachments.length && !fresh.snapshot?.plugins.length && !fresh.snapshot?.quote;
@@ -1310,36 +1627,67 @@ export function useAgentController() {
           await callAgent('composer/restoreTask', {threadId: source, expectedRevision: revision, taskId, afresh: true}), ''));
       }
       persistPrimaryThread('');
-      selectConversation(null);
+      nameConversation('', route);
       assignPanelTarget(null);
-      launchFailure.current = null;
-      pendingOpen.current = '';
+      if (navigationRevision.current === nav) launchFailure.current = null;
       await select('');
       if (!restoreAttachments && carry.trim() && freshEmpty && selectedRef.current === '' &&
           fresh.snapshot?.revision === freshRevision && !fresh.text.trim()) await saveDraft('', carry);
+      // A Panel that failed to open meanwhile still says so.
+      if (launchFailure.current) throw launchFailure.current;
     });
-  }, [assignPanelTarget, composer, persistPrimaryThread, run, saveDraft, select]);
+  }, [assignPanelTarget, composer, nameConversation, persistPrimaryThread, run, saveDraft, select, settleFirstMove]);
+
+  const onRetrySubmission = useCallback(() => { void retrySubmission(); }, [retrySubmission]);
+  const onContinueWithoutResending = useCallback(() => { void continueWithoutResending(); }, [continueWithoutResending]);
+  const onRestoreFailedTask = useCallback((taskId: string) => { void restoreFailedTask(taskId); }, [restoreFailedTask]);
+  const onDismissFailedTask = useCallback((taskId: string) => { void dismissFailedTask(taskId); }, [dismissFailedTask]);
+  const onDetachPanel = useCallback(() => {
+    const target = panelTarget.current;
+    if (!target) return;
+    assignPanelTarget(null);
+    void consumePanelLaunch(target.launchId).catch(() => {});
+  }, [assignPanelTarget]);
+  const onRemovePlugin = useCallback((pluginId: string) => { void removePlugin(pluginId); }, [removePlugin]);
+  const onQuote = useCallback((quote: ComposerQuote) => { void setQuote(quote); }, [setQuote]);
+  const onClearQuote = useCallback(() => { void clearQuote(); }, [clearQuote]);
+  const onSend = useCallback(() => { void send(); }, [send]);
+  const onStop = useCallback(() => { void stop(); }, [stop]);
+  const onSelectThread = useCallback((id: string, page?: string) => {
+    // The user chose this conversation: nothing waits for a listing to confirm it.
+    settleProvisionalPrimary(false);
+    openChosen(() => id, page);
+  }, [openChosen, settleProvisionalPrimary]);
+  const onRefresh = useCallback(() => { void refresh(); }, [refresh]);
+  const onAnswer = useCallback((key: string, response: Json) => run(async () => {
+    await callAgent('answer', {threadId: selectedRef.current, key, response});
+    setRefreshRevision(v => v + 1);
+  }), [run]);
+  const onOpenWorkspace = useCallback((screen: WorkspaceView) => {
+    void run(async () => {
+      await callAgent('openWorkspace', {threadId: screen.threadId, screenKey: screen.screenKey, generation: screen.generation});
+    });
+  }, [run]);
 
   return {
-    session, threads, workspaces, loading, restoring, busy: activity !== null,
-    creatingTask: activity === 'creatingTask', taskCreationFailed,
-    draftReady: draftAvailable, error: draftError || error || selectionError || readError, draft,
+    session, threads, workspaces, loading, restoring, busy,
+    draftReady: draftAvailable, sending, acceptsNext, error: draftError || error || selectionError || readError, draft,
     historyError, workspaceError, visible,
     primaryThreadId, isMainChat: isMainConversation(selected, primaryThreadId),
     draftSessionId: selected, pendingSubmission, conversationKey, externalOpens, onExternalOpen,
     /** The open conversation takes no message yet, new, retried or released ([deliveryHeld]). */
     deliveryHeld: deliveryHeld(selected, heldPrimary, session, firstReadSettled),
     optimisticSubmissions: visibleOptimisticSubmissions,
-    onRetrySubmission: () => { void retrySubmission(); },
-    onContinueWithoutResending: () => { void continueWithoutResending(); },
-    onRestoreFailedTask: (taskId: string) => { void restoreFailedTask(taskId); },
-    onDismissFailedTask: (taskId: string) => { void dismissFailedTask(taskId); },
+    onRetrySubmission,
+    onContinueWithoutResending,
+    onRestoreFailedTask,
+    onDismissFailedTask,
     onDraftChange: updateDraft,
     draftRevision: draftSnapshot?.revision ?? null,
-    attachments: draftSnapshot?.attachments ?? [],
-    plugins: draftSnapshot?.plugins ?? [],
+    attachments: draftSnapshot?.attachments ?? EMPTY_ATTACHMENTS,
+    plugins: draftSnapshot?.plugins ?? EMPTY_PLUGINS,
     quote: draftSnapshot?.quote ?? null,
-    recovery: draftSnapshot?.recovery ?? [],
+    recovery: draftSnapshot?.recovery ?? EMPTY_RECOVERY,
     onRestoreSavedDraft: restoreSavedDraft,
     onPickAttachment: pickAttachment,
     onRemoveAttachment: removeAttachment,
@@ -1347,38 +1695,26 @@ export function useAgentController() {
     panelTarget: attachedPanel && attachedPanel.originThreadId === selected
       && (continuedLaunch === attachedPanel.launchId || !isPanelLaunchConsumed(attachedPanel.launchId)) ? attachedPanel : null,
     /** Removing the panel chip: the launch is spent, so later sends are ordinary messages. */
-    onDetachPanel: () => {
-      const target = panelTarget.current;
-      if (!target) return;
-      assignPanelTarget(null);
-      void consumePanelLaunch(target.launchId).catch(() => {});
-    },
-    /** Resolves whether the draft took the plugin. */
+    onDetachPanel,
+    canChangeExtras,
     onAddPlugin: addPlugin,
     onIncomingDraft: receiveDraft,
     onIncomingPlugin: receivePlugin,
-    onRemovePlugin: (pluginId: string) => { void removePlugin(pluginId); },
-    onQuote: (quote: ComposerQuote) => { void setQuote(quote); },
-    onClearQuote: () => { void clearQuote(); },
+    onRemovePlugin,
+    onQuote,
+    onClearQuote,
     onDictationDraftChange: applyDictation,
-    onSend: () => { void send(); }, onStop: () => { void stop(); },
-    onSelectThread: (id: string) => {
-      if (actionRunning.current) return;
-      ++navigationRevision.current;
-      // The user chose this conversation: nothing waits for a listing to confirm it.
-      settleProvisionalPrimary(false);
-      selectConversation(id);
-      assignPanelTarget(null);
-      launchFailure.current = null;
-      void select(id).catch(e => { if (selectedRef.current === id) setError(message(e)); });
-    },
+    onSend, onStop,
+    onSelectThread,
     onSelectMainChat: selectMainChat,
     onStartMainAfresh: startMainAfresh,
-    onCreateTaskThread: createTaskThread,
-    onRefresh: () => { void refresh(); },
+    onNewTask: openNewTask,
+    onBeforeTaskCall: beginTaskThread,
+    onLiveThread: followLiveThread,
+    onRefresh,
     onOpenHistory: refreshThreads,
-    onAnswer: (key: string, response: Json) => run(async () => { await callAgent('answer', {threadId: selectedRef.current, key, response}); setRefreshRevision(v => v + 1); }),
-    onOpenWorkspace: (screen: WorkspaceView) => { void run(async () => { await callAgent('openWorkspace', {threadId: screen.threadId, screenKey: screen.screenKey, generation: screen.generation}); }); },
+    onAnswer,
+    onOpenWorkspace,
     onClose: hide,
   };
 }

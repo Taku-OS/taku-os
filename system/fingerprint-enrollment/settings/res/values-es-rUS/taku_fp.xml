@@ -1,0 +1,31 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="taku_fp_touch_title">Toca el sensor</string>
+    <string name="taku_fp_touch_body">Coloca el dedo sobre el sensor.</string>
+    <string name="taku_fp_begin">Toca para comenzar</string>
+    <string name="taku_fp_lift_title">Levanta el dedo y vuelve a tocar</string>
+    <string name="taku_fp_lift_body">Vuelve a tocar el sensor con otra parte del dedo.</string>
+    <string name="taku_fp_adjust_title">Ya casi terminas</string>
+    <string name="taku_fp_adjust_body">Mueve un poco el dedo para registrar los bordes de la huella.</string>
+    <string name="taku_fp_count">%1$d de %2$d</string>
+
+    <string name="taku_fp_added_title">Huella digital agregada</string>
+    <string name="taku_fp_added_body">Ya puedes desbloquear el teléfono con tu huella digital.</string>
+    <string name="taku_fp_ready_body">Tu huella digital está lista.</string>
+
+    <string name="taku_fp_find_title">Busca el sensor</string>
+    <string name="taku_fp_find_rear">Busca el sensor de huellas digitales en la parte posterior del teléfono.</string>
+    <string name="taku_fp_find_display">El sensor de huellas digitales está debajo de la pantalla del teléfono.</string>
+    <string name="taku_fp_find_side">Busca el sensor de huellas digitales en el costado del teléfono.</string>
+
+    <string name="taku_fp_help_title">Vuelve a tocar el sensor</string>
+    <string name="taku_fp_help_body">Mantén el dedo quieto hasta que el teléfono termine de leer la huella.</string>
+    <string name="taku_fp_error_title">Sensor no disponible</string>
+    <string name="taku_fp_error_body">Por ahora, usa el bloqueo de pantalla. Puedes volver a intentar agregar una huella digital en Configuración.</string>
+
+    <string name="taku_fp_continue">Continuar</string>
+    <string name="taku_fp_later">Hacerlo después</string>
+    <string name="taku_fp_another">Agregar otra</string>
+    <string name="taku_fp_retry">Reintentar</string>
+    <string name="taku_fp_back">Atrás</string>
+</resources>

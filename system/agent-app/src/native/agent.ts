@@ -15,7 +15,8 @@ type AgentNativeModule = {
   subscribeMatter(subscriptionId: string, params: string): void;
   unsubscribeMatter(subscriptionId: string): void;
   launchThreadId(): string;
-  selectConversation(threadId: string | null): void;
+  conversationRoute(): string;
+  selectConversation(threadId: string | null, since: string): string;
   setHandoffCandidate(threadId: string, turnId: string, taskId: string, knownTurnIds: string, sending: boolean): void;
   isLaunchCurrent(generation: string): boolean;
   launchDraft(): string;
@@ -192,7 +193,14 @@ export const onOpenThread = (listener: (threadId: string, target: PanelTarget | 
     listener(event.threadId, parsePanelTarget(event.panelTarget), problem);
   });
 
-export const selectConversation = (threadId: string | null) => requireAgentNative().selectConversation(threadId);
+/** The native conversation route as it is now; every request to open a conversation from outside changes it. */
+export const conversationRoute = (): string => requireAgentNative().conversationRoute();
+/**
+ * Names the conversation the chat shows (null: one without a thread) in place of the route [since],
+ * and returns the new route. Returns '' and changes nothing when a request from outside arrived after
+ * [since]: [onOpenThread] announces that one once its Panel is read.
+ */
+export const selectConversation = (threadId: string | null, since: string): string => requireAgentNative().selectConversation(threadId, since);
 
 export async function checkWebApp(project: string, revision: string): Promise<boolean> {
   return requireAgentNative().checkWebApp(project, revision);

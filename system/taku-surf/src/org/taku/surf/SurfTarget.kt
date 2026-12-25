@@ -66,6 +66,8 @@ internal class SurfTarget(
             displayZoomControls = false
             textZoom = initialTextZoom.coerceIn(75, 175)
         }
+        // Before the first page: passkeys are served by Credential Manager, or hidden where they cannot be.
+        browser.webAuthnConfigured(SurfWebAuthn.apply(view, host, host.displayId))
         page = SurfPage(view)
         view.webViewClient = Client()
         view.webChromeClient = object : WebChromeClient() {
@@ -150,6 +152,30 @@ internal class SurfTarget(
         view.loadUrl(url ?: "about:blank")
     }
 
+    /**
+     * Restores a hibernated WebView back/forward navigation stack from [tabCache] when available,
+     * falling back cleanly to loading [fallbackUrl].
+     */
+    fun restoreOrLoad(tabCache: SurfTabCache, snapshot: String?, fallbackUrl: String?) {
+        val restored = if (fallbackUrl != null) tabCache.restoreWebViewState(sessionId, snapshot, view) else null
+        if (restored == null) {
+            tabCache.dropSnapshot(sessionId)
+            load(fallbackUrl)
+            return
+        }
+        val history = view.copyBackForwardList()
+        val restoredUrl = httpSurfUrl(history.currentItem?.url) ?: fallbackUrl
+        begin(restoredUrl)
+        // Only an entry the snapshot recorded as the confirmed GET may become the recovery address again.
+        pendingGet = surfRestoredPendingGet(restoredUrl, history.currentIndex, restored.confirmedGet)
+    }
+
+    /** The confirmed GET shown now, with its history index, for a hibernation snapshot. */
+    fun confirmedGet(): SurfConfirmedGet? {
+        val get = currentGet?.takeIf { status == "ready" && it == url } ?: return null
+        return SurfConfirmedGet(get, view.copyBackForwardList().currentIndex)
+    }
+
     fun go(offset: Int) {
         val history = view.copyBackForwardList()
         val index = history.currentIndex + offset
@@ -210,7 +236,7 @@ internal class SurfTarget(
         documentId = document
         status = "ready"
         failedBefore = null
-        currentGet = pendingGet?.takeIf { it == committed }
+        currentGet = surfConfirmedGet(pendingGet, committed)
         loadingUrl = null
         pendingGet = null
         if (committed != null) {
@@ -347,4 +373,5 @@ internal class SurfTarget(
             return true
         }
     }
+
 }

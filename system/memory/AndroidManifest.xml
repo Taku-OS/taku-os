@@ -1,21 +1,92 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.agentos.memory" android:versionCode="22" android:versionName="0.18.0">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.agentos.memory" android:versionCode="23" android:versionName="0.19.0">
  <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36"/>
  <permission android:name="org.agentos.memory.ACCESS_MEMORY" android:protectionLevel="signature"/>
+ <permission android:name="org.agentos.memory.READ_INVITATION_FEED" android:protectionLevel="signature"/>
+ <uses-permission android:name="org.agentos.memory.READ_INVITATION_FEED"/>
  <uses-permission android:name="org.agentos.memory.ACCESS_MEMORY"/>
  <uses-permission android:name="org.agentos.assistant.permission.USE_AI"/>
  <uses-permission android:name="android.permission.DUMP"/>
  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
  <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
  <uses-permission android:name="org.agentos.permission.PUBLISH_SURFACES"/>
- <queries><package android:name="org.agentos.agent"/><provider android:authorities="org.agentos.assistant.memory-gateway;org.agentos.assistant.event-sources;org.agentos.assistant.permissions;org.agentos.ai;org.agentos.agent.home-feed"/><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent></queries>
+ <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
+ <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+ <uses-permission android:name="org.agentos.notebook.TRANSFER_LIBRARY"/>
+ <queries>
+        <package android:name="org.agentos.notebook"/>
+        <provider android:authorities="org.agentos.notebook.transfer"/>
+        <provider android:authorities="org.agentos.environment.arrival" />
+        <package android:name="com.android.systemui" />
+        <package android:name="org.agentos.assistant" />
+        <package android:name="com.twitter.android" />
+        <package android:name="com.xingin.xhs" />
+        <package android:name="com.instagram.android" />
+        <package android:name="com.google.android.youtube" />
+        <package android:name="com.zhiliaoapp.musically" />
+        <package android:name="com.ss.android.ugc.trill" />
+        <package android:name="com.facebook.katana" />
+        <package android:name="com.facebook.lite" />
+        <package android:name="org.lineageos.jelly" />
+        <package android:name="com.android.chrome" />
+        <package android:name="org.chromium.chrome" />
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.APP_BROWSER" />
+        </intent>
+        <package android:name="org.agentos.agent"/><provider android:authorities="org.agentos.assistant.memory-gateway;org.agentos.assistant.event-sources;org.agentos.assistant.permissions;org.agentos.ai;org.agentos.agent.home-feed"/><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent></queries>
  <application android:label="@string/app_name" android:localeConfig="@xml/locales_config" android:icon="@drawable/taku_brand_mark" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:largeHeap="true" android:usesCleartextTraffic="false">
   <activity android:name=".MemoryActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
+  <!-- Home opens a new task. Back must return there even when Memory Settings is already open. -->
+  <activity android:name=".ConflictActivity" android:exported="true" android:permission="org.agentos.memory.READ_INVITATION_FEED" android:taskAffinity=""
+    android:excludeFromRecents="true" android:windowSoftInputMode="adjustResize">
+   <intent-filter>
+    <action android:name="android.intent.action.VIEW"/>
+    <category android:name="android.intent.category.DEFAULT"/>
+    <data android:scheme="taku-memory" android:host="conflict"/>
+   </intent-filter>
+  </activity>
   <service android:name=".ObservationService" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:exported="true"><intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter><meta-data android:name="android.accessibilityservice" android:resource="@xml/observation"/></service>
   <service android:name=".NotificationTap" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE" android:exported="true"><intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter></service>
   <service android:name=".MemoryMaintenance" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true"/>
   <service android:name=".AnalysisJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true"/>
+  <receiver android:name=".InvitationFeedReceiver" android:exported="true" android:permission="org.agentos.memory.READ_INVITATION_FEED"/>
   <receiver android:name=".NudgeAction" android:exported="false"/>
   <provider android:name=".MemoryOpenAccessProvider" android:authorities="org.agentos.memory.open-access" android:exported="true"/>
   <provider android:name=".MemoryProvider" android:authorities="org.agentos.memory" android:exported="true" android:permission="org.agentos.memory.ACCESS_MEMORY"/>
+        <activity android:theme="@style/NotebookTheme" android:name="org.agentos.notebook.NotebookSetupActivity" android:exported="true" />
+        <activity android:theme="@style/NotebookTheme" android:name="org.agentos.notebook.NotebookLibraryActivity" android:exported="false"
+            android:enableOnBackInvokedCallback="true" />
+        <activity android:theme="@style/NotebookTheme" android:name="org.agentos.notebook.NotebookActionActivity" android:exported="false" />
+        <activity android:name="org.agentos.notebook.NotebookArrivalActionActivity" android:exported="false"
+            android:excludeFromRecents="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <receiver android:name="org.agentos.notebook.NotebookPlaceReminderReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <receiver android:name="org.agentos.notebook.NotebookArrivalReceiver" android:exported="true"
+            android:permission="org.agentos.permission.SEND_LOCATION_ARRIVAL">
+            <intent-filter>
+                <action android:name="org.agentos.environment.arrival.AVAILABLE" />
+            </intent-filter>
+        </receiver>
+        <service android:name="org.agentos.notebook.NotebookArrivalJob" android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <service android:name="org.agentos.notebook.NotebookSourceJob" android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <service android:name="org.agentos.notebook.NotebookFilingJob" android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <service android:name="org.agentos.notebook.NotebookScreenshotService" android:exported="true"
+            android:label="@string/library_screenshots" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/screenshot_access" />
+        </service>
+        <provider android:name="org.agentos.notebook.NotebookProvider" android:authorities="org.agentos.notebook"
+            android:exported="true">
+            <grant-uri-permission android:pathPrefix="/images/" />
+        </provider>
  </application>
 </manifest>

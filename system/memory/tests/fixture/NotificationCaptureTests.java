@@ -192,6 +192,101 @@ final class NotificationCaptureTests {
         }
     }
 
+    private JSONObject inspect(InvitationConflicts flow)throws Exception{
+        synchronized(store){return flow.decisionInputs(store.now());}
+    }
+
+    private void shadow()throws Exception{
+        var scheduled=new ArrayDeque<String>();
+        var elapsed=new java.util.concurrent.atomic.AtomicLong();
+        var flow=new InvitationConflicts(store,permission::get,scheduled::add,elapsed::get);
+        String key="private-android-key",body="Confidential dinner at 19:45";
+        var first=flow.posted(key,SOURCE,++at);
+        var owner=capture(first,SOURCE,body);
+        var bus=new org.agentos.lab.NotificationReceipts();
+        flow.accepted(first,bus.publish(SOURCE,key,at,body),body);
+        var item=inspect(flow).getJSONArray("items").getJSONObject(0);
+        String id=item.getString("occurrenceId");
+        test.check(id.equals(first.occurrenceId) && item.getLong("sourceRevision")==1
+                && !item.has("notificationEvent") && item.getString("comparison").equals("pending"),
+                "an unbound receipt gets an independent opaque ID before comparison");
+        String token=scheduled.remove();
+        elapsed.addAndGet(35);
+        String model=flow.prepare(token).getString("model");
+        elapsed.addAndGet(50);
+        test.check(flow.input(token,model).has("input"),
+                "reading shadow inputs cannot claim the real model token");
+        elapsed.addAndGet(75);
+        flow.complete(token,new JSONObject().put("selection",slot("19:30","20:30").put("intent","invite_self")));
+        String extra=remember("明晚第二个评审","19:45","20:15");
+        var two=inspect(flow).getJSONArray("items").getJSONObject(0);
+        test.check(two.getInt("matchCount")==2 && two.getString("comparison").equals("conflict")
+                && scheduled.isEmpty(),"one candidate across multiple plans and no extra inference");
+        String snapshot=two.toString();
+        for(String sensitive:List.of(key,body,owner.id(),extra,SOURCE,"first-version","19:30"))
+            test.check(!snapshot.contains(sensitive),"no raw notification, memory, schedule or version in shadow");
+        test.check(snapshot.equals(inspect(flow).getJSONArray("items").getJSONObject(0).toString()),
+                "shadow read has no effect on a stable input");
+        var same=flow.posted(key,SOURCE,++at);
+        var waiting=inspect(flow).getJSONArray("items").getJSONObject(0);
+        test.check(waiting.getString("comparison").equals("awaiting_receipt") && waiting.getInt("matchCount")==0,
+                "provisional replacement hides stale evidence");
+        bus.subscribe("notification");
+        bus.subscribe("memory_nudge");
+        var duplicate=bus.post(SOURCE,key,at,body);
+        flow.accepted(same,duplicate,body);
+        var receipt=bus.reminder(at);
+        first.reminderObserved(owner,receipt);
+        var linked=inspect(flow).getJSONArray("items").getJSONObject(0);
+        test.check(id.equals(linked.getString("occurrenceId")) && linked.getInt("sourceRevision")==1
+                && linked.getBoolean("ordinary") && linked.getString("notificationEvent").equals(duplicate.getJSONObject("result").getString("eventId"))
+                && linked.getString("reminderEvent").equals(receipt.getJSONObject("result").getString("eventId")) && scheduled.isEmpty(),
+                "same-version repost retains one source and links the derived reminder");
+        var report=bus.inspect(inspect(flow));
+        var decision=report.getJSONArray("decisions").getJSONObject(0);
+        test.check(decision.getLong("queueMs")==35 && decision.getLong("setupMs")==50
+                && decision.getLong("resultMs")==75,"separate queue, session setup and model result durations");
+        test.check(report.getInt("overlappingPaths")==1 && decision.getBoolean("wouldMerge")
+                && decision.getBoolean("sharedTarget") && decision.getString("outcome").equals("would_suggest_conflict")
+                && !report.toString().contains("evt_") && !report.toString().contains(SOURCE),
+                "production broker interprets the actual Memory projection without exposing source handles");
+        store.explicitAction("explicitManage",store.explicit.get(extra,true,false).put("action","forget"),true);
+        var one=inspect(flow).getJSONArray("items").getJSONObject(0);
+        test.check(one.getInt("matchCount")==1 && one.getLong("evidenceRevision")>two.getLong("evidenceRevision"),
+                "a changed basis never reuses the old evidence revision");
+        configure("sources",new JSONArray());
+        configure("sources",new JSONArray().put(SOURCE));
+        first.reminderObserved(owner,receipt);
+        var revoked=inspect(flow).getJSONArray("items").getJSONObject(0);
+        test.check(!revoked.getBoolean("ordinary") && !revoked.has("reminderEvent")
+                && revoked.getInt("matchCount")==1,"late callback after regrant loses only the revoked path");
+        var update=flow.posted(key,SOURCE,++at);
+        flow.accepted(update,test.busReceipt("second-version",false),"New invitation");
+        first.reminderObserved(owner,receipt);
+        var next=inspect(flow).getJSONArray("items").getJSONObject(0);
+        test.check(id.equals(next.getString("occurrenceId")) && next.getInt("sourceRevision")==2
+                && !next.getBoolean("ordinary") && !next.has("reminderEvent"),"new version rejects old callbacks");
+        var other=flow.posted("another-key",SOURCE,++at);
+        flow.accepted(other,test.busReceipt("second-version",false),"New invitation");
+        test.check(inspect(flow).getJSONArray("items").length()==2 && !id.equals(other.occurrenceId),
+                "same words do not join two Android notification keys");
+        flow.remove(key,at);
+        flow.complete(scheduled.remove(),new JSONObject().put("selection",slot("19:30","20:00").put("intent","invite_self")));
+        test.check(inspect(flow).getJSONArray("items").length()==1,"removal wins a late comparison");
+        var fresh=flow.posted(key,SOURCE,++at);
+        test.check(!id.equals(fresh.occurrenceId),"a reused key begins another occurrence");
+        var replay=bus.post(SOURCE,key,at,body);
+        test.check(replay.getJSONObject("result").getBoolean("duplicate"),"bus retained the old event");
+        flow.accepted(fresh,replay,body);
+        test.check(!inspect(flow).getJSONArray("items").getJSONObject(0).has("notificationEvent"),
+                "a dedupe-only event from the prior occurrence does not supply a new route");
+        permission.set(false);
+        test.check(inspect(flow).getJSONArray("items").length()==0,"permission loss hides every candidate");
+        flow.disconnect();
+        permission.set(true);
+        test.check(inspect(flow).getJSONArray("items").length()==0,"reconnection cannot replay the old notification");
+    }
+
     private void captureRaces(String plan)throws Exception{
         var previous=store.prefs.getStringSet("sources",java.util.Set.of());
         long generation=store.configure(new JSONObject().put("nudges",true)
@@ -245,6 +340,7 @@ final class NotificationCaptureTests {
                 }
                 input.remove(key,at);
             }
+            shadow();
             pendingRead(true);
             pendingRead(false);
             ordinaryPosts();

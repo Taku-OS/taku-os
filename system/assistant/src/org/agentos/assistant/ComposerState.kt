@@ -298,6 +298,10 @@ internal object ComposerState {
         snapshot(prefs, thread)
     }
 
+    /**
+     * Puts [text] in the draft's place once per [id]. A draft a request is still waiting on is that
+     * request's until it is settled or released, so no other text replaces it, whoever submitted it.
+     */
     @JvmStatic
     fun handoff(prefs: SharedPreferences, thread: String, id: String, text: String): JSONObject = synchronized(monitor) {
         migrateMenuDraft(prefs, thread)
@@ -308,6 +312,7 @@ internal object ComposerState {
             if (previous != hash) throw IOException("REQUEST_ID_REUSED")
             return@synchronized snapshot(prefs, thread)
         }
+        if (prefs.contains(pendingKey(thread))) throw IOException("PENDING_DIFFERENT")
         val draft = ComposerPreferences.draft(prefs, thread)
         val editor = prefs.edit().putString(key, hash)
         if (draft.text != text || !draft.bare) {
@@ -397,8 +402,10 @@ internal object ComposerState {
         return JSONArray().put(entry)
     }
 
-    fun move(prefs: SharedPreferences, expected: String, target: String): JSONObject = synchronized(monitor) {
-        val source = ""
+    /** Moves the whole draft of [source], a conversation without a thread, into the fresh thread [target]. */
+    @JvmOverloads
+    fun move(prefs: SharedPreferences, expected: String, target: String, source: String = ""): JSONObject = synchronized(monitor) {
+        if (!ComposerPreferences.isUnsent(source) || ComposerPreferences.isUnsent(target)) throw IOException("INVALID_ARGUMENT")
         checkRevision(prefs, source, expected)
         val current = ComposerPreferences.draft(prefs, target)
         if (current.revision.isNotEmpty() || current.text.isNotEmpty() || !current.bare ||

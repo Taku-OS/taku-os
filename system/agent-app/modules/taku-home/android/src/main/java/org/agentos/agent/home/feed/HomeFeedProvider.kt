@@ -7,7 +7,9 @@ import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.FileNotFoundException
 
@@ -39,10 +41,13 @@ class HomeFeedProvider : ContentProvider() {
       }
       val p = if (arg.isNullOrBlank()) JSONObject() else JSONObject(arg)
       val repo = FeedRepository.get(ctx)
+      val invitation = method in CARD_OPERATIONS && id(p).startsWith(MemoryFeed.PREFIX)
+      if (invitation) repo.awaitInvitations()
       val result: Any = when (method) {
         "feed/list" -> { awaitFirstPage(repo); repo.snapshot() }
+        "feed/connector-actions" -> connectorActions(repo, p)
         "feed/get" -> {
-          awaitFirstPage(repo)
+          if (!invitation) awaitFirstPage(repo)
           val card = repo.card(id(p)) ?: throw FeedException("NOT_FOUND", "no loaded card ${id(p)}")
           JSONObject().put("card", card.json).put("pinned", repo.state.value.pins.any { it.id == card.id })
             .put("removed", repo.isRemoved(card.id))
@@ -52,7 +57,11 @@ class HomeFeedProvider : ContentProvider() {
         "feed/restore" -> repo.restore(id(p), ORIGIN)
         "feed/pin" -> repo.pin(id(p), ORIGIN, if (p.has("index")) p.getInt("index") else null)
         "feed/unpin" -> repo.unpin(id(p), ORIGIN)
-        "feed/reorder-pins" -> repo.reorderPins(p.optJSONArray("ids")?.strings() ?: throw FeedException("INVALID_ARGUMENT", "ids is required"), ORIGIN)
+        "feed/reorder-pins" -> {
+          val ids = p.optJSONArray("ids")?.strings() ?: throw FeedException("INVALID_ARGUMENT", "ids is required")
+          if (ids.any { it.startsWith(MemoryFeed.PREFIX) }) repo.awaitInvitations()
+          repo.reorderPins(ids, ORIGIN)
+        }
         "feed/publish" -> repo.publishCard(p.optJSONObject("card") ?: throw FeedException("INVALID_ARGUMENT", "card is required"), ORIGIN)
         "feed/retract" -> repo.retract(id(p), ORIGIN)
         "feed/action" -> runBlocking {
@@ -75,13 +84,49 @@ class HomeFeedProvider : ContentProvider() {
     return out
   }
 
+  // The system Broker can call this provider but cannot read a platform app's FIFO.
+  // Reuse the stream snapshot and cursor, projecting only the fields needed for accounting.
+  private fun connectorActions(repo: FeedRepository, p: JSONObject): JSONObject {
+    val after = p.opt("after") as? String ?: throw FeedException("INVALID_ARGUMENT", "after is required")
+    val start = if (after == "0") FeedStart.Beginning else FeedStart.After(FeedCursor.parse(after))
+    val filter = FeedEventFilter(FeedCardFilter.Prefix("rec.connector."), FeedOrigin.GUI)
+    // revision: the card publication acted on, so an action on a card that was since replaced is not applied to the new one.
+    val fields = arrayOf("cardId", "at", "op", "origin", "actionId", "phase", "intentType", "revision")
+    val events = JSONArray()
+    fun page(cursor: String, more: Boolean) = JSONObject().put("events", events)
+      .put("nextCursor", cursor).put("hasMore", more)
+    repo.openEventReader(FeedEventRequest(start, false, filter)).use { reader ->
+      while (true) {
+        when (val read = reader.next()) {
+          is FeedRepository.EventRead.Checkpoint -> return page(read.through.toString(), false)
+          FeedRepository.EventRead.End -> throw FeedException("STATE_READ_FAILED", "Missing Feed checkpoint")
+          is FeedRepository.EventRead.Event -> {
+            val event = read.stored
+            if (event.byteCount !in 1L..1048576L) throw FeedException("STATE_READ_FAILED", "Invalid event size")
+            val bytes = ByteArray(event.byteCount.toInt())
+            var offset = 0
+            while (offset < bytes.size) {
+              val chunk = reader.chunk(event, offset.toLong())
+              if (chunk.isEmpty()) throw FeedException("STATE_READ_FAILED", "Incomplete Feed event")
+              chunk.copyInto(bytes, offset)
+              offset += chunk.size
+            }
+            val frame = JSONObject(bytes.toString(Charsets.UTF_8))
+            events.put(JSONObject(frame, fields))
+            if (events.length() == 64) return page(frame.getString("cursor"), true)
+          }
+        }
+      }
+    }
+  }
+
   private fun id(p: JSONObject) = p.optString("id").also { if (!FeedCard.isValidId(it)) throw FeedException("INVALID_ARGUMENT", "id is required") }
 
   private fun awaitFirstPage(repo: FeedRepository) { repo.ensureLoaded(); awaitIdle(repo) }
 
   private fun awaitIdle(repo: FeedRepository) {
-    val deadline = System.currentTimeMillis() + 5_000
-    while (repo.state.value.loading && System.currentTimeMillis() < deadline) Thread.sleep(20)
+    val deadline = SystemClock.elapsedRealtime() + 5_000
+    while (repo.state.value.loading && SystemClock.elapsedRealtime() < deadline) Thread.sleep(20)
   }
 
 
@@ -113,5 +158,8 @@ class HomeFeedProvider : ContentProvider() {
   override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = throw UnsupportedOperationException()
   override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = throw UnsupportedOperationException("Use feed/remove")
 
-  private companion object { val ORIGIN = FeedOrigin.AGENT }
+  private companion object {
+    val ORIGIN = FeedOrigin.AGENT
+    val CARD_OPERATIONS = setOf("feed/get", "feed/pin", "feed/unpin", "feed/remove", "feed/restore", "feed/action", "feed/ask-taku")
+  }
 }

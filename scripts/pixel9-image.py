@@ -31,6 +31,10 @@ PER_RUN_OUTPUTS = (
     'ime-signer.json',
     'release-variant.json',
     'tokay-board-config.json',
+    'fingerprint-enrollment-integration.json',
+    'credential-setup-integration.json',
+    'seedvault-setup-integration.json',
+    'emergency-dialer-integration.json',
 )
 RUN_EVIDENCE = (
     'build.log', 'status.json', 'run-input.json', 'resolved-manifest.xml',

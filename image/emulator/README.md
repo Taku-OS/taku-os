@@ -133,6 +133,11 @@ python3 image/emulator/start.py \
   --port 5590
 ```
 
+By default the launcher skips the boot animation. To check the transition from the
+Taku eyes to the first Setup Wizard screen, add `--boot-animation` to the command
+above and choose an unused AVD name. The flag preserves existing user data, so a
+configured AVD will show the animation without replaying first-time setup.
+
 The launcher verifies all nine image files, including the factory encryption metadata, before starting,
 adds SDK filename aliases for the Goldfish system/vendor/ramdisk images, refuses occupied console/adb ports,
 and refuses an AVD directory with a different image identity. It creates fresh userdata rather than

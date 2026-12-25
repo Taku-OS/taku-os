@@ -79,6 +79,7 @@ pins/removals and preserves published cards and their management state.
 | `open-app` | `package`, optional `uri` | Launches the app (or VIEW `uri` inside it). |
 | `open-url` | `url` (https) | Opens the URL. |
 | `share-text` | `package` (`com.whatsapp`), `text` | Opens WhatsApp's text share picker. The user chooses a recipient and sends from WhatsApp. |
+| `reply-email` | `app` (`gmail`), `threadId`, `to`, `subject`, `text` | Only on automatic reminders cards (`source.id` `agent`, ID `rec.connector.…`). Opens Taku's reply sheet: `to` and `subject` shown, Cc and `text` (the suggested reply) editable. Nothing is sent until the user taps Send; the system assistant then replies in the thread with the recipient the card was published with (`connectors` `reply`) and takes the card down. From an Agent's `feed/action` too, it only opens the sheet. |
 | `confirm-dining-share` | none | Home adds this action to OpenTable dining reservation cards. After sending to the original group, the user can confirm from the card or in a prompt opened by `feed/action`. |
 | `dismiss` | – | Removes the card (same path as long-press → Remove, including the dust animation). |
 | `none` | – | Accepted and recorded; used by sample cards whose real integration does not exist yet. |
@@ -459,6 +460,12 @@ adb exits 0. The caller never saves cursors, acknowledges processing, or reconne
 SIGINT closes adb and exits 130. SIGTERM closes adb and exits 143. A closed stdout
 pipe closes adb and exits 0. Device, host, and Android examples are in
 [Read and follow card actions](README.md#read-and-follow-card-actions).
+
+## Live Memory invitations
+
+The `memory.invite.` prefix is reserved for the [Memory invitation source](../../../../docs/schedule-decisions.md#home-reminders). Ordinary `feed/publish` calls cannot claim those IDs. Home requests the current presentation asynchronously from Memory through a signature-protected receiver. It exposes the transient cards through the existing list, pin, remove, restore and action interfaces. The source owns their expiry and withdrawal. The feed database retains only opaque placement and removal choices for these cards. Earlier persisted conflict rows owned by Memory are retired before restoration. Other sources keep their existing persistence and event semantics.
+
+The GUI and `feed/list` share the initial loading state. Provider operations targeting invitation IDs wait up to five seconds for the live snapshot, including after a cold start. A timeout or failed read returns `FEED_UNAVAILABLE`. A live read failure sets `error` to `MEMORY_UNAVAILABLE` and hides invitation content. The event cursor tracks feed mutations. Check the snapshot's loading and error fields for live source readiness. Reset starts a new read and discards older responses. A pending refresh preserves removal choices and pins until the next authoritative snapshot. Ask Taku rechecks all decision versions before creating a conversation and handing off a draft.
 
 ## Persistence and migration
 

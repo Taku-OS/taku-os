@@ -32,6 +32,10 @@ object FeedActions {
       is Intent.OpenApp -> openApp(context, intent)
       is Intent.OpenUrl -> start(context, AndroidIntent(AndroidIntent.ACTION_VIEW, Uri.parse(intent.url)), "open-url")
       is Intent.ShareText -> shareText(context, intent)
+      // From the card or an Agent's feed/action alike, the sheet opens and only the user's Send sends.
+      is Intent.ReplyEmail -> start(context, AndroidIntent(context, EmailReplyActivity::class.java)
+        .putExtra(EmailReplyActivity.CARD_ID, cardId).putExtra(EmailReplyActivity.ACTION_ID, actionId), Intent.ReplyEmail.TYPE)
+        .put("requiresUserConfirmation", true)
       Intent.ConfirmDiningShare -> if (origin == FeedOrigin.GUI) JSONObject().put("effect", Intent.ConfirmDiningShare.ID)
         else requestDiningShareConfirmation(context, card, accepted.cursor)
       Intent.Dismiss -> repo.remove(cardId, origin).put("effect", "dismiss")
@@ -43,9 +47,13 @@ object FeedActions {
   }
 
   /** Long-press "Ask Taku": opens the conversation with the card as context. */
-  suspend fun askAbout(context: Context, cardId: String, origin: FeedOrigin): JSONObject {
-    val accepted = FeedRepository.get(context).acceptAction(FeedActionRequest.AskAbout(cardId), origin)
-    val result = askTaku(context, (accepted.action.intent as Intent.AskTaku).prompt, accepted.cursor)
+  suspend fun askAbout(
+    context: Context, cardId: String, origin: FeedOrigin, repo: FeedRepository = FeedRepository.get(context),
+  ): JSONObject {
+    val accepted = repo.acceptAction(FeedActionRequest.AskAbout(cardId), origin)
+    val result = askTaku(context, (accepted.action.intent as Intent.AskTaku).prompt, accepted.cursor) {
+      repo.validateAsk(accepted.card)
+    }
     return result.put("cardId", cardId).put("eventCursor", accepted.cursor.toString())
   }
 
@@ -55,14 +63,17 @@ object FeedActions {
     return "$prompt\n\n(${card.app} card selections: $chosen)"
   }
 
-  private suspend fun askTaku(context: Context, draft: String, cursor: FeedCursor): JSONObject {
+  private suspend fun askTaku(
+    context: Context, draft: String, cursor: FeedCursor, verify: suspend () -> Unit = {},
+  ): JSONObject {
     if (draft.length > AssistantSession.MAX_TEXT) throw FeedException("INVALID_TEXT", "The Taku draft exceeds ${AssistantSession.MAX_TEXT} characters")
     val threadId = try {
       withContext(Dispatchers.IO) {
         val gateway = AgentGateway(context.contentResolver)
+        verify()
         val target = HomeComposer.createThread(gateway)
         val handoffId = UUID.nameUUIDFromBytes("feed:$cursor".toByteArray()).toString()
-        HomeComposer(context, gateway, Dispatchers.IO).handoff(target, handoffId, draft)
+        HomeComposer(context, gateway, Dispatchers.IO).handoff(target, handoffId, draft, verify)
         target
       }
     } catch (failure: GatewayException) {

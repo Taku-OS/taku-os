@@ -11,7 +11,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.agentos.memory.InvitationConflicts.Conflict;
@@ -61,20 +64,93 @@ final class ScheduleDecisions {
 
     ScheduleDecisions(MemoryStore store){this.store=store;}
 
+    // Called under the store lock after refreshing the decision snapshot.
+    List<ConflictCards.Item> notifications(){
+        return current.values().stream()
+                .filter(d->d.state.equals("active") && d.match.invite().origin()==InvitationConflicts.Origin.NOTIFICATION)
+                .map(d->new ConflictCards.Item(d.id,d.revision,d.match)).toList();
+    }
+
     static void open(SQLiteDatabase db){
         db.execSQL("CREATE TABLE IF NOT EXISTS schedule_decisions("
                 +"seq INTEGER PRIMARY KEY AUTOINCREMENT,decision_id TEXT UNIQUE NOT NULL,"
                 +"revision INTEGER NOT NULL,state TEXT NOT NULL,reason TEXT NOT NULL,changed_at INTEGER NOT NULL)");
     }
 
+    // The signal carries no evidence. Even a retry causes a fresh, authorized read.
+    static final class ShadowSignals {
+        interface Scheduler { void after(long delayMs,Runnable task); }
+        private final Scheduler scheduler;
+        private final BooleanSupplier send;
+        private boolean active,scheduled;
+        private long generation,retryMs;
+
+        ShadowSignals(Scheduler scheduler,BooleanSupplier send){
+            this.scheduler=scheduler;
+            this.send=send;
+        }
+
+        synchronized void changed(boolean hasInputs){
+            if(!hasInputs && !active)return;
+            active=hasInputs;
+            refresh();
+        }
+
+        synchronized void refresh(){
+            generation++;
+            if(scheduled)return;
+            scheduled=true;
+            scheduler.after(0,this::deliver);
+        }
+
+        private void deliver(){
+            long sending;
+            synchronized(this){sending=generation;}
+            boolean delivered=send.getAsBoolean(); // Never hold a monitor across Binder.
+            synchronized(this){
+                retryMs=delivered?0:Math.min(30_000,Math.max(250,retryMs*2));
+                // Only a successful send covering the latest change clears the
+                // outstanding work, including the last transition to empty.
+                if(delivered && generation==sending)scheduled=false;
+                else scheduler.after(retryMs,this::deliver);
+            }
+        }
+    }
+
+    private final ShadowSignals shadowSignals=createSignals();
+    private static ShadowSignals createSignals(){
+        var worker=Executors.newSingleThreadScheduledExecutor(r->{
+            Thread t=new Thread(r,"memory-shadow-signal");t.setDaemon(true);return t;
+        });
+        return new ShadowSignals((delay,task)->worker.schedule(task,delay,TimeUnit.MILLISECONDS),()->{
+            try{BrokerClient.call("shadowChanged",new JSONObject());return true;}
+            catch(Exception unavailable){return false;}
+        });
+    }
+    void shadowChanged(){
+        if(!watching)return;
+        synchronized(store.invitations){shadowChanged(store.invitations.hasShadowInputs());}
+    }
+    void shadowChanged(boolean active){
+        if(watching)shadowSignals.changed(active);
+    }
+
     // Only the application singleton owns the watcher. Test stores drive snapshots directly.
-    void start(){ watching=true; signal(); }
+    void start(){
+        watching=true;
+        // A surviving Broker may still track the previous Memory process's
+        // notifications. Reconcile once without restoring any old inputs.
+        if(!store.invitations.source().isEmpty())shadowSignals.refresh();
+        signal();
+    }
+
+    boolean watching(){return watching;}
 
     void signal(){
         if(!watching || !queued.compareAndSet(false,true))return;
         store.systemSettingsWorker.execute(()->{
             queued.set(false);
-            try { store.invitationStatus(); }
+            try { store.invitationStatus(); shadowChanged(); }
             catch(Exception failure){store.failed("Schedule decision refresh",failure);}
         });
     }
@@ -106,6 +182,8 @@ final class ScheduleDecisions {
     JSONArray reconcile(List<Conflict> matches,Map<String,String> states,Set<String> awaiting,
                         long now,long expires) throws Exception {
         SQLiteDatabase db=store.getWritableDatabase();
+        // Reconnect even if a prior process committed a withdrawal and died before notifying.
+        boolean firstSnapshot=!recovered;
         boolean changed=recover(db,now);
         Map<Key,Decision> writes=new LinkedHashMap<>();
         Set<Key> visible=new HashSet<>();
@@ -115,12 +193,14 @@ final class ScheduleDecisions {
             if(!visible.add(key))continue;
             Decision old=current.get(key);
             Decision row=old;
-            if(old==null || !match.equals(old.match)){
+            if(old!=null && old.match!=null && old.match.invite().equals(match.invite())
+                    && old.match.plan().revision()==match.plan().revision() && old.match.plan().slot().equals(match.plan().slot())){
+                // A retention change can move the deadline without changing what the user saw.
+                row=new Decision(old.id,old.revision,match,"active","overlapping_confirmed_plan");
+                if(!row.equals(old))writes.put(key,row);
+            }else {
                 row=new Decision(old==null?"d-"+UUID.randomUUID():old.id,old==null?1:old.revision+1,
                         match,"active","overlapping_confirmed_plan");
-                writes.put(key,row);
-            }else if(!old.state.equals("active")){
-                row=old.visibility(true);
                 writes.put(key,row);
             }
             result.put(row.json());
@@ -161,7 +241,7 @@ final class ScheduleDecisions {
         current.keySet().removeIf(key->!states.containsKey(key.invitation) && !awaiting.contains(key.invitation));
         retired.clear();
         schedule(expires,now);
-        if(changed && watching)store.context.getContentResolver().notifyChange(URI,null);
+        if((firstSnapshot || changed) && watching)store.conflictCards.changed();
         return result;
     }
 

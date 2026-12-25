@@ -37,18 +37,22 @@ mkdir -p "$task_out/classes"
  system/assistant/broker/org/agentos/lab/ProactiveEventContext.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventJobs.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventSources.java \
+ system/assistant/broker/org/agentos/lab/ConnectorSafety.java \
  system/assistant/broker/org/agentos/lab/DeviceContextGate.java \
  system/assistant/broker/org/agentos/lab/OneTimeCodeFilter.java \
  system/assistant/broker/org/agentos/lab/SensitiveAppPolicy.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventStore.java \
+ system/assistant/broker/org/agentos/lab/ProactiveDecisionCoordinator.java \
  system/assistant/broker/org/agentos/lab/ProactiveEvents.java \
  system/assistant/src/org/agentos/assistant/CalendarEventWindow.java \
+ system/assistant/tests/org/agentos/lab/LiveInvitationTest.java \
  system/assistant/tests/org/agentos/lab/ProactiveEventBusTest.java \
+ system/assistant/tests/org/agentos/lab/ProactiveDecisionCoordinatorTest.java \
  system/assistant/tests/org/agentos/lab/ProactiveEventsTest.java \
  system/assistant/tests/org/agentos/lab/ProactiveEventSourcesTest.java \
  system/assistant/tests/org/agentos/lab/ProactiveNativeSourcesTest.java \
  system/assistant/tests/org/agentos/assistant/CalendarEventWindowTest.java
-for test in org.agentos.lab.ProactiveEventBusTest org.agentos.lab.ProactiveEventsTest \
+for test in org.agentos.lab.LiveInvitationTest org.agentos.lab.ProactiveEventBusTest org.agentos.lab.ProactiveEventsTest org.agentos.lab.ProactiveDecisionCoordinatorTest \
  org.agentos.lab.ProactiveEventSourcesTest org.agentos.lab.ProactiveNativeSourcesTest org.agentos.assistant.CalendarEventWindowTest; do
   "$JDK/bin/java" -cp "$task_out/classes:$task_json" "$test"
 done

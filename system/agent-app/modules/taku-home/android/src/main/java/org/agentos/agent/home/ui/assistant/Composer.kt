@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -139,17 +138,8 @@ fun BoxScope.TextComposer(scene: GraphicsLayer, open: Boolean, state: AssistantS
   val focus = remember { FocusRequester() }
   val keyboard = LocalSoftwareKeyboardController.current
   LaunchedEffect(open) { if (open) { runCatching { focus.requestFocus() }; keyboard?.show() } else keyboard?.hide() }
-  // Closing the keyboard (back / swipe) closes the input. Only in the focused window: a window
-  // that loses focus loses the keyboard with it, which is not the user closing it (BUG-0047).
-  var imeSeen by remember { mutableStateOf(false) }
-  val imeVisible = WindowInsets.isImeVisible
-  val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
-  LaunchedEffect(imeVisible, open, focused) {
-    if (!open) { imeSeen = false; return@LaunchedEffect }
-    if (!focused) { imeSeen = false; return@LaunchedEffect }
-    if (imeVisible) imeSeen = true
-    else if (imeSeen && !voice.listening) { imeSeen = false; session.closeEntry() }
-  }
+  // Closing the keyboard (back / swipe) closes the input.
+  KeyboardDismissalEffect(editing = open, listening = voice.listening, onDismiss = session::closeEntry)
 
   var value by remember { mutableStateOf(TextFieldValue(state.draft, TextRange(state.draft.length))) }
   LaunchedEffect(state.draft) { if (state.draft != value.text) value = TextFieldValue(state.draft, TextRange(state.draft.length)) }

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="taku_pattern_size">Taille de la grille</string>
+    <string name="taku_pattern_size_hint">Choisissez une grille. Reliez au moins quatre points.</string>
+    <string name="taku_pattern_choose">Choisissez un schéma</string>
+    <string name="taku_pattern_grid_hint">Reliez au moins quatre points sur la grille de %1$d × %1$d.</string>
+    <string name="taku_pattern_drawing">Continuez le tracé</string>
+    <string name="taku_pattern_draw_hint">Reliez au moins quatre points différents.</string>
+    <string name="taku_pattern_short">Schéma trop court</string>
+    <string name="taku_pattern_short_hint">Reliez au moins quatre points. Levez le doigt et réessayez.</string>
+    <string name="taku_pattern_recorded">Schéma enregistré</string>
+    <string name="taku_pattern_recorded_hint">Mémorisez ce schéma. Vous en aurez besoin pour déverrouiller votre téléphone.</string>
+    <string name="taku_pattern_confirm_title">Confirmez le schéma</string>
+    <string name="taku_pattern_confirm_hint">Tracez à nouveau le même schéma.</string>
+    <string name="taku_pattern_mismatch">Schémas différents</string>
+    <string name="taku_pattern_mismatch_hint">Essayez de tracer à nouveau votre schéma.</string>
+    <string name="taku_pattern_retry">Réessayer</string>
+    <string name="taku_pattern_continue">Continuer</string>
+    <string name="taku_pattern_confirm">Confirmer</string>
+</resources>

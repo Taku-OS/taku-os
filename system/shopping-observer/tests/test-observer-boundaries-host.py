@@ -18,8 +18,7 @@ ANDROID = '{http://schemas.android.com/apk/res/android}'
 def check_variants(root):
     # Generate the actual Pixel overlay in a private tree, without an SDK, signer or APK build.
     generator = MODULE / 'pixel-compat/generate.py'
-    for file in (generator, MODULE / 'AndroidManifest.xml', SRC / 'ReminderConnection.java',
-                 ROOT / 'system/proactivity/client/org/agentos/proactivity/api/ProactivityClient.java'):
+    for file in (generator, MODULE / 'AndroidManifest.xml'):
         dest = root / file.relative_to(ROOT)
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(file, dest)

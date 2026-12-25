@@ -46,6 +46,14 @@ Read returns `enabled,audioEnabled,systemRevision,audioRevision,reading,dictatio
 
 ## Assistant gestures
 
+Double tapping the navigation bar, holding the power button and saying “Hey Taku” require
+[device setup](home.md#device-setup) to be complete and the user to have unlocked once since
+boot. Authorized requests such as `taku_call "$A" system/open` return `PHONE_NOT_READY`
+until then. Inspect the entry with `taku_call "$A" assistant/get` and the wake listener
+with `taku_call "$V" settings '{"action":"read"}'`. The saved `wake.enabled` preference may
+be true while `wake.state` stays `off`. After first unlock, ordinary screen locks follow
+`wake.allowWhenLocked` and existing microphone policy.
+
 ```sh
 settings get secure navigation_mode          # 2 = gesture (default), 0 = three-button
 cmd overlay list | grep navbar               # [x] marks the enabled mode

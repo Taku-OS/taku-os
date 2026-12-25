@@ -9,8 +9,11 @@ enum class OnboardingStep(val id: String) {
   INTRO("intro"),
   NAME("name"),
   CONNECT_AI("connect_ai"),
+  GOOGLE("google"),
   /** "You’re all set": Home shows the Feed and the expanded AI entry under the card (Figma 1341:782). */
   ALL_SET("all_set"),
+  /** Three starter prompts. The Feed behind both panels stays mounted and inert. */
+  NEXT("next"),
   COMPLETED("completed"),
   /** User chose to use Home now and configure AI later; never resumes automatically. */
   DISMISSED("dismissed");
@@ -36,6 +39,8 @@ enum class Connection(val id: String) {
   UNKNOWN("unknown"),
   NOT_CONNECTED("not_connected"),
   CONNECTING("connecting"),
+  /** Key or model configuration is saved locally; remote connectivity has not been verified. */
+  SAVED_PENDING("saved_pending"),
   CONNECTED("connected"),
 }
 
@@ -85,10 +90,28 @@ enum class OnboardingAction(val id: String) {
   SET_UP("set-up"),
   SUBMIT_NAME("submit-name"),
   SKIP_NAME("skip-name"),
-  /** "Continue" on the AI step, once AI is available: on to "You’re all set". */
+  /** Continue with connected AI or explicitly defer AI and still offer Google. */
   FINISH("finish"),
+  GOOGLE_LATER("google-later"),
+  GOOGLE_SKIP("google-skip"),
+  GOOGLE_CONNECTED("google-connected"),
   /** "I’ll explore" on "You’re all set": onboarding is complete. */
   EXPLORE("explore"),
+  NEXT("next"),
+  BACK("back"),
+  SUGGEST("suggest"),
+}
+
+/** Fixed starter chips shared by the GUI and provider. Never accept arbitrary requests here. */
+enum class OnboardingSuggestion(val id: String, val label: String) {
+  CATCH_UP("catch_up", "Catch me up"),
+  PLAN_DAY("plan_day", "Plan my day"),
+  COMMUTE("commute", "My commute");
+
+  companion object {
+    fun parse(id: String?): OnboardingSuggestion = entries.firstOrNull { it.id == id }
+      ?: throw OnboardingException("INVALID_SUGGESTION", "id must be catch_up, plan_day or commute")
+  }
 }
 
 object OnboardingRules {
@@ -118,7 +141,7 @@ object OnboardingRules {
   fun decide(facts: OnboardingFacts): OnboardingDecision = when {
     facts.stored == OnboardingStep.COMPLETED -> OnboardingDecision.Hidden(HIDDEN_COMPLETED)
     facts.stored == OnboardingStep.DISMISSED -> OnboardingDecision.Hidden(HIDDEN_DISMISSED)
-    facts.stored == OnboardingStep.CONNECT_AI || facts.stored == OnboardingStep.ALL_SET ->
+    facts.stored != null && midSetup(facts.stored) ->
       if (facts.phoneReady) OnboardingDecision.Show(facts.stored) else OnboardingDecision.Hidden(HIDDEN_PHONE)
     facts.testMode -> if (facts.phoneReady)
       OnboardingDecision.Show(facts.stored ?: OnboardingStep.INTRO)
@@ -134,14 +157,31 @@ object OnboardingRules {
    * step (existing users, or AI set up elsewhere); there it waits for Continue.
    */
   fun shouldComplete(facts: OnboardingFacts): Boolean =
-    !facts.testMode && !isTerminal(facts.stored) && facts.stored != OnboardingStep.CONNECT_AI &&
-      facts.stored != OnboardingStep.ALL_SET && facts.ai == AiAccess.AVAILABLE
+    !facts.testMode && !isTerminal(facts.stored) && !midSetup(facts.stored) && facts.ai == AiAccess.AVAILABLE
+
+  private fun midSetup(step: OnboardingStep?): Boolean =
+    step == OnboardingStep.CONNECT_AI || step == OnboardingStep.GOOGLE || overFeed(step)
 
   /** Settled onboarding stays hidden even after AI becomes unavailable. */
   fun isTerminal(step: OnboardingStep?): Boolean = step == OnboardingStep.COMPLETED || step == OnboardingStep.DISMISSED
 
-  /** The early steps take over Home; "all set" sits over the real Home. */
-  fun takesOverHome(step: OnboardingStep?): Boolean = step != null && step != OnboardingStep.ALL_SET && !isTerminal(step)
+  /** Keep the real Feed in place for both the greeting and its starter chips. */
+  fun overFeed(step: OnboardingStep?): Boolean = step == OnboardingStep.ALL_SET || step == OnboardingStep.NEXT
+
+  /** A03 on first mount or restarting setup. Entry from the Feed is always A04. */
+  fun opensPanel(step: OnboardingStep, mounted: Boolean): Boolean =
+    step == OnboardingStep.INTRO || (!mounted && !overFeed(step))
+
+  /** The first Home surface waits for a settled route, without exposing the app grid. */
+  fun awaitsInitialRoute(facts: OnboardingFacts): Boolean =
+    !isTerminal(facts.stored) && (!facts.phoneReady ||
+      (!facts.testMode && !midSetup(facts.stored) && facts.ai == AiAccess.UNKNOWN))
+
+  /** A local configuration read alone never proves the credential works. */
+  fun configuredConnection(configured: Boolean): Connection =
+    if (configured) Connection.SAVED_PENDING else Connection.NOT_CONNECTED
+
+  fun takesOverHome(step: OnboardingStep?): Boolean = step != null && !overFeed(step) && !isTerminal(step)
 
   /** Local escape, including when AI is unavailable or still connecting. Repeats are harmless. */
   fun dismiss(current: OnboardingStep?): OnboardingStep = when (current) {
@@ -162,16 +202,21 @@ object OnboardingRules {
     val expected = when (action) {
       OnboardingAction.SET_UP -> OnboardingStep.INTRO
       OnboardingAction.SUBMIT_NAME, OnboardingAction.SKIP_NAME -> OnboardingStep.NAME
-      OnboardingAction.FINISH -> OnboardingStep.CONNECT_AI
-      OnboardingAction.EXPLORE -> OnboardingStep.ALL_SET
+      OnboardingAction.FINISH, OnboardingAction.GOOGLE_LATER -> OnboardingStep.CONNECT_AI
+      OnboardingAction.GOOGLE_SKIP, OnboardingAction.GOOGLE_CONNECTED -> OnboardingStep.GOOGLE
+      OnboardingAction.EXPLORE, OnboardingAction.NEXT -> OnboardingStep.ALL_SET
+      OnboardingAction.SUGGEST, OnboardingAction.BACK -> OnboardingStep.NEXT
     }
     if (current != expected)
       throw OnboardingException("WRONG_STEP", "${action.id} applies to step ${expected.id}; onboarding is at ${current.id}")
     return when (action) {
       OnboardingAction.SET_UP -> OnboardingStep.NAME
       OnboardingAction.SUBMIT_NAME, OnboardingAction.SKIP_NAME -> OnboardingStep.CONNECT_AI
-      OnboardingAction.FINISH -> OnboardingStep.ALL_SET
-      OnboardingAction.EXPLORE -> OnboardingStep.COMPLETED
+      OnboardingAction.FINISH, OnboardingAction.GOOGLE_LATER -> OnboardingStep.GOOGLE
+      OnboardingAction.GOOGLE_SKIP, OnboardingAction.GOOGLE_CONNECTED -> OnboardingStep.ALL_SET
+      OnboardingAction.EXPLORE, OnboardingAction.SUGGEST -> OnboardingStep.COMPLETED
+      OnboardingAction.NEXT -> OnboardingStep.NEXT
+      OnboardingAction.BACK -> OnboardingStep.ALL_SET
     }
   }
 
@@ -220,6 +265,11 @@ object OnboardingRules {
   private val HTTPS_URL = Regex("https://([^/?#:@]+)(?:[/?#].*)?")
   private val SIGN_IN_HOSTS = setOf("auth.openai.com", "chatgpt.com")
 
+  /** The broker groups an expired code and an unsuccessful authorization into one final event.
+   * A network failure or cancellation must never be presented as code expiry. */
+  fun needsNewCode(phase: String, message: String): Boolean =
+    phase == "expired" || (phase == "failed" && message.contains("expired", ignoreCase = true))
+
   /** Trimmed name, or `INVALID_NAME` (the same rule Memory enforces). */
   fun name(raw: String?): String {
     val name = raw?.trim().orEmpty()
@@ -228,7 +278,8 @@ object OnboardingRules {
     return name
   }
 
-  fun canContinue(draft: String): Boolean = draft.trim().let { it.isNotEmpty() && it.length <= NAME_MAX }
+  fun canContinue(draft: String, composing: Boolean = false): Boolean =
+    !composing && draft.trim().let { it.isNotEmpty() && it.length <= NAME_MAX }
 
   fun isNameSet(userName: String?): Boolean =
     !userName.isNullOrBlank() && userName.trim() != MEMORY_UNSET_NAME

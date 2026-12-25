@@ -32,7 +32,7 @@ export function AccountPage({params}: {params: Record<string, string>}) {
       onSignOut={setSignOut} />
     <ProfileName />
     <NotedGroup title={t('groupRuntimes')} note={t('runtimeChooseInAgent')}>
-      {runtimes.value ? runtimes.value.runtimes.filter(runtime => runtime.builtIn !== false || runtime.id === 'codex').map(runtime => {
+      {runtimes.value ? runtimes.value.runtimes.filter(runtime => runtime.builtIn !== false || runtime.account?.openCode || runtime.id === 'codex').map(runtime => {
         const entry = runtimeEntry(runtime, runtime.id === runtimes.value?.active, t);
         return <ListRow key={runtime.id} label={runtimeName(runtime)} status={entry.status} download={entry.download}
           onPress={() => push({name: 'runtime', params: {id: runtime.id}})} />;

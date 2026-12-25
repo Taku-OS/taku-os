@@ -37,6 +37,7 @@ public final class NotebookProvider extends ContentProvider {
     @Override
     public boolean onCreate() {
         store = new NotebookStore(getContext());
+        store.startTransfer();
         NotebookSourceJob.schedule(getContext());
         return true;
     }
@@ -56,6 +57,11 @@ public final class NotebookProvider extends ContentProvider {
             JSONObject input = arg == null || arg.isEmpty() ? new JSONObject() : new JSONObject(arg);
             JSONObject data;
             switch (method) {
+                case "transferStatus":
+                case "retryTransfer":
+                    requireKeys(input);
+                    data = store.transferStatus("retryTransfer".equals(method));
+                    break;
                 case "list": {
                     requireKeys(input, "limit", "offset");
                     int limit = recallLimit(input);
@@ -195,6 +201,14 @@ public final class NotebookProvider extends ContentProvider {
                            ) return error("INVALID_ARGUMENT");
                     NotebookAppearance.set(getContext(), input.getString("theme"));
                     data = NotebookAppearance.read(getContext());
+                    break;
+                }
+                case "updateNote": {
+                    String id = requireString(input,"id");
+                    input.remove("id");
+                    int revision = input.getInt("revision");
+                    input.remove("revision");
+                    data = store.updateNote(id,revision,input).toJson();
                     break;
                 }
                 case "saveNote": {

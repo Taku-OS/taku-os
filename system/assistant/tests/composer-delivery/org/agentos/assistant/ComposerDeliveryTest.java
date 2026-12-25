@@ -17,14 +17,42 @@ public final class ComposerDeliveryTest {
             // The signed Agent UI (AgentGatewayProvider) marks its messages as the user's words; open-access callers do not.
             for (boolean agentUi : new boolean[]{true, false})
                 for (boolean active : new boolean[]{true, false}) testSteer(files, active, agentUi);
+            testMoveLeavesFromTheNamedDraft(files);
             testScreenshotStagedOutsideComposerLock(files);
             for (boolean granted : new boolean[]{false, true}) testSwitchTurnedOffWhileScreenshotStaged(files, granted);
+            testReceiptKeepsFailureBeforeTurn(files);
         } finally {
             try (var paths = Files.walk(files)) {
                 for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
             }
         }
         System.out.println("PASS ComposerDeliveryTest");
+    }
+
+    /** `composer/move` takes the draft its threadId names, Home's or New task's, and only into a thread nothing was sent in. */
+    private static void testMoveLeavesFromTheNamedDraft(Path files) throws Exception {
+        Context context = new Context(files.toFile());
+        SharedPreferences prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE);
+        String home = ComposerState.write(prefs, "", ComposerState.read(prefs, "").getString("revision"), "Written in Home").getString("revision");
+        String task = ComposerState.write(prefs, ComposerPreferences.NEW_TASK, "", "For the task").getString("revision");
+        String target = UUID.randomUUID().toString();
+        var fresh = new AtomicReference<>(false);
+        TaskRequests.threadRead = params -> new JSONObject().put("threadId", params.getString("threadId")).put("loaded", true).put("freshEmpty", fresh.get());
+        NativeClient.transport = request -> new JSONObject().put("ready", true).put("activeTurnId", "");
+        try {
+            JSONObject input = AgentGatewayProtocol.request(AgentGatewayProtocol.COMPOSER_MOVE, new JSONObject()
+                    .put("threadId", ComposerPreferences.NEW_TASK).put("revision", task).put("targetThreadId", target).toString());
+            try {
+                ComposerDelivery.move(context, input);
+                throw new AssertionError("a thread with a conversation takes no draft");
+            } catch (Exception expected) { check("DRAFT_TARGET_OCCUPIED".equals(expected.getMessage()), "occupied"); }
+            fresh.set(true);
+            check(ComposerDelivery.move(context, input).getString("text").equals("For the task"), "New task's draft moves");
+            check(ComposerState.read(prefs, "").getString("revision").equals(home), "Home's draft stays as it was");
+            input = AgentGatewayProtocol.request(AgentGatewayProtocol.COMPOSER_MOVE, new JSONObject()
+                    .put("threadId", "").put("revision", home).put("targetThreadId", UUID.randomUUID().toString()).toString());
+            check(ComposerDelivery.move(context, input).getString("text").equals("Written in Home"), "an existing caller still moves the \"\" draft");
+        } finally { TaskRequests.threadRead = null; }
     }
 
     private static void testSteer(Path files, boolean active, boolean agentUi) throws Exception {
@@ -192,6 +220,61 @@ public final class ComposerDeliveryTest {
             check(!options.getBoolean("includeScreenshot") && !options.has("invocationScreenshot") && !Files.exists(target),
                     "a screenshot only the switch asked for is not sent once the switch is off");
         }
+    }
+
+    /** A task that failed before any turn started stays failed in its request's receipt after its card is closed. */
+    private static void testReceiptKeepsFailureBeforeTurn(Path files) throws Exception {
+        Context context = new Context(files.toFile());
+        SharedPreferences prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE);
+        check(prefs.edit().putString("modelConnectionMode", "magpie").putBoolean("includeScreenshot", false).commit(), "select the Magpie connection");
+        String thread = UUID.randomUUID().toString(), requestId = UUID.randomUUID().toString(), prompt = "Check the screen";
+        String revision = ComposerState.write(prefs, thread, "", prompt).getString("revision");
+        NativeClient.transport = request -> {
+            if ("state".equals(request.getString("op"))) return new JSONObject().put("ready", true).put("activeTurnId", "");
+            return switch (request.getString("method")) {
+                case "model/list" -> new JSONObject().put("data", new JSONArray().put(new JSONObject().put("model", "group/current")));
+                case "thread/read" -> new JSONObject().put("thread", new JSONObject().put("id", thread));
+                default -> throw new AssertionError(request);
+            };
+        };
+        JSONObject submission = new JSONObject().put("action", "sendMessage").put("threadId", thread)
+                .put("requestId", requestId).put("revision", revision).put("attachmentIds", new JSONArray());
+        JSONObject sent = ComposerDelivery.call(context, AgentGatewayProtocol.COMPOSER_SUBMIT, submission, true);
+        String taskId = sent.getString("taskId");
+        check("queued".equals(sent.getString("state")) && !sent.has("taskFailure"), "the message is queued");
+
+        Path task = Files.createDirectories(TaskRuntime.TASKS.toPath().resolve(taskId));
+        Files.writeString(task.resolve("request.json"), new JSONObject().put("id", taskId).put("conversationId", thread)
+                .put("prompt", prompt).put("composerRequestId", requestId).toString());
+        Files.writeString(task.resolve("ready"), "1");
+        JSONObject request = new JSONObject().put("threadId", thread).put("requestId", requestId);
+        try {
+            writeState(task, "running", "Working", null);
+            check(!ComposerDelivery.call(context, AgentGatewayProtocol.COMPOSER_RECEIPT, request).has("taskFailure"), "a running task has not failed");
+            writeState(task, "failed", "Not installed.", "RUNTIME_NOT_INSTALLED");
+            ComposerDelivery.dismissTask(context, new JSONObject().put("threadId", thread).put("taskId", taskId));
+            check(TaskPointers.shown(prefs, thread).isEmpty(), "the conversation no longer shows the task");
+            JSONObject expected = new JSONObject().put("messageCode", "RUNTIME_NOT_INSTALLED").put("message", "Not installed.");
+            for (String method : new String[]{AgentGatewayProtocol.COMPOSER_RECEIPT, AgentGatewayProtocol.COMPOSER_SETTLE}) {
+                JSONObject receipt = ComposerDelivery.call(context, method, request);
+                check("queued".equals(receipt.getString("state")) && expected.similar(receipt.opt("taskFailure")), method + " keeps the failure: " + receipt);
+            }
+            check(expected.similar(ComposerDelivery.call(context, AgentGatewayProtocol.COMPOSER_SUBMIT, submission, true).opt("taskFailure")),
+                    "a replayed submission keeps the failure");
+            writeState(task, "failed", "Provider text", null);
+            check(!ComposerDelivery.call(context, AgentGatewayProtocol.COMPOSER_RECEIPT, request).has("taskFailure"), "an uncoded message stays in the task's record");
+            writeState(task, "failed", "This turn failed. Please retry.", "TURN_FAILED");
+            Files.writeString(task.resolve("runtime-info.json"), new JSONObject().put("turnStarted", true).toString());
+            check(!ComposerDelivery.call(context, AgentGatewayProtocol.COMPOSER_RECEIPT, request).has("taskFailure"), "a turn that started is told by its own records");
+        } finally {
+            try (var paths = Files.walk(task)) {
+                for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
+            }
+        }
+    }
+
+    private static void writeState(Path task, String state, String message, String code) throws Exception {
+        Files.writeString(task.resolve("state.json"), new JSONObject().put("state", state).put("message", message).putOpt("messageCode", code).toString());
     }
 
     private static void check(boolean condition, String message) {

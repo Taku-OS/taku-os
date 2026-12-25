@@ -93,7 +93,8 @@ export function parseMainReply(raw: unknown, threadId: string, turnId?: string):
     || typeof provenance.contractHash !== 'string' || !/^[a-f0-9]{64}$/.test(provenance.contractHash)
     || !Array.isArray(provenance.sourceItemIds) || provenance.sourceItemIds.length > 4096
     || provenance.sourceItemIds.some(id => typeof id !== 'string' || !id) || new Set(provenance.sourceItemIds).size !== provenance.sourceItemIds.length
-    || !object(lifecycle) || Object.keys(lifecycle).some(key => !['phase', 'code'].includes(key))
+    || !object(lifecycle) || Object.keys(lifecycle).some(key => !['phase', 'code', 'detail'].includes(key))
+    || lifecycle.detail !== undefined && (typeof lifecycle.detail !== 'string' || lifecycle.detail.length > 300)
     || !['streaming', 'sealed', 'completed', 'failed', 'interrupted'].includes(String(lifecycle.phase))
     || lifecycle.code !== undefined && (typeof lifecycle.code !== 'string' || !/^[A-Z][A-Z0-9_]*$/.test(lifecycle.code))) return null;
   const refs = provenance.memoryCitations;

@@ -21,7 +21,7 @@ internal object ComposerDelivery {
         val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
         if (!loaded.optBoolean("freshEmpty") || native.optString("activeTurnId").isNotEmpty() || TaskPointers.shown(prefs, target).isNotEmpty())
             throw IOException("DRAFT_TARGET_OCCUPIED")
-        return ComposerState.move(prefs, input.getString("revision"), target)
+        return ComposerState.move(prefs, input.getString("revision"), target, input.getString("threadId"))
     }
 
     /**
@@ -116,7 +116,7 @@ internal object ComposerDelivery {
                 }
                 throw failure
             }
-            if (!created) return runtime.panels.composerReceipt(request)
+            if (!created) return receipt(runtime, request)
             if (userWords) SongAttachment.remember(context, thread, id, request.getJSONObject("options").optJSONArray("attachments"))
             val services = runtime.services
             val receipt = when (request.getString("action")) {
@@ -134,7 +134,7 @@ internal object ComposerDelivery {
             throw IOException("REQUEST_UNAVAILABLE")
         }
         if (request.getString("threadId") != thread) throw IOException("REQUEST_ID_REUSED")
-        val receipt = runtime.panels.composerReceipt(request)
+        val receipt = receipt(runtime, request)
         if (method == AgentGatewayProtocol.COMPOSER_SETTLE) finish(context, prefs, request, receipt)
         if (method == AgentGatewayProtocol.COMPOSER_RELEASE) {
             if (receipt.optString("state") in setOf("queued", "accepted", "notSent")) finish(context, prefs, request, receipt)
@@ -143,6 +143,28 @@ internal object ComposerDelivery {
         }
         return receipt
     }
+
+    /**
+     * The request's durable receipt, with `taskFailure` once its task failed before any turn started. The
+     * conversation stops showing that failure when its card is closed ([dismissTask]), but the request may
+     * settle later, even in another process of the app; the task's own record still tells how it ended.
+     */
+    private fun receipt(runtime: MatterRuntime, request: JSONObject): JSONObject {
+        val receipt = runtime.panels.composerReceipt(request)
+        val taskId = receipt.optString("taskId")
+        if (taskId.isNotEmpty() && receipt.optString("state") in setOf("queued", "accepted"))
+            failureBeforeTurn(File(TaskRuntime.TASKS, taskId))?.let { receipt.put("taskFailure", it) }
+        return receipt
+    }
+
+    /** Only a coded failure is Taku's own message; any other text stays in the task's record. */
+    private fun failureBeforeTurn(task: File): JSONObject? = try {
+        val state = SourceAdapters.readObject(File(task, "state.json"))
+        val turn = File(task, "runtime-info.json")
+        val started = turn.isFile && SourceAdapters.readObject(turn).optBoolean("turnStarted")
+        if (state.optString("state") != "failed" || started || !state.has("messageCode")) null
+        else JSONObject().put("messageCode", state.getString("messageCode")).put("message", state.getString("message"))
+    } catch (_: Exception) { null }
 
     private fun finish(context: Context, prefs: android.content.SharedPreferences, request: JSONObject, receipt: JSONObject) {
         val state = receipt.optString("state")

@@ -8,6 +8,8 @@ import org.json.JSONObject;
 public final class ComposerStateTest {
     private static final String THREAD = "00000000-0000-4000-8000-000000000001";
     private static final String TARGET = "00000000-0000-4000-8000-000000000002";
+    /** The New task page's reserved draft slot, as the chat names it (agent-app/src/model/singleChat.ts). */
+    private static final String NEW_TASK = "6e657774-6173-4b00-8000-000000000001";
     private static final ComposerState STORE = ComposerState.INSTANCE;
 
     public static void main(String[] args) throws Exception {
@@ -15,10 +17,12 @@ public final class ComposerStateTest {
         sharedRevision();
         importRecovery();
         moveAndDiskFailure();
+        newTaskMovesApartFromHome();
         settlementPreservesLaterEdits();
         screenshotPreferenceIsFrozen();
         invocationCaptureIsReservedOnlyForSendableRequests();
         handoffPreservesDisplacedDraft();
+        handoffWaitsForPendingSubmission();
         failedMenuToFreshDraft();
         legacyHomeAndPendingDelivery();
         pluginProtocol();
@@ -71,6 +75,11 @@ public final class ComposerStateTest {
                 .put("threadId", THREAD).put("revision", "").put("targetThreadId", TARGET).toString()));
         rejects("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("composer/move", new JSONObject()
                 .put("threadId", "").put("revision", "").put("targetThreadId", "").toString()));
+        for (String source : new String[]{"", NEW_TASK})
+            check(AgentGatewayProtocol.request("composer/move", new JSONObject().put("threadId", source).put("revision", "")
+                    .put("targetThreadId", TARGET).toString()).getString("threadId").equals(source), "a draft without a thread can be moved");
+        rejects("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("composer/move", new JSONObject()
+                .put("threadId", "").put("revision", "").put("targetThreadId", NEW_TASK).toString()));
     }
 
     private static void sharedRevision() throws Exception {
@@ -139,6 +148,58 @@ public final class ComposerStateTest {
         JSONObject source = ComposerState.read(prefs, "");
         check(source.getString("text").isEmpty() && !source.getString("revision").equals(sourceRevision), "move clears and revises the new slot");
         check(moved.getJSONArray("recovery").length() == 1 && source.getJSONArray("recovery").length() == 0, "move transfers saved drafts");
+    }
+
+    /** New task and Home (the "" slot) each hold a whole draft; moving one leaves every key of the other as it was. */
+    private static void newTaskMovesApartFromHome() throws Exception {
+        String file = "00000000-0000-4000-8000-0000000000a1", homeFile = "00000000-0000-4000-8000-0000000000a2";
+        String other = "00000000-0000-4000-8000-0000000000a3";
+        for (boolean fromNewTask : new boolean[]{true, false}) {
+            MemoryPreferences prefs = new MemoryPreferences();
+            String task = fill(prefs, NEW_TASK, "For the task", file, "a.task", "low");
+            String home = fill(prefs, "", "Written in Home", homeFile, "a.home", "high");
+            String source = fromNewTask ? NEW_TASK : "", kept = fromNewTask ? "" : NEW_TASK;
+            var before = slot(prefs, kept);
+            check(before.size() == 7, "the kept draft fills every key a move carries");
+            conflict(fromNewTask ? task : home, () -> STORE.move(prefs, fromNewTask ? home : task, TARGET, source));
+            prefs.failNextCommit = true;
+            rejects("DRAFT_SAVE_FAILED", () -> STORE.move(prefs, fromNewTask ? task : home, TARGET, source));
+            check(ComposerState.read(prefs, source).getJSONArray("attachments").length() == 1, "a failed move keeps the source whole");
+            JSONObject moved = fromNewTask ? STORE.move(prefs, task, TARGET, NEW_TASK) : STORE.move(prefs, home, TARGET);
+            check(moved.getString("text").equals(fromNewTask ? "For the task" : "Written in Home")
+                    && moved.getJSONArray("attachments").getJSONObject(0).getString("id").equals(fromNewTask ? file : homeFile)
+                    && moved.getJSONArray("plugins").getJSONObject(0).getString("id").equals(fromNewTask ? "a.task" : "a.home")
+                    && moved.getJSONObject("quote").getString("id").equals(fromNewTask ? "a.task" : "a.home")
+                    && moved.getJSONArray("recovery").length() == 1, "the whole draft moves");
+            check(fromNewTask ? "low".equals(prefs.getString("composer." + TARGET + ".effort", null))
+                    : "high".equals(prefs.getString("composer." + TARGET + ".effort", null)), "its options move too");
+            check(slot(prefs, kept).equals(before), "the other draft keeps every key, its revision and saved drafts included");
+            JSONObject left = ComposerState.read(prefs, source);
+            check(left.getString("text").isEmpty() && left.getJSONArray("attachments").length() == 0 && left.getJSONArray("plugins").length() == 0
+                    && left.isNull("quote") && left.getJSONArray("recovery").length() == 0, "the moved draft leaves its slot empty");
+            rejects("DRAFT_TARGET_OCCUPIED", () -> STORE.move(prefs, left.getString("revision"), TARGET, source));
+            rejects("INVALID_ARGUMENT", () -> STORE.move(prefs, moved.getString("revision"), other, TARGET));
+            rejects("INVALID_ARGUMENT", () -> STORE.move(prefs, left.getString("revision"), kept, source));
+        }
+    }
+
+    private static String fill(MemoryPreferences prefs, String slot, String text, String file, String plugin, String effort) throws Exception {
+        STORE.importLegacy(prefs, slot, "occupies the editor");
+        STORE.importLegacy(prefs, slot, "saved in " + plugin);
+        String revision = ComposerState.write(prefs, slot, ComposerState.read(prefs, slot).getString("revision"), text).getString("revision");
+        revision = ComposerState.addAttachment(prefs, slot, revision, new JSONObject().put("path", "/fixture/" + file)
+                .put("name", "photo.jpg").put("mime", "image/jpeg").put("size", 9)).getString("revision");
+        revision = ComposerState.addPlugin(prefs, slot, revision, plugin(plugin, plugin)).getString("revision");
+        prefs.edit().putString("composer." + slot + ".effort", effort).apply();
+        return ComposerState.setQuote(prefs, slot, revision, new JSONObject().put("id", plugin).put("kind", "reply").put("text", "Quoted")).getString("revision");
+    }
+
+    private static java.util.Map<String, Object> slot(MemoryPreferences prefs, String slot) {
+        var values = new java.util.TreeMap<String, Object>();
+        for (var entry : prefs.getAll().entrySet())
+            if (entry.getKey().equals("draft-" + slot) || entry.getKey().startsWith("composer." + slot + ".") && !entry.getKey().contains("expoDraftImported"))
+                values.put(entry.getKey(), entry.getValue());
+        return values;
     }
 
     private static void settlementPreservesLaterEdits() throws Exception {
@@ -268,6 +329,55 @@ public final class ComposerStateTest {
         String empty = ComposerState.write(restarted, THREAD, changed.getString("revision"), "").getString("revision");
         check(ComposerState.restore(restarted, THREAD, empty, recovery).getString("text").equals("original"),
                 "the displaced draft restores after process restart");
+    }
+
+    private static void handoffWaitsForPendingSubmission() throws Exception {
+        MemoryPreferences prefs = new MemoryPreferences();
+        String first = "00000000-0000-4000-8000-000000000031", next = "00000000-0000-4000-8000-000000000032";
+        String revision = ComposerState.handoff(prefs, THREAD, first, "from Home").getString("revision");
+        JSONObject input = new JSONObject().put("threadId", THREAD).put("requestId", "00000000-0000-4000-8000-000000000033")
+                .put("revision", revision).put("attachmentIds", new JSONArray()).put("action", "sendMessage");
+        JSONObject request = STORE.reserveSubmission(prefs, input, (thread, options) -> kotlin.Unit.INSTANCE).getFirst();
+        rejects("PENDING_DIFFERENT", () -> ComposerState.handoff(prefs, THREAD, next, "typed in the chat"));
+        JSONObject kept = ComposerState.read(prefs, THREAD);
+        check(kept.getString("text").equals("from Home") && kept.getString("revision").equals(revision)
+                && kept.getJSONArray("recovery").length() == 0 && kept.getJSONArray("pendingReceipts").length() == 1,
+                "a refused handoff leaves the submitted draft and its request alone");
+        check(ComposerState.handoff(prefs, THREAD, first, "from Home").getString("revision").equals(revision),
+                "a handoff applied before the submission still replays");
+        check(ComposerState.handoff(prefs, TARGET, "00000000-0000-4000-8000-000000000034", "elsewhere").getString("text").equals("elsewhere"),
+                "a pending request holds only its own conversation");
+        STORE.finishSubmission(prefs, request, true);
+        JSONObject handed = ComposerState.handoff(prefs, THREAD, next, "typed in the chat");
+        check(handed.getString("text").equals("typed in the chat") && handed.getJSONArray("recovery").length() == 0,
+                "the refused handoff applies under the same ID once the request is settled");
+
+        // Both surfaces reach the draft at once: whichever comes second finds the other's change, never overwrites it.
+        for (int round = 0; round < 200; round++) {
+            MemoryPreferences shared = new MemoryPreferences();
+            JSONObject racing = new JSONObject(input.toString())
+                    .put("revision", ComposerState.write(shared, THREAD, "", "from Home").getString("revision"));
+            java.util.concurrent.CyclicBarrier start = new java.util.concurrent.CyclicBarrier(2);
+            java.util.concurrent.CompletableFuture<Boolean> submitted = java.util.concurrent.CompletableFuture.supplyAsync(() -> attempt(start,
+                    () -> STORE.reserveSubmission(shared, racing, (thread, options) -> kotlin.Unit.INSTANCE)));
+            boolean replaced = attempt(start, () -> ComposerState.handoff(shared, THREAD, next, "typed in the chat"));
+            check(submitted.get() != replaced, "exactly one of a submission and a handoff takes the draft");
+            JSONObject after = ComposerState.read(shared, THREAD);
+            check(after.getString("text").equals(replaced ? "typed in the chat" : "from Home")
+                    && after.getJSONArray("pendingReceipts").length() == (replaced ? 0 : 1), "the draft is the winner's");
+        }
+    }
+
+    private static boolean attempt(java.util.concurrent.CyclicBarrier start, Checked change) {
+        try {
+            start.await();
+            change.run();
+            return true;
+        } catch (IOException refused) {
+            return false;
+        } catch (Exception unexpected) {
+            throw new AssertionError(unexpected);
+        }
     }
 
     private static void legacyHomeAndPendingDelivery() throws Exception {
