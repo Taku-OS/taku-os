@@ -70,3 +70,5 @@ d3b50caae41ce902465426c399dffd31e1f91d46:image/credential-setup/manifest.json:ge
 # SHA-256 digests verified against the corresponding credential setup sources in 63bf2b5b3.
 63bf2b5b3ff0842ac2b804ad57788f93ff2e6345:image/credential-setup/manifest.json:generic-api-key:61
 63bf2b5b3ff0842ac2b804ad57788f93ff2e6345:image/credential-setup/manifest.json:generic-api-key:62
+# SHA-256 verified against TakuPasswordUi.java in b3177b6e6.
+b3177b6e6a08bbd101a213f573f68d208e7944e3:image/credential-setup/manifest.json:generic-api-key:62
