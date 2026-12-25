@@ -31,20 +31,53 @@ def require(ok, reason):
         raise SystemExit(reason)
 
 
-def output(*argv):
-    process = subprocess.run(argv, capture_output=True, text=True, timeout=20)
+def mac_usb_port(model):
+    """Identify the local adb already holding this phone's USB interface."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        tree = subprocess.run(["/usr/sbin/ioreg", "-r", "-n", model, "-l", "-w", "0"],
+                              capture_output=True, text=True, errors="replace", timeout=5, check=True).stdout
+        owners = re.findall(r'"IOUserClientCreator" = "pid (\d+), adb"', tree)
+        if len(owners) != 1 or "ADB Interface@" not in tree:
+            return None
+        listeners = subprocess.run(["/usr/sbin/lsof", "-nP", "-a", "-p", owners[0],
+                                    "-iTCP", "-sTCP:LISTEN", "-Fpcn"], capture_output=True,
+                                   text=True, timeout=5, check=True).stdout
+        ports = re.findall(r"^n127\.0\.0\.1:(\d+)$", listeners, re.M)
+        if "cadb" in listeners.splitlines() and len(ports) == 1:
+            return int(ports[0])
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def output(stage, *argv):
+    try:
+        process = subprocess.run(argv, capture_output=True, text=True, timeout=20)
+    except subprocess.TimeoutExpired:
+        raise SystemExit(f"{stage}超时。请检查 USB 连接。") from None
     if process.returncode:
-        if "unauthorized" in process.stderr.lower():
-            raise SystemExit("请在测试手机上确认这台 Mac 的 USB 调试授权。")
-        if "Operation not permitted" in process.stderr:
-            raise SystemExit("当前进程无权连接 ADB。")
-        raise SystemExit("ADB 未能完成操作。请检查只有一台已授权的 USB 测试手机。")
+        error = process.stderr.lower()
+        for marker, reason in (
+            ("unauthorized", "请在测试手机上确认这台 Mac 的 USB 调试授权。"),
+            ("operation not permitted", "当前进程无权连接 ADB。"),
+            ("offline", "设备处于 offline 状态，请解锁后重新插拔 USB 线。"),
+            ("more than one", "存在多个 USB 目标，请只保留测试手机。"),
+            ("no devices", "此 ADB 服务未发现 USB 手机，请检查 USB 调试和数据线。"),
+            ("not found", "此 ADB 服务找不到目标手机，请检查连接。"),
+            ("cannot connect", "无法连接目标 ADB 服务。"),
+            ("permission denied", "ADB 拒绝了此操作。"),
+        ):
+            if marker in error:
+                raise SystemExit(f"{stage}失败，{reason}")
+        raise SystemExit(f"{stage}失败，ADB 退出码 {process.returncode}。")
     return process.stdout.strip()
 
 
 def verify_unlocked(adb):
-    require(output(*adb, "shell", "am", "get-current-user") == "0", "请切换到手机主用户。")
-    policy = output(*adb, "shell", "dumpsys", "window", "policy")
+    require(output("读取当前用户", *adb, "shell", "am", "get-current-user") == "0", "请切换到手机主用户。")
+    policy = output("读取锁屏状态", *adb, "shell", "dumpsys", "window", "policy")
     state = re.search(r"KeyguardServiceDelegate.*?^\s*showing=(true|false)\s*$", policy, re.M | re.S)
     if not state:
         state = re.search(r"\bmKeyguardShowing=(true|false)\b", policy)
@@ -71,12 +104,21 @@ def run_checks(adb, args, note):
 
 
 def exercise(args, note):
+    # Confine the selection to this runner and its subprocesses, including the
+    # installer, device checks and rollback. Never restart a shared adb server.
+    port = args.adb_port or mac_usb_port(args.model)
+    if port is not None:
+        os.environ["ADB_SERVER_SOCKET"] = f"tcp:127.0.0.1:{port}"
+        note(f"使用本机 ADB 端口 {port}")
+    else:
+        note("未识别到 USB 所属进程，使用当前终端的 ADB 配置。")
     adb_path, tools = L3["android_tools"]()
-    serial = output(adb_path, "-d", "get-serialno")
+    serial = output("查找 USB 手机", adb_path, "-d", "get-serialno")
     require(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", serial) and serial != "unknown", "USB 设备不唯一或未授权。")
     adb = (adb_path, "-s", serial)
-    require(output(*adb, "shell", "getprop", "ro.product.model") == args.model, "手机型号不匹配，已停止。")
+    require(output("核对设备型号", *adb, "shell", "getprop", "ro.product.model") == args.model, "手机型号不匹配，已停止。")
     verify_unlocked(adb)
+    note("手机型号和解锁状态已确认，正在核对 Assistant 安装包。")
     require(APK.is_file(), "请先构建本地 Assistant APK。")
     candidate = L3["inspect"](APK, PACKAGE, tools)
     with tempfile.TemporaryDirectory(prefix="taku-activity-") as tmp:
@@ -121,9 +163,12 @@ def exercise(args, note):
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--model", default="Pixel 9", help="expected ro.product.model")
+    cli.add_argument("--adb-port", type=int, help="local adb server port (default: detect the USB owner on macOS)")
     cli.add_argument("--temporary-update", action="store_true", help="back up, install an equal-version build and restore")
     cli.add_argument("--check-recorder", action="store_true", help="only for a build including the native Recorder")
     args = cli.parse_args()
+    if args.adb_port is not None and not 1 <= args.adb_port <= 65535:
+        cli.error("--adb-port must be between 1 and 65535")
     OUT.mkdir(parents=True, exist_ok=True)
     with (ROOT / "out/l3-apk.lock").open("a") as lock:
         try:
