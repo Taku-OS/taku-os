@@ -146,7 +146,32 @@ public final class RecorderStoreTest {
         return args.put("confirmation", new JSONObject().put("key", key)
                 .put("threadId", "rec-thread").put("turnId", "rec-turn").put("voucher", voucher));
     }
-    private static JSONObject call(Context context,String method,JSONObject input) throws Exception { return RecorderStore.call(context,method,input,2000); }
+    private static JSONObject request(Context context,String method,JSONObject input) throws Exception { return RecorderStore.call(context,method,input,2000); }
+    private static JSONObject call(Context context,String method,JSONObject input) throws Exception {
+        JSONObject result=request(context,method,input);
+        return result.optBoolean("pending") ? awaitResult(context,method,result) : result;
+    }
+    // A busy host can exceed the provider's short synchronous wait even for a successful
+    // start or stop. Observe that session without sending a second mutation.
+    private static JSONObject awaitResult(Context context,String method,JSONObject ticket) throws Exception {
+        String id=ticket.getString("sessionId");
+        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+        do {
+            JSONObject state=request(context,"status",new JSONObject());
+            JSONObject active=state.optJSONObject("activeSession"), save=state.optJSONObject("pendingSave");
+            if ("start".equals(method) && state.getBoolean("recording") && active!=null && id.equals(active.getString("sessionId")))
+                return active.put("recording",true);
+            // lastResult may still contain the previous failure of a retry in progress.
+            if (active==null && (save==null || "PENDING_SAVE".equals(save.getString("phase")))) {
+                JSONObject result=state.getJSONObject("lastResult");
+                if (!id.equals(result.getString("sessionId"))) throw new AssertionError("Result belongs to another recording");
+                if (result.has("error")) throw new IOException(result.getString("error"));
+                return result;
+            }
+            Thread.sleep(10);
+        } while (System.nanoTime()<deadline);
+        throw new AssertionError("Timed out waiting for recorder "+method+" for "+id);
+    }
     private static JSONObject call(Context context,String method) throws Exception { return call(context,method,new JSONObject()); }
     private static JSONObject waitFor(Context context, String state) throws Exception {
         long deadline=System.nanoTime()+4_000_000_000L;
@@ -232,11 +257,11 @@ public final class RecorderStoreTest {
     }
     private static void concurrentOperations(Context context, Resolver resolver) throws Exception {
         VoiceRecorderService.ready=new CountDownLatch(1);
-        JSONObject starting=call(context,"start",startArgs("Delayed service",300));
+        JSONObject starting=request(context,"start",startArgs("Delayed service",300));
         check(starting.getBoolean("pending"),"Slow service returns a job without blocking Binder");
         String sessionId=starting.getString("sessionId");
         check(call(context,"status").getJSONObject("activeSession").getString("phase").equals("STARTING"),"Startup observable");
-        check(call(context,"stop",new JSONObject().put("sessionId",sessionId)).getBoolean("pending"),"Cancellation accepted during startup");
+        check(request(context,"stop",new JSONObject().put("sessionId",sessionId)).getBoolean("pending"),"Cancellation accepted during startup");
         VoiceRecorderService.ready.countDown();
         stopped(context);
         check("RECORDING_CANCELLED".equals(call(context,"status").getJSONObject("lastResult").getString("error")),"No mic opened after cancellation");
@@ -247,13 +272,17 @@ public final class RecorderStoreTest {
         resolver.output=new CountDownLatch(1);
         resolver.copying=new CountDownLatch(1);
         JSONObject stop=new JSONObject().put("sessionId",next.getString("sessionId"));
-        check(call(context,"stop",stop).getBoolean("pending"),"Slow save returns pending");
+        JSONObject saving=request(context,"stop",stop);
+        check(saving.getBoolean("pending"),"Slow save returns pending");
         check(resolver.copying.await(1,TimeUnit.SECONDS),"Worker is copying");
         check(call(context,"status").getJSONObject("pendingSave").getString("phase").equals("SAVING"),"Save status is available");
         check(!VoiceRecorderService.visible&&!RecorderCapture.claimed,"Release microphone before publishing");
         int inserts=resolver.inserts;
-        check(call(context,"stop",stop).getBoolean("pending"),"Concurrent stop coalesces");
+        check(request(context,"stop",stop).getBoolean("pending"),"Concurrent stop coalesces");
         resolver.output.countDown();
+        JSONObject saved=awaitResult(context,"stop",saving);
+        check(saved.getBoolean("stopped") && saved.getJSONObject("recording").getLong("sizeBytes")==4
+                && next.getString("sessionId").equals(saved.getString("sessionId")),"Slow save returns the completed recording for this session");
         stopped(context);
         check(resolver.inserts==inserts,"No duplicate publish");
         resolver.output=null;
