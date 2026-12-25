@@ -33,6 +33,6 @@
     "res/values-pt-rBR/taku_face.xml": "56020415987e3c9f2206f597f9aae7c5ae981942fe5cf23635a17864ddea3d2a",
     "res/values-zh-rCN/taku_face.xml": "4d45ebdcb79dad2a6d21b84de5580fc000d182e11ed399364d0982c1ce5033e3",
     "res/values/taku_face.xml": "3b984a9d02ba9625a00d7df21a425c53856ab7475093f109dcafadf4217656a5",
-    "src/com/android/settings/biometrics/face/TakuFaceUi.java": "5416c6fb9dc7ee9059adb4a9cb5484b6a638e5e566c1439e91da0cbd066ffa6f"
+    "src/com/android/settings/biometrics/face/TakuFaceUi.java": "2735420b31313b96170f3d833fc16216a35346f70731a8f3e26d2b929eddf08b"
   }
 }

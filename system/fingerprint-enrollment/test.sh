@@ -100,8 +100,9 @@ public class Preference {
 JAVA
 "$JDK/bin/javac" --release 17 -proc:none -Xlint:-deprecation -classpath "$ANDROID_JAR" \
     -d "$work/classes" "$work/gen/com/android/settings/R.java" "$work"/stubs/*.java \
-    "$src"/TakuFingerprint{Progress,Art,Prompt,Ui}.java "$src"/TakuLayerColors.java \
+    "$src"/TakuFingerprint{Progress,Art,Prompt,Ui,Layout}.java "$src"/TakuLayerColors.java \
     ../face-enrollment/settings/src/com/android/settings/biometrics/face/TakuFaceUi.java \
     ../credential-setup/settings/src/com/android/settings/password/Taku{CredentialLayout,CredentialUi,ConfirmUi,PasswordUi,PatternSizes,PatternUi,PinDialog,PinPad}.java \
-    tests/TakuFingerprintProgressTest.java
+    tests/TakuFingerprintProgressTest.java tests/TakuFingerprintLayoutTest.java
 "$JDK/bin/java" -ea -cp "$work/classes" com.android.settings.biometrics.fingerprint.TakuFingerprintProgressTest
+"$JDK/bin/java" -ea -cp "$work/classes" com.android.settings.biometrics.fingerprint.TakuFingerprintLayoutTest

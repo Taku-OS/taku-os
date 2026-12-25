@@ -21,6 +21,7 @@ import android.widget.TextView;
 
 import com.android.settings.R;
 import com.android.settings.biometrics.fingerprint.TakuFingerprintGate;
+import com.android.settings.biometrics.fingerprint.TakuFingerprintLayout;
 import com.android.settings.biometrics.fingerprint.TakuFingerprintUi;
 import com.android.settings.biometrics.fingerprint.TakuLayerColors;
 
@@ -329,6 +330,11 @@ public final class TakuFaceUi extends FrameLayout {
         super.onDetachedFromWindow();
     }
 
+    @Override public WindowInsets onApplyWindowInsets(WindowInsets insets) {
+        mPage.requestLayout();
+        return insets;
+    }
+
     private int mViewport;
 
     @Override protected void onMeasure(int ws, int hs) {
@@ -373,16 +379,17 @@ public final class TakuFaceUi extends FrameLayout {
                 row.measure(line, free);
             }
             int safeTop = 0;
-            int safeBottom = 0;
+            int bottomInset = 0;
             WindowInsets insets = getRootWindowInsets();
             TakuFaceUi.this.getLocationOnScreen(mLocation);
             if (insets != null) {
                 android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars()
                         | WindowInsets.Type.displayCutout());
                 safeTop = Math.max(0, bars.top - mLocation[1]);
-                safeBottom = Math.max(0, bars.bottom + h + mLocation[1] - getRootView().getHeight());
+                bottomInset = bars.bottom;
             }
-            int bottomGap = Math.max(dp(46), safeBottom + dp(8));
+            int bottomGap = TakuFingerprintLayout.bottomGap(getResources().getDisplayMetrics().density,
+                    bottomInset, getRootView().getHeight(), mLocation[1] + h);
             mTop = Math.max(safeTop + dp(4), Math.min(h / 15, dp(60)));
             mTitleY = mTop + Math.min(dp(90), h / 10);
             int contentTop = mTitleY + mTitle.getMeasuredHeight() + dp(12)

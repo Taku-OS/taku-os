@@ -511,6 +511,11 @@ public final class TakuFingerprintUi extends FrameLayout {
     }
 
 
+    @Override public WindowInsets onApplyWindowInsets(WindowInsets insets) {
+        mPage.requestLayout();
+        return insets;
+    }
+
     private int mViewport;
 
     @Override protected void onMeasure(int ws, int hs) {
@@ -560,16 +565,17 @@ public final class TakuFingerprintUi extends FrameLayout {
 
         private int solve(int w, int h, int header) {
             int safeTop = 0;
-            int safeBottom = 0;
+            int bottomInset = 0;
             WindowInsets insets = getRootWindowInsets();
             TakuFingerprintUi.this.getLocationOnScreen(mLocation);
             if (insets != null) {
                 android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars()
                         | WindowInsets.Type.displayCutout());
                 safeTop = Math.max(0, bars.top - mLocation[1]);
-                safeBottom = Math.max(0, bars.bottom + h + mLocation[1] - getRootView().getHeight());
+                bottomInset = bars.bottom;
             }
-            int bottomGap = Math.max(dp(46), safeBottom + dp(8));
+            int bottomGap = TakuFingerprintLayout.bottomGap(getResources().getDisplayMetrics().density,
+                    bottomInset, getRootView().getHeight(), mLocation[1] + h);
             mTop = Math.max(safeTop + dp(4), Math.min(h / 15, dp(60)));
             mHeadingY = mTop + Math.min(dp(90), h / 10);
             mHeaderHeight = header;
