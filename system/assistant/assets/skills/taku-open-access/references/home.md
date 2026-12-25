@@ -122,8 +122,9 @@ busy call or a broker restart does not hide a card the user is working in; after
 is unknown again. While it is pending, Home re-checks every 3 s in the foreground (backing off to
 1 min while the account cannot be read), so the card appears once everything is confirmed. Once the user reaches the AI step (`connect_ai`), the card stays there through
 sign-in and verification, and after AI connects, until **Continue** (`onboarding/finish`), which
-moves to **You’re all set** (`all_set`). Every AI connection page also offers **Set up later**
-(`onboarding/dismiss`), including while connecting or offline. It writes `dismissed` and immediately
+moves to **You’re all set** (`all_set`). On the Jev and fal key forms, **Skip for now** advances
+to the next service or finishes the last step without saving a key. The AI introduction,
+ChatGPT sign-in and connected pages offer **Set up later** (`onboarding/dismiss`). It writes `dismissed` and immediately
 restores Home without requiring AI or showing a misleading connected/all-set screen. It does not
 clear the name, accounts or keys; an already submitted connection may still complete. Configure AI
 later from Settings (Taku Agent sidebar → gear), or explicitly reset onboarding to replay it. During `intro`, `name` and

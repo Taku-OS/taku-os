@@ -438,38 +438,41 @@ private fun ConnectAiStep(state: OnboardingRepository.State, actions: Onboarding
   // System back follows the card's chevron; on the first page it stays a no-op (OnboardingLayer).
   BackHandler(enabled = page != AiPage.INTRO) { back() }
 
-  Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-    AnimatedContent(
-      targetState = page,
-      transitionSpec = {
-        fadeIn(tween(220, delayMillis = 90)) togetherWith fadeOut(tween(90)) using SizeTransform(clip = false) { _, _ -> TakuMotion.morph() }
-      },
-      label = "onboardingAiPage",
-    ) { shown ->
-      Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        if (shown == AiPage.INTRO) {
-          AiIntro(state.userName) { open(AiPage.CHATGPT) }
-          return@Column
-        }
+  AnimatedContent(
+    targetState = page,
+    transitionSpec = {
+      fadeIn(tween(220, delayMillis = 90)) togetherWith fadeOut(tween(90)) using SizeTransform(clip = false) { _, _ -> TakuMotion.morph() }
+    },
+    label = "onboardingAiPage",
+  ) { shown ->
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+      if (shown == AiPage.INTRO) {
+        AiIntro(state.userName) { open(AiPage.CHATGPT) }
+      } else {
         BackChevron { back() }
         ServiceProgress(pages, shown, services)
         val service = shown.service
-        val next = pages.getOrNull(pages.indexOf(shown) + 1)
-        val nextLabel = next?.let { "Next: ${it.service.label}" } ?: "Continue"
-        val forwardEnabled = !actions.busy
-        if (connectionOf(services, service) == Connection.CONNECTED) {
-          ServiceTitle(service, connected = true)
-          Row(Modifier.fillMaxWidth()) {
-            IslandButton(nextLabel, IslandButtonStyle.Primary, enabled = forwardEnabled) { forward(shown) }
+        val connection = connectionOf(services, service)
+        when {
+          connection == Connection.CONNECTED -> {
+            ServiceTitle(service, connected = true)
+            val next = pages.getOrNull(pages.indexOf(shown) + 1)
+            val nextLabel = next?.let { "Next: ${it.service.label}" } ?: "Continue"
+            Row(Modifier.fillMaxWidth()) {
+              IslandButton(nextLabel, IslandButtonStyle.Primary, enabled = !actions.busy) { forward(shown) }
+            }
           }
-        } else when (service) {
-          OnboardingService.CHATGPT -> ChatGptPage(state, actions)
-          else -> KeyPage(service, connectionOf(services, service), actions) { forward(shown) }
+          service == OnboardingService.CHATGPT -> ChatGptPage(state, actions)
+          else -> {
+            // KeyPage already offers Skip for now, which advances just this service.
+            KeyPage(service, connection, actions) { forward(shown) }
+            return@Column
+          }
         }
       }
-    }
-    Row(Modifier.fillMaxWidth()) {
-      IslandButton("Set up later", IslandButtonStyle.Secondary, enabled = true) { actions.dismiss() }
+      Row(Modifier.fillMaxWidth()) {
+        IslandButton("Set up later", IslandButtonStyle.Secondary, enabled = true) { actions.dismiss() }
+      }
     }
   }
 }
