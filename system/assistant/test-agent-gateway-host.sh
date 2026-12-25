@@ -54,6 +54,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/src/org/agentos/assistant/TakuAccountStore.java \
  system/assistant/src/org/agentos/assistant/TakuAccountClient.java \
  system/assistant/src/org/agentos/assistant/TakuAuthManager.java \
+ system/assistant/broker/org/agentos/lab/SmsConfirmation.java \
  system/assistant/src/org/agentos/assistant/UiConfirmationVouchers.java \
  system/assistant/src/org/agentos/assistant/TakuAccountTokenServer.java \
  system/assistant/src/org/agentos/assistant/DiningPollSendState.java \

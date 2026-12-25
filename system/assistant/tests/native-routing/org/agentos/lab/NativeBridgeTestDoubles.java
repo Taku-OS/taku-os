@@ -23,6 +23,13 @@ final class PhoneNativeTools {
     static void actionTurnEnded(String thread,String turn) {}
     static void clearActionReceipts() {}
     static JSONObject rejected(JSONObject call,String reason) throws Exception {return failure(reason);}
+    static Dispatch bindForDispatch(JSONObject call,boolean approved,JSONObject spotifyHandoff,JSONObject smsConfirmation) {
+        if (NativeBridge.matchesTool(call.optString("tool"), "sms")) return () -> {
+            executions.incrementAndGet();
+            return text(SmsBridge.control(call.getJSONObject("arguments"), smsConfirmation).toString());
+        };
+        return bindForDispatch(call, approved, spotifyHandoff);
+    }
     static Dispatch bindForDispatch(JSONObject call,boolean approved,JSONObject spotifyHandoff) {
         return () -> {
             JSONObject result = execute(call);
@@ -165,10 +172,58 @@ final class ModelConnection {
 }
 final class TakuChatMemory { static String typed(JSONArray input) {return null;} static void request(String method,JSONObject params,boolean userWords,java.util.concurrent.CompletableFuture<JSONObject> result) {} static void taskTurn(JSONObject task,JSONObject params) {} static void event(JSONObject event) {} static void switched(boolean on) {} }
 final class MemoryBridge {
+    static volatile java.util.concurrent.CountDownLatch previewStarted, previewRelease;
     static JSONObject provider(String method, JSONObject params) { throw new AssertionError(method); }
+    static JSONObject lastSmsRequest;
     static String locationOutput;
     static Exception locationFailure;
     static String command(String... args) throws Exception {
+        if (args.length == 10 && args[5].equals("content://org.agentos.assistant.sms")) {
+            JSONObject input = new JSONObject(args[9]);
+            if (args[7].equals("resolve_recipient")) return new JSONObject().put("ok", true).put("result", new JSONObject()
+                    .put("contactName", "Alice").put("address", "+12025550123").put("addressSuffix", "0123").put("body", input.getString("body"))).toString();
+            lastSmsRequest = input;
+            if (args[7].equals("send") && !"real-ui-voucher".equals(input.getJSONObject("confirmation").optString("voucher")))
+                return new JSONObject().put("ok", false).put("code", "SMS_CONFIRMATION_REQUIRED").toString();
+            return new JSONObject().put("ok", true).put("result", new JSONObject().put("sent", args[7].equals("send"))).toString();
+        }
+        if (args.length == 10 && args[5].equals("content://org.agentos.assistant.photos") && args[7].equals("media/get")) {
+            return new JSONObject().put("ok", true).put("result", new JSONObject().put("mediaId", 42).put("mediaType", "image")
+                    .put("displayName", "Trip.jpg").put("album", "Camera").put("relativePath", "DCIM/Camera/")
+                    .put("sizeBytes", 12345).put("mimeType", "image/jpeg")).toString();
+        }
+        if (args.length == 10 && args[5].equals("content://org.agentos.assistant.files") && args[7].equals("get")) {
+            return new JSONObject().put("ok", true).put("result", new JSONObject().put("fileId", 42).put("revision", "file-version").put("displayName", "Invoice.pdf")
+                    .put("relativePath", "Download/Receipts/").put("mimeType", "application/pdf").put("sizeBytes", 12345)).toString();
+        }
+        if (args.length == 10 && args[5].equals("content://org.agentos.assistant.device-settings") && args[7].equals("status")) {
+            String section = new JSONObject(args[9]).getString("section");
+            JSONObject current = switch (section) {
+                case "display" -> new JSONObject().put("brightness", 123).put("brightnessMode", "auto").put("autoRotate", true).put("screenTimeoutMs", 60000);
+                case "volume" -> new JSONObject().put("alarm", new JSONObject().put("level", 5).put("min", 0).put("max", 10));
+                case "dnd" -> new JSONObject().put("mode", "off").put("zenMode", 0);
+                case "connectivity" -> new JSONObject().put("wifi", true).put("wifiState", "on").put("bluetooth", "on").put("airplaneMode", false);
+                default -> throw new AssertionError("Unexpected settings section " + section);
+            };
+            return new JSONObject().put("ok", true).put("result", new JSONObject().put(section, current)).toString();
+        }
+        if (args.length == 10 && args[5].equals("content://org.agentos.assistant.clock") && args[7].equals("alarms/get")) {
+            return new JSONObject().put("ok", true).put("result", new JSONObject().put("alarmId", 42).put("time", "07:30")
+                    .put("days", new JSONArray().put("mon")).put("label", "Wake up").put("enabled", true).put("vibrate", true)).toString();
+        }
+        if (args.length == 10 && args[5].equals("content://org.agentos.assistant.contacts") && args[7].equals("get")) {
+            if (NativeBridge.lockHeld()) throw new AssertionError("Contact preview held the broker lock");
+            if (previewStarted != null) {
+                previewStarted.countDown();
+                if (!previewRelease.await(3, java.util.concurrent.TimeUnit.SECONDS)) throw new AssertionError("Stalled preview");
+            }
+            return new JSONObject().put("ok", true).put("result", new JSONObject().put("contactId", 42).put("revision", "contact-version")
+                    .put("displayName", "Alice").put("phones", new JSONArray().put(new JSONObject().put("suffix", "0123")))).toString();
+        }
+        if (args.length == 10 && args[5].equals("content://org.agentos.assistant.calls") && args[7].equals("get")) {
+            return new JSONObject().put("ok", true).put("result", new JSONObject()
+                    .put("contactName", "Alice").put("numberSuffix", "0123").put("presentation", "allowed")).toString();
+        }
         if (args.length == 5 && args[4].equals("org.agentos.lab.PhoneLocationProbe")) {
             if (locationFailure != null) throw locationFailure;
             if (locationOutput != null) return locationOutput;

@@ -26,7 +26,7 @@ final class OffDevicePolicy {
     private static final Set<String> CONTAINED = Set.of("inspect_ui", "vault_list", "list_shortcuts", "device_info",
             "crop_card_image", "card_layout_guide", "screen_status", "inspect_uber_upcoming", "observe_background",
             "memory_search", "memory_get", "library_search", "notebook_recall", "notebook_read_video", "video_provider_status",
-            "notebook_lists", "notebook_query", "apps", "matter", "events", "audio", "identify_song", "calendar", "location",
+            "notebook_lists", "notebook_query", "apps", "matter", "events", "audio", "identify_song", "calendar", "calls", "contacts", "sms", "photos", "clock", "files", "device_settings", "location",
             "travel_plan", "surf", "run_shortcut", "payment_split", "media_playback", "slack", "mail",
             "app_usage", "content_assess", "content_wellbeing", "feed");
     /**
