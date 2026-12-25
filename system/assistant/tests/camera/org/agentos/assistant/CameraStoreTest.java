@@ -11,6 +11,9 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.reflect.Proxy;
 import java.util.Arrays;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import javax.imageio.ImageIO;
 import org.json.JSONObject;
 
@@ -28,6 +31,7 @@ public final class CameraStoreTest {
         byte[] bytes;
         int inserts, deletes;
         String fail = "";
+        final CountDownLatch writing = new CountDownLatch(1), resume = new CountDownLatch(1);
         String path;
         @Override public Uri insert(Uri uri, ContentValues values) {
             check(uri.toString().equals("content://media/external/images/media"), "Shared Photos MediaStore collection");
@@ -42,6 +46,12 @@ public final class CameraStoreTest {
         }
         @Override public OutputStream openOutputStream(Uri uri) {
             check(ContentUris.parseId(uri) == 42 && row[9].equals(1), "Only write the exact pending row");
+            if (fail.equals("slow")) {
+                writing.countDown();
+                try {
+                    if (!resume.await(5, TimeUnit.SECONDS)) throw new AssertionError("Slow save not released");
+                } catch (InterruptedException cancelled) { Thread.currentThread().interrupt(); }
+            }
             if (fail.equals("output")) return null;
             if (fail.equals("write")) return new OutputStream() { @Override public void write(int value) throws IOException { throw new IOException("disk full"); } };
             return new ByteArrayOutputStream() {
@@ -85,6 +95,80 @@ public final class CameraStoreTest {
             deletes++; row = null; return 1;
         }
     }
+    private static JSONObject approved(String key) {
+        JSONObject fields = new JSONObject().put("lens", "front").put("flashMode", "off").put("saveTo", "taku");
+        JSONObject params = new JSONObject().put("tool", "camera").put("arguments", new JSONObject(fields.toString()).put("action", "capture_photo"));
+        String voucher = UiConfirmationVouchers.issue(key, "thread", "turn", UiConfirmationVouchers.phoneApprovalDecision(params));
+        return fields.put("confirmation", new JSONObject().put("key", key).put("threadId", "thread").put("turnId", "turn").put("voucher", voucher));
+    }
+
+    private static JSONObject await(JSONObject ticket) throws Exception {
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+        while (System.nanoTime() < until) {
+            JSONObject result = CameraStore.call(null, 2000, "operation/status", ticket);
+            if (!result.optBoolean("pending")) return result;
+            Thread.sleep(5);
+        }
+        throw new AssertionError("Camera operation did not finish");
+    }
+
+    private static void captureJobs(byte[] jpeg) throws Exception {
+        for (boolean cancel : new boolean[]{false, true}) {
+            Resolver resolver = new Resolver(); resolver.fail = "slow";
+            JSONObject input = approved("save-" + cancel);
+            JSONObject pending = CameraStore.submit(2000, input, (lens, flash, destination) ->
+                    CameraStore.publish(resolver, jpeg, CameraLogic.relativePath(destination), 123456L));
+            check(pending.getBoolean("pending") && pending.length() == 2, "Only an operation ID is exposed while pending");
+            JSONObject ticket = new JSONObject().put("operationId", pending.getString("operationId"));
+            try {
+                check(resolver.writing.await(2, TimeUnit.SECONDS), "Worker reached the slow output stream");
+                check(CameraStore.call(null, 2000, "operation/status", ticket).similar(pending), "Status is available during slow publication");
+                for (String method : new String[]{"operation/status", "operation/cancel"}) {
+                    try { CameraStore.call(null, 1000, method, ticket); throw new AssertionError("Different caller"); }
+                    catch (IllegalArgumentException expected) { check("OPERATION_NOT_FOUND".equals(expected.getMessage()), "Owner only: " + method); }
+                }
+                try { CameraStore.submit(2000, input, (l, f, d) -> null); throw new AssertionError("Approval replay"); }
+                catch (IllegalArgumentException expected) { check("CAMERA_CONFIRMATION_REQUIRED".equals(expected.getMessage()), "No duplicate capture"); }
+                fails("CAMERA_BUSY", () -> CameraStore.submit(1000, approved("busy-" + cancel), (l, f, d) -> null));
+                if (cancel) CameraStore.call(null, 2000, "operation/cancel", ticket);
+            } finally { resolver.resume.countDown(); }
+            if (cancel) {
+                for (int i = 0; i < 2; i++) {
+                    try { await(ticket); throw new AssertionError("Expected cancellation"); }
+                    catch (IllegalStateException expected) { check("OPERATION_CANCELLED".equals(expected.getMessage()), "Stable cancellation result"); }
+                }
+                check(resolver.inserts == 1 && resolver.deletes == 1 && resolver.row == null, "Cancellation rolls back our pending image");
+            } else {
+                JSONObject saved = await(ticket);
+                check(saved.getLong("mediaId") == 42 && saved.similar(await(ticket)), "Idempotent terminal result");
+                check(CameraStore.call(null, 2000, "operation/cancel", ticket).similar(saved)
+                        && resolver.inserts == 1 && resolver.deletes == 0, "Late cancellation preserves one committed image");
+            }
+        }
+        Resolver late = new Resolver();
+        fails("CAMERA_SAVE_TIMEOUT", () -> CameraStore.publish(late, jpeg, "DCIM/Camera", 1L, System.nanoTime() - 1));
+        check(late.inserts == 0, "Expired publication cannot create a pending row");
+    }
+
+    private static void serviceDestroyed() throws Exception {
+        CompletableFuture<CameraCaptureService.Session> running = new CompletableFuture<>();
+        JSONObject ticket = CameraStore.submit(2000, approved("service"), (l, f, d) -> {
+            var session = new CameraCaptureService.Session();
+            session.ready.complete(null); // Startup has succeeded, the worker is now waiting on Camera2.
+            running.complete(session);
+            try {
+                new CountDownLatch(1).await(5, TimeUnit.SECONDS);
+                throw new AssertionError("Destroy failed to interrupt active capture");
+            } finally { session.release(); }
+        });
+        running.get(2, TimeUnit.SECONDS).destroyed();
+        fails("CAMERA_SERVICE_UNAVAILABLE", () -> await(ticket));
+        var completed = new CameraCaptureService.Session();
+        completed.release();
+        completed.destroyed();
+        check(!Thread.currentThread().isInterrupted(), "Late service destruction cannot interrupt the next job");
+    }
+
     public static void main(String[] ignored) throws Exception {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         ImageIO.write(new BufferedImage(12, 8, BufferedImage.TYPE_INT_RGB), "jpeg", output);
@@ -118,7 +202,7 @@ public final class CameraStoreTest {
         JSONObject valid = new JSONObject().put("lens", "front").put("flashMode", "off").put("saveTo", "taku")
                 .put("confirmation", new JSONObject().put("key", "cam-card").put("threadId", "cam-thread").put("turnId", "cam-turn").put("voucher", voucher));
         for (Work bad : new Work[]{
-                () -> CameraStore.call(null, "capture_photo", new JSONObject().put("lens", "front").put("flashMode", "off").put("saveTo", "taku")),
+                () -> CameraStore.call(null, 2000, "capture_photo", new JSONObject().put("lens", "front").put("flashMode", "off").put("saveTo", "taku")),
                 () -> CameraStore.consumeConfirmation(new JSONObject(), "front", "off", "taku"),
                 () -> CameraStore.consumeConfirmation(valid, "back", "off", "taku"),
                 () -> CameraStore.consumeConfirmation(valid, "front", "on", "taku"),
@@ -130,6 +214,8 @@ public final class CameraStoreTest {
         CameraStore.consumeConfirmation(valid, "front", "off", "taku");
         try { CameraStore.consumeConfirmation(valid, "front", "off", "taku"); throw new AssertionError("Expected replay denial"); }
         catch (IllegalArgumentException expected) { check("CAMERA_CONFIRMATION_REQUIRED".equals(expected.getMessage()), "Voucher single-use"); }
+        captureJobs(jpeg);
+        serviceDestroyed();
         System.out.println("CameraStoreTest: " + checks + " checks passed");
     }
 }

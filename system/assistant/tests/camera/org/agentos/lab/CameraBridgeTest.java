@@ -50,6 +50,13 @@ public final class CameraBridgeTest {
         CameraBridge.control(captureFrozen, confirm);
         check(MemoryBridge.command[7].equals("capture_photo") && new JSONObject(MemoryBridge.command[9]).getString("lens").equals("back")
                 && new JSONObject(MemoryBridge.command[9]).getJSONObject("confirmation").getString("voucher").equals("ui-voucher"), "Execute frozen capture with UI confirmation");
+        response(new JSONObject().put("pending", true).put("operationId", "capture-1"));
+        int previous = MemoryBridge.submitted;
+        check(CameraBridge.control(captureFrozen, confirm).getLong("mediaId") == 42, "Poll until the verified capture is ready");
+        check(MemoryBridge.submitted == previous + 1 && MemoryBridge.command[7].equals("operation/status")
+                && new JSONObject(MemoryBridge.command[9]).similar(new JSONObject().put("operationId", "capture-1")),
+                "Submit once and poll by operation ID without resending confirmation");
+        response(status(cameras));
         approval = CameraBridge.prepareApproval(input);
         check(approval.details().toString().contains("Lens: front") && approval.details().toString().contains("Flash mode: off")
                 && approval.details().toString().contains("Pictures/Taku"), "Exact alternate capture");
@@ -95,7 +102,14 @@ public final class CameraBridgeTest {
 }
 final class MemoryBridge {
     static String[] command; static JSONObject result;
-    static String command(String... args) { command = args; return "reply"; }
+    static int submitted;
+    static String command(String... args) {
+        command = args;
+        if (args[7].equals("capture_photo")) submitted++;
+        if (args[7].equals("operation/status"))
+            result = new JSONObject().put("ok", true).put("result", new JSONObject().put("mediaId", 42));
+        return "reply";
+    }
     static JSONObject contentResult(String output) { return result; }
 }
 final class PhoneAppCatalog { static int currentUser() { return 10; } }

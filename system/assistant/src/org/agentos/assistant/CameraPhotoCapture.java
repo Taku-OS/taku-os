@@ -177,6 +177,7 @@ final class CameraPhotoCapture implements AutoCloseable {
         warmed.completeExceptionally(failure); jpeg.completeExceptionally(failure);
     }
     private static long remaining(long deadline) throws TimeoutException {
+        if (Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException("OPERATION_CANCELLED");
         long remaining = deadline - SystemClock.elapsedRealtime();
         if (remaining <= 0) throw new TimeoutException("CAMERA_CAPTURE_TIMEOUT");
         return remaining;

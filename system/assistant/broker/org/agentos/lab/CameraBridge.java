@@ -103,12 +103,8 @@ final class CameraBridge {
         return callProvider(action, args);
     }
     private static JSONObject callProvider(String method, JSONObject args) throws Exception {
-        String output = MemoryBridge.command("/system/bin/content", "call", "--user", Integer.toString(PhoneAppCatalog.currentUser()),
-                "--uri", "content://org.agentos.assistant.camera", "--method", method, "--arg", args.toString());
-        JSONObject envelope = MemoryBridge.contentResult(output);
-        if (envelope == null) throw new IOException("CAMERA_SOURCE_UNAVAILABLE");
-        if (!envelope.optBoolean("ok")) throw new IOException(envelope.optString("code", "CAMERA_PROVIDER_ERROR"));
-        return envelope.getJSONObject("result");
+        return NativeProviderCall.call("content://org.agentos.assistant.camera", method, args,
+                "CAMERA_SOURCE_UNAVAILABLE", "CAMERA_PROVIDER_ERROR");
     }
     static JSONObject definition() throws Exception {
         JSONObject fields = new JSONObject().put("action", enumeration("status", "torch", "capture_photo"))

@@ -10,7 +10,7 @@ android_app {
 android_app {
     name: "TakuWeather",
     manifest: "weather/AndroidManifest.xml",
-    srcs: ["weather/src/**/*.java", "shared/**/*.java"],
+    srcs: ["weather/src/**/*.java", "shared/**/*.java", ":taku-native-provider-jobs-source"],
     resource_dirs: ["shared-res", "weather/res"],
     certificate: "platform",
     sdk_version: "system_current",

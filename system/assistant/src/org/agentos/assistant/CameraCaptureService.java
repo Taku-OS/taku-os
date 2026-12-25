@@ -8,21 +8,42 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.os.IBinder;
+import java.io.IOException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 /** The sensor is opened only after this brief, visible camera foreground host is ready. */
 public final class CameraCaptureService extends Service {
-    private static CompletableFuture<CameraCaptureService> ready;
+    private static Session active;
     private static long generation;
-    private CompletableFuture<CameraCaptureService> startup;
+    private Session startup;
+
+    // Keep service loss tied to this capture only. An already-completed startup future cannot
+    // wake a later Camera2 wait, so interrupt its worker as well.
+    static final class Session {
+        final CompletableFuture<CameraCaptureService> ready = new CompletableFuture<>();
+        private Thread owner = Thread.currentThread();
+        private boolean destroyed;
+
+        synchronized void destroyed() {
+            if (owner == null) return;
+            destroyed = true;
+            ready.completeExceptionally(new IOException("CAMERA_SERVICE_UNAVAILABLE"));
+            owner.interrupt();
+        }
+
+        synchronized void release() throws IOException {
+            owner = null;
+            if (destroyed) throw new IOException("CAMERA_SERVICE_UNAVAILABLE");
+        }
+    }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         synchronized (CameraCaptureService.class) {
             // A late start from an expired capture must not satisfy a newer acquire.
-            if (ready == null) { stopSelf(); return START_NOT_STICKY; }
+            if (active == null) { stopSelf(); return START_NOT_STICKY; }
             if (intent == null || intent.getLongExtra("generation", -1) != generation) return START_NOT_STICKY;
-            startup = ready;
+            startup = active;
             try {
                 NotificationManager manager = getSystemService(NotificationManager.class);
                 manager.createNotificationChannel(new NotificationChannel("camera-capture", "Camera capture", NotificationManager.IMPORTANCE_LOW));
@@ -31,9 +52,9 @@ public final class CameraCaptureService extends Service {
                         .setContentTitle("Taku is taking a photo").setContentText("The camera is active.")
                         .setOngoing(true).setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE).build();
                 startForeground(110, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA);
-                startup.complete(this);
+                startup.ready.complete(this);
             } catch (Exception failure) {
-                startup.completeExceptionally(failure);
+                startup.ready.completeExceptionally(failure);
                 stopSelf();
             }
         }
@@ -41,32 +62,34 @@ public final class CameraCaptureService extends Service {
     }
     @Override public void onDestroy() {
         synchronized (CameraCaptureService.class) {
-            if (startup != null && ready == startup) {
-                ready = null;
-                startup.completeExceptionally(new IllegalStateException("CAMERA_SERVICE_UNAVAILABLE"));
-            }
+            if (startup != null && active == startup) startup.destroyed();
         }
         super.onDestroy();
     }
     @Override public IBinder onBind(Intent intent) { return null; }
 
-    public static CameraCaptureService acquire(Context context) throws Exception {
-        CompletableFuture<CameraCaptureService> pending;
+    static void acquire(Context context) throws Exception {
+        Session session = new Session();
+        long token;
         synchronized (CameraCaptureService.class) {
-            ready = new CompletableFuture<>();
-            pending = ready;
-            context.startForegroundService(new Intent(context, CameraCaptureService.class).putExtra("generation", ++generation));
+            active = session;
+            token = ++generation;
         }
-        return pending.get(3, TimeUnit.SECONDS);
+        context.startForegroundService(new Intent(context, CameraCaptureService.class).putExtra("generation", token));
+        session.ready.get(3, TimeUnit.SECONDS);
     }
-    public static void release(Context context) {
+
+    static void release(Context context) throws IOException {
+        Session session;
         synchronized (CameraCaptureService.class) {
-            if (ready != null) {
-                CameraCaptureService host = ready.isCompletedExceptionally() ? null : ready.getNow(null);
-                if (host != null) host.stopForeground(STOP_FOREGROUND_REMOVE);
-            }
-            ready = null;
-            context.stopService(new Intent(context, CameraCaptureService.class));
+            session = active;
+            active = null;
         }
+        if (session == null) return;
+        try {
+            CameraCaptureService host = session.ready.isCompletedExceptionally() ? null : session.ready.getNow(null);
+            if (host != null) host.stopForeground(STOP_FOREGROUND_REMOVE);
+            context.stopService(new Intent(context, CameraCaptureService.class));
+        } finally { session.release(); }
     }
 }

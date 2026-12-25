@@ -8,7 +8,12 @@ import java.util.function.Consumer;
 
 /** No audio is captured or generated on the host: files contain an arbitrary byte marker. */
 final class RecorderCapture {
-    static boolean failStart, failStop, running;
+    static volatile boolean failStart, failStop, running, claimed, busy;
+    static void claim(Context context) throws IOException {
+        if (busy || claimed) throw new IOException("RESOURCE_BUSY");
+        claimed=true;
+    }
+    static void releaseClaim(Context context) { claimed=false; }
     static Consumer<String> failed;
     private final File file;
     RecorderCapture(File file, long maxBytes, Consumer<String> failure) {
@@ -28,14 +33,18 @@ final class RecorderCapture {
     void release() { running = false; }
 }
 final class VoiceRecorderService {
-    static boolean failAcquire, visible;
+    static volatile boolean failAcquire, visible;
+    static volatile int warnings;
+    static volatile java.util.concurrent.CountDownLatch ready;
     static VoiceRecorderService last;
     private final Context context;
     VoiceRecorderService(Context context) { this.context = context; }
-    static VoiceRecorderService acquire(Context context) throws IOException {
+    static VoiceRecorderService acquire(Context context, String sessionId) throws Exception {
+        if (ready != null && !ready.await(2, java.util.concurrent.TimeUnit.SECONDS)) throw new IOException("service timeout");
         if (failAcquire) throw new IOException("host unavailable");
         visible = true; return last = new VoiceRecorderService(context);
     }
-    static void release(Context context) { visible = false; }
+    static void release(Context context, String sessionId) { visible = false; }
+    static void warnSilenced(Context context) { warnings++; }
     Context getApplicationContext() { return context; }
 }

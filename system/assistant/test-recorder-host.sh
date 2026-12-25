@@ -21,7 +21,9 @@ mkdir -p "$task_out/classes"
  system/assistant/broker/org/agentos/lab/SmsConfirmation.java \
  system/assistant/broker/org/agentos/lab/SensitiveActionConfirmation.java \
  system/assistant/src/org/agentos/assistant/UiConfirmationVouchers.java \
+ system/assistant/src/org/agentos/assistant/MediaPlaybackQuery.java \
  system/assistant/src/org/agentos/assistant/NativeAppAccess.java \
+ system/assistant/src/org/agentos/assistant/RecorderSessions.java \
  system/assistant/src/org/agentos/assistant/RecorderStore.java \
  system/assistant/src/org/agentos/assistant/RecorderProvider.java \
  system/assistant/tests/calls/org/agentos/assistant/NativeAppTestDoubles.java \

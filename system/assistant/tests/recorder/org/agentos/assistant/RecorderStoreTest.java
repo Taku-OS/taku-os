@@ -17,6 +17,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.json.JSONObject;
 
 /** Production store tests with MediaProvider and capture boundaries substituted, never a device. */
@@ -37,27 +39,45 @@ public final class RecorderStoreTest {
     private static final class Resolver extends ContentResolver {
         final List<Object[]> rows = new ArrayList<>(List.of(row(1,"Recordings/",0,0),row(2,"Recordings/Sound records/",1,0),
                 row(3,"Music/",0,0),row(4,"Ringtones/",0,0),row(5,"Recordings/",0,1)));
-        boolean nullCursor, ignoreWrite, failPublish, failOutput, failReadback;
+        boolean nullCursor, ignoreWrite, failPublish, failInsert, failOutput, failReadback;
         int writes, inserts, deletes;
+        volatile CountDownLatch output, copying;
         long nextId = 100;
+        int fullRowsRead, largeCollection;
+        boolean idOnly;
         @Override public Cursor query(Uri uri, String[] columns, Bundle args, CancellationSignal signal) {
             check(uri.toString().equals("content://media/external/audio/media"),"Authoritative audio collection");
             if (nullCursor) return null;
             String selection = args.getString(QUERY_ARG_SQL_SELECTION);
-            String[] ids = args.getStringArray(QUERY_ARG_SQL_SELECTION_ARGS);
+            String[] bindings = args.getStringArray(QUERY_ARG_SQL_SELECTION_ARGS);
+            check(selection.contains("relative_path LIKE ?") && bindings[0].equals("Recordings/%"),"Restrict paths in provider");
+            check(selection.contains("is_pending=0"),"Pending audio is never part of the recording library");
+            boolean byId = selection.contains("_id=?");
+            idOnly = columns.length==1 && columns[0].equals("_id");
+            int limit=args.getInt(QUERY_ARG_LIMIT), offset=args.getInt(QUERY_ARG_OFFSET);
+            if (!idOnly) check(limit>0 && limit<=50,"Every full-row query is paged");
+            if (!byId && !idOnly) check("date_modified DESC, _id DESC".equals(args.getString(QUERY_ARG_SQL_SORT_ORDER)),"Deterministic page");
             List<Object[]> selected = new ArrayList<>();
             for (Object[] row : rows) {
-                if ((int) row[10] != 0) continue;
+                if ((int) row[10] != 0 || !RecorderLogic.isRecordingPath((String)row[3])) continue;
                 if ((int) row[9] != 0 && (args.getInt(MATCH_TRASHED) != 1 || selection.contains("is_trashed=0"))) continue;
-                if (ids != null && (long) row[0] != Long.parseLong(ids[0])) continue;
+                if (byId && (long) row[0] != Long.parseLong(bindings[1])) continue;
                 selected.add(row);
             }
-            int[] position = {-1};
+            int[] position = {offset-1};
+            int count = largeCollection==0?selected.size():largeCollection;
             return (Cursor) Proxy.newProxyInstance(Cursor.class.getClassLoader(),new Class<?>[]{Cursor.class},(proxy,method,values)->switch(method.getName()) {
-                case "moveToNext" -> ++position[0]<selected.size();
-                case "getString" -> selected.get(position[0])[(int) values[0]];
-                case "getLong" -> ((Number) selected.get(position[0])[(int) values[0]]).longValue();
-                case "getInt" -> ((Number) selected.get(position[0])[(int) values[0]]).intValue();
+                case "getCount" -> count;
+                case "moveToNext" -> {
+                    if (columns.length == 1) throw new AssertionError("Status/count cannot materialize rows");
+                    boolean found=++position[0]<count && position[0]-offset<limit;
+                    if (found) fullRowsRead++;
+                    yield found;
+                }
+                case "getString" -> selected.get(largeCollection==0?position[0]:0)[(int) values[0]];
+                case "getLong" -> largeCollection!=0 && (int)values[0]==0 ? (long)count-position[0]
+                        : ((Number) selected.get(largeCollection==0?position[0]:0)[(int) values[0]]).longValue();
+                case "getInt" -> ((Number) selected.get(largeCollection==0?position[0]:0)[(int) values[0]]).intValue();
                 case "close" -> null;
                 default -> throw new AssertionError(method.getName());
             });
@@ -77,18 +97,24 @@ public final class RecorderStoreTest {
         @Override public int update(Uri uri, ContentValues values, String selection, String[] args) {
             check(values.get("is_pending").equals(0),"Legacy update only publishes new rows");
             if (failPublish) return 0;
-            for (Object[] row : rows) if ((long)row[0]==ContentUris.parseId(uri)) { row[10]=0;return 1; }
+            for (Object[] row : rows) if ((long)row[0]==ContentUris.parseId(uri) && (int)row[10]==1) { row[10]=0;return 1; }
             return 0;
         }
         @Override public Uri insert(Uri uri, ContentValues values) {
             check(!RecorderCapture.running&&!VoiceRecorderService.visible,"Stop capture/foreground host before publishing");
             check(values.get("relative_path").equals("Recordings/")&&values.get("mime_type").equals("audio/mp4")
                     &&values.get("is_pending").equals(1),"New item pending in shared recordings folder");
+            if (failInsert) return null;
             inserts++;Object[] row=row(nextId++,"Recordings/",0,1);
             row[1]=values.get("title");row[2]=values.get("_display_name");row[5]=0L;rows.add(row);
             return ContentUris.withAppendedId(uri,(long)row[0]);
         }
         @Override public OutputStream openOutputStream(Uri uri) {
+            if (output != null) {
+                copying.countDown();
+                try { if (!output.await(3, TimeUnit.SECONDS)) throw new AssertionError("Copy timeout"); }
+                catch (InterruptedException e) { throw new AssertionError(e); }
+            }
             if (failOutput) return null;
             check(rows.stream().anyMatch(r->(long)r[0]==ContentUris.parseId(uri)&&(int)r[10]==1),"Copy only into the new pending item");
             return new ByteArrayOutputStream();
@@ -109,19 +135,104 @@ public final class RecorderStoreTest {
         return args.put("confirmation", new JSONObject().put("key", key)
                 .put("threadId", "rec-thread").put("turnId", "rec-turn").put("voucher", voucher));
     }
-    private static JSONObject call(Context context,String method,JSONObject input) throws Exception { return RecorderStore.call(context,method,input); }
+    private static JSONObject call(Context context,String method,JSONObject input) throws Exception { return RecorderStore.call(context,method,input,2000); }
     private static JSONObject call(Context context,String method) throws Exception { return call(context,method,new JSONObject()); }
+    private static JSONObject waitFor(Context context, String state) throws Exception {
+        long deadline=System.nanoTime()+4_000_000_000L;
+        JSONObject status;
+        do {
+            status=call(context,"status");
+            if (status.isNull("activeSession") && (state == null ? status.isNull("pendingSave")
+                    : !status.isNull("pendingSave") && state.equals(status.getJSONObject("pendingSave").getString("phase")))) return status;
+            Thread.sleep(10);
+        } while(System.nanoTime()<deadline);
+        throw new AssertionError("Timed out waiting for " + state + ": " + status);
+    }
     private static void stopped(Context context) throws Exception {
-        long deadline=System.nanoTime()+3_000_000_000L;
-        while (call(context,"status").getBoolean("recording")&&System.nanoTime()<deadline) Thread.sleep(20);
-        check(!call(context,"status").getBoolean("recording"),"Session eventually stops");
-        check(!RecorderCapture.running&&!VoiceRecorderService.visible,"Microphone and notification are released");
-        check(context.getCacheDir().list().length==0,"No temporary cache files remain");
+        check(!waitFor(context,null).getBoolean("recording"),"Session eventually stops");
+        check(!RecorderCapture.running&&!VoiceRecorderService.visible&&!RecorderCapture.claimed,"Mic/claim and notification released");
+        check(context.getNoBackupFilesDir().list().length==0,"No private staging files remain");
+    }
+    private static void retryFailure(Context context, Resolver resolver, boolean automatic, String failure) throws Exception {
+        String sessionId=call(context,"start",startArgs("Preserve",300)).getString("sessionId");
+        JSONObject stop=new JSONObject().put("sessionId",sessionId);
+        resolver.failInsert=failure.equals("insert");
+        resolver.failOutput=failure.equals("output");
+        resolver.failPublish=failure.equals("publish");
+        MediaMetadataRetriever.fail=failure.equals("metadata");
+        if (automatic) RecorderSessions.finish(context,sessionId,null);
+        else fails(resolver.failOutput||resolver.failInsert?"RECORDER_SAVE_FAILED":"RECORDER_SAVE_NOT_VERIFIED",()->call(context,"stop",stop));
+        JSONObject status=waitFor(context,"PENDING_SAVE");
+        check(sessionId.equals(status.getJSONObject("pendingSave").getString("sessionId")),"Retain exact failed session");
+        check(status.getJSONObject("lastResult").has("error")&&!status.getBoolean("recording"),"Surface save failure");
+        check(!RecorderCapture.running&&!VoiceRecorderService.visible&&!RecorderCapture.claimed,"No microphone held during retry");
+        check(Files.size(context.getNoBackupFilesDir().toPath().resolve("voice-memo.m4a"))==4,"Finalized data survives save failure");
+        fails("RECORDER_SAVE_PENDING",()->call(context,"start",startArgs("No overwrite",300)));
+        fails("RECORDING_SESSION_MISMATCH",()->call(context,"stop",new JSONObject().put("sessionId","wrong")));
+        fails("RECORDER_SAVE_PENDING",()->call(context,"stop"));
+        int inserts=resolver.inserts;
+        if (automatic && MediaMetadataRetriever.fail) {
+            for (String field : new String[]{"current","loaded"}) { // Simulate process recreation before retry.
+                var slot=RecorderSessions.class.getDeclaredField(field);
+                slot.setAccessible(true);
+                if (field.equals("current")) slot.set(null,null); else slot.setBoolean(null,false);
+            }
+            check(sessionId.equals(call(context,"status").getJSONObject("pendingSave").getString("sessionId")),"Restore retry marker");
+        }
+        resolver.failInsert=resolver.failOutput=resolver.failPublish=MediaMetadataRetriever.fail=false;
+        JSONObject saved=call(context,"stop",stop);
+        check(saved.getBoolean("stopped")&&saved.getJSONObject("recording").getLong("sizeBytes")==4,"Retry publishes original data");
+        check(call(context,"stop",stop).similar(saved),"Repeated stop is idempotent");
+        check(resolver.inserts==inserts+(failure.equals("output")||failure.equals("insert")?1:0),"No duplicate visible row after metadata read failed");
+        stopped(context);
+    }
+    private static void concurrentOperations(Context context, Resolver resolver) throws Exception {
+        VoiceRecorderService.ready=new CountDownLatch(1);
+        JSONObject starting=call(context,"start",startArgs("Delayed service",300));
+        check(starting.getBoolean("pending"),"Slow service returns a job without blocking Binder");
+        String sessionId=starting.getString("sessionId");
+        check(call(context,"status").getJSONObject("activeSession").getString("phase").equals("STARTING"),"Startup observable");
+        check(call(context,"stop",new JSONObject().put("sessionId",sessionId)).getBoolean("pending"),"Cancellation accepted during startup");
+        VoiceRecorderService.ready.countDown();
+        stopped(context);
+        check("RECORDING_CANCELLED".equals(call(context,"status").getJSONObject("lastResult").getString("error")),"No mic opened after cancellation");
+
+        JSONObject next=call(context,"start",startArgs("Delayed output",300));
+        RecorderSessions.finish(context,sessionId,null);
+        check(call(context,"status").getBoolean("recording"),"Stale notification cannot stop a newer recording");
+        resolver.output=new CountDownLatch(1);
+        resolver.copying=new CountDownLatch(1);
+        JSONObject stop=new JSONObject().put("sessionId",next.getString("sessionId"));
+        check(call(context,"stop",stop).getBoolean("pending"),"Slow save returns pending");
+        check(resolver.copying.await(1,TimeUnit.SECONDS),"Worker is copying");
+        check(call(context,"status").getJSONObject("pendingSave").getString("phase").equals("SAVING"),"Save status is available");
+        check(!VoiceRecorderService.visible&&!RecorderCapture.claimed,"Release microphone before publishing");
+        int inserts=resolver.inserts;
+        check(call(context,"stop",stop).getBoolean("pending"),"Concurrent stop coalesces");
+        resolver.output.countDown();
+        stopped(context);
+        check(resolver.inserts==inserts,"No duplicate publish");
+        resolver.output=null;
+        RecorderCapture.busy=true;
+        fails("RESOURCE_BUSY",()->call(context,"start",startArgs("Mic in use",300)));
+        RecorderCapture.busy=false;
+        call(context,"start",startArgs("Silenced",300));
+        RecorderCapture.failed.accept("CAPTURE_SILENCED");
+        JSONObject result=waitFor(context,null).getJSONObject("lastResult");
+        check(result.getBoolean("interrupted")&&"CAPTURE_SILENCED".equals(result.getString("warning"))
+                &&result.has("recording")&&VoiceRecorderService.warnings==1,"Report silencing and retain partial audio");
     }
     public static void main(String[] argv) throws Exception {
         Path cache=Files.createDirectory(Path.of(argv[0],"capture-cache"));
         Resolver resolver=new Resolver();Context context=new Context(resolver,cache.toFile());
         check(call(context,"status").getInt("recordingsCount")==1,"Count excludes trash, pending and unrelated audio");
+        resolver.largeCollection=100_000;
+        check(call(context,"status").getInt("recordingsCount")==100_000 && resolver.fullRowsRead==0 && resolver.idOnly,
+                "Large library status reads a narrow count without walking recordings");
+        JSONObject smallPage=call(context,"list",new JSONObject().put("limit",2).put("offset",17));
+        check(smallPage.getInt("total")==100_000 && smallPage.getInt("nextOffset")==19 && resolver.fullRowsRead==2
+                && smallPage.getJSONArray("items").getJSONObject(0).getLong("id")==99983L,"Only the requested page is materialized");
+        resolver.largeCollection=0;
         check(call(context,"list").getInt("total")==1,"Default list scope");
         check(call(context,"list",new JSONObject().put("includeTrashed",true)).getInt("total")==2,"List includes trash with query bundle");
         check(call(context,"get",new JSONObject().put("recordingId",2)).getBoolean("isTrashed"),"Get resolves trash");
@@ -165,13 +276,18 @@ public final class RecorderStoreTest {
         check(MediaMetadataRetriever.reads==1,"Read published metadata when duration not scanned");stopped(context);
         fails("NO_ACTIVE_RECORDING",()->call(context,"stop"));
         call(context,"start",startArgs("Fail stop",300));RecorderCapture.failStop=true;fails("RECORDING_FINALIZE_FAILED",()->call(context,"stop"));RecorderCapture.failStop=false;stopped(context);
-        resolver.failPublish=true;call(context,"start",startArgs("Fail pub",300));fails("RECORDER_SAVE_NOT_VERIFIED",()->call(context,"stop"));resolver.failPublish=false;stopped(context);
-        resolver.failOutput=true;call(context,"start",startArgs("Fail out",300));fails("RECORDER_SAVE_FAILED",()->call(context,"stop"));resolver.failOutput=false;stopped(context);
-        check(resolver.deletes==2,"Failed publications rolled back");
+        for (boolean automatic : new boolean[]{false,true}) {
+            retryFailure(context,resolver,automatic,"insert");
+            retryFailure(context,resolver,automatic,"output");
+            retryFailure(context,resolver,automatic,"metadata");
+            retryFailure(context,resolver,automatic,"publish");
+        }
+        check(resolver.deletes==2,"Only the two failed copies roll back their pending rows");
+        concurrentOperations(context,resolver);
         int before=resolver.inserts;call(context,"start",startArgs("Deadline",1));stopped(context);
         check(resolver.inserts==before+1,"Deadline stops and publishes automatically");
-        call(context,"start",startArgs("Notif",300));RecorderStore.stopFromNotification(context);stopped(context);
-        call(context,"start",startArgs("Host",300));RecorderStore.hostDestroyed(VoiceRecorderService.last);stopped(context);
+        RecorderSessions.finish(context,call(context,"start",startArgs("Notif",300)).getString("sessionId"),null);stopped(context);
+        RecorderSessions.finish(context,call(context,"start",startArgs("Host",300)).getString("sessionId"),null);stopped(context);
         call(context,"start",startArgs("Limit",300));RecorderCapture.failed.accept("RECORDING_SIZE_LIMIT");stopped(context);
         check(resolver.inserts==before+4,"Notification, destroyed host and size limit all publish finalized data");
         var oldFailure=RecorderCapture.failed;

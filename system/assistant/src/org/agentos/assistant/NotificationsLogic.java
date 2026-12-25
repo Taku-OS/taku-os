@@ -227,7 +227,7 @@ final class NotificationsLogic {
         if (!Set.of("dismiss", "act", "reply").contains(operation)) throw new IllegalArgumentException("NOTIFICATIONS_ACTION_UNSUPPORTED");
         if (item == null) throw new IllegalArgumentException("NOTIFICATION_NOT_FOUND");
         if (operation.equals("dismiss")) {
-            if (!item.clearable()) throw new IllegalArgumentException("NOTIFICATION_NOT_CLEARABLE");
+            if (item.groupSummary() || !item.clearable()) throw new IllegalArgumentException("NOTIFICATION_NOT_CLEARABLE");
             return null;
         }
         if (item.otpRedacted()) throw new IllegalArgumentException("NOTIFICATION_OTP_REDACTED");
@@ -238,6 +238,19 @@ final class NotificationsLogic {
         if (operation.equals("reply") && (!action.hasReply() || !action.textReplyable())) throw new IllegalArgumentException("ACTION_NOT_REPLYABLE");
         if (!action.invocable()) throw new IllegalArgumentException("ACTION_NOT_INVOCABLE");
         return action;
+    }
+
+    // Choice-only fields are not text targets. Two fields sharing a result key are ambiguous.
+    static int replyIndex(String[] keys, boolean[] freeForm) {
+        int selected = -1;
+        for (int i = 0; i < keys.length; i++) {
+            if (!freeForm[i]) continue;
+            if (selected >= 0 || keys[i] == null || keys[i].isBlank()) return -1;
+            selected = i;
+        }
+        if (selected >= 0) for (int i = 0; i < keys.length; i++)
+            if (i != selected && keys[selected].equals(keys[i])) return -1;
+        return selected;
     }
 
     static String replyText(Object value) {

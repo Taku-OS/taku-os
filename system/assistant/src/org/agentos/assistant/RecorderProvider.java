@@ -18,9 +18,10 @@ public final class RecorderProvider extends ContentProvider {
         enforceCaller();
         JSONObject answer;
         try {
+            int uid = Binder.getCallingUid();
             JSONObject input = NativeAppAccess.parseRequest(arg, 32_000);
             long identity = Binder.clearCallingIdentity();
-            try { answer = NativeAppAccess.ok(RecorderStore.call(getContext(), method, input)); }
+            try { answer = NativeAppAccess.ok(RecorderStore.call(getContext(), method, input, uid)); }
             finally { Binder.restoreCallingIdentity(identity); }
         } catch (Exception failure) {
             String code = failure.getMessage();

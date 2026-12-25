@@ -11,7 +11,7 @@ mkdir -p "$task_out/classes"
  system/assistant/src/org/agentos/assistant/CameraLogic.java \
  system/assistant/tests/camera/org/agentos/assistant/CameraLogicTest.java
 "$JDK/bin/javac" --release 17 -cp "$task_out/classes:$task_out/json.jar" -d "$task_out/classes" \
- system/assistant/broker/org/agentos/lab/CameraBridge.java \
+ system/assistant/broker/org/agentos/lab/{CameraBridge,NativeProviderCall}.java \
  system/assistant/broker/org/agentos/lab/OffDevicePolicy.java \
  system/assistant/tests/camera/org/agentos/lab/CameraBridgeTest.java
 "$JDK/bin/java" -cp "$task_out/classes" org.agentos.assistant.CameraLogicTest
@@ -23,7 +23,7 @@ printf '%s\n' 'package org.agentos.assistant; final class R { static final class
  system/assistant/broker/org/agentos/lab/SmsConfirmation.java \
  system/assistant/broker/org/agentos/lab/SensitiveActionConfirmation.java \
  system/assistant/src/org/agentos/assistant/UiConfirmationVouchers.java \
- system/assistant/src/org/agentos/assistant/{NativeAppAccess,CameraStore,CameraProvider,CameraPhotoCapture,CameraCaptureService}.java \
+ system/assistant/src/org/agentos/assistant/{NativeAppAccess,NativeProviderJobs,CameraStore,CameraProvider,CameraPhotoCapture,CameraCaptureService}.java \
  system/assistant/tests/calls/org/agentos/assistant/NativeAppTestDoubles.java
 "$JDK/bin/javac" --release 17 -cp "$task_out/classes:$task_out/json.jar:$ANDROID_JAR" -d "$task_out/classes" \
  system/assistant/tests/photos/framework/android/content/{ContentValues,ContentUris}.java \

@@ -10,7 +10,7 @@ import java.util.Set;
 
 /** Local audio filtering and session selection, independent of Android and JSON. */
 final class MediaPlaybackLogic {
-    static final Set<String> ERRORS = Set.of("MEDIA_PERMISSION_DENIED", "MEDIA_PROVIDER_ERROR",
+    static final Set<String> ERRORS = Set.of("MEDIA_PERMISSION_DENIED", "MEDIA_LIBRARY_BUSY", "MEDIA_LIBRARY_TIMEOUT", "MEDIA_PROVIDER_ERROR",
             "MEDIA_ACTION_UNSUPPORTED", "MEDIA_SOURCE_UNAVAILABLE", "MEDIA_SESSION_ACCESS_DENIED",
             "MEDIA_NO_ACTIVE_SESSION", "MEDIA_TRACK_NOT_FOUND", "MEDIA_PLAYER_UNAVAILABLE",
             "INVALID_ARGUMENT", "INVALID_TRACK_ID", "INVALID_LIMIT", "INVALID_OFFSET", "INVALID_SORT",

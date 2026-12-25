@@ -7,6 +7,7 @@ public final class Context {
     public Context(ContentResolver resolver, File cache) { this.resolver = resolver; this.cache = cache; }
     public ContentResolver getContentResolver() { return resolver; }
     public Context getApplicationContext() { return this; }
+    public File getNoBackupFilesDir() { return cache; }
     public File getCacheDir() { return cache; }
     public int checkSelfPermission(String permission) {
         if (!permission.equals("android.permission.RECORD_AUDIO")) throw new AssertionError(permission);

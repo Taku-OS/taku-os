@@ -439,6 +439,8 @@ Clock `get` returns device timezone/epoch, time to next local midnight, next ala
 
 ### Weather
 
+For the CLI, `cities/search` returns a pending `operationId`. Call `operation/status` on the same authority as the same UID with `{"operationId":"…"}` until the cities or an error arrive. Use `operation/cancel` with the same argument to stop waiting. The tool polls automatically. The provider permits one search per caller and two in total. A search sends the query only to `https://geocoding-api.open-meteo.com/v1/search`. Forecasts use `https://api.open-meteo.com/v1/forecast`. Neither accepts redirects or responses over 256 KiB. Deferred refreshes keep their original city, coordinates and version. A new selection schedules a separate refresh and invalidates older responses.
+
 `taku_phone.weather` wraps the existing `content://org.taku.weather.data` CLI above; the widget, its settings and the tool share one saved location/cache:
 
 ```json

@@ -14,6 +14,7 @@ import android.media.session.MediaController;
 import android.media.session.MediaSessionManager;
 import android.media.session.PlaybackState;
 import android.net.Uri;
+import android.os.CancellationSignal;
 import android.os.SystemClock;
 import android.provider.MediaStore;
 import java.util.ArrayList;
@@ -40,18 +41,23 @@ final class MediaPlaybackStore {
             MediaStore.Audio.Media.RELATIVE_PATH, MediaStore.Audio.Media.SIZE, MediaStore.Audio.Media.DATE_MODIFIED,
             MediaStore.Audio.Media.IS_MUSIC, MediaStore.Audio.Media.IS_TRASHED};
 
-    static JSONObject call(Context context, String method, JSONObject input) throws Exception {
+    static JSONObject call(Context context, String method, JSONObject input, int uid) throws Exception {
         if (method == null || !FIELDS.containsKey(method)) throw new IllegalArgumentException("MEDIA_ACTION_UNSUPPORTED");
         for (var keys = input.keys(); keys.hasNext();)
             if (!FIELDS.get(method).contains(keys.next())) throw new IllegalArgumentException("INVALID_ARGUMENT");
-        if (Set.of("tracks", "albums", "artists").contains(method)) return library(context, method, input);
+        if (Set.of("tracks", "albums", "artists").contains(method))
+            return MediaPlaybackQuery.read(uid, cancel -> library(context, method, input, cancel));
         String packageName = string(input, "packageName", 256);
         if (method.equals("play_track") || method.equals("resolve_track")) {
             long id = NativeAppAccess.integer(input.opt("trackId"), "INVALID_TRACK_ID");
             if (id <= 0) throw new IllegalArgumentException("INVALID_TRACK_ID");
-            List<MediaPlaybackLogic.Track> rows = tracks(context, id);
-            if (rows.isEmpty()) throw new IllegalArgumentException("MEDIA_TRACK_NOT_FOUND");
-            MediaPlaybackLogic.Track track = rows.get(0);
+            MediaPlaybackQuery query = new MediaPlaybackQuery(context.getContentResolver(), null, false, "MEDIA_SOURCE_UNAVAILABLE");
+            query.equal("_id", id);
+            MediaPlaybackLogic.Track track;
+            try (Cursor cursor = query.query(PROJECTION, null, 1, 0)) {
+                if (!cursor.moveToNext() || number(cursor, "_id") != id) throw new IllegalArgumentException("MEDIA_TRACK_NOT_FOUND");
+                track = track(cursor);
+            }
             Intent player = player(context, track, packageName);
             String target = player.getComponent().getPackageName();
             if (method.equals("resolve_track")) return new JSONObject().put("id", track.id()).put("title", track.title())
@@ -85,52 +91,92 @@ final class MediaPlaybackStore {
                 .put("session", json(current)).put("musicActive", musicActive(context));
     }
 
-    private static JSONObject library(Context context, String method, JSONObject input) throws Exception {
-        String query = string(input, "query", 256), artist = string(input, "artist", 256), album = string(input, "album", 256);
-        String sort = input.has("sort") ? string(input, "sort", 16) : "recent";
-        if (!Set.of("recent", "title", "artist").contains(sort)) throw new IllegalArgumentException("INVALID_SORT");
-        Long albumId = optionalId(input, "albumId"), artistId = optionalId(input, "artistId");
-        boolean musicOnly = !input.has("musicOnly") || NativeAppAccess.flag(input, "musicOnly");
+    private static JSONObject library(Context context, String method, JSONObject input, CancellationSignal cancel) throws Exception {
         int limit = NativeAppAccess.parseLimit(input, 20, 50), offset = NativeAppAccess.parseOffset(input);
-        List<MediaPlaybackLogic.Track> tracks = tracks(context, null);
-        MediaPlaybackLogic.Page<?> page;
+        MediaPlaybackQuery query = new MediaPlaybackQuery(context.getContentResolver(), cancel, false, "MEDIA_SOURCE_UNAVAILABLE");
+        if (!input.has("musicOnly") || NativeAppAccess.flag(input, "musicOnly")) query.equal("is_music", 1L);
+        query.equal("album_id", optionalId(input, "albumId"));
+        query.equal("artist_id", optionalId(input, "artistId"));
+        query.contains(string(input, "query", 256), "title", "artist", "album", "_display_name");
+        query.contains(string(input, "artist", 256), "artist");
+        query.contains(string(input, "album", 256), "album");
+
         JSONArray items = new JSONArray();
+        int total;
         if (method.equals("tracks")) {
-            var result = MediaPlaybackLogic.tracks(tracks, query, artist, album, albumId, artistId, musicOnly, sort, limit, offset);
-            for (var item : result.items()) items.put(json(item)); page = result;
-        } else if (method.equals("albums")) {
-            var result = MediaPlaybackLogic.albums(tracks, query, artist, musicOnly, limit, offset);
-            for (var item : result.items()) items.put(new JSONObject().put("albumId", item.albumId()).put("album", item.album())
-                    .put("artist", item.artist()).put("trackCount", item.trackCount()).put("totalDurationMs", item.totalDurationMs()));
-            page = result;
+            String order = switch (input.has("sort") ? string(input, "sort", 16) : "recent") {
+                case "recent" -> "date_modified DESC, _id DESC";
+                case "title" -> "title COLLATE NOCASE ASC, _id ASC";
+                case "artist" -> "artist COLLATE NOCASE ASC, title COLLATE NOCASE ASC, _id ASC";
+                default -> throw new IllegalArgumentException("INVALID_SORT");
+            };
+            total = query.count();
+            if (offset < total) try (Cursor cursor = query.query(PROJECTION, order, limit, offset)) {
+                while (items.length() < limit && cursor.moveToNext()) items.put(json(track(cursor)));
+            }
         } else {
-            var result = MediaPlaybackLogic.artists(tracks, query, musicOnly, limit, offset);
-            for (var item : result.items()) items.put(new JSONObject().put("artistId", item.artistId()).put("artist", item.artist())
-                    .put("albumCount", item.albumCount()).put("trackCount", item.trackCount()));
-            page = result;
+            total = groups(query, cancel, method.equals("artists"), offset, limit, items);
         }
-        return new JSONObject().put("items", items).put("total", page.total())
-                .put("nextOffset", page.nextOffset() == null ? JSONObject.NULL : page.nextOffset());
+        long next = (long) offset + items.length();
+        return new JSONObject().put("items", items).put("total", total)
+                .put("nextOffset", items.length() > 0 && next < total ? next : JSONObject.NULL);
     }
 
-    private static List<MediaPlaybackLogic.Track> tracks(Context context, Long id) {
-        List<MediaPlaybackLogic.Track> rows = new ArrayList<>();
-        // MediaStore excludes pending/trashed items by default; also reject an explicit trash flag.
-        try (Cursor cursor = context.getContentResolver().query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                PROJECTION, id == null ? null : MediaStore.Audio.Media._ID + "=?",
-                id == null ? null : new String[]{Long.toString(id)}, MediaStore.Audio.Media._ID + " ASC")) {
-            if (cursor == null) throw new IllegalStateException("MEDIA_SOURCE_UNAVAILABLE");
+    // Group in MediaStore order, keeping only the current group and the requested output page.
+    // Artist rows are also ordered by album ID so distinct album counts need no unbounded set.
+    private static int groups(MediaPlaybackQuery query, CancellationSignal cancel, boolean artists,
+                              int offset, int limit, JSONArray items) throws Exception {
+        final int maxRows = 100_000;
+        String order = artists ? "artist COLLATE NOCASE ASC, artist_id ASC, album_id ASC, _id ASC"
+                : "album COLLATE NOCASE ASC, album_id ASC, _id ASC";
+        String[] columns = artists ? new String[]{"artist_id", "artist", "album_id"}
+                : new String[]{"album_id", "album", "artist", "duration"};
+        int groups = 0, visited = 0, tracks = 0, albums = 0;
+        long group = 0, lastAlbum = 0, duration = 0;
+        JSONObject item = null;
+        try (Cursor cursor = query.query(columns, order, maxRows + 1, 0)) {
             while (cursor.moveToNext()) {
-                if (number(cursor, MediaStore.Audio.Media.IS_TRASHED) != 0) continue;
-                rows.add(new MediaPlaybackLogic.Track(number(cursor, PROJECTION[0]), text(cursor, PROJECTION[1]),
-                        text(cursor, PROJECTION[2]), text(cursor, PROJECTION[3]), number(cursor, PROJECTION[4]),
-                        number(cursor, PROJECTION[5]), number(cursor, PROJECTION[6]), (int) number(cursor, PROJECTION[7]),
-                        (int) number(cursor, PROJECTION[8]), text(cursor, PROJECTION[9]), text(cursor, PROJECTION[10]),
-                        text(cursor, PROJECTION[11]), number(cursor, PROJECTION[12]), number(cursor, PROJECTION[13]) * 1000,
-                        number(cursor, PROJECTION[14]) != 0));
+                if (++visited > maxRows) throw new IllegalArgumentException("RESULT_TOO_LARGE_NARROW_QUERY");
+                cancel.throwIfCanceled();
+                long id = cursor.getLong(0);
+                if (groups == 0 || group != id) {
+                    group = id;
+                    tracks = albums = 0;
+                    duration = 0;
+                    item = null;
+                    if (groups >= offset && items.length() < limit) {
+                        item = new JSONObject().put(artists ? "artistId" : "albumId", id)
+                                .put("artist", text(cursor, "artist"));
+                        if (!artists) item.put("album", text(cursor, "album"));
+                        items.put(item);
+                    }
+                    groups++;
+                }
+                if (item == null) continue;
+                if (artists) {
+                    long album = cursor.getLong(2);
+                    if (tracks == 0 || album != lastAlbum) albums++;
+                    lastAlbum = album;
+                    item.put("albumCount", albums);
+                } else {
+                    duration += cursor.getLong(3);
+                    item.put("totalDurationMs", duration);
+                }
+                item.put("trackCount", ++tracks);
             }
         }
-        return rows;
+        return groups;
+    }
+
+    private static MediaPlaybackLogic.Track track(Cursor cursor) {
+        if (number(cursor, MediaStore.Audio.Media.IS_TRASHED) != 0)
+            throw new IllegalArgumentException("MEDIA_TRACK_NOT_FOUND");
+        return new MediaPlaybackLogic.Track(number(cursor, PROJECTION[0]), text(cursor, PROJECTION[1]),
+                text(cursor, PROJECTION[2]), text(cursor, PROJECTION[3]), number(cursor, PROJECTION[4]),
+                number(cursor, PROJECTION[5]), number(cursor, PROJECTION[6]), (int) number(cursor, PROJECTION[7]),
+                (int) number(cursor, PROJECTION[8]), text(cursor, PROJECTION[9]), text(cursor, PROJECTION[10]),
+                text(cursor, PROJECTION[11]), number(cursor, PROJECTION[12]), number(cursor, PROJECTION[13]) * 1000,
+                number(cursor, PROJECTION[14]) != 0);
     }
     private static String text(Cursor cursor, String column) {
         int index = cursor.getColumnIndex(column); return index < 0 || cursor.isNull(index) ? "" : cursor.getString(index);

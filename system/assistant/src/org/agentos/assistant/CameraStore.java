@@ -27,7 +27,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.TimeUnit;
 import org.agentos.lab.SensitiveActionConfirmation;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -36,22 +36,23 @@ import org.json.JSONObject;
 final class CameraStore {
     private static final Map<String, Set<String>> FIELDS = Map.of("status", Set.of(),
             "torch", Set.of("enabled", "cameraId"), "capture_photo", Set.of("lens", "flashMode", "saveTo", "confirmation"));
-    private static final AtomicBoolean CAPTURING = new AtomicBoolean();
+    private static final NativeProviderJobs CAPTURES = new NativeProviderJobs("camera-operation", 1, 1);
     private static final Map<String, Boolean> TORCH_STATES = new ConcurrentHashMap<>();
     private static CameraManager.TorchCallback torchCallback;
 
-    static JSONObject call(Context context, String method, JSONObject input) throws Exception {
+    static JSONObject call(Context context, int uid, String method, JSONObject input) throws Exception {
+        if (NativeProviderJobs.handles(method)) return CAPTURES.call(uid, method, input, null, true, null);
         Set<String> fields = FIELDS.get(method == null ? "" : method);
         if (fields == null) throw new IllegalArgumentException("CAMERA_ACTION_UNSUPPORTED");
         for (var keys = input.keys(); keys.hasNext();) if (!fields.contains(keys.next())) throw new IllegalArgumentException("INVALID_ARGUMENT");
-        if (method.equals("capture_photo")) requireConfirmation(input); // Fail closed before CameraManager lookup.
+        if (method.equals("capture_photo"))
+            return submit(uid, input, (lens, flash, destination) -> capture(context, lens, flash, destination));
         CameraManager manager = context.getSystemService(CameraManager.class);
         if (manager == null) throw new IOException("CAMERA_SOURCE_UNAVAILABLE");
         try {
             return switch (method) {
                 case "status" -> status(context, manager);
                 case "torch" -> torch(manager, input);
-                case "capture_photo" -> capture(context, manager, input);
                 default -> throw new IllegalArgumentException("CAMERA_ACTION_UNSUPPORTED");
             };
         } catch (CameraAccessException failure) { throw CameraPhotoCapture.accessFailure(failure, method.equals("torch")); }
@@ -106,7 +107,13 @@ final class CameraStore {
         // A successful request is not an observed state: only TorchCallback updates status.
         return new JSONObject().put("cameraId", camera.cameraId()).put("facing", camera.facing()).put("enabled", enabled).put("applied", true);
     }
-    private static JSONObject capture(Context context, CameraManager manager, JSONObject input) throws Exception {
+
+    @FunctionalInterface interface Capture {
+        JSONObject run(String lens, String flash, String destination) throws Exception;
+    }
+
+    /** Consume approval once at admission. The worker retains only the three approved values. */
+    static JSONObject submit(int uid, JSONObject input, Capture operation) throws Exception {
         requireConfirmation(input);
         if (!input.has("lens") || !input.has("flashMode") || !input.has("saveTo")) {
             throw new IllegalArgumentException("CAMERA_CONFIRMATION_REQUIRED");
@@ -114,26 +121,47 @@ final class CameraStore {
         String lens = CameraLogic.lens(input.opt("lens")), flash = CameraLogic.flashMode(input.opt("flashMode"));
         String destination = CameraLogic.saveTo(input.opt("saveTo"));
         consumeConfirmation(input, lens, flash, destination);
-        if (!cameraGranted(context)) throw new SecurityException("CAMERA_PERMISSION_DENIED");
-        if (!CAPTURING.compareAndSet(false, true)) throw new IOException("CAMERA_BUSY");
         try {
-            long deadline = SystemClock.elapsedRealtime() + 10_000;
-            CameraLogic.LensInfo camera = CameraLogic.selectCamera(cameras(manager), lens);
-            byte[] jpeg;
+            return CAPTURES.call(uid, "capture_photo", input, "camera", true, () -> operation.run(lens, flash, destination));
+        } catch (IllegalStateException busy) {
+            if ("OPERATION_BUSY".equals(busy.getMessage())) throw new IOException("CAMERA_BUSY");
+            throw busy;
+        }
+    }
+
+    private static JSONObject capture(Context context, String lens, String flash, String destination) throws Exception {
+        if (!cameraGranted(context)) throw new SecurityException("CAMERA_PERMISSION_DENIED");
+        CameraManager manager = context.getSystemService(CameraManager.class);
+        if (manager == null) throw new IOException("CAMERA_SOURCE_UNAVAILABLE");
+        long deadline = SystemClock.elapsedRealtime() + 10_000;
+        CameraLogic.LensInfo camera;
+        byte[] jpeg;
+        try {
+            camera = CameraLogic.selectCamera(cameras(manager), lens);
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             try {
                 try { CameraCaptureService.acquire(context); }
                 catch (Exception unavailable) { throw new IOException("CAMERA_SERVICE_UNAVAILABLE", unavailable); }
                 try (CameraPhotoCapture capture = new CameraPhotoCapture()) { jpeg = capture.capture(manager, camera, flash, deadline); }
                 catch (TimeoutException timeout) { throw new IOException("CAMERA_CAPTURE_TIMEOUT", timeout); }
-                catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); throw new IOException("CAMERA_CAPTURE_FAILED", interrupted); }
             } finally { CameraCaptureService.release(context); }
-            // The sensor and foreground notification are already gone while publishing to the library.
-            return publish(context.getContentResolver(), jpeg, CameraLogic.relativePath(destination), System.currentTimeMillis())
-                    .put("captured", true).put("lens", lens).put("cameraId", camera.cameraId()).put("flashMode", flash);
-        } finally { CAPTURING.set(false); }
+        } catch (CameraAccessException failure) { throw CameraPhotoCapture.accessFailure(failure, false); }
+        // Release the sensor and notification before touching MediaStore.
+        return publish(context.getContentResolver(), jpeg, CameraLogic.relativePath(destination), System.currentTimeMillis())
+                .put("captured", true).put("lens", lens).put("cameraId", camera.cameraId()).put("flashMode", flash);
+    }
+
+    private static void checkPublication(long deadline) throws IOException {
+        if (Thread.currentThread().isInterrupted()) throw new IOException("OPERATION_CANCELLED");
+        if (System.nanoTime() - deadline >= 0) throw new IOException("CAMERA_SAVE_TIMEOUT");
     }
 
     static JSONObject publish(ContentResolver resolver, byte[] jpeg, String path, long now) throws Exception {
+        return publish(resolver, jpeg, path, now, System.nanoTime() + TimeUnit.SECONDS.toNanos(20));
+    }
+
+    static JSONObject publish(ContentResolver resolver, byte[] jpeg, String path, long now, long deadline) throws Exception {
+        checkPublication(deadline);
         if (jpeg == null || jpeg.length < 2 || jpeg.length > CameraLogic.MAX_JPEG_BYTES || (jpeg[0] & 255) != 255 || (jpeg[1] & 255) != 216)
             throw new IOException("CAMERA_CAPTURE_FAILED");
         BitmapFactory.Options bounds = new BitmapFactory.Options(); bounds.inJustDecodeBounds = true;
@@ -147,14 +175,22 @@ final class CameraStore {
         values.put(MediaStore.Images.Media.DATE_TAKEN, now);
         values.put(MediaStore.MediaColumns.WIDTH, bounds.outWidth); values.put(MediaStore.MediaColumns.HEIGHT, bounds.outHeight);
         values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+        checkPublication(deadline);
         Uri uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
         if (uri == null) throw new IOException("CAMERA_SAVE_FAILED");
         boolean published = false;
         try {
+            checkPublication(deadline);
             try (OutputStream output = resolver.openOutputStream(uri)) {
                 if (output == null) throw new IOException("CAMERA_SAVE_FAILED");
-                output.write(jpeg);
+                for (int offset = 0; offset < jpeg.length; offset += 65536) {
+                    checkPublication(deadline);
+                    output.write(jpeg, offset, Math.min(65536, jpeg.length - offset));
+                }
             }
+            // Before publication a cancellation rolls back the pending row. Once committed,
+            // always report the verified image rather than treating a late cancel as a retry.
+            checkPublication(deadline);
             ContentValues done = new ContentValues(); done.put(MediaStore.MediaColumns.IS_PENDING, 0);
             if (resolver.update(uri, done, null, null) != 1) throw new IOException("CAMERA_SAVE_NOT_VERIFIED");
             String[] columns = {"_id", "_display_name", "relative_path", "mime_type", "_size", "width", "height", "datetaken", "is_trashed", "is_pending"};
@@ -175,7 +211,8 @@ final class CameraStore {
                 return result;
             }
         } catch (IOException failure) {
-            if ("CAMERA_SAVE_NOT_VERIFIED".equals(failure.getMessage()) || "CAMERA_SAVE_FAILED".equals(failure.getMessage())) throw failure;
+            if ("CAMERA_SAVE_NOT_VERIFIED".equals(failure.getMessage()) || "CAMERA_SAVE_FAILED".equals(failure.getMessage())
+                    || "CAMERA_SAVE_TIMEOUT".equals(failure.getMessage()) || "OPERATION_CANCELLED".equals(failure.getMessage())) throw failure;
             throw new IOException("CAMERA_SAVE_FAILED", failure);
         }
         catch (Exception failure) { throw new IOException("CAMERA_SAVE_FAILED", failure); }

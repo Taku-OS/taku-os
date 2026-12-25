@@ -6,7 +6,7 @@ This complements the existing Spotify-specific `taku_phone.media_playback`, whic
 
 ## Actions and arguments
 
-Tool actions and provider methods have identical names. JSON types are strict; unknown keys are errors. Text filters are case-insensitive substrings. `query` searches track title, artist, album and displayName. `artist` and `album` filter those individual fields. Metadata ID filters use exact nonnegative integers. Text arguments are at most 256 characters, with no NUL. `packageName` is an exact package match (empty or omitted means automatic selection).
+Tool actions and provider methods have identical names. JSON types are strict; unknown keys are errors. Text filters use MediaStore substring matching with literal wildcards and the platform’s case rules. `query` searches track title, artist, album and displayName. `artist` and `album` filter those individual fields. Metadata ID filters use exact nonnegative integers. Text arguments are at most 256 characters, with no NUL. `packageName` is an exact package match (empty or omitted means automatic selection).
 
 | Action/method | Arguments | Result |
 | --- | --- | --- |
@@ -21,7 +21,9 @@ Library reads default to `musicOnly: true`, excluding audio marked as notificati
 
 `tracks.sort` defaults to `recent`: dateModifiedMs descending, then id descending. `title` sorts title ascending; `artist` sorts artist then title ascending; text sorts ignore case and ties use id ascending. Albums and artists are aggregated from the already filtered track set, so filtered counts/durations are not necessarily whole-library totals. They sort alphabetically by name with the respective ID as tie-breaker. An album's artist label comes from its first track by ID; compilations may have multiple artists.
 
-Pagination is `{items, total, nextOffset}` with `limit: 20` by default (1..50), `offset: 0` by default (0..2147483647), and `nextOffset: null` at the end. `total` counts the filtered result before pagination. Pages reflect live MediaStore reads, not a persistent snapshot.
+Pagination is `{items, total, nextOffset}` with `limit: 20` by default (1..50), `offset: 0` by default (0..2147483647), and `nextOffset: null` at the end. `total` counts the filtered result before pagination. Counts and pages reflect live MediaStore reads and can change during concurrent writes.
+
+Tracks and recordings use provider-side filtering and paging. Album and artist results aggregate at most 100,000 matching rows per request. Narrow the query on `RESULT_TOO_LARGE_NARROW_QUERY`. Library reads share up to two concurrent requests per caller and four across callers. `MEDIA_LIBRARY_BUSY` indicates the limit was reached. `MEDIA_LIBRARY_TIMEOUT` indicates a read exceeded two seconds and cancellation was requested.
 
 Each track contains `id`, `title`, `artist`, `album`, `albumId`, `artistId`, `durationMs`, `trackNumber`, `year`, `mimeType`, `displayName`, `relativePath`, `sizeBytes`, `dateModifiedMs`, `isMusic` and `contentUri`. Modification timestamps convert MediaStore seconds to milliseconds. `trackNumber` retains MediaStore's encoded disc/track value when present. The content URI is `content://media/external/audio/media/<id>`; no raw file path or URL can be supplied to playback.
 

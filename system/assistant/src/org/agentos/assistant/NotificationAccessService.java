@@ -98,18 +98,35 @@ public final class NotificationAccessService extends NotificationListenerService
         }
     }
     static void dismiss(Context context, String rawKey) { require(context).cancelNotification(rawKey); }
+    static RemoteInput replyTarget(Notification.Action action) {
+        RemoteInput[] inputs = action.getRemoteInputs();
+        if (inputs == null) return null;
+        String[] keys = new String[inputs.length];
+        boolean[] freeForm = new boolean[inputs.length];
+        for (int i = 0; i < inputs.length; i++) {
+            keys[i] = inputs[i].getResultKey();
+            freeForm[i] = inputs[i].getAllowFreeFormInput();
+        }
+        int selected = NotificationsLogic.replyIndex(keys, freeForm);
+        if (selected < 0) return null;
+        RemoteInput[] data = action.getDataOnlyRemoteInputs();
+        if (data != null) for (RemoteInput field : data)
+            if (keys[selected].equals(field.getResultKey())) return null;
+        return inputs[selected];
+    }
+
     static void invoke(Context context, Notification.Action action, String reply) {
         require(context);
         if (action.actionIntent == null) throw new IllegalArgumentException("ACTION_NOT_INVOCABLE");
         try {
             if (reply == null) action.actionIntent.send();
             else {
-                RemoteInput[] inputs = action.getRemoteInputs();
-                if (inputs == null || inputs.length == 0) throw new IllegalArgumentException("ACTION_NOT_REPLYABLE");
+                RemoteInput target = replyTarget(action);
+                if (target == null) throw new IllegalArgumentException("ACTION_NOT_REPLYABLE");
                 Bundle results = new Bundle();
-                for (RemoteInput input : inputs) results.putCharSequence(input.getResultKey(), reply);
+                results.putCharSequence(target.getResultKey(), reply);
                 Intent fillIn = new Intent();
-                RemoteInput.addResultsToIntent(inputs, fillIn, results);
+                RemoteInput.addResultsToIntent(new RemoteInput[]{target}, fillIn, results);
                 action.actionIntent.send(context, 0, fillIn);
             }
         } catch (PendingIntent.CanceledException canceled) { throw new IllegalStateException("ACTION_CANCELED"); }
@@ -174,6 +191,7 @@ public final class NotificationAccessService extends NotificationListenerService
                         feed(md, Integer.toString(inputs == null ? 0 : inputs.length));
                         if (inputs != null) for (RemoteInput input : inputs) {
                             feed(md, input.getResultKey());
+                            feed(md, Boolean.toString(input.getAllowFreeFormInput()));
                             feed(md, text(input.getLabel()));
                         }
                     }

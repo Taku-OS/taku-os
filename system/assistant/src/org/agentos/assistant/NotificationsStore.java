@@ -218,8 +218,8 @@ final class NotificationsStore {
                     labels.add(string(input.getLabel()));
                     if (input.getChoices() != null) for (CharSequence choice : input.getChoices()) extraText.add(string(choice));
                 }
-            boolean textReplyable = inputs != null && inputs.length > 0;
-            actions.add(new NotificationsLogic.Action(i, string(action.title), textReplyable || dataInputs != null && dataInputs.length > 0,
+            boolean textReplyable = NotificationAccessService.replyTarget(action) != null;
+            actions.add(new NotificationsLogic.Action(i, string(action.title), inputs != null && inputs.length > 0 || dataInputs != null && dataInputs.length > 0,
                     String.join("\n", labels), action.getExtras().containsKey("org.agentos.taku.AGENT_PROMPT"), action.actionIntent != null, textReplyable));
         }
         // Also scan expanded/inbox content and reply history even when they are not serialized.
@@ -247,7 +247,7 @@ final class NotificationsStore {
         for (NotificationsLogic.Message message : n.messages()) messages.put(new JSONObject().put("sender", message.sender())
                 .put("text", message.text()).put("timeMs", message.timeMs()));
         for (NotificationsLogic.Action action : n.actions()) actions.put(new JSONObject().put("index", action.index())
-                .put("title", action.title()).put("hasReply", action.hasReply()).put("replyLabel", action.replyLabel()).put("isAiAction", action.isAiAction()));
+                .put("title", action.title()).put("hasReply", action.hasReply()).put("textReplyable", action.textReplyable()).put("replyLabel", action.replyLabel()).put("isAiAction", action.isAiAction()));
         JSONObject out = new JSONObject().put("key", n.key()).put("generation", n.generation())
                 .put("packageName", n.packageName()).put("appName", n.appName()).put("id", n.id())
                 .put("postTimeMs", n.postTimeMs()).put("ongoing", n.ongoing()).put("clearable", n.clearable())

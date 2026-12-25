@@ -105,7 +105,7 @@ final class WeatherBridge {
                     .put("Full query: " + display(args.getString("query")));
             case "refresh" -> {
                 int user = PhoneAppCatalog.currentUser();
-                JSONObject current = callProvider("get", new JSONObject());
+                JSONObject current = invoke(user, "get", new JSONObject());
                 String city = current.getString("city");
                 double lat = coordinate(current.opt("latitude"), 90, "WEATHER_PROVIDER_ERROR");
                 double lon = coordinate(current.opt("longitude"), 180, "WEATHER_PROVIDER_ERROR");
@@ -156,12 +156,19 @@ final class WeatherBridge {
                 throw new IOException("WEATHER_LOCATION_CHANGED: active Android user changed after approval");
             }
             args.remove("expectedUser");
+            return invoke(expectedUser, method, args);
         }
         return callProvider(method, args);
     }
 
     private static JSONObject callProvider(String method, JSONObject args) throws Exception {
-        String output = MemoryBridge.command("/system/bin/content", "call", "--user", Integer.toString(PhoneAppCatalog.currentUser()),
+        int user = PhoneAppCatalog.currentUser();
+        NativeProviderCall.Provider target = (operation, input) -> invoke(user, operation, input);
+        return NativeProviderCall.await(target.call(method, args), target);
+    }
+
+    private static JSONObject invoke(int user, String method, JSONObject args) throws Exception {
+        String output = MemoryBridge.command("/system/bin/content", "call", "--user", Integer.toString(user),
                 "--uri", "content://org.taku.weather.data", "--method", method, "--arg", args.toString());
         JSONObject envelope = MemoryBridge.contentResult(output);
         if (envelope == null) throw new IOException("WEATHER_SOURCE_UNAVAILABLE");

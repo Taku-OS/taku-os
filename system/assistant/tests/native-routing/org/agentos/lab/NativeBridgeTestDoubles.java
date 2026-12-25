@@ -228,6 +228,9 @@ final class MemoryBridge {
     static String locationOutput;
     static Exception locationFailure;
     static String command(String... args) throws Exception {
+        if (args.length == 10 && (args[5].equals("content://org.taku.weather.data")
+                || args[5].matches("content://org[.]agentos[.]assistant[.](camera|media|recorder|notifications)"))
+                && NativeBridge.lockHeld()) throw new AssertionError("Provider call held global state lock: " + args[5]);
         if (args.length == 10 && args[5].equals("content://org.taku.weather.data")) {
             if (args[7].equals("get")) return new JSONObject().put("ok", true).put("result", new JSONObject()
                     .put("city", "Guangzhou").put("latitude", 23.1291).put("longitude", 113.2644).put("locationVersion", 3L)

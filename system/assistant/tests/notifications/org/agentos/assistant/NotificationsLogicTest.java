@@ -199,6 +199,12 @@ public final class NotificationsLogicTest {
         fails("ACTION_IS_AI_ACTION", () -> NotificationsLogic.resolve(special.item(), "act", 3));
         fails("ACTION_IS_AI_ACTION", () -> NotificationsLogic.resolve(special.item(), "reply", 3));
         fails("ACTION_NOT_INVOCABLE", () -> NotificationsLogic.resolve(special.item(), "reply", 7));
+        Fixture summary = new Fixture(); summary.summary = true;
+        fails("NOTIFICATION_NOT_CLEARABLE", () -> NotificationsLogic.resolve(summary.item(), "dismiss", -1));
+        check(NotificationsLogic.replyIndex(new String[]{"choice"}, new boolean[]{false}) == -1, "Choice-only reply refused");
+        check(NotificationsLogic.replyIndex(new String[]{"choice","text"}, new boolean[]{false,true}) == 1, "Only the text slot is targeted");
+        check(NotificationsLogic.replyIndex(new String[]{"one","two"}, new boolean[]{true,true}) == -1, "Ambiguous reply refused");
+        check(NotificationsLogic.replyIndex(new String[]{"one","one"}, new boolean[]{true,false}) == -1, "Duplicate result keys refused");
         Fixture dataOnly = new Fixture();
         dataOnly.actions = List.of(new NotificationsLogic.Action(0, "Upload attachment", true, "Image", false, true, false));
         fails("ACTION_REQUIRES_REPLY", () -> NotificationsLogic.resolve(dataOnly.item(), "act", 0));

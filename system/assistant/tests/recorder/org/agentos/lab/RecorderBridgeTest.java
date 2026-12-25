@@ -72,6 +72,11 @@ public final class RecorderBridgeTest {
                 &&approval.details().toString().contains("Active memo"),"Stop pins current session and metadata");
         fails("RECORDING_SESSION_MISMATCH",()->RecorderBridge.prepareApproval(args("stop").put("sessionId","other")));
         response(new JSONObject().put("recording",false).put("activeSession",JSONObject.NULL));fails("NO_ACTIVE_RECORDING",()->RecorderBridge.prepareApproval(args("stop")));
+        JSONObject pending=status().getJSONObject("activeSession").put("phase","PENDING_SAVE");
+        response(new JSONObject().put("recording",false).put("pendingSave",pending));
+        fails("RECORDER_SAVE_PENDING",()->RecorderBridge.prepareApproval(args("stop")));
+        check(RecorderBridge.prepareApproval(args("stop").put("sessionId","session-1")).details().toString().contains("Retry"),
+                "Ask mode retries only the named pending recording without opening the mic");
         for (String code : new String[]{"MICROPHONE_PERMISSION_DENIED","RECORDING_ALREADY_ACTIVE","RECORDING_NOT_FOUND","RECORDER_UPDATE_NOT_VERIFIED","RECORDER_CONFIRMATION_REQUIRED"}) {
             MemoryBridge.result=new JSONObject().put("ok",false).put("code",code);
             fails(code,()->RecorderBridge.control(args("start").put("title","Memo").put("maxDurationSeconds",60),confirm));

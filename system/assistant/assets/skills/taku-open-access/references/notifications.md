@@ -89,6 +89,10 @@ If the notification updates or changes actions while waiting for approval, execu
 `NOTIFICATION_CHANGED` instead of firing a swapped PendingIntent; if it disappears, it fails with
 `NOTIFICATION_NOT_FOUND`.
 
+Group summaries cannot be dismissed with the single-item action, even if Android marks them clearable.
+Only an action with `textReplyable:true` accepts free text. It must have one unambiguous free-form input.
+Choice-only and attachment fields do not receive the reply.
+
 `dismiss` requires a clearable notification, calls `cancelNotification(rawKey)`, and checks removal
 for at most about 1.5 seconds. `{key,generation,dismissed:true,verified:false}` means the cancellation was
 requested but removal was not confirmed; re-read rather than claiming success or retrying blindly.
