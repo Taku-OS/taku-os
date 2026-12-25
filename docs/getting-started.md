@@ -37,7 +37,7 @@ npm run check
 npm run verify
 ```
 
-`npm test` and `npm run check` need only Node.js. `npm run verify` also needs Python 3.11+ (3.12 recommended), JDK 17+, and Android SDK Platform 36 with Build-Tools 36.0.0 for the app usage reminder tests. It stops at the first failure. On an air-gapped fresh checkout, pass `TAKU_TEST_JSON_JAR=/path/to/json-20240303.jar` to supply the pinned `org.json` dependency to `check:island` and `check:app-budget`. [Development](development.md) explains which checks to run for each kind of change.
+`npm test` and `npm run check` need only Node.js. `npm run verify` also needs Python 3.11+ (3.12 recommended), JDK 17+, and Android SDK Platform 36 with Build-Tools 36.0.0 for the app usage reminder and system AI settings tests; the latter, like the setup wizard tests, also need the Kotlin compiler (`kotlinc` on `PATH`, or `TAKU_KOTLINC`). It stops at the first failure. On an air-gapped fresh checkout, pass `TAKU_TEST_JSON_JAR=/path/to/json-20240303.jar` to supply the pinned `org.json` dependency to `check:island`, `check:app-budget` and `check:system-ai-bridge`. [Development](development.md) explains which checks to run for each kind of change.
 
 ## Build the native Android components
 

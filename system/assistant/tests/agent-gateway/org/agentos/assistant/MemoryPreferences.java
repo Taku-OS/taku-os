@@ -4,9 +4,10 @@ import android.content.SharedPreferences;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 public final class MemoryPreferences implements SharedPreferences {
-    private final Map<String, Object> values = new HashMap<>();
+    private final Map<String, Object> values = new ConcurrentHashMap<>();
     boolean failNextCommit;
     public MemoryPreferences() {}
     MemoryPreferences(MemoryPreferences other) { values.putAll(other.values); }

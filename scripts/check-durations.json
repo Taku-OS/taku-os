@@ -12,6 +12,7 @@
  "bash system/assistant/test-photos-host.sh": 3.3,
  "bash system/assistant/test-recorder-host.sh": 5.0,
  "bash system/assistant/test-sms-host.sh": 2.6,
+ "bash system/assistant/test-system-ai-bridge-host.sh": 8.1,
  "bash system/assistant/test-weather-host.sh": 2.3,
  "bash system/island/test.sh": 10.6,
  "bash system/notebook/test-place-locality-host.sh": 1.5,

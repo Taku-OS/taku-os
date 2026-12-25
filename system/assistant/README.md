@@ -57,6 +57,7 @@ bash system/assistant/test-main-reply-host.sh
 bash system/assistant/test-agent-gateway-host.sh
 bash system/assistant/test-matter-runtime-host.sh
 bash system/assistant/test-system-ai-host.sh
+bash system/assistant/test-system-ai-bridge-host.sh
 bash system/assistant/test-confirmation-host.sh
 ```
 
