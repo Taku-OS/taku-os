@@ -324,6 +324,7 @@ private fun WizardUi.esimField(label: Int, value: String, error: Int?, type: Int
     editText.inputType = type or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
     editText.isSaveEnabled = false
     editText.filterTouchesWhenObscured = true
+    editText.defaultFocusHighlightEnabled = false
     editText.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
     editText.importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO
     editText.imeOptions = EditorInfo.IME_ACTION_NEXT or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING

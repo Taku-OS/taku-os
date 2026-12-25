@@ -94,6 +94,9 @@ class FingerprintEnrollmentTest(unittest.TestCase):
         self.assertIn('mTitle.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE)', ui)
         self.assertIn('mCount.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE)', ui)
         self.assertIn('accessibleButton(mBack)', ui)
+        self.assertIn('view.setDefaultFocusHighlightEnabled(false)', ui)
+        self.assertIn('android.R.attr.state_focused', ui)
+        self.assertIn('view.setForeground(focus)', ui)
         self.assertIn('public static final class Actions', ui)
         self.assertIn('new TakuFingerprintUi.Actions(', '\n'.join(
             p.read_text() for p in (ROOT / 'system/credential-setup/settings/src').rglob('*.java')))

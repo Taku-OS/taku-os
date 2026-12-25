@@ -267,6 +267,7 @@ final class TakuEmergencyStyle {
         topDivider.setBackgroundColor(Color.TRANSPARENT);
         divider.setBackgroundColor(Color.TRANSPARENT);
         field.setBackground(null);
+        digits.setDefaultFocusHighlightEnabled(false);
         LinearLayout.LayoutParams entry = (LinearLayout.LayoutParams) field.getLayoutParams();
         entry.setMargins(dp(16), 0, dp(16), 0);
         field.setLayoutParams(entry);

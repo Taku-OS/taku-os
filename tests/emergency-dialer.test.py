@@ -146,6 +146,7 @@ class EmergencyDialerTest(unittest.TestCase):
         android = '{http://schemas.android.com/apk/res/android}'
         self.assertEqual([icon.get(android + d) for d in ('width', 'height')], ['24dp', '24dp'])
         self.assertIn('field.setBackground(null)', self.style)
+        self.assertIn('digits.setDefaultFocusHighlightEnabled(false)', self.style)
         self.assertIn('delete.setImageResource(R.drawable.taku_emergency_delete)', self.style)
         self.assertIn('Gravity.BOTTOM | Gravity.RIGHT', self.style)
         self.assertIn('field.removeView(delete)', self.style)

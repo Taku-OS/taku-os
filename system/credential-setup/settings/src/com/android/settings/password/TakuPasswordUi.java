@@ -76,8 +76,6 @@ final class TakuPasswordUi {
             mPad = null;
             addPasswordRows();
         } else {
-            // The transparent editor still receives keys and accessibility focus over the dots.
-            entry.setDefaultFocusHighlightEnabled(false);
             mPad = new TakuPinPad(ui, entry, mRules, host.getText(R.string.taku_password_pin_field));
             ui.body.addView(mPad, MATCH_PARENT, MATCH_PARENT);
         }
@@ -121,6 +119,7 @@ final class TakuPasswordUi {
         entry.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         entry.setTextAlignment(View.TEXT_ALIGNMENT_GRAVITY);
         entry.setBackground(null);
+        entry.setDefaultFocusHighlightEnabled(false);
         entry.setPadding(0, 0, 0, 0);
         entry.setTypeface(ui.getResources().getFont(R.font.taku_fp_regular));
         entry.setTextSize(16);
@@ -185,8 +184,10 @@ final class TakuPasswordUi {
         mRules.setTextColor(pinLengthHint ? Color.TRANSPARENT : color);
         mRules.setTypeface(mHost.getResources().getFont(wrong ? R.font.taku_fp_medium
                 : R.font.taku_fp_regular));
+        // Settings validates on entry, before the user has typed a password.
+        boolean emptyPassword = !pin && !confirm && mEntry.length() == 0;
         mRules.setText(wrong && !pin ? mHost.getText(R.string.taku_password_password_mismatch)
-                : messages == null ? "" : TextUtils.join("\n", messages));
+                : emptyPassword || messages == null ? "" : TextUtils.join("\n", messages));
         updateAction();
     }
 
@@ -207,7 +208,11 @@ final class TakuPasswordUi {
     }
 
     void inputChanged(int count) {
-        if (mPad != null) mPad.update(count, mActive);
+        if (mPad != null) {
+            mPad.update(count, mActive);
+        } else if (!mConfirm && count == 0) {
+            mRules.setText("");
+        }
         // The native TextWatcher schedules a fresh policy check before enabling Continue.
         if (mEnabled) {
             mEnabled = false;
@@ -270,6 +275,7 @@ final class TakuPasswordUi {
                 labels[i].setFilterTouchesWhenObscured(true);
                 // The editor and the inactive value carry the row name for accessibility.
                 labels[i].setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+                labels[i].setFocusable(false);
                 addView(labels[i]);
             }
             mDivider = new View(ui.getContext());

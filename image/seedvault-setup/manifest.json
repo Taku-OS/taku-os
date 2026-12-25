@@ -12,7 +12,7 @@
     "app/src/main/java/com/stevesoltys/seedvault/restore/SetupFilesFragment.kt": "bb7ba74d5b82c3d6bba9e82e1892ce637a6f077d53cd41d52513fd5ff8d75508",
     "app/src/main/java/com/stevesoltys/seedvault/restore/SetupInstallFragment.kt": "2247a6652077800e98a683516c81d51fb2f0024ce71c855693b5456da1eeac8e",
     "app/src/main/java/com/stevesoltys/seedvault/restore/SetupProgressFragment.kt": "a6d89684e711f0eb4f9785f878fc467fc0f1934f2e100ad036e4b17f37b195ec",
-    "app/src/main/java/com/stevesoltys/seedvault/ui/RestorePage.kt": "e072059a7ff0cd30c63a92a662612608ffec61309685fb41797c484499a49f57",
+    "app/src/main/java/com/stevesoltys/seedvault/ui/RestorePage.kt": "79c72074c7957ffc4503bf91e425b4bc07558bedb6a86fa15f64acbddb5375db",
     "app/src/main/java/com/stevesoltys/seedvault/ui/RestorePrompt.kt": "1782095e48d70acd0509269d3cab8e437a0be0fde6452f4e87bbaccf0d881cc0",
     "app/src/main/java/com/stevesoltys/seedvault/ui/recoverycode/SetupRecoveryCodeFragment.kt": "8515db109ab3408c6ae113915e757b171b8978dffd9942bd50f83c9c963d29eb",
     "app/src/main/java/com/stevesoltys/seedvault/ui/recoverycode/SetupRecoveryWords.kt": "93c45d8652f7ae0961c224fcc289caa67503d73bafcfbdd5013a9140caaff8d3",

@@ -72,7 +72,7 @@
     "src/com/android/settings/biometrics/fingerprint/TakuFingerprintGate.java": "24e6f1029e9bd18dc039b0057844ec275d1219edb2e49a3ffbead1c8b0519eb9",
     "src/com/android/settings/biometrics/fingerprint/TakuFingerprintProgress.java": "b64cc7a33aef3552214b606d01087610889cebafd08fe7066ce8bb56e7498317",
     "src/com/android/settings/biometrics/fingerprint/TakuFingerprintPrompt.java": "7e0859f0c32b504be419eac0c289cfc34e951c7fb4c4630212d354f2ef36da93",
-    "src/com/android/settings/biometrics/fingerprint/TakuFingerprintUi.java": "51d81a2b63a401c07ad77cd7ba03601133a733589ef3fb2c11850cff3a7bd7d0",
+    "src/com/android/settings/biometrics/fingerprint/TakuFingerprintUi.java": "82c84ed88d3d4849236f295343e221d2330ffb6adaa2c5cccce25d38ca0fe836",
     "src/com/android/settings/biometrics/fingerprint/TakuLayerColors.java": "e93501f88f73593790861ac3478c5df77694e0d8ec913891518f14eb02fa95b0"
   }
 }

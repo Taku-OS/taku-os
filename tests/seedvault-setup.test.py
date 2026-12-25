@@ -38,6 +38,7 @@ class SeedvaultSetupTest(unittest.TestCase):
         self.assertIn('app/src/main/res/drawable-nodpi/taku_setup_sky.png', files)
         self.assertIn('app/src/main/java/org/agentos/design/TakuTheme.kt', files)
         self.assertIn(EXTRA, files)
+        self.assertIn(b'editText.defaultFocusHighlightEnabled = false', files[EXTRA])
         self.assertTrue(all(name.startswith(('app/src/main/java/', 'app/src/main/res/')) for name in files))
         self.assertTrue(set(manifest['protected']).isdisjoint(files))
 

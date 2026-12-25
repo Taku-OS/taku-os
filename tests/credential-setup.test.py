@@ -111,10 +111,21 @@ class CredentialSetupTest(unittest.TestCase):
         _, patch, _ = runpy.run_path(str(ROOT / LAYER))['load_contract']()
         self.assertIn('else if (mTakuPassword == null || mIsAlphaMode)', patch.decode())
 
+    def test_setup_editors_hide_platform_outline_and_defer_empty_password_feedback(self):
+        ui = (JAVA / 'TakuPasswordUi.java').read_text()
+        confirm = (JAVA / 'TakuConfirmUi.java').read_text()
+        self.assertIn('styleEntry(mUi, mEntry)', ui)
+        self.assertIn('TakuPasswordUi.styleEntry(mUi, entry)', confirm)
+        self.assertIn('new TakuPinPad(mUi, entry', confirm)
+        self.assertIn('entry.setDefaultFocusHighlightEnabled(false)', ui.split('static void styleEntry')[1])
+        self.assertIn('boolean emptyPassword = !pin && !confirm && mEntry.length() == 0', ui)
+        self.assertIn('emptyPassword || messages == null ? "" : TextUtils.join', ui)
+        self.assertIn('wrong && !pin ? mHost.getText(R.string.taku_password_password_mismatch)', ui)
+
     def test_setup_pin_dots_keep_focus_and_policy_errors(self):
         ui = (JAVA / 'TakuPasswordUi.java').read_text()
-        pin = ui[ui.index('addPasswordRows();'):ui.index('ui.body.addView(mPad')]
-        self.assertIn('entry.setDefaultFocusHighlightEnabled(false)', pin)
+        pad = (JAVA / 'TakuPinPad.java').read_text()
+        self.assertIn('mEntry.setDefaultFocusHighlightEnabled(false)', pad)
         self.assertIn('if (mPad != null) mEntry.requestFocus()', ui)
         self.assertIn('mRules.setTextColor(pinLengthHint ? Color.TRANSPARENT : color)', ui)
         self.assertIn(r'TextUtils.join("\n", messages)', ui)

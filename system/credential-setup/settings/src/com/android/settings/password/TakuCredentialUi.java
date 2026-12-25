@@ -13,14 +13,13 @@ import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
-import android.view.accessibility.AccessibilityNodeInfo;
-import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
 import com.android.settings.R;
+import com.android.settings.biometrics.fingerprint.TakuFingerprintUi;
 import com.android.settings.biometrics.fingerprint.TakuLayerColors;
 
 /**
@@ -97,15 +96,8 @@ final class TakuCredentialUi extends FrameLayout {
         return sky;
     }
 
-    /** Announce the platform's button role for drawn and text controls. */
     static void button(View view) {
-        view.setAccessibilityDelegate(new AccessibilityDelegate() {
-            @Override public void onInitializeAccessibilityNodeInfo(View host,
-                    AccessibilityNodeInfo info) {
-                super.onInitializeAccessibilityNodeInfo(host, info);
-                info.setClassName(Button.class.getName());
-            }
-        });
+        TakuFingerprintUi.accessibleButton(view);
     }
 
     private TakuCredentialUi(Activity host, View original) {

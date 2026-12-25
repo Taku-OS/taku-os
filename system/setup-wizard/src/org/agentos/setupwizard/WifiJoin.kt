@@ -507,6 +507,7 @@ internal fun privateField(context: android.content.Context, secure: Boolean) = T
     this.secure = secure
     editText.isSaveEnabled = false
     editText.filterTouchesWhenObscured = true
+    editText.defaultFocusHighlightEnabled = false
     editText.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
     editText.importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO
     editText.imeOptions = EditorInfo.IME_ACTION_NEXT or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING

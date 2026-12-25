@@ -18,6 +18,7 @@ import android.graphics.Rect;
 import android.graphics.RenderEffect;
 import android.graphics.Shader;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -204,8 +205,19 @@ public final class TakuFingerprintUi extends FrameLayout {
         return sky;
     }
 
-    /** Announce the platform's button role for a drawn or text control. */
+    /** Shared by setup credentials, fingerprint and face. Keep keyboard focus visible on the pill. */
     public static void accessibleButton(View view) {
+        view.setDefaultFocusHighlightEnabled(false);
+        float density = view.getResources().getDisplayMetrics().density;
+        GradientDrawable ring = new GradientDrawable();
+        ring.setColor(Color.TRANSPARENT);
+        ring.setCornerRadius(view.getBackground() instanceof GradientDrawable
+                ? ((GradientDrawable) view.getBackground()).getCornerRadius() : 24 * density);
+        ring.setStroke(Math.max(1, Math.round(2 * density)), TakuLayerColors.BRAND);
+        StateListDrawable focus = new StateListDrawable();
+        focus.addState(new int[]{android.R.attr.state_focused}, ring);
+        view.setForeground(focus);
+
         view.setAccessibilityDelegate(new AccessibilityDelegate() {
             @Override public void onInitializeAccessibilityNodeInfo(View host,
                     android.view.accessibility.AccessibilityNodeInfo info) {

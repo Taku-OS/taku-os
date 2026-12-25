@@ -182,6 +182,7 @@ internal class RestorePage(
     fun field(label: CharSequence): TakuTextField = TakuTextField(context).apply {
         setLabel(label)
         editText.filterTouchesWhenObscured = true
+        editText.defaultFocusHighlightEnabled = false
         editText.importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO
     }
 

@@ -48,6 +48,8 @@ final class TakuPinPad extends FrameLayout {
         // Taps on the dots never place a cursor or start a selection; keys are the input.
         mEntry.setOnTouchListener((view, event) -> true);
         mEntry.setBackground(null);
+        // Keep keyboard and accessibility focus on the transparent editor over the dots.
+        mEntry.setDefaultFocusHighlightEnabled(false);
         mEntry.setTextColor(Color.TRANSPARENT);
         mEntry.setHintTextColor(Color.TRANSPARENT);
         mEntry.setHighlightColor(Color.TRANSPARENT);
