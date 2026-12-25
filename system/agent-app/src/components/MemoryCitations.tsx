@@ -174,8 +174,12 @@ export function MemoryCitations({reply, language}: {reply: MainReply; language: 
             {entries && !entries.length && !note && <FeedText text={unavailable} tone="secondary"/>}
             {entries?.map(item => {
               const saved = item.kind === 'explicit';
-              const origin = !saved ? zh ? '聊天记忆' : 'Chat memory' : item.source === 'manual'
-                ? zh ? '手动保存' : 'Saved manually' : zh ? '在聊天中指定保存' : 'Saved in chat';
+              const origin = !saved ? zh ? '聊天记忆' : 'Chat memory'
+                : item.source === 'agent-note' ? zh ? '由 Taku 摘自笔记' : 'Taku · Note excerpt'
+                : item.source === 'note' ? zh ? '笔记摘录' : 'Note excerpt'
+                : item.source === 'agent' ? zh ? '由 Taku 保存' : 'Saved by Taku'
+                : item.source === 'manual' ? zh ? '手动保存' : 'Saved manually'
+                : zh ? '在聊天中指定保存' : 'Saved in chat';
               return <View key={item.index} style={[styles.quote, {backgroundColor: colors.inset}]}>
                 <FeedText text={origin + ' · ' + item.seenAt} tone="tertiary" variant="body-sm"/>
                 {editor?.index === item.index ? <>

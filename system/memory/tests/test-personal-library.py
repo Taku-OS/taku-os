@@ -24,10 +24,72 @@ def call(method, params, authority="memory.open-access", *, accepted=True):
         return response["result"]
 
 
+def linked_notes(tag):
+    note = entry = independent = None
+    try:
+        quote = "我出差订酒店时喜欢安静的房间，尽量远离电梯。"
+        note = call("libraryWrite", dict(action="create", kind="note", title=tag, summary=quote + "\nOther details"))
+        excerpt = dict(action="create", kind="memory", noteId=note["id"], noteRevision=note["revision"],
+                       operationId=str(uuid.uuid4()), text=quote)
+        call("libraryWrite", dict(excerpt, text="invented"), accepted=False)
+        entry = call("libraryWrite", excerpt)
+        assert call("libraryWrite", excerpt)["id"] == entry["id"]
+        result = call("get", dict(id=entry["id"]))
+        assert result["body"] == quote and result["source"] == "agent-note" and result["speaker"] == "reference"
+        assert result["noteId"] == note["id"] and result["citationEligible"]
+        unchanged = call("libraryWrite", dict(action="edit", kind="memory", id=entry["id"],
+                                               revision=entry["revision"], text=" " + quote + " "))
+        assert unchanged["revision"] == entry["revision"] and unchanged["noteId"] == note["id"]
+        assert unchanged["source"] == "agent-note" and unchanged["allowUse"]
+        print("PASS unchanged Agent edit preserves source, revision and permission")
+        question = "帮我订一家出差时住的酒店，房间应该怎么选？"
+
+        def supplied(prompt):
+            return entry["id"] in {row["id"] for row in call("context", {"text": prompt})["items"]}
+
+        assert supplied(question)
+        assert not supplied("我今天应该带雨伞吗？")
+        print("PASS immediate recall distinguishes a related hotel question from an unrelated question")
+        note = call("updateNote", dict(id=note["id"], revision=note["revision"], title=tag,
+                                      summary=tag + " trains leave at nine"), "notebook")
+        call("get", dict(id=entry["id"]), accepted=False)
+        assert not supplied(question)
+        call("libraryWrite", excerpt, accepted=False)
+        response = call("librarySearch", dict(query=tag))
+        assert entry["id"] not in {row["id"] for row in response["memories"]}
+        assert response["saved"][0]["id"] == note["id"]
+        entry = None
+        print("PASS linked excerpt, original revision, correction through the original provider and stale replay")
+        updated = dict(excerpt, text=note["summary"], operationId=str(uuid.uuid4()), noteRevision=note["revision"])
+        entry = call("libraryWrite", updated)
+        independent = call("libraryWrite", dict(updated, operationId=str(uuid.uuid4()), text=tag))
+        independent = call("libraryWrite", dict(action="edit", kind="memory", id=independent["id"],
+                                               revision=independent["revision"], text=tag + " personal itinerary"))
+        call("libraryWrite", dict(action="delete", kind="note", id=note["id"], revision=note["revision"]))
+        note = None
+        call("get", dict(id=entry["id"]), accepted=False)
+        entry = None
+        assert "noteId" not in call("get", dict(id=independent["id"]))
+        print("PASS original deletion invalidates the linked excerpt and preserves independent corrections")
+    finally:
+        # Linked entries retire with their source. A corrected entry can outlive it.
+        try:
+            if independent:
+                call("libraryWrite", dict(action="delete", kind="memory", id=independent["id"],
+                                          revision=independent["revision"]))
+        finally:
+            if note:
+                call("libraryWrite", dict(action="delete", kind="note", id=note["id"],
+                                          revision=note["revision"]))
+            if entry:
+                call("get", dict(id=entry["id"]), accepted=False)
+
+
 def main():
     if not args.serial.startswith("emulator-") or shell("getprop", "ro.hardware") != "ranchu":
         raise RuntimeError("Select an isolated Android emulator")
     tag = "Museum" + uuid.uuid4().hex[:8]
+    linked_notes(tag)
     memory = note = None
     try:
         note = call("libraryWrite", dict(action="create", kind="note", title=tag, summary="Open in the morning"))

@@ -2,6 +2,10 @@
 
 ## 0.19.0 · Memories and saved items
 
+Choose **Remember excerpt** on a text note in Saved. Keep one continuous passage from the title or body and decide whether Taku may use it in relevant replies. The default is private. Memories shows the latest shared entries. Open Saved memories to filter by permission, inspect the original note, correct an entry, withdraw permission or forget it.
+
+Editing or deleting the original note removes the linked excerpt on the next read. Editing the excerpt itself makes it an independent memory. Withdrawing the excerpt leaves the original note available through saved-item tools. Existing messages remain in their conversations. Saving a note alone does not add it to the personal profile.
+
 Taku Memory now includes Notebook collections, screenshots, source links, notes and arrival reminders. Search both stores in Memories. Create and edit notes in Saved, manage folders and open original posts in Manage lists. Configure screenshot capture and arrival reminders separately. Saved items do not expire with automatic memories.
 
 Full access permits direct Agent reads and writes. Ask mode requires approval for writes and read-only mode blocks them. Private memories remain local. The UI labels Agent-created memories. [Agent operations](../assistant/assets/skills/taku-open-access/references/assistant.md#personal-library) · [Upgrade from separate apps](../notebook/transfer/README.md)

@@ -1,0 +1,28 @@
+package org.agentos.notebook;
+
+import java.io.IOException;
+import java.util.List;
+import java.util.Map;
+
+/** Controllable catalog availability for the isolated Memory instrumentation package. */
+public final class NotebookStore {
+    private static long generation;
+    private static Map<String,Integer> revisions = Map.of();
+
+    public NotebookStore(android.content.Context context) {}
+    public static long generation() { return generation; }
+
+    public static void change(Map<String,Integer> current) {
+        revisions = current;
+        generation++;
+    }
+
+    public static void reopen(Map<String,Integer> current) {
+        revisions = current; // Same generation. A failed check must remain retryable.
+    }
+
+    public Map<String,Integer> noteRevisions(List<String> ids) throws IOException {
+        if (revisions == null) throw new IOException("NOTEBOOK_UNAVAILABLE");
+        return revisions;
+    }
+}
