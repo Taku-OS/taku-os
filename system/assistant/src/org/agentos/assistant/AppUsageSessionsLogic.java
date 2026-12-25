@@ -1,7 +1,9 @@
 package org.agentos.assistant;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Predicate;
 
 /** One chronological event stream. Android does not identify the display or the actor. */
@@ -17,8 +19,9 @@ final class AppUsageSessionsLogic {
     private final long from, to;
     private final Predicate<String> visible;
     private final List<Session> rows = new ArrayList<>();
+    private final Map<String, Integer> pendingStops = new HashMap<>();
     private long last, start, paused = -1;
-    private int scanned;
+    private int scanned, ownerInstance;
     private String owner, activity;
     private boolean locked, screenOff, stopped;
 
@@ -29,19 +32,20 @@ final class AppUsageSessionsLogic {
     }
 
     void accept(long at, Kind kind, String pkg, String name) {
+        accept(at, kind, pkg, name, 0);
+    }
+
+    void accept(long at, Kind kind, String pkg, String name, int instanceId) {
+        if (Thread.currentThread().isInterrupted()) throw new IllegalStateException("OPERATION_CANCELLED");
         if (++scanned > 200_000) throw new IllegalStateException("USAGE_EVENT_LIMIT");
         if (at < last) throw new IllegalStateException("USAGE_EVENTS_OUT_OF_ORDER");
         if (at >= to) return;
         switch (kind) {
-            case RESUME -> resume(at, pkg, name);
-            case PAUSE, STOP -> {
-                // A late stop from a previous activity cannot close the one now resumed.
-                if (owner != null && owner.equals(pkg)
-                        && (activity == null || name == null || name.equals(activity))) {
-                    if (kind == Kind.STOP) close(at);
-                    else if (paused < 0) paused = at;
-                }
+            case RESUME -> resume(at, pkg, name, instanceId);
+            case PAUSE -> {
+                if (matchesCurrent(pkg, name, instanceId) && paused < 0) paused = at;
             }
+            case STOP -> stop(at, pkg, name, instanceId);
             case LOCK -> { close(at); locked = true; }
             case UNLOCK -> locked = false;
             case SCREEN_OFF -> { close(at); screenOff = true; }
@@ -57,7 +61,34 @@ final class AppUsageSessionsLogic {
         last = at;
     }
 
-    private void resume(long at, String pkg, String name) {
+    private boolean matchesCurrent(String pkg, String name, int instanceId) {
+        if (owner == null || !owner.equals(pkg)) return false;
+        if (ownerInstance != 0 && instanceId != 0) return ownerInstance == instanceId;
+        return activity == null || name == null || name.equals(activity);
+    }
+
+    private void stop(long at, String pkg, String name, int instanceId) {
+        if (owner == null || !owner.equals(pkg)) return;
+        if (ownerInstance != 0 && instanceId != 0) {
+            if (ownerInstance == instanceId) close(at);
+            return;
+        }
+        // A delayed stop from a prior paused instance of the same class must not close
+        // the newer resumed instance that has not paused yet.
+        if (paused < 0 && name != null && consumePendingStop(name)) return;
+        if (activity == null || name == null || name.equals(activity)) close(at);
+        else if (name != null) consumePendingStop(name);
+    }
+
+    private boolean consumePendingStop(String name) {
+        Integer count = pendingStops.get(name);
+        if (count == null || count <= 0) return false;
+        if (count == 1) pendingStops.remove(name);
+        else pendingStops.put(name, count - 1);
+        return true;
+    }
+
+    private void resume(long at, String pkg, String name, int instanceId) {
         // A switch ends the current app even if the new app is filtered or access is denied.
         if (owner != null && (!owner.equals(pkg) || paused >= 0 && at - paused > NAVIGATION_MS))
             close(at);
@@ -66,8 +97,11 @@ final class AppUsageSessionsLogic {
                 return;
             start = Math.max(from, at);
             owner = pkg;
+        } else if (paused >= 0 && activity != null && (ownerInstance == 0 || instanceId == 0)) {
+            pendingStops.merge(activity, 1, Integer::sum);
         }
         activity = name;
+        ownerInstance = instanceId;
         paused = -1;
     }
 
@@ -76,7 +110,9 @@ final class AppUsageSessionsLogic {
         long end = paused >= 0 ? paused : at;
         if (end > start) rows.add(new Session(owner, start, end));
         owner = activity = null;
+        ownerInstance = 0;
         paused = -1;
+        pendingStops.clear();
     }
 
     /** Intervals are positive and non-overlapping, so their insertion order is a stable time order. */

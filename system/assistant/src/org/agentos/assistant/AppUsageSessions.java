@@ -42,7 +42,12 @@ final class AppUsageSessions {
         return snapshot(new Device(context), input);
     }
 
+    static void checkCancelled() {
+        if (Thread.currentThread().isInterrupted()) throw new IllegalStateException("OPERATION_CANCELLED");
+    }
+
     static Snapshot snapshot(Source source, JSONObject input) {
+        checkCancelled();
         for (var keys = input.keys(); keys.hasNext();)
             if (!FIELDS.contains(keys.next())) throw new IllegalArgumentException("INVALID_ARGUMENT");
         long from = NativeAppAccess.integer(input.opt("from"), "INVALID_USAGE_WINDOW");
@@ -61,7 +66,9 @@ final class AppUsageSessions {
         var sessions = new AppUsageSessionsLogic(from, to,
                 pkg -> (filter == null || filter.equals(pkg)) && access.allows(pkg));
         // The lookback supplies observed starts only. Never infer a start from a lone pause.
+        checkCancelled();
         source.scan(Math.max(1, from - DAY_MS), to, sessions);
+        checkCancelled();
         return new Snapshot(source, access, sessions.finish(), limit, offset);
     }
 
@@ -86,10 +93,12 @@ final class AppUsageSessions {
         JSONObject page(int limit, int offset) throws Exception {
             if (limit < 1 || limit > MAX_LIMIT) throw new IllegalArgumentException("INVALID_LIMIT");
             if (offset < 0) throw new IllegalArgumentException("INVALID_OFFSET");
+            checkCancelled();
             requireAccess();
             int total = sessions.size(), end = (int) Math.min(total, (long) offset + limit);
             JSONArray items = new JSONArray();
             for (int i = offset; i < end; i++) {
+                checkCancelled();
                 Session row = sessions.get(total - 1 - i);
                 String pkg = row.packageName();
                 items.put(new JSONObject().put("packageName", pkg)
@@ -97,6 +106,7 @@ final class AppUsageSessions {
                         .put("startMs", row.startMs()).put("endMs", row.endMs())
                         .put("durationMs", row.endMs() - row.startMs()));
             }
+            checkCancelled();
             requireAccess();
             return new JSONObject().put("items", items).put("total", total)
                     .put("nextOffset", end < total ? end : JSONObject.NULL)
@@ -126,18 +136,22 @@ final class AppUsageSessions {
         }
 
         public void scan(long begin, long end, AppUsageSessionsLogic sessions) {
+            checkCancelled();
             UsageStatsManager manager = context.getSystemService(UsageStatsManager.class);
             if (manager == null) throw new IllegalStateException("USAGE_ACCESS_UNAVAILABLE");
             UsageEvents events;
             try { events = manager.queryEvents(begin, end); }
             catch (SecurityException denied) { throw new SecurityException("USAGE_ACCESS_DENIED"); }
+            checkCancelled();
             if (events == null) throw new IllegalStateException("USAGE_ACCESS_UNAVAILABLE");
             Event event = new Event();
             while (events.hasNextEvent()) {
+                checkCancelled();
                 if (!events.getNextEvent(event)) throw new IllegalStateException("USAGE_ACCESS_UNAVAILABLE");
                 sessions.accept(event.getTimeStamp(), kind(event.getEventType()),
                         event.getPackageName(), event.getClassName());
             }
+            checkCancelled();
         }
 
         public String label(String pkg) {

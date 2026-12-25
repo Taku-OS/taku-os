@@ -3,6 +3,9 @@ package org.agentos.assistant;
 import android.app.usage.UsageEvents.Event;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.agentos.assistant.AppUsageSessionsLogic.Kind;
 import org.agentos.assistant.AppUsageSessionsLogic.Session;
 import org.json.JSONObject;
@@ -95,6 +98,107 @@ public final class AppUsageSessionsTest {
         stream.accept(8000, Kind.STARTUP, null, null);
         check(stream.finish().equals(List.of(new Session(A,1200,1400), new Session(A,3400,3600), new Session(B,6400,6600))));
         fails("USAGE_EVENTS_OUT_OF_ORDER", () -> stream.accept(1, Kind.OTHER, null, null));
+
+        // Same-class delayed STOP from an older paused instance must not truncate the newer instance.
+        var sameClass = new AppUsageSessionsLogic(1, 10_000, ignored -> true);
+        sameClass.accept(100, Kind.RESUME, A, "Page");
+        sameClass.accept(200, Kind.PAUSE, A, "Page");
+        sameClass.accept(300, Kind.RESUME, A, "Page");
+        sameClass.accept(600, Kind.STOP, A, "Page");
+        sameClass.accept(5000, Kind.PAUSE, A, "Page");
+        check(sameClass.finish().equals(List.of(new Session(A, 100, 5000))));
+
+        // Multiple stacked same-class instances followed by delayed STOPs and a normal stop.
+        var multiSameClass = new AppUsageSessionsLogic(1, 10_000, ignored -> true);
+        multiSameClass.accept(100, Kind.RESUME, A, "Page");
+        multiSameClass.accept(200, Kind.PAUSE, A, "Page");
+        multiSameClass.accept(300, Kind.RESUME, A, "Page");
+        multiSameClass.accept(400, Kind.PAUSE, A, "Page");
+        multiSameClass.accept(500, Kind.RESUME, A, "Page");
+        multiSameClass.accept(600, Kind.STOP, A, "Page");
+        multiSameClass.accept(700, Kind.STOP, A, "Page");
+        multiSameClass.accept(5000, Kind.PAUSE, A, "Page");
+        multiSameClass.accept(5200, Kind.STOP, A, "Page");
+        check(multiSameClass.finish().equals(List.of(new Session(A, 100, 5000))));
+
+        // Instance-ID pairing ignores delayed PAUSE/STOP from older instance and honors current stop.
+        var byInstance = new AppUsageSessionsLogic(1, 10_000, ignored -> true);
+        byInstance.accept(100, Kind.RESUME, A, "Page", 1);
+        byInstance.accept(200, Kind.PAUSE, A, "Page", 1);
+        byInstance.accept(300, Kind.RESUME, A, "Page", 2);
+        byInstance.accept(600, Kind.STOP, A, "Page", 1);
+        byInstance.accept(5000, Kind.PAUSE, A, "Page", 2);
+        byInstance.accept(5200, Kind.STOP, A, "Page", 2);
+        check(byInstance.finish().equals(List.of(new Session(A, 100, 5000))));
+
+        // Normal single-instance stops (paused->stop and direct stop without pause) still close cleanly.
+        var normalStops = new AppUsageSessionsLogic(1, 10_000, ignored -> true);
+        normalStops.accept(100, Kind.RESUME, A, "Page");
+        normalStops.accept(200, Kind.PAUSE, A, "Page");
+        normalStops.accept(250, Kind.STOP, A, "Page");
+        normalStops.accept(1000, Kind.RESUME, B, "Direct");
+        normalStops.accept(1500, Kind.STOP, B, "Direct");
+        check(normalStops.finish().equals(List.of(new Session(A, 100, 200), new Session(B, 1000, 1500))));
+
+        // Real NativeProviderJobs ticket cancellation aborts mid-scan and releases the slot.
+        NativeProviderJobs jobs = new NativeProviderJobs("AppUsageCancelTest", 1, 1);
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch cancelled = new CountDownLatch(1);
+        AtomicInteger scannedCount = new AtomicInteger();
+        AppUsageSessions.Source slow = new AppUsageSessions.Source() {
+            public long now() { return 500_000; }
+            public AppBudgetAccess access() { return new AppBudgetAccess(1, Set.of()); }
+            public String label(String pkg) { return pkg; }
+            public void scan(long begin, long end, AppUsageSessionsLogic s) {
+                for (int i = 0; i < 199_998; i++) {
+                    if (i == 10) {
+                        entered.countDown();
+                        try { cancelled.await(5, TimeUnit.SECONDS); }
+                        catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+                    }
+                    scannedCount.incrementAndGet();
+                    s.accept(1000L + i, Kind.OTHER, A, "Page");
+                }
+            }
+        };
+        JSONObject cancelReq = new JSONObject().put("from", 1000).put("to", 500_000);
+        JSONObject ticket = jobs.call(2000, "sessions", cancelReq, null, true,
+                () -> AppUsageSessions.snapshot(slow, cancelReq).page());
+        check(ticket.getBoolean("pending"));
+        String opId = ticket.getString("operationId");
+        check(entered.await(5, TimeUnit.SECONDS));
+        JSONObject cancelAck = jobs.call(2000, "operation/cancel", new JSONObject().put("operationId", opId), null, true, null);
+        check(cancelAck.getBoolean("pending"));
+        cancelled.countDown();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        boolean gotCancelled = false;
+        while (System.nanoTime() < deadline) {
+            try {
+                JSONObject status = jobs.call(2000, "operation/status", new JSONObject().put("operationId", opId), null, true, null);
+                if (!status.optBoolean("pending")) throw new AssertionError("Expected OPERATION_CANCELLED, got " + status);
+                Thread.sleep(10);
+            } catch (IllegalStateException error) {
+                check("OPERATION_CANCELLED".equals(error.getMessage()));
+                gotCancelled = true;
+                break;
+            }
+        }
+        check(gotCancelled);
+        check(scannedCount.get() < 100);
+        // Slot and per-caller quota (1) must now be free for a fresh query.
+        JSONObject followupReq = new JSONObject().put("from", 1000).put("to", 10_000);
+        Fixture fresh = new Fixture();
+        JSONObject nextTicket = jobs.call(2000, "sessions", followupReq, null, true,
+                () -> AppUsageSessions.snapshot(fresh, followupReq).page());
+        String nextOp = nextTicket.getString("operationId");
+        JSONObject nextResult = null;
+        deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline) {
+            JSONObject status = jobs.call(2000, "operation/status", new JSONObject().put("operationId", nextOp), null, true, null);
+            if (!status.optBoolean("pending")) { nextResult = status; break; }
+            Thread.sleep(10);
+        }
+        check(nextResult != null && nextResult.getInt("total") == 4);
         System.out.println("AppUsageSessionsTest: " + checks + " checks passed");
     }
 }

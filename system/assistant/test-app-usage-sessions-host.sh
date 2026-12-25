@@ -9,7 +9,7 @@ mkdir -p "$task_out/classes"
 # Compile production against the Android JSON API, then run with the pinned host implementation.
 "$JDK/bin/javac" --release 17 -cp "$ANDROID_JAR" -d "$task_out/classes" \
  system/assistant/broker/org/agentos/lab/{ContentSignals,WorkspaceAccess,SensitiveAppPolicy}.java \
- system/assistant/src/org/agentos/assistant/{NativeAppAccess,AppBudgetAccess,AppUsageSessions,AppUsageSessionsLogic}.java \
+ system/assistant/src/org/agentos/assistant/{NativeAppAccess,NativeProviderJobs,AppBudgetAccess,AppUsageSessions,AppUsageSessionsLogic}.java \
  system/assistant/tests/calls/org/agentos/assistant/NativeAppTestDoubles.java \
  system/assistant/tests/app-usage-sessions/org/agentos/assistant/AppUsageSessionsTest.java
 "$JDK/bin/java" -cp "$task_out/classes:$task_out/json.jar:$ANDROID_JAR" org.agentos.assistant.AppUsageSessionsTest
