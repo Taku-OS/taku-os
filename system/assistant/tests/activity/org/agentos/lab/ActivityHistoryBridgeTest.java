@@ -30,6 +30,14 @@ public final class ActivityHistoryBridgeTest {
         check(MemoryBridge.methods.remove().equals("sessions"));
         check(MemoryBridge.methods.remove().equals("operation/status"));
 
+        JSONObject history = ActivityHistoryBridge.definition();
+        check(history.getString("name").equals("activity_history"));
+        check(history.getJSONObject("inputSchema").getJSONArray("required").length() == 0);
+        check(OffDevicePolicy.contained("taku_phone.activity_history") && !OffDevicePolicy.contained("activity_history_fake"));
+        MemoryBridge.reply(new JSONObject().put("partial", true));
+        check(ActivityHistoryBridge.history(new JSONObject().put("preset","today")).getBoolean("partial"));
+        check(MemoryBridge.methods.remove().equals("list"));
+        check(MemoryBridge.inputs.remove().getString("preset").equals("today"));
         MemoryBridge.results.add(new JSONObject().put("ok",false).put("code","APP_NOT_ALLOWED"));
         try { ActivityHistoryBridge.usage(request); throw new AssertionError(); }
         catch (IOException expected) { check(expected.getMessage().equals("APP_NOT_ALLOWED")); }

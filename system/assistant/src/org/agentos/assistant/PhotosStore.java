@@ -52,6 +52,16 @@ final class PhotosStore {
     }
 
     private static JSONObject list(ContentResolver resolver, JSONObject input) throws Exception {
+        return list(resolver, input, false);
+    }
+
+    /** Timeline order is the index time even when EXIF identifies an earlier capture. */
+    static JSONObject additions(ContentResolver resolver, long from, long to, int limit, int offset) throws Exception {
+        return list(resolver, new JSONObject().put("from", from).put("to", to)
+                .put("limit", limit).put("offset", offset), true);
+    }
+
+    private static JSONObject list(ContentResolver resolver, JSONObject input, boolean additions) throws Exception {
         String type = PhotosLogic.mediaType(text(input, "mediaType", "all", 32, "INVALID_MEDIA_TYPE"));
         int limit = NativeAppAccess.parseLimit(input, 20, 50), offset = NativeAppAccess.parseOffset(input);
         ZoneId zone = ZoneId.systemDefault();
@@ -66,8 +76,10 @@ final class PhotosStore {
         List<MediaRun> runs = new ArrayList<>();
         boolean search = !filter.query().isEmpty();
         int total = 0;
-        for (String kind : kinds(type)) for (boolean fallback : new boolean[]{false, true}) {
-            MediaRun run = new MediaRun(resolver, kind, filter, fallback, search ? BATCH : limit);
+        var order = additions ? PhotosLogic.ADDED_FIRST : PhotosLogic.NEWEST_FIRST;
+        var dates = additions ? List.of(DateColumn.ADDED) : List.of(DateColumn.TAKEN, DateColumn.FALLBACK);
+        for (String kind : kinds(type)) for (DateColumn date : dates) {
+            MediaRun run = new MediaRun(resolver, kind, filter, date, search ? BATCH : limit);
             runs.add(run);
             if (!search) total += run.count();
         }
@@ -76,7 +88,7 @@ final class PhotosStore {
         while (search || (offset < total && items.length() < limit)) {
             MediaRun newest = null;
             for (MediaRun run : runs) {
-                if (run.head() != null && (newest == null || PhotosLogic.NEWEST_FIRST.compare(run.head(), newest.head()) < 0))
+                if (run.head() != null && (newest == null || order.compare(run.head(), newest.head()) < 0))
                     newest = run;
             }
             if (newest == null) break;
@@ -120,6 +132,8 @@ final class PhotosStore {
                 cursor.getInt(10) != 0, cursor.getInt(11) != 0);
     }
 
+    private enum DateColumn { TAKEN, FALLBACK, ADDED }
+
     private static final class MediaRun {
         final ContentResolver resolver;
         final String kind, date, sql;
@@ -130,11 +144,13 @@ final class PhotosStore {
         int offset;
         boolean done;
 
-        MediaRun(ContentResolver resolver, String kind, PhotosLogic.Filter filter, boolean fallback, int batch) {
+        MediaRun(ContentResolver resolver, String kind, PhotosLogic.Filter filter, DateColumn column, int batch) {
             this.resolver = resolver; this.kind = kind; this.filter = filter; this.batch = batch;
-            date = fallback ? "date_added" : "datetaken";
-            String where = "is_pending=0" + (filter.includeTrashed() ? "" : " AND is_trashed=0")
-                    + (fallback ? " AND (datetaken IS NULL OR datetaken<=0)" : " AND datetaken>0");
+            boolean seconds = column != DateColumn.TAKEN;
+            date = seconds ? "date_added" : "datetaken";
+            String where = "is_pending=0" + (filter.includeTrashed() ? "" : " AND is_trashed=0");
+            if (column == DateColumn.TAKEN) where += " AND datetaken>0";
+            if (column == DateColumn.FALLBACK) where += " AND (datetaken IS NULL OR datetaken<=0)";
             if (filter.favoriteOnly()) where += " AND is_favorite=1";
             if (filter.album() != null) {
                 where += filter.album().isEmpty() ? " AND (bucket_display_name IS NULL OR bucket_display_name=?)" : " AND bucket_display_name=?";
@@ -143,7 +159,7 @@ final class PhotosStore {
             if (filter.window() != null) {
                 where += " AND " + date + ">=? AND " + date + "<?";
                 for (long bound : new long[]{filter.window().from(), filter.window().to()})
-                    values.add(Long.toString(fallback ? bound / 1000 + (bound % 1000 > 0 ? 1 : 0) : bound));
+                    values.add(Long.toString(seconds ? bound / 1000 + (bound % 1000 > 0 ? 1 : 0) : bound));
             }
             sql = where;
         }
@@ -165,7 +181,7 @@ final class PhotosStore {
                     while (read < batch && cursor.moveToNext()) {
                         checkCancelled();
                         PhotosLogic.Media row = media(cursor, kind);
-                        if (cursor.getInt(12) == 0 && PhotosLogic.matches(row, filter)) rows.add(row);
+                        if (cursor.getInt(12) == 0 && PhotosLogic.matches(row, filter, date.equals("date_added") ? row.dateAddedMs() : row.dateTakenMs())) rows.add(row);
                         read++;
                     }
                 }

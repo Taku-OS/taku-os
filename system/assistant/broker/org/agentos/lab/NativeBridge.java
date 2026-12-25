@@ -1161,7 +1161,7 @@ final class NativeBridge {
    if(matchesTool(tool,"payment_split"))observation=params.optJSONObject("arguments")!=null && PaymentSplitTool.observation(params.getJSONObject("arguments").optString("action"));
    if(preparedShortcut!=null)observation=!preparedShortcut.getDefinition().getNeedsConversationConfirmation();
    if(outbound)observation=false;
-   if(matchesTool(tool,"app_usage")||matchesTool(tool,"content_assess"))observation=true;
+   if(matchesTool(tool,"app_usage")||matchesTool(tool,"activity_history")||matchesTool(tool,"content_assess"))observation=true;
    if(budget)observation=budgetRead;
    if(matchesTool(tool,"mail")){
     if(!mailReadOnly(params.optJSONObject("arguments"))){
@@ -1949,7 +1949,8 @@ final class NativeBridge {
   boolean vaultTool=matchesTool(tool,"vault_fill");
   boolean outbound=outboundWebResource(params);
   PhoneNativeTools.Dispatch subjectCrop=subjectCrops.remove(params);
-  boolean turnBound = matchesTool(tool,"library_search") || matchesTool(tool,"library_write") || matchesTool(tool,"memory_search") || matchesTool(tool,"memory_get") || subjectCrop!=null || outbound || search!=null || surfTool || inspectTool || shortcutTool || vaultTool
+  boolean turnBound = matchesTool(tool,"activity_history")
+      || matchesTool(tool,"library_search") || matchesTool(tool,"library_write") || matchesTool(tool,"memory_search") || matchesTool(tool,"memory_get") || subjectCrop!=null || outbound || search!=null || surfTool || inspectTool || shortcutTool || vaultTool
       || matchesTool(tool,"content_wellbeing") || matchesTool(tool,"app_usage")
       || matchesTool(tool,"identify_song") || matchesTool(tool,"calls") || matchesTool(tool,"clock") || matchesTool(tool,"device_settings") || matchesTool(tool,"files") || matchesTool(tool,"photos") || matchesTool(tool,"contacts") || matchesTool(tool,"sms") || matchesTool(tool,"notifications") || matchesTool(tool,"media") || matchesTool(tool,"recorder") || matchesTool(tool,"camera")
       || matchesTool(tool,"payment_split") || matchesTool(tool,"notebook_save_note") || matchesTool(tool,"weather")
