@@ -90,21 +90,34 @@ public final class PhotosLogic {
 
     public static Page<Album> albums(List<Media> rows, String type, int limit, int offset) {
         String selected = mediaType(type);
-        record Key(String album, String path) {}
-        Map<Key, Album> groups = new HashMap<>();
+        Albums groups = new Albums();
         for (Media row : rows) {
-            if (row.isTrashed() || !selected.equals("all") && !selected.equals(row.mediaType())) continue;
-            Key key = new Key(row.album(), row.relativePath());
+            if (!row.isTrashed() && (selected.equals("all") || selected.equals(row.mediaType())))
+                groups.add(row.album(), row.relativePath(), row.mediaType(), row.effectiveTimeMs());
+        }
+        return groups.page(limit, offset);
+    }
+
+    /** Keep counts and the newest timestamp per album, never the album's individual files. */
+    static final class Albums {
+        private record Key(String album, String path) {}
+        private final Map<Key, Album> groups = new HashMap<>();
+
+        void add(String album, String path, String kind, long time) {
+            Key key = new Key(text(album), text(path));
             Album old = groups.get(key);
             int images = old == null ? 0 : old.imageCount(), videos = old == null ? 0 : old.videoCount();
-            if (row.mediaType().equals("image")) images++; else videos++;
+            if (kind.equals("image")) images++; else videos++;
             groups.put(key, new Album(key.album(), key.path(), images, videos, images + videos,
-                    old == null ? row.effectiveTimeMs() : Math.max(old.latestDateMs(), row.effectiveTimeMs())));
+                    old == null ? time : Math.max(old.latestDateMs(), time)));
         }
-        List<Album> albums = new ArrayList<>(groups.values());
-        albums.sort(Comparator.comparingLong(Album::latestDateMs).reversed().thenComparing(Album::album)
-                .thenComparing(Album::relativePath));
-        return page(albums, limit, offset, 100);
+
+        Page<Album> page(int limit, int offset) {
+            List<Album> albums = new ArrayList<>(groups.values());
+            albums.sort(Comparator.comparingLong(Album::latestDateMs).reversed().thenComparing(Album::album)
+                    .thenComparing(Album::relativePath));
+            return PhotosLogic.page(albums, limit, offset, 100);
+        }
     }
 
     private static <T> Page<T> page(List<T> rows, int limit, int offset, int max) {

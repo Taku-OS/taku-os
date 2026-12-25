@@ -91,12 +91,8 @@ final class PhotosBridge {
     }
 
     private static JSONObject callProvider(String method, JSONObject args) throws Exception {
-        String output = MemoryBridge.command("/system/bin/content", "call", "--user", Integer.toString(PhoneAppCatalog.currentUser()),
-                "--uri", "content://org.agentos.assistant.photos", "--method", method, "--arg", args.toString());
-        JSONObject envelope = MemoryBridge.contentResult(output);
-        if (envelope == null) throw new IOException("PHOTO_SOURCE_UNAVAILABLE");
-        if (!envelope.optBoolean("ok")) throw new IOException(envelope.optString("code", "PHOTO_PROVIDER_ERROR"));
-        return envelope.getJSONObject("result");
+        return NativeProviderCall.call("content://org.agentos.assistant.photos", method, args,
+                "PHOTO_SOURCE_UNAVAILABLE", "PHOTO_PROVIDER_ERROR");
     }
 
     static JSONObject definition() throws Exception {

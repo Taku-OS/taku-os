@@ -19,9 +19,10 @@ public final class ClockProvider extends ContentProvider {
         enforceCaller();
         JSONObject answer;
         try {
+            int uid = Binder.getCallingUid();
             JSONObject input = NativeAppAccess.parseRequest(arg, 32_000);
             long identity = Binder.clearCallingIdentity();
-            try { answer = NativeAppAccess.ok(ClockStore.call(context, method, input)); }
+            try { answer = NativeAppAccess.ok(ClockStore.dispatch(uid, context, method, input)); }
             finally { Binder.restoreCallingIdentity(identity); }
         } catch (Exception failure) {
             String code = failure instanceof SecurityException ? "CLOCK_PERMISSION_DENIED" : failure.getMessage();

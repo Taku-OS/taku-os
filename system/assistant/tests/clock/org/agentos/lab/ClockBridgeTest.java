@@ -16,6 +16,14 @@ public final class ClockBridgeTest {
     }
 
     public static void main(String[] args) throws Exception {
+        JSONObject pending = new JSONObject().put("pending", true).put("operationId", "alarm-op");
+        int[] polls = {0};
+        JSONObject complete = NativeProviderCall.await(pending, (method, ticket) -> {
+            check("operation/status".equals(method) && ticket.length() == 1 && "alarm-op".equals(ticket.getString("operationId")),
+                    "Poll ticket only, never resubmit a write");
+            return ++polls[0] == 1 ? pending : new JSONObject().put("alarmId", 42);
+        });
+        check(complete.getLong("alarmId") == 42 && polls[0] == 2, "Broker only exposes verified result");
         Map<String, String> methods = Map.of("list_alarms", "alarms/list", "get_alarm", "alarms/get", "next_alarm", "alarms/next",
                 "create_alarm", "alarms/create", "update_alarm", "alarms/update", "toggle_alarm", "alarms/toggle",
                 "delete_alarm", "alarms/delete", "set_timer", "timer/set", "dismiss_timer", "timer/dismiss");

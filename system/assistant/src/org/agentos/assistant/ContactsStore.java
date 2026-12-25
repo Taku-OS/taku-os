@@ -5,6 +5,7 @@ import android.content.ContentProviderResult;
 import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.Context;
+import android.content.OperationApplicationException;
 import android.database.Cursor;
 import android.provider.ContactsContract;
 import android.provider.ContactsContract.Contacts;
@@ -33,10 +34,10 @@ final class ContactsStore {
             ContentResolver resolver = context.getContentResolver();
             return switch (method == null ? "" : method) {
                 case "search" -> search(resolver, input);
-                case "get" -> item(get(resolver, contactId(input.opt("contactId"))), true);
+                case "get" -> preview(resolver, contactId(input.opt("contactId")));
                 case "create" -> create(resolver, patch(input, true));
-                case "update" -> update(resolver, contactId(input.opt("contactId")), patch(input, false));
-                case "delete" -> delete(resolver, contactId(input.opt("contactId")));
+                case "update" -> update(resolver, contactId(input.opt("contactId")), input.opt("expectedRevision"), patch(input, false));
+                case "delete" -> delete(resolver, contactId(input.opt("contactId")), input.opt("expectedRevision"));
                 default -> throw new IllegalArgumentException("CONTACTS_ACTION_UNSUPPORTED");
             };
         } catch (SecurityException denied) { throw new SecurityException("CONTACTS_PERMISSION_DENIED"); }
@@ -51,6 +52,27 @@ final class ContactsStore {
         return new JSONObject().put("items", items).put("total", page.total()).put("limit", limit).put("offset", offset)
                 .put("nextOffset", page.nextOffset() == null ? JSONObject.NULL : page.nextOffset())
                 .put("duplicateNames", new JSONArray(page.duplicateNames()));
+    }
+
+    // Raw IDs are sorted by the provider. Include membership, not just the latest version.
+    private static String revision(long id, List<Raw> raws) {
+        StringBuilder result = new StringBuilder().append(id);
+        for (Raw raw : raws) result.append(':').append(raw.id()).append('@').append(raw.version());
+        return result.toString();
+    }
+
+    private static JSONObject preview(ContentResolver resolver, long id) throws Exception {
+        // The display name and phone suffixes span queries. Reject a torn approval preview.
+        String before = revision(id, raws(resolver, id));
+        ContactsLogic.Contact contact = get(resolver, id);
+        if (!before.equals(revision(id, raws(resolver, id)))) throw new IllegalStateException("CONTACT_CHANGED");
+        return item(contact, true).put("revision", before);
+    }
+
+    private static List<Raw> selected(ContentResolver resolver, long id, Object expected) {
+        List<Raw> rows = raws(resolver, id);
+        if (expected != null && !revision(id, rows).equals(expected)) throw new IllegalStateException("CONTACT_CHANGED");
+        return rows;
     }
 
     private static ContactsLogic.Contact get(ContentResolver resolver, long id) {
@@ -178,9 +200,9 @@ final class ContactsStore {
         return item(saved, true).put("possibleDuplicates", duplicates);
     }
 
-    private static JSONObject update(ContentResolver resolver, long id, Map<String, Object> patch) throws Exception {
+    private static JSONObject update(ContentResolver resolver, long id, Object expected, Map<String, Object> patch) throws Exception {
+        List<Raw> raws = selected(resolver, id, expected);
         get(resolver, id);
-        List<Raw> raws = raws(resolver, id);
         if (raws.isEmpty()) throw new IllegalArgumentException("CONTACT_NOT_WRITABLE");
         Raw target = raws.stream().filter(raw -> !raw.readOnly()).sorted(java.util.Comparator.comparing(
                 raw -> !raw.accountType().isEmpty() || !raw.accountName().isEmpty())).findFirst()
@@ -199,7 +221,7 @@ final class ContactsStore {
             requireCursor(cursor);
             hasOrganization = cursor.moveToFirst();
         }
-        ArrayList<ContentProviderOperation> ops = assertions(raws);
+        ArrayList<ContentProviderOperation> ops = assertions(id, raws);
         for (String mime : mimes) {
             String selection = Data.CONTACT_ID + "=? AND " + Data.MIMETYPE + "=?";
             String[] args = {Long.toString(id), mime};
@@ -219,30 +241,45 @@ final class ContactsStore {
         if (patch.containsKey("starred")) for (Raw raw : raws)
             ops.add(ContentProviderOperation.newUpdate(ContentUris.withAppendedId(RawContacts.CONTENT_URI, raw.id()))
                     .withValue(RawContacts.STARRED, Boolean.TRUE.equals(patch.get("starred")) ? 1 : 0).withExpectedCount(1).build());
-        resolver.applyBatch(ContactsContract.AUTHORITY, ops);
+        applyChecked(resolver, id, raws, ops);
         ContactsLogic.Contact saved = get(resolver, id);
         verify(saved, patch, "CONTACT_UPDATE_NOT_VERIFIED");
         return item(saved, true);
     }
 
-    private static JSONObject delete(ContentResolver resolver, long id) throws Exception {
+    private static JSONObject delete(ContentResolver resolver, long id, Object expected) throws Exception {
+        List<Raw> raws = selected(resolver, id, expected);
         ContactsLogic.Contact existing = get(resolver, id);
-        List<Raw> raws = raws(resolver, id);
         if (raws.isEmpty() || raws.stream().anyMatch(Raw::readOnly)) throw new IllegalArgumentException("CONTACT_NOT_WRITABLE");
         requireWritableData(resolver, id, raws, List.of(), true);
-        ArrayList<ContentProviderOperation> ops = assertions(raws);
+        ArrayList<ContentProviderOperation> ops = assertions(id, raws);
         for (Raw raw : raws) ops.add(ContentProviderOperation.newDelete(ContentUris.withAppendedId(RawContacts.CONTENT_URI, raw.id()))
                 .withExpectedCount(1).build());
-        resolver.applyBatch(ContactsContract.AUTHORITY, ops);
+        applyChecked(resolver, id, raws, ops);
         if (!read(resolver, id).isEmpty()) throw new IllegalStateException("CONTACT_DELETE_NOT_VERIFIED");
         return new JSONObject().put("deleted", true).put("contactId", id).put("displayName", existing.displayName());
     }
 
-    private static ArrayList<ContentProviderOperation> assertions(List<Raw> raws) {
+    private static ArrayList<ContentProviderOperation> assertions(long id, List<Raw> raws) {
         ArrayList<ContentProviderOperation> ops = new ArrayList<>();
-        for (Raw raw : raws) ops.add(ContentProviderOperation.newAssertQuery(ContentUris.withAppendedId(RawContacts.CONTENT_URI, raw.id()))
+        String members = RawContacts.CONTACT_ID + "=? AND " + RawContacts.DELETED + "=0";
+        // Count first so a newly linked raw cannot be included by an aggregate-wide Data update.
+        ops.add(ContentProviderOperation.newAssertQuery(RawContacts.CONTENT_URI)
+                .withSelection(members, new String[]{Long.toString(id)}).withExpectedCount(raws.size()).build());
+        for (Raw raw : raws) ops.add(ContentProviderOperation.newAssertQuery(RawContacts.CONTENT_URI)
+                .withSelection(members + " AND " + RawContacts._ID + "=?", new String[]{Long.toString(id), Long.toString(raw.id())})
                 .withValue(RawContacts.VERSION, raw.version()).withExpectedCount(1).build());
         return ops;
+    }
+
+    private static void applyChecked(ContentResolver resolver, long id, List<Raw> raws,
+            ArrayList<ContentProviderOperation> ops) throws Exception {
+        try { resolver.applyBatch(ContactsContract.AUTHORITY, ops); }
+        catch (OperationApplicationException failed) {
+            // Distinguish a failed revision assertion from an unrelated provider failure.
+            selected(resolver, id, revision(id, raws));
+            throw failed;
+        }
     }
 
     private static ContentProviderOperation.Builder insert(Long rawId, String mime) {

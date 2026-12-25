@@ -24,7 +24,12 @@ final class ContactsBridge {
         };
     }
 
-    static JSONArray approvalDetails(JSONObject args) throws Exception {
+    record Approval(JSONObject arguments, JSONArray details) {}
+
+    static Approval prepareApproval(JSONObject input) throws Exception {
+        int user = PhoneAppCatalog.currentUser();
+        JSONObject args = new JSONObject(input.toString()).put("approvedUser", user);
+        args.remove("expectedRevision");
         if (!requiresApproval(args)) throw new IOException("CONTACTS_ACTION_UNSUPPORTED");
         JSONArray details = new JSONArray();
         String action = args.getString("action");
@@ -33,11 +38,14 @@ final class ContactsBridge {
             if (!(id instanceof Integer || id instanceof Long) || ((Number) id).longValue() <= 0)
                 throw new IOException("INVALID_CONTACT_ID");
             JSONObject current;
-            try { current = callProvider("get", new JSONObject().put("contactId", id)); }
+            try { current = callProvider(user, "get", new JSONObject().put("contactId", id)); }
             catch (IOException error) { throw error; }
             catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt(); throw new IOException("CONTACTS_PROVIDER_UNAVAILABLE", interrupted);
             } catch (Exception unavailable) { throw new IOException("CONTACTS_PROVIDER_UNAVAILABLE", unavailable); }
+            if (current.optLong("contactId") != ((Number) id).longValue() || current.optString("revision").isBlank())
+                throw new IOException("CONTACT_CHANGED");
+            args.put("expectedRevision", current.getString("revision"));
             JSONArray suffixes = new JSONArray();
             JSONArray phones = current.getJSONArray("phones");
             for (int i = 0; i < phones.length(); i++) suffixes.put(phones.getJSONObject(i).getString("suffix"));
@@ -52,7 +60,7 @@ final class ContactsBridge {
             // JSON keeps empty strings/arrays and line breaks explicit; no hidden clearing or truncation.
             append(details, (action.equals("create") ? "New contact: " : "Proposed changes: ") + proposed.toString(2));
         }
-        return details;
+        return new Approval(args, details);
     }
 
     private static void append(JSONArray details, String value) throws IOException {
@@ -77,12 +85,17 @@ final class ContactsBridge {
         JSONObject args = new JSONObject(input.toString());
         String action = args.optString("action");
         if (!READS.contains(action) && !WRITES.contains(action)) throw new IOException("CONTACTS_ACTION_UNSUPPORTED");
+        int user = PhoneAppCatalog.currentUser();
+        if (WRITES.contains(action) && (args.optInt("approvedUser", -1) != user ||
+                !action.equals("create") && args.optString("expectedRevision").isBlank()))
+            throw new IOException("CONTACT_CHANGED");
         args.remove("action");
-        return callProvider(action, args);
+        args.remove("approvedUser");
+        return callProvider(user, action, args);
     }
 
-    private static JSONObject callProvider(String method, JSONObject args) throws Exception {
-        String output = MemoryBridge.command("/system/bin/content", "call", "--user", Integer.toString(PhoneAppCatalog.currentUser()),
+    private static JSONObject callProvider(int user, String method, JSONObject args) throws Exception {
+        String output = MemoryBridge.command("/system/bin/content", "call", "--user", Integer.toString(user),
                 "--uri", "content://org.agentos.assistant.contacts", "--method", method, "--arg", args.toString());
         JSONObject envelope = MemoryBridge.contentResult(output);
         if (envelope == null) throw new IOException("CONTACTS_PROVIDER_UNAVAILABLE");
@@ -110,7 +123,7 @@ final class ContactsBridge {
                 .put("organization", PhoneNativeTools.string(200)).put("title", PhoneNativeTools.string(200))
                 .put("note", PhoneNativeTools.string(2000)).put("starred", new JSONObject().put("type", "boolean"));
         return new JSONObject().put("type", "function").put("name", "contacts")
-                .put("description", "Search, view, save, edit or delete the real Android contacts. ALWAYS use this tool or its CLI; NEVER open the Contacts UI to tap or screenshot. search matches normalized names, phone digits, emails and organization; query defaults empty, limit 20 (1..50), offset 0. Returns items, total, nextOffset and duplicateNames across all matches. If ambiguousName is true or duplicateNames is nonempty, ask the user to choose using contactId, phone suffix, email or organization before mutating or dialing; never guess from a name. get needs contactId and includes note and rawContactCount. create requires displayName and returns possibleDuplicates; phones/emails are optional arrays of at most 20 typed values. update needs contactId and at least one mutable field; only supplied fields change, empty arrays/strings clear them. delete needs contactId. All mutations ALWAYS require native approval, including full mode, and are blocked in read-only conversations; do not call confirm_action separately. Approvals show current authoritative identity and proposed changes. Permission failures are errors, never empty results.")
+                .put("description", "Search, view, save, edit or delete the real Android contacts. ALWAYS use this tool or its CLI; NEVER open the Contacts UI to tap or screenshot. search matches normalized names, phone digits, emails and organization; query defaults empty, limit 20 (1..50), offset 0. Returns items, total, nextOffset and duplicateNames across all matches. If ambiguousName is true or duplicateNames is nonempty, ask the user to choose using contactId, phone suffix, email or organization before mutating or dialing; never guess from a name. get needs contactId and includes note and rawContactCount. create requires displayName and returns possibleDuplicates; phones/emails are optional arrays of at most 20 typed values. update needs contactId and at least one mutable field; only supplied fields change, empty arrays/strings clear them. delete needs contactId. All mutations ALWAYS require native approval, including full mode, and are blocked in read-only conversations; do not call confirm_action separately. Approvals show current authoritative identity and proposed changes. On CONTACT_CHANGED, re-read and request fresh approval. Permission failures are errors, never empty results.")
                 .put("inputSchema", new JSONObject().put("type", "object").put("properties", fields)
                         .put("required", new JSONArray().put("action")).put("additionalProperties", false));
     }

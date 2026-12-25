@@ -40,6 +40,14 @@ These provider calls serialize mutations and wrap template/instance database cha
 
 Authority: `content://org.agentos.assistant.clock`. UID 0/1000/2000 and platform-signed components are trusted. Ordinary apps, including apps with broad App Permission Center grants, receive `SecurityException: CLOCK_PERMISSION_DENIED`. Authorization precedes parsing and Binder identity clearing. The ROM patch exports `content://com.android.deskclock` behind `org.agentos.permission.ACCESS_DESKCLOCK`, declared with `protectionLevel="signature"`; `call` also explicitly enforces that permission. The Assistant uses its platform-signed system identity. This requires `image/deskclock/clock-provider.patch` applied to pinned LineageOS DeskClock `f2a918d77ff90be2c18c4dfed8c09ab1b12781fb`; stock DeskClock's non-exported provider does not support this integration. The Assistant declares the normal `com.android.alarm.permission.SET_ALARM` permission and package visibility for `com.android.deskclock`.
 
+Alarm and timer writes run on bounded workers. The native tool polls automatically. With the CLI, a result of `{"pending":true,"operationId":"..."}` means the operation is still running. From the same UID and Android user, replace `ID` below with that value and poll until the final result or error.
+
+```sh
+content call --user "$(am get-current-user)" --uri content://org.agentos.assistant.clock --method operation/status --arg '{"operationId":"ID"}'
+```
+
+Only one alarm mutation and one timer mutation can be in flight. Reads remain available during verification. A submitted write cannot be cancelled. If its outcome is unclear, read the clock again before deciding whether another write is needed. Each provider accepts at most two concurrent jobs per UID and four in total. Excess work returns `OPERATION_BUSY`. The provider retains up to 16 completed results for up to two minutes in memory. Missing or expired tickets return `OPERATION_NOT_FOUND`.
+
 ```sh
 C=content://org.agentos.assistant.clock
 U=$(am get-current-user)

@@ -14,6 +14,7 @@ trap 'rm -rf "$work"' EXIT
  system/assistant/src/org/agentos/assistant/PhotosLogic.java \
  system/assistant/src/org/agentos/assistant/PhotosSource.java \
  system/assistant/src/org/agentos/assistant/PhotosStore.java \
+ system/assistant/src/org/agentos/assistant/NativeProviderJobs.java \
  system/assistant/src/org/agentos/assistant/NativeAppAccess.java \
  system/assistant/tests/calls/org/agentos/assistant/NativeAppTestDoubles.java \
  system/assistant/src/org/agentos/assistant/PhotoLibraryProvider.java \

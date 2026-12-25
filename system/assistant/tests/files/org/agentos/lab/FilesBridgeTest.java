@@ -20,6 +20,10 @@ public final class FilesBridgeTest {
             JSONObject input = new JSONObject().put("action", action).put("fileId", 42);
             check(FilesBridge.observation(input) == Set.of("list", "get", "read_text").contains(action), "Observation " + action);
             check(FilesBridge.requiresApproval(input) == action.equals("trash"), "Mandatory approval " + action);
+            if (action.equals("trash")) {
+                fails("FILE_CHANGED", () -> FilesBridge.control(input));
+                continue;
+            }
             check(FilesBridge.control(input).getString("marker").equals("authoritative"), "Provider result preserved");
             check(input.has("action"), "Caller input unchanged");
             check(Arrays.equals(Arrays.copyOf(MemoryBridge.command, 9), new String[]{"/system/bin/content", "call", "--user", "10", "--uri",
@@ -35,22 +39,31 @@ public final class FilesBridgeTest {
         check(fields.getJSONObject("action").getJSONArray("enum").length() == 5, "Five actions");
         check(fields.getJSONObject("limit").getInt("maximum") == 50 && fields.getJSONObject("maxBytes").getInt("maximum") == 131072, "Bounds advertised");
         check(definition.getString("description").contains("NEVER open the Files app") && definition.getString("description").contains("1..32 MiB"), "CLI-first route and bounded binary access");
-        JSONObject current = new JSONObject().put("fileId", 42).put("displayName", "Invoice\n\u202e.PDF")
+        JSONObject current = new JSONObject().put("fileId", 42).put("revision", "external_primary:42:17:0").put("displayName", "Invoice\n\u202e.PDF")
                 .put("relativePath", "Download/Receipts/").put("mimeType", "application/pdf").put("sizeBytes", 12345);
         MemoryBridge.result.put("result", current);
         for (String action : new String[]{"trash", "restore"}) {
-            String details = FilesBridge.approvalDetails(new JSONObject().put("action", action).put("fileId", 42).put("displayName", "forged")).toString();
+            JSONObject mutation = new JSONObject().put("action", action).put("fileId", 42).put("displayName", "forged")
+                    .put("approvedUser", 99).put("expectedRevision", "forged");
+            var approval = FilesBridge.prepareApproval(mutation);
+            String details = approval.details().toString();
             check(details.contains("Invoice") && details.contains("Download/Receipts/") && details.contains("application/pdf") && details.contains("12345"), "Authoritative filename/path/MIME/size");
             check(!details.contains("forged") && !details.contains("\u202e"), "Untrusted arguments and bidi cannot alter preview");
             JSONObject query = new JSONObject(MemoryBridge.command[9]);
             check(MemoryBridge.command[7].equals("get") && query.getLong("fileId") == 42 && query.getBoolean("includeTrashed") && query.length() == 2, "Approval read includes trash by ID");
+            FilesBridge.control(approval.arguments());
+            JSONObject write = new JSONObject(MemoryBridge.command[9]);
+            check(write.getString("expectedRevision").equals("external_primary:42:17:0") && !write.has("approvedUser"),
+                    "Use the revision of the approved file");
+            check(mutation.getString("expectedRevision").equals("forged"), "Do not mutate model arguments");
+            fails("FILE_CHANGED", () -> FilesBridge.control(approval.arguments().put("approvedUser", 11)));
         }
-        fails("INVALID_FILE_ID", () -> FilesBridge.approvalDetails(new JSONObject().put("action", "trash").put("fileId", "42")));
+        fails("INVALID_FILE_ID", () -> FilesBridge.prepareApproval(new JSONObject().put("action", "trash").put("fileId", "42")));
         current.put("displayName", "x".repeat(16000));
-        fails("TOO_LARGE_TO_CONFIRM", () -> FilesBridge.approvalDetails(new JSONObject().put("action", "trash").put("fileId", 42)));
+        fails("TOO_LARGE_TO_CONFIRM", () -> FilesBridge.prepareApproval(new JSONObject().put("action", "trash").put("fileId", 42)));
         MemoryBridge.result = new JSONObject().put("ok", false).put("code", "FILES_PERMISSION_DENIED");
         fails("FILES_PERMISSION_DENIED", () -> FilesBridge.control(new JSONObject().put("action", "list")));
-        fails("FILES_PERMISSION_DENIED", () -> FilesBridge.approvalDetails(new JSONObject().put("action", "trash").put("fileId", 42)));
+        fails("FILES_PERMISSION_DENIED", () -> FilesBridge.prepareApproval(new JSONObject().put("action", "trash").put("fileId", 42)));
         MemoryBridge.result = null;
         fails("FILES_SOURCE_UNAVAILABLE", () -> FilesBridge.control(new JSONObject().put("action", "list")));
         fails("FILES_ACTION_UNSUPPORTED", () -> FilesBridge.control(new JSONObject().put("action", "delete")));

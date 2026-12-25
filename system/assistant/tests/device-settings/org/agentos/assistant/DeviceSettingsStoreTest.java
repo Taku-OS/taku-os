@@ -3,6 +3,8 @@ package org.agentos.assistant;
 import java.util.HashMap;
 import java.util.Map;
 import org.json.JSONObject;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 public final class DeviceSettingsStoreTest {
     private static int checks;
@@ -66,9 +68,44 @@ public final class DeviceSettingsStoreTest {
             connectivity = new DeviceSettingsStore.Connectivity(connectivity.wifi(), connectivity.wifiState(), enabled ? "turning_on" : "turning_off", connectivity.airplaneMode()); return true;
         }
         @Override public long elapsedMs() { return clock; }
-        @Override public void pause(long millis) throws InterruptedException { if (interrupt) throw new InterruptedException(); clock += millis; }
+        CountDownLatch verifying, resume;
+        @Override public void pause(long millis) throws InterruptedException {
+            if (verifying != null) {
+                verifying.countDown();
+                if (!resume.await(3, TimeUnit.SECONDS)) throw new AssertionError("Read blocked by verification");
+            }
+            if (interrupt) throw new InterruptedException(); clock += millis; }
     }
+    private static void independentReadDuringVerification() throws Exception {
+        Fake source = new Fake();
+        source.delayReads = 2;
+        source.verifying = new CountDownLatch(1);
+        source.resume = new CountDownLatch(1);
+        JSONObject request = new JSONObject().put("wifi", false);
+        JSONObject ticket = DeviceSettingsStore.dispatch(1000, source, "connectivity/set", request);
+        try {
+            check(ticket.getBoolean("pending") && source.verifying.await(2, TimeUnit.SECONDS), "Write verification runs on worker");
+            fails("OPERATION_BUSY", () -> DeviceSettingsStore.dispatch(2000, source, "connectivity/set", request));
+            fails("OPERATION_NOT_FOUND", () -> DeviceSettingsStore.dispatch(2000, source, "operation/status", ticket));
+            fails("OPERATION_NOT_CANCELLABLE", () -> DeviceSettingsStore.dispatch(1000, source, "operation/cancel", ticket));
+            var read = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                try { return DeviceSettingsStore.dispatch(1000, source, "status", new JSONObject().put("section", "battery")); }
+                catch (Exception failure) { throw new RuntimeException(failure); }
+            });
+            check(!read.get(1, TimeUnit.SECONDS).optBoolean("pending"), "An unrelated read finishes while verification is paused");
+        } finally { source.resume.countDown(); }
+        JSONObject result;
+        long start = System.nanoTime();
+        do {
+            Thread.sleep(5);
+            result = DeviceSettingsStore.dispatch(1000, source, "operation/status", ticket);
+        } while (result.optBoolean("pending") && System.nanoTime() - start < TimeUnit.SECONDS.toNanos(2));
+        check(result.has("connectivity"), "Verified result becomes visible");
+        check(DeviceSettingsStore.dispatch(1000, source, "operation/status", ticket).similar(result), "Repeat status leaves original result unchanged");
+    }
+
     public static void main(String[] args) throws Exception {
+        independentReadDuringVerification();
         Fake all = new Fake(); JSONObject status = call(all, "status", "{}");
         check(status.length() == 6 && all.writes == 0, "All six authoritative sections, no writes");
         JSONObject battery = status.getJSONObject("battery");

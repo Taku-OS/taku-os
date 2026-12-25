@@ -12,7 +12,7 @@ public final class FilesLogicTest {
         catch (IllegalArgumentException expected) { check(code.equals(expected.getMessage()), expected.toString()); }
     }
     private static FilesLogic.FileItem file(long id, String name, String path, long added, long modified, boolean trash) {
-        return new FilesLogic.FileItem(id, name, path, "application/pdf", 100, added, modified, trash);
+        return new FilesLogic.FileItem(id, name, path, "application/pdf", 100, added, modified, trash, "external_primary", 1);
     }
     private static FilesLogic.Filter filter(String collection, String query, String extension, String mime, FilesLogic.Window window, boolean trash) {
         return new FilesLogic.Filter(collection, query, extension, mime, window, trash);
@@ -54,7 +54,7 @@ public final class FilesLogicTest {
         check(!FilesLogic.matches(a, filter("all", "", null, null, new FilesLogic.Window(0, 300), false)), "Exclusive upper time bound");
         for (int limit : new int[]{0, 51}) fails("INVALID_LIMIT", () -> FilesLogic.list(rows, all, limit, 0));
         fails("INVALID_OFFSET", () -> FilesLogic.list(rows, all, 20, -1));
-        check(!FilesLogic.inScope(new FilesLogic.FileItem(5, "Directory", "Download/", null, 0, 0, 0, false)), "Directory row excluded");
+        check(!FilesLogic.inScope(new FilesLogic.FileItem(5, "Directory", "Download/", null, 0, 0, 0, false, "external_primary", 1)), "Directory row excluded");
 
         ZoneId zone = ZoneId.of("America/New_York"); long now = Instant.parse("2026-03-08T17:00:00Z").toEpochMilli();
         var today = FilesLogic.timeWindow("today", null, null, zone, now);

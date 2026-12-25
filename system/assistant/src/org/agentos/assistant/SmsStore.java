@@ -13,6 +13,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -31,10 +32,19 @@ final class SmsStore {
 
     static boolean knownMethod(String method) { return method != null && METHODS.contains(method); }
 
+    private static final NativeProviderJobs JOBS = new NativeProviderJobs("SmsQuery", 4, 2);
+
+    static JSONObject dispatch(int uid, Context context, String method, JSONObject input) throws Exception {
+        if ("list".equals(method) || "search".equals(method) || "threads".equals(method)
+                || NativeProviderJobs.handles(method))
+            return JOBS.call(uid, method, input, null, true, () -> call(context, method, input));
+        return call(context, method, input);
+    }
+
     static JSONObject call(Context context, String method, JSONObject input) throws Exception {
         try {
             return switch (method == null ? "" : method) {
-                case "threads", "list", "search" -> list(context, input, method);
+                case "threads", "list", "search" -> list(new Device(context), input, method);
                 case "get" -> item(get(context, id(input.opt("messageId"), "INVALID_MESSAGE_ID")), NativeAppAccess.flag(input, "includeRawAddress"));
                 case "resolve_recipient" -> resolveRecipient(context, input);
                 case "draft_prepare" -> draftPrepare(context, input);
@@ -49,7 +59,24 @@ final class SmsStore {
                 ? NativeAppAccess.resolveTimeWindow(input, zone, now, "today") : null;
     }
 
-    private static JSONObject list(Context context, JSONObject input, String method) throws Exception {
+    interface Source {
+        Cursor query(String[] columns, String selection, String[] args, String order);
+        String contactName(String address);
+    }
+
+    private record Device(Context context) implements Source {
+        public Cursor query(String[] columns, String selection, String[] args, String order) {
+            return context.getContentResolver().query(Sms.CONTENT_URI, columns, selection, args, order);
+        }
+        public String contactName(String address) { return DeviceEventSources.contactName(context, address); }
+    }
+
+    private static final int BATCH = 128;
+    private static final String[] THREAD_COLUMNS = {Sms._ID, Sms.THREAD_ID, Sms.DATE, Sms.READ};
+
+    /** SMS providers do not consistently support limit/offset. Traverse an ordered ID cursor
+     * and resolve bodies only for the selected page, or in small batches for text search. */
+    static JSONObject list(Source source, JSONObject input, String method) throws Exception {
         String query = text(input, "query", "", 256, "INVALID_QUERY").replaceAll("^[\\s\\p{Z}]+|[\\s\\p{Z}]+$", "");
         if (method.equals("search") && query.isEmpty()) throw new IllegalArgumentException("INVALID_QUERY");
         int type = SmsLogic.type(text(input, "type", "all", 32, "INVALID_SMS_TYPE"));
@@ -65,47 +92,153 @@ final class SmsStore {
         }
         if (type != 0) { clauses.add(Sms.TYPE + "=?"); args.add(Integer.toString(type)); }
         if (threadId != null) { clauses.add(Sms.THREAD_ID + "=?"); args.add(threadId.toString()); }
-        List<SmsLogic.Message> rows = read(context, clauses.isEmpty() ? null : String.join(" AND ", clauses), args.toArray(new String[0]));
+        boolean threads = method.equals("threads");
+        if (unread && !threads) clauses.add(Sms.READ + "=0");
+        String selection = clauses.isEmpty() ? null : String.join(" AND ", clauses);
+        Reader reader = new Reader(source, selection, args);
         JSONArray items = new JSONArray();
-        int total; Integer next;
-        if (method.equals("threads")) {
-            SmsLogic.Page<SmsLogic.Thread> page = SmsLogic.page(SmsLogic.threads(rows, query, unread), limit, offset);
-            for (SmsLogic.Thread thread : page.items()) items.put(threadItem(thread, raw));
-            total = page.total(); next = page.nextOffset();
-        } else {
-            rows.removeIf(row -> !SmsLogic.matches(row, threadId, type, window == null ? null : window.from(),
-                    window == null ? null : window.to(), query, unread));
-            rows.sort(SmsLogic.NEWEST_FIRST);
-            SmsLogic.Page<SmsLogic.Message> page = SmsLogic.page(rows, limit, offset);
-            for (SmsLogic.Message message : page.items()) items.put(item(message, raw));
-            total = page.total(); next = page.nextOffset();
-        }
-        return new JSONObject().put("items", items).put("total", total).put("limit", limit).put("offset", offset)
-                .put("nextOffset", next == null ? JSONObject.NULL : next).put("timezone", zone.getId());
-    }
-
-    private static List<SmsLogic.Message> read(Context context, String selection, String[] args) {
-        List<SmsLogic.Message> rows = new ArrayList<>();
-        Map<String, String> names = new HashMap<>();
-        try (Cursor cursor = context.getContentResolver().query(Sms.CONTENT_URI, PROJECTION, selection, args, SORT)) {
-            requireCursor(cursor);
-            while (cursor.moveToNext()) {
-                String address = cursor.getString(2);
-                String name = names.computeIfAbsent(address == null ? "" : address, key -> {
-                    String resolved = key.isEmpty() ? "" : DeviceEventSources.contactName(context, key);
-                    return resolved == null ? "" : resolved;
-                });
-                rows.add(new SmsLogic.Message(cursor.getLong(0), cursor.getLong(1), cursor.getInt(5), address,
-                        name, cursor.getLong(3), cursor.getInt(6) != 0, cursor.getString(4), false));
+        int total;
+        try (Cursor index = source.query(threads ? THREAD_COLUMNS : new String[]{Sms._ID},
+                selection, args.toArray(new String[0]), SORT)) {
+            requireCursor(index);
+            if (threads) {
+                total = reader.threads(index, items, raw, query, unread, limit, offset);
+            } else {
+                total = reader.messages(index, items, raw, query, limit, offset);
             }
         }
-        return rows;
+        long end = (long) offset + items.length();
+        return new JSONObject().put("items", items).put("total", total).put("limit", limit).put("offset", offset)
+                .put("nextOffset", end < total && items.length() > 0 ? end : JSONObject.NULL).put("timezone", zone.getId());
+    }
+
+    private static final class Summary {
+        final long latestId, date, thread;
+        int count, unread;
+        boolean matched;
+        Summary(Cursor index) {
+            latestId = index.getLong(0); thread = index.getLong(1); date = index.getLong(2);
+        }
+    }
+
+    private static final class Reader {
+        final Source source;
+        final String selection;
+        final List<String> args;
+        final Map<String, String> names = new LinkedHashMap<>(128, .75f, true) {
+            @Override protected boolean removeEldestEntry(Map.Entry<String, String> entry) { return size() > 256; }
+        };
+
+        Reader(Source source, String selection, List<String> args) {
+            this.source = source; this.selection = selection; this.args = args;
+        }
+
+        int messages(Cursor index, JSONArray items, boolean raw, String query, int limit, int offset) throws Exception {
+            int size = index.getCount(), matched = 0;
+            boolean pageOnly = query.isEmpty();
+            if (pageOnly && (offset >= size || !index.moveToPosition(offset))) return size;
+            List<Long> ids = new ArrayList<>();
+            if (pageOnly) ids.add(index.getLong(0));
+            do {
+                int batch = pageOnly ? limit : BATCH;
+                while (ids.size() < batch && index.moveToNext()) ids.add(index.getLong(0));
+                if (ids.isEmpty()) break;
+                Map<Long, SmsLogic.Message> rows = read(ids);
+                for (long id : ids) {
+                    SmsLogic.Message row = rows.get(id);
+                    if (row == null) throw new IllegalStateException("SMS_HISTORY_CHANGED");
+                    if (pageOnly || matches(row, query) && matched++ >= offset && items.length() < limit)
+                        items.put(item(named(row), raw));
+                }
+                ids.clear();
+            } while (!pageOnly);
+            return pageOnly ? size : matched;
+        }
+
+        int threads(Cursor index, JSONArray items, boolean raw, String query, boolean unread, int limit, int offset) throws Exception {
+            Map<Long, Summary> groups = new HashMap<>();
+            List<Long> search = new ArrayList<>();
+            // The first message for a thread is its latest, including the ID tie-break.
+            while (index.moveToNext()) {
+                checkCancelled();
+                Summary group = groups.computeIfAbsent(index.getLong(1), ignored -> new Summary(index));
+                group.count++;
+                if (index.getInt(3) == 0) group.unread++;
+                if (!query.isEmpty() && !group.matched) {
+                    search.add(index.getLong(0));
+                    if (search.size() == BATCH) matchThreads(search, groups, query);
+                }
+            }
+            if (!search.isEmpty()) matchThreads(search, groups, query);
+            var selected = groups.values().stream().filter(group -> (!unread || group.unread > 0)
+                    && (query.isEmpty() || group.matched)).sorted(java.util.Comparator
+                    .comparingLong((Summary group) -> group.date).thenComparingLong(group -> group.thread).reversed()).toList();
+            var page = SmsLogic.page(selected, limit, offset);
+            Map<Long, SmsLogic.Message> latest = read(page.items().stream().map(group -> group.latestId).toList());
+            for (Summary group : page.items()) {
+                SmsLogic.Message row = latest.get(group.latestId);
+                if (row == null || row.threadId() != group.thread) throw new IllegalStateException("SMS_HISTORY_CHANGED");
+                items.put(threadItem(new SmsLogic.Thread(named(row), group.count, group.unread), raw));
+            }
+            return page.total();
+        }
+
+        private void matchThreads(List<Long> ids, Map<Long, Summary> groups, String query) {
+            Map<Long, SmsLogic.Message> rows = read(ids);
+            for (long id : ids) {
+                SmsLogic.Message row = rows.get(id);
+                Summary group = row == null ? null : groups.get(row.threadId());
+                if (group == null) throw new IllegalStateException("SMS_HISTORY_CHANGED");
+                if (!group.matched) group.matched = matches(row, query);
+            }
+            ids.clear();
+        }
+
+        private boolean matches(SmsLogic.Message row, String query) {
+            return SmsLogic.matchesQuery(row, query) || SmsLogic.matchesQuery(named(row), query);
+        }
+
+        private SmsLogic.Message named(SmsLogic.Message row) {
+            checkCancelled();
+            if (row.address().isEmpty()) return row;
+            String name = names.computeIfAbsent(row.address(), key -> {
+                String value = source.contactName(key);
+                return value == null ? "" : value;
+            });
+            return new SmsLogic.Message(row.messageId(), row.threadId(), row.type(), row.address(), name,
+                    row.dateMs(), row.isRead(), row.body(), row.otpRedacted());
+        }
+
+        private Map<Long, SmsLogic.Message> read(List<Long> ids) {
+            Map<Long, SmsLogic.Message> rows = new HashMap<>();
+            if (ids.isEmpty()) return rows;
+            checkCancelled();
+            String where = (selection == null ? "" : selection + " AND ") + Sms._ID + " IN ("
+                    + String.join(",", java.util.Collections.nCopies(ids.size(), "?")) + ")";
+            List<String> bound = new ArrayList<>(args);
+            for (long id : ids) bound.add(Long.toString(id));
+            try (Cursor cursor = source.query(PROJECTION, where, bound.toArray(new String[0]), null)) {
+                requireCursor(cursor);
+                while (cursor.moveToNext()) {
+                    checkCancelled();
+                    long id = cursor.getLong(0);
+                    rows.put(id, new SmsLogic.Message(id, cursor.getLong(1), cursor.getInt(5), cursor.getString(2),
+                            "", cursor.getLong(3), cursor.getInt(6) != 0, cursor.getString(4), false));
+                }
+            }
+            return rows;
+        }
+    }
+
+    private static void checkCancelled() {
+        if (Thread.currentThread().isInterrupted()) throw new IllegalStateException("OPERATION_CANCELLED");
     }
 
     private static SmsLogic.Message get(Context context, long messageId) {
-        List<SmsLogic.Message> rows = read(context, Sms._ID + "=?", new String[]{Long.toString(messageId)});
-        if (rows.isEmpty()) throw new IllegalArgumentException("SMS_NOT_FOUND");
-        return rows.get(0);
+        Reader reader = new Reader(new Device(context), null, List.of());
+        SmsLogic.Message message = reader.read(List.of(messageId)).get(messageId);
+        if (message == null) throw new IllegalArgumentException("SMS_NOT_FOUND");
+        return reader.named(message);
     }
 
     static JSONObject item(SmsLogic.Message row, boolean raw) throws Exception {

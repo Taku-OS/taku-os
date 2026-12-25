@@ -19,6 +19,14 @@ message/card fails with `TOO_LARGE_TO_CONFIRM`; text is never silently truncated
 
 ## Read and search
 
+`list`, `threads` and `search` run on bounded workers. The native tool polls automatically. With the CLI, a result of `{"pending":true,"operationId":"..."}` means the operation is still running. From the same UID and Android user, replace `ID` below with that value and poll until the final result or error.
+
+```sh
+content call --user "$(am get-current-user)" --uri content://org.agentos.assistant.sms --method operation/status --arg '{"operationId":"ID"}'
+```
+
+Call `operation/cancel` with the same argument to request cancellation. A cancelled read returns `OPERATION_CANCELLED`. If a message changed during paging, `SMS_HISTORY_CHANGED` means the read should be refreshed. Each provider accepts at most two concurrent jobs per UID and four in total. Excess work returns `OPERATION_BUSY`. The provider retains up to 16 completed results for up to two minutes in memory. Missing or expired tickets return `OPERATION_NOT_FOUND`.
+
 ```sh
 SMS=content://org.agentos.assistant.sms
 content call --uri "$SMS" --method threads --arg '{"limit":20}'

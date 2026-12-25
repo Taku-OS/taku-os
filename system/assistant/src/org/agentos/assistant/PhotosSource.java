@@ -80,6 +80,7 @@ final class PhotosSource implements Closeable {
         byte[] buffer = new byte[32768];
         long copied = 0;
         for (int count; (count = input.read(buffer)) != -1;) {
+            if (Thread.currentThread().isInterrupted()) throw new IOException("OPERATION_CANCELLED");
             copied += count;
             if (copied > size) throw new IOException("PHOTO_SOURCE_CHANGED");
             output.write(buffer, 0, count);

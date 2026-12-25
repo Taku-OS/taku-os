@@ -6,6 +6,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.json.JSONObject;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /** Exercise production scheduling orchestration, with an asynchronous DeskClock boundary. */
 public final class ClockStoreTest {
@@ -61,10 +63,44 @@ public final class ClockStoreTest {
         @Override public ClockStore.NextAlarm nextAlarm() { return next; }
         @Override public ZoneId zone() { return ZoneId.of("Asia/Shanghai"); }
         @Override public long elapsedMs() { return elapsed; }
-        @Override public void pause(long millis) throws InterruptedException { if (interrupted) throw new InterruptedException(); elapsed += millis; }
+        CountDownLatch verifying, resume;
+        @Override public void pause(long millis) throws InterruptedException {
+            if (verifying != null) {
+                verifying.countDown();
+                if (!resume.await(3, TimeUnit.SECONDS)) throw new AssertionError("Read blocked by verification");
+            }
+            if (interrupted) throw new InterruptedException(); elapsed += millis; }
+    }
+
+    private static void independentReadDuringVerification() throws Exception {
+        Source source = new Source();
+        source.verifying = new CountDownLatch(1);
+        source.resume = new CountDownLatch(1);
+        JSONObject request = new JSONObject().put("hour", 8).put("minutes", 30);
+        JSONObject ticket = ClockStore.dispatch(1000, source, "alarms/create", request);
+        try {
+            check(ticket.getBoolean("pending") && source.verifying.await(2, TimeUnit.SECONDS), "Write verification runs on worker");
+            fails("OPERATION_BUSY", () -> ClockStore.dispatch(2000, source, "alarms/create", request));
+            fails("OPERATION_NOT_FOUND", () -> ClockStore.dispatch(2000, source, "operation/status", ticket));
+            fails("OPERATION_NOT_CANCELLABLE", () -> ClockStore.dispatch(1000, source, "operation/cancel", ticket));
+            var read = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                try { return ClockStore.dispatch(1000, source, "alarms/next", new JSONObject()); }
+                catch (Exception failure) { throw new RuntimeException(failure); }
+            });
+            check(!read.get(1, TimeUnit.SECONDS).optBoolean("pending"), "An unrelated read finishes while verification is paused");
+        } finally { source.resume.countDown(); }
+        JSONObject result;
+        long start = System.nanoTime();
+        do {
+            Thread.sleep(5);
+            result = ClockStore.dispatch(1000, source, "operation/status", ticket);
+        } while (result.optBoolean("pending") && System.nanoTime() - start < TimeUnit.SECONDS.toNanos(2));
+        check(result.has("nextTriggerMs"), "Verified result becomes visible");
+        check(ClockStore.dispatch(1000, source, "operation/status", ticket).similar(result), "Repeat status leaves original result unchanged");
     }
 
     public static void main(String[] args) throws Exception {
+        independentReadDuringVerification();
         Source source = new Source();
         JSONObject disabled = call(source, "alarms/create", "{\"hour\":7,\"minutes\":30,\"enabled\":false,\"days\":[\"mon\",\"fri\"],\"label\":\"Work\"}");
         check(disabled.getLong("alarmId") == 41 && !disabled.getBoolean("enabled") && !disabled.has("nextTriggerMs"), "Disabled create readback");

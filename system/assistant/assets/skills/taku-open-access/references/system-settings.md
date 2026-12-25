@@ -56,6 +56,14 @@ Airplane mode is readable through `Settings.Global.AIRPLANE_MODE_ON`. There is n
 
 Trusted root/system/ADB shell (UID 0/1000/2000) and platform-signed callers may use the provider directly; ordinary third-party callers are denied before JSON parsing or identity changes. The native conversation bridge owns approvals and read-only enforcement; these cards are not implemented by direct provider calls. Agents must use `taku_phone.device_settings` for mutations to preserve those checks. Trusted diagnostic calls must respect the same user authorization.
 
+Setting writes run on bounded workers. The native tool polls automatically. With the CLI, a result of `{"pending":true,"operationId":"..."}` means the operation is still running. From the same UID and Android user, replace `ID` below with that value and poll until the final result or error.
+
+```sh
+content call --user "$(am get-current-user)" --uri content://org.agentos.assistant.device-settings --method operation/status --arg '{"operationId":"ID"}'
+```
+
+Writes to the same settings section return `OPERATION_BUSY` while verification is running. Reads and writes to independent sections remain available. Do not repeat or cancel a submitted write. Read the section again if the result is uncertain. Each provider accepts at most two concurrent jobs per UID and four in total. Excess work returns `OPERATION_BUSY`. The provider retains up to 16 completed results for up to two minutes in memory. Missing or expired tickets return `OPERATION_NOT_FOUND`.
+
 ```sh
 # U is the active Android user ID supplied by the native broker/host.
 content call --user "$U" --uri content://org.agentos.assistant.device-settings --method status --arg '{}'

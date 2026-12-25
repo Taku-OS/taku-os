@@ -26,7 +26,7 @@ final class FilesStore {
     interface Source {
         List<FilesLogic.FileItem> read(Long id, boolean includeTrashed);
         InputStream open(long id) throws IOException;
-        int setTrashed(long id, boolean trashed, Long expiresSeconds);
+        int setTrashed(FilesLogic.FileItem selected, boolean trashed, Long expiresSeconds);
         default ZoneId zone() { return ZoneId.systemDefault(); }
         default long nowMs() { return System.currentTimeMillis(); }
     }
@@ -41,7 +41,7 @@ final class FilesStore {
                 case "list" -> list(source, input);
                 case "get" -> item(get(source, fileId(input), flag(input, "includeTrashed", true)));
                 case "read_text" -> readText(source, input);
-                case "trash", "restore" -> update(source, fileId(input), method.equals("trash"));
+                case "trash", "restore" -> update(source, fileId(input), method.equals("trash"), input.opt("expectedRevision"));
                 default -> throw new IllegalArgumentException("FILES_ACTION_UNSUPPORTED");
             };
         } catch (SecurityException denied) { throw new SecurityException("FILES_PERMISSION_DENIED"); }
@@ -74,7 +74,7 @@ final class FilesStore {
                 .put("displayName", row.displayName()).put("relativePath", row.relativePath()).put("mimeType", row.mimeType())
                 .put("extension", row.extension()).put("sizeBytes", row.sizeBytes()).put("dateAddedMs", row.dateAddedMs())
                 .put("dateModifiedMs", row.dateModifiedMs()).put("dateIso", Instant.ofEpochMilli(row.effectiveTimeMs()).toString())
-                .put("isTrashed", row.isTrashed()).put("textReadable", row.textReadable());
+                .put("isTrashed", row.isTrashed()).put("textReadable", row.textReadable()).put("revision", row.revision());
         if (!row.isTrashed()) result.put("readUri", "content://org.agentos.assistant.files/items/" + row.fileId());
         return result;
     }
@@ -106,20 +106,24 @@ final class FilesStore {
                 .put("sizeBytes", row.sizeBytes()).put("bytesRead", count).put("truncated", truncated).put("text", text.toString());
     }
 
-    private static JSONObject update(Source source, long id, boolean trashed) throws Exception {
-        get(source, id, true);
-        if (source.setTrashed(id, trashed, trashed ? source.nowMs() / 1000L + 30L * 86400L : null) != 1)
-            throw new IllegalStateException("FILE_UPDATE_NOT_VERIFIED");
+    private static JSONObject update(Source source, long id, boolean trashed, Object expected) throws Exception {
+        FilesLogic.FileItem selected = get(source, id, true);
+        if (selected.isTrashed() == trashed || selected.volume() == null || selected.volume().isBlank()
+                || selected.generation() < 0 || expected != null && !selected.revision().equals(expected))
+            throw new IllegalStateException("FILE_CHANGED");
+        int changed = source.setTrashed(selected, trashed, trashed ? source.nowMs() / 1000L + 30L * 86400L : null);
+        if (changed == 0) throw new IllegalStateException("FILE_CHANGED");
+        if (changed != 1) throw new IllegalStateException("FILE_UPDATE_NOT_VERIFIED");
         FilesLogic.FileItem after;
         try { after = get(source, id, true); }
         catch (IllegalArgumentException missing) { throw new IllegalStateException("FILE_UPDATE_NOT_VERIFIED"); }
-        if (after.isTrashed() != trashed) throw new IllegalStateException("FILE_UPDATE_NOT_VERIFIED");
+        if (after.isTrashed() != trashed || !selected.volume().equals(after.volume())) throw new IllegalStateException("FILE_UPDATE_NOT_VERIFIED");
         return item(after);
     }
 
     static final class Device implements Source {
         private static final String[] COLUMNS = {"_id", "_display_name", "relative_path", "mime_type", "_size",
-                "date_added", "date_modified", "is_trashed", "is_pending"};
+                "date_added", "date_modified", "is_trashed", "is_pending", "volume_name", "generation_modified"};
         private static final String SCOPE = "is_pending=0 AND (relative_path LIKE 'Download/%' OR relative_path LIKE 'Documents/%')"
                 + " AND _size>=0 AND NOT (mime_type IS NULL AND _size=0)";
         private final ContentResolver resolver;
@@ -138,21 +142,29 @@ final class FilesStore {
                 while (cursor.moveToNext()) {
                     if (cursor.getInt(8) != 0 || !includeTrashed && cursor.getInt(7) != 0) continue;
                     FilesLogic.FileItem row = new FilesLogic.FileItem(cursor.getLong(0), cursor.getString(1), cursor.getString(2),
-                            cursor.getString(3), cursor.getLong(4), cursor.getLong(5) * 1000L, cursor.getLong(6) * 1000L, cursor.getInt(7) != 0);
+                            cursor.getString(3), cursor.getLong(4), cursor.getLong(5) * 1000L, cursor.getLong(6) * 1000L, cursor.getInt(7) != 0,
+                            cursor.getString(9), cursor.isNull(10) ? -1 : cursor.getLong(10));
                     if (FilesLogic.inScope(row)) rows.add(row);
                 }
             }
             return rows;
         }
         @Override public InputStream open(long id) throws IOException { return resolver.openInputStream(ContentUris.withAppendedId(collection(), id)); }
-        @Override public int setTrashed(long id, boolean trashed, Long expiresSeconds) {
+        @Override public int setTrashed(FilesLogic.FileItem selected, boolean trashed, Long expiresSeconds) {
             ContentValues values = new ContentValues();
             values.put(MediaStore.MediaColumns.IS_TRASHED, trashed ? 1 : 0);
             if (expiresSeconds == null) values.putNull(MediaStore.MediaColumns.DATE_EXPIRES);
             else values.put(MediaStore.MediaColumns.DATE_EXPIRES, expiresSeconds);
             // MediaProvider also applies its default trash exclusion to updates.
             Bundle args = new Bundle(); args.putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE);
-            return resolver.update(ContentUris.withAppendedId(collection(), id), values, args);
+            // Qualify the item by volume as well as ID. A move, edit or concurrent trash operation
+            // must invalidate this write inside MediaStore, before the later readback.
+            args.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, SCOPE
+                    + " AND volume_name=? AND _id=? AND generation_modified=? AND is_trashed=?");
+            args.putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, new String[]{
+                    selected.volume(), Long.toString(selected.fileId()), Long.toString(selected.generation()), selected.isTrashed() ? "1" : "0"});
+            Uri item = ContentUris.withAppendedId(MediaStore.Files.getContentUri(selected.volume()), selected.fileId());
+            return resolver.update(item, values, args);
         }
     }
 

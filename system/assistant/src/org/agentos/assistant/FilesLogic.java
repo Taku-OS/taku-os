@@ -16,10 +16,11 @@ public final class FilesLogic {
     private static final Set<String> TEXT_EXTENSIONS = Set.of("txt", "md", "csv", "tsv", "json", "xml", "log", "yaml", "yml");
 
     public record FileItem(long fileId, String displayName, String relativePath, String mimeType,
-            long sizeBytes, long dateAddedMs, long dateModifiedMs, boolean isTrashed) {
+            long sizeBytes, long dateAddedMs, long dateModifiedMs, boolean isTrashed, String volume, long generation) {
         public FileItem {
             displayName = text(displayName); relativePath = text(relativePath); mimeType = text(mimeType);
         }
+        public String revision() { return volume + ":" + fileId + ":" + generation + ":" + (isTrashed ? 1 : 0); }
         public String collection() { return pathCollection(relativePath); }
         public String extension() { return extractExtension(displayName); }
         public long effectiveTimeMs() { return dateModifiedMs > 0 ? dateModifiedMs : dateAddedMs; }

@@ -55,9 +55,10 @@ public final class PhotoLibraryProvider extends ContentProvider {
         enforceCaller();
         JSONObject answer;
         try {
+            int uid = Binder.getCallingUid();
             JSONObject input = NativeAppAccess.parseRequest(arg, 32_000);
             long identity = Binder.clearCallingIdentity();
-            try { answer = NativeAppAccess.ok(PhotosStore.call(getContext(), method, input)); }
+            try { answer = NativeAppAccess.ok(PhotosStore.dispatch(uid, getContext(), method, input)); }
             finally { Binder.restoreCallingIdentity(identity); }
         } catch (Exception failure) {
             String code = failure instanceof SecurityException ? "PHOTO_PERMISSION_DENIED" : failure.getMessage();

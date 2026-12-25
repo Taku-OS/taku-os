@@ -6,6 +6,10 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Bundle;
+import android.os.CancellationSignal;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.OperationCanceledException;
 import android.os.ParcelFileDescriptor;
 import android.system.ErrnoException;
 import android.system.Os;
@@ -25,6 +29,7 @@ import org.json.JSONObject;
 public final class FilesProvider extends ContentProvider {
     private static final File STAGING = new File("/data/local/agentos/tmp/files");
     private static final long SPACE_RESERVE_BYTES = 64L * 1024 * 1024;
+    private static final FilesSnapshotBudget SNAPSHOTS = new FilesSnapshotBudget();
     private final Semaphore readers = new Semaphore(2);
     private final Object allocationLock = new Object();
 
@@ -58,20 +63,35 @@ public final class FilesProvider extends ContentProvider {
 
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
         enforceCaller();
+        return openSnapshot(uri, mode, null);
+    }
+
+    @Override public ParcelFileDescriptor openFile(Uri uri, String mode, CancellationSignal signal) throws FileNotFoundException {
+        enforceCaller();
+        return openSnapshot(uri, mode, signal);
+    }
+
+    private ParcelFileDescriptor openSnapshot(Uri uri, String mode, CancellationSignal signal) throws FileNotFoundException {
         if (!"r".equals(mode)) throw new FileNotFoundException("FILES_READ_ONLY");
+        int uid = Binder.getCallingUid();
         long id = itemId(uri);
+        if (signal != null) signal.throwIfCanceled();
         if (!readers.tryAcquire()) throw new FileNotFoundException("FILE_READ_BUSY");
         long identity = Binder.clearCallingIdentity();
-        try { return snapshot(new FilesStore.Device(getContext().getContentResolver()), id); }
+        try {
+            FilesStore.Source source = new FilesStore.Device(getContext().getContentResolver());
+            FilesLogic.FileItem row = FilesStore.get(source, id, false);
+            return SNAPSHOTS.open(uid, row.sizeBytes(), release -> snapshot(source, row, signal, release));
+        } catch (OperationCanceledException cancelled) { throw cancelled; }
         catch (SecurityException denied) { throw new SecurityException("FILES_PERMISSION_DENIED"); }
         catch (Exception failure) { throw new FileNotFoundException(errorCode(failure)); }
         finally { Binder.restoreCallingIdentity(identity); readers.release(); }
     }
 
-    private ParcelFileDescriptor snapshot(FilesStore.Source source, long id) throws IOException, ErrnoException {
-        FilesLogic.FileItem row = FilesStore.get(source, id, false);
-        long size = row.sizeBytes();
-        if (size <= 0 || size > FilesLogic.MAX_READ_BYTES) throw new FileNotFoundException("FILE_SIZE_LIMIT");
+    private ParcelFileDescriptor snapshot(FilesStore.Source source, FilesLogic.FileItem row,
+            CancellationSignal signal, Runnable release) throws IOException {
+        long id = row.fileId(), size = row.sizeBytes();
+        if (signal != null) signal.throwIfCanceled();
         File temporary = null;
         FileDescriptor writable = null;
         ParcelFileDescriptor reader = null;
@@ -84,13 +104,13 @@ public final class FilesProvider extends ContentProvider {
                 writable = Os.open(candidate.getPath(), OsConstants.O_RDWR | OsConstants.O_CREAT | OsConstants.O_EXCL
                         | OsConstants.O_NOFOLLOW | OsConstants.O_CLOEXEC, 0600);
                 temporary = candidate;
-                FileDescriptor readable = Os.open(candidate.getPath(), OsConstants.O_RDONLY | OsConstants.O_NOFOLLOW | OsConstants.O_CLOEXEC, 0);
-                try {
-                    var written = Os.fstat(writable);
-                    var opened = Os.fstat(readable);
-                    if (written.st_dev != opened.st_dev || written.st_ino != opened.st_ino) throw new FileNotFoundException("FILE_STAGE_CHANGED");
-                    reader = ParcelFileDescriptor.dup(readable);
-                } finally { Os.close(readable); }
+                // A managed read-only descriptor signals remote close or process death. Verify
+                // that the reopened file is still the inode we created before unlinking and writing.
+                reader = ParcelFileDescriptor.open(candidate, ParcelFileDescriptor.MODE_READ_ONLY,
+                        new Handler(Looper.getMainLooper()), error -> release.run());
+                var written = Os.fstat(writable);
+                var opened = Os.fstat(reader.getFileDescriptor());
+                if (written.st_dev != opened.st_dev || written.st_ino != opened.st_ino) throw new FileNotFoundException("FILE_STAGE_CHANGED");
                 if (!candidate.delete()) throw new FileNotFoundException("FILE_STAGE_UNAVAILABLE");
                 temporary = null;
                 synchronized (allocationLock) {
@@ -103,6 +123,7 @@ public final class FilesProvider extends ContentProvider {
                     byte[] buffer = new byte[32768];
                     long total = 0;
                     for (int count; (count = input.read(buffer)) != -1;) {
+                        if (signal != null) signal.throwIfCanceled();
                         total += count;
                         if (total > size) throw new FileNotFoundException("FILE_CHANGED_DURING_READ");
                         output.write(buffer, 0, count);
@@ -112,6 +133,7 @@ public final class FilesProvider extends ContentProvider {
                 }
                 // Close input before transferring ownership, so a failing close cannot leak the snapshot.
             }
+            if (signal != null) signal.throwIfCanceled();
             complete = true;
             return reader;
         } catch (ErrnoException error) {
