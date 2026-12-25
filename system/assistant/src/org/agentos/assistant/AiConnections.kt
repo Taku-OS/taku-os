@@ -245,20 +245,26 @@ internal object AiConnections {
      * to its Jev decision model and switched on, as the Jev settings page does. When no Jev model is
      * listed within the broker's budget the key stays saved and this throws `NO_DECISION_MODEL`, or
      * `MAGPIE_UNAVAILABLE` when Magpie's catalog never answered; [enableJev] finishes the job later.
+     * Jev switched off at any time after this was called stays off, with its binding: `SETTINGS_CHANGED`, key saved.
      */
     @JvmStatic
+    fun connectJev(context: Context, key: String): JSONObject = connectJev(context, key, JevSettings.SwitchOffWatch())
+
+    /** One connection at a time; [switchOffWatch] is from before the wait for another one. */
     @Synchronized
-    fun connectJev(context: Context, key: String): JSONObject {
+    private fun connectJev(context: Context, key: String, switchOffWatch: JevSettings.SwitchOffWatch): JSONObject {
         val result = try {
             NativeClient.exchange(JSONObject().put("op", "decision").put("action", "connect").put("key", key.trim()))
         } catch (e: Exception) {
             Log.w(TAG, "Jev key not saved: ${e.message}")
             throw IOException(if (e.message == "INVALID_KEY") "INVALID_KEY" else "KEY_NOT_SAVED")
         }
+        // Asked before the model: onboarding answers a missing one by switching Jev on later.
+        switchOffWatch.requireNone()
         val model = result.optString("model")
         // The key is saved either way; say whether Magpie lists no Jev model for it or never answered.
         if (model.isEmpty()) throw IOException(if (result.optBoolean("catalog", true)) "NO_DECISION_MODEL" else "MAGPIE_UNAVAILABLE")
-        JevSettings.switchOn(context, model)
+        JevSettings.switchOn(context, model, switchOffWatch)
         return jevStatus(context)
     }
 

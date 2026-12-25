@@ -14,7 +14,8 @@ final class SystemAiUiBridge {
   private static final String ASSIST_SCREENSHOTS = "assist_screenshot_enabled";
   private static final Set<String> SCENE_IDS = Set.of(
       "assistant", "org.agentos.assistant.text", "ime.vision", "screen", "memory.text", "jev");
-  private static final Set<String> JEV_OPERATIONS = Set.of("readJev", "setJev", "testJev");
+  /** Taken by what reads the Broker's Taku AI switch to change it; the switch is not part of the configuration. */
+  private static final Object AI_SWITCH = new Object();
   private SystemAiUiBridge() {}
   private static JSONObject config(Context c) throws Exception {
     String raw = Settings.Global.getString(c.getContentResolver(), CONFIG);
@@ -24,6 +25,7 @@ final class SystemAiUiBridge {
   private static String value(Context c, String field, String fallback) throws Exception {
     return config(c).optString(field, fallback);
   }
+  /** Only within {@link SceneRoutes#change}. */
   private static void put(Context c, String field, String value) throws Exception {
     JSONObject latest = config(c);
     latest.put(field, GROUPS.equals(field) ? new JSONArray(value) : new JSONObject(value));
@@ -39,30 +41,18 @@ final class SystemAiUiBridge {
     }
     throw new IOException("GROUP_NOT_FOUND");
   }
+  /**
+   * Operations run side by side: one that waits for the Broker holds up no reading. Changes to the
+   * configuration take turns ({@link SceneRoutes}); what one checked before its turn, it checks again in it.
+   */
   static JSONObject execute(Context c, String action, JSONObject input) throws Exception {
-    // Jev's operations wait for the model gateway, each within one time limit that starts here. They neither
-    // wait for the other operations nor hold them up; what they change is guarded by SceneRoutes.
-    if (action.equals("manageSystemAi") && JEV_OPERATIONS.contains(input.optString("operation")))
-      return manageJev(c, input);
-    return executeInTurn(c, action, input);
-  }
-  private static synchronized JSONObject executeInTurn(Context c, String action, JSONObject input)
-      throws Exception {
     switch (action) {
       case "readSystemAi": {
         JSONObject state =
             NativeClient.exchange(new JSONObject().put("op", "systemAi").put("action", "read"));
-        JSONArray providers = new JSONArray(value(c, "providers", "[]")),
-                  visible = new JSONArray();
-        for (int i = 0; i < providers.length(); i++) {
-          JSONObject p = providers.getJSONObject(i);
-          visible.put(new JSONObject()
-                          .put("name", p.optString("name", p.optString("preset", "Model service")))
-                          .put("configured", !p.optString("credentialRef").isEmpty()));
-        }
         String assistantMode = "unknown";
         try {
-          assistantMode = ComposerOptions.readConnection(c).optString("mode", "unknown");
+          assistantMode = ComposerOptions.connectionMode(c);
         } catch (Exception ignored) {
         }
         if ("openai".equals(assistantMode)) refreshAssistantModel(c);
@@ -76,6 +66,14 @@ final class SystemAiUiBridge {
         // Switching Jev on binds its model first, so a switch read before the configuration never lacks one.
         boolean jevEnabled = JevSettings.enabled(c);
         JSONObject saved = config(c);
+        JSONArray providers = new JSONArray(saved.optString("providers", "[]")),
+                  visible = new JSONArray();
+        for (int i = 0; i < providers.length(); i++) {
+          JSONObject p = providers.getJSONObject(i);
+          visible.put(new JSONObject()
+                          .put("name", p.optString("name", p.optString("preset", "Model service")))
+                          .put("configured", !p.optString("credentialRef").isEmpty()));
+        }
         return new JSONObject()
             .put("assistantModel", "openai".equals(assistantMode) ? assistantModel : "")
             .put("enabled", state.optBoolean("enabled"))
@@ -98,39 +96,43 @@ final class SystemAiUiBridge {
         Object enabled = input.get("enabled");
         if (!(enabled instanceof Boolean))
           throw new IOException("INVALID_ENABLED");
-        boolean previous =
-            NativeClient.exchange(new JSONObject().put("op", "systemAi").put("action", "read"))
-                .getBoolean("enabled");
-        NativeClient.exchange(new JSONObject()
-                                  .put("op", "systemAi")
-                                  .put("action", "configure")
-                                  .put("patch", new JSONObject().put("enabled", enabled)));
-        return receipt(
-            new JSONObject().put("kind", "enabled").put("before", previous).put("after", enabled));
+        synchronized (AI_SWITCH) {
+          boolean previous =
+              NativeClient.exchange(new JSONObject().put("op", "systemAi").put("action", "read"))
+                  .getBoolean("enabled");
+          NativeClient.exchange(new JSONObject()
+                                    .put("op", "systemAi")
+                                    .put("action", "configure")
+                                    .put("patch", new JSONObject().put("enabled", enabled)));
+          return receipt(
+              new JSONObject().put("kind", "enabled").put("before", previous).put("after", enabled));
+        }
       }
       case "bindSystemAi": {
         String scene = input.getString("scene"), id = input.getString("group");
         if (!SCENE_IDS.contains(scene))
           throw new IOException("INVALID_SCENE");
-        ensureAssistantMode(scene);
-        group(new JSONArray(value(c, GROUPS, "[]")), id);
+        JSONObject checked = group(new JSONArray(value(c, GROUPS, "[]")), id);
         JSONObject state = NativeClient.exchange(
             new JSONObject().put("op", "systemAi").put("action", "read"));
         if (!SystemAiCompatibility.supports(scene, "group/" + id, state.optJSONArray("models")))
           throw new IOException("MODEL_UNAVAILABLE");
-        synchronized (SceneRoutes.class) {
+        return changeBinding(scene, () -> {
+          requireSameRoute(checked, group(new JSONArray(value(c, GROUPS, "[]")), id));
           JSONObject bindings = new JSONObject(value(c, SCENES, "{}"));
           String before = bindings.optString(scene, "");
           bindings.put(scene, "group/" + id);
           put(c, SCENES, bindings.toString());
           return bindingReceipt(c, scene, before, "group/" + id);
-        }
+        });
       }
       case "bindSystemAiModel": {
         String scene = input.getString("scene"), model = input.getString("model");
         if (!SCENE_IDS.contains(scene) || model.length() > 512)
           throw new IOException("INVALID_SELECTION");
-        ensureAssistantMode(scene);
+        // The catalog lists groups too; what is bound then is the group itself.
+        if (model.startsWith("group/"))
+          return execute(c, "bindSystemAi", new JSONObject().put("scene", scene).put("group", model.substring(6)));
         JSONObject state =
             NativeClient.exchange(new JSONObject().put("op", "systemAi").put("action", "read"));
         JSONArray catalog = state.optJSONArray("models");
@@ -147,7 +149,7 @@ final class SystemAiUiBridge {
           throw new IOException("MODEL_NOT_FOUND");
         if (!SystemAiCompatibility.supports(scene, model, catalog))
           throw new IOException("MODEL_UNAVAILABLE");
-        synchronized (SceneRoutes.class) {
+        return changeBinding(scene, () -> {
           JSONArray groups = new JSONArray(value(c, GROUPS, "[]"));
           String id = null;
           for (int i = 0; i < groups.length(); i++) {
@@ -162,10 +164,10 @@ final class SystemAiUiBridge {
           // A model that no group serves alone, such as Taku Credits' jev-latest, gets the scene's own route group.
           String after = SceneRoutes.bind(c, scene, id == null ? model : "group/" + id, true);
           return bindingReceipt(c, scene, before, after);
-        }
+        });
       }
       case "reorderSystemAi": {
-        synchronized (SceneRoutes.class) {
+        return SceneRoutes.change(() -> {
           JSONArray groups = new JSONArray(value(c, GROUPS, "[]"));
           JSONObject g = group(groups, input.getString("group"));
           JSONArray before = g.getJSONArray("members"), after = input.getJSONArray("members");
@@ -187,28 +189,30 @@ final class SystemAiUiBridge {
                              .put("group", g.getString("id"))
                              .put("before", before)
                              .put("after", after));
-        }
+        });
       }
       case "restoreSystemAi": {
         JSONObject undo = input.getJSONObject("undo");
         String kind = undo.getString("kind");
         if (kind.equals("enabled")) {
-          boolean current =
-              NativeClient.exchange(new JSONObject().put("op", "systemAi").put("action", "read"))
-                  .getBoolean("enabled");
-          if (current != undo.getBoolean("after"))
-            throw new IOException("SETTINGS_CHANGED");
-          NativeClient.exchange(
-              new JSONObject()
-                  .put("op", "systemAi")
-                  .put("action", "configure")
-                  .put("patch", new JSONObject().put("enabled", undo.getBoolean("before"))));
+          synchronized (AI_SWITCH) {
+            boolean current =
+                NativeClient.exchange(new JSONObject().put("op", "systemAi").put("action", "read"))
+                    .getBoolean("enabled");
+            if (current != undo.getBoolean("after"))
+              throw new IOException("SETTINGS_CHANGED");
+            NativeClient.exchange(
+                new JSONObject()
+                    .put("op", "systemAi")
+                    .put("action", "configure")
+                    .put("patch", new JSONObject().put("enabled", undo.getBoolean("before"))));
+          }
         } else if (kind.equals("binding")) {
           String scene = undo.getString("scene"), before = undo.getString("before"),
                  after = undo.getString("after");
           if (!SCENE_IDS.contains(scene))
             throw new IOException("INVALID_SCENE");
-          synchronized (SceneRoutes.class) {
+          return SceneRoutes.change(() -> {
             JSONObject bindings = new JSONObject(value(c, SCENES, "{}"));
             if (!after.equals(bindings.optString(scene, "")))
               throw new IOException("SETTINGS_CHANGED");
@@ -223,9 +227,10 @@ final class SystemAiUiBridge {
               bindings.put(scene, before);
             }
             put(c, SCENES, bindings.toString());
-          }
+            return new JSONObject();
+          });
         } else if (kind.equals("members")) {
-          synchronized (SceneRoutes.class) {
+          return SceneRoutes.change(() -> {
             JSONArray groups = new JSONArray(value(c, GROUPS, "[]"));
             JSONObject g = group(groups, undo.getString("group"));
             JSONArray current = g.getJSONArray("members"), before = undo.getJSONArray("before"),
@@ -241,14 +246,15 @@ final class SystemAiUiBridge {
               throw new IOException("INVALID_MEMBERS");
             g.put("members", before);
             put(c, GROUPS, groups.toString());
-          }
+            return new JSONObject();
+          });
         } else
           throw new IOException("INVALID_UNDO");
         return new JSONObject();
       }
       case "deleteSystemAiGroup": {
         String id = input.getString("group");
-        synchronized (SceneRoutes.class) {
+        return SceneRoutes.change(() -> {
           JSONArray groups = new JSONArray(value(c, GROUPS, "[]"));
           group(groups, id);
           JSONObject bindings = new JSONObject(value(c, SCENES, "{}"));
@@ -262,7 +268,7 @@ final class SystemAiUiBridge {
             }
           put(c, GROUPS, groups.toString());
           return new JSONObject();
-        }
+        });
       }
       default:
         throw new IOException("UNSUPPORTED_ACTION");
@@ -344,7 +350,7 @@ final class SystemAiUiBridge {
           if (!model.isEmpty()) members.put(model);
         }
         if (members.length() == 0) throw new IOException("INVALID_MEMBERS");
-        synchronized (SceneRoutes.class) {
+        return SceneRoutes.change(() -> {
           JSONArray groups = new JSONArray(value(c, GROUPS, "[]"));
           int found = -1;
           for (int i = 0; i < groups.length(); i++)
@@ -356,7 +362,7 @@ final class SystemAiUiBridge {
           if (found < 0) groups.put(group);
           put(c, GROUPS, groups.toString());
           return new JSONObject().put("group", group);
-        }
+        });
       }
       case "bindScene": {
         // Any scene id, including ones this build has no feature row for. The built-in scenes
@@ -366,26 +372,26 @@ final class SystemAiUiBridge {
         if (!scene.matches("[A-Za-z0-9_.-]{1,128}")) throw new IOException("INVALID_SCENE");
         if (SCENE_IDS.contains(scene))
           return execute(c, "bindSystemAi", new JSONObject().put("scene", scene).put("group", id));
-        synchronized (SceneRoutes.class) {
+        return SceneRoutes.change(() -> {
           group(new JSONArray(value(c, GROUPS, "[]")), id);
           JSONObject bindings = new JSONObject(value(c, SCENES, "{}"));
           bindings.put(scene, "group/" + id);
           put(c, SCENES, bindings.toString());
           return new JSONObject().put("scene", scene).put("binding", "group/" + id);
-        }
+        });
       }
       case "unbindScene": {
         fields(input, "scene");
         String scene = string(input, "scene");
         // The built-in features always keep a binding; only added scenes can be removed.
         if (SCENE_IDS.contains(scene) || !scene.matches("[A-Za-z0-9_.-]{1,128}")) throw new IOException("INVALID_SCENE");
-        synchronized (SceneRoutes.class) {
+        return SceneRoutes.change(() -> {
           JSONObject bindings = new JSONObject(value(c, SCENES, "{}"));
           if (!bindings.has(scene)) throw new IOException("SCENE_NOT_FOUND");
           bindings.remove(scene);
           put(c, SCENES, bindings.toString());
           return new JSONObject().put("scene", scene);
-        }
+        });
       }
       case "setApp": {
         fields(input, "app", "enabled");
@@ -486,11 +492,7 @@ final class SystemAiUiBridge {
         catch (android.content.ActivityNotFoundException unavailable) { throw new IOException("FEATURE_UNAVAILABLE"); }
         return new JSONObject();
       }
-      default: throw new IOException("UNSUPPORTED_OPERATION");
-    }
-  }
-  private static JSONObject manageJev(Context c, JSONObject input) throws Exception {
-    switch (string(input, "operation")) {
+      // Each of Jev's operations has one time limit for everything it waits for.
       case "readJev":
         fields(input);
         return JevSettings.read(c);
@@ -562,6 +564,21 @@ final class SystemAiUiBridge {
   /** Jev that is on always has a model. */
   private static boolean unbindsEnabledJev(Context c, String scene, String before) {
     return "jev".equals(scene) && before.isEmpty() && JevSettings.enabled(c);
+  }
+  /**
+   * Runs [change], which binds [scene]. The assistant uses its binding in Magpie mode only, and the mode is
+   * switched in a turn, so it is asked for in the same turn as the change.
+   */
+  private static JSONObject changeBinding(String scene, SceneRoutes.Work<JSONObject> change) throws Exception {
+    return SceneRoutes.inTurn(() -> {
+      ensureAssistantMode(scene);
+      return SceneRoutes.change(change);
+    });
+  }
+  /** The catalog answered for the group as it was [checked]; its name does not matter. */
+  private static void requireSameRoute(JSONObject checked, JSONObject current) throws IOException {
+    for (String field : new String[] {"members", "routing"})
+      if (!checked.optString(field).equals(current.optString(field))) throw new IOException("SETTINGS_CHANGED");
   }
   private static void ensureAssistantMode(String scene) throws Exception {
     if (!scene.equals("assistant"))

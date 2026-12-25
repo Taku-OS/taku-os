@@ -2,15 +2,40 @@ package org.agentos.assistant;
 
 import android.content.Context;
 import android.provider.Settings;
+import java.io.IOException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import org.json.*;
 
 /**
  * Scene bindings are the shared routing selection; group membership stays in Magpie settings.
- * This class's monitor guards every change this process makes to the configuration, and Jev's switch, which
- * depends on the `jev` binding: whoever reads, checks and then writes holds it for all three. It is only
- * ever held for local settings, never while waiting for the Broker.
+ * Two locks guard the configuration, always taken in this order; reading it takes neither.
+ * The turn: whatever changes the configuration takes turns, also when this process has the Broker change it
+ * (switching the model connection), so a turn may last as long as the Broker takes.
+ * This class's monitor: guards the configuration together with Jev's switch, which depends on the `jev` binding:
+ * whoever reads, checks and then writes holds it for all three. It is only ever held for local settings, never
+ * while waiting for the Broker or for a turn, so switching Jev off never waits for either.
  */
 final class SceneRoutes {
+ interface Work<T>{T run()throws Exception;}
+ private static final ReentrantLock TURN=new ReentrantLock();
+ /** Runs [work], which has the Broker change the configuration, or depends on what such work changes. */
+ static <T> T inTurn(Work<T> work)throws Exception{
+  requireOrder();TURN.lock();
+  try{return work.run();}finally{TURN.unlock();}
+ }
+ /** Runs [change], which reads, checks and writes the configuration here, in a turn and under the monitor. */
+ static <T> T change(Work<T> change)throws Exception{
+  return inTurn(()->{synchronized(SceneRoutes.class){return change.run();}});
+ }
+ /** [change], unless the turn does not come within [waitMs]: then the configuration is still being changed. */
+ static <T> T change(int waitMs,Work<T> change)throws Exception{
+  requireOrder();if(!TURN.tryLock(waitMs,TimeUnit.MILLISECONDS))throw new IOException("SETTINGS_CHANGED");
+  try{return change(change);}finally{TURN.unlock();}
+ }
+ private static void requireOrder(){
+  if(Thread.holdsLock(SceneRoutes.class)&&!TURN.isHeldByCurrentThread())throw new IllegalStateException("The turn comes before the monitor");
+ }
  static JSONArray groups(Context context)throws Exception{
   String config=Settings.Global.getString(context.getContentResolver(),"taku_system_ai_config");
   if(config!=null)return new JSONObject(config).getJSONArray("groups");
@@ -23,7 +48,10 @@ final class SceneRoutes {
   String raw=Settings.Global.getString(context.getContentResolver(),"taku_magpie_scene_bindings");
   return new JSONObject(raw==null?"{}":raw).optString(scene,"");
  }
- static synchronized String bind(Context context,String scene,String model,boolean overwrite)throws Exception{
+ static String bind(Context context,String scene,String model,boolean overwrite)throws Exception{
+  return change(()->bindInTurn(context,scene,model,overwrite));
+ }
+ private static String bindInTurn(Context context,String scene,String model,boolean overwrite)throws Exception{
   String rawConfig=Settings.Global.getString(context.getContentResolver(),"taku_system_ai_config");
   if(rawConfig!=null){
    JSONObject config=new JSONObject(rawConfig);String result=bindUnified(config,scene,model,overwrite);
@@ -49,7 +77,10 @@ final class SceneRoutes {
   return bindings.getString(scene);
  }
  /** Adds the public record of a provider whose key the Broker holds, unless its id is already there. */
- static synchronized void addProvider(Context context,JSONObject provider)throws Exception{
+ static void addProvider(Context context,JSONObject provider,int waitMs)throws Exception{
+  change(waitMs,()->{addProviderInTurn(context,provider);return null;});
+ }
+ private static void addProviderInTurn(Context context,JSONObject provider)throws Exception{
   String raw=Settings.Global.getString(context.getContentResolver(),"taku_system_ai_config");
   if(raw==null)throw new IllegalStateException("CONFIG_NOT_READY");
   JSONObject config=new JSONObject(raw);JSONArray providers=config.getJSONArray("providers");
