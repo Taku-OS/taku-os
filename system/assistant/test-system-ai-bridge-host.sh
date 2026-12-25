@@ -5,16 +5,16 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 source scripts/android-env.sh
 source scripts/compile-jvm.sh
-out="$PWD/out/system-ai-bridge-host"
-json="${TAKU_TEST_JSON_JAR:-$PWD/out/ime-replies-host/json-20240303.jar}"
-if [ ! -f "$json" ]; then bash system/assistant/test-confirmation-host.sh; fi
+out="$(mktemp -d "${TMPDIR:-/tmp}/taku-system-ai-bridge.XXXXXX")"
+trap 'rm -rf "$out"' EXIT
+json="$out/json-20240303.jar"
+python3 -B scripts/fetch-host-json.py "$json"
 source=system/assistant/src/org/agentos/assistant
 tests=system/assistant/tests
 classpath="$out/classes:$json:$ANDROID_JAR"
-rm -rf "$out/classes"
 compile_jvm "$out/classes" "$json:$ANDROID_JAR" \
- "$source"/{SystemAiUiBridge,SystemAiCompatibility,SceneRoutes,JevApiClient}.java \
- "$source"/{JevSettings,ComposerOptions,ComposerPreferences,NativeClient,NativeAnswer,Deadline}.kt \
+ "$source"/{SystemAiUiBridge,SystemAiCompatibility,SceneRoutes,JevApiClient,AccountStatus}.java \
+ "$source"/{JevSettings,AiConnections,ComposerOptions,ComposerPreferences,NativeClient,NativeAnswer,Deadline}.kt \
  "$source"/{AgentGatewayProtocol,AgentGatewaySubmissions,GatewayAdmission,PanelProtocol,ComposerPlugins,ComposerQuote,ConnectorsRequest,LegacyMenuFrame}.kt \
  "$source"/FigurinePackage.java \
  system/assistant/broker/org/agentos/lab/{MailArgumentPrivacy,ComposerInput}.java \

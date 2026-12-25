@@ -26,6 +26,18 @@ internal object JevSettings {
     private var switchOffs = 0
 
     /**
+     * Notices Jev being switched off from when this is made. Whatever switches Jev on makes it before waiting for
+     * anything, and asks it under the monitor it then writes under, so the user's later choice stands.
+     */
+    class SwitchOffWatch {
+        private val switchOffsBefore = exclusively { switchOffs }
+
+        internal fun requireNone() = exclusively {
+            if (switchOffs != switchOffsBefore) throw IOException("SETTINGS_CHANGED")
+        }
+    }
+
+    /**
      * Jev's switch and group as an operation found them. Whatever the operation waited for, it asks here
      * whether they still stand before it acts on them.
      */
@@ -33,11 +45,11 @@ internal object JevSettings {
         private val context: Context,
         @JvmField val enabled: Boolean,
         @JvmField val group: String,
-        private val switchOffsBefore: Int,
+        internal val switchOffWatch: SwitchOffWatch,
     ) {
         /** For switching Jev on: the group is still the one that was checked, and nobody switched Jev off meanwhile. */
         internal fun requireUndisturbed() = exclusively {
-            if (switchOffs != switchOffsBefore) throw IOException("SETTINGS_CHANGED")
+            switchOffWatch.requireNone()
             requireSameGroup()
         }
 
@@ -61,9 +73,9 @@ internal object JevSettings {
     @JvmStatic
     @JvmOverloads
     fun current(context: Context, deadline: Deadline = Deadline(OPERATION_MS)): Snapshot {
-        val switchOffsBefore = exclusively { switchOffs }
+        val switchOffWatch = SwitchOffWatch()
         migrateLegacyModel(context, deadline)
-        return exclusively { Snapshot(context, enabled(context), SceneRoutes.get(context, "jev"), switchOffsBefore) }
+        return exclusively { Snapshot(context, enabled(context), SceneRoutes.get(context, "jev"), switchOffWatch) }
     }
 
     /** `{models,selected,enabled}` after moving any pre-Magpie key and model choice over. */
@@ -100,7 +112,7 @@ internal object JevSettings {
             } else SceneRoutes.change(deadline.remainingMs()) {
                 jev.requireUndisturbed()
                 requireSameMembers(context, default, groups)
-                switchOn(context, default)
+                switchOn(context, default, jev.switchOffWatch)
             }
         } else saveEnabled(context, false)
         return JSONObject().put("enabled", enabled)
@@ -117,8 +129,9 @@ internal object JevSettings {
     private fun members(groups: JSONArray, binding: String): JSONArray? =
         entries(groups).firstOrNull { "group/" + it.optString("id") == binding }?.optJSONArray("members")
 
-    /** Binds Jev to [model] and switches it on, as one change. */
-    fun switchOn(context: Context, model: String): Unit = SceneRoutes.change(OPERATION_MS) {
+    /** Binds Jev to [model] and switches it on, as one change, unless [switchOffWatch] noticed Jev being switched off. */
+    fun switchOn(context: Context, model: String, switchOffWatch: SwitchOffWatch): Unit = SceneRoutes.change(OPERATION_MS) {
+        switchOffWatch.requireNone()
         SceneRoutes.bind(context, "jev", model, true)
         saveEnabled(context, true)
     }

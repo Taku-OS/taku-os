@@ -234,7 +234,7 @@ key. Errors are `{ok:false,code,message}`:
 | `INVALID_SERVICE` | `service` is not `chatgpt`, `jev` or `fal` |
 | `INVALID_KEY` | A blank key, over 4096 characters, or with whitespace or commas; for Jev, not a TypeSafe (`apikey_…`) or OpenRouter (`sk-or-v1-…`) key |
 | `KEY_NOT_SAVED`, `MAGPIE_UNAVAILABLE`, `NO_DECISION_MODEL`, `AUDIO_UNAVAILABLE` | The key store rejected or could not take the key. With a Jev `key`, `NO_DECISION_MODEL` and `MAGPIE_UNAVAILABLE` are not errors: the key is saved, `services.jev` reads `saved_pending`, and onboarding keeps retrying `jev/enable` every 5 s for up to 3 minutes (then a card notice, still `saved_pending`). Without a key, `NO_DECISION_MODEL` means a key is needed |
-| `JEV_MODEL_UNAVAILABLE`, `JEV_IMAGE_MODEL_REQUIRED`, `SETTINGS_CHANGED` | Jev without a key: the chosen model is no longer served (it is kept; choose another with `bindSystemAi` or `bindSystemAiModel`), no listed Jev accepts images, or the Jev settings changed meanwhile |
+| `JEV_MODEL_UNAVAILABLE`, `JEV_IMAGE_MODEL_REQUIRED`, `SETTINGS_CHANGED` | Jev without a key: the chosen model is no longer served (it is kept; choose another with `bindSystemAi` or `bindSystemAiModel`), no listed Jev accepts images, or the Jev settings changed meanwhile. With a key, `SETTINGS_CHANGED` means Jev was switched off meanwhile (it stays off) or a connection switch took too long; the key is saved |
 | `TASK_RUNNING`, `LOGIN_UNAVAILABLE`, `ACCOUNT_UNAVAILABLE` | ChatGPT sign-in could not start (see `account/login/start`) |
 | `PERMISSION_DENIED` | A third-party app without a `taku.control` grant, or one calling a credential method (`connect`) |
 | `UNKNOWN_METHOD` | Not one of the methods above |
@@ -528,7 +528,8 @@ taku_call "$D" account/login/cancel '{}'
 # and switches Jev on. Codes:
 # INVALID_KEY, KEY_NOT_SAVED, NO_DECISION_MODEL (key kept; Magpie lists no Jev model for it yet;
 # retry jev/enable), MAGPIE_UNAVAILABLE (key kept; Magpie's catalog never answered; retry
-# jev/enable once Magpie runs), SETTINGS_WRITE_FAILED.
+# jev/enable once Magpie runs), SETTINGS_CHANGED (key kept; Jev was switched off after the call began and
+# stays off, or a connection switch outlasted a 10 s wait; retry jev/enable if Jev is wanted), SETTINGS_WRITE_FAILED.
 taku_call "$D" jev/status '{}'
 taku_call "$D" jev/enable '{}'
 taku_call "$D" jev/connect '{"key":"apikey_..."}'

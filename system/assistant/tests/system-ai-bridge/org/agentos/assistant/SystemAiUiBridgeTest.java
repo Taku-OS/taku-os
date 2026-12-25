@@ -37,6 +37,8 @@ public final class SystemAiUiBridgeTest {
         private final Object switching = new Object();
         private volatile String mode = "magpie";
         private volatile boolean enabled = true;
+        /** Whether Magpie lists a Jev model for a key that onboarding connects. */
+        private volatile boolean listed = true;
 
         /** Runs [call] once, when [operation] next has its answer but has not written or sent it yet. */
         void during(String operation, Call call) { next.set(new Moment(operation, call)); }
@@ -64,6 +66,7 @@ public final class SystemAiUiBridgeTest {
                         .put("apps", new JSONObject().put("memory", true));
                 case "systemAi/configure", "rpc/account/rateLimits/read", "rpc/account/usage/read" -> new JSONObject();
                 case "modelConnection/read" -> new JSONObject().put("mode", mode).put("model", mode.equals("magpie") ? binding("assistant") : "");
+                case "decision/connect" -> new JSONObject().put("model", listed ? JEV : "");
                 case "decision/models" -> new JSONObject().put("models", catalog());
                 case "rpc/account/read" -> new JSONObject().put("account", new JSONObject().put("type", "chatgpt"));
                 case "rpc/model/list" -> new JSONObject().put("data", new JSONArray());
@@ -197,7 +200,7 @@ public final class SystemAiUiBridgeTest {
     public static void main(String[] args) {
         try { run(); }
         catch (Throwable failure) { failure.printStackTrace(); System.exit(1); }
-        System.out.println("PASS SystemAiUiBridgeTest: one configuration read, readings beside slow operations, the default connection, bindings checked again, concurrent groups, a connection switch beside other changes, Jev switched off meanwhile, the Taku AI switch, all changes at once");
+        System.out.println("PASS SystemAiUiBridgeTest: one configuration read, readings beside slow operations, the default connection, bindings checked again, concurrent groups, a connection switch beside other changes, Jev switched off meanwhile, also while onboarding connects it, the Taku AI switch, all changes at once");
         System.exit(0); // The client's idle threads outlive the test.
     }
     private static void run() throws Exception {
@@ -209,6 +212,7 @@ public final class SystemAiUiBridgeTest {
         groupsSavedAtTheSameTimeAreAllKept();
         aSwitchKeepsWhatIsChangedMeanwhile();
         switchingJevOffEndsASwitchingOnThatWaitsForItsTurn();
+        switchingJevOffEndsAConnectionWithAKey();
         aGroupIsNotDeletedWhileItIsSelected();
         theTakuAiSwitchReportsWhatItReplaced();
         everyChangeAtOnce();
@@ -359,7 +363,7 @@ public final class SystemAiUiBridgeTest {
         Stalled switching = Stalled.at("modelConnection/select", () -> select("magpie", "group/text"));
         AtomicReference<Thread> enabler = new AtomicReference<>();
         CompletableFuture<Object> enabling = start(() -> { enabler.set(Thread.currentThread()); return set("setJev", true); });
-        awaitWaitingIn("migrateLegacyModel", enabler);
+        awaitWaitingIn("migrateLegacyModel", Thread.State.TIMED_WAITING, enabler);
         ended("switching Jev off", start(() -> set("setJev", false)));
         check(!switching.running().isDone() && !enabling.isDone(), "switching Jev off waited for the switch");
         switching.release();
@@ -371,12 +375,52 @@ public final class SystemAiUiBridgeTest {
         set("setJev", true);
         check(JevSettings.enabled(context), "Jev is on");
     }
-    /** Returns once [thread] waits for something within [method]. */
-    private static void awaitWaitingIn(String method, AtomicReference<Thread> thread) throws Exception {
+    /** Onboarding connects with a key: whatever that waits for, Jev switched off meanwhile stays off with the model it had. */
+    private static void switchingJevOffEndsAConnectionWithAKey() throws Exception {
+        Call onboarding = () -> AiConnections.connectJev(context, "apikey_test");
+        for (String before : List.of("", "mine")) {
+            // The key is saved and the connection waits for its turn to bind the model.
+            phone();
+            if (!before.isEmpty()) SceneRoutes.bind(context, "jev", "group/" + before, true);
+            Stalled switching = Stalled.at("modelConnection/select", () -> select("magpie", "group/text"));
+            AtomicReference<Thread> connector = new AtomicReference<>();
+            CompletableFuture<Object> connecting = start(() -> { connector.set(Thread.currentThread()); return onboarding.run(); });
+            awaitWaitingIn("switchOn", Thread.State.TIMED_WAITING, connector);
+            endsWithJevOff(Map.of("connectJev", connecting), switching);
+            // The Broker still adds the key, and another connection waits for that one. A model that is not listed yet
+            // must not be the answer either: onboarding would go on to switch Jev on once it is.
+            for (boolean listed : new boolean[] {false, true}) {
+                broker.listed = listed;
+                Stalled first = Stalled.at("decision/connect", onboarding);
+                AtomicReference<Thread> next = new AtomicReference<>();
+                CompletableFuture<Object> second = start(() -> { next.set(Thread.currentThread()); return onboarding.run(); });
+                awaitWaitingIn("connectJev", Thread.State.BLOCKED, next);
+                endsWithJevOff(Map.of("the first connectJev", first.running(), "the second connectJev", second), first);
+            }
+            // Connecting again, after it was switched off, switches Jev on.
+            onboarding.run();
+            check(JevSettings.enabled(context), "Jev is on");
+            same("[\"" + JEV + "\"]", members(binding("jev")));
+        }
+    }
+    /** Jev, switched off while [connecting] waits for [stalled], stays off with its binding and groups as they were. */
+    private static void endsWithJevOff(Map<String, CompletableFuture<Object>> connecting, Stalled stalled) throws Exception {
+        String binding = binding("jev"), groups = config().getJSONArray("groups").toString();
+        ended("switching Jev off", start(() -> set("setJev", false)));
+        for (Map.Entry<String, CompletableFuture<Object>> one : connecting.entrySet()) check(!one.getValue().isDone(), one.getKey() + " did not wait");
+        stalled.released().countDown();
+        ended("the stalled operation", stalled.running().exceptionally(refused -> null));
+        for (Map.Entry<String, CompletableFuture<Object>> one : connecting.entrySet()) fails("SETTINGS_CHANGED", () -> ended(one.getKey(), one.getValue()));
+        check(!JevSettings.enabled(context), "Jev was switched on again");
+        same(binding, binding("jev"));
+        same(groups, config().getJSONArray("groups").toString());
+    }
+    /** Returns once [thread] is in [state] within [method]. */
+    private static void awaitWaitingIn(String method, Thread.State state, AtomicReference<Thread> thread) throws Exception {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (System.nanoTime() < deadline) {
             Thread waiting = thread.get();
-            if (waiting != null && waiting.getState() == Thread.State.TIMED_WAITING)
+            if (waiting != null && waiting.getState() == state)
                 for (StackTraceElement frame : waiting.getStackTrace()) if (frame.getMethodName().equals(method)) return;
             Thread.sleep(5);
         }
