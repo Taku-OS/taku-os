@@ -30,6 +30,7 @@
     <string name="setup_time">Data e ora</string>
     <string name="setup_time_note">Controlla il fuso orario e l’ora locale.</string>
     <string name="setup_zone">Fuso orario</string>
+    <string name="setup_zone_city">Città del fuso orario</string>
     <string name="setup_san_francisco">San Francisco</string>
     <string name="setup_date">Data</string>
     <string name="setup_select_date">Scegli data</string>

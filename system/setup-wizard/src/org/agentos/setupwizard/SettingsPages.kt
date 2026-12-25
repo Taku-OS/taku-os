@@ -6,8 +6,11 @@ import android.content.Intent
 import android.app.LocaleManager
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.database.ContentObserver
 import android.location.LocationManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.LocaleList
 import android.os.Process
 import android.os.UserHandle
@@ -94,12 +97,11 @@ private fun WizardUi.setGlobal(key: String, enabled: Boolean) =
     Settings.Global.putInt(context.contentResolver, key, if (enabled) 1 else 0) && global(key) == enabled
 
 private fun WizardUi.pickZone() {
+    if (!active || global(Settings.Global.AUTO_TIME_ZONE, 1)) return
     showZoneSheet { id ->
         saveSetting {
-            // Choosing a zone by hand is a manual setting, as in Settings: automatic goes off first.
-            if (global(Settings.Global.AUTO_TIME_ZONE, 1) && !setGlobal(Settings.Global.AUTO_TIME_ZONE, false)) {
-                return@saveSetting false
-            }
+            // Another settings client can turn automation back on while the sheet is open.
+            if (global(Settings.Global.AUTO_TIME_ZONE, 1)) return@saveSetting false
             context.getSystemService(AlarmManager::class.java)!!.setTimeZone(id)
             TimeZone.setDefault(null)
             TimeZone.getDefault().id == id
@@ -127,6 +129,7 @@ private fun WizardUi.dateWarning(years: IntRange) {
 }
 
 private fun WizardUi.pickTime(date: Boolean) {
+    if (!active || global(Settings.Global.AUTO_TIME, 1)) return
     val theme = ContextThemeWrapper(dialogContext, R.style.SetupPicker)
     val summary = label("", TakuText.BODY_16_24, context.getColor(R.color.setup_picker_secondary)).apply {
         gravity = Gravity.CENTER_VERTICAL or Gravity.END
@@ -219,8 +222,7 @@ private fun WizardUi.pickTime(date: Boolean) {
             if (!active || !sheet.isShowing) return@setOnClickListener
             picker.clearFocus()
             // Capture the other part at confirmation, even after a minute tick or midnight.
-            // A date or time chosen here is manual even if automatic time was on.
-            val automatic = false
+            val automatic = global(Settings.Global.AUTO_TIME, 1)
             val years = manualDateYears()
             val target = manualTimeTarget(automatic, Calendar.getInstance(), years) {
                 if (picker is SetupMonthView) {
@@ -242,10 +244,7 @@ private fun WizardUi.pickTime(date: Boolean) {
             }
             sheet.dismiss()
             saveSetting {
-                if (target == null) return@saveSetting false
-                if (global(Settings.Global.AUTO_TIME, 1) && !setGlobal(Settings.Global.AUTO_TIME, false)) {
-                    return@saveSetting false
-                }
+                if (target == null || global(Settings.Global.AUTO_TIME, 1)) return@saveSetting false
                 context.getSystemService(AlarmManager::class.java)!!.setTime(target)
                 abs(target - System.currentTimeMillis()) < 5000
             }
@@ -271,58 +270,77 @@ private fun WizardUi.pickTime(date: Boolean) {
     dialog(sheet)
 }
 
+private fun WizardUi.setClockFormat(use24: Boolean): Boolean {
+    val saved = Settings.System.putString(context.contentResolver, Settings.System.TIME_12_24,
+        if (use24) "24" else "12") && DateFormat.is24HourFormat(context) == use24
+    if (saved) announceTimeFormat()
+    return saved
+}
+
 internal fun WizardUi.timePage() {
     header(text(R.string.setup_time), text(R.string.setup_time_note))
+    val resolver = context.contentResolver
+    // Apply the setup default to the system clock once. Preserve explicit and restored choices.
+    if (Settings.System.getString(resolver, Settings.System.TIME_12_24) == null &&
+        !runCatching { setClockFormat(true) }.getOrDefault(false)) {
+        message(text(R.string.setup_save_failed))
+    }
+    val use24 = DateFormat.is24HourFormat(context)
     val autoZone = global(Settings.Global.AUTO_TIME_ZONE, 1)
     val autoTime = global(Settings.Global.AUTO_TIME, 1)
+    val editors = TimeEditors(autoZone, autoTime)
+    val locale = context.resources.configuration.locales[0]
+    fun TimeZone.nameAt(date: Date) = getDisplayName(inDaylightTime(date), TimeZone.LONG, locale)
     val now = Date()
     val zone = TimeZone.getDefault()
     lateinit var zoneRow: TakuListRow
+    lateinit var cityRow: TakuListRow
     lateinit var dateRow: TakuListRow
     lateinit var timeRow: TakuListRow
     group {
-        // 05: the rows are always editable. A manual choice turns the matching automatic setting off.
-        zoneRow = valueRow(text(R.string.setup_zone), zoneCity(zone.id), true) { pickZone() }
-        dateRow = valueRow(text(R.string.setup_date), DateFormat.getMediumDateFormat(context).format(now), true, chevron = false) {
-            pickTime(true)
-        }
-        timeRow = valueRow(text(R.string.setup_clock), DateFormat.getTimeFormat(context).format(now), true, chevron = false) {
-            pickTime(false)
-        }
+        toggle(text(R.string.setup_24), use24) { saveSetting { setClockFormat(it) } }
     }
-    group {
-        toggle(text(R.string.setup_24), DateFormat.is24HourFormat(context)) {
-            saveSetting {
-                val saved = Settings.System.putString(context.contentResolver, Settings.System.TIME_12_24,
-                    if (it) "24" else "12") && DateFormat.is24HourFormat(context) == it
-                if (saved) announceTimeFormat()
-                saved
-            }
-        }
-    }
-    // Android owns these two settings. Keep both controls below the design groups to switch back.
     group {
         toggle(text(R.string.setup_auto_zone), autoZone) {
             saveSetting { setGlobal(Settings.Global.AUTO_TIME_ZONE, it) }
         }
+        val selectZone = editors.zone { pickZone() }
+        zoneRow = valueRow(text(R.string.setup_zone), zone.nameAt(now), enabled = !autoZone, onClick = selectZone)
+        cityRow = valueRow(text(R.string.setup_zone_city), zoneCity(zone.id), enabled = !autoZone, onClick = selectZone)
+    }
+    group {
         toggle(text(R.string.setup_auto_clock), autoTime) {
             saveSetting { setGlobal(Settings.Global.AUTO_TIME, it) }
         }
+        dateRow = valueRow(text(R.string.setup_date), DateFormat.getMediumDateFormat(context).format(now),
+            enabled = !autoTime, onClick = editors.clock { pickTime(true) })
+        timeRow = valueRow(text(R.string.setup_clock), DateFormat.getTimeFormat(context).format(now),
+            enabled = !autoTime, onClick = editors.clock { pickTime(false) })
     }
-    // Update just the displayed values. Rebuilding the page on a minute boundary
-    // would dismiss an open picker, move accessibility focus and lose scroll position.
-    val tick = object : Runnable {
-        override fun run() {
+
+    // Keep the displayed values live without dismissing a picker on each minute tick.
+    observe(Intent.ACTION_TIME_TICK, Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED, Intent.ACTION_DATE_CHANGED) {
+        val date = Date()
+        val current = TimeZone.getDefault()
+        zoneRow.setDisplayedValue(current.nameAt(date))
+        cityRow.setDisplayedValue(zoneCity(current.id))
+        dateRow.setDisplayedValue(DateFormat.getMediumDateFormat(context).format(date))
+        timeRow.setDisplayedValue(DateFormat.getTimeFormat(context).format(date))
+    }
+    // External setting changes must also lock the rows and close stale pickers.
+    val settings = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) {
             if (!active) return
-            val date = Date()
-            zoneRow.setDisplayedValue(zoneCity(TimeZone.getDefault().id))
-            dateRow.setDisplayedValue(DateFormat.getMediumDateFormat(context).format(date))
-            timeRow.setDisplayedValue(DateFormat.getTimeFormat(context).format(date))
-            body.postDelayed(this, 60000L - date.time % 60000L)
+            if (global(Settings.Global.AUTO_TIME_ZONE, 1) != autoZone ||
+                global(Settings.Global.AUTO_TIME, 1) != autoTime || DateFormat.is24HourFormat(context) != use24) {
+                this@timePage.refresh()
+            }
         }
     }
-    body.postDelayed(tick, 60000L - now.time % 60000L)
-    onDispose { body.removeCallbacks(tick) }
+    onDispose { resolver.unregisterContentObserver(settings) }
+    resolver.registerContentObserver(Settings.Global.getUriFor(Settings.Global.AUTO_TIME_ZONE), false, settings)
+    resolver.registerContentObserver(Settings.Global.getUriFor(Settings.Global.AUTO_TIME), false, settings)
+    resolver.registerContentObserver(Settings.System.getUriFor(Settings.System.TIME_12_24), false, settings)
     action(text(R.string.setup_continue)) { next() }
 }
 

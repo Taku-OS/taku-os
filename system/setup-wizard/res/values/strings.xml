@@ -30,6 +30,7 @@
     <string name="setup_time">Date &amp; time</string>
     <string name="setup_time_note">Check your time zone and local time.</string>
     <string name="setup_zone">Time zone</string>
+    <string name="setup_zone_city">Time zone city</string>
     <string name="setup_san_francisco">San Francisco</string>
     <string name="setup_date">Date</string>
     <string name="setup_select_date">Select Date</string>

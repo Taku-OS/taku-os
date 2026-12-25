@@ -215,6 +215,18 @@ private fun checkSettings() {
     check(offset("America/Los_Angeles") == "GMT-8" && offset("America/Los_Angeles", Calendar.JULY) == "GMT-7")
     check(offset("Asia/Kathmandu") == "GMT+5:45" && offset("America/St_Johns") == "GMT-3:30")
 
+    for (autoZone in listOf(true, false)) for (autoTime in listOf(true, false)) {
+        val editors = TimeEditors(autoZone, autoTime)
+        val opened = mutableListOf<String>()
+        val zone = editors.zone { opened += "zone" }
+        val clock = editors.clock { opened += "clock" }
+        check(opened.isEmpty())
+        check((zone == null) == autoZone && (clock == null) == autoTime)
+        zone?.invoke()
+        clock?.invoke()
+        check(("zone" in opened) == !autoZone && ("clock" in opened) == !autoTime)
+    }
+
     // Confirm a date after waiting in the dialog, then a time just after midnight.
     val confirmed = GregorianCalendar(2026, Calendar.JUNE, 22, 15, 7, 42)
     check(manualTimeTarget(false, confirmed) { set(2026, Calendar.JUNE, 26) } ==

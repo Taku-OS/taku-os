@@ -10,6 +10,12 @@ import java.util.Calendar
 import java.util.TimeZone
 import kotlin.math.abs
 
+/** Independent locks for the two automatic settings. Read-only rows have no click target. */
+internal class TimeEditors(private val autoZone: Boolean, private val autoTime: Boolean) {
+    fun zone(open: () -> Unit): (() -> Unit)? = if (autoZone) null else open
+    fun clock(open: () -> Unit): (() -> Unit)? = if (autoTime) null else open
+}
+
 internal val commonTimeZones = listOf("Asia/Tokyo", "Asia/Seoul", "Asia/Shanghai", "Asia/Singapore",
     "Europe/London", "America/Los_Angeles", "America/New_York")
 

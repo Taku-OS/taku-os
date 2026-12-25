@@ -149,9 +149,12 @@ the Updater set it, so `image/sepolicy/platform_app.te` grants the same property
 platform_app_all. Neither runs the installer.
 A failed readback offers a retry or continuing without confirmation. Unsupported devices
 omit the page. Back on D.2 returns to lock.
-On 05 the time zone, date and time rows are always editable. A manual choice turns the matching
-automatic setting off first, as Settings does; the two automatic toggles below the design groups
-switch it back. Date and time pickers preserve the unedited fields at confirmation. Changing the
+Page 05 has three groups. The first sets the clock to 24 hours only when Android has no
+explicit 12/24-hour choice. The second shows the time zone and its representative city.
+Turn off automatic time zone to open the zone picker from either row. The third shows the
+date and time. Turn off automatic time to edit those two values. The switches are independent.
+The wizard checks the matching switch again on save. Date and time pickers preserve the
+unedited fields at confirmation. Changing the
 12/24-hour setting also asks TakuAssistant (system UID) to re-announce it with the system-only
 ACTION_TIME_CHANGED and EXTRA_TIME_PREF_24_HOUR_FORMAT, as Settings does after a change.
 An explicit theme choice replaces an automatic or scheduled dark mode. An appearance retry

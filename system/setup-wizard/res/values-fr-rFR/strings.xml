@@ -30,6 +30,7 @@
     <string name="setup_time">Date et heure</string>
     <string name="setup_time_note">Vérifiez votre fuseau horaire et l’heure locale.</string>
     <string name="setup_zone">Fuseau horaire</string>
+    <string name="setup_zone_city">Ville du fuseau horaire</string>
     <string name="setup_san_francisco">San Francisco</string>
     <string name="setup_date">Date</string>
     <string name="setup_select_date">Choisir la date</string>
