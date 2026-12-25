@@ -75,6 +75,13 @@ cat >"$work/stubs/LockPatternView.java" <<'JAVA'
 package com.android.internal.widget;
 public class LockPatternView extends android.view.View {
     public LockPatternView(android.content.Context context) { super(context); }
+    public static final class Cell {
+        public int getRow() { throw new AssertionError(); }
+        public int getColumn() { throw new AssertionError(); }
+    }
+    public boolean isVisibleDots() { throw new AssertionError(); }
+    public boolean isShowErrorPath() { throw new AssertionError(); }
+    public boolean isEmpty() { throw new AssertionError(); }
     public boolean isInStealthMode() { throw new AssertionError(); }
     public void setColors(int regular, int success, int error) {}
     public void setDotColors(int dot, int activated) {}

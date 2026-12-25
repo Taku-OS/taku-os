@@ -5,6 +5,9 @@
 package com.android.settings.password;
 
 import android.app.Activity;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -14,6 +17,9 @@ import com.android.internal.widget.LockPatternView;
 import com.android.settings.R;
 import com.android.settings.biometrics.fingerprint.TakuLayerColors;
 import com.android.settings.password.ChooseLockPattern.ChooseLockPatternFragment.Stage;
+
+import java.util.List;
+import java.util.function.Supplier;
 
 /** Setup presentation only. The framework view owns input, the fragment owns every credential. */
 final class TakuPatternUi {
@@ -28,27 +34,34 @@ final class TakuPatternUi {
     private final int mSize;
     private final View.OnClickListener mNext;
     private final View.OnClickListener mRetry;
+    private final FrameLayout mBoard;
+    private boolean mError;
     private boolean mConfirming;
     private boolean mDrawing;
     private boolean mSaving;
 
     static TakuPatternUi attach(Activity host, View root, LockPatternView grid, int size,
-            View.OnClickListener next, View.OnClickListener retry) {
+            View.OnClickListener next, View.OnClickListener retry,
+            Supplier<List<LockPatternView.Cell>> currentInput) {
         if (size < 3 || size > 6 || grid.isInStealthMode()
                 || !(grid.getParent() instanceof ViewGroup)) return null;
         TakuCredentialUi ui = TakuCredentialUi.attach(host, root);
         if (ui == null) return null;
-        return new TakuPatternUi(ui, grid, size, next, retry);
+        return new TakuPatternUi(ui, grid, size, next, retry, currentInput);
     }
 
     private TakuPatternUi(TakuCredentialUi ui, LockPatternView grid, int size,
-            View.OnClickListener next, View.OnClickListener retry) {
+            View.OnClickListener next, View.OnClickListener retry,
+            Supplier<List<LockPatternView.Cell>> currentInput) {
         mUi = ui;
         mGrid = grid;
         mSize = size;
         mNext = next;
         mRetry = retry;
-        ui.body.addView(board(ui, grid, size));
+        mBoard = board(ui, grid, size, new Highlights(ui, currentInput));
+        // Figma applies opacity to the complete group, including the stroke and dots.
+        mBoard.setAlpha(Color.alpha(TakuLayerColors.PATTERN_GRID) / 255f);
+        ui.body.addView(mBoard);
         colors(false);
     }
 
@@ -57,10 +70,17 @@ final class TakuPatternUi {
      * accessibility stay attached; only paint sizes and colors change.
      */
     static View board(TakuCredentialUi ui, LockPatternView grid, int size) {
+        return board(ui, grid, size, null);
+    }
+
+    private static FrameLayout board(TakuCredentialUi ui, LockPatternView grid, int size,
+            Highlights highlights) {
         ((ViewGroup) grid.getParent()).removeView(grid);
         grid.setPadding(0, 0, 0, 0);
-        grid.setBackground(ui.round(TakuLayerColors.PATTERN_GRID, 32));
-        grid.setPathWidth(ui.dp(3));
+        int card = TakuLayerColors.PATTERN_GRID;
+        grid.setBackground(ui.round(highlights == null ? card : Color.rgb(
+                Color.red(card), Color.green(card), Color.blue(card)), 32));
+        grid.setPathWidth(ui.dp(highlights == null ? 3 : 6));
         int diameter = ui.dp(size == 3 ? 12 : 11);
         grid.setDotSizes(diameter, diameter);
         grid.setColors(SELECTED, SELECTED, ERROR);
@@ -85,6 +105,11 @@ final class TakuPatternUi {
                         MeasureSpec.EXACTLY) : heightSpec);
             }
 
+            @Override protected void dispatchDraw(Canvas canvas) {
+                super.dispatchDraw(canvas);
+                if (highlights != null) highlights.draw(canvas);
+            }
+
             @Override public boolean onInterceptTouchEvent(android.view.MotionEvent event) {
                 // A stroke that starts on the grid belongs to the grid, never to the page scroll.
                 if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN
@@ -104,8 +129,51 @@ final class TakuPatternUi {
         grid.setDotColors(size == 3 ? INK : DENSE_GRID_INK, error ? ERROR : SELECTED);
     }
 
+    // Read the fragment's live input at draw time. Never keep a second copy of the gesture.
+    private final class Highlights {
+        private final Supplier<List<LockPatternView.Cell>> mInput;
+        private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final float mHaloRadius;
+        private final float mDotRadius;
+
+        Highlights(TakuCredentialUi ui, Supplier<List<LockPatternView.Cell>> input) {
+            mInput = input;
+            mHaloRadius = ui.dp(14);
+            mDotRadius = ui.dp(mSize == 3 ? 12 : 11) / 2f;
+        }
+
+        void draw(Canvas canvas) {
+            if (mGrid.isInStealthMode() || !mGrid.isVisibleDots()
+                    || (mError && !mGrid.isShowErrorPath())) return;
+            List<LockPatternView.Cell> cells = mInput.get();
+            if (!mError && (cells == null || cells.isEmpty())) return;
+            float step = mGrid.getWidth() / (float) mSize;
+            long selected = 0;
+            int count = cells == null || mGrid.isEmpty() ? 0 : cells.size();
+            for (int i = 0; i < count; ++i) {
+                LockPatternView.Cell cell = cells.get(i);
+                selected |= 1L << (cell.getRow() * mSize + cell.getColumn());
+            }
+            int active = mError ? ERROR : SELECTED;
+            int idle = mSize == 3 ? INK : DENSE_GRID_INK;
+            for (int i = 0; i < mSize * mSize; ++i) {
+                boolean hit = (selected & (1L << i)) != 0;
+                // In Wrong mode Lineage also paints unused dots red. Keep those neutral.
+                if (!hit && !mError) continue;
+                mPaint.setColor(hit ? active : idle);
+                if (hit) mPaint.setAlpha(Math.round(255 * .16f));
+                canvas.drawCircle(mGrid.getLeft() + (i % mSize + .5f) * step,
+                        mGrid.getTop() + (i / mSize + .5f) * step, hit ? mHaloRadius : mDotRadius, mPaint);
+            }
+        }
+    }
+
     private void colors(boolean error) {
+        mError = error;
+        int stroke = error ? ERROR : SELECTED;
+        mGrid.setColors(stroke, stroke, ERROR);
         colors(mGrid, mSize, error);
+        mBoard.invalidate();
     }
 
     private String label(int id, Object... args) {
@@ -138,7 +206,14 @@ final class TakuPatternUi {
                 clickMode, mNext);
     }
 
+    // The parent's display list is cached separately from LockPatternView's own drawing.
+    void cellAdded() {
+        mBoard.invalidate();
+    }
+
     void cleared() {
+        if (mError) colors(false);
+        else mBoard.invalidate();
         if (!mDrawing) return;
         mDrawing = false;
         prompt();

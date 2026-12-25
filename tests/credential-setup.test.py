@@ -63,7 +63,6 @@ class CredentialSetupTest(unittest.TestCase):
                       'state.getBinder(KEY) == PRESENTATION'):
             self.assertIn(check, gate)
         self.assertNotIn('Build.FINGERPRINT', gate)
-        self.assertIn('grid.setPathWidth(ui.dp(3))', source)
         self.assertIn('preference.performClick()', source)
         self.assertIn('ValueAnimator.areAnimatorsEnabled()', source)
         self.assertIn('Settings.Global.ANIMATOR_DURATION_SCALE', source)
@@ -75,6 +74,25 @@ class CredentialSetupTest(unittest.TestCase):
         self.assertIn('restored == Stage.FirstChoiceValid', additions)
         self.assertIn('mFirstPassword.zeroize()', additions)
         self.assertNotIn('setLockCredential(', additions)
+
+    def test_pattern_feedback_uses_only_visible_current_input(self):
+        ui = (JAVA / 'TakuPatternUi.java').read_text()
+        _, patch, _ = runpy.run_path(str(ROOT / LAYER))['load_contract']()
+        hooks = patch.decode()
+        self.assertIn('() -> mInputPattern', hooks)
+        self.assertIn('mTakuPattern.cellAdded()', hooks)
+        self.assertIn('mTakuPattern.cleared()', hooks)
+        self.assertIn('grid.setPathWidth(ui.dp(highlights == null ? 3 : 6))', ui)
+        self.assertIn('mBoard.setAlpha(Color.alpha(TakuLayerColors.PATTERN_GRID) / 255f)', ui)
+        self.assertIn('mHaloRadius = ui.dp(14)', ui)
+        self.assertIn('mPaint.setAlpha(Math.round(255 * .16f))', ui)
+        for guard in ('mGrid.isInStealthMode()', '!mGrid.isVisibleDots()', '!mGrid.isShowErrorPath()',
+                      'mGrid.isEmpty()'):
+            self.assertIn(guard, ui)
+        self.assertIn('stage == Stage.ChoiceTooShort || stage == Stage.ConfirmWrong', ui)
+        self.assertIn('int stroke = error ? ERROR : SELECTED', ui)
+        self.assertIn('mGrid.setColors(stroke, stroke, ERROR)', ui)
+        self.assertIn('if (mError) colors(false)', ui)
 
     def test_pin_pad_excludes_ime_only_while_attached(self):
         ui = (JAVA / 'TakuPasswordUi.java').read_text()

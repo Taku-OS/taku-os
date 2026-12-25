@@ -128,7 +128,15 @@ diff --git a/src/com/android/settings/password/ChooseLockPattern.java b/src/com/
                      }
  
                      public void onPatternDetected(List<LockPatternView.Cell> pattern,
-@@ -465,6 +469,7 @@
+@@ -309,6 +313,7 @@
+                                                    InputMode inputMode) {
+                         mInputMode = inputMode;
+                         mInputPattern = pattern;
++                        if (mTakuPattern != null) mTakuPattern.cellAdded();
+                     }
+                 };
+ 
+@@ -465,6 +470,7 @@
          }
  
          private Stage mUiStage = Stage.Introduction;
@@ -136,7 +144,7 @@ diff --git a/src/com/android/settings/password/ChooseLockPattern.java b/src/com/
  
          private Runnable mClearPatternRunnable = new Runnable() {
              public void run() {
-@@ -642,7 +647,7 @@
+@@ -642,7 +648,7 @@
              mLockPatternView.setClickable(false);
              mLockPatternView.setClickInputSupported(isPatternInputClickSupported());
              mLockPatternView.setLockPatternUtils(mLockPatternUtils);
@@ -145,7 +153,7 @@ diff --git a/src/com/android/settings/password/ChooseLockPattern.java b/src/com/
  
              mFooterText = (TextView) view.findViewById(R.id.footerText);
  
-@@ -651,7 +656,13 @@
+@@ -651,7 +657,14 @@
              final LinearLayoutWithDefaultTouchRecepient topLayout
                      = (LinearLayoutWithDefaultTouchRecepient) view.findViewById(
                      R.id.topLayout);
@@ -153,14 +161,15 @@ diff --git a/src/com/android/settings/password/ChooseLockPattern.java b/src/com/
 +            if (!mIsManagedProfile && !mForFingerprint && !mForFace && !mForBiometrics
 +                    && mUserId == UserHandle.myUserId()) {
 +                mTakuPattern = TakuPatternUi.attach(getActivity(), view, mLockPatternView,
-+                        mPatternSize, this::onNextButtonClick, this::onSkipOrClearButtonClick);
++                        mPatternSize, this::onNextButtonClick, this::onSkipOrClearButtonClick,
++                        () -> mInputPattern);
 +            }
 +            if (mTakuPattern == null) topLayout.setDefaultTouchRecepient(mLockPatternView);
 +            mLockPatternView.setLockPatternSize(mPatternSize);
  
              final boolean confirmCredentials = getActivity().getIntent()
                      .getBooleanExtra(ChooseLockGeneric.CONFIRM_CREDENTIALS, true);
-@@ -698,11 +709,16 @@
+@@ -698,11 +711,16 @@
                              savedInstanceState.getString(KEY_INPUT_PATTERN).getBytes(),
                              mPatternSize);
                  }
@@ -182,7 +191,7 @@ diff --git a/src/com/android/settings/password/ChooseLockPattern.java b/src/com/
  
                  // Re-attach to the exiting worker if there is one.
                  mSaveAndFinishWorker = (SaveAndFinishWorker) getFragmentManager().findFragmentByTag(
-@@ -717,6 +733,7 @@
+@@ -717,6 +735,7 @@
  
              if (mSaveAndFinishWorker != null) {
                  setRightButtonEnabled(false);
@@ -190,7 +199,7 @@ diff --git a/src/com/android/settings/password/ChooseLockPattern.java b/src/com/
                  mSaveAndFinishWorker.setListener(this);
              }
              if (mLockPatternView != null && mExternalHapticsPlayer != null) {
-@@ -733,6 +750,16 @@
+@@ -733,6 +752,16 @@
              if (mLockPatternView != null) {
                  mLockPatternView.setExternalHapticsPlayer(null);
              }
@@ -207,7 +216,7 @@ diff --git a/src/com/android/settings/password/ChooseLockPattern.java b/src/com/
          }
  
          @Override
-@@ -953,6 +980,9 @@
+@@ -953,6 +982,9 @@
                  case ChoiceConfirmed:
                      break;
              }
@@ -217,7 +226,7 @@ diff --git a/src/com/android/settings/password/ChooseLockPattern.java b/src/com/
          }
  
          protected void updateFooterLeftButton(Stage stage) {
-@@ -979,6 +1009,7 @@
+@@ -979,6 +1011,7 @@
              }
  
              setRightButtonEnabled(false);
