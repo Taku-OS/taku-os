@@ -34,7 +34,10 @@ public final class CallTryOnService extends Service {
     private CallTryOnDiagnosticRecorder journal;
     private boolean foregroundStarted;
     private boolean cleanupNeedsRetry;
-    private String notifiedDetail;
+    private String notifiedDetail, notifiedIsland;
+    private ScreenOutfitPreparation preparingIsland;
+    private boolean liveIsland;
+    private final String islandSession = UUID.randomUUID().toString();
     private long began,inputs,outputs,sequence;
     private volatile long lastSource;
     private final AttemptOwner<RealtimeCallTransport> owner=new AttemptOwner<>(RealtimeCallTransport::stop);
@@ -176,6 +179,7 @@ public final class CallTryOnService extends Service {
         if(!ADMISSION.accepted(admissionGeneration)||intent.getLongExtra("attemptGeneration",0)!=admissionGeneration){finish("stopped","Try-on cancelled before camera start.","user_stop");return START_NOT_STICKY;}
         try {
             request=TryOnController.Request.from(this,intent.getExtras());
+            prepareIsland();
             journal=new CallTryOnDiagnosticRecorder(new CallTryOnDiagnosticStore(this),"shopping","preview",SystemClock::elapsedRealtime,System::currentTimeMillis);
             journal.provider(request.configuration.providerId(),request.configuration.environment);journal.segment(1);
             if (request.matteLiveReference()) {
@@ -245,24 +249,54 @@ public final class CallTryOnService extends Service {
             if (matte != null) Arrays.fill(matte, (byte) 0);
         }
     }
+    private void prepareIsland() {
+        if (!ScreenOutfitReference.isScreen(request.reference)) return;
+        preparingIsland = new ScreenOutfitPreparation(this,
+                () -> finish("stopped", "Try-on stopped.", "user_stop"),
+                () -> {
+                    preparingIsland = null;
+                    if (window != null) window.setSystemCompact(false);
+                });
+        if (!preparingIsland.bind()) preparingIsland = null;
+        // Replace the startup notification with attempt-scoped controls, without an island payload.
+        notifiedDetail = null;
+    }
+
+    private void clearPreparingIsland() {
+        if (preparingIsland == null) return;
+        preparingIsland.close();
+        preparingIsland = null;
+    }
+
     private void showCamera() {
         TryOnResultWindow.dismissCurrent();
         state="waiting_camera";detail="Preparing camera…";began=SystemClock.elapsedRealtime();owner.cameraOpening();
         try {
+            // The private screen reference survives a retry. LIVE and editor outfits use
+            // content URIs and retain their existing fullscreen reveal.
+            ShoppingIslandGeometry.Mode firstResultMode = ScreenOutfitReference.isScreen(request.reference)
+                    ? ShoppingIslandGeometry.Mode.PREVIEW : ShoppingIslandGeometry.Mode.FULLSCREEN;
             window=new ShoppingPreviewWindow(this,new ShoppingPreviewWindow.Actions(){
                 public void cameraReady(){if(!terminating.get()&&bridge==null)startVideo();}
                 public void resultReady() {
                     if (terminating.get() || resultShown) return;
                     resultShown = true;
+                    clearPreparingIsland();
+                    if (ScreenOutfitReference.isScreen(request.reference)) {
+                        liveIsland = ScreenOutfitIsland.available(CallTryOnService.this);
+                        window.setSystemCompact(liveIsland);
+                    }
                     state = "running";
                     detail = "Live try-on";
                     publish();
                 }
                 public void failed(String message){finish("failed","Camera preview is unavailable. Close other camera apps and try again.","camera_stopped");}
+                public void presentationChanged(){if (!terminating.get()) publish();}
                 public void presentationFailed(String code){CallTryOnService.this.presentationFailed(code);}
                 public void close(){finish("stopped","Try-on stopped.","user_stop");}
-            },true);
+            },true,firstResultMode);
             if(TryOnController.CHARACTER.equals(request.mode))window.setCharacterModel(request.configuration.cosplayModelLabel());
+            if (preparingIsland != null) window.setSystemCompact(true);
             window.show();publish();
             main.postDelayed(()->{if(!terminating.get()&&bridge==null)finish("failed","Camera did not become ready in time.","camera_wait_timeout");},25000);
         } catch(RuntimeException unavailable){finish("failed","Could not open the preview window. Check display-over-other-apps permission.","overlay_permission_required");}
@@ -353,15 +387,30 @@ public final class CallTryOnService extends Service {
     }
     private void finish(String next,String message,String failure) {
         if(!terminating.compareAndSet(false,true))return;
+        clearPreparingIsland();
         state=next;detail=message;code=failure;++revision;
         main.removeCallbacks(tick);frames.shutdownNow();
         owner.close();
         LocalShoppingFrameBridge b=bridge;bridge=null;if(b!=null)b.stop();
         transport=null;
         if(journal!=null)journal.finish("stopped",next,failure,inputs,outputs,0);
-        if(window!=null)window.close(()->{owner.cameraClosed();if(journal!=null)journal.restored(true);if("failed".equals(state))TryOnResultWindow.show(this,detail);releaseIfClosed();});else {owner.cameraClosed();if("failed".equals(state))TryOnResultWindow.show(this,detail);}
+        if (window != null) window.close(() -> {
+            owner.cameraClosed();
+            if (journal != null) journal.restored(true);
+            showFeedback();
+            releaseIfClosed();
+        }); else {
+            owner.cameraClosed();
+            showFeedback();
+        }
         publish();releaseIfClosed();
+        main.removeCallbacks(verifyIsland);
         stopForeground(STOP_FOREGROUND_REMOVE);
+    }
+    private void showFeedback() {
+        if (request != null && ScreenOutfitReference.isScreen(request.reference)) {
+            ScreenOutfitFeedback.finished(this, request.reference, request.referenceExpires, state, code);
+        } else if ("failed".equals(state)) TryOnResultWindow.show(this, detail);
     }
     private void releaseIfClosed() {
         if(released||!terminating.get()||!owner.closed())return;
@@ -385,23 +434,65 @@ public final class CallTryOnService extends Service {
         if(current==this)current=null;
         ADMISSION.release(admissionGeneration);
     }
+    // A delayed button or content tap must not stop or expand a later attempt.
+    private PendingIntent islandAction(String action) {
+        Intent intent = new Intent(this, TryOnActionReceiver.class).setAction(action)
+                .setIdentifier(islandSession);
+        return PendingIntent.getBroadcast(this, 404, intent, PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    static void islandAction(String session, String action) {
+        CallTryOnService value = current;
+        if (value == null || !value.islandSession.equals(session) || value.terminating.get()) return;
+        if ("stop".equals(action)) value.finish("stopped", "Try-on stopped.", "user_stop");
+        else if ("expand".equals(action) && value.resultShown) value.applyPresentation("expand");
+    }
+
     private PendingIntent expandAction() {
         return PendingIntent.getBroadcast(this,403,new Intent(this,TryOnActionReceiver.class).setAction("expand"),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
     }
     private void startCameraForeground() {
         NotificationManager manager=getSystemService(NotificationManager.class);
-        manager.createNotificationChannel(new NotificationChannel("tryon-camera","Try-on camera",NotificationManager.IMPORTANCE_LOW));
-        startForeground(401,cameraNotification(),ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA);
+        manager.createNotificationChannel(new NotificationChannel(ScreenOutfitIsland.CHANNEL,"Try-on camera",NotificationManager.IMPORTANCE_LOW));
+        startForeground(ScreenOutfitIsland.ID,cameraNotification(null),ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA);
         foregroundStarted=true;notifiedDetail=detail;
     }
-    /** Required camera foreground notification only; the preview owns its controls and presentation. */
-    private Notification cameraNotification() {
-        return new Notification.Builder(this,"tryon-camera").setSmallIcon(android.R.drawable.ic_menu_camera)
+    /** Camera controls stay available during preparation. Only minimized Live uses this island. */
+    private Notification cameraNotification(String label) {
+        boolean screen = request != null && ScreenOutfitReference.isScreen(request.reference);
+        PendingIntent stop = screen ? islandAction("stop") : stopAction();
+        PendingIntent expand = screen ? islandAction("expand") : expandAction();
+        Notification.Builder builder = new Notification.Builder(this, ScreenOutfitIsland.CHANNEL)
+                .setSmallIcon(android.R.drawable.ic_menu_camera)
                 .setContentTitle("Taku Live Try-On").setContentText(detail)
                 .setStyle(new Notification.BigTextStyle().bigText(detail)).setOngoing(true).setOnlyAlertOnce(true)
-                .setVisibility(Notification.VISIBILITY_PRIVATE).setContentIntent(expandAction())
-                .addAction(new Notification.Action.Builder(null,"Stop try-on",stopAction()).build()).build();
+                .setVisibility(Notification.VISIBILITY_PRIVATE).setContentIntent(expand)
+                .addAction(new Notification.Action.Builder(null, "Stop try-on", stop).build());
+        if (screen) builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
+        if (label != null) builder.addExtras(ScreenOutfitIsland.extras(this, label, stop, expand));
+        return builder.build();
     }
+
+    private void notifyCamera(String label) {
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager == null) throw new IllegalStateException("notifications_unavailable");
+        manager.notify(ScreenOutfitIsland.ID, cameraNotification(label));
+        if (label == null) main.removeCallbacks(verifyIsland);
+        else if (notifiedIsland == null) main.postDelayed(verifyIsland, 1_200);
+        notifiedDetail = detail;
+        notifiedIsland = label;
+    }
+    // The notification pipeline runs asynchronously. Check once per entry into compact mode,
+    // never on video frames or countdown ticks. A dismissed but valid island stays dismissed.
+    private final Runnable verifyIsland = () -> {
+        if (current != this || terminating.get() || notifiedIsland == null || !liveIsland) return;
+        if (ScreenOutfitIsland.rejected(this)) {
+            liveIsland = false;
+            if (window != null) window.setSystemCompact(false);
+            publish();
+        }
+    };
+
     private PendingIntent stopAction() {
         return PendingIntent.getBroadcast(this,402,new Intent(this,TryOnActionReceiver.class).setAction("stop"),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
     }
@@ -417,9 +508,15 @@ public final class CallTryOnService extends Service {
         if (window != null && active && (!previous.active || previous.remainingSeconds != remaining
                 || !previous.state.equals(state) || !previous.presentation.equals(presentation))) window.render(last);
         if(journal!=null&&active)journal.progress("preview",state,inputs,outputs,0);
-        if(active&&foregroundStarted&&!detail.equals(notifiedDetail)) {
-            NotificationManager manager=getSystemService(NotificationManager.class);
-            if(manager!=null){manager.notify(401,cameraNotification());notifiedDetail=detail;}
+        if (!active || !foregroundStarted) return;
+        String label = liveIsland ? ScreenOutfitStatus.label(resultShown, presentation, remaining) : null;
+        if (Objects.equals(label, notifiedIsland) && (label != null || detail.equals(notifiedDetail))) return;
+        try {
+            notifyCamera(label);
+        } catch (RuntimeException rejected) {
+            liveIsland = false;
+            if (window != null && preparingIsland == null) window.setSystemCompact(false);
+            try { notifyCamera(null); } catch (RuntimeException ignored) { /* foreground already started */ }
         }
     }
     private final BroadcastReceiver screen=new BroadcastReceiver(){public void onReceive(Context context,Intent intent){finish("stopped","Screen off. Camera stopped.","screen_off");}};

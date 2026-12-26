@@ -154,7 +154,9 @@ class SessionStreamState(val threadId: String) {
 enum class StepKind { Search, Browse, Act }
 
 /** One visible activity of the agent (1-4: "Searching tickets…", "Reading expedia.com"). */
-data class Step(val id: String, val kind: StepKind, val text: String, val running: Boolean)
+data class Step(
+  val id: String, val kind: StepKind, val text: String, val running: Boolean,
+)
 
 /** A reply the agent offered for the user to send back (from its chat presentation). */
 data class Suggestion(val id: String, val label: String, val reply: String)
@@ -261,6 +263,7 @@ object ThreadProjection {
         val tool = item.optString("tool").substringAfterLast("__").substringAfterLast('/').substringAfterLast('.')
         val args = item.opt("arguments").let { if (it is JSONObject) it else (it as? String)?.let { s -> runCatching { JSONObject(s) }.getOrNull() } }
         val text = when (tool) {
+          "try_on" -> "Preparing your try-on"
           "open_app" -> "Opening ${args?.optString("app")?.ifEmpty { null } ?: args?.optString("package")?.ifEmpty { null } ?: "an app"}"
           "observe_background", "observe", "screenshot" -> "Looking at the screen"
           "tap" -> "Tapping on the screen"

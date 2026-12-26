@@ -1,11 +1,27 @@
 package org.agentos.agent.home
 
+import org.agentos.agent.home.assistant.CharacterTryOnPhase
 import org.agentos.agent.home.assistant.CharacterTryOnPolicy
+import org.agentos.agent.home.assistant.CharacterTryOnState
+import org.agentos.agent.home.assistant.OutfitSelection
 import org.junit.Assert.*
 import org.junit.Test
 import org.taku.cosplay.api.CosplayContract
 
 class CharacterTryOnPolicyTest {
+  @Test fun onlyPendingScreenOutfitsUseTheCompactIsland() {
+    val checking = CharacterTryOnState("screen", CharacterTryOnPhase.Checking, outfit = true)
+    val loading = checking.copy(phase = CharacterTryOnPhase.Confirming)
+    val review = loading.copy(selection = OutfitSelection(300, 400, 0, 0, 300, 400))
+    assertTrue(checking.outfitPending)
+    assertTrue(loading.outfitPending)
+    assertFalse(review.outfitPending)
+    assertEquals("Try this on?", review.title)
+    assertTrue(review.copy(phase = CharacterTryOnPhase.Starting).outfitPending)
+    assertFalse(loading.copy(phase = CharacterTryOnPhase.Failed).outfitPending)
+    assertFalse(checking.copy(outfit = false).outfitPending)
+  }
+
   @Test fun realSystemInvocationsCanOfferAReference() {
     assertTrue(CharacterTryOnPolicy.acceptsEntry("nav_handle_long_press", "gesture_123", emptySet(), true))
     assertTrue(CharacterTryOnPolicy.acceptsEntry("nav_handle_double_tap", "", emptySet(), true))
@@ -43,27 +59,24 @@ class CharacterTryOnPolicyTest {
     assertNull(CharacterTryOnPolicy.sanitizeLabel(null))
   }
 
-  @Test fun pointingCommandsAcceptEnglishAndChineseAliases() {
-    for (text in listOf("Turn me into this character.", "Change me to this character.",
-      "CHARACTER CHANGE ME TO THIS CHARACTER", "Change me to this character character.",
-      "HELP ME PUT ON THIS OUTFIT OF HIS",
-      "帮我换成这个角色。", "  帮我变成屏幕里的角色！ ", "Put on her outfit")) {
-      assertTrue(text, CharacterTryOnPolicy.matchesTikTokCommand(text, "com.zhiliaoapp.musically", "gesture_123", "gesture_123"))
+  @Test fun samePolicyForAllReferenceModes() {
+    for (pkg in listOf("com.android.gallery3d", "com.amazon.mShop.android.shopping", "com.google.android.youtube")) {
+      assertEquals(pkg, CharacterTryOnPolicy.source("$pkg/.Activity"))
     }
-    assertTrue(CharacterTryOnPolicy.matchesTikTokCommand(
-      "Make me this character", "com.ss.android.ugc.trill", "gesture_123", "gesture_123"))
+    for (pkg in listOf("com.example.payment", "com.google.android.apps.walletnfcrel", "com.google.android.apps.authenticator2")) {
+      assertNull(CharacterTryOnPolicy.source(pkg))
+    }
   }
 
-  @Test fun pointingCommandsRequireTheMatchingTikTokSystemInput() {
-    val command = "Turn me into this character"
-    assertFalse(CharacterTryOnPolicy.matchesTikTokCommand(command, "com.google.android.youtube", "gesture_123", "gesture_123"))
-    assertFalse(CharacterTryOnPolicy.matchesTikTokCommand(command, "com.zhiliaoapp.musically", "gesture_123", null))
-    assertFalse(CharacterTryOnPolicy.matchesTikTokCommand(command, "com.zhiliaoapp.musically", "gesture_123", "new_gesture"))
-    assertFalse(CharacterTryOnPolicy.matchesTikTokCommand(command, "com.zhiliaoapp.musically", "", ""))
-    for (text in listOf("Describe this character", "Tell me how to make this outfit", "Turn me into this character later",
-      "Character change me to this character character", "Don't change me to this character")) {
-      assertFalse(text, CharacterTryOnPolicy.matchesTikTokCommand(text, "com.zhiliaoapp.musically", "gesture_123", "gesture_123"))
-    }
+  @Test fun selectionIsInsideTheDisplayedImageAndLargeEnough() {
+    val frame = OutfitSelection(864, 1920, 0, 524, 864, 1396)
+    assertTrue(frame.valid())
+    assertTrue(frame.copy(right = 128, bottom = 652).valid())
+    assertFalse(frame.copy(right = 127).valid())
+    assertFalse(frame.copy(left = -1).valid())
+    assertFalse(frame.copy(top = Int.MAX_VALUE).valid())
+    assertFalse(frame.copy(bottom = 1921).valid())
+    assertFalse(frame.copy(width = 1921).valid())
   }
 
   @Test fun referencesCannotPrecedeInvocationOrOutliveEitherDeadline() {

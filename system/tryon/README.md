@@ -1,6 +1,6 @@
 # Native AI try-on
 
-`TakuTryOn` is a native Android app (`org.taku.tryon`, ordinary app UID). It owns the front-camera preview, bounded reference decoding, Lucy or XMax video transport, and a floating/full-screen result. The app exposes separate, permission-checked handoffs for interactive character requests and LIVE preview. Those handoffs are used by optional callers; installing this app alone does not add a Home gesture or automatic LIVE observation. There is no bundled model account, credential, browser relay or demo-success mode.
+`TakuTryOn` is a native Android app (`org.taku.tryon`, ordinary app UID). It owns the front-camera preview, bounded reference decoding, Lucy or XMax video transport, and a floating/full-screen result. The app exposes separate, permission-checked handoffs for confirmed screen outfits, interactive character requests and LIVE preview. Those handoffs are used by optional callers; installing this app alone does not add a Home gesture or automatic LIVE observation. There is no bundled model account, credential, browser relay or demo-success mode.
 
 Selecting a reference, editing a draft, saving a model, or reading the API never starts a model. Each explicit start/retry opens at most one cloud session, for at most 60 seconds. There is no automatic paid retry. Provider billing may apply. Screen-off, stop, service destruction, timeout, camera failure, and provider failure stop the camera and transport. A new attempt waits for camera `onClosed`, preparation cancellation and the transport cleanup callback. Unconfirmed cleanup blocks another attempt; `status.cleanupPending` and `diagnostics` expose that condition. Lucy's callback confirms local RTC/signaling closure, not a server-side session-release or billing receipt; a provider can still reject a new session while releasing its previous one.
 
@@ -12,13 +12,13 @@ bounded: five minutes after the first unconfirmed result the runtime allows a ne
 attempt again (`status.cleanupPending` returns to `false`). The retries continue,
 and `diagnostics` keeps `cloudCleanupConfirmed:false` until the provider confirms.
 
-The result window preserves live preview, drag, pinch resize, hold-to-compare, minimize, expand, full screen, and close. Only a decoded cloud frame changes Preparing to Live or triggers the first result reveal. The original Preparing/Live capsule is visible and touchable; tapping it restores the same preview. Active and normally stopped sessions do not publish a separate `AI try-on` text card with Expand/Stop controls. The required low-priority camera foreground notification remains in the notification shade; its body restores the existing window and its stop action uses the same controller. With the v2 notification publisher, a terminal failure remains a regular notification with its available actions. SystemUI reserves custom island cards for ongoing activities.
+Only a decoded cloud frame changes Preparing to Live. For screen outfits, Taku Agent publishes the waiting capsule and Try-On publishes the minimized preview’s countdown. The camera notification keeps its Stop action throughout. An unsupported or disabled island falls back to local controls. Editor, LIVE and character previews keep their existing hosts and result notifications.
 
 `ShoppingPreviewHost` transports the existing camera/video tree. An integration can register an explicit `Factory` before creating a preview. Otherwise, devices retaining the platform-signed `org.agentos.assistant/org.agentos.surfaces.IslandViewHostService` and granting `org.agentos.surfaces.permission.HOST_ISLAND_VIEW` use the original system-owned SurfaceControlViewHost transport. This restores the capsule's input above the status bar. The module bundles only its permission-checked client; it does not add a privileged host service or a shared UID. The application-overlay fallback places its capsule below the status bar so the restore and stop actions can receive touches. Host attachment is asynchronous, has a five-second deadline and gates camera start on the actual attached root. Capture/layout updates also reach pending attachment; a late callback cannot restart a closing camera.
 
 A host failure uses the existing failed-state/error-card path after camera closure, never the user-stop path. `status.code` and `diagnostics.failureCode` preserve the fixed codes `system_island_timeout`, `system_island_unavailable`, `system_island_disconnected`, `system_island_binding_died`, `system_island_bind_failed`, `system_island_layout_failed`, `system_island_error`, `system_island_invalid_display`, `system_island_missing_surface`, `system_island_attach_failed`, and `system_island_connection_lost`. An unrecognized integration response becomes `preview_host_failed`; raw host text is never published. The error does not start or retry a model, and late failure/ready callbacks after close are ignored.
 
-After the character confirmation's Try on, a movable small window shows the actual front camera while the connection starts. Camera/Connecting labels remain until a returned frame is decoded; only then can it show Character/Live. The character result stays small until the user or API explicitly chooses full screen. Its toolbar sits outside the video; the video and empty grip area both support dragging. Position is clamped to the display safe area and retained across compact/fullscreen transitions. Outfit preview retains its existing first-returned-frame automatic full-screen reveal.
+Character and outfit reviews share one preview and the same system Preparing capsule.
 
 ## Build and offline tests
 
@@ -36,7 +36,9 @@ It also covers the API argument and credential-write gates, credential pipes, ma
 boundaries, and the system preview host and its failure path with deterministic Android doubles.
 Editor checks cover Stop during incoming frames, late taps after closure and stale start or retry
 requests. Preview host tests verify that frame counters keep advancing without redrawing unchanged
-controls and that a stopped session reports a closed presentation. Video tests cover the I420
+controls and that a stopped session reports a closed presentation. The same fixture checks
+first-result behavior for screen, LIVE, editor and character requests, explicit retry,
+manual fullscreen, minimize, restore and close. Video tests cover the I420
 sample conversion, plane strides and the provider-specific units in the diagnostics dialog.
 The layout suite checks 9,600 combinations of screen size, density, display cutout, window size,
 position, mode and presentation. These offline checks do not exercise camera frames, RTC transport
@@ -103,7 +105,7 @@ Root, system, shell, self, and platform-signed callers have direct access. Other
 | `configure` | Optional `mode:string` (`outfit` default or `character`), `provider:string` (`lucy`/`xmax`), `region:string` (`global`/`china`). Missing provider/region retains saved values. Returns status. Writes are blocked while an attempt/cleanup owns resources. |
 | `draft` | No extras reads the persisted draft. Optional string `mode`, `referenceUri` (`content://`, empty clears), `prompt` (max 2000), and long `referenceExpires` (elapsed-realtime deadline, 0 means a user-picked persistent URI). Returns the same draft fields plus a revision. The UI uses the same method. No image read/network request occurs. |
 | `start` | Same fields as draft, with missing values taken from the saved draft. Requires a non-empty readable `content://` reference. Uses the mode's current saved configuration. The camera permission, overlay permission, visible Activity, reference expiry, key-configured state and exclusive resource ownership are validated before launch. |
-| `retry` | No extras. Reuses this process's previous explicit reference/prompt, revalidates expiry/permissions, and uses current saved model settings. If the previous imported image has been replaced, returns `reference_changed`. Requires the visible Activity. Never retries automatically. |
+| `retry` | No extras. A screen outfit returns `confirmation_required`. For other requests this reuses the previous explicit reference/prompt, revalidates expiry/permissions, and uses current saved model settings. If the previous imported image has been replaced, returns `reference_changed`. Requires the visible Activity. Never retries automatically. |
 | `stop` | No extras. Stops active attempt; idempotent when already stopped. |
 | `minimize`, `expand`, `fullscreen` | No extras. Same window handlers used by GUI controls and gestures. Returns `ok:false` when no active host exists. |
 | `move` | Required integer `x`, `y`: absolute top-left of the floating window in display pixels. JSON integers or integer/long extras within signed 32-bit range are accepted. Uses the GUI's same safe-area clamping; read `status.position` for actual bounds. Only an attached, movable preview accepts it; compact/fullscreen, capture-hidden, moving or closing windows return `presentation_unavailable`. Does not expand a window, start a camera/model, or alter the session. |
@@ -148,13 +150,93 @@ The GUI and Agent use the same store validation. After trimming, Lucy and mattin
 
 Fixed preflight codes include `invalid_arguments`, `invalid_mode`, `invalid_provider`, `invalid_configuration`, `invalid_prompt`, `reference_required`, `reference_permission_denied`, `reference_expired`, `foreground_required`, `camera_permission_required`, `overlay_permission_required`, `missing_key`, `busy`, `no_previous_request`, `foreground_service_denied`, and storage/credential errors. Asynchronous decoding/camera/cloud errors are in `status.code` and sanitized diagnostics. A provider `INTERNAL_ERROR` is reported as cloud failure, never as successful try-on. Input-frame counters, signaling readiness and model acknowledgement do not count as a displayed result.
 
-## TikTok character handoff
+## Outfit from a system assistant invocation
 
-Open Taku Try-On and use **TikTok character requests** to enable the entry and allow
-camera preview after Try on. Both switches call the same `configureCosplay` gateway
-used by the Agent API. Defaults remain disabled and voice-only. Voice-only means no
-camera/cloud preview; it never manufactures a successful result. Selecting Lucy or
-XMax still uses the Character model settings above.
+Open a photo in a gallery or another app that allows screen capture. Invoke Taku
+over that image and describe what you want by voice or text, for example “我想要换成这个衣服”
+or “试试这件外套”. Home starts finding garment candidates on the device as the
+composer opens. The main Agent interprets the request and calls the
+[built-in `taku_phone.try_on` tool](../../spec/tryon.md) with the mode and optional garment type.
+Home matches the broker turn and original frozen screen. Plain backgrounds and separated
+items work best. The selection is a rectangle and may include a layered shirt or
+nearby background. When there are several likely matches or no reliable match,
+tap a marked item or choose **Select manually**. Frame one item with the corners and
+tap **Use crop**. **Reset** restores the original selection. **Adjust crop** returns
+to the editor. Only the user can tap **Try on** to approve the reviewed image.
+The signed Home app sends the confirmed crop to
+Try-On. No LIVE observer, accessibility monitoring, or character setting is required.
+The system can still deny access to a secure or sensitive screen.
+
+Home bundles the [EfficientNet-Lite0 int8 classifier](https://ai.google.dev/edge/mediapipe/solutions/vision/image_classifier)
+for local selection. The Android build verifies the model digest in
+`system/agent-app/modules/taku-home/android/build.gradle`. For an offline build,
+set `TAKU_GARMENT_MODEL_FILE` to the absolute path of the same model file.
+There is no remote fallback for selection. Garment types are hints for cropping,
+not a product identifier or a change to the Outfit generation prompt.
+
+Read readiness without starting a session.
+
+```sh
+content call --uri content://org.taku.tryon.api --method outfitStatus
+```
+
+The response includes `schema=taku.tryon.screen.v2`, `ok`, `ready`, `setupRequired`
+and `userMessage`. A missing provider key sets `setupRequired=true`. After a user
+confirms, the bridge can open setup guidance without starting any model. Add the
+Outfit key in Try-On, then ask again from the photo. A busy preview or reference
+import leaves both readiness flags false. The bridge requests missing camera and
+display-over-apps permissions in the foreground.
+
+Only the installed signed Home app may call `prepareOutfit`. The Bundle contains
+the exact schema, `command=outfit_current_screen_v1`, `sourcePackage`, a 32-character
+lowercase hex `requestId`, Long `invokedAtElapsedMs`, `capturedAtElapsedMs` and `confirmedAtElapsedMs`, and
+`jpeg` bytes (320 KiB maximum, at most 1920 pixels per edge). The provider rejects
+unexpected fields, invalid images, excluded sources, replay and stale timestamps.
+The screen must have been captured within 120 seconds of invocation. Home keeps
+the frozen image for this input and its corresponding Agent turn. Waiting to
+speak or for the Agent to reply can take longer than 120 seconds. Home records
+`confirmedAtElapsedMs` only when the user taps **Try on** on the crop card, and
+preserves both original timestamps. Successful preparation returns a single-use
+ticket valid for up to 15 seconds within the confirmation window.
+`cancelOutfit` accepts only the schema and pending ticket. Neither method starts a
+camera or calls a model. Failure replies include `ok=false` and a fixed `userMessage`.
+
+The explicit `DirectOutfitTryOnActivity` accepts only that ticket via
+`org.taku.tryon.OUTFIT_TICKET`. The controller keeps the selected reference in
+process memory for at most the remainder of the 120-second confirmation
+window, including an explicit retry. The editor draft and imported image are
+untouched. The regular Outfit provider receives the selected crop and a fixed
+garment instruction. The first decoded result opens a floating window over the
+original app (`status.presentation=preview`). Later frames preserve the user's
+window choice. Drag anywhere on the window, pinch to resize, or hold still on
+the video to compare. Use `fullscreen` to enter full screen, `minimize` for the
+capsule, `expand` to return to the floating window and `stop` to end the session.
+
+While waiting for the first frame, Try-On binds explicitly to Taku Agent’s
+`OutfitPreparingService`. The apps verify caller UIDs and signatures. The
+`Messenger` exchange carries only status signals and a callback for this attempt.
+It carries no image, camera frame or ticket. Taku Agent publishes **Preparing…**
+using SystemUI’s native `ai-working` animation. **Stop try-on** ends the attempt.
+**Minimize** folds the card and leaves the first result set to open in a floating
+window. The first decoded frame or the end of the attempt clears **Preparing…**.
+
+Try-On keeps its `tryon-camera` foreground notification (ID 401). Only a minimized
+live preview adds the **Live** countdown to that notification. To check both
+publishers, verify the active Android user’s notification permissions and run
+`cmd statusbar island canShowIsland org.agentos.agent` and
+`cmd statusbar island canShowIsland org.taku.tryon`. In `cmd statusbar island state`,
+look for `org.agentos.agent` during preparation and `org.taku.tryon` after minimizing
+the live preview.
+
+After an interrupted screen preview, **Review item** shows the approved crop
+in memory. Only a new **Try on** tap starts another session. The original
+120-second window still applies. A normal stop discards the crop. Requesting
+another item or changing the crop requires a new screen invocation.
+
+## Character handoff
+
+The Agent uses the same screen confirmation protocol and source exclusions for costume references.
+The older voice settings below apply only to compatibility clients.
 
 Home (`org.agentos.agent`, ordinary app UID) owns the real system gesture, the
 current screen frame and recognition. Its existing Audio Engine dictation uses
@@ -179,7 +261,7 @@ and is compiled by both apps. The wire remains `taku.cosplay.voice.v1` at
 | `cosplayStatus` | Exact eight-field status: `schema`, `ok`, `enabled`, `ready`, `keyConfigured`, `permissionsReady`, `voiceOnly`, `userMessage`. No capture, microphone, or model work. |
 | `cosplayModelStatus` | Adds the saved Character provider/region/model label, requested outfit/accessory scope, and the authoritative `speechSettingsScope`/settings Activity. It does not invent a recognition language. |
 | `configureCosplay` | Bundle `schema`, optional booleans `enabled`/`voiceOnly`, and optional strings `provider`/`environment`. Uses the same Character configuration and encrypted stores as the native UI. No model work. |
-| `prepareCosplay` | Authenticated Home-only seven-field Bundle: `schema`, bounded JPEG `jpeg`, original `capturedAtElapsedMs`/`invokedAtElapsedMs`, fixed `command`, TikTok `sourcePackage`, and 32-lower-hex `requestId`. Returns exactly `schema`, `ok`, `ticket`, `expiresAtElapsedMs`, `userMessage`. |
+| `prepareCosplay` | Authenticated Home-only seven-field Bundle: `schema`, bounded JPEG `jpeg`, original `capturedAtElapsedMs`/`invokedAtElapsedMs`, fixed `command`, permitted `sourcePackage`, and 32-lower-hex `requestId`. Returns exactly `schema`, `ok`, `ticket`, `expiresAtElapsedMs`, `userMessage`. |
 | `cancelCosplay` | Authenticated Home-only `schema` and pending `ticket`; wipes an unclaimed frame. |
 | `reportCosplayVoice` | Returns an explicit unavailable response. This app does not store recognition metrics. |
 

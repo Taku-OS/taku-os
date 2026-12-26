@@ -10,6 +10,8 @@ import android.os.UserManager
 import android.provider.Settings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import org.agentos.agent.home.assistant.*
 import org.json.JSONObject
 import org.junit.After
@@ -22,6 +24,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 import org.robolectric.util.ReflectionHelpers
 import java.io.PipedInputStream
 import java.io.PipedOutputStream
@@ -211,6 +214,135 @@ class AssistantSessionIslandTest {
     assertTrue(state.needsUser)
     assertEquals("last", state.turn?.turnId)
     assertEquals(IslandMode.Expanded, state.island)
+  }
+
+  @Test fun outfitSendKeepsItsSystemFrameThroughImeDismissalAndActivityStop() {
+    showReply()
+    val now = android.os.SystemClock.elapsedRealtime()
+    val jpeg = byteArrayOf(-1, -40, -1, -39)
+    SystemInvocation.latest = "screen"
+    session.beginCharacterInvocation("screen", true, "screen", now)
+    session.finishCharacterCapture("screen", "com.android.gallery3d", now, now, jpeg)
+    assertEquals("screen", session.openOverlayText("screen", restoring = false))
+
+    session.send("帮我试穿这件西装")
+    assertTrue(state.sending)
+    assertEquals("帮我试穿这件西装", state.pending)
+    assertNull(state.characterTryOn)
+    session.closeEntry()
+    session.onCharacterTextStopped("screen")
+    assertEquals(EntryMode.None, state.entry)
+    assertEquals("screen", session.toJson().getJSONObject("outfitReference").getString("invocationId"))
+
+    session.beginCharacterInvocation("next", true, "next", now)
+    assertTrue(jpeg.all { it == 0.toByte() })
+    assertTrue(session.toJson().isNull("outfitReference"))
+  }
+
+  @Test fun allModesShareTheSameFrameWhileTheComposerStaysOpen() {
+    showReply()
+    val now = android.os.SystemClock.elapsedRealtime()
+    val jpeg = byteArrayOf(-1, -40, -1, -39)
+    SystemInvocation.latest = "screen"
+    session.beginCharacterInvocation("screen", true, "screen", now)
+    session.finishCharacterCapture("screen", "com.zhiliaoapp.musically", now, now, jpeg)
+    session.openOverlayText("screen", restoring = false)
+    assertFalse(session.toJson().isNull("outfitReference"))
+
+    shadowOf(Looper.getMainLooper()).idleFor(246, TimeUnit.SECONDS)
+    val afterWait = session.toJson()
+    assertEquals("screen", afterWait.getJSONObject("outfitReference").getString("invocationId"))
+    assertTrue(afterWait.getJSONObject("outfitReference").isNull("expiresAtElapsedMs"))
+    session.send("帮我试穿这件")
+    session.closeEntry()
+    session.onCharacterTextStopped("screen")
+    assertEquals("帮我试穿这件", state.pending)
+    assertEquals("screen", session.toJson().getJSONObject("outfitReference").getString("invocationId"))
+    session.reset()
+    assertTrue(jpeg.all { it == 0.toByte() })
+  }
+
+  @Test fun dismissingALongOpenComposerWithoutSendingWipesTheOriginalScreen() {
+    showReply()
+    val now = android.os.SystemClock.elapsedRealtime()
+    val jpeg = byteArrayOf(-1, -40, -1, -39)
+    session.beginCharacterInvocation("screen", true, "screen", now)
+    session.finishCharacterCapture("screen", "com.android.gallery3d", now, now, jpeg)
+    session.openOverlayText("screen", restoring = false)
+    shadowOf(Looper.getMainLooper()).idleFor(121, TimeUnit.SECONDS)
+    assertFalse(session.toJson().isNull("outfitReference"))
+    session.closeEntry()
+    assertTrue(session.toJson().isNull("outfitReference"))
+    assertTrue(jpeg.all { it == 0.toByte() })
+  }
+
+  @Test fun nativeToolRequiresASubmittedScreenAndTheMatchingAgentCall() {
+    showReply()
+    val now = android.os.SystemClock.elapsedRealtime()
+    val jpeg = byteArrayOf(-1, -40, -1, -39)
+    SystemInvocation.latest = "outfit-screen"
+    session.beginCharacterInvocation("gesture", true, "outfit-screen", now)
+    session.finishCharacterCapture("gesture", "com.android.gallery3d", now, now, jpeg)
+    session.openOverlayText("gesture", restoring = false)
+    fun request(turn: String = "outfit-turn") = runBlocking {
+      session.requestTryOn("chat", turn, org.agentos.agent.home.assistant.TryOnTool(org.agentos.agent.home.assistant.TryOnMode.Outfit))
+    }
+    assertEquals("NO_FRESH_REFERENCE", (request() as CharacterTryOn.RequestResult.Unavailable).code)
+    assertFalse(session.toJson().isNull("outfitReference"))
+
+    session.send("帮我试穿这件")
+    session.closeEntry()
+    val turn = SessionStreamState.Turn("outfit-turn", JSONObject().put("status", "inProgress"))
+    turn.items["call"] = JSONObject().put("type", "dynamicToolCall").put("namespace", "taku_phone")
+      .put("tool", "try_on").put("arguments", JSONObject()).put("id", "call").put("status", "inProgress")
+    val flow = ReflectionHelpers.getField<MutableStateFlow<AssistantState>>(session, "flow")
+    flow.value = state.copy(turn = ThreadProjection.view(turn, JSONObject()), task = "running", sending = false)
+    // The fixture has no signed Try-On app. Reaching the real readiness check
+    // proves the tool claimed its own frame, without faking a successful card.
+    assertEquals("NO_FRESH_REFERENCE", (request("older-turn") as CharacterTryOn.RequestResult.Unavailable).code)
+    assertEquals("TRY_ON_UNAVAILABLE", (request() as CharacterTryOn.RequestResult.Unavailable).code)
+    assertTrue(session.toJson().isNull("outfitReference"))
+    assertTrue(jpeg.all { it == 0.toByte() })
+    val logs = ShadowLog.getLogsForTag("TakuOutfit").map { it.msg }
+    val prefix = logs.last { it.endsWith(" event=created") }.substringBefore(' ')
+    assertTrue(prefix.matches(Regex("ref=[0-9]+")))
+    val events = logs.filter { it.startsWith("$prefix ") }.map { it.substringAfter("event=") }
+    assertTrue(events.containsAll(listOf("created", "captured", "submitted", "claimed reason=outfit",
+      "released reason=unavailable")))
+    assertEquals(1, events.count { it.startsWith("released ") })
+    assertTrue(logs.none { it.contains("outfit-screen") || it.contains("gesture") ||
+      it.contains("gallery3d") || it.contains("帮我试穿这件") || it.contains("outfit-turn") })
+  }
+
+  @Test fun characterRequestsSubmitNormallyEvenWhenTheOldTriggerWouldMatch() {
+    showReply()
+    val now = android.os.SystemClock.elapsedRealtime()
+    SystemInvocation.latest = "album-screen"
+    session.beginCharacterInvocation("tap", true, "album-screen", now)
+    session.finishCharacterCapture("tap", "com.zhiliaoapp.musically", now, now, byteArrayOf(-1,-40,-1,-39))
+    session.openOverlayText("tap", restoring = false)
+    session.send("帮我换成这个角色")
+    session.closeEntry()
+    assertTrue(state.sending || state.working)
+    assertNull(state.characterTryOn)
+    assertEquals("album-screen", session.toJson().getJSONObject("outfitReference").getString("invocationId"))
+  }
+
+  @Test fun aLateCaptureAfterSubmitBelongsToThatRequestOnly() {
+    showReply()
+    val now = android.os.SystemClock.elapsedRealtime()
+    SystemInvocation.latest = "screen"
+    session.beginCharacterInvocation("screen", true, "screen", now)
+    session.openOverlayText("screen", restoring = false)
+    session.send("我想要换成这个衣服")
+    session.closeEntry()
+    assertEquals("我想要换成这个衣服", state.pending)
+    val jpeg = byteArrayOf(-1, -40, -1, -39)
+    session.finishCharacterCapture("screen", "com.zhiliaoapp.musically", now, now, jpeg)
+    assertEquals("screen", session.toJson().getJSONObject("outfitReference").getString("invocationId"))
+    session.reset()
+    assertTrue(jpeg.all { it == 0.toByte() })
+    assertTrue(session.toJson().isNull("outfitReference"))
   }
 
   @Test fun openingInputDuringWorkKeepsFollowingItsProgress() {

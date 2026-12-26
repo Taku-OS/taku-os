@@ -23,7 +23,7 @@ final class OffDevicePolicy {
      * downloads the saved item's own source video; calendar, Surf, Shortcut, events, matter and audio
      * calls are reads only where their own classifier says so (a FreeBusy lookup, for one, is not).
      */
-    private static final Set<String> CONTAINED = Set.of("inspect_ui", "vault_list", "list_shortcuts", "device_info",
+    private static final Set<String> CONTAINED = Set.of("try_on", "inspect_ui", "vault_list", "list_shortcuts", "device_info",
             "crop_card_image", "card_layout_guide", "screen_status", "inspect_uber_upcoming", "observe_background",
             "memory_search", "memory_get", "library_search", "notebook_recall", "notebook_read_video", "video_provider_status",
             "notebook_lists", "notebook_query", "apps", "matter", "events", "audio", "identify_song", "calendar", "calls", "contacts", "sms", "notifications", "photos", "clock", "files", "device_settings", "location",

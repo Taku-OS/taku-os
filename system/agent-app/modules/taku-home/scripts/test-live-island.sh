@@ -18,6 +18,11 @@ ISLAND="$ROOT/system/island"
   "$ISLAND/src/com/android/systemui/taku/island/IslandPayload.java"
 compile_jvm "$OUT/classes" "$OUT/classes:$JSON_JAR" \
   "$MODULE/android/src/main/java/org/agentos/agent/home/island/LiveIslandCard.kt" \
+  "$ROOT/system/tryon/contract/org/taku/cosplay/api/CosplayContract.java" \
+  "$ROOT/system/tryon/contract/org/taku/tryon/contract/OutfitContract.java" \
+  "$MODULE/android/src/main/java/org/agentos/agent/home/assistant/CharacterTryOnPolicy.kt" \
+  "$MODULE/android/src/main/java/org/agentos/agent/home/island/CharacterIslandCard.kt" \
+  "$MODULE/android/src/main/java/org/agentos/agent/home/island/OutfitPreparingCard.kt" \
   "$MODULE/android/src/main/java/org/agentos/agent/home/island/AssistantCapsule.kt" \
   "$MODULE/android/src/main/java/org/agentos/agent/home/island/LiveOpenFlow.kt" \
   "$MODULE/tests/live-island/LiveIslandCardTest.kt" \

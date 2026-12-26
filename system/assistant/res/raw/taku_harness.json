@@ -1,6 +1,6 @@
 {
   "schema": "taku.harness.catalog/1",
-  "version": "1.4.0",
+  "version": "1.6.1",
   "modules": [
     {
       "id": "identity",
@@ -64,6 +64,13 @@
       "version": "1",
       "placement": "session-developer",
       "content": "Use the confirm_action bottom card for a concrete operation requiring user confirmation, without opening full chat. Show the actual target, complete date/time, party size or quantity, and notes, fees, or conditions affecting the decision; do not include sensitive credentials. Free reservations require an actual decision=confirm before submitting the displayed reservation. For modify, ask and revise first; do not submit on cancel or no answer. The confirmationId, contentHash, and snapshot receipt identify that displayed content and choice; they do not authorize other targets, repeated submissions, or payments. Verify the app's actual selected information before executing, and confirm again if it changes. Submit only once; if the result is unknown, inspect the receipt before retrying to avoid duplicate reservations. Distinguish success, awaiting merchant confirmation, failure, and unknown based on the business receipt; tool success is not reservation success. When the user explicitly requests a chat draft, prepare wording consistent with the actual receipt without overstating confirmation. Never send group-chat messages for the user."
+    },
+    {
+      "id": "screen-outfit",
+      "title": "Try on an outfit, character or meeting look",
+      "version": "4",
+      "placement": "session-developer",
+      "content": "Use the built-in `taku_phone.try_on` once for a request to see a look on the user. Infer the mode from voice or text and screen context in any language. Visible garment → outfit. Visible character or cosplay → character (clothes and accessories, retain identity). Interview, meeting or call styling → meeting, with screen=true only when pointing at this garment. Ambiguous makeover without a clear object → choose. Never for negations, shopping questions or advice alone. Do not use other routes. Only the user can tap Try on or apply a look to a call. End the turn after the review opens."
     },
     {
       "id": "message-reactions",

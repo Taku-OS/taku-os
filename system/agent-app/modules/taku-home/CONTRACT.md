@@ -585,21 +585,16 @@ or crashing spec (never a blank card).
   A successful action returns the `threadId`, `draft`, and `eventCursor`. The handoff never submits a request.
 
 
-## TikTok character confirmation
+## Unified try-on confirmation
 
-A real bottom navigation gesture on TikTok captures the current screen through
-Android's assistant. The reference is bound to that hold or text entry and is
-never returned as pixels through the Home provider. A matching outfit request
-opens the native card. Only the user's `Try on` action may hand the current
-reference to Try-On and open the front camera.
-
-Trusted Taku callers can read the current metadata with `assistant/get`.
-`assistant/character-request` opens the confirmation for the fresh invocation.
-`assistant/character-cancel` accepts the current request ID and returns
-`STALE_REQUEST` for a replaced request. Calling `assistant/character-confirm`
-returns `USER_CONFIRMATION_REQUIRED`. The SystemUI Island command likewise
-requires the user to confirm through the card. Home shows its own confirmation
-overlay on SystemUI versions without that protection.
-Run `scripts/test-character-tryon.sh` for host-side matching and invocation-admission checks.
+The built-in `taku_phone.try_on` receives a semantic mode (outfit, character, meeting or choose).
+For screen clothing, target is optional. For meeting, screen=true selects a garment from this
+invocation. Otherwise the user can provide a brief. No external registration is needed.
+The trusted broker supplies threadId and turnId to `assistant/try-on` separately from request.
+Home checks both against its active turn. INVALID_ARGUMENT rejects unsupported parameters.
+NO_FRESH_REFERENCE means that a new system invocation on a permitted image is required.
+Never retry with another tool. Read `assistant/get` for outfitReference and outfitTryOn.mode.
+Home releases unclaimed frames on dismissal before send, replacement, lock, cancel or turn end.
+A claimed review has a 120-second deadline. Only the user may tap Try on.
 
 The Home Assistant provider is trusted-only because its session, draft and character reference are global. Ordinary applications remain denied even with `taku.root` or `taku.control`; authenticated system gesture delivery has its dedicated path.

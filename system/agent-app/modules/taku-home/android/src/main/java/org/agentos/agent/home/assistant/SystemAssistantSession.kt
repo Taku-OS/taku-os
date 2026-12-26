@@ -89,24 +89,27 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
     val route = SystemAssistantEntry.routeFor(args?.getString(SystemAssistantEntry.TRIGGER))
     menuVoiceHold = route == SystemAssistantEntry.Route.NavHold &&
       AssistantSession.get(ctx).hasMenuForHold(args?.getString(SystemAssistantEntry.GESTURE_ID))
-    if (request?.let(::isSuggestion) != true) {
+    if (request?.let(::isSuggestion) == true) {
+      // A suggestion is a new system invocation, but cannot supply a try-on image.
+      AssistantSession.get(ctx).clearCharacterInvocation()
+      SystemInvocation.end()
+    } else {
       val trigger = args?.getString(SystemAssistantEntry.TRIGGER)
       val gesture = args?.getString(SystemAssistantEntry.GESTURE_ID)
-      val canCaptureCharacter = foreground == null ||
-        CharacterTryOnPolicy.source(foreground)?.let(CharacterTryOnPolicy::isTikTokSource) == true
-      if (canCaptureCharacter && !menuVoiceHold && route.navGesture && CharacterTryOnPolicy.acceptsEntry(
-          trigger, gesture, args?.keySet().orEmpty(),
-          flags and (SHOW_SOURCE_ASSIST_GESTURE or SHOW_SOURCE_PUSH_TO_TALK) != 0)) {
-        characterInvocation = if (route == SystemAssistantEntry.Route.NavDoubleTap) UUID.randomUUID().toString()
-          else gesture?.takeIf { it.isNotBlank() }
+      val invocationId = UUID.randomUUID().toString()
+      val systemEntry = flags and (SHOW_SOURCE_ASSIST_GESTURE or SHOW_SOURCE_PUSH_TO_TALK) != 0 ||
+        (route == SystemAssistantEntry.Route.Hardware && trigger == null && flags and SHOW_WITH_SCREENSHOT != 0)
+      if (!menuVoiceHold && CharacterTryOnPolicy.acceptsEntry(trigger, gesture, args?.keySet().orEmpty(), systemEntry)) {
+        characterInvocation = if (route == SystemAssistantEntry.Route.NavHold) gesture?.takeIf { it.isNotBlank() }
+          else invocationId
       }
-      AssistantSession.get(ctx).beginCharacterInvocation(characterInvocation, route == SystemAssistantEntry.Route.NavDoubleTap)
+      AssistantSession.get(ctx).beginCharacterInvocation(characterInvocation, route != SystemAssistantEntry.Route.NavHold,
+        invocationId, invokedAt)
       val capturedAt = SystemClock.elapsedRealtime()
       val autoScreenshot = SystemAssistantEntry.autoScreenshot(args)
       // Named before the UI can open: a message sent before this invocation's capture reaches the
       // gateway names it too, so the gateway sends it as plain text instead of reading the
       // previous invocation's screenshot.
-      val invocationId = UUID.randomUUID().toString()
       SystemInvocation.latest = invocationId
       IO.execute {
         if (version != generation || !DeviceSetup.isReady(ctx)) return@execute
@@ -173,7 +176,7 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
     uiStarted = true
     try {
       val intent = SystemAssistantEntry.launch(ctx, args)
-      if (SystemAssistantEntry.routeFor(args.getString(SystemAssistantEntry.TRIGGER)) == SystemAssistantEntry.Route.NavDoubleTap)
+      if (SystemAssistantEntry.routeFor(args.getString(SystemAssistantEntry.TRIGGER)) != SystemAssistantEntry.Route.NavHold)
         characterInvocation?.let { intent.putExtra(SystemAssistantEntry.EXTRA_CHARACTER_TEXT_INVOCATION, it) }
       startAssistantActivity(intent)
     }
@@ -235,14 +238,16 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
     val opened = uiStarted
     val invoked = invokedAt
     val captured = capturedAt
-    characterInvocation?.let { id ->
-      val session = AssistantSession.get(ctx)
-      val source = CharacterTryOnPolicy.source(foreground)?.takeIf(CharacterTryOnPolicy::isTikTokSource)
-      if (source == null || image == null) {
-        session.finishCharacterCapture(id, source, invoked, captured, null)
-      } else CHARACTER_IO.execute {
-        val jpeg = runCatching { CharacterReferenceEncoder.encode(image) }.getOrNull()
-        if (!CHARACTER_MAIN.post { session.finishCharacterCapture(id, source, invoked, captured, jpeg) }) jpeg?.fill(0)
+    // No app bypasses the system capture and sensitive-foreground checks.
+    val tryOnId = characterInvocation
+    val source = CharacterTryOnPolicy.source(foreground)
+    val session = tryOnId?.let { AssistantSession.get(ctx) }
+    fun finishTryOn(allowed: Boolean) {
+      if (tryOnId == null || session == null) return
+      CHARACTER_IO.execute {
+        val jpeg = if (allowed && image != null && source != null)
+          runCatching { CharacterReferenceEncoder.encode(image) }.getOrNull() else null
+        if (!CHARACTER_MAIN.post { session.finishCharacterCapture(tryOnId, source, invoked, captured, jpeg) }) jpeg?.fill(0)
       }
     }
     request = null
@@ -251,6 +256,7 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
     IO.execute {
       var file: File? = null
       var target: Intent? = null
+      var authorized = false
       try {
         // A menu submit names this invocation, but its only image is the staged camera photo.
         if (version != generation || menuHold) return@execute
@@ -268,6 +274,7 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
           if (version != generation) return@use
           if (it != null) extras.putParcelable("capture", it)
           val result = gateway(if (suggestion) "assistCapture" else "assistInvocation", payload, extras)
+          authorized = !suggestion && result.optBoolean("available")
           if (suggestion) {
             val captureId = result.getString("captureId")
             target = Intent(Intent.ACTION_VIEW,
@@ -288,6 +295,7 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
           }
         }
       } finally {
+        finishTryOn(authorized)
         file?.delete()
         main.post {
           if (version == generation) {

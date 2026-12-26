@@ -338,20 +338,15 @@ taku_call "$A" gesture/event '{"action":"prepare","id":"my-gesture-001","source"
 taku_call "$A" gesture/activate '{"id":"my-gesture-001"}'
 ```
 
-### TikTok character try-on
+### Unified try-on
 
-When the user asks to become the character or try on the outfit they are pointing to in TikTok, open the native confirmation. This applies to natural-language requests such as “Change me to this character”, “Turn me into this character”, “Help me put on this outfit”, or “帮我换成这个角色”. The user can invoke Taku by holding the bottom navigation handle on the video, waiting for the listening cue, speaking, and releasing, or by double-tapping on the video and sending the request from the opened input.
+Use the built-in `taku_phone.try_on` once for a request to see a look on the user. Infer the mode from voice or text and screen context in any language. Visible garment → outfit. Visible character or cosplay → character (clothes and accessories, retain identity). Interview, meeting or call styling → meeting, with screen=true only when pointing at this garment. Ambiguous makeover without a clear object → choose. Never for negations, shopping questions or advice alone. Do not use other routes. Only the user can tap Try on or apply a look to a call. End the turn after the review opens.
 
-Read `assistant/get` first. Use `assistant/character-request` only when `characterReference` is present and its `sourcePackage` is TikTok (`com.zhiliaoapp.musically` or `com.ss.android.ugc.trill`). This reference comes from the real system invocation on the user's screen. If the reference is absent or the request returns `NO_FRESH_REFERENCE`, ask the user to invoke Taku again from the video. A screenshot attachment or a synthetic gesture cannot supply this reference.
+Examples express meaning, not required phrases. “帮我换装我想试穿这个衣服” and “How would that suit look on me?” mean outfit. “想变成视频里的骑士” means character. “穿这件去面试” means meeting with screen=true and optional target. “Dress me for a client call” means meeting with a brief, no screen. “帮我换个造型” without a target means choose. A jacket alone never implies a meeting.
 
-```sh
-taku_call "$A" assistant/get
-taku_call "$A" assistant/character-request '{}'
-```
+Supply mode and optionally a garment target (top, shirt, suit, jacket, cardigan, sweatshirt) for clothing. Never supply pixels, URLs, IDs, account names, credentials, confirmation flags or a previous screen. Home uses the original permitted frozen image from the submitted system invocation. For NO_FRESH_REFERENCE ask for another invocation on a permitted image. Do not retry, register external tools or simulate actions.
 
-Send an empty JSON object unless a short label is useful. The only supported field is `label`, an optional string of up to 60 characters (the displayed label is limited to 48). A successful request returns `phase:"confirming"`, `requestId`, `sourcePackage`, `label` and `message`. On that response, stop and wait for the user to tap **Try on** or **Not now** on the card. The request itself only opens the confirmation. It does not open the camera or start a model session. If the call returns `BUSY`, leave the existing confirmation in place. On `CHARACTER_UNAVAILABLE`, explain the returned reason.
-
-`assistant/get.characterReference` exposes only the source, input mode and expiry. `characterTryOn` exposes `requestId`, `phase`, `label` and `message`. Only the user's **Try on** selection hands the reference to Taku Try-On, which can open the front camera and start a billable model session. Direct `assistant/character-confirm` calls return `USER_CONFIRMATION_REQUIRED`, and the Island command also requires the user to confirm through the card. A trusted Taku caller, system, root or ADB shell can call `assistant/character-cancel` with the current 32-character lowercase hexadecimal `requestId`. A cancel for a replaced request returns `STALE_REQUEST`. An expired reference cannot start a preview.
+Leave the thumbnail or crop for the user. A single garment can be preselected; multiple or uncertain items need tapping or cropping. No camera or paid work before the user's Try on. Preparing uses the system working dots. The first result stays in a floating preview. A meeting remains private until the user explicitly applies it.
 
 ### Open-access boundary and request behavior
 

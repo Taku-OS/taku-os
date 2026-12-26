@@ -19,6 +19,7 @@ final class TryOnFeedback {
             case "matting_key_required" -> "Add a fal matting key in Model & keys to prepare this outfit.";
             case "camera_permission_required" -> "Allow camera access to preview a look.";
             case "overlay_permission_required" -> "Allow Taku Try-On to display over other apps.";
+            case "confirmation_required" -> "Review the selected item and tap Try on to start a new preview.";
             case "no_previous_request" -> "No preview to retry. Start a new preview.";
             case "invalid_credential" -> "Check the key format and paste the entire key.";
             case "credential_storage_failed" -> "Couldn’t update this key. Try again.";

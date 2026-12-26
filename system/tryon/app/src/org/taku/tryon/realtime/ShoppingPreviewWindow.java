@@ -58,6 +58,7 @@ final class ShoppingPreviewWindow implements LocalShoppingFrameBridge.Source {
     interface Actions {
         default void presentationReady(ShoppingPreviewWindow window) {}
         default void resultReady() {}
+        default void presentationChanged() {}
         void cameraReady();
         void failed(String message);
         default void presentationFailed(String code) { failed("The try-on window is unavailable."); }
@@ -67,6 +68,7 @@ final class ShoppingPreviewWindow implements LocalShoppingFrameBridge.Source {
     private final Context context;
     private final Actions actions;
     private final boolean directFrames;
+    private final ShoppingIslandGeometry.Mode firstResultMode;
     private final ShoppingPreviewChrome chrome;
     private final WindowManager windows;
     private final ShoppingPreviewHost host;
@@ -83,12 +85,12 @@ final class ShoppingPreviewWindow implements LocalShoppingFrameBridge.Source {
     private final LinearLayout videoControls;
     private final FrameLayout pill, pillVisual, header;
     private final View backplate, compactMark, workingDots;
-    private boolean characterPreview;
+    private boolean characterPreview, systemCompact;
     private String characterModelLabel;
     private final View pillClose;
     private final ShoppingIslandStyle.Capsule capsule;
     private ShoppingIslandGeometry.Mode mode = ShoppingIslandGeometry.Mode.PREVIEW;
-    private final ShoppingPreviewLayout.FloatingFrame floatingFrame = new ShoppingPreviewLayout.FloatingFrame();
+    private final ShoppingPreviewLayout.FloatingFrame floatingFrame;
     private final ShoppingPreviewLayout.DisplayState displayState = new ShoppingPreviewLayout.DisplayState();
     private boolean geometryRefreshPosted;
     private long presentationAnimation;
@@ -134,7 +136,8 @@ final class ShoppingPreviewWindow implements LocalShoppingFrameBridge.Source {
     private final ComponentCallbacks configuration = new ComponentCallbacks() {
         @Override public void onConfigurationChanged(Configuration value) {
             if (closed || closing) return;
-            interruptAutomaticReveal(); cancelMediaHold(); releaseOriginal(); cancelPresentation();
+            if (!screenOutfit() || generatedFrameShown) interruptAutomaticReveal();
+            cancelMediaHold(); releaseOriginal(); cancelPresentation();
             if (directRenderer != null) directRenderer.invalidatePresentation();
             layout(false);
         }
@@ -149,7 +152,13 @@ final class ShoppingPreviewWindow implements LocalShoppingFrameBridge.Source {
     }
 
     ShoppingPreviewWindow(Context context, Actions actions, boolean directFrames) {
+        this(context, actions, directFrames, ShoppingIslandGeometry.Mode.FULLSCREEN);
+    }
+
+    ShoppingPreviewWindow(Context context, Actions actions, boolean directFrames, ShoppingIslandGeometry.Mode firstResultMode) {
         this.context = context; this.actions = actions; this.directFrames = directFrames;
+        this.firstResultMode = firstResultMode;
+        floatingFrame = new ShoppingPreviewLayout.FloatingFrame(screenOutfit());
         windows = context.getSystemService(WindowManager.class);
         root = new PreviewRoot(context);
         TakuTheme.setAppearance(root, TakuTheme.Appearance.DARK);
@@ -195,9 +204,12 @@ final class ShoppingPreviewWindow implements LocalShoppingFrameBridge.Source {
                         boolean first = !generatedFrameShown;
                         generatedFrameShown = true;
                         if (first) updateGuide();
-                        actions.resultReady();
+                        if (!screenOutfit()) actions.resultReady();
                         if (first && collapsed && !movingPresentation) layout(false);
                         revealFirstResult();
+                        // Publish the first Live state with its new presentation, avoiding
+                        // a transient Live island while the result is already opening.
+                        if (screenOutfit()) actions.resultReady();
                     }
                     public void clear() {
                         returned.setVisibility(View.INVISIBLE); returned.setImageDrawable(null);
@@ -219,13 +231,13 @@ final class ShoppingPreviewWindow implements LocalShoppingFrameBridge.Source {
         cameraPane.setContentDescription("Try-on video. Drag to move, pinch to resize, hold to compare, double tap to minimize.");
         installIslandGesture(cameraPane, false);
 
-        chrome = new ShoppingPreviewChrome(context);
+        chrome = new ShoppingPreviewChrome(context, screenOutfit());
         header = chrome.header;
         status = chrome.statusChip;
         content.addView(status, new FrameLayout.LayoutParams(-2, -2));
         chrome.minimize.setOnClickListener(view -> setCollapsed(true));
         content.addView(header, new FrameLayout.LayoutParams(-1, dp(TakuSize.TOUCH_TARGET), Gravity.TOP));
-        installDrag(header);
+        if (!screenOutfit()) installDrag(header);
 
         videoControls = chrome.toolbar;
         chrome.fullscreen.setOnClickListener(view -> setFullscreen(mode != ShoppingIslandGeometry.Mode.FULLSCREEN));
@@ -241,6 +253,7 @@ final class ShoppingPreviewWindow implements LocalShoppingFrameBridge.Source {
         });
         raw.setOnTouchListener((view, event) -> {
             if (closed || closing || captureHidden || collapsed || !generatedFrameShown) return false;
+            if (screenOutfit() && !expanded) return shoppingMediaTouch(view, event);
             if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
                 originalEpoch++; originalHeld = true; render(snapshot); return true;
             }
@@ -271,10 +284,16 @@ final class ShoppingPreviewWindow implements LocalShoppingFrameBridge.Source {
         pill.addView(pillVisual, new FrameLayout.LayoutParams(-1, dp(32), Gravity.CENTER_VERTICAL));
         compactMark = chrome.compactMark();
         int markSize = dp(TakuSize.FLOATING_CONTROL_ICON_SMALL);
-        FrameLayout.LayoutParams compactMarkPosition = new FrameLayout.LayoutParams(markSize, markSize, Gravity.CENTER);
+        FrameLayout.LayoutParams compactMarkPosition = new FrameLayout.LayoutParams(markSize, markSize, Gravity.LEFT | Gravity.CENTER_VERTICAL);
+        compactMarkPosition.leftMargin = dp(8);
         pillVisual.addView(compactMark, compactMarkPosition);
-        workingDots=new ShoppingIslandStyle.Dots(context);
-        pillVisual.addView(workingDots,new FrameLayout.LayoutParams(dp(16),dp(16),Gravity.CENTER));
+        // SystemUI owns screen try-on's animation. Its fallback always shows the static close button.
+        workingDots = screenOutfit() ? null : new ShoppingIslandStyle.Dots(context);
+        if (workingDots != null) {
+            FrameLayout.LayoutParams dotsPosition = new FrameLayout.LayoutParams(dp(16), dp(16), Gravity.LEFT | Gravity.CENTER_VERTICAL);
+            dotsPosition.leftMargin = dp(8);
+            pillVisual.addView(workingDots, dotsPosition);
+        }
         pillStatus = new TextView(context);
         TakuTheme.text(pillStatus, TakuText.CAPTION_12_COMPACT, TakuColors.DARK.labelsPrimary);
         pillStatus.setText("Preparing…");
@@ -336,6 +355,7 @@ final class ShoppingPreviewWindow implements LocalShoppingFrameBridge.Source {
         if (closed || closing || attached || attaching) return;
         attaching = true;
         if (!ShoppingPreviewReveal.showCameraImmediately(directFrames, characterPreview)) params.alpha = 0f;
+        if (screenOutfit()) params.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
         host.attach(params, () -> {
             attaching = false;
             if (closed || closing) { host.close(); return; }
@@ -362,7 +382,21 @@ final class ShoppingPreviewWindow implements LocalShoppingFrameBridge.Source {
     }
 
     private void showPreparingPill() {
-        mode = ShoppingIslandGeometry.Mode.COMPACT; params.alpha = captureHidden ? 0f : 1f; layout(false);
+        mode = ShoppingIslandGeometry.Mode.COMPACT;
+        if (screenOutfit()) actions.presentationChanged();
+        layout(false);
+    }
+
+    private boolean screenOutfit() {
+        return directFrames && !characterPreview && firstResultMode == ShoppingIslandGeometry.Mode.PREVIEW;
+    }
+
+    /** Only a successfully published system island may replace the local controls.
+     * Keep the root attached and drawable so the camera can start and deliver frames. */
+    void setSystemCompact(boolean enabled) {
+        if (!screenOutfit() || closed || closing || systemCompact == enabled) return;
+        systemCompact = enabled;
+        if (motionFrame != null && motionFrame.bodyAlpha() == 0) applyMotion(motionFrame);
     }
 
     boolean isAttached() { return attached && !closed && !closing; }
@@ -433,6 +467,7 @@ final class ShoppingPreviewWindow implements LocalShoppingFrameBridge.Source {
 
     void expand() { if (!closed && !closing) setCollapsed(false); }
     void setCollapsed(boolean value) {
+        if (screenOutfit() && !value && !generatedFrameShown) return;
         interruptAutomaticReveal();
         if (closed || closing || mode == (value ? ShoppingIslandGeometry.Mode.COMPACT : ShoppingIslandGeometry.Mode.PREVIEW) && !movingPresentation) return;
         releaseOriginal();
@@ -441,6 +476,7 @@ final class ShoppingPreviewWindow implements LocalShoppingFrameBridge.Source {
         ShoppingIslandGeometry.Layout anchor = compactLayout();
         if (value) {
             mode = ShoppingIslandGeometry.Mode.COMPACT; collapsed = true; expanded = false;
+            if (screenOutfit()) actions.presentationChanged();
             if (!animateAllowed()) { layout(false); return; }
             final int bodyHeight = currentLayout.window().height();
             animatePresentation(ShoppingPreviewMotion.closingDurationMs(from, anchor.window()),
@@ -448,6 +484,7 @@ final class ShoppingPreviewWindow implements LocalShoppingFrameBridge.Source {
                     () -> layout(false));
         } else {
             mode = ShoppingIslandGeometry.Mode.PREVIEW; collapsed = false; expanded = false;
+            if (screenOutfit()) actions.presentationChanged();
             ShoppingIslandGeometry.Layout target = floatingFrame.layout(display(), density(), mode, characterPreview);
             applyBodyLayout(target, false);
             if (!animateAllowed()) { layout(false); return; }
@@ -457,6 +494,7 @@ final class ShoppingPreviewWindow implements LocalShoppingFrameBridge.Source {
         }
     }
     void setFullscreen(boolean value) {
+        if (screenOutfit() && !generatedFrameShown) return;
         interruptAutomaticReveal(); setFullscreenInternal(value);
     }
     private void setFullscreenInternal(boolean value) {
@@ -467,6 +505,7 @@ final class ShoppingPreviewWindow implements LocalShoppingFrameBridge.Source {
         cancelPresentation();
         mode = value ? ShoppingIslandGeometry.Mode.FULLSCREEN : ShoppingIslandGeometry.Mode.PREVIEW;
         collapsed = false; expanded = value;
+        if (screenOutfit()) actions.presentationChanged();
         ShoppingIslandGeometry.Layout target = floatingFrame.layout(display(), density(), mode, characterPreview);
         if (!animateAllowed()) { layout(false); automaticReveal=false; return; }
         animatePresentation(ShoppingPreviewMotion.MORPH_MS, p -> {
@@ -519,6 +558,7 @@ final class ShoppingPreviewWindow implements LocalShoppingFrameBridge.Source {
     private void reveal(Runnable completion) {
         if (!animateAllowed()) {
             mode = ShoppingIslandGeometry.Mode.PREVIEW; layout(false);
+            if (screenOutfit()) actions.presentationChanged();
             if (completion != null) completion.run();
             return;
         }
@@ -526,6 +566,7 @@ final class ShoppingPreviewWindow implements LocalShoppingFrameBridge.Source {
                 : ShoppingPreviewMotion.resting(compactLayout().window(), dp(16), true);
         cancelPresentation();
         mode = ShoppingIslandGeometry.Mode.PREVIEW; collapsed = false; expanded = false;
+        if (screenOutfit()) actions.presentationChanged();
         ShoppingIslandGeometry.Layout target = floatingFrame.layout(display(), density(), mode, characterPreview);
         applyBodyLayout(target, false);
         ShoppingIslandGeometry.Layout anchor = compactLayout(); configurePill(anchor);
@@ -541,7 +582,8 @@ final class ShoppingPreviewWindow implements LocalShoppingFrameBridge.Source {
         automaticReveal = true;
         reveal(() -> {
             if (!firstReveal.current(ticket) || closed || closing || captureHidden) return;
-            setFullscreenInternal(true);
+            if (firstResultMode == ShoppingIslandGeometry.Mode.FULLSCREEN) setFullscreenInternal(true);
+            else automaticReveal = false; // reveal() already opened PREVIEW. Only the user can expand it further.
         });
     }
     private void interruptAutomaticReveal() {
@@ -585,9 +627,19 @@ final class ShoppingPreviewWindow implements LocalShoppingFrameBridge.Source {
     }
     private void applyMotion(ShoppingPreviewMotion.Frame frame) {
         motionFrame = frame;
-        params.alpha = captureHidden || closing ? 0f : 1f;
-        if (captureHidden || closing) params.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        boolean localPill = frame.pillAlpha() > 0;
+        boolean hidden = captureHidden || closing;
+        if (screenOutfit()) {
+            var layer = ShoppingPreviewLayout.outfitLayer(readyReported || generatedFrameShown,
+                    collapsed, systemCompact, frame.bodyAlpha(), frame.pillAlpha());
+            localPill = layer == ShoppingPreviewLayout.OutfitLayer.FALLBACK;
+            hidden |= layer == ShoppingPreviewLayout.OutfitLayer.HIDDEN;
+        }
+        params.alpha = hidden ? 0f : 1f;
+        if (hidden) params.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
         else params.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        if (screenOutfit()) root.setImportantForAccessibility(hidden
+                ? View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS : View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
         ShoppingIslandGeometry.Box box = frame.box();
         params.x = box.x(); params.y = box.y(); params.width = box.width(); params.height = box.height();
         visualRadius = frame.radius(); root.invalidateOutline();
@@ -597,7 +649,7 @@ final class ShoppingPreviewWindow implements LocalShoppingFrameBridge.Source {
         FrameLayout.LayoutParams pp=(FrameLayout.LayoutParams)pill.getLayoutParams();
         pp.width=anchor.window().width();pp.height=anchor.window().height();pp.gravity=Gravity.TOP|Gravity.LEFT;
         pp.leftMargin=anchor.window().x()-box.x();pp.topMargin=anchor.window().y()-box.y();pill.setLayoutParams(pp);
-        pill.setVisibility(frame.pillAlpha() > 0 ? View.VISIBLE : View.INVISIBLE); pill.setAlpha(frame.pillAlpha());
+        pill.setVisibility(localPill ? View.VISIBLE : View.INVISIBLE); pill.setAlpha(frame.pillAlpha());
         backplate.setVisibility(View.VISIBLE); backplate.setAlpha(frame.bodyAlpha()==0?0:1-frame.pillAlpha());
         backplate.setBackground(chrome.motionBackplate(frame.radius()));
         root.setScaleX(1); root.setScaleY(1); updateLayout();
@@ -632,8 +684,8 @@ final class ShoppingPreviewWindow implements LocalShoppingFrameBridge.Source {
         if (!android.text.TextUtils.equals(pillStatus.getText(), label)) pillStatus.setText(label);
         String description = (characterPreview ? "Open cosplay window. " : "Open try-on window. ") + label;
         if (!android.text.TextUtils.equals(pill.getContentDescription(), description)) pill.setContentDescription(description);
-        workingDots.setVisibility(generatedFrameShown ? View.GONE : View.VISIBLE);
-        compactMark.setVisibility(generatedFrameShown ? View.VISIBLE : View.GONE);
+        if (workingDots != null) workingDots.setVisibility(generatedFrameShown ? View.GONE : View.VISIBLE);
+        compactMark.setVisibility(workingDots == null || generatedFrameShown ? View.VISIBLE : View.GONE);
         if (characterPreview) {
             String info = "Live cosplay · " + characterModelLabel
                     + (snapshot != null && snapshot.active ? ". " + seconds + " seconds remaining." : ". Connecting.");
@@ -780,13 +832,6 @@ final class ShoppingPreviewWindow implements LocalShoppingFrameBridge.Source {
         FrameLayout.LayoutParams visual=(FrameLayout.LayoutParams)pillVisual.getLayoutParams();
         visual.width=-1;visual.height=anchor.headerHeight();visual.gravity=Gravity.TOP|Gravity.LEFT;
         visual.topMargin=anchor.headerContentTop();pillVisual.setLayoutParams(visual);
-        for(View mark:new View[]{compactMark,workingDots}) {
-            FrameLayout.LayoutParams lp=(FrameLayout.LayoutParams)mark.getLayoutParams();
-            lp.gravity=Gravity.LEFT|Gravity.CENTER_VERTICAL;
-            lp.leftMargin=dp(8);mark.setLayoutParams(lp);
-        }
-        workingDots.setVisibility(!generatedFrameShown?View.VISIBLE:View.GONE);
-        compactMark.setVisibility(generatedFrameShown?View.VISIBLE:View.GONE);
         FrameLayout.LayoutParams label=(FrameLayout.LayoutParams)pillStatus.getLayoutParams();
         label.width=Math.max(1,anchor.rightLobe());label.rightMargin=0;pillStatus.setLayoutParams(label);
         pillClose.setVisibility(View.VISIBLE);
@@ -803,9 +848,11 @@ final class ShoppingPreviewWindow implements LocalShoppingFrameBridge.Source {
         cameraLayout.gravity = Gravity.TOP | Gravity.LEFT; cameraLayout.leftMargin = video.x(); cameraLayout.topMargin = video.y();
         cameraPane.setLayoutParams(cameraLayout); cameraPane.setAlpha(1f); cameraPane.setVisibility(View.VISIBLE);
         cameraPane.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
-        cameraPane.setBackground(TakuShapes.fill(context, INK, full ? TakuRadius.COMPACT_CARDS : TakuRadius.CARDS_AND_MENUS));
+        float radius = screenOutfit() ? (full ? 0 : TakuRadius.COMPACT_CARDS)
+                : full ? TakuRadius.COMPACT_CARDS : TakuRadius.CARDS_AND_MENUS;
+        cameraPane.setBackground(TakuShapes.fill(context, INK, radius));
         cameraPane.setClipToOutline(true);
-        if (!characterPreview) {
+        if (!characterPreview && !screenOutfit()) {
             returned.setScaleType(full ? ImageView.ScaleType.FIT_CENTER : ImageView.ScaleType.CENTER_CROP);
             original.setScaleType(directFrames ? full ? ImageView.ScaleType.FIT_CENTER : ImageView.ScaleType.CENTER_CROP : ImageView.ScaleType.MATRIX);
         } else {
@@ -834,9 +881,12 @@ final class ShoppingPreviewWindow implements LocalShoppingFrameBridge.Source {
     /** Two-finger sizing changes this same View's bounds, never the camera/RTC session. */
     private final class PreviewRoot extends FrameLayout {
         private boolean pinchTouch;
+        private final ShoppingIslandGesture.WindowDrag drag = new ShoppingIslandGesture.WindowDrag();
+        private final int touchSlop;
         private final ScaleGestureDetector pinch;
         PreviewRoot(Context context) {
             super(context);
+            touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
             pinch = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
                 @Override public boolean onScaleBegin(ScaleGestureDetector detector) {
                     if (!canResizePresentation()) return false;
@@ -854,19 +904,47 @@ final class ShoppingPreviewWindow implements LocalShoppingFrameBridge.Source {
         }
         @Override public boolean dispatchTouchEvent(MotionEvent event) {
             if(captureHidden||closing||closed)return true;
-            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) interruptAutomaticReveal();
-            if (canResizePresentation() && event.getActionMasked() == MotionEvent.ACTION_POINTER_DOWN && !pinchTouch) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                // Tapping a local fallback while Preparing cannot consume the first reveal.
+                if (!screenOutfit() || generatedFrameShown) interruptAutomaticReveal();
+                if (screenOutfit() && canResizePresentation()) {
+                    drag.begin(event.getRawX(), event.getRawY(), params.x, params.y);
+                }
+            }
+            if (canResizePresentation() && action == MotionEvent.ACTION_POINTER_DOWN && !pinchTouch) {
                 pinchTouch = true;
                 // A second finger cancels a pending Compare/Close press before resizing takes ownership.
-                MotionEvent cancel = MotionEvent.obtain(event); cancel.setAction(MotionEvent.ACTION_CANCEL);
-                try { super.dispatchTouchEvent(cancel); } finally { cancel.recycle(); }
+                drag.cancel();
+                cancelChildTouch(event);
             }
             if (canResizePresentation() || pinchTouch) pinch.onTouchEvent(event);
             if (pinchTouch) {
-                if (event.getActionMasked() == MotionEvent.ACTION_UP || event.getActionMasked() == MotionEvent.ACTION_CANCEL) pinchTouch = false;
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) pinchTouch = false;
                 return true;
             }
+            if (screenOutfit()) {
+                if (action == MotionEvent.ACTION_CANCEL || !canResizePresentation()) drag.cancel();
+                else if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP) {
+                    float x = event.getRawX(), y = event.getRawY();
+                    boolean alreadyDragging = drag.dragging();
+                    if (drag.update(x, y, touchSlop)) {
+                        // Let a tap reach its original target, but always disarm the button
+                        // (including Stop) or pending comparison before moving the window.
+                        if (!alreadyDragging) cancelChildTouch(event);
+                        moveTo(drag.x(x), drag.y(y));
+                        if (action == MotionEvent.ACTION_UP) drag.cancel();
+                        return true;
+                    }
+                    if (action == MotionEvent.ACTION_UP) drag.cancel();
+                }
+            }
             return super.dispatchTouchEvent(event);
+        }
+        private void cancelChildTouch(MotionEvent event) {
+            MotionEvent cancel = MotionEvent.obtain(event);
+            cancel.setAction(MotionEvent.ACTION_CANCEL);
+            try { super.dispatchTouchEvent(cancel); } finally { cancel.recycle(); }
         }
         @Override public boolean onTouchEvent(MotionEvent event) {
             return canResizePresentation() || super.onTouchEvent(event);
@@ -988,6 +1066,7 @@ final class ShoppingPreviewWindow implements LocalShoppingFrameBridge.Source {
             }
             case MotionEvent.ACTION_MOVE -> {
                 float dx=event.getRawX()-mediaDownX, dy=event.getRawY()-mediaDownY;
+                if (screenOutfit() && !expanded) return true; // PreviewRoot owns the entire card.
                 if (Math.abs(dx)+Math.abs(dy)>ViewConfiguration.get(context).getScaledTouchSlop()) {
                     mediaDragged=true; main.removeCallbacks(compareHold);
                     if (originalHeld) releaseOriginal();
@@ -1000,6 +1079,9 @@ final class ShoppingPreviewWindow implements LocalShoppingFrameBridge.Source {
             case MotionEvent.ACTION_UP -> {
                 main.removeCallbacks(compareHold); mediaPressed=false;
                 boolean held=originalHeld; if (held) releaseOriginal();
+                // TalkBack can toggle compare via performClick. A touch on its label
+                // must end on release even when too brief to enter comparison.
+                if (view == chrome.compare) return true;
                 if (!mediaDragged && !held) {
                     long now=SystemClock.uptimeMillis();
                     if (mediaLastTap!=0 && now-mediaLastTap<=ViewConfiguration.getDoubleTapTimeout()) {

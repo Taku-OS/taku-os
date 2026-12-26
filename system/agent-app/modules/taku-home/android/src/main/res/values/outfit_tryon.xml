@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Pixel compatibility signer already accepted by CosplayContract.TRYON_CERT_SHA256. -->
+    <string-array name="outfit_tryon_signers">
+        <item>093755c8c6f8c0fd1fd9ceab905f53c139e257e1d019942faebcc6f30448c9f5</item>
+    </string-array>
+</resources>

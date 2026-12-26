@@ -10,10 +10,13 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="org.agentos.surfaces.permission.HOST_ISLAND_VIEW" />
     <uses-permission android:name="org.agentos.permission.POST_ISLAND" />
+    <uses-permission android:name="org.agentos.agent.permission.BIND_OUTFIT_PREPARING" />
     <queries><package android:name="org.agentos.assistant" /><package android:name="org.agentos.agent" /><package android:name="org.agentos.audio" /><provider android:authorities="org.agentos.assistant.permissions" /><provider android:authorities="com.android.systemui.island" /><package android:name="org.agentos.shopping" /><provider android:authorities="org.agentos.shopping.api" /></queries>
     <application android:label="Taku Try-On" android:theme="@style/AppTheme" android:allowBackup="false" android:usesCleartextTraffic="false" android:extractNativeLibs="false">
         <activity android:name=".realtime.TryOnActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter></activity>
         <activity android:name=".realtime.TryOnRetryActivity" android:exported="false" />
+        <activity android:name=".realtime.DirectOutfitTryOnActivity" android:exported="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:excludeFromRecents="true" android:taskAffinity="org.taku.tryon.outfit" />
+        <activity android:name=".realtime.ScreenOutfitReviewActivity" android:exported="false" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:excludeFromRecents="true" android:taskAffinity="org.taku.tryon.outfit" />
         <activity android:name=".realtime.DirectCosplayActivity" android:exported="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:excludeFromRecents="true" android:taskAffinity="org.taku.tryon.character" />
         <service android:name=".realtime.CallTryOnService" android:exported="false" android:foregroundServiceType="camera" />
         <service android:name=".realtime.TryOnResultContentService" android:exported="true" android:permission="org.agentos.permission.BIND_ISLAND_CONTENT" />
