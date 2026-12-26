@@ -2,6 +2,7 @@
 package org.taku.tryon.realtime;
 
 import android.app.*;
+import android.app.Service;
 import android.content.*;
 import android.content.pm.ServiceInfo;
 import android.os.*;
