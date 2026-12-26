@@ -1387,6 +1387,8 @@ def _extract_zip_with_modes(zip_path: Path, dest_dir: Path) -> None:
     dest_root.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(zip_path) as archive:
         infos = archive.infolist()
+        symlinks: list[tuple[Path, str]] = []
+        regular: list[zipfile.ZipInfo] = []
         for info in infos:
             rel = PurePosixPath(info.filename)
             if rel.is_absolute() or ".." in rel.parts:
@@ -1394,8 +1396,19 @@ def _extract_zip_with_modes(zip_path: Path, dest_dir: Path) -> None:
             target = (dest_root / info.filename).resolve()
             if target != dest_root and not target.is_relative_to(dest_root):
                 raise NightlyError(f"Zip slip detected for {info.filename!r} in {zip_path}")
-        archive.extractall(dest_root)
-        for info in infos:
+            unix_mode = info.external_attr >> 16
+            if stat.S_ISLNK(unix_mode):
+                link_target = archive.read(info).decode("utf-8")
+                if os.path.isabs(link_target):
+                    raise NightlyError(f"Unsafe absolute zip symlink {info.filename!r} -> {link_target!r}")
+                resolved_link = (target.parent / link_target).resolve()
+                if resolved_link != dest_root and not resolved_link.is_relative_to(dest_root):
+                    raise NightlyError(f"Zip symlink escapes destination: {info.filename!r} -> {link_target!r}")
+                symlinks.append((dest_root / info.filename, link_target))
+            else:
+                regular.append(info)
+        for info in regular:
+            archive.extract(info, dest_root)
             if info.is_dir():
                 continue
             target = dest_root / info.filename
@@ -1404,6 +1417,11 @@ def _extract_zip_with_modes(zip_path: Path, dest_dir: Path) -> None:
             mode = (info.external_attr >> 16) & 0o777
             if mode:
                 target.chmod(mode)
+        for link_path, link_target in symlinks:
+            link_path.parent.mkdir(parents=True, exist_ok=True)
+            if link_path.exists() or link_path.is_symlink():
+                link_path.unlink()
+            os.symlink(link_target, link_path)
 
 
 def _prepare_audio_build_tools(base_dir: Path, base_env: dict[str, str]) -> dict[str, str]:
@@ -2285,7 +2303,12 @@ def verify_delivered_recovery_images(recovery_images: list[dict[str, object]], s
 
 def _ndk_has_arm64_clang(ndk_dir: Path) -> bool:
     bin_dir = ndk_dir / "toolchains/llvm/prebuilt/linux-x86_64/bin"
-    return (bin_dir / "aarch64-linux-android30-clang").is_file() and (bin_dir / "llvm-strip").is_file()
+    clang = bin_dir / "clang"
+    return (
+        (bin_dir / "aarch64-linux-android30-clang").is_file()
+        and (bin_dir / "llvm-strip").is_file()
+        and (not clang.exists() or clang.is_symlink() or clang.read_bytes().startswith(b"\x7fELF"))
+    )
 
 
 def _ensure_android_ndk(base_dir: Path, tool_env: dict[str, str]) -> Path:
