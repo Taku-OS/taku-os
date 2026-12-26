@@ -25,5 +25,5 @@ source install-privapp-permissions.sh
 # The desktop is the TakuAgent HomeActivity. Read it back so a missing or stale Agent APK
 # fails here instead of leaving the legacy CodexHomeActivity as the HOME app.
 "$ADB" -s "$SERIAL" shell "cmd package set-home-activity --user 0 $HOME_COMPONENT"
-[ "$("$ADB" -s "$SERIAL" shell 'cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tail -1' | tr -d '\r')" = "$HOME_COMPONENT" ] || { echo "HOME is not $HOME_COMPONENT; install the matching TakuAgent APK first"; exit 1; }
+case "$("$ADB" -s "$SERIAL" shell 'cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tail -1' | tr -d '\r')" in "$HOME_COMPONENT"|"${HOME_COMPONENT/\/org.agentos.agent./\/.}") ;; *) echo "HOME is not $HOME_COMPONENT; install the matching TakuAgent APK first"; exit 1;; esac
 echo 'Installed. Reboot required to load the init service; authentication remains in device data.'
