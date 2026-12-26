@@ -80,6 +80,7 @@
  "python3 tests/image-derived-snapshot.test.py": 0.6,
  "python3 tests/image-kernel-cache-timing.test.py": 1.0,
  "python3 tests/image-manifest-init.test.py": 1.0,
+ "python3 tests/image-patch-digests.test.py": 0.0,
  "python3 tests/image-reference-cache.test.py": 0.8,
  "python3 tests/image-runtime-snapshot.test.py": 0.3,
  "python3 tests/image-signatures.test.py": 9.8,
