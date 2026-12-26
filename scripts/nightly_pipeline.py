@@ -168,6 +168,8 @@ SECRET_ENV_VARS = (
     "TAKU_NIGHTLY_R2_ACCESS_KEY_ID",
     "TAKU_NIGHTLY_R2_SECRET_ACCESS_KEY",
     "LARK_WEBHOOK_URL",
+    "TAKU_NIGHTLY_OPS_WEBHOOK_URL",
+    "TAKU_NIGHTLY_OPS_WEBHOOK_TOKEN",
     "GOOGLE_ACCESS_TOKEN",
 )
 
@@ -206,7 +208,8 @@ _INLINE_REDACT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
             r"(?i)\b((?:TAKU_NIGHTLY_R2_ACCESS_KEY_ID|TAKU_NIGHTLY_R2_SECRET_ACCESS_KEY|"
-            r"LARK_WEBHOOK_URL|GOOGLE_ACCESS_TOKEN|GITHUB_TOKEN|GH_TOKEN|"
+            r"LARK_WEBHOOK_URL|TAKU_NIGHTLY_OPS_WEBHOOK_URL|TAKU_NIGHTLY_OPS_WEBHOOK_TOKEN|"
+            r"GOOGLE_ACCESS_TOKEN|GITHUB_TOKEN|GH_TOKEN|"
             r"AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN)\s*[=:]\s*)([^\s\"'`]+)"
         ),
         r"\1[REDACTED]",
@@ -3090,6 +3093,34 @@ def send_lark_notification(webhook_url: str, *, title: str, lines: list[str]) ->
         print(f"[nightly] Warning: Lark notification failed ({type(exc).__name__})", file=sys.stderr)
 
 
+def send_ops_webhook(
+    webhook_url: str,
+    *,
+    token: str,
+    payload: dict[str, object],
+) -> None:
+    """Best-effort terminal status callback to internal ops webhook (never fails build)."""
+    url = (webhook_url or "").strip()
+    if not url:
+        return
+    headers = {"Content-Type": "application/json", "User-Agent": "taku-nightly/1.0"}
+    tok = (token or "").strip()
+    if tok:
+        headers["Authorization"] = f"Bearer {tok}"
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        method="POST",
+        headers=headers,
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            resp.read(4096)
+    except Exception as exc:
+        # Never print webhook URL or bearer token, and never fail the build.
+        print(f"[nightly] Warning: ops webhook callback failed ({type(exc).__name__})", file=sys.stderr)
+
+
 def run_build_job(*, job_file: Path) -> int:
     job = json.loads(job_file.read_text(encoding="utf-8"))
     require(job.get("schema") == "taku.nightly-job/1", "Invalid nightly job schema")
@@ -3107,6 +3138,8 @@ def run_build_job(*, job_file: Path) -> int:
                     or DEFAULT_KEYS_DIR)
     repo = ROOT
     webhook_url = os.environ.get("LARK_WEBHOOK_URL", "").strip()
+    ops_webhook_url = os.environ.get("TAKU_NIGHTLY_OPS_WEBHOOK_URL", "").strip()
+    ops_webhook_token = os.environ.get("TAKU_NIGHTLY_OPS_WEBHOOK_TOKEN", "").strip()
 
     now = utc_now()
     build_number = now.strftime("%Y%m%d%H%M%S")
@@ -3415,6 +3448,22 @@ def run_build_job(*, job_file: Path) -> int:
                     f"Latest: {public_url}/latest.json",
                 ],
             )
+            send_ops_webhook(
+                ops_webhook_url,
+                token=ops_webhook_token,
+                payload={
+                    "schema": "taku.nightly-status/1",
+                    "phase": "succeeded",
+                    "buildId": build_id,
+                    "runId": run_id,
+                    "commit": commit,
+                    "targets": targets,
+                    "durationMinutes": duration_min,
+                    "latestUrl": f"{public_url}/latest.json",
+                    "logUrl": f"{public_url}/logs/{build_id}.log" if log_uploaded else "",
+                    "updatedAt": utc_now().isoformat(),
+                },
+            )
             return 0
 
         except Exception as exc:
@@ -3451,6 +3500,21 @@ def run_build_job(*, job_file: Path) -> int:
                     f"Error: {public_err[:300]}",
                     f"Log: {public_url}/logs/{build_id}.log" if log_uploaded else "Log: upload failed (inspect VM journald)",
                 ],
+            )
+            send_ops_webhook(
+                ops_webhook_url,
+                token=ops_webhook_token,
+                payload={
+                    "schema": "taku.nightly-status/1",
+                    "phase": "failed",
+                    "buildId": build_id,
+                    "runId": run_id,
+                    "commit": commit,
+                    "targets": targets,
+                    "error": public_err[:800],
+                    "logUrl": f"{public_url}/logs/{build_id}.log" if log_uploaded else "",
+                    "updatedAt": utc_now().isoformat(),
+                },
             )
             return 1
         finally:
