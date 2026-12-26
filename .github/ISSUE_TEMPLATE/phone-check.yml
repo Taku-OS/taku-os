@@ -1,0 +1,42 @@
+name: Phone check result
+description: Share whether your phone can run Taku OS, before installing it. Check my phone in Taku for desktop fills this in for you.
+title: "[Phone check] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        If you came from **Check my phone** in Taku, everything needed is already filled in. Look it over and submit it.
+
+        - This report is public. Do not add serial numbers, IMEI, accounts or other personal data.
+        - Already running Taku OS? Use the [compatibility report](https://github.com/Taku-OS/taku-os/issues/new?template=compatibility-report.yml) instead.
+  - type: input
+    id: phone
+    attributes:
+      label: Phone
+      placeholder: "Google Pixel 8 (shiba)"
+    validations:
+      required: true
+  - type: input
+    id: result
+    attributes:
+      label: Check result
+      placeholder: "Can install, can try, not supported yet or could not decide"
+    validations:
+      required: true
+  - type: textarea
+    id: reasons
+    attributes:
+      label: Reasons
+      description: Why the check came to this result.
+  - type: textarea
+    id: details
+    attributes:
+      label: System details
+      placeholder: "Android version, build, security patch, SoC, bootloader state, free storage."
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: Optional. Anything we should know, such as a carrier phone or an unlock switch that is greyed out.

@@ -44,6 +44,8 @@ Use the [bug report form](https://github.com/Taku-OS/taku-os/issues/new?template
 
 Use the [compatibility report form](https://github.com/Taku-OS/taku-os/issues/new?template=compatibility-report.yml). A good report names one device, one app version and one scenario. Install, launch, signed-out use, account features, media and background displays are separate checks, so report only the ones you tested. Report failures as well as successes. An observed failure is not a confirmed root cause, so say which it is.
 
+Haven't installed Taku OS yet? Use the [phone check form](https://github.com/Taku-OS/taku-os/issues/new?template=phone-check.yml) to share whether your phone meets the conditions.
+
 ### Suggest a feature
 
 Use the [feature request form](https://github.com/Taku-OS/taku-os/issues/new?template=feature-request.yml). A good request starts from the problem, says who has it and describes how you would know it is solved.
