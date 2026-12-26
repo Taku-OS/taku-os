@@ -30,7 +30,7 @@ import io.agora.rtc2.video.VideoEncoderConfiguration;
 
 /** Native Xmax X2.1 external video only. No camera, microphone, local relay, SDK logging or persisted pixels. */
 final class XmaxCallTransport implements RealtimeCallTransport {
-    private static final XmaxEngineLease ENGINE = new XmaxEngineLease();
+    private static final XmaxEngineLease ENGINE = XmaxEngineLease.PROCESS_GLOBAL;
     private static final int CLEANUP_ATTEMPTS = 3;
     private static final long MAX_CLEANUP_RETRY_SECONDS = 300;
     private final Context context;

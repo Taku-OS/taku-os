@@ -83,19 +83,18 @@ public final class TryOnApiProvider extends ContentProvider {
             default:if(!args.isEmpty())return TryOnController.result(false,"invalid_arguments");
         }
         switch(method){
-            case "describe":{Bundle b=TryOnController.result(true,"describe");b.putString("methods","status,draft,configure,start,retry,stop,minimize,expand,fullscreen,move,diagnostics,clearCredential");b.putString("arguments","configure,draft,start,clearCredential,move accept strict JSON object in arg (32 KiB maximum), mutually exclusive with non-empty extras; same validation");b.putString("moveArguments","Required x,y integer display pixels, each within signed 32-bit range; window top-left, clamped by the GUI geometry. Only a movable active preview accepts move; status.position reads actual bounds and canMove.");b.putString("credentialWrite","content://org.taku.tryon.api/credentials/lucy, /xmax, or /matting; matting uses an independent fal credential. "
+            case "describe":{Bundle b=TryOnController.result(true,"describe");b.putString("methods","status,draft,configure,stop,minimize,expand,fullscreen,move,diagnostics,clearCredential");b.putString("arguments","configure,draft,clearCredential,move accept strict JSON object in arg (32 KiB maximum), mutually exclusive with non-empty extras; same validation");b.putString("moveArguments","Required x,y integer display pixels, each within signed 32-bit range; window top-left, clamped by the GUI geometry. Only a movable active preview accepts move; status.position reads actual bounds and canMove.");b.putString("credentialWrite","content://org.taku.tryon.api/credentials/lucy, /xmax, /vidu, or /matting; matting uses an independent fal credential. "
                     + "One UTF-8 input up to " + MAX_CREDENTIAL_INPUT_BYTES + " bytes (including line endings). "
                     + "Maximum trimmed key length: " + FalKeyStore.MAX_KEY_LENGTH + " ASCII characters for Lucy and matting, "
-                    + XmaxKeyStore.MAX_KEY_LENGTH + " for XMax. EOF and commit admission within 30 seconds. "
-                    + "Errors: invalid_credential, credential_write_busy, credential_write_timeout. Only configured metadata is readable.");b.putString("startRequires","Open org.taku.tryon/.realtime.TryOnActivity. Requires camera and display-over-apps permissions, plus " + TryOnController.IMPORTED_REFERENCE + " or a caller URI read grant (reference_permission_denied). Start is explicit and billed.");b.putString("outfitMethods", "outfitStatus,prepareOutfit,cancelOutfit");
+                    + XmaxKeyStore.MAX_KEY_LENGTH + " for XMax and Vidu. EOF and commit admission within 30 seconds. "
+                    + "Errors: invalid_credential, credential_write_busy, credential_write_timeout. Only configured metadata is readable.");b.putString("startRequires","Open org.taku.tryon/.realtime.TryOnActivity. Requires camera and display-over-apps permissions, plus " + TryOnController.IMPORTED_REFERENCE + " or a caller URI read grant (reference_permission_denied). Only the user's Try on button may start a paid attempt. API start and retry return confirmation_required.");b.putString("outfitMethods", "outfitStatus,prepareOutfit,cancelOutfit");
                 b.putString("outfitProtocol", OutfitContract.SCHEMA + ". Only signed Home may prepare and cancel. Preparation requires the user's Try on tap time in confirmedAtElapsedMs. Screen retry returns confirmation_required. After interruption the user must review the item and tap Try on again.");
-                b.putString("voiceMethods","cosplayStatus,cosplayModelStatus,configureCosplay,prepareCosplay,cancelCosplay,reportCosplayVoice");b.putString("voiceProtocol","taku.cosplay.voice.v1; setup at org.taku.tryon/.realtime.TryOnActivity; invocation preparation requires the installed signed org.agentos.agent package and a permitted frame from the current invocation");b.putString("voiceReferencePreparation","status.referencePreparing is true while the XMax character reference is prepared. Call stop with no arguments to cancel.");b.putString("voiceLanguage","Audio Engine settingsScope=assistant-entry; open org.agentos.audio/.DictationSettingsActivity or use content://org.agentos.audio.open-access settings; configureCosplay rejects speechLanguage");return b;}
+                b.putString("tryOnModes","outfit,character,meeting");b.putString("confirmation","taku_phone.try_on opens a review only. Apply to call is a second user-only button.");b.putString("voiceProtocol","taku.cosplay.voice.v1; setup at org.taku.tryon/.realtime.TryOnActivity; invocation preparation requires the installed signed org.agentos.agent package and a permitted frame from the current invocation");b.putString("voiceReferencePreparation","status.referencePreparing is true while the XMax character reference is prepared. Call stop with no arguments to cancel.");b.putString("voiceLanguage","Audio Engine settingsScope=assistant-entry; open org.agentos.audio/.DictationSettingsActivity or use content://org.agentos.audio.open-access settings; configureCosplay rejects speechLanguage");return b;}
             case "status":return TryOnController.status(getContext());
             case "diagnostics":return TryOnController.diagnostics(getContext());
             case "draft":return TryOnController.draft(getContext(),arg==null?extras:args,this::canReadReference);
             case "configure":return TryOnController.configure(getContext(),args);
-            case "start":return TryOnController.start(getContext(),args,this::canReadReference);
-            case "retry":return TryOnController.retry(getContext(),this::canReadReference);
+            case "start":case "retry":return TryOnController.result(false, "confirmation_required");
             case "stop":return TryOnController.stop(getContext());
             case "minimize":case "expand":case "fullscreen":return TryOnController.presentation(method);
             case "move":return TryOnController.move(args);
@@ -121,7 +120,7 @@ public final class TryOnApiProvider extends ContentProvider {
                 },"tryon-reference-import");reader.setDaemon(true);reader.start();return pipe[1];
             }catch(IOException failed){org.taku.tryon.realtime.ReferenceImport.abort();throw new FileNotFoundException("reference_import_failed");}
         }
-        if(!"w".equals(mode)||!("/credentials/lucy".equals(path)||"/credentials/xmax".equals(path)
+        if(!"w".equals(mode)||!("/credentials/lucy".equals(path)||"/credentials/xmax".equals(path)||"/credentials/vidu".equals(path)
                 ||"/credentials/matting".equals(path)))throw new FileNotFoundException("write_only_credentials");
         return openCredentialPipe(uri.getLastPathSegment());
     }

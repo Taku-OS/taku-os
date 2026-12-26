@@ -70,14 +70,14 @@ final class ScreenOutfitIsland {
         }
     }
 
-    static Bundle extras(Context context, String label, PendingIntent stop, PendingIntent expand) {
+    static Bundle extras(Context context, String label, PendingIntent stop, PendingIntent expand, boolean call) {
         Bundle pictures = new Bundle();
         pictures.putParcelable("eyes", Icon.createWithResource(context, R.drawable.tryon_island_mark));
         Bundle actions = new Bundle();
         actions.putParcelable("stop", new Notification.Action.Builder(null, "Stop try-on", stop).build());
-        actions.putParcelable("restore", new Notification.Action.Builder(null, "Show preview", expand).build());
+        if (!call) actions.putParcelable("restore", new Notification.Action.Builder(null, "Show preview", expand).build());
         Bundle extras = new Bundle();
-        extras.putString("taku.island.v2", ScreenOutfitStatus.payload(label));
+        extras.putString("taku.island.v2", ScreenOutfitStatus.payload(label, call));
         extras.putBundle("taku.island.pics", pictures);
         extras.putBundle("taku.island.actions", actions);
         return extras;

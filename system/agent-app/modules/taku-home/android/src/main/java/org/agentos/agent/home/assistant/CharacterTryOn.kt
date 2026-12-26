@@ -126,10 +126,15 @@ internal class CharacterTryOn(
     data class Unavailable(val code: String, val message: String) : RequestResult()
   }
 
-  /** Agent-triggered preview request: validates a fresh system-captured frame and opens user confirmation. */
-  fun choose(): RequestResult {
+  fun choose(): RequestResult = showPrompt(TryOnMode.Choose, null)
+
+  fun recommend(brief: String?): RequestResult {
+    return showPrompt(TryOnMode.Meeting, brief ?: "A navy blazer over a pale blue shirt with a simple collar.")
+  }
+
+  private fun showPrompt(mode: TryOnMode, brief: String?): RequestResult {
     val id = UUID.randomUUID().toString().replace("-", "")
-    update(CharacterTryOnState(id, CharacterTryOnPhase.Confirming, outfit = true, mode = TryOnMode.Choose))
+    update(CharacterTryOnState(id, CharacterTryOnPhase.Confirming, outfit = true, mode = mode, meetingBrief = brief))
     expiry?.cancel()
     expiry = scope.launch {
       delay(OutfitContract.CONFIRMATION_TTL_MS)
@@ -160,7 +165,7 @@ internal class CharacterTryOn(
     val checking = CharacterTryOnState(reference.requestId, CharacterTryOnPhase.Checking,
       outfit = true, target = target, mode = mode)
     update(checking)
-    val status = withContext(Dispatchers.IO) { outfitClient.status() }
+    val status = withContext(Dispatchers.IO) { outfitClient.status(mode) }
     if (attempt !== reference) {
       return RequestResult.Unavailable("STALE_REQUEST", "The preview request was cancelled.")
     }
@@ -274,6 +279,40 @@ internal class CharacterTryOn(
     }
   }
 
+  // Invoked exclusively by the visible Home button. Never pass the brief or an approval flag via Intent.
+  fun confirmMeeting(requestId: String) {
+    val card = state ?: return
+    val brief = card.meetingBrief ?: return
+    if (card.requestId != requestId || card.mode != TryOnMode.Meeting ||
+        card.phase != CharacterTryOnPhase.Confirming || !unlocked()) return
+    val tap = SystemClock.elapsedRealtime()
+    val pending = card.copy(phase = CharacterTryOnPhase.Starting)
+    update(pending)
+    scope.launch {
+      val prepared = try {
+        withContext(Dispatchers.IO) { outfitClient.prepareLook(brief, tap) }
+      } catch (_: Exception) {
+        if (state === pending) fail("Couldn’t open the meeting look. Check Try-On settings.", "prepare_failed")
+        return@launch
+      }
+      if (state === pending && unlocked() &&
+          CharacterTryOnPolicy.ticketValid(prepared.ticket, prepared.expires, SystemClock.elapsedRealtime())) {
+        try {
+          context.startActivity(Intent().setClassName(CosplayContract.TRYON_PACKAGE, "org.taku.tryon.realtime.TryOnActivity")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(OutfitContract.EXTRA_LOOK, prepared.ticket))
+          clear("handed_off")
+          handedOff()
+          return@launch
+        } catch (_: RuntimeException) {
+          fail("Couldn’t open Taku Try-On.", "launch_failed")
+        }
+      }
+      if (state === pending) clear("expired")
+      withContext(Dispatchers.IO) { outfitClient.cancel(prepared.ticket) }
+    }
+  }
+
   fun cancel(requestId: String) {
     if (state?.requestId != requestId) throw AssistantException("STALE_REQUEST", "There is no current character confirmation")
     clear("cancelled")
@@ -327,14 +366,14 @@ internal class CharacterTryOn(
           provider.applicationInfo.uid != info.applicationInfo?.uid) throw SecurityException("Unexpected TryOn provider")
     }
 
-    fun status(): Status = try {
+    fun status(mode: TryOnMode): Status = try {
       requireIdentity()
-      outfitStatus()
+      outfitStatus(mode)
     } catch (_: Exception) { unavailable() }
 
     private fun unavailable() = Status(message = "Preview unavailable. Install or update Taku Try-On.")
-    private fun outfitStatus(): Status {
-      val reply = context.contentResolver.call(uri, OutfitContract.STATUS, null, null)
+    private fun outfitStatus(mode: TryOnMode): Status {
+      val reply = context.contentResolver.call(uri, OutfitContract.STATUS, null, Bundle().apply { putString("mode", mode.name.lowercase()) })
       if (reply?.get("schema") != schema || reply.get("ok") != true ||
           reply.get("ready") !is Boolean || reply.get("setupRequired") !is Boolean ||
           reply.get("userMessage") !is String) return unavailable()
@@ -351,7 +390,20 @@ internal class CharacterTryOn(
         putLong("confirmedAtElapsedMs", confirmedAt)
         putString("command", OutfitContract.command(mode.name.lowercase())); putString("sourcePackage", reference.source); putString("requestId", reference.requestId)
       }
-      val reply = try { context.contentResolver.call(uri, OutfitContract.PREPARE, null, payload) }
+      return prepareTicket(OutfitContract.PREPARE, payload)
+    }
+
+    fun prepareLook(brief: String, confirmedAt: Long): Prepared {
+      requireIdentity()
+      return prepareTicket(OutfitContract.PREPARE_LOOK, Bundle().apply {
+        putString("schema", schema)
+        putString("brief", brief)
+        putLong("confirmedAtElapsedMs", confirmedAt)
+      })
+    }
+
+    private fun prepareTicket(method: String, payload: Bundle): Prepared {
+      val reply = try { context.contentResolver.call(uri, method, null, payload) }
       finally { payload.clear() }
       if (reply?.get("schema") != schema || reply.get("ok") != true) {
         val message = (reply?.get("userMessage") as? String)?.takeIf { it.isNotBlank() && it.length <= 256 }

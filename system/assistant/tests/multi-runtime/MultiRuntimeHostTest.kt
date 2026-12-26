@@ -883,23 +883,33 @@ object MultiRuntimeHostTest {
 
     private fun testMcpBridgeAuthAndTools() {
         val toolCalls = CopyOnWriteArrayList<JSONObject>()
+        val native = java.util.concurrent.atomic.AtomicBoolean()
         val bridge = TakuMcpBridge(
             toolDefinitionsProvider = {
-                val phone = JSONArray().put(
-                    JSONObject().put("name", "device_info").put("description", "Read device model")
-                        .put("inputSchema", JSONObject().put("type", "object").put("properties", JSONObject())),
-                ).put(
-                    JSONObject().put("name", "apps")
-                        .put("parameters", JSONObject().put("type", "object")
-                            .put("properties", JSONObject().put("query", JSONObject().put("type", "string")))),
-                ).put(
-                    JSONObject().put("name", "feed").put("description", "Automatic reminders")
-                        .put("inputSchema", JSONObject().put("type", "object")
-                            .put("properties", JSONObject().put("action", JSONObject().put("type", "string")))),
-                )
-                JSONArray().put(
-                    JSONObject().put("type", "namespace").put("name", "taku_phone").put("tools", phone),
-                ).put(JSONObject().put("name", "flat_tool"))
+                if (native.get()) {
+                    JSONArray().put(
+                        JSONObject().put("type", "namespace").put("name", "taku_phone").put(
+                            "tools", JSONArray().put(JSONObject().put("type", "function").put("name", "try_on")
+                                .put("parameters", JSONObject().put("type", "object").put("required", JSONArray().put("mode")))),
+                        ),
+                    )
+                } else {
+                    val phone = JSONArray().put(
+                        JSONObject().put("name", "device_info").put("description", "Read device model")
+                            .put("inputSchema", JSONObject().put("type", "object").put("properties", JSONObject())),
+                    ).put(
+                        JSONObject().put("name", "apps")
+                            .put("parameters", JSONObject().put("type", "object")
+                                .put("properties", JSONObject().put("query", JSONObject().put("type", "string")))),
+                    ).put(
+                        JSONObject().put("name", "feed").put("description", "Automatic reminders")
+                            .put("inputSchema", JSONObject().put("type", "object")
+                                .put("properties", JSONObject().put("action", JSONObject().put("type", "string")))),
+                    )
+                    JSONArray().put(
+                        JSONObject().put("type", "namespace").put("name", "taku_phone").put("tools", phone),
+                    ).put(JSONObject().put("name", "flat_tool"))
+                }
             },
             toolExecutor = { call ->
                 toolCalls.add(call)
@@ -970,6 +980,15 @@ object MultiRuntimeHostTest {
             }
             check(toolCalls.isEmpty())
             bridge.revokeToken(openCode)
+
+            native.set(true)
+            val tryOnToken = bridge.mintToken("thread-tryon", "turn-tryon", "acp:test")
+            val discovery = postJson(url, "Bearer $tryOnToken", JSONObject().put("jsonrpc", "2.0").put("id", 9).put("method", "tools/list"))
+            val builtins = JSONObject(discovery.second).getJSONObject("result").getJSONArray("tools")
+            check(builtins.length() == 1 && builtins.getJSONObject(0).getString("name") == "try_on")
+            check(builtins.getJSONObject(0).getJSONObject("inputSchema").getJSONArray("required").getString(0) == "mode")
+            bridge.revokeToken(tryOnToken)
+            native.set(false)
 
             // 4. Valid token -> tools/call binds threadId & turnId
             val called = postJson(

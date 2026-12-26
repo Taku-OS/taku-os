@@ -71,6 +71,7 @@ public final class CallTryOnRtc implements RealtimeCallTransport {
         void onFailure(String code);
         default void onDiagnostic(Map<String, Object> snapshot) {}
         default void onCleanup(boolean confirmed) {}
+        default void onViduCleanup(boolean local, boolean cloud) { onCleanup(local && cloud); }
     }
     public interface UpdateListener { void onComplete(String code); }
     private static boolean initialized;

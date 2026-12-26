@@ -88,6 +88,16 @@ internal fun OutfitConfirmation(
     }
     return
   }
+  if (state.meetingBrief != null) {
+    OutfitPanel(outside = cancel) {
+      BasicText(state.title, style = TakuTheme.type.bodyXl.copy(color = TakuTheme.colors.islandTextStrong))
+      BasicText(state.meetingBrief, style = TakuTheme.type.bodyLg.copy(color = TakuTheme.colors.islandText))
+      BasicText("Try on generates an outfit image in the cloud. Charges may apply. You’ll review it before the camera turns on.",
+        style = TakuTheme.type.bodyMd.copy(color = TakuTheme.colors.islandText))
+      OutfitActions("Not now", cancel, "Try on") { session.confirmMeetingSuggestion(state.requestId) }
+    }
+    return
+  }
   val requestId = state.requestId
   var frame by remember { mutableStateOf<OutfitPreview?>(null) }
   // On rotation the session retains the user selection. Never replace it with a second detection.

@@ -44,8 +44,8 @@ final class TryOnDialogs {
 
     void choose(String mode, boolean region) {
         RealtimeCallConfiguration config = TryOnController.configuration(activity, mode);
-        String[] labels = region ? new String[]{"Global", "China"} : new String[]{"Lucy", "XMax"};
-        String[] ids = region ? new String[]{"global", "china"} : new String[]{"lucy", "xmax"};
+        String[] labels = region ? new String[]{"Global", "China"} : new String[]{"Lucy", "XMax", "Vidu"};
+        String[] ids = region ? new String[]{"global", "china"} : new String[]{"lucy", "xmax", "vidu"};
         String selected = region ? config.environment : config.providerId();
         TakuBottomSheet sheet = new TakuBottomSheet(activity);
         TakuListGroup choices = new TakuListGroup(activity);
@@ -64,7 +64,7 @@ final class TryOnDialogs {
             choice.setChecked(id.equals(selected));
             choices.addRow(choice);
         }
-        sheet.setContent(region ? "XMax region" : "Model provider", choices, "Cancel");
+        sheet.setContent(region ? "Provider region" : "Model provider", choices, "Cancel");
         show(sheet);
     }
 
@@ -72,6 +72,7 @@ final class TryOnDialogs {
         String name = switch (provider) {
             case "lucy" -> "Lucy provider key";
             case "xmax" -> "XMax provider key";
+            case "vidu" -> "Vidu provider key";
             default -> "fal matting key";
         };
         TakuDialog dialog = new TakuDialog(activity);

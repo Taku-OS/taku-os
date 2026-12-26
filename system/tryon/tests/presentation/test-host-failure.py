@@ -40,7 +40,9 @@ public final class CallTryOnService extends Context {
     boolean released,destroyed,resultShown;long began,revision,admissionGeneration,inputs,outputs;
     String state="starting",detail="",code="none";int stops,foregroundStops,videoStarts;
     static Snapshot last = new Snapshot("stopped","","none",false,60,0,0,"closed");
-    boolean cleanupNeedsRetry,foregroundStarted,liveIsland;
+    boolean cleanupNeedsRetry,foregroundStarted,liveIsland,applying,closingPreview,relayCleanup;
+    void stopOutput(){}
+    void applyToCall(){applying=true;}
     ScreenOutfitPreparation preparingIsland;
     String notifiedDetail,notifiedIsland;int posts;
     void notifyCamera(String label){notifiedIsland=label;notifiedDetail=detail;posts++;}
@@ -134,17 +136,25 @@ public final class CallTryOnService extends Context {
         for(boolean live:new boolean[]{true,false}){
             Request outfit=new Request("outfit",new Uri("content"),"",0,0,new Config(),-1,live);
             w=open(outfit);
-            check(!w.systemCompact && current.notifiedIsland==null && current.preparingIsland==null,"editor and LIVE keep original presentation");
+            check(w.systemCompact==!live && current.notifiedIsland==null && (current.preparingIsland==null)==live, "only LIVE skips Home");
+            check(w.apply==null,"outfit cannot take over calls");
             frame(w);
-            check("fullscreen".equals(last.presentation),live?"LIVE still opens fullscreen":"editor still opens fullscreen");
+            check((live?"fullscreen":"preview").equals(last.presentation),"only LIVE opens fullscreen");
             w=open(outfit);w.deferAnimation=true;frame(w);
             Runnable delayed=w.pending;
             w.deferAnimation=false;w.setCollapsed(true);delayed.run();frame(w);
             check("compact".equals(last.presentation),"late completion cannot override manual minimize");
         }
         w=open(new Request("character",new Uri("content"),"",0,0,new Config(),-1,false));
-        check("preview".equals(w.presentation()) && current.preparingIsland==null,"character starts with the camera preview");
+        check(w.systemCompact && current.preparingIsland!=null && w.apply==null,"character uses the same Home preparation");
         frame(w);check("preview".equals(last.presentation),"character keeps its preview");
+        w=open(new Request("meeting",new Uri("content"),"",0,0,new Config(),-1,false));
+        check(w.systemCompact && current.preparingIsland!=null && w.apply!=null,"review for a call");
+        frame(w);check("preview".equals(last.presentation)&&!current.applying,"private first frame");
+        w.setCollapsed(true);
+        check("Private · 1:00".equals(current.notifiedIsland)&&!current.applying,"private while minimized");
+        w.setCollapsed(false);
+        check(!current.applyPresentation("apply")&&!current.applying,"external presentation cannot apply");
     }
     public static void main(String[] ignored){
         firstResults();
@@ -174,7 +184,7 @@ public final class CallTryOnService extends Context {
             check("preview_host_failed".equals(s.code)&&"preview_host_failed".equals(s.journal.failure),"unknown host data is normalized before state/diagnostic publication");
             check(!s.detail.contains("private.example"),"raw factory response never reaches product text");s.window.camera.complete();
         }
-        CallTryOnService s=fresh();s.showCamera();s.window.actions.resultReady();
+        CallTryOnService s=fresh();s.showCamera();s.window.cameraReady();s.window.frame();
         int before=s.window.renders;
         for (int i=1; i<=99; i++) {
             s.outputs=i;s.publish();s.window.actions.resultReady();
@@ -197,6 +207,8 @@ final class ShoppingPreviewWindow {
 ''' + block(window, r'^    interface Actions\s*\{') + r'''
     int renders;
     boolean systemCompact;
+    Runnable apply;
+    void enableCallReview(Runnable action){apply=action;}
     void setSystemCompact(boolean enabled){systemCompact=enabled;}
 ''' + block(window, r'^    private boolean screenOutfit\(') + r'''
     ShoppingIslandGeometry.Mode mode=ShoppingIslandGeometry.Mode.PREVIEW;
@@ -284,7 +296,7 @@ class Request {
     }
 }
 class TryOnController {
-    static final String CHARACTER="character",OUTFIT="outfit";static Request previous;
+    static final String CHARACTER="character",OUTFIT="outfit",MEETING="meeting";static Request previous;
     static Bundle result(boolean ok,String code){return new Bundle(ok);}
     static Bundle start(Context c,Request req){previous=req;return result(true,"starting");}
     static Config configuration(Context c,String mode){return new Config();}

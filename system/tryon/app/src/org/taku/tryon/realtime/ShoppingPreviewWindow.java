@@ -655,6 +655,17 @@ final class ShoppingPreviewWindow implements LocalShoppingFrameBridge.Source {
         root.setScaleX(1); root.setScaleY(1); updateLayout();
     }
 
+    boolean canApplyToCall() {
+        return generatedFrameShown && !closed && !closing && !captureHidden && !collapsed && !originalHeld;
+    }
+
+    void enableCallReview(Runnable apply) {
+        Button button = chrome.callAction(() -> {
+            if (canApplyToCall()) apply.run();
+        });
+        content.addView(button, new FrameLayout.LayoutParams(-1, dp(40)));
+    }
+
     void setCharacterModel(String modelLabel) {
         automaticReveal = false; characterPreview = true; characterModelLabel = modelLabel;
         chrome.characterPreview();

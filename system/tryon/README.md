@@ -1,6 +1,6 @@
 # Native AI try-on
 
-`TakuTryOn` is a native Android app (`org.taku.tryon`, ordinary app UID). It owns the front-camera preview, bounded reference decoding, Lucy or XMax video transport, and a floating/full-screen result. The app exposes separate, permission-checked handoffs for confirmed screen outfits, interactive character requests and LIVE preview. Those handoffs are used by optional callers; installing this app alone does not add a Home gesture or automatic LIVE observation. There is no bundled model account, credential, browser relay or demo-success mode.
+`TakuTryOn` is a native Android app (`org.taku.tryon`, ordinary app UID). It owns the front-camera preview, bounded reference decoding, Lucy, XMax or Vidu video transport, and a floating/full-screen result. The app exposes separate, permission-checked handoffs for confirmed screen outfits, interactive character requests and LIVE preview. Those handoffs are used by optional callers; installing this app alone does not add a Home gesture or automatic LIVE observation. There is no bundled model account, credential, browser relay or demo-success mode.
 
 Selecting a reference, editing a draft, saving a model, or reading the API never starts a model. Each explicit start/retry opens at most one cloud session, for at most 60 seconds. There is no automatic paid retry. Provider billing may apply. Screen-off, stop, service destruction, timeout, camera failure, and provider failure stop the camera and transport. A new attempt waits for camera `onClosed`, preparation cancellation and the transport cleanup callback. Unconfirmed cleanup blocks another attempt; `status.cleanupPending` and `diagnostics` expose that condition. Lucy's callback confirms local RTC/signaling closure, not a server-side session-release or billing receipt; a provider can still reject a new session while releasing its previous one.
 
@@ -72,11 +72,19 @@ dependency receipt and the third-party notices from `app/third-party/`.
 
 ## GUI and Agent API
 
-Choose Outfit or Character, add a photo and optionally describe the look. Each mode keeps its
-own provider and XMax region. The primary button shows the next missing prerequisite. Granting
-a permission or saving a key returns to the editor and never starts the preview. The overflow
-menu links to model settings, voice requests and diagnostics. The editor supports both system
-appearances, including its picker sheets, key dialogs and error feedback.
+Choose Outfit, Character or Meeting. Each has an independent video provider and region.
+The settings button opens shared model keys, permission status, voice language and diagnostics.
+Changing modes, choosing an image, editing the prompt or saving a key never starts video.
+
+For a meeting with no image, review the suggested clothing or edit the brief. **Try on**
+authorizes one potentially billed fal image. **Change outfit** discards the proposal.
+A fresh tap is required to generate another. Review the image and tap **Try on** to
+start the private camera preview. A selected garment skips image generation.
+**Apply to call** appears only after a decoded result in the private meeting window.
+A failed system capability check leaves the preview private. On a compatible system,
+this closes the private camera before requesting call output for the remaining
+session. Enable video in Zoom. Stop from the island, notification or app to restore
+camera effects. See [system requirements](../../spec/tryon.md#meeting-camera-output).
 
 The GUI and API check the overlay permission of Taku Try-On itself, even for privileged callers.
 During a preview, the floating toolbar stays above the video. Hold the video or the full-screen
@@ -102,14 +110,13 @@ Root, system, shell, self, and platform-signed callers have direct access. Other
 
 | Method | Extras and result |
 | --- | --- |
-| `configure` | Optional `mode:string` (`outfit` default or `character`), `provider:string` (`lucy`/`xmax`), `region:string` (`global`/`china`). Missing provider/region retains saved values. Returns status. Writes are blocked while an attempt/cleanup owns resources. |
+| `configure` | Optional `mode:string` (`outfit` default, `character`, `meeting`), `provider:string` (`lucy`/`xmax`/`vidu`), `region:string` (`global`/`china`). Missing provider/region retains saved values. Returns status. Writes are blocked while an attempt/cleanup owns resources. |
 | `draft` | No extras reads the persisted draft. Optional string `mode`, `referenceUri` (`content://`, empty clears), `prompt` (max 2000), and long `referenceExpires` (elapsed-realtime deadline, 0 means a user-picked persistent URI). Returns the same draft fields plus a revision. The UI uses the same method. No image read/network request occurs. |
-| `start` | Same fields as draft, with missing values taken from the saved draft. Requires a non-empty readable `content://` reference. Uses the mode's current saved configuration. The camera permission, overlay permission, visible Activity, reference expiry, key-configured state and exclusive resource ownership are validated before launch. |
-| `retry` | No extras. A screen outfit returns `confirmation_required`. For other requests this reuses the previous explicit reference/prompt, revalidates expiry/permissions, and uses current saved model settings. If the previous imported image has been replaced, returns `reference_changed`. Requires the visible Activity. Never retries automatically. |
+| `start`, `retry` | Return `confirmation_required`. A user must review and tap **Try on** in the foreground. |
 | `stop` | No extras. Stops active attempt; idempotent when already stopped. |
 | `minimize`, `expand`, `fullscreen` | No extras. Same window handlers used by GUI controls and gestures. Returns `ok:false` when no active host exists. |
 | `move` | Required integer `x`, `y`: absolute top-left of the floating window in display pixels. JSON integers or integer/long extras within signed 32-bit range are accepted. Uses the GUI's same safe-area clamping; read `status.position` for actual bounds. Only an attached, movable preview accepts it; compact/fullscreen, capture-hidden, moving or closing windows return `presentation_unavailable`. Does not expand a window, start a camera/model, or alter the session. |
-| `clearCredential` | Required string `provider` (`lucy`/`xmax`/`matting`). Uses the same encrypted store as the UI. |
+| `clearCredential` | Required string `provider` (`lucy`/`xmax`/`vidu`/`matting`). Uses the same encrypted store as the UI. |
 | `describe`, `status`, `diagnostics` | No extras; read only. |
 
 Examples below run inside the device shell (`adb shell` first, or directly from the on-device Agent). Configuration and draft operations do not contact a model. Use JSON `--arg` for content URIs: Android 36's `content --extra` splits every colon in a binding, so shell quoting cannot make a `content://` value valid there.
@@ -119,8 +126,6 @@ content call --uri content://org.taku.tryon.api --method configure --arg '{"mode
 content call --uri content://org.taku.tryon.api --method configure --arg '{"mode":"character","provider":"xmax","region":"china"}'
 content call --uri content://org.taku.tryon.api --method draft --arg '{"mode":"character","referenceUri":"content://org.taku.tryon.api/reference/current","prompt":"robot","referenceExpires":0}'
 content call --uri content://org.taku.tryon.api --method move --arg '{"x":24,"y":360}'
-# Explicit billed operation, only after camera/overlay permission and visible UI:
-content call --uri content://org.taku.tryon.api --method start
 content call --uri content://org.taku.tryon.api --method stop
 ```
 
@@ -131,13 +136,13 @@ adb shell 'screencap -p | content write --uri content://org.taku.tryon.api/refer
 adb shell content call --uri content://org.taku.tryon.api --method status
 ```
 
-`referenceImport.state` is `writing`, `ready`, or `failed`; wait for `ready` and a new `revision` before explicit `start`. This asynchronous pipe never implies a successful import merely because `content write` returned. Inputs are limited to 4 MiB, JPG/PNG/WebP and 32 million decoded pixels; decoding is sampled and the normalized JPEG replaces the private file atomically. Malformed/oversized uploads retain the previous file/draft and report `invalid_reference`. A 30-second pipe timeout bounds abandoned writers. Imports and starts cannot race an active attempt. The imported reference appears in the same visible draft as `content://org.taku.tryon.api/reference/current`; authorized Agents may read it. This is the actual source reference, not an automatic garment crop or scene classifier.
+`referenceImport.state` is `writing`, `ready`, or `failed`; wait for `ready` and a new `revision` before reviewing the draft. This asynchronous pipe never implies a successful import merely because `content write` returned. Inputs are limited to 4 MiB, JPG/PNG/WebP and 32 million decoded pixels; decoding is sampled and the normalized JPEG replaces the private file atomically. Malformed/oversized uploads retain the previous file/draft and report `invalid_reference`. A 30-second pipe timeout bounds abandoned writers. Imports and starts cannot race an active attempt. The imported reference appears in the same visible draft as `content://org.taku.tryon.api/reference/current`; authorized Agents may read it. This is the actual source reference, not an automatic garment crop or scene classifier.
 
 For an external reference URI, the API requires an Android URI read grant for the caller and Try-On needs read access to open the image. The caller grant is checked for draft writes, starts, and retries, including saved references. Without it the API returns `reference_permission_denied`. Use the import pipe for image sources that cannot provide a URI grant. The GUI uses Android's document picker with its own persistable read grant. Unreadable, malformed, oversized or unsupported images fail before cloud authorization.
 
 In Try-On settings, use **Save fal matting key** and **Remove fal matting key** for XMax reference preparation. Its configured status is listed separately from the Lucy and XMax keys and is available to Agents as `mattingKeyConfigured`.
 
-Write a credential through the matching UTF-8 content pipe (`/credentials/lucy`, `/credentials/xmax`, or `/credentials/matting`). Use stdin so the key stays out of command arguments and responses.
+Write a credential through the matching UTF-8 content pipe (`/credentials/lucy`, `/credentials/xmax`, `/credentials/vidu`, or `/credentials/matting`). Use stdin so the key stays out of command arguments and responses.
 
 ```sh
 # Feed the real key through stdin from the caller's secure secret source.
@@ -183,12 +188,12 @@ content call --uri content://org.taku.tryon.api --method outfitStatus
 The response includes `schema=taku.tryon.screen.v2`, `ok`, `ready`, `setupRequired`
 and `userMessage`. A missing provider key sets `setupRequired=true`. After a user
 confirms, the bridge can open setup guidance without starting any model. Add the
-Outfit key in Try-On, then ask again from the photo. A busy preview or reference
+selected mode’s key in Try-On, then ask again from the photo. A busy preview or reference
 import leaves both readiness flags false. The bridge requests missing camera and
 display-over-apps permissions in the foreground.
 
 Only the installed signed Home app may call `prepareOutfit`. The Bundle contains
-the exact schema, `command=outfit_current_screen_v1`, `sourcePackage`, a 32-character
+the exact schema, the typed mode from `OutfitContract.command`, `sourcePackage`, a 32-character
 lowercase hex `requestId`, Long `invokedAtElapsedMs`, `capturedAtElapsedMs` and `confirmedAtElapsedMs`, and
 `jpeg` bytes (320 KiB maximum, at most 1920 pixels per edge). The provider rejects
 unexpected fields, invalid images, excluded sources, replay and stale timestamps.
@@ -205,8 +210,7 @@ The explicit `DirectOutfitTryOnActivity` accepts only that ticket via
 `org.taku.tryon.OUTFIT_TICKET`. The controller keeps the selected reference in
 process memory for at most the remainder of the 120-second confirmation
 window, including an explicit retry. The editor draft and imported image are
-untouched. The regular Outfit provider receives the selected crop and a fixed
-garment instruction. The first decoded result opens a floating window over the
+untouched. The selected mode’s provider receives the crop and instructions for that mode. The first decoded result opens a floating window over the
 original app (`status.presentation=preview`). Later frames preserve the user's
 window choice. Drag anywhere on the window, pinch to resize, or hold still on
 the video to compare. Use `fullscreen` to enter full screen, `minimize` for the
@@ -220,8 +224,7 @@ using SystemUI’s native `ai-working` animation. **Stop try-on** ends the attem
 **Minimize** folds the card and leaves the first result set to open in a floating
 window. The first decoded frame or the end of the attempt clears **Preparing…**.
 
-Try-On keeps its `tryon-camera` foreground notification (ID 401). Only a minimized
-live preview adds the **Live** countdown to that notification. To check both
+Try-On keeps its `tryon-camera` foreground notification (ID 401). Minimizing a live preview adds a countdown to that notification. Meeting previews show **Private** until the user applies them. To check both
 publishers, verify the active Android user’s notification permissions and run
 `cmd statusbar island canShowIsland org.agentos.agent` and
 `cmd statusbar island canShowIsland org.taku.tryon`. In `cmd statusbar island state`,
@@ -270,8 +273,7 @@ reference timestamps expire after 120 seconds; request replay is rejected. The
 random one-use ticket lasts 15 seconds and keeps only an independent in-memory JPEG
 copy, erased on cancellation/expiry or after bounded import. Only an installed,
 verified Home package/UID may mint or cancel these invocation tickets; package
-names and caller-supplied identity fields never establish trust. Authorized Agents
-can use the ordinary import/draft/start API without fabricating an Assistant gesture.
+names and caller-supplied identity fields never establish trust. Authorized Agents can stage an import or draft. Only the user starts a preview.
 
 The explicit `org.taku.tryon.realtime.DirectCosplayActivity` accepts only that ticket.
 It retains a transparent, non-touchable 1×1 foreground bridge until the existing

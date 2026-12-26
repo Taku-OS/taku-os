@@ -86,10 +86,10 @@ public final class TryOnController {
         }
     }
     static RealtimeCallConfiguration configuration(Context c,String mode) {
-        return CHARACTER.equals(mode) ? RealtimeCallConfiguration.loadCosplay(c) : RealtimeCallConfiguration.loadShopping(c);
+        return MEETING.equals(mode) ? RealtimeCallConfiguration.loadMeeting(c) : CHARACTER.equals(mode) ? RealtimeCallConfiguration.loadCosplay(c) : RealtimeCallConfiguration.loadShopping(c);
     }
     private static void validateMode(String mode) {
-        if (!OUTFIT.equals(mode) && !CHARACTER.equals(mode)) throw new IllegalArgumentException("invalid_mode");
+        if (!OUTFIT.equals(mode) && !CHARACTER.equals(mode) && !MEETING.equals(mode)) throw new IllegalArgumentException("invalid_mode");
     }
     static long referenceGeneration(Uri reference) {
         // The import URI stays the same when new bytes replace it, including reads with a query.
@@ -166,11 +166,13 @@ public final class TryOnController {
             String mode = args.getString("mode",OUTFIT); validateMode(mode);
             RealtimeCallConfiguration before = configuration(context,mode);
             String provider = args.getString("provider",before.providerId());
-            if (!"lucy".equals(provider) && !"xmax".equals(provider)) return result(false,"invalid_provider");
-            RealtimeCallConfiguration next = new RealtimeCallConfiguration("lucy".equals(provider)
-                    ? RealtimeCallConfiguration.Provider.LUCY : RealtimeCallConfiguration.Provider.XMAX,
+            if (!"lucy".equals(provider) && !"xmax".equals(provider) && !"vidu".equals(provider)) return result(false,"invalid_provider");
+            RealtimeCallConfiguration next = new RealtimeCallConfiguration(
+                    RealtimeCallConfiguration.Provider.valueOf(provider.toUpperCase(java.util.Locale.ROOT)),
                     args.getString("region",before.environment));
-            if (CHARACTER.equals(mode)) next.saveCosplay(context); else next.saveShopping(context);
+            if (CHARACTER.equals(mode)) next.saveCosplay(context);
+            else if (MEETING.equals(mode)) next.saveMeeting(context);
+            else next.saveShopping(context);
             changed();
             return status(context);
         } catch (IllegalArgumentException invalid) { return result(false,"invalid_configuration"); }
@@ -181,6 +183,10 @@ public final class TryOnController {
             if (CallTryOnService.busy()) return result(false,"busy");
             if ("lucy".equals(provider)) { FalKeyStore store = new FalKeyStore(context); if(clear)store.clear();else store.set(key); }
             else if ("xmax".equals(provider)) { XmaxKeyStore store = new XmaxKeyStore(context); if(clear)store.clear();else store.set(key); }
+            else if ("vidu".equals(provider)) {
+                org.taku.tryon.data.ViduKeyStore store = new org.taku.tryon.data.ViduKeyStore(context);
+                if (clear) store.clear(); else store.set(key);
+            }
             else if ("matting".equals(provider)) { FalKeyStore store = FalKeyStore.forMatting(context); if(clear)store.clear();else store.set(key); }
             else return result(false,"invalid_provider");
             changed();
@@ -325,12 +331,14 @@ public final class TryOnController {
                     .put("prompt",d.getString("prompt")).put("referenceExpires",d.getLong("referenceExpires")));
             json.put("referenceImport",ReferenceImport.status());
             json.put("referencePreparing",DirectCosplayActivity.referencePreparing());
+            json.put("callOutput",CallTryOnService.callState());
             json.put("schema","taku.tryon.v1"); json.put("foreground",visible);
             json.put("cameraPermission",context.checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED);
             json.put("overlayPermission",overlayAllowed(context));
             json.put("lucyKeyConfigured",new FalKeyStore(context).hasKey()); json.put("xmaxKeyConfigured",new XmaxKeyStore(context).hasKey());
+            json.put("viduKeyConfigured",new org.taku.tryon.data.ViduKeyStore(context).hasKey());
             json.put("mattingKeyConfigured",FalKeyStore.forMatting(context).hasKey());
-            for(String mode:new String[]{OUTFIT,CHARACTER}) {
+            for(String mode:new String[]{OUTFIT,CHARACTER,MEETING}) {
                 RealtimeCallConfiguration c=configuration(context,mode);
                 json.put(mode,new JSONObject().put("provider",c.providerId()).put("region",c.environment));
             }

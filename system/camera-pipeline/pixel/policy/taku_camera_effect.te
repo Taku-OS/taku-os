@@ -2,6 +2,11 @@
 # neverallow and effective-rule checks; host source tests are not a policy build.
 type taku_camera_effect, domain, coredomain;
 type taku_camera_effect_data_file, file_type, data_file_type, core_data_file_type;
+type taku_meeting_relay_dir, file_type, data_file_type, core_data_file_type;
+type taku_meeting_relay_control, file_type, data_file_type, core_data_file_type;
+type taku_meeting_relay_lease, file_type, data_file_type, core_data_file_type;
+type taku_meeting_relay_source, file_type, data_file_type, core_data_file_type;
+type taku_meeting_relay_return, file_type, data_file_type, core_data_file_type;
 
 # The init service explicitly selects this domain for app_process64. Do NOT use
 # domain_auto_trans(init, zygote_exec, ...): it would alter unrelated zygotes.
@@ -49,11 +54,49 @@ get_prop(taku_camera_effect, taku_camera_bridge_prop)
 get_prop(cameraserver, taku_camera_ai_prop)
 get_prop(cameraserver, taku_camera_bridge_prop)
 
-# This is the existing development broker domain, not an extra app privilege.
-# Shell, untrusted_app and the effect process receive no property write grant.
+# Explicit debug controllers own only the fixed camera switch. The effect
+# process and ordinary apps cannot write that property.
 userdebug_or_eng(`
     set_prop(su, taku_camera_ai_prop)
     get_prop(su, taku_camera_bridge_prop)
     allow su taku_camera_effect_data_file:dir create_dir_perms;
     allow su taku_camera_effect_data_file:file { create_file_perms map relabelfrom relabelto };
+
+    # The camera payload and this policy directory belong to the opt-in Pixel
+    # image. Init provisions independent mailboxes and never exposes the
+    # private effect configuration or broker recovery journal to the peer.
+    type_transition init system_data_file:dir taku_meeting_relay_dir "taku-meeting-camera-relay";
+    type_transition init taku_meeting_relay_dir:dir taku_meeting_relay_control "control";
+    type_transition init taku_meeting_relay_dir:dir taku_meeting_relay_lease "lease";
+    type_transition init taku_meeting_relay_dir:dir taku_meeting_relay_source "source";
+    type_transition init taku_meeting_relay_dir:dir taku_meeting_relay_return "return";
+
+    allow { taku_broker taku_camera_effect } taku_meeting_relay_dir:dir { getattr search };
+    allow taku_broker taku_meeting_relay_control:dir { getattr search write add_name remove_name };
+    allow taku_broker { taku_meeting_relay_lease taku_meeting_relay_return }:dir { getattr search write add_name remove_name };
+    allow taku_broker { taku_meeting_relay_control taku_meeting_relay_lease taku_meeting_relay_return }:file {
+        create getattr open read write setattr link rename unlink
+    };
+    allow taku_camera_effect taku_meeting_relay_lease:dir { getattr search };
+    allow taku_camera_effect taku_meeting_relay_lease:file { getattr open read };
+
+    # One producer per direction. The peer may delete an expired owned frame
+    # pair but cannot create or modify files in the other mailbox.
+    allow taku_camera_effect taku_meeting_relay_source:dir { getattr search write add_name remove_name };
+    allow taku_camera_effect taku_meeting_relay_source:file { create getattr open read write setattr rename unlink };
+    allow taku_broker taku_meeting_relay_source:dir { getattr search write remove_name };
+    allow taku_broker taku_meeting_relay_source:file { getattr open read unlink };
+    allow taku_camera_effect taku_meeting_relay_return:dir { getattr search write remove_name };
+    allow taku_camera_effect taku_meeting_relay_return:file { getattr open read unlink };
+
+    # Existing cameraserver extension transaction 5 additionally enforces the
+    # exact broker SID, UID and live Binder owner in native code. No fd use.
+    allow taku_broker cameraserver_service:service_manager find;
+    allow taku_broker cameraserver:binder { call transfer };
+    allow cameraserver taku_broker:binder transfer;
+    set_prop(taku_broker, taku_camera_ai_prop)
+    get_prop(taku_broker, taku_camera_bridge_prop)
+    # Read the current enforcement state through libselinux, with no policy
+    # reads, writes or SELinux control permissions.
+    allow taku_broker selinuxfs:file { open read };
 ')
