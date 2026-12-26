@@ -66,6 +66,12 @@ HOST_AOSP_JDK21 = SOURCE_BASE_DIR / "prebuilts/jdk/jdk21/linux-x86"
 HOST_AOSP_TEST_SECURITY = SOURCE_BASE_DIR / "build/make/target/product/security"
 WORKER_LOCK_PATH = Path("/mnt/taku-build/worker.lock")
 
+ANDROID_NDK_R27D_URL = "https://dl.google.com/android/repository/android-ndk-r27d-linux.zip"
+ANDROID_NDK_R27D_BYTES = 663956036
+ANDROID_NDK_R27D_SHA256 = "601246087a682d1944e1e16dd85bc6e49560fe8b6d61255be2829178c8ed15d9"
+ANDROID_SDK_LICENSE_HASH = "24333f8a63b6825ea9c5514f83c2829b004d1fee"
+PIXEL_CAMERA_CALIBRATION_REL = "system/camera-pipeline/pixel/integration/tokay-calibration.properties"
+
 VALID_TARGETS = ("tokay", "emu64a", "emu64x", "gsi_arm64")
 KEEP_BUILDS = 7
 DEFAULT_MIN_FREE_GIB = 30.0
@@ -2277,6 +2283,243 @@ def verify_delivered_recovery_images(recovery_images: list[dict[str, object]], s
                 f"Delivered {name} differs from the signed image whose recovery trust store was verified")
 
 
+def _ndk_has_arm64_clang(ndk_dir: Path) -> bool:
+    bin_dir = ndk_dir / "toolchains/llvm/prebuilt/linux-x86_64/bin"
+    return (bin_dir / "aarch64-linux-android30-clang").is_file() and (bin_dir / "llvm-strip").is_file()
+
+
+def _ensure_android_ndk(base_dir: Path, tool_env: dict[str, str]) -> Path:
+    """Locate or download and SHA-256 verify Android NDK r27d for libtakulut.so."""
+    for candidate in (
+        Path(tool_env["ANDROID_NDK_HOME"]) if tool_env.get("ANDROID_NDK_HOME") else None,
+        base_dir / "camera-tools/android-ndk-r27d",
+        Path("/mnt/taku-build/android-ndk-r27d"),
+    ):
+        if candidate is not None and _ndk_has_arm64_clang(candidate):
+            return candidate
+
+    tools_dir = base_dir / "camera-tools"
+    tools_dir.mkdir(parents=True, exist_ok=True)
+    archive = tools_dir / "android-ndk-r27d-linux.zip"
+    if not _matches_asset(archive, ANDROID_NDK_R27D_SHA256, ANDROID_NDK_R27D_BYTES):
+        tmp = archive.with_suffix(".zip.download")
+        tmp.unlink(missing_ok=True)
+        _run_host_cmd(
+            [
+                "curl", "--fail", "--silent", "--show-error", "--location",
+                "--retry", "3", "--max-time", "300",
+                ANDROID_NDK_R27D_URL, "--output", str(tmp),
+            ],
+            env=tool_env,
+        )
+        require(
+            _matches_asset(tmp, ANDROID_NDK_R27D_SHA256, ANDROID_NDK_R27D_BYTES),
+            "Downloaded android-ndk-r27d-linux.zip differs from pinned SHA-256/size",
+        )
+        tmp.replace(archive)
+
+    ndk_dir = tools_dir / "android-ndk-r27d"
+    if not _ndk_has_arm64_clang(ndk_dir):
+        shutil.rmtree(ndk_dir, ignore_errors=True)
+        _extract_zip_with_modes(archive, tools_dir)
+    require(_ndk_has_arm64_clang(ndk_dir), f"Android NDK missing ARM64 clang toolchain: {ndk_dir}")
+    return ndk_dir
+
+
+def _prepare_camera_sdk_dir(base_dir: Path, tool_env: dict[str, str]) -> Path:
+    """Return an Android SDK root ready for AGP 8.13.2 (SDK 36 / build-tools 36.0.0)."""
+    for env_key in ("ANDROID_SDK_ROOT", "ANDROID_HOME"):
+        raw = tool_env.get(env_key, "").strip()
+        if raw:
+            cand = Path(raw)
+            if (cand / "platforms/android-36/source.properties").is_file() and (
+                cand / "build-tools/36.0.0/source.properties"
+            ).is_file():
+                return cand
+    if (AUDIO_SDK_DIR / "platforms/android-36/source.properties").is_file() and (
+        AUDIO_SDK_DIR / "build-tools/36.0.0/source.properties"
+    ).is_file():
+        return AUDIO_SDK_DIR
+
+    sdk_dir = base_dir / "camera-tools/sdk"
+    (sdk_dir / "licenses").mkdir(parents=True, exist_ok=True)
+    license_file = sdk_dir / "licenses/android-sdk-license"
+    existing = license_file.read_text(encoding="utf-8") if license_file.is_file() else ""
+    if ANDROID_SDK_LICENSE_HASH not in existing:
+        license_file.write_text(existing + f"\n{ANDROID_SDK_LICENSE_HASH}\n", encoding="utf-8")
+    bt_36 = sdk_dir / "build-tools/36.0.0"
+    if not (bt_36 / "aapt2").is_file() and HOST_BUILD_TOOLS_ZIP.is_file():
+        bt_parent = sdk_dir / "build-tools"
+        _extract_zip_with_modes(HOST_BUILD_TOOLS_ZIP, bt_parent)
+        if (bt_parent / "android-16").is_dir() and not bt_36.exists():
+            (bt_parent / "android-16").rename(bt_36)
+    return sdk_dir
+
+
+def _ensure_tokay_tryon_inputs(
+    repo: Path,
+    base_dir: Path,
+    asset_cache: Path,
+    tool_env: dict[str, str],
+) -> bool:
+    """Download, verify, and stage locked TakuTryOn Soong archives for tokay Nightly."""
+    helper = repo / "system/tryon/app/prepare-native-deps.py"
+    lock_path = repo / "system/tryon/app/dependencies.lock.json"
+    if not helper.is_file() or not lock_path.is_file():
+        return False
+
+    lock = json.loads(lock_path.read_text(encoding="utf-8"))
+    tryon_stage = base_dir / "tryon-deps"
+    stage_downloads = tryon_stage / "downloads"
+    stage_downloads.mkdir(parents=True, exist_ok=True)
+    cache_roots = discover_cache_roots(asset_cache)
+
+    for artifact in lock.get("artifacts", []):
+        name = str(artifact["file"])
+        expected_sha = str(artifact["sha256"])
+        expected_bytes = int(artifact["bytes"])
+        target = stage_downloads / name
+        if _matches_asset(target, expected_sha, expected_bytes):
+            continue
+        for root in cache_roots:
+            for rel in (f"system/tryon/app/downloads/{name}", f"tryon-deps/downloads/{name}"):
+                cand = root / rel
+                if _matches_asset(cand, expected_sha, expected_bytes):
+                    shutil.copy2(cand, target)
+                    break
+            if _matches_asset(target, expected_sha, expected_bytes):
+                break
+
+    _run_host_cmd(
+        [sys.executable, "-B", str(helper), "--download", "--soong", "--output", str(tryon_stage)],
+        cwd=repo,
+        env=tool_env,
+    )
+    soong_mod = runpy.run_path(str(helper))
+    staged = soong_mod["soong_inputs"](repo)
+    require(bool(staged), "TakuTryOn Soong inputs empty after prepare-native-deps.py --soong")
+
+    cache_downloads = asset_cache / "system/tryon/app/downloads"
+    cache_downloads.mkdir(parents=True, exist_ok=True)
+    for rel in staged:
+        src = repo / rel
+        dst = cache_downloads / Path(rel).name
+        if not dst.is_file() or sha256_file(dst) != sha256_file(src):
+            shutil.copy2(src, dst)
+    return True
+
+
+def _ensure_tokay_camera_runtime(
+    repo: Path,
+    base_dir: Path,
+    tool_env: dict[str, str],
+) -> bool:
+    """Build or reuse the source-matched Pixel 9 camera runtime payload for tokay Nightly."""
+    runtime_py = repo / "system/camera-pipeline/pixel/integration/runtime.py"
+    cal_path = repo / PIXEL_CAMERA_CALIBRATION_REL
+    if not runtime_py.is_file() or not cal_path.is_file():
+        return False
+
+    runtime_mod = runpy.run_path(str(runtime_py))
+    repo_runtime = repo / "out/pixel-camera-runtime"
+    camera_cache = base_dir / "camera-cache"
+    cached_runtime = camera_cache / "pixel-camera-runtime"
+
+    def _valid_runtime(directory: Path) -> bool:
+        if not (directory / "runtime-manifest.json").is_file():
+            return False
+        try:
+            runtime_mod["package_files"](directory)
+            return True
+        except (SystemExit, OSError, ValueError, KeyError, json.JSONDecodeError):
+            return False
+
+    if _valid_runtime(repo_runtime):
+        return True
+    if _valid_runtime(cached_runtime):
+        shutil.rmtree(repo_runtime, ignore_errors=True)
+        shutil.copytree(cached_runtime, repo_runtime)
+        require(_valid_runtime(repo_runtime), "Cached Pixel camera runtime failed validation after copy")
+        return True
+
+    print("[nightly] Pixel 9 camera runtime missing or drifted; building from source...", flush=True)
+    deps_dir = camera_cache / "deps-mlkit"
+    build_dir = camera_cache / "service-mlkit"
+    gradle_home = base_dir / "gradle-home"
+    deps_dir.mkdir(parents=True, exist_ok=True)
+    gradle_home.mkdir(parents=True, exist_ok=True)
+
+    fetch_cmd = [
+        sys.executable, "-B", "system/camera-pipeline/ai-effect/fetch-dependencies.py",
+        "--engine", "mlkit", "--output", str(deps_dir),
+    ]
+    modules_cache = gradle_home / "caches/modules-2/files-2.1"
+    if modules_cache.is_dir():
+        fetch_cmd.extend(["--gradle-cache", str(modules_cache)])
+    _run_host_cmd(fetch_cmd, cwd=repo, env=tool_env)
+
+    camera_env = _prepare_audio_build_tools(base_dir, tool_env)
+    sdk_dir = _prepare_camera_sdk_dir(base_dir, tool_env)
+    camera_env["ANDROID_SDK_ROOT"] = str(sdk_dir)
+    camera_env["ANDROID_HOME"] = str(sdk_dir)
+    camera_env["GRADLE_USER_HOME"] = str(gradle_home)
+    if not camera_env.get("TAKU_LUT_CC") and not camera_env.get("TAKU_LUT_TOOLCHAIN"):
+        camera_env["ANDROID_NDK_HOME"] = str(_ensure_android_ndk(base_dir, camera_env))
+
+    agp_marker = gradle_home / "caches/modules-2/files-2.1/com.android.tools.build/gradle/8.13.2"
+    sdk_ready = (sdk_dir / "platforms/android-36/source.properties").is_file() and (
+        sdk_dir / "build-tools/36.0.0/source.properties"
+    ).is_file()
+    if not agp_marker.is_dir() or not sdk_ready:
+        gradle_root = camera_cache / "gradle-toolchain"
+        gradle_bin = gradle_root / "gradle-8.13/bin/gradle"
+        if not gradle_bin.is_file():
+            gradle_root.mkdir(parents=True, exist_ok=True)
+            _extract_zip_with_modes(deps_dir / "gradle-8.13-bin.zip", gradle_root)
+            gradle_bin.chmod(0o755)
+        warm_build = camera_cache / "gradle-warm-build"
+        warm_native = camera_cache / "gradle-warm-native"
+        warm_native.mkdir(parents=True, exist_ok=True)
+        _run_host_cmd(
+            [
+                str(gradle_bin), "-p", "system/camera-pipeline/ai-effect/mlkit-runtime",
+                "--no-daemon", "--console=plain",
+                "--project-cache-dir", str(gradle_home / "runtime-project-cache"),
+                f"-PtakuMlkitDeps={deps_dir}",
+                f"-PtakuMlkitBuild={warm_build}",
+                f"-PtakuLutNativeDirectory={warm_native}",
+                "assembleRelease",
+            ],
+            cwd=repo,
+            env=camera_env,
+        )
+
+    _run_host_cmd(
+        [
+            sys.executable, "-B", "system/camera-pipeline/ai-effect/build-service.py",
+            "--engine", "mlkit", "--deps", str(deps_dir), "--output", str(build_dir),
+        ],
+        cwd=repo,
+        env=camera_env,
+    )
+    shutil.rmtree(repo_runtime, ignore_errors=True)
+    _run_host_cmd(
+        [
+            sys.executable, "-B", "system/camera-pipeline/pixel/integration/runtime.py",
+            "stage", "--build", str(build_dir), "--config", str(cal_path),
+        ],
+        cwd=repo,
+        env=camera_env,
+    )
+    require(_valid_runtime(repo_runtime), "Staged Pixel 9 camera runtime failed verification")
+    tmp_cache = camera_cache / ".pixel-camera-runtime.staging"
+    shutil.rmtree(tmp_cache, ignore_errors=True)
+    shutil.copytree(repo_runtime, tmp_cache)
+    shutil.rmtree(cached_runtime, ignore_errors=True)
+    tmp_cache.replace(cached_runtime)
+    return True
+
+
 def build_tokay_target(
     *,
     repo: Path,
@@ -2304,11 +2547,14 @@ def build_tokay_target(
     if appkit_archive:
         snap_env["TAKU_APP_KIT_ARCHIVE"] = appkit_archive
 
+    tryon_enabled = _ensure_tokay_tryon_inputs(repo, base_dir, asset_cache, snap_env)
+    camera_enabled = _ensure_tokay_camera_runtime(repo, base_dir, snap_env)
+
     snap_code = (
         "import json, sys\n"
         f"sys.path.insert(0, {str(repo / 'scripts')!r})\n"
         "import pixel9_image\n"
-        "snap, key = pixel9_image.snapshot()\n"
+        f"snap, key = pixel9_image.snapshot(preinstall_tryon={tryon_enabled!r})\n"
         "print(json.dumps({'path': str(snap), 'digest': key}))\n"
     )
     if (repo / "scripts/pixel9-image.py").is_file() and not (repo / "scripts/pixel9_image.py").exists():
@@ -2316,7 +2562,7 @@ def build_tokay_target(
             "import json, runpy, sys\n"
             f"sys.path.insert(0, {str(repo / 'scripts')!r})\n"
             f"mod = runpy.run_path({str(repo / 'scripts/pixel9-image.py')!r})\n"
-            "snap, key = mod['snapshot']()\n"
+            f"snap, key = mod['snapshot'](preinstall_tryon={tryon_enabled!r})\n"
             "print(json.dumps({'path': str(snap), 'digest': key}))\n"
         )
     raw_snap = subprocess.check_output([sys.executable, "-B", "-c", snap_code], cwd=repo, env=snap_env, text=True)
@@ -2326,6 +2572,13 @@ def build_tokay_target(
     shutil.rmtree(repo / "out/pixel9-android17/snapshots", ignore_errors=True)
     snap_digest = seal_tokay_extra_inputs(repo, snapshot_dir)
     snap_manifest = json.loads((snapshot_dir / "input-manifest.json").read_text(encoding="utf-8"))
+    if tryon_enabled:
+        require(snap_manifest.get("tryonPreinstall") is True, "Tokay snapshot missing tryonPreinstall marker")
+    if camera_enabled:
+        require(
+            (snapshot_dir / "out/pixel-camera-runtime/runtime-manifest.json").is_file(),
+            "Tokay snapshot missing sealed out/pixel-camera-runtime/runtime-manifest.json",
+        )
 
     gms_path, gms_binding = resolve_google_services_mount(repo, asset_cache, snap_env)
     ime_sha = cert_der_sha256(keys_dir / "ime.x509.pem")
@@ -2364,6 +2617,10 @@ def build_tokay_target(
         "imeSignerSha256": ime_sha,
         "googleServices": gms_binding,
     }
+    if tryon_enabled:
+        run_input["tryonPreinstall"] = True
+    if camera_enabled:
+        run_input["pixelCameraRuntime"] = True
     if any(item["path"] == "system/agent-app/out/TakuAgent.apk" for item in snap_manifest["files"]):
         ui_mod = runpy.run_path(str(repo / "image/agent_ui.py"))
         run_input["agentUi"] = ui_mod["input_identity"](ui_mod["validate_inputs"](snapshot_dir))
@@ -2448,6 +2705,8 @@ def build_tokay_target(
                 "TAKU_RELEASE_HARDENED": "false",
                 "TAKU_IME_SIGNER_SHA256": ime_sha,
             }
+            if tryon_enabled:
+                build_env["TAKU_PREINSTALL_TRYON"] = "true"
             if incremental:
                 build_cmd = ["bash", "/taku/image/build.sh", "--incremental"]
                 net_mode = "none"

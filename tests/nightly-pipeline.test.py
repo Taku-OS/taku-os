@@ -2212,5 +2212,210 @@ class NightlyPipelineTests(unittest.TestCase):
                 self.assertNotEqual(tampered.returncode, 0)
                 self.assertIn("does not match source-lock.json", tampered.stderr)
 
+    def test_tokay_camera_calibration_is_canonical(self):
+        import runpy as _runpy
+        cal_path = ROOT / NP.PIXEL_CAMERA_CALIBRATION_REL
+        self.assertTrue(cal_path.is_file(), f"Missing {NP.PIXEL_CAMERA_CALIBRATION_REL}")
+        runtime_mod = _runpy.run_path(str(ROOT / "system/camera-pipeline/pixel/integration/runtime.py"))
+        raw = cal_path.read_bytes()
+        self.assertEqual(raw, runtime_mod["config_bytes"](raw))
+
+    def test_ensure_tokay_tryon_inputs_seeds_and_persists_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            base_dir = root / "base"
+            asset_cache = root / "cache"
+            app_dir = repo / "system/tryon/app"
+            app_dir.mkdir(parents=True)
+            payload = b"tryon-aar-bytes"
+            digest = hashlib.sha256(payload).hexdigest()
+            (app_dir / "dependencies.lock.json").write_text(json.dumps({
+                "artifacts": [{"file": "demo.aar", "bytes": len(payload), "sha256": digest}]
+            }), encoding="utf-8")
+            (app_dir / "prepare-native-deps.py").write_text(
+                "def soong_inputs(root):\n    return ['system/tryon/app/downloads/demo.aar']\n",
+                encoding="utf-8",
+            )
+            cached = asset_cache / "system/tryon/app/downloads/demo.aar"
+            cached.parent.mkdir(parents=True)
+            cached.write_bytes(payload)
+
+            seen_cmds: list[list[str]] = []
+
+            def fake_run(cmd, *, cwd=None, env=None):
+                seen_cmds.append(cmd)
+                stage_file = base_dir / "tryon-deps/downloads/demo.aar"
+                self.assertEqual(stage_file.read_bytes(), payload)
+                dst = repo / "system/tryon/app/downloads/demo.aar"
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(payload)
+
+            with mock.patch.object(NP, "_run_host_cmd", side_effect=fake_run):
+                self.assertTrue(NP._ensure_tokay_tryon_inputs(repo, base_dir, asset_cache, {}))
+            self.assertEqual(len(seen_cmds), 1)
+            self.assertIn("--download", seen_cmds[0])
+            self.assertIn("--soong", seen_cmds[0])
+
+    def test_ensure_tokay_camera_runtime_reuses_valid_cache_and_builds_when_stale(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            base_dir = root / "base"
+            integ = repo / "system/camera-pipeline/pixel/integration"
+            integ.mkdir(parents=True)
+            (integ / "tokay-calibration.properties").write_text(
+                "mode=lut\nintensity=0\nmodel_rotation=270\ncamera_model_rotation.0=90\ncamera_model_rotation.1=270\n",
+                encoding="utf-8",
+            )
+            (integ / "runtime.py").write_text(
+                "from pathlib import Path\n"
+                "def package_files(d):\n"
+                "    if (Path(d) / 'ok.flag').is_file():\n"
+                "        return ('runtime-manifest.json',)\n"
+                "    raise SystemExit('stale')\n",
+                encoding="utf-8",
+            )
+            cached = base_dir / "camera-cache/pixel-camera-runtime"
+            cached.mkdir(parents=True)
+            (cached / "runtime-manifest.json").write_text("{}", encoding="utf-8")
+            (cached / "ok.flag").write_text("1", encoding="utf-8")
+
+            with mock.patch.object(NP, "_run_host_cmd") as run_cmd:
+                self.assertTrue(NP._ensure_tokay_camera_runtime(repo, base_dir, {}))
+                run_cmd.assert_not_called()
+            self.assertTrue((repo / "out/pixel-camera-runtime/ok.flag").is_file())
+
+            # Stale cache must trigger fetch, offline build-service, and runtime.py stage.
+            shutil.rmtree(repo / "out/pixel-camera-runtime")
+            (cached / "ok.flag").unlink()
+            agp_dir = base_dir / "gradle-home/caches/modules-2/files-2.1/com.android.tools.build/gradle/8.13.2"
+            agp_dir.mkdir(parents=True)
+            sdk_dir = base_dir / "sdk"
+            (sdk_dir / "platforms/android-36").mkdir(parents=True)
+            (sdk_dir / "platforms/android-36/source.properties").write_text("Pkg.Revision=1\n", encoding="utf-8")
+            (sdk_dir / "build-tools/36.0.0").mkdir(parents=True)
+            (sdk_dir / "build-tools/36.0.0/source.properties").write_text("Pkg.Revision=36.0.0\n", encoding="utf-8")
+            ndk_bin = base_dir / "ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+            ndk_bin.mkdir(parents=True)
+            (ndk_bin / "aarch64-linux-android30-clang").write_text("#!/bin/sh\n", encoding="utf-8")
+            (ndk_bin / "llvm-strip").write_text("#!/bin/sh\n", encoding="utf-8")
+
+            cmds: list[list[str]] = []
+
+            def fake_build(cmd, *, cwd=None, env=None):
+                cmds.append(cmd)
+                if "runtime.py" in " ".join(cmd):
+                    out = repo / "out/pixel-camera-runtime"
+                    out.mkdir(parents=True, exist_ok=True)
+                    (out / "runtime-manifest.json").write_text("{}", encoding="utf-8")
+                    (out / "ok.flag").write_text("1", encoding="utf-8")
+
+            with mock.patch.object(NP, "_run_host_cmd", side_effect=fake_build):
+                self.assertTrue(
+                    NP._ensure_tokay_camera_runtime(
+                        repo,
+                        base_dir,
+                        {"ANDROID_SDK_ROOT": str(sdk_dir), "ANDROID_NDK_HOME": str(base_dir / "ndk")},
+                    )
+                )
+            joined = [" ".join(c) for c in cmds]
+            self.assertTrue(any("fetch-dependencies.py --engine mlkit" in c for c in joined), joined)
+            self.assertTrue(any("build-service.py --engine mlkit" in c for c in joined), joined)
+            self.assertTrue(any("runtime.py stage" in c and "tokay-calibration.properties" in c for c in joined), joined)
+            self.assertTrue((cached / "ok.flag").is_file())
+
+    def test_build_tokay_enables_tryon_preinstall_and_pixel_camera_runtime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            captured_build_env: dict[str, str] = {}
+            captured_snap_code: list[str] = []
+
+            def fake_docker(**kw):
+                if kw["container_name"].startswith("taku-nightly-tokay-2026"):
+                    captured_build_env.update(kw["env"])
+
+            orig_check_output = subprocess.check_output
+
+            def wrap_build():
+                repo = root / "repo"
+                (repo / "image").mkdir(parents=True)
+                (repo / "image/source-lock.json").write_text(json.dumps({"platform": "android17"}), encoding="utf-8")
+                (repo / "image/mixed_build.py").write_bytes((ROOT / "image/mixed_build.py").read_bytes())
+                (repo / "image/devices/tokay").mkdir(parents=True)
+                (repo / "image/devices/tokay/mixed-build").symlink_to(ROOT / "image/devices/tokay/mixed-build")
+                snap_src = root / "snap_src"
+                (snap_src / "out/pixel-camera-runtime").mkdir(parents=True)
+                (snap_src / "out/pixel-camera-runtime/runtime-manifest.json").write_text("{}", encoding="utf-8")
+                (snap_src / "input-manifest.json").write_text(
+                    json.dumps({"digest": "a" * 64, "tryonPreinstall": True, "files": []}),
+                    encoding="utf-8",
+                )
+                keys_dir = root / "keys"
+                keys_dir.mkdir()
+                (keys_dir / "ime.x509.pem").write_text("dummy", encoding="utf-8")
+                work_dir = root / "work"
+                base_dir = root / "base"
+
+                @contextmanager
+                def fake_overlay(bdir: Path, name: str):
+                    import zipfile
+                    merged = bdir / name / "merged"
+                    tf_dir = merged / "out/target/product/tokay/obj/PACKAGING/target_files_intermediates"
+                    tf_dir.mkdir(parents=True, exist_ok=True)
+                    with zipfile.ZipFile(tf_dir / "tokay-target_files.zip", "w") as zf:
+                        zf.writestr("META/misc_info.txt", "virtual_ab=true\nsuper_partition_alignment=1048576\n")
+                        zf.writestr(
+                            "META/dynamic_partitions_info.txt",
+                            "use_dynamic_partitions=true\nvirtual_ab=true\nsuper_partition_alignment=1048576\n"
+                            "dynamic_partition_list=product system system_dlkm system_ext vendor vendor_dlkm\n"
+                            "super_partition_groups=google_dynamic_partitions\n"
+                            "super_google_dynamic_partitions_group_size=8527020032\n"
+                            "super_google_dynamic_partitions_partition_list=product system system_dlkm system_ext vendor vendor_dlkm\n"
+                            "super_partition_size=8531214336\nsuper_partition_error_limit=8006926336\n",
+                        )
+                        for part in ("product", "system", "system_dlkm", "system_ext", "vendor", "vendor_dlkm", "system_other"):
+                            zf.writestr(f"IMAGES/{part}.img", b"x" * 4096)
+                    host_bin = merged / "out/host/linux-x86/bin"
+                    host_bin.mkdir(parents=True, exist_ok=True)
+                    for tool in NP.REQUIRED_OTA_HOST_TOOLS:
+                        p = host_bin / tool
+                        p.write_text("#!/bin/sh\n", encoding="utf-8")
+                        p.chmod(0o755)
+                    yield merged
+
+                def fake_co(cmd, **kw):
+                    if cmd[0] == sys.executable:
+                        captured_snap_code.append(cmd[-1])
+                        return json.dumps({"path": str(snap_src), "digest": "a" * 64})
+                    return COMMIT_A
+
+                with mock.patch.object(NP, "_ensure_tokay_tryon_inputs", return_value=True), \
+                     mock.patch.object(NP, "_ensure_tokay_camera_runtime", return_value=True), \
+                     mock.patch.object(NP.subprocess, "check_output", side_effect=fake_co), \
+                     mock.patch.object(NP, "seal_tokay_extra_inputs", return_value="a" * 64), \
+                     mock.patch.object(NP, "resolve_google_services_mount", return_value=(root / "gms", {})), \
+                     mock.patch.object(NP, "cert_der_sha256", return_value="b" * 64), \
+                     mock.patch.object(NP, "overlay_mount", side_effect=fake_overlay), \
+                     mock.patch.object(NP, "_reset_patched_aosp_repos"), \
+                     mock.patch.object(NP, "docker_run_checked", side_effect=fake_docker), \
+                     mock.patch.object(NP.subprocess, "run", return_value=subprocess.CompletedProcess([], 2, "", "fail")):
+                    with self.assertRaises(NP.NightlyError):
+                        NP.build_tokay_target(
+                            repo=repo, base_dir=base_dir, work_dir=work_dir, keys_dir=keys_dir,
+                            build_number="20261226180000", builder_image="img:1",
+                            asset_cache=root / "cache", appkit_archive="", sub_env={},
+                            status_cb=lambda *_a, **_k: None,
+                        )
+                return json.loads((work_dir / "tokay/results/run-input.json").read_text(encoding="utf-8"))
+
+            run_input = wrap_build()
+            self.assertTrue(any("preinstall_tryon=True" in code for code in captured_snap_code), captured_snap_code)
+            self.assertTrue(run_input.get("tryonPreinstall"))
+            self.assertTrue(run_input.get("pixelCameraRuntime"))
+            self.assertEqual(captured_build_env.get("TAKU_PREINSTALL_TRYON"), "true")
+            self.assertEqual(captured_build_env.get("TAKU_RELEASE_HARDENED"), "false")
+            self.assertEqual(captured_build_env.get("TAKU_BUILD_VARIANT"), "userdebug")
+
 if __name__ == "__main__":
     unittest.main()
