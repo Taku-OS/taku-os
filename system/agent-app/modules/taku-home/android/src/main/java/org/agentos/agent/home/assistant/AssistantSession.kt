@@ -1772,8 +1772,7 @@ class AssistantSession private constructor(private val context: Context, private
     val now = flow.value
     if (!now.ownsRequest(owner.requestGeneration, owner.threadId) || now.activityId != owner.activityId ||
         !canOpenText || !now.idle || now.turn?.active == true || now.overlayVisible || now.handoff != null ||
-        now.revealPending || live.snapshot?.open == true || openingConversation || editor.stagingMenu ||
-        pendingCharacterInputRequest != null) return "ASSISTANT_BUSY"
+        now.revealPending || live.snapshot?.open == true || openingConversation || editor.stagingMenu) return "ASSISTANT_BUSY"
     if (editor.edit != null || editor.writing || editor.saved?.pending != null ||
         now.draft.isNotEmpty() || now.draftAttachmentNames.isNotEmpty() || composer.savedRequest(editor.threadId) != null)
       return "DRAFT_PRESENT"
