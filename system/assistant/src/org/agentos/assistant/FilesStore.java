@@ -136,14 +136,32 @@ final class FilesStore {
                     + (id == null ? "" : " AND _id=?"));
             if (id != null) args.putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, new String[]{id.toString()});
             if (includeTrashed) args.putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE);
+            return collect(args, includeTrashed, null, Integer.MAX_VALUE);
+        }
+
+        /** Filter in MediaStore before pagination. A file can retain a much older modification time. */
+        List<FilesLogic.FileItem> additions(long from, long to, int maxRows) {
+            Bundle args = new Bundle();
+            args.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, SCOPE
+                    + " AND is_trashed=0 AND relative_path LIKE 'Download/%' AND date_added>=? AND date_added<?");
+            args.putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS,
+                    new String[]{Long.toString((from + 999) / 1000), Long.toString((to + 999) / 1000)});
+            args.putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, "date_added DESC, _id DESC");
+            return collect(args, false, new FilesLogic.Window(from, to), maxRows);
+        }
+
+        private List<FilesLogic.FileItem> collect(Bundle args, boolean includeTrashed, FilesLogic.Window added, int maxRows) {
             List<FilesLogic.FileItem> rows = new ArrayList<>();
             try (Cursor cursor = resolver.query(collection(), COLUMNS, args, null)) {
                 if (cursor == null) throw new IllegalStateException("FILES_SOURCE_UNAVAILABLE");
-                while (cursor.moveToNext()) {
+                while (rows.size() < maxRows && cursor.moveToNext()) {
+                    if (Thread.currentThread().isInterrupted()) throw new IllegalStateException("OPERATION_CANCELLED");
                     if (cursor.getInt(8) != 0 || !includeTrashed && cursor.getInt(7) != 0) continue;
                     FilesLogic.FileItem row = new FilesLogic.FileItem(cursor.getLong(0), cursor.getString(1), cursor.getString(2),
                             cursor.getString(3), cursor.getLong(4), cursor.getLong(5) * 1000L, cursor.getLong(6) * 1000L, cursor.getInt(7) != 0,
                             cursor.getString(9), cursor.isNull(10) ? -1 : cursor.getLong(10));
+                    if (added != null && (!"downloads".equals(row.collection()) || row.dateAddedMs() < added.from()
+                            || row.dateAddedMs() >= added.to())) continue;
                     if (FilesLogic.inScope(row)) rows.add(row);
                 }
             }

@@ -36,7 +36,7 @@ public final class FilesDeviceTest {
             check(sql.contains("_size>=0") && sql.contains("NOT (mime_type IS NULL AND _size=0)"), "No directories in SQL");
             String[] parameters = args.getStringArray(QUERY_ARG_SQL_SELECTION_ARGS);
             List<Object[]> found = rows.stream().filter(row -> ((int) row[7] == 0 || args.getInt(MediaStore.QUERY_ARG_MATCH_TRASHED) == MediaStore.MATCH_INCLUDE)
-                    && (parameters == null || ((long) row[0]) == Long.parseLong(parameters[0]))).toList();
+                    && (sql.contains("date_added>=?") || parameters == null || ((long) row[0]) == Long.parseLong(parameters[0]))).toList();
             int[] at = {-1};
             return (Cursor) Proxy.newProxyInstance(Cursor.class.getClassLoader(), new Class<?>[]{Cursor.class}, (proxy, method, values) -> switch (method.getName()) {
                 case "moveToNext" -> ++at[0] < found.size();
@@ -84,6 +84,9 @@ public final class FilesDeviceTest {
         resolver.add(4, "Private.txt", "Android/data/", "text/plain", 10, 0, 0);
         resolver.add(5, "Directory", "Download/", null, 0, 0, 0);
         resolver.add(6, "Secret.txt", "Download/.hidden/", "text/plain", 10, 0, 0);
+        var downloads = device.additions(122_001, 123_001, 50);
+        check(downloads.size() == 1 && downloads.get(0).fileId() == 1, "Added window ignores modification date and excludes hidden, trashed and pending rows");
+        check(device.additions(1, 123_000, 50).isEmpty() && device.additions(123_001, 500_000, 50).isEmpty(), "Half-open additions window");
         JSONObject result = FilesStore.call(device, "list", new JSONObject());
         check(result.getInt("total") == 1, "Defensive scope/pending/directory exclusion even if cursor ignores SQL");
         var item = result.getJSONArray("items").getJSONObject(0);

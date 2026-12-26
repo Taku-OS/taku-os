@@ -71,7 +71,7 @@ public final class PhotosStoreTest {
                 int param = 0;
                 if (selection.contains("bucket_display_name=?") && !row[2].equals(parameters[param++])) continue;
                 if (selection.contains(">=?")) {
-                    long date = ((Number) row[fallback ? 9 : 8]).longValue();
+                    long date = ((Number) row[selection.contains("date_added>=?") ? 9 : 8]).longValue();
                     if (date < Long.parseLong(parameters[param]) || date >= Long.parseLong(parameters[param+1])) continue;
                 }
                 rows.add(row);
@@ -170,6 +170,31 @@ public final class PhotosStoreTest {
     }
 
     public static void main(String[] args) throws Exception {
+        Resolver timeline = new Resolver();
+        Object[] imported = row(7, false, 0, 0);
+        imported[8] = 1_000L; // taken long before import
+        imported[9] = 102L;
+        timeline.images.add(imported);
+        timeline.images.add(row(8, false, 0, 0));
+        timeline.images.add(row(10, false, 1, 0));
+        timeline.videos.add(row(9, true, 0, 0));
+        JSONObject page = PhotosStore.additions(timeline, 99_001, 102_001, 2, 0);
+        check(page.getInt("total") == 3 && page.getInt("nextOffset") == 2, "Added-time pagination");
+        check(page.getJSONArray("items").getJSONObject(0).getLong("mediaId") == 7
+                && page.getJSONArray("items").getJSONObject(1).getLong("mediaId") == 9, "Merge by added time and ID");
+        check(PhotosStore.additions(timeline, 100_001, 102_000, 2, 0).getInt("total") == 0,
+                "Half-open addition window at sub-second bounds");
+        PhotosStore.Additions stream = PhotosStore.additions(timeline, 99_001, 102_001);
+        JSONObject firstStream = stream.page(2, 0);
+        check(firstStream.getInt("nextOffset") == 2 && firstStream.getJSONArray("items").getJSONObject(0).getLong("mediaId") == 7
+                && firstStream.getJSONArray("items").getJSONObject(1).getLong("mediaId") == 9, "Stateful additions first page");
+        int queriesAfterFirst = timeline.queries.size();
+        JSONObject secondStream = stream.page(2, 2);
+        check(secondStream.isNull("nextOffset") && secondStream.getJSONArray("items").length() == 1
+                && secondStream.getJSONArray("items").getJSONObject(0).getLong("mediaId") == 8
+                && timeline.queries.size() == queriesAfterFirst, "Stateful additions reuses buffered runs without re-reading");
+        check(call(timeline, "media/list", new JSONObject().put("from", 100_001).put("to", 102_001))
+                .getInt("total") == 0, "Default media search keeps capture-time semantics");
         Resolver resolver = new Resolver();
         resolver.images.add(row(1, false, 0, 0)); resolver.images.add(row(2, false, 1, 0));
         resolver.images.add(row(3, false, 0, 1)); resolver.videos.add(row(4, true, 0, 0));

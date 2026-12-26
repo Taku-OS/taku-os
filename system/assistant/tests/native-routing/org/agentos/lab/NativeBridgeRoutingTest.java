@@ -577,8 +577,9 @@ public final class NativeBridgeRoutingTest {
         int id=15600,before=PhoneNativeTools.executions.get();
         String pkg="com.google.android.youtube";
         NativeBridge.setPhonePermission(thread,"readOnly");
-        for(String tool:new String[]{"content_wellbeing","app_usage","content_assess"}) {
+        for(String tool:new String[]{"content_wellbeing","app_usage","activity_history","content_assess"}) {
             JSONObject args=switch(tool){
+                case "activity_history"->new JSONObject().put("preset","today");
                 case "app_usage"->new JSONObject().put("packageName",pkg).put("from",1).put("to",2);
                 case "content_assess"->new JSONObject().put("action","entities").put("input",new JSONObject()
                     .put("packageName","com.instagram.android").put("entities",new JSONArray()));
@@ -616,14 +617,14 @@ public final class NativeBridgeRoutingTest {
             check(!server.replies.get(id).getBoolean("success") && server.replies.get(id).getString("text").equals("ANDROID_USER_CHANGED"),
                     "a pending approval cannot cross Android users");
         } finally { PhoneAppCatalog.user=0; }
-        awaitCleanup();check(PhoneNativeTools.executions.get()==before+3,"only reads executed");
+        awaitCleanup();check(PhoneNativeTools.executions.get()==before+4,"only reads executed");
         NativeBridge.setPhonePermission(thread,"ask");
         int accepted=++id;
         NativeBridge.request(server,call(accepted,thread,turn,"taku_phone.content_wellbeing",
                 new JSONObject().put("action","set_budget").put("dailyLimitMinutes",15).put("packageName",pkg)));
         NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
         awaitReply(server,accepted);awaitCleanup();
-        check(server.replies.get(accepted).getBoolean("success")&&PhoneNativeTools.executions.get()==before+4,
+        check(server.replies.get(accepted).getBoolean("success")&&PhoneNativeTools.executions.get()==before+5,
                 "a confirmed change for the same user reaches the tool exactly once");
         NativeBridge.closed();server.replies.clear();PhoneNativeTools.executions.set(before);
     }

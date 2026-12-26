@@ -42,6 +42,10 @@ public final class PhotosLogic {
             .reversed().thenComparing(Comparator.comparingLong(Media::mediaId).reversed())
             .thenComparing(Media::mediaType);
 
+    static final Comparator<Media> ADDED_FIRST = Comparator.comparingLong(Media::dateAddedMs)
+            .reversed().thenComparing(Comparator.comparingLong(Media::mediaId).reversed())
+            .thenComparing(Media::mediaType);
+
     public static String mediaType(String value) {
         if (value == null) throw new IllegalArgumentException("INVALID_MEDIA_TYPE");
         String type = value.replaceAll("[\\s\\p{Z}]+", " ").trim().toLowerCase(Locale.ROOT);
@@ -70,11 +74,15 @@ public final class PhotosLogic {
     }
 
     public static boolean matches(Media row, Filter filter) {
+        return matches(row, filter, row.effectiveTimeMs());
+    }
+
+    static boolean matches(Media row, Filter filter, long timeMs) {
         if (!filter.mediaType().equals("all") && !row.mediaType().equals(filter.mediaType())) return false;
         if (!filter.includeTrashed() && row.isTrashed() || filter.favoriteOnly() && !row.isFavorite()) return false;
         if (filter.album() != null && !row.album().equals(filter.album())) return false;
-        if (filter.window() != null && (row.effectiveTimeMs() < filter.window().from()
-                || row.effectiveTimeMs() >= filter.window().to())) return false;
+        if (filter.window() != null && (timeMs < filter.window().from()
+                || timeMs >= filter.window().to())) return false;
         String query = filter.query();
         return query.isEmpty() || row.displayName().toLowerCase(Locale.ROOT).contains(query)
                 || row.album().toLowerCase(Locale.ROOT).contains(query)

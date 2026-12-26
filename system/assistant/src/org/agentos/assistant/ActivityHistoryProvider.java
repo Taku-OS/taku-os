@@ -30,14 +30,15 @@ public final class ActivityHistoryProvider extends ContentProvider {
         checkProfile(context);
         long revision = AppBudgetAccess.read(context).revision();
         if (revision < 0) throw new SecurityException("APP_NOT_ALLOWED");
-        JSONObject result = AppUsageSessions.query(context, input);
+        JSONObject result = "sessions".equals(method) ? AppUsageSessions.query(context, input)
+                : ActivityHistoryStore.query(input, new ActivityHistorySources(context));
         checkProfile(context);
         // Keep the policy revision inside the UID-bound ticket, never in the public result.
         return new JSONObject().put("policyRevision", revision).put("data", result);
     }
 
     static JSONObject dispatch(Context context, int uid, String method, JSONObject input) throws Exception {
-        if (!"sessions".equals(method) && !NativeProviderJobs.handles(method))
+        if (!"sessions".equals(method) && !"list".equals(method) && !NativeProviderJobs.handles(method))
             throw new IllegalArgumentException("ACTIVITY_METHOD_UNSUPPORTED");
         checkProfile(context);
         JSONObject response = JOBS.call(uid, method, input, null, true, () -> execute(context, method, input));
