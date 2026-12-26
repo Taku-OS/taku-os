@@ -1541,6 +1541,8 @@ def prepare_repo_workspace(repo: Path, base_dir: Path, upstream_commit: str,
         cwd=agent_app_dir,
         env=tool_env,
     )
+    if (agent_app_dir / "node_modules/react-native-enriched-markdown").is_dir():
+        _run_host_cmd(["npm", "rebuild", "react-native-enriched-markdown"], cwd=agent_app_dir, env=tool_env)
     _run_host_cmd(["npm", "run", "patch:markdown"], cwd=agent_app_dir, env=tool_env)
     _run_host_cmd(["npm", "run", "prepare:feed-assets"], cwd=agent_app_dir, env=tool_env)
 
