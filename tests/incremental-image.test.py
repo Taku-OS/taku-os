@@ -123,6 +123,9 @@ class Checkpoint(unittest.TestCase):
     def test_credential_layer_requires_cold_build_on_change_or_removal(self):
         self.check_settings_layer('credential-setup', 'credential')
 
+    def test_lineage_stats_requires_cold_build_on_change_or_removal(self):
+        self.check_settings_layer('lineage-stats', 'LineageParts statistics')
+
     def test_seedvault_layer_requires_cold_build_on_change_or_removal(self):
         self.check_settings_layer('seedvault-setup', 'Seedvault')
 

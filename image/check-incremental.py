@@ -83,6 +83,9 @@ def verify(old_root, new_root, source_root, results):
         manifest = f'image/{layer}/manifest.json'
         if manifest in previous and previous[manifest] != current.get(manifest):
             raise ValueError(f'Changed Settings {label} integration requires a cold build')
+    stats = 'image/lineage-stats/manifest.json'
+    if stats in previous and previous[stats] != current.get(stats):
+        raise ValueError('Changed LineageParts statistics integration requires a cold build')
     seedvault = 'image/seedvault-setup/manifest.json'
     if seedvault in previous and previous[seedvault] != current.get(seedvault):
         raise ValueError('Changed Seedvault integration requires a cold build')

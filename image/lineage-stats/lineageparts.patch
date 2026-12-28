@@ -1,0 +1,122 @@
+diff --git a/AndroidManifest.xml b/AndroidManifest.xml
+--- a/AndroidManifest.xml
++++ b/AndroidManifest.xml
+@@ -366,6 +366,7 @@
+             android:label="ReportingServiceManager">
+             <intent-filter>
+                 <action android:name="android.intent.action.BOOT_COMPLETED" />
++                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                 <action android:name="org.lineageos.lineageparts.action.TRIGGER_REPORT_METRICS" />
+             </intent-filter>
+         </receiver>
+diff --git a/res/xml/anonymous_stats.xml b/res/xml/anonymous_stats.xml
+--- a/res/xml/anonymous_stats.xml
++++ b/res/xml/anonymous_stats.xml
+@@ -14,7 +14,7 @@
+             android:key="stats_collection"
+             android:title="@string/stats_collection_title"
+             android:summary="@string/stats_collection_summary"
+-            android:defaultValue="true" />
++            android:defaultValue="false" />
+ 
+     <Preference
+         android:title="@string/preview_data_title"
+diff --git a/src/org/lineageos/lineageparts/lineagestats/ReportingService.java b/src/org/lineageos/lineageparts/lineagestats/ReportingService.java
+--- a/src/org/lineageos/lineageparts/lineagestats/ReportingService.java
++++ b/src/org/lineageos/lineageparts/lineagestats/ReportingService.java
+@@ -25,7 +25,8 @@ public class ReportingService extends IntentService {
+ 
+     @Override
+     protected void onHandleIntent(Intent intent) {
+-        JobScheduler js = getSystemService(JobScheduler.class);
++        if (!Utilities.isStatsCollectionEnabled(this)) return;
++        JobScheduler js = getSystemService(JobScheduler.class).forNamespace(TakuStats.NAMESPACE);
+ 
+         Context context = getApplicationContext();
+ 
+diff --git a/src/org/lineageos/lineageparts/lineagestats/ReportingServiceManager.java b/src/org/lineageos/lineageparts/lineagestats/ReportingServiceManager.java
+--- a/src/org/lineageos/lineageparts/lineagestats/ReportingServiceManager.java
++++ b/src/org/lineageos/lineageparts/lineagestats/ReportingServiceManager.java
+@@ -28,18 +28,18 @@ public class ReportingServiceManager extends BroadcastReceiver {
+ 
+     @Override
+     public void onReceive(Context context, Intent intent) {
+-        if (intent.getAction().equals(Intent.ACTION_BOOT_COMPLETED)) {
+-            setAlarm(context);
+-        } else if (intent.getAction().equals(ACTION_LAUNCH_SERVICE)){
++        String action = intent.getAction();
++        if (Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(action)) {
++            TakuStats.migrate(context);
++        } else if (Intent.ACTION_BOOT_COMPLETED.equals(action)) {
++            if (TakuStats.migrate(context)) setAlarm(context);
++        } else if (ACTION_LAUNCH_SERVICE.equals(action)) {
+             launchService(context, intent.getBooleanExtra(EXTRA_FORCE, false));
+         }
+     }
+ 
+     public static void setAlarm(Context context) {
+         SharedPreferences prefs = AnonymousStats.getPreferences(context);
+-        if (prefs.contains(AnonymousStats.ANONYMOUS_OPT_IN)) {
+-            migrate(context, prefs);
+-        }
+         if (!Utilities.isStatsCollectionEnabled(context)) {
+             return;
+         }
+@@ -86,11 +86,4 @@ public class ReportingServiceManager extends BroadcastReceiver {
+         intent.setClass(context, ReportingService.class);
+         context.startServiceAsUser(intent, UserHandle.SYSTEM);
+     }
+-
+-    private static void migrate(Context context, SharedPreferences prefs) {
+-        Utilities.setStatsCollectionEnabled(context,
+-                prefs.getBoolean(AnonymousStats.ANONYMOUS_OPT_IN, true));
+-        prefs.edit().remove(AnonymousStats.ANONYMOUS_OPT_IN).commit();
+-    }
+-
+ }
+diff --git a/src/org/lineageos/lineageparts/lineagestats/StatsUploadJobService.java b/src/org/lineageos/lineageparts/lineagestats/StatsUploadJobService.java
+--- a/src/org/lineageos/lineageparts/lineagestats/StatsUploadJobService.java
++++ b/src/org/lineageos/lineageparts/lineagestats/StatsUploadJobService.java
+@@ -57,7 +57,9 @@ public class StatsUploadJobService extends JobService {
+         if (DEBUG)
+             Log.d(TAG, "onStartJob() called with " + "jobParameters = [" + jobParameters + "]");
+ 
+-        if (!Utilities.isStatsCollectionEnabled(this)) {
++        // Never send payloads queued by a pre-migration image, even after a later opt-in.
++        if (!TakuStats.NAMESPACE.equals(jobParameters.getJobNamespace())
++                || !Utilities.isStatsCollectionEnabled(this)) {
+             return false;
+         }
+ 
+diff --git a/src/org/lineageos/lineageparts/lineagestats/Utilities.java b/src/org/lineageos/lineageparts/lineagestats/Utilities.java
+--- a/src/org/lineageos/lineageparts/lineagestats/Utilities.java
++++ b/src/org/lineageos/lineageparts/lineagestats/Utilities.java
+@@ -13,8 +13,6 @@ import android.provider.Settings;
+ import android.telephony.TelephonyManager;
+ import android.text.TextUtils;
+ 
+-import lineageos.providers.LineageSettings;
+-
+ import java.math.BigInteger;
+ import java.security.MessageDigest;
+ import java.util.Locale;
+@@ -85,18 +83,7 @@ public class Utilities {
+      * @return Whether or not stats collection is enabled.
+      */
+     public static boolean isStatsCollectionEnabled(Context context) {
+-        return LineageSettings.Secure.getInt(context.getContentResolver(),
+-                LineageSettings.Secure.STATS_COLLECTION, 1) != 0;
+-    }
+-
+-    /**
+-     * Enabled or disable stats collection
+-     * @param enabled Boolean that sets collection being enabled.
+-     */
+-    public static void setStatsCollectionEnabled(Context context, boolean enabled) {
+-        int enable = (enabled) ? 1 : 0;
+-        LineageSettings.Secure.putInt(context.getContentResolver(),
+-                LineageSettings.Secure.STATS_COLLECTION, enable);
++        return TakuStats.enabled(context);
+     }
+ 
+     private static boolean isCdmaPhone(TelephonyManager tm) {

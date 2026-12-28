@@ -1,0 +1,41 @@
+{
+  "schema": "taku.lineage-stats/1",
+  "repository": "packages/apps/LineageParts",
+  "revision": "08f8cc8ed8794463f63ea4afa34ea6791c08e644",
+  "patchSha256": "c446dabcba9e8bd59c84bc3bdc1fc84b6c31d242accce69ae2f6ae5427e35320",
+  "files": [
+    {
+      "path": "AndroidManifest.xml",
+      "beforeSha256": "2bc65e84c07534330810589b91504793740ce54b3ffc9409699f78106d94c0a0",
+      "afterSha256": "681ca942138a09a5c4529039754c6f277a3026e2931151a9c3a179ad71868ba6"
+    },
+    {
+      "path": "res/xml/anonymous_stats.xml",
+      "beforeSha256": "b70b55b6d7c119ffaf8de9566b8bd7544d30c8527e1fd61267a0d3520d7de691",
+      "afterSha256": "4b5469e0f77041536a0c1b8d0464d4432c5d2e9424cac4b0b0c3bc91df4a2d17"
+    },
+    {
+      "path": "src/org/lineageos/lineageparts/lineagestats/ReportingService.java",
+      "beforeSha256": "88ba5902501f0dc64f33f238dd1b950f3ff0009f6a1e7d02330a7420d35c906b",
+      "afterSha256": "c352b8e4ee6ab8830f67c2adf9d524b5a0fcf17a9b8b084bb3914249ae905223"
+    },
+    {
+      "path": "src/org/lineageos/lineageparts/lineagestats/ReportingServiceManager.java",
+      "beforeSha256": "77aed3d7d6b27048fd926c871dced78d7c40c9de2fe170cc8dc3e20fa11f3515",
+      "afterSha256": "5e3943ba7d5a71aa05cbf598fe768b2b4ebe6547894c7e1093eb255257a3ca37"
+    },
+    {
+      "path": "src/org/lineageos/lineageparts/lineagestats/StatsUploadJobService.java",
+      "beforeSha256": "22dcd8cbad75e325d9d1eef00b5f1d5be6f4ff51dc7cc6277d1cc68fe4fef1a9",
+      "afterSha256": "c2d4575edb02b527a7026daa419be09aab5b2b9cd12f3133c53055eeddce29b7"
+    },
+    {
+      "path": "src/org/lineageos/lineageparts/lineagestats/Utilities.java",
+      "beforeSha256": "0b8b8f283e379167efa5cec1232d6dbf60a7f1dff164105f8095fa694ceaa89b",
+      "afterSha256": "3d81674cea1737b33a760ff41c6e75f9e58c0d1a1e855f31bab9b927a6fa5287"
+    }
+  ],
+  "additions": {
+    "src/org/lineageos/lineageparts/lineagestats/TakuStats.java": "b38ab95d53783e16fc550110a567ab1bcd223580edd36c3e2530d9081942df9a"
+  }
+}

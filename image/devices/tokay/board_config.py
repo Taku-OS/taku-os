@@ -16,7 +16,7 @@ libziparchive then rejects the store (kDuplicateEntry) and sideload fails to loa
 keys. PRODUCT_EXTRA_RECOVERY_KEYS is an inheritable product list, so only an
 assignment in the top product node after its last inherit-product clears it
 (``:=`` drops the inherit markers) while every other inherited value stays.
-vendor/lineage is not reset between Nightly builds, so it is never edited.
+Recovery trust stays local to the Pixel product. Core edits only the statistics overlay in vendor/lineage.
 """
 from __future__ import annotations
 

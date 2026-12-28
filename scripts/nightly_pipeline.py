@@ -96,6 +96,8 @@ REQUIRED_OTA_HOST_TOOLS = (
 PATCHED_AOSP_REPOS_COMMON = (
     "packages/apps/Updater",
     "packages/apps/Settings",
+    "packages/apps/LineageParts",
+    "vendor/lineage",
     "packages/services/Telephony",
     "packages/apps/Launcher3",
     "packages/apps/Aperture",

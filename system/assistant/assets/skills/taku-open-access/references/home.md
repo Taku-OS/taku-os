@@ -110,6 +110,20 @@ own. `dumpsys activity activities | grep topResumedActivity` shows which one is 
 `logcat -s TakuEmergency TakuEmergencyInCall` shows when one kept its stock look. Agents must not
 place test emergency calls.
 
+### LineageOS statistics
+
+Setup step 08 controls only Taku's local diagnostics preference. LineageParts reads a
+separate per-user setting. For the owner, run
+`content call --uri content://lineagesettings --method GET_secure --arg stats_collection`.
+A fresh install starts at `value=0`. On the first boot after upgrading, LineageParts clears
+the old default and cancels pending Lineage uploads. The old value did not record consent.
+
+Only on explicit request, a caller with `lineageos.permission.WRITE_SECURE_SETTINGS` can use
+`content call --uri content://lineagesettings --method PUT_secure --arg stats_collection --extra value:s:0`.
+Read back with `GET_secure`. A permission denial or missing provider means the write is unverified.
+After migration, `value:s:1` opts in to reporting to `stats.lineageos.org` and survives reboot.
+Changing the setting alone does not start a job. The next boot can schedule one.
+
 ## First-run onboarding
 
 Home shows a first-run onboarding card (Figma 1155:527, 1379:1785, 1379:2012, 1379:2239–1379:2907, 1341:782) only when **all**

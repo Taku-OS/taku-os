@@ -8,6 +8,7 @@ image/branding/*.patch -whitespace
 adapters/codex-runtime/plugin-transaction/*.patch -whitespace
 adapters/codex-runtime/*.patch -whitespace
 image/launcher/*.patch -whitespace
+image/lineage-stats/*.patch -whitespace
 image/island/*.patch -whitespace
 image/recents/*.patch -whitespace
 image/lockscreen/*.patch -whitespace

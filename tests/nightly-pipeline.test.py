@@ -791,6 +791,9 @@ class NightlyPipelineTests(unittest.TestCase):
 
     def test_reset_patched_aosp_repos(self):
         self.assertIn("packages/apps/Updater", NP.PATCHED_AOSP_REPOS_COMMON)
+        for repo in ("packages/apps/LineageParts", "vendor/lineage"):
+            self.assertIn(repo, NP.PATCHED_AOSP_REPOS_COMMON)
+            self.assertIn(repo, NP.PRE_SYNC_RESET_REPOS)
         self.assertIn("frameworks/base", NP.PATCHED_AOSP_REPOS_COMMON)
         for excluded in ("frameworks/av", "build/soong", "build/blueprint", "device/google/caimito-kernels"):
             self.assertNotIn(excluded, NP.PATCHED_AOSP_REPOS_COMMON)

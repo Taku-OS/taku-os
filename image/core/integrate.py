@@ -14,6 +14,7 @@ IMAGE = Path(__file__).resolve().parents[1]
 PATCHES = (
     'apply-home-policy.py',
     'apply-trust-onboarding.py',
+    'apply-lineage-stats.py',
     'apply-launcher-patches.py',
     'apply-recents-patches.py',
     'apply-display-audio-patch.py',
