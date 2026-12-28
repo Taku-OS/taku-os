@@ -64,12 +64,45 @@ interface TakuAccountClient {
         }
     }
 
+    final class MonthlyPoolInfo {
+        final double remaining;
+        final double cap;
+        final String resetsAt;
+
+        MonthlyPoolInfo(double remaining, double cap, String resetsAt) {
+            this.remaining = remaining;
+            this.cap = cap;
+            this.resetsAt = resetsAt;
+        }
+    }
+
+    final class ExtraUsagePoolInfo {
+        final double remaining;
+        final String nextExpiryAt;
+
+        ExtraUsagePoolInfo(double remaining, String nextExpiryAt) {
+            this.remaining = remaining;
+            this.nextExpiryAt = nextExpiryAt;
+        }
+    }
+
+    final class BalancePoolsInfo {
+        final MonthlyPoolInfo monthly;
+        final ExtraUsagePoolInfo extraUsage;
+
+        BalancePoolsInfo(MonthlyPoolInfo monthly, ExtraUsagePoolInfo extraUsage) {
+            this.monthly = monthly;
+            this.extraUsage = extraUsage;
+        }
+    }
+
     final class BalanceInfo {
         final double availableCredits;
         final double activeCredits;
         final double scheduledCredits;
         final double debtAmount;
         final String nextExpiryAt;
+        final BalancePoolsInfo pools;
 
         BalanceInfo(
                 double availableCredits,
@@ -77,11 +110,22 @@ interface TakuAccountClient {
                 double scheduledCredits,
                 double debtAmount,
                 String nextExpiryAt) {
+            this(availableCredits, activeCredits, scheduledCredits, debtAmount, nextExpiryAt, null);
+        }
+
+        BalanceInfo(
+                double availableCredits,
+                double activeCredits,
+                double scheduledCredits,
+                double debtAmount,
+                String nextExpiryAt,
+                BalancePoolsInfo pools) {
             this.availableCredits = availableCredits;
             this.activeCredits = activeCredits;
             this.scheduledCredits = scheduledCredits;
             this.debtAmount = debtAmount;
             this.nextExpiryAt = nextExpiryAt;
+            this.pools = pools;
         }
     }
 
@@ -232,21 +276,86 @@ interface TakuAccountClient {
         public BalanceInfo fetchBalance(String accessToken) throws IOException {
             HttpResult resp = request("GET", workerUrl + "/payment/balance", null, accessToken, false);
             if (resp.status == 200) {
-                double available = resp.json.has("available_credits")
-                        ? resp.json.optDouble("available_credits", 0.0)
-                        : resp.json.optDouble("credits_balance", 0.0);
-                double active = resp.json.optDouble("active_credits", available);
-                double scheduled = resp.json.optDouble("scheduled_credits", 0.0);
-                double debt = resp.json.optDouble("debt_amount", 0.0);
-                String nextExpiry = resp.json.isNull("next_expiry_at")
-                        ? null
-                        : resp.json.optString("next_expiry_at", null);
-                return new BalanceInfo(available, active, scheduled, debt, nextExpiry);
+                return parseBalance(resp.json);
             }
             if (resp.status == 401) {
                 throw new UnauthorizedException("ERR_UNAUTHORIZED");
             }
             throw new TransientAuthException("ERR_TRANSIENT_OFFLINE");
+        }
+
+        static BalanceInfo parseBalance(JSONObject json) {
+            if (json == null) {
+                return new BalanceInfo(0.0, 0.0, 0.0, 0.0, null, null);
+            }
+            double available = json.has("available_credits")
+                    ? optFiniteDouble(json, "available_credits", 0.0)
+                    : optFiniteDouble(json, "credits_balance", 0.0);
+            double active = optFiniteDouble(json, "active_credits", available);
+            double scheduled = optFiniteDouble(json, "scheduled_credits", 0.0);
+            double debt = optFiniteDouble(json, "debt_amount", 0.0);
+            String nextExpiry = optNullableString(json, "next_expiry_at");
+            BalancePoolsInfo pools = parseBalancePools(json.optJSONObject("pools"));
+            return new BalanceInfo(available, active, scheduled, debt, nextExpiry, pools);
+        }
+
+        private static BalancePoolsInfo parseBalancePools(JSONObject poolsJson) {
+            if (poolsJson == null) return null;
+            MonthlyPoolInfo monthly = null;
+            JSONObject monthlyJson = poolsJson.optJSONObject("monthly");
+            if (monthlyJson != null) {
+                Double rem = optNullableFiniteDouble(monthlyJson, "remaining");
+                Double cap = optNullableFiniteDouble(monthlyJson, "cap");
+                if (rem != null || cap != null) {
+                    monthly = new MonthlyPoolInfo(
+                            rem != null ? rem : 0.0,
+                            cap != null ? cap : 0.0,
+                            optNullableString(monthlyJson, "resets_at"));
+                }
+            }
+            ExtraUsagePoolInfo extraUsage = null;
+            JSONObject extraJson = poolsJson.optJSONObject("extra_usage");
+            if (extraJson != null) {
+                Double rem = optNullableFiniteDouble(extraJson, "remaining");
+                if (rem != null) {
+                    extraUsage = new ExtraUsagePoolInfo(
+                            rem,
+                            optNullableString(extraJson, "next_expiry_at"));
+                }
+            }
+            if (monthly == null && extraUsage == null) return null;
+            return new BalancePoolsInfo(monthly, extraUsage);
+        }
+
+        private static double optFiniteDouble(JSONObject json, String key, double fallback) {
+            Double parsed = optNullableFiniteDouble(json, key);
+            return parsed != null ? parsed : fallback;
+        }
+
+        private static Double optNullableFiniteDouble(JSONObject json, String key) {
+            if (json == null || json.isNull(key)) return null;
+            Object raw = json.opt(key);
+            if (raw instanceof Number) {
+                double val = ((Number) raw).doubleValue();
+                return Double.isFinite(val) ? val : null;
+            }
+            if (raw instanceof String) {
+                String text = ((String) raw).trim();
+                if (text.isEmpty()) return null;
+                try {
+                    double val = Double.parseDouble(text);
+                    return Double.isFinite(val) ? val : null;
+                } catch (NumberFormatException ignored) {
+                    return null;
+                }
+            }
+            return null;
+        }
+
+        private static String optNullableString(JSONObject json, String key) {
+            if (json == null || json.isNull(key)) return null;
+            String value = json.optString(key, "").trim();
+            return value.isEmpty() ? null : value;
         }
 
         HttpResult relay(String origin, String method, String relative, JSONObject body, String token)

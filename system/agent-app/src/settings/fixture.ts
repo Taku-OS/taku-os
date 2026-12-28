@@ -55,7 +55,16 @@ export function createSettingsFixture(variant: string): Gateway {
     ],
     providers: [{name: 'OpenRouter', configured: true}],
     takuAccount: signedOut ? {authState: 'signed_out', providerRegistered: false}
-      : {authState: 'signed_in', email: 'alex@taku.ai', providerRegistered: true, creditsBalance: 42.5},
+      : {
+          authState: 'signed_in',
+          email: 'alex@taku.ai',
+          providerRegistered: true,
+          creditsBalance: 648.5,
+          creditsPools: {
+            monthly: {remaining: 320, cap: 500, resetsAt: '2027-01-01T00:00:00.000Z'},
+            extraUsage: {remaining: 328.5, nextExpiryAt: '2027-06-15T00:00:00.000Z'},
+          },
+        },
   };
   const runtime = (id: string, name: string, account: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
     ({id, name, transport: id === 'codex' ? 'app_server' : 'acp_stdio', endpoint: '', builtIn: true, installed: true, running: false, ready: true,

@@ -210,6 +210,7 @@ final class TakuAuthManager {
     private PendingPkce pendingPkce;
     private EmailCodeAttempt emailCode;
     private Double cachedCreditsBalance;
+    private TakuAccountClient.BalancePoolsInfo cachedCreditsPools;
     private long creditsUpdatedAtMs;
     /** Numbers balance and token requests in the order they start; a session change takes one too. */
     private long lastRequest;
@@ -797,6 +798,7 @@ final class TakuAuthManager {
         settledBalanceRequest = request;
         balanceError = null;
         cachedCreditsBalance = balance.availableCredits;
+        cachedCreditsPools = balance.pools;
         creditsUpdatedAtMs = clock.getAsLong();
         recordConnectivityLocked(request, false);
         publishStateLocked();
@@ -831,6 +833,7 @@ final class TakuAuthManager {
         backgroundBalanceRequest = 0L;
         balanceError = null;
         cachedCreditsBalance = null;
+        cachedCreditsPools = null;
         creditsUpdatedAtMs = 0L;
         recordConnectivityLocked(sessionChange, false);
     }
@@ -1113,9 +1116,31 @@ final class TakuAuthManager {
         if (cachedCreditsBalance != null) {
             out.put("creditsBalance", cachedCreditsBalance.doubleValue());
             out.put("creditsUpdatedAt", creditsUpdatedAtMs);
+            out.put("creditsPools", serializeCreditsPools(cachedCreditsPools));
         } else {
             out.put("creditsBalance", JSONObject.NULL);
             out.put("creditsUpdatedAt", 0L);
+            out.put("creditsPools", JSONObject.NULL);
+        }
+        return out;
+    }
+
+    private static Object serializeCreditsPools(TakuAccountClient.BalancePoolsInfo pools) throws Exception {
+        if (pools == null || (pools.monthly == null && pools.extraUsage == null)) {
+            return JSONObject.NULL;
+        }
+        JSONObject out = new JSONObject();
+        if (pools.monthly != null) {
+            out.put("monthly", new JSONObject()
+                    .put("remaining", pools.monthly.remaining)
+                    .put("cap", pools.monthly.cap)
+                    .put("resetsAt", pools.monthly.resetsAt == null ? JSONObject.NULL : pools.monthly.resetsAt));
+        }
+        if (pools.extraUsage != null) {
+            out.put("extraUsage", new JSONObject()
+                    .put("remaining", pools.extraUsage.remaining)
+                    .put("nextExpiryAt", pools.extraUsage.nextExpiryAt == null
+                            ? JSONObject.NULL : pools.extraUsage.nextExpiryAt));
         }
         return out;
     }

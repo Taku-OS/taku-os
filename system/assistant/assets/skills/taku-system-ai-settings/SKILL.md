@@ -175,7 +175,7 @@ Non-secret account status is mirrored in `Settings.Global` (updated by the same 
 settings get global taku_account_state
 ```
 
-`taku_account_state` contains sanitized JSON only (`authState`, `userUnlocked`, `providerId`, `providerRegistered`, `transientOffline`, `priorityHint`, `relayGeneration`, `email`, `creditsBalance`, `creditsUpdatedAt`). Access tokens, refresh tokens, passwords, Keystore keys, and local relay tokens never enter Settings, command logs, or responses.
+`taku_account_state` contains sanitized JSON only (`authState`, `userUnlocked`, `providerId`, `providerRegistered`, `transientOffline`, `priorityHint`, `relayGeneration`, `email`, `creditsBalance`, `creditsUpdatedAt`, `creditsPools`). When `/payment/balance` reports dual pools, `creditsPools` carries `{monthly:{remaining, cap, resetsAt}, extraUsage:{remaining, nextExpiryAt}}`; otherwise it is `null`. Access tokens, refresh tokens, passwords, Keystore keys, and local relay tokens never enter Settings, command logs, or responses.
 
 Settings is the only GUI for this account: the account card at the top of Settings home (the email
 and balance, or **Not signed in**) opens **Account** (`/system-ai?section=taku` or `account`), whose

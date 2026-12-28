@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {accountTextFor} from '../i18n/accounts.ts';
 import {settingsTextFor} from '../i18n/settings.ts';
 import {
-  acceptsRuntimeQuote, activeRuntime, bindingView, callReason, callSections, chatGptChoices, choicePressable, compatible, createCreditsRefresh, directCredential, goAccountParams, groupName, initials, jevChoices, latestCredits, limitWindows, magpieAccountParams, modelName, move,
-  officialPage, preferredName, readingLanguages, runtimeDownload, runtimeEntry, runtimeMagpieModels, runtimeName, runtimeSetupReminder, runtimeStatus, settingsScrollPosition, settingsStack, tokenRows, validBridgeId, validGroupId, validSceneId, whisperDictationOffer, windowLabel,
+  TAKU_API_KEYS_URL, acceptsRuntimeQuote, activeRuntime, bindingView, callReason, callSections, chatGptChoices, choicePressable, compatible, createCreditsRefresh, directCredential, formatCreditsAmount, formatShortMonthDay, goAccountParams, groupName, initials, jevChoices, latestCredits, limitWindows, magpieAccountParams, modelName, move,
+  officialPage, preferredName, readingLanguages, runtimeDownload, runtimeEntry, runtimeMagpieModels, runtimeName, runtimeSetupReminder, runtimeStatus, settingsScrollPosition, settingsStack, takuCreditsRows, tokenRows, validBridgeId, validGroupId, validSceneId, whisperDictationOffer, windowLabel,
 } from './model.ts';
 
 const t = settingsTextFor('en');
@@ -443,4 +444,53 @@ test('the fal key note and the Whisper offer name fal as the destination in both
     assert.match(text('whisperOfferBody'), /fal/);
     assert.notEqual(text('whisperOfferKeep'), text('cancel'));
   }
+});
+
+test('Taku Credits shows dual pools with reset & expiry notes and falls back cleanly without pools', () => {
+  const enAcc = accountTextFor('en');
+  const zhAcc = accountTextFor('zh');
+  assert.equal(TAKU_API_KEYS_URL, 'https://taku.ai/console/api-keys');
+  assert.equal(formatCreditsAmount(320), '320');
+  assert.equal(formatCreditsAmount(328.5), '328.50');
+  assert.equal(formatShortMonthDay('2027-01-01T00:00:00.000Z', 'en'), 'Jan 1');
+  assert.equal(formatShortMonthDay('2027-06-15T00:00:00.000Z', 'zh'), '6月15日');
+  assert.equal(formatShortMonthDay(null, 'en'), null);
+
+  const dualAccount = {
+    authState: 'signed_in',
+    providerRegistered: true,
+    creditsBalance: 648.5,
+    creditsPools: {
+      monthly: {remaining: 320, cap: 500, resetsAt: '2027-01-01T00:00:00.000Z'},
+      extraUsage: {remaining: 328.5, nextExpiryAt: '2027-06-15T00:00:00.000Z'},
+    },
+  };
+  assert.deepEqual(takuCreditsRows(dualAccount, false, 'en', enAcc), [
+    {key: 'monthly', label: 'Monthly Credits', value: '320 / 500 Credits', note: 'Resets Jan 1', noteTone: 'secondary'},
+    {key: 'extraUsage', label: 'Extra Usage', value: '328.50 Credits', note: 'Earliest expiry Jun 15', noteTone: 'secondary'},
+  ]);
+  assert.deepEqual(takuCreditsRows(dualAccount, false, 'zh', zhAcc), [
+    {key: 'monthly', label: '本月订阅额度', value: '320 / 500 Credits', note: '1月1日 重置', noteTone: 'secondary'},
+    {key: 'extraUsage', label: 'Extra Usage', value: '328.50 Credits', note: '最早 6月15日 到期', noteTone: 'secondary'},
+  ]);
+
+  // Zero extra usage hides expiry date; offline status surfaces with destructive tone.
+  const offlineDual = {
+    ...dualAccount,
+    transientOffline: true,
+    creditsPools: {
+      monthly: {remaining: 0, cap: 0, resetsAt: null},
+      extraUsage: {remaining: 0, nextExpiryAt: '2027-06-15T00:00:00.000Z'},
+    },
+  };
+  const offlineRows = takuCreditsRows(offlineDual, false, 'en', enAcc);
+  assert.equal(offlineRows[0].value, '0 Credits');
+  assert.equal(offlineRows[0].note, undefined);
+  assert.equal(offlineRows[1].note, enAcc('takuOffline'));
+  assert.equal(offlineRows[1].noteTone, 'destructive');
+
+  // Legacy response without pools falls back to single Taku Credits row.
+  assert.deepEqual(takuCreditsRows({authState: 'signed_in', providerRegistered: true, creditsBalance: 42.5}, false, 'en', enAcc), [
+    {key: 'total', label: 'Taku Credits', value: '42.50 Credits', note: undefined, noteTone: 'secondary'},
+  ]);
 });

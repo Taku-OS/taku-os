@@ -74,6 +74,7 @@ public final class TakuSignInSyncTest {
         volatile Gate nextRefresh;
         volatile IOException refreshFailure = new TransientAuthException("ERR_TRANSIENT_OFFLINE");
         volatile double aliceCredits = ALICE_CREDITS;
+        volatile BalancePoolsInfo alicePools;
 
         @Override public String authUrl() { return "https://auth.invalid"; }
 
@@ -110,7 +111,8 @@ public final class TakuSignInSyncTest {
             if (gate != null) gate.pass();
             if (crash != null) throw crash;
             if (failure != null) throw failure;
-            return new BalanceInfo(credits, credits, 0, 0, null);
+            BalancePoolsInfo pools = email.equals(ALICE) ? alicePools : null;
+            return new BalanceInfo(credits, credits, 0, 0, null, pools);
         }
 
         private static SessionResult session(String email) {
@@ -270,7 +272,61 @@ public final class TakuSignInSyncTest {
         openAccessRefreshReturnsAtOnce();
         openAccessRefreshReportsHowItEnded();
         accountSwitchesKeepOnlyTheLatestBalanceRequest();
+        dualPoolCreditsPublishedAndClearedOnSignOut();
         System.out.println("TakuSignInSyncTest: PASS");
+    }
+
+    private static void dualPoolCreditsPublishedAndClearedOnSignOut() throws Exception {
+        JSONObject payload = new JSONObject()
+                .put("available_credits", "648.500000")
+                .put("active_credits", "648.500000")
+                .put("scheduled_credits", "0.000000")
+                .put("debt_amount", "0.000000")
+                .put("next_expiry_at", "2027-06-15T00:00:00.000Z")
+                .put("pools", new JSONObject()
+                        .put("monthly", new JSONObject()
+                                .put("remaining", "320.000000")
+                                .put("cap", "500.000000")
+                                .put("resets_at", "2027-01-01T00:00:00.000Z"))
+                        .put("extra_usage", new JSONObject()
+                                .put("remaining", "328.500000")
+                                .put("next_expiry_at", "2027-06-15T00:00:00.000Z")));
+        TakuAccountClient.BalanceInfo parsed = TakuAccountClient.HttpClient.parseBalance(payload);
+        check(parsed.availableCredits == 648.5, "parses total available credits");
+        check(parsed.pools != null && parsed.pools.monthly != null && parsed.pools.extraUsage != null, "parses dual pools");
+        check(parsed.pools.monthly.remaining == 320.0 && parsed.pools.monthly.cap == 500.0
+                && "2027-01-01T00:00:00.000Z".equals(parsed.pools.monthly.resetsAt), "parses monthly pool");
+        check(parsed.pools.extraUsage.remaining == 328.5
+                && "2027-06-15T00:00:00.000Z".equals(parsed.pools.extraUsage.nextExpiryAt), "parses extra usage pool");
+
+        TakuAccountClient.BalanceInfo legacy = TakuAccountClient.HttpClient.parseBalance(
+                new JSONObject().put("available_credits", "42.500000"));
+        check(legacy.availableCredits == 42.5 && legacy.pools == null, "legacy payload without pools stays null");
+
+        try (Fixture f = new Fixture()) {
+            f.accounts.aliceCredits = 648.5;
+            f.accounts.alicePools = parsed.pools;
+            f.manager.loginWithPassword(ALICE, "pw");
+            f.awaitPublished("Alice's dual pools published", () -> f.credits() == 648.5);
+            JSONObject shown = f.shown();
+            JSONObject pools = shown.optJSONObject("creditsPools");
+            check(pools != null, "Settings projection includes creditsPools: " + shown);
+            check(pools.getJSONObject("monthly").getDouble("remaining") == 320.0
+                    && pools.getJSONObject("monthly").getDouble("cap") == 500.0
+                    && "2027-01-01T00:00:00.000Z".equals(pools.getJSONObject("monthly").getString("resetsAt")),
+                    "monthly pool projected: " + pools);
+            check(pools.getJSONObject("extraUsage").getDouble("remaining") == 328.5
+                    && "2027-06-15T00:00:00.000Z".equals(pools.getJSONObject("extraUsage").getString("nextExpiryAt")),
+                    "extraUsage pool projected: " + pools);
+
+            // Switching to Bob (no pools) or signing out must never carry Alice's pools.
+            f.manager.logout();
+            check(f.shown().isNull("creditsPools") && f.manager.status().isNull("creditsPools"),
+                    "logout clears creditsPools");
+            f.signInAsBobAndFinish();
+            check(f.shown().isNull("creditsPools") && f.manager.status().isNull("creditsPools"),
+                    "next account does not inherit previous account's creditsPools");
+        }
     }
 
     private static void everySignInReturnsBeforeSlowServices() throws Exception {

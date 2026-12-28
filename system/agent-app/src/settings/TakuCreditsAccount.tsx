@@ -1,10 +1,10 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
-import {AppState, View, type TextInput} from 'react-native';
+import {AppState, Linking, View, type TextInput} from 'react-native';
 import {ListGroup, ListRow, SkeletonRow, TextField, buttonPaint, space, useTakuTheme} from '../design-system';
 import {holdSecureScreen} from '../native/agent';
 import type {SecretFieldHandle} from '../native/SecretField';
 import {accountFailure} from './accountErrors';
-import {latestCredits, type TakuAccountSummary} from './model';
+import {TAKU_API_KEYS_URL, latestCredits, takuCreditsRows, type TakuAccountSummary} from './model';
 import {confirm, Note, SecretInput, useOverlay, useSettings} from './kit';
 import {GoogleMark, MailMark} from './SignInMarks';
 import {ErrorLine, SignInStep, StepButton, StepLink, StepLinks} from './signIn';
@@ -39,7 +39,7 @@ export function TakuCreditsAccount({onChanged, onSignedIn, onSignOut, fromConnec
   /** Receives Sign out while signed in (null otherwise); the card then leaves the row to the page. */
   onSignOut?: (action: TakuSignOutAction | null) => void;
 }) {
-  const {accountText: t, t: settingsText, call, toast, system, loadingCredits} = useSettings();
+  const {language, accountText: t, t: settingsText, call, toast, system, loadingCredits} = useSettings();
   const overlay = useOverlay();
   const [account, setAccount] = useState<TakuAccountState | null>(null);
   const [unavailable, setUnavailable] = useState(false);
@@ -207,10 +207,10 @@ export function TakuCreditsAccount({onChanged, onSignedIn, onSignOut, fromConnec
   }, [signedIn, signOutDisabled]);
   useEffect(() => () => reportSignOut.current?.(null), []);
   const credits = account && latestCredits(account, system?.takuAccount);
-  const balance = typeof credits?.creditsBalance === 'number'
-    ? t('takuBalance', {balance: credits.creditsBalance.toFixed(2)}) : t(loadingCredits ? 'takuBalanceLoading' : 'takuBalanceUnknown');
-  const availability = !credits ? undefined : credits.transientOffline ? t('takuOffline')
-    : credits.providerRegistered ? undefined : t('takuConnecting');
+  const creditRows = takuCreditsRows(credits, loadingCredits, language, t);
+  const openApiKeys = () => {
+    void Linking.openURL(TAKU_API_KEYS_URL).catch(() => toast(t('browserRequired'), 'error'));
+  };
   const errorLine = <ErrorLine text={error} />;
   const groupNote = error ? <Note tone="destructive">{error}</Note> : null;
 
@@ -223,8 +223,10 @@ export function TakuCreditsAccount({onChanged, onSignedIn, onSignOut, fromConnec
     return <View style={{gap: space.small}}>
       <ListGroup title={t('takuAccountTitle')}>
         <ListRow type="info" label={account.email || t('takuAccountTitle')} />
-        <ListRow type="info" label={t('takuTitle')} value={balance} note={availability}
-          noteTone={credits?.transientOffline ? 'destructive' : 'secondary'} />
+        {creditRows.map(row => (
+          <ListRow key={row.key} type="info" label={row.label} value={row.value} note={row.note} noteTone={row.noteTone} />
+        ))}
+        <ListRow type="external" label={t('takuManageApiKeys')} note={t('takuManageApiKeysNote')} onPress={openApiKeys} />
         {onSignOut ? null : <ListRow type="destructive" label={t('takuSignOut')} disabled={signOutDisabled} onPress={signOut} />}
       </ListGroup>
       {groupNote}
