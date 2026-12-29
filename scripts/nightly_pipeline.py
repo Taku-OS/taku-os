@@ -1528,6 +1528,25 @@ def _ensure_audio_engine_inputs(repo: Path, base_dir: Path, upstream_commit: str
     return True
 
 
+def _prepare_markdown_native(app: Path, env: dict[str, str]) -> None:
+    config = json.loads((app / "package.json").read_text(encoding="utf-8"))
+    if not config.get("enriched-markdown", {}).get("enableCodeHighlight"):
+        return
+    vendor = app / "node_modules/react-native-enriched-markdown/cpp/highlight/vendor"
+    required = ("tree-sitter/src/lib.c", "tree-sitter/include/tree_sitter/api.h", "grammars/.stamp")
+    # The package warns and exits zero on download failure. Check the same completion
+    # marker as its Android build, before launching Gradle or fetching other assets.
+    for attempt in range(3):
+        if attempt:
+            time.sleep(2 ** attempt)
+        _run_host_cmd(["npm", "rebuild", "react-native-enriched-markdown", "--foreground-scripts"],
+                      cwd=app, env=env)
+        missing = [name for name in required if not (vendor / name).is_file()]
+        if not missing:
+            return
+    raise NightlyError("TakuAgent Markdown native assets missing after 3 attempts: " + ", ".join(missing))
+
+
 def prepare_repo_workspace(repo: Path, base_dir: Path, upstream_commit: str,
                            sub_env: dict[str, str]) -> dict[str, object]:
     """Prepare npm deps, runtime assets, vector/appkit packs, and align drifted APKs."""
@@ -1549,11 +1568,14 @@ def prepare_repo_workspace(repo: Path, base_dir: Path, upstream_commit: str,
         cwd=agent_app_dir,
         env=tool_env,
     )
+    rebuild_agent = _agent_ui_needs_rebuild(repo)
+    if rebuild_agent:
+        _prepare_markdown_native(agent_app_dir, tool_env)
     _run_host_cmd(["npm", "run", "patch:markdown"], cwd=agent_app_dir, env=tool_env)
     _run_host_cmd(["npm", "run", "prepare:feed-assets"], cwd=agent_app_dir, env=tool_env)
 
     aligned = False
-    if _agent_ui_needs_rebuild(repo):
+    if rebuild_agent:
         print("[nightly] TakuAgent source drifted from runtime-assets.lock.json; rebuilding APK...")
         lock_assets = json.loads((repo / "image/runtime-assets.lock.json").read_text(encoding="utf-8"))["assets"]
         for item in lock_assets:

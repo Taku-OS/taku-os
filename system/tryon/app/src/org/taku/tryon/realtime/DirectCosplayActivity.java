@@ -27,10 +27,10 @@ import org.taku.tryon.data.FalKeyStore;
 /** Ticket only. An exported Intent alone can never authorize camera/cloud generation. */
 public final class DirectCosplayActivity extends Activity {
     private static final long MATTING_WAIT_MS = 25_000L;
-    private static final String EXPIRED = "Character request expired before startup. Ask again from TikTok.";
+    private static final String EXPIRED = "Character request expired before startup. Ask again from the current image.";
     private static final String NOT_READY = "Character preview is not ready. Check model settings and ask again.";
     private static final String IMPORT_BUSY = "Another reference is being prepared. Please wait.";
-    private static final String REFERENCE_CHANGED = "The reference image changed. Return to TikTok and ask again.";
+    private static final String REFERENCE_CHANGED = "The reference image changed. Return to the image and ask again.";
     private static final AtomicReference<MattingJob> ACTIVE_PREPARATION = new AtomicReference<>();
     private final Handler main=new Handler(Looper.getMainLooper());
     private final ExecutorService work=Executors.newSingleThreadExecutor();
@@ -42,7 +42,7 @@ public final class DirectCosplayActivity extends Activity {
     private boolean consumed,resumed,closed,started,handedOff,destroyed;
     private String ticket;
     private long deadline;
-    private final Runnable mattingTimeout = () -> fail("Preparing the outfit reference timed out. Ask again from TikTok.");
+    private final Runnable mattingTimeout = () -> fail("Preparing the outfit reference timed out. Ask again from the current image.");
     @Override public void onCreate(Bundle saved){
         super.onCreate(saved);showPreparingWindow();
         Intent intent=getIntent();
@@ -51,7 +51,7 @@ public final class DirectCosplayActivity extends Activity {
                     ||values==null||values.size()!=1||!(values.get(CosplayContract.EXTRA_TICKET) instanceof String))throw new IllegalArgumentException();
             ticket=values.getString(CosplayContract.EXTRA_TICKET);intent.removeExtra(CosplayContract.EXTRA_TICKET);
             if(!CosplayPolicy.validTicket(ticket))throw new IllegalArgumentException();
-        }catch(RuntimeException invalid){fail("This request expired. Return to TikTok and ask again.");}
+        }catch(RuntimeException invalid){fail("This request expired. Return to the image and ask again.");}
     }
     private void showPreparingWindow(){
         // Retain the foreground lifecycle lease until the same existing camera-window ACK.
@@ -99,7 +99,7 @@ public final class DirectCosplayActivity extends Activity {
         if (selected.provider == RealtimeCallConfiguration.Provider.XMAX) {
             if (!FalKeyStore.forMatting(this).hasKey()) {
                 Arrays.fill(screenshot, (byte) 0);
-                fail("Add your fal matting key in AI try-on, then ask again from TikTok.");
+                fail("Add your fal matting key in AI try-on, then ask again from the current image.");
                 return;
             }
             prepareXMax(screenshot, selected, request.sourcePackage());
@@ -161,7 +161,7 @@ public final class DirectCosplayActivity extends Activity {
                 String key = FalKeyStore.forMatting(this).get();
                 if (canPrepare(job)) matte = TikTokReferenceMatting.prepare(screenshot, key, job.expires, job.sourcePackage);
                 if (matte == null || matte.length == 0 || matte.length > ReferenceImport.MAX_INPUT_BYTES) {
-                    failure = "Could not prepare the outfit reference. Ask again from TikTok.";
+                    failure = "Could not prepare the outfit reference. Ask again from the current image.";
                 } else imported = importPrepared(job, matte, originalRevision);
             }
         } catch (Exception | OutOfMemoryError unavailable) {
@@ -201,7 +201,7 @@ public final class DirectCosplayActivity extends Activity {
         } else if (!unlocked() || !previewReady(job.configuration) || !FalKeyStore.forMatting(this).hasKey()) {
             fail(NOT_READY);
         } else if (imported == null) {
-            fail(failure == null ? "Could not prepare the outfit reference. Ask again from TikTok." : failure);
+            fail(failure == null ? "Could not prepare the outfit reference. Ask again from the current image." : failure);
         } else {
             startImported(imported, job.configuration, job);
         }
@@ -220,7 +220,7 @@ public final class DirectCosplayActivity extends Activity {
             fail(switch (imported.getString("code", "")) {
                 case "reference_changed" -> REFERENCE_CHANGED;
                 case "reference_import_busy" -> IMPORT_BUSY;
-                default -> "Could not prepare the character image. Ask again from TikTok.";
+                default -> "Could not prepare the character image. Ask again from the current image.";
             });
             return;
         }
@@ -336,7 +336,7 @@ public final class DirectCosplayActivity extends Activity {
         return power!=null&&power.isInteractive()&&keyguard!=null&&!keyguard.isKeyguardLocked();}
     private void fail(String value){
         if(closed||destroyed)return;
-        closed=true;pendingFailure=value==null||value.isBlank()?"Could not start character preview. Return to TikTok and ask again.":value;
+        closed=true;pendingFailure=value==null||value.isBlank()?"Could not start character preview. Return to the image and ask again.":value;
         endPreparation();main.removeCallbacksAndMessages(null);showFailureDialog();
     }
     private void showFailureDialog(){

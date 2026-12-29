@@ -36,17 +36,18 @@ final class ShoppingPreviewChrome {
     private final float density;
     private final GradientDrawable movingBackplate = new GradientDrawable();
     private final Drawable liveDot;
-    private final View grip;
+    private final View grip, toolbarSpace;
     final FrameLayout header;
     final LinearLayout toolbar;
     final TextView statusChip;
     final ImageButton minimize, shoppingClose, fullscreen;
     final Button compare;
     final View compactClose, resizeTarget;
-    private boolean character, full, showingResult, comparing;
+    private boolean character, full, showingResult, comparing, screenOutfit;
 
-    ShoppingPreviewChrome(Context context) {
+    ShoppingPreviewChrome(Context context, boolean screenOutfit) {
         this.context = context;
+        this.screenOutfit = screenOutfit;
         density = context.getResources().getDisplayMetrics().density;
         movingBackplate.setColor(COLORS.backgroundsCanvas);
         liveDot = TakuShapes.fill(context, COLORS.statusPositive, TakuRadius.FULL);
@@ -64,7 +65,7 @@ final class ShoppingPreviewChrome {
         minimize = new ImageButton(context);
         minimize.setContentDescription("Minimize preview. The session keeps running.");
         minimize.setTooltipText(minimize.getContentDescription());
-        styleIconButton(minimize, TakuIcon.MINUS, false, false);
+        styleIconButton(minimize, TakuIcon.MINUS, false, screenOutfit);
         header.addView(minimize, new FrameLayout.LayoutParams(dp(TakuSize.TOUCH_TARGET), -1, Gravity.LEFT));
 
         statusChip = new TextView(context);
@@ -84,8 +85,13 @@ final class ShoppingPreviewChrome {
         shoppingClose.setContentDescription("Stop and close try-on");
         shoppingClose.setTooltipText("Stop try-on");
         updateToolbar();
-        toolbar.addView(fullscreen, new LinearLayout.LayoutParams(0, -1, 1));
-        toolbar.addView(shoppingClose, new LinearLayout.LayoutParams(0, -1, 1));
+        int buttonWidth = screenOutfit ? dp(TakuSize.TOUCH_TARGET) : 0;
+        int weight = screenOutfit ? 0 : 1;
+        toolbar.addView(fullscreen, new LinearLayout.LayoutParams(buttonWidth, -1, weight));
+        toolbarSpace = new View(context);
+        toolbarSpace.setVisibility(View.GONE);
+        if (screenOutfit) toolbar.addView(toolbarSpace, new LinearLayout.LayoutParams(0, -1, 1));
+        toolbar.addView(shoppingClose, new LinearLayout.LayoutParams(buttonWidth, -1, weight));
 
         // Keep a full hit target around the island's existing left node without covering its dots.
         compactClose = new Button(context);
@@ -105,6 +111,7 @@ final class ShoppingPreviewChrome {
         compare.setPadding(dp(20), 0, dp(20), 0);
         compare.setText("Hold to compare");
         compare.setContentDescription("Compare with the original camera view");
+        if (screenOutfit) styleOutfitControls();
 
         resizeTarget = new ResizeGrip(context);
         resizeTarget.setContentDescription("Drag the window corner to resize, or pinch with two fingers");
@@ -143,12 +150,13 @@ final class ShoppingPreviewChrome {
     private void styleIconButton(ImageButton button, TakuIcon icon, boolean stop, boolean small) {
         float diameter = small ? TakuSize.FLOATING_CONTROL_SMALL : TakuSize.FLOATING_CONTROL_MEDIUM;
         int inset = Math.round((TakuSize.TOUCH_TARGET - diameter) / 2);
-        float size = small ? TakuSize.FLOATING_CONTROL_ICON_SMALL : TakuSize.ICON_BUTTON_ICON_COMFORTABLE;
+        float size = small ? TakuSize.FLOATING_CONTROL_ICON_SMALL
+                : screenOutfit ? TakuSize.FLOATING_CONTROL_ICON_MEDIUM : TakuSize.ICON_BUTTON_ICON_COMFORTABLE;
         button.setBackground(ripple(stop ? COLORS.actionsDestructiveBackground : COLORS.fillsControlBackground, inset));
         TakuIcons.apply(button, icon, stop ? COLORS.labelsOnDestructive : COLORS.iconsPrimary, size);
         // Native vectors have a 24dp intrinsic size. Constrain the glyph, not the 48dp hit area.
-        int padding = small ? Math.round((dp(TakuSize.TOUCH_TARGET) - dp(size)) / 2f) : 0;
-        button.setScaleType(small ? ImageView.ScaleType.FIT_CENTER : ImageView.ScaleType.CENTER);
+        int padding = small || screenOutfit ? Math.round((dp(TakuSize.TOUCH_TARGET) - dp(size)) / 2f) : 0;
+        button.setScaleType(small || screenOutfit ? ImageView.ScaleType.FIT_CENTER : ImageView.ScaleType.CENTER);
         button.setPadding(padding, padding, padding, padding);
     }
 
@@ -160,6 +168,7 @@ final class ShoppingPreviewChrome {
 
     void characterPreview() {
         character = true;
+        screenOutfit = false;
         for (View exit : new View[]{shoppingClose, compactClose}) {
             exit.setContentDescription("Stop and close cosplay");
             exit.setTooltipText("Stop cosplay");
@@ -176,11 +185,58 @@ final class ShoppingPreviewChrome {
         fullscreen.setTooltipText(label);
     }
 
+    private void styleOutfitControls() {
+        TakuTheme.text(statusChip, full ? TakuText.LABEL_14 : TakuText.LABEL_12, COLORS.dynamicIslandForeground);
+        statusChip.setPadding(dp(8), 0, dp(8), 0);
+        statusChip.setMinWidth(full ? dp(98) : 0);
+        statusChip.setBackground(TakuShapes.fill(context, full ? COLORS.fillsControlBackground
+                : COLORS.backgroundsTranslucentPrimary, TakuRadius.FULL));
+        TakuTheme.text(compare, full ? TakuText.LABEL_16 : TakuText.BODY_14_COMPACT, COLORS.labelsSecondary);
+        compare.setGravity(Gravity.CENTER);
+        compare.setBackground(full ? ripple(COLORS.fillsControlBackground, 0) : null);
+        int padding = dp(full ? 18 : 4);
+        compare.setPadding(padding, 0, padding, 0);
+        compare.setCompoundDrawablePadding(dp(7));
+        compareIcon();
+    }
+
+    private void compareIcon() {
+        Drawable eye = TakuIcons.drawable(context, comparing ? TakuIcon.EYE_OFF : TakuIcon.EYE_ON,
+                COLORS.iconsSecondary, TakuSize.FLOATING_CONTROL_ICON_SMALL);
+        compare.setCompoundDrawablesRelative(eye, null, null, null);
+    }
+
+    /** The same three actions are right aligned when floating. In full screen the
+     * two remaining controls sit on either side of the centered timer. */
+    private void layoutOutfit(ShoppingIslandGeometry.Layout layout) {
+        int width = layout.window().width(), top = layout.headerContentTop();
+        int hit = dp(TakuSize.TOUCH_TARGET), edge = dp(12);
+        grip.setVisibility(View.GONE);
+        header.setVisibility(full ? View.GONE : View.VISIBLE);
+        minimize.setVisibility(full ? View.GONE : View.VISIBLE);
+        place(header, hit, hit, width - hit * 3, top);
+        toolbarSpace.setVisibility(full ? View.VISIBLE : View.GONE);
+        place(toolbar, full ? width - 2 * edge : 2 * hit, hit, full ? edge : width - 2 * hit, top);
+        int chipHeight = dp(full ? 32 : 24);
+        if (full) {
+            statusChip.setMaxWidth(Math.max(1, width - 2 * (edge + hit)));
+            place(statusChip, -2, chipHeight, 0, top + (hit - chipHeight) / 2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        } else {
+            statusChip.setMaxWidth(Math.max(1, width - 2 * edge));
+            place(statusChip, -2, chipHeight, edge, layout.video().bottom() - edge - chipHeight);
+        }
+        compare.setMaxWidth(Math.max(1, width - dp(8)));
+        place(compare, -2, dp(ShoppingPreviewLayout.COMPARE_DP), 0, layout.footerTop(), Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        compare.setVisibility(showingResult ? View.VISIBLE : View.GONE);
+    }
+
     void layout(ShoppingIslandGeometry.Layout layout, boolean expanded) {
         if (expanded != full) {
             full = expanded;
             updateToolbar();
+            if (screenOutfit) styleOutfitControls();
         }
+        if (screenOutfit) { layoutOutfit(layout); return; }
         var controls = ShoppingPreviewLayout.shoppingControls(layout, density);
         var video = layout.video();
         int edge = dp(TakuSpace.REGULAR), target = controls.height();
@@ -212,13 +268,14 @@ final class ShoppingPreviewChrome {
         if (result != showingResult || comparing != original) {
             showingResult = result;
             statusChip.setCompoundDrawablesRelative(result && !original ? liveDot : null, null, null, null);
-            compare.setVisibility(full && result ? View.VISIBLE : View.GONE);
+            compare.setVisibility((full || screenOutfit) && result ? View.VISIBLE : View.GONE);
         }
         String label = !cameraReady ? "Opening camera" : !result ? "Connecting"
-                : (original ? "Original" : "Live") + " · " + seconds + "s";
+                : (original ? "Original" : "Live") + " · " + (screenOutfit ? ShoppingPreviewLayout.countdown(seconds) : seconds + "s");
         if (!TextUtils.equals(statusChip.getText(), label)) statusChip.setText(label);
         if (comparing != original) {
             comparing = original;
+            if (screenOutfit) compareIcon();
             compare.setText(original ? "Release to return" : "Hold to compare");
             compare.setContentDescription(original ? "Return to preview" : "Compare with the original camera view");
             compare.setPressed(original);

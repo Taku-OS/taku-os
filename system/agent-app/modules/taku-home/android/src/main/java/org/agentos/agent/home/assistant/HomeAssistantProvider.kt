@@ -59,7 +59,7 @@ class HomeAssistantProvider : ContentProvider() {
       val writesDraft = method == "assistant/draft" || method == "assistant/release"
       // live-text waits for Taku Audio to accept the text, so the caller never sees a false success.
       val awaitsLive = method == "assistant/live-text" || method == "assistant/live-open"
-      val characterRequest = method == "assistant/character-request"
+      val tryOnRequest = method == "assistant/try-on"
       val result = if (method == LiveWake.METHOD) {
         // Checked on the Binder thread; the call starts on the main thread, which owns the session.
         // A queue timeout means it never started, so the engine may drop its capture.
@@ -73,20 +73,22 @@ class HomeAssistantProvider : ContentProvider() {
           throw AssistantException("TIMEOUT", "home did not respond")
         }
         JSONObject().put("sessionId", started.sessionId).put("lockScreenMode", started.lockScreenMode)
-      } else if (writesDraft || awaitsLive || characterRequest || (method == "assistant/get" && !onUiThread)) {
+      } else if (writesDraft || awaitsLive || tryOnRequest || (method == "assistant/get" && !onUiThread)) {
         if (onUiThread) throw AssistantException("BUSY", "This command must be called off the UI thread")
         runBlocking {
           withContext(Dispatchers.Main.immediate) {
             val session = AssistantSession.get(ctx)
-            if (characterRequest) {
-              val label = p.characterRequestLabel(extras)
-              when (val outcome = session.requestCharacterTryOn(label)) {
+            if (tryOnRequest) {
+              val request = p.optJSONObject("request")?.let(TryOnTool::parse)
+              if (!showContent || extras?.isEmpty == false || p.length() != 3 || request == null)
+                throw AssistantException("INVALID_ARGUMENT", "Expected a broker-scoped try-on request")
+              when (val outcome = session.requestTryOn(p.requiredString("threadId"), p.requiredString("turnId"), request)) {
                 is CharacterTryOn.RequestResult.Confirming -> JSONObject()
                   .put("requestId", outcome.requestId)
                   .put("phase", "confirming")
                   .put("sourcePackage", outcome.sourcePackage)
                   .put("label", outcome.label ?: JSONObject.NULL)
-                  .put("message", "Confirmation card is shown on screen. Wait for the user to tap Try on.")
+                  .put("message", "Wait for the user to review the selection and tap Try on.")
                 is CharacterTryOn.RequestResult.Unavailable -> throw AssistantException(outcome.code, outcome.message)
               }
             } else {
@@ -190,10 +192,22 @@ class HomeAssistantProvider : ContentProvider() {
           "assistant/voice-finish" -> if (session.voice.state.value.target == VoiceTarget.Dictation) session.stopDictation() else session.finishVoice()
           "assistant/voice-cancel" -> session.cancelVoice()
           "assistant/voice-to-text" -> session.voiceToText()
-          "assistant/character-confirm" -> throw AssistantException(
-            "USER_CONFIRMATION_REQUIRED", "Tap Try on on the character confirmation card",
+          "assistant/outfit-select" -> {
+            if (p.length() != 5 || extras?.isEmpty == false)
+              throw AssistantException("INVALID_ARGUMENT", "Expected requestId, left, top, right and bottom")
+            fun pixel(key: String) = p.opt(key) as? Int ?: throw AssistantException("INVALID_ARGUMENT", "Expected integer pixels")
+            session.selectOutfit(p.requiredString("requestId"), android.graphics.Rect(
+              pixel("left"), pixel("top"), pixel("right"), pixel("bottom")))
+          }
+          "assistant/outfit-confirm", "assistant/character-confirm" -> throw AssistantException(
+            "USER_CONFIRMATION_REQUIRED", "Tap Try on on the confirmation card",
           )
-          "assistant/character-cancel" -> session.cancelCharacter(p.characterRequestId(extras))
+          "assistant/outfit-cancel", "assistant/character-cancel" -> {
+            val requestId = p.characterRequestId(extras)
+            if (session.state.value.characterTryOn?.outfit != (method == "assistant/outfit-cancel"))
+              throw AssistantException("STALE_REQUEST", "There is no matching preview")
+            session.cancelCharacter(requestId)
+          }
           else -> throw AssistantException("UNKNOWN_METHOD", "unknown method $method")
         }
         session.toJson()
@@ -218,19 +232,6 @@ class HomeAssistantProvider : ContentProvider() {
   private fun JSONObject.optionalString(key: String): String? = if (has(key)) requiredString(key) else null
 
   private fun JSONObject.threadId(): String = requiredString("threadId")
-
-  private fun JSONObject.characterRequestLabel(extras: Bundle?): String? {
-    if (extras?.isEmpty == false || length() > 1) {
-      throw AssistantException("INVALID_ARGUMENT", "character-request accepts only an optional label field")
-    }
-    if (length() == 0) return null
-    val raw = opt("label")
-    if (raw == JSONObject.NULL) return null
-    if (raw !is String || raw.length > 60) {
-      throw AssistantException("INVALID_ARGUMENT", "label must be a string of at most 60 characters")
-    }
-    return CharacterTryOnPolicy.sanitizeLabel(raw)
-  }
 
   private fun JSONObject.characterRequestId(extras: Bundle?): String {
     val id = opt("requestId") as? String

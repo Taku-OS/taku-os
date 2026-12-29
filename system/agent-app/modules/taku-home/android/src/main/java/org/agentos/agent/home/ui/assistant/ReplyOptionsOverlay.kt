@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import org.agentos.agent.home.assistant.*
@@ -54,20 +55,34 @@ internal fun TopIslandFrame(identity: Any?, busy: Boolean?, fullHeight: Boolean 
     val available = (maxHeight - bottom - 24.dp).coerceAtLeast(96.dp)
     val cap = if (fullHeight) available
       else minOf(available, maxHeight * .72f)
-    Column(Modifier.align(Alignment.TopCenter).padding(top = 8.dp, start = 8.dp, end = 8.dp)
-      .fillMaxWidth().heightIn(max = cap).clip(RoundedCornerShape(40.dp))
-      .background(TakuTheme.colors.islandSurface.compositeOver(TakuTheme.colors.canvas))
-      .padding(start = TakuSpacing.lg, end = TakuSpacing.lg, top = TakuSpacing.lg)) {
-      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) { CandidateEyes() }
-        Box(Modifier.size(32.dp).clip(CircleShape).clickable(enabled = busy != true, role = Role.Button) { onOpenConversation() }
-          .semantics { contentDescription = "Open conversation" }, contentAlignment = Alignment.Center) {
-          TakuIcon(TakuIcons.Expand, 20.dp, tint = TakuTheme.colors.islandInk)
-        }
+    TopIslandPanel(Modifier.align(Alignment.TopCenter), cap, trailing = {
+      Box(Modifier.size(32.dp).clip(CircleShape).clickable(enabled = busy != true, role = Role.Button) { onOpenConversation() }
+        .semantics { contentDescription = "Open conversation" }, contentAlignment = Alignment.Center) {
+        TakuIcon(TakuIcons.Expand, 20.dp, tint = TakuTheme.colors.islandInk)
       }
-      Spacer(Modifier.height(TakuSpacing.xs))
-      content()
+    }, content = content)
+  }
+}
+
+/** The expanded Agent island. The current task supplies its own header action and body. */
+@Composable
+internal fun TopIslandPanel(
+  modifier: Modifier,
+  cap: Dp,
+  trailing: @Composable () -> Unit,
+  content: @Composable ColumnScope.() -> Unit,
+) {
+  val c = TakuTheme.colors
+  Column(modifier.padding(top = TakuSpacing.sm, start = TakuSpacing.sm, end = TakuSpacing.sm)
+    .fillMaxWidth().heightIn(max = cap).clip(RoundedCornerShape(40.dp))
+    .background(c.islandSurface.compositeOver(c.canvas))
+    .padding(start = TakuSpacing.lg, end = TakuSpacing.lg, top = TakuSpacing.lg)) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+      Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) { CandidateEyes() }
+      trailing()
     }
+    Spacer(Modifier.height(TakuSpacing.xs))
+    content()
   }
 }
 

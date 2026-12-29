@@ -4,25 +4,91 @@ package org.taku.tryon.realtime;
 /** View-only geometry for the video reference. Never changes a camera stream. */
 final class ShoppingPreviewLayout {
     static final int TOOLBAR_DP = 48;
+    static final int COMPARE_DP = 44;
     private ShoppingPreviewLayout() {}
 
     /** The floating frame survives fullscreen/compact; those modes must never overwrite it. */
     static final class FloatingFrame {
+        private final boolean screenOutfit;
         int width, x, y;
         boolean moved;
+        FloatingFrame() { this(false); }
+        FloatingFrame(boolean screenOutfit) { this.screenOutfit = screenOutfit; }
         void move(int nextX, int nextY) { x = nextX; y = nextY; moved = true; }
         void resize(int nextWidth) { width = Math.max(1, nextWidth); }
         ShoppingIslandGeometry.Layout layout(ShoppingIslandGeometry.Display d, float density, ShoppingIslandGeometry.Mode mode) {
             return layout(d, density, mode, false);
         }
         ShoppingIslandGeometry.Layout layout(ShoppingIslandGeometry.Display d, float density, ShoppingIslandGeometry.Mode mode, boolean character) {
-            ShoppingIslandGeometry.Layout result = applicationOverlayLayout(d, density, mode, width, moved, x, y, character);
+            ShoppingIslandGeometry.Layout result = screenOutfit && !character && mode != ShoppingIslandGeometry.Mode.COMPACT
+                    ? screenOutfitLayout(d, density, mode, width, moved, x, y)
+                    : applicationOverlayLayout(d, density, mode, width, moved, x, y, character);
             if (mode == ShoppingIslandGeometry.Mode.PREVIEW) {
                 x = result.window().x(); y = result.window().y();
                 if (width > 0) width = result.window().width();
             }
             return result;
         }
+    }
+
+    /** Current-screen outfits have a portrait viewport between two independent control rows. */
+    private static ShoppingIslandGeometry.Layout screenOutfitLayout(ShoppingIslandGeometry.Display d, float density,
+            ShoppingIslandGeometry.Mode mode, int requestedWidth, boolean moved, int previousX, int previousY) {
+        int sw = Math.max(1, d.width()), sh = Math.max(1, d.height());
+        int left = clamp(d.insetLeft(), 0, sw - 1), right = clamp(sw - Math.max(0, d.insetRight()), left + 1, sw);
+        int bottom = clamp(sh - Math.max(0, d.insetBottom()), 1, sh);
+        int safeTop = clamp(Math.max(d.insetTop(), ShoppingIslandGeometry.trustedHole(d, density) ? d.cutoutBottom() : 0),
+                0, bottom - 1);
+        int toolbar = dp(TOOLBAR_DP, density), footer = dp(COMPARE_DP, density);
+        int defaultTop = Math.max(dp(72, density), safeTop + dp(8, density));
+        if (mode == ShoppingIslandGeometry.Mode.FULLSCREEN) {
+            boolean shortDisplay = bottom - safeTop < dp(480, density);
+            int controlsTop = clamp(shortDisplay ? safeTop + dp(8, density) : defaultTop,
+                    safeTop, bottom - toolbar - footer - 1);
+            int videoTop = controlsTop + toolbar;
+            int footerBottom = shortDisplay ? bottom - dp(8, density) : sh - dp(74, density);
+            int footerTop = clamp(footerBottom - footer, videoTop + 1, bottom - footer);
+            int width = right - left;
+            int height = Math.max(1, Math.min(footerTop - videoTop, Math.round(width * 4f / 3f)));
+            int y = clamp((sh - height) / 2, videoTop, footerTop - height);
+            // The backplate continues under gesture navigation. Only the controls need safe insets.
+            return new ShoppingIslandGeometry.Layout(new ShoppingIslandGeometry.Box(left, 0, width, sh),
+                    new ShoppingIslandGeometry.Box(0, y, width, height), videoTop, controlsTop, footerTop,
+                    bottom, -1, -1, 0, 0, 0);
+        }
+        int margin = Math.min(dp(8, density), (right - left - 1) / 2);
+        int availableWidth = right - left - margin * 2;
+        int availableHeight = bottom - safeTop;
+        int maxVideo = Math.max(1, availableHeight - toolbar - footer);
+        // Keep the three 48dp buttons usable on short landscape displays. FIT_CENTER
+        // letterboxes the image when even the minimum card can't fit its full 3:4 ratio.
+        int maxWidth = Math.min(availableWidth, Math.max(dp(164, density), Math.round(maxVideo * .75f)));
+        int width = clamp(requestedWidth > 0 ? requestedWidth : dp(224, density),
+                Math.min(dp(164, density), maxWidth), maxWidth);
+        int videoHeight = Math.min(maxVideo, Math.round(width * 4f / 3f));
+        int height = Math.min(availableHeight, toolbar + videoHeight + footer);
+        int x = clamp(moved ? previousX : right - dp(16, density) - width, left + margin, right - margin - width);
+        int y = clamp(moved ? previousY : defaultTop, safeTop, bottom - height);
+        return new ShoppingIslandGeometry.Layout(new ShoppingIslandGeometry.Box(x, y, width, height),
+                new ShoppingIslandGeometry.Box(0, toolbar, width, videoHeight), toolbar, 0,
+                toolbar + videoHeight, height, -1, -1, 0, 0, 0);
+    }
+
+    static String countdown(long seconds) {
+        long remaining = Math.max(0, seconds);
+        return remaining / 60 + ":" + (remaining % 60 < 10 ? "0" : "") + remaining % 60;
+    }
+
+    enum OutfitLayer { VIDEO, FALLBACK, HIDDEN }
+
+    /** Only display an app-owned pill while compact and without a system island.
+     * Opening keyframes must never resurrect it after the notification is removed. */
+    static OutfitLayer outfitLayer(boolean ready, boolean collapsed, boolean systemCompact,
+                                   float bodyAlpha, float pillAlpha) {
+        if (!ready) return OutfitLayer.HIDDEN;
+        if (bodyAlpha > 0) return OutfitLayer.VIDEO;
+        if (collapsed && !systemCompact && pillAlpha > 0) return OutfitLayer.FALLBACK;
+        return OutfitLayer.HIDDEN;
     }
 
     /** Only the immediately visible character window reacts; outfit retains its result-driven reveal. */

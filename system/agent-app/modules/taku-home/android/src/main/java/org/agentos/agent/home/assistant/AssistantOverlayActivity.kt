@@ -3,6 +3,8 @@ package org.agentos.agent.home.assistant
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -68,6 +70,15 @@ class AssistantOverlayActivity : AppCompatActivity() {
         // Release closes the recorder, not the result surface. An explicit dismissal or
         // collapse hands focus back to the underlying app while work may continue.
         if (!ui.overlayVisible) finish()
+      }
+      // The expanded panel owns the status row (including Reset). Give it back as soon
+      // as the user confirms so SystemUI can render progress over the original app.
+      if (character?.outfit == true && !character.outfitPending) {
+        DisposableEffect(window) {
+          val bars = WindowCompat.getInsetsController(window, window.decorView)
+          bars.hide(WindowInsetsCompat.Type.statusBars())
+          onDispose { bars.show(WindowInsetsCompat.Type.statusBars()) }
+        }
       }
       if (character != null) {
         if (character.useSystemIsland) {
@@ -199,10 +210,15 @@ class AssistantOverlayActivity : AppCompatActivity() {
   }
   override fun onStop() {
     renderedCandidateIdentity?.let { session.releaseCandidateOverlay(overlayOwner, it) }
-    if (presenting && intent.getStringExtra("mode") == "voice")
-      session.onVoiceSurfaceStopped(intent.getStringExtra("gestureId").orEmpty(), isChangingConfigurations)
+    if (presenting && !isChangingConfigurations) {
+      // Release only the input owned by this Activity. The session keeps a submitted
+      // invocation alive after the IME, background tap or task switch hides this window.
+      when (intent.getStringExtra("mode")) {
+        "text" -> characterTextInvocation?.let(session::onCharacterTextStopped)
+        "voice" -> session.onVoiceSurfaceStopped(intent.getStringExtra("gestureId").orEmpty(), false)
+      }
+    }
     if (hosting) { hosting = false; session.overlayHostEnded() }
-    if (!isChangingConfigurations) characterTextInvocation?.let(session::onCharacterTextStopped)
     super.onStop()
   }
 }

@@ -75,6 +75,7 @@ final class TryOnResultWindow {
     }
     static void dismissCurrent(){
         if(Looper.myLooper()!=Looper.getMainLooper()){MAIN.post(TryOnResultWindow::dismissCurrent);return;}
+        ScreenOutfitFeedback.dismissCurrent();
         if(shown!=null)shown.dismiss();
     }
     private void dismiss(){

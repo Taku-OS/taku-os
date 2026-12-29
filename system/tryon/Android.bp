@@ -118,6 +118,9 @@ taku_tryon_android_app {
     platform_apis: true,
     certificate: "platform",
     system_ext_specific: true,
+    // Keep WebRTC/Agora/AOSL AAR JNI libraries embedded uncompressed & page-aligned,
+    // matching android:extractNativeLibs="false" in app/AndroidManifest.xml.
+    use_embedded_native_libs: true,
     java_version: "17",
     optimize: { enabled: false },
     soong_config_variables: {

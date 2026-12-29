@@ -12,6 +12,10 @@ final class ReferenceRead implements AutoCloseable {
     private InputStream stream;
     private boolean closed;
     RealtimeImage read(Context context,Uri uri)throws IOException{
+        if (ScreenOutfitReference.isScreen(uri)) {
+            signal.throwIfCanceled();
+            return ScreenOutfitReference.read(uri);
+        }
         return RealtimeImage.read(open(context,uri));
     }
     byte[] readBytes(Context context,Uri uri,int maxBytes)throws IOException{

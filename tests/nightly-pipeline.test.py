@@ -695,6 +695,35 @@ class NightlyPipelineTests(unittest.TestCase):
         self.assertNotRegex(src.split("def _ensure_file_digest", 1)[1].split("def python310_subprocess_env", 1)[1],
                             r"hashlib\.file_digest\(")
 
+    def test_markdown_rebuild_checks_native_assets_even_on_zero_exit(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(NP.time, "sleep"), \
+                mock.patch.object(NP, "_run_host_cmd") as run:
+            app = Path(tmp)
+            package = app / "package.json"
+            package.write_text("{}")
+            NP._prepare_markdown_native(app, {})
+            run.assert_not_called()
+            package.write_text('{"enriched-markdown":{"enableCodeHighlight":true}}')
+            vendor = app / "node_modules/react-native-enriched-markdown/cpp/highlight/vendor"
+            for rel in ("tree-sitter/src/lib.c", "tree-sitter/include/tree_sitter/api.h"):
+                (vendor / rel).parent.mkdir(parents=True)
+                (vendor / rel).touch()
+            with self.assertRaisesRegex(NP.NightlyError, r"grammars/\.stamp"):
+                NP._prepare_markdown_native(app, {})
+            self.assertEqual(run.call_count, 3)
+            run.reset_mock()
+
+            def complete_on_retry(cmd, *, cwd, env):
+                self.assertEqual(cmd[:3], ["npm", "rebuild", "react-native-enriched-markdown"])
+                self.assertEqual(cwd, app)
+                if run.call_count == 2:
+                    (vendor / "grammars").mkdir()
+                    (vendor / "grammars/.stamp").touch()
+
+            run.side_effect = complete_on_retry
+            NP._prepare_markdown_native(app, {})
+            self.assertEqual(run.call_count, 2)
+
     def test_run_host_cmd_tees_output_and_includes_tail_on_error(self):
         buf = io.StringIO()
         orig_stdout = sys.stdout

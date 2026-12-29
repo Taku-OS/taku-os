@@ -20,12 +20,16 @@ class TimeFormatReceiver : BroadcastReceiver() {
         if (intent.action != ACTION) return
         val stored = Settings.System.getString(context.contentResolver, Settings.System.TIME_12_24)
         context.sendBroadcast(Intent(Intent.ACTION_TIME_CHANGED)
-            .addFlags(Intent.FLAG_RECEIVER_INCLUDE_BACKGROUND)
-            .putExtra(Intent.EXTRA_TIME_PREF_24_HOUR_FORMAT, preference(stored)))
+            .addFlags(FLAG_RECEIVER_INCLUDE_BACKGROUND)
+            .putExtra(EXTRA_TIME_PREF_24_HOUR_FORMAT, preference(stored)))
     }
 
     companion object {
         const val ACTION = "org.agentos.assistant.action.ANNOUNCE_TIME_FORMAT"
+        // Hidden Intent constants in frameworks/base. The standalone Assistant build uses android.jar.
+        private const val FLAG_RECEIVER_INCLUDE_BACKGROUND = 0x01000000
+        private const val EXTRA_TIME_PREF_24_HOUR_FORMAT = "android.intent.extra.TIME_PREF_24_HOUR_FORMAT"
+
         // Intent.EXTRA_TIME_PREF_VALUE_USE_12_HOUR, _24_HOUR and _LOCALE_DEFAULT (hidden constants).
         internal fun preference(stored: String?): Int = when (stored) {
             "12" -> 0

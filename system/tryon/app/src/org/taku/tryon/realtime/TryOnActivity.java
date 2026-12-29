@@ -2,6 +2,7 @@
 package org.taku.tryon.realtime;
 
 import android.Manifest;
+import org.taku.cosplay.api.CosplayContract;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
@@ -26,7 +27,6 @@ import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.List;
 import org.agentos.design.*;
-import org.taku.cosplay.api.CosplayContract;
 import org.taku.tryon.data.FalKeyStore;
 import org.taku.tryon.ui.Ui;
 
@@ -37,6 +37,7 @@ import static org.taku.tryon.realtime.TryOnController.OUTFIT;
 
 /** The visible start boundary. Editing, authorizing and selecting a model never start a session. */
 public class TryOnActivity extends Activity {
+    static final String OUTFIT_SETTINGS = "org.taku.tryon.action.OUTFIT_SETTINGS";
     private static final int PICK = 31, CAMERA = 32, NOTIFICATIONS = 33;
     private static final String BILLING = "Uses your front camera. Cloud charges may apply.";
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -52,7 +53,7 @@ public class TryOnActivity extends Activity {
     private TakuButton change, primary;
     private TakuStatusIndicator indicator;
     private TakuListGroup models, voice;
-    private TakuListRow provider, region, key, matting, voiceEnabled, voicePreview, camera, overlay, notifications;
+    private TakuListRow provider, region, key, matting, camera, overlay, notifications;
     private String mode = OUTFIT, reference = "";
     private long expires, referenceGeneration, revision = -1;
     private boolean expired, syncing, showRegion, pendingAction;
@@ -228,15 +229,10 @@ public class TryOnActivity extends Activity {
                 dialogs.key("matting", FalKeyStore.forMatting(this).hasKey()));
         models = ui.group(page, "Model & keys", provider, key, matting);
 
-        voiceEnabled = ui.item("Voice requests", TOGGLE,
-                () -> saveVoiceSetting("enabled", voiceEnabled.getChecked()));
-        voicePreview = ui.item("Camera preview", TOGGLE,
-                () -> saveVoiceSetting("voiceOnly", !voicePreview.getChecked()));
-        voicePreview.setNote("Use the camera only after you tap Try on.");
         TakuListRow language = ui.item("Assistant voice language", EXTERNAL, () ->
                 launch(new Intent().setComponent(new ComponentName(CosplayContract.SPEECH_SETTINGS_PACKAGE,
                         CosplayContract.SPEECH_SETTINGS_ACTIVITY)), "Install Taku Audio to change the Assistant language."));
-        voice = ui.group(page, "TikTok character requests", voiceEnabled, voicePreview, language);
+        voice = ui.group(page, "Assistant", language);
 
         camera = ui.item("Camera access", NAV, () -> permission(Manifest.permission.CAMERA, CAMERA));
         overlay = ui.item("Display over other apps", NAV, this::openOverlay);
@@ -262,15 +258,6 @@ public class TryOnActivity extends Activity {
         scroll.smoothScrollTo(0, Math.max(0, target.getTop() - ui.dp(12)));
     }
 
-    private void saveVoiceSetting(String name, boolean value) {
-        Bundle change = new Bundle();
-        change.putString("schema", CosplayContract.SCHEMA);
-        change.putBoolean(name, value);
-        Bundle result = LegacyCosplayGateway.call(this, CosplayContract.CONFIGURE, null, change, null);
-        if (!result.getBoolean("ok")) toast(result.getString("userMessage", "Couldn’t save voice settings."));
-        render();
-    }
-
     private void renderSettings(boolean cameraAllowed, boolean overlayAllowed, boolean hasKey) {
         boolean xmax = "xmax".equals(config.providerId());
         if (xmax != showRegion) {
@@ -286,13 +273,6 @@ public class TryOnActivity extends Activity {
         key.setValue(hasKey ? "Saved" : "Add key");
         matting.setValue(FalKeyStore.forMatting(this).hasKey() ? "Saved" : "Add key");
         for (TakuListRow row : List.of(provider, region, key, matting)) row.setEnabled(!busy);
-        Bundle state = LegacyCosplayGateway.call(this, CosplayContract.MODEL_STATUS, null, null, null);
-        boolean enabled = state.getBoolean("enabled");
-        voiceEnabled.setChecked(enabled);
-        voiceEnabled.setNote(enabled ? state.getString("userMessage") : "Ask about a character in a TikTok video.");
-        voicePreview.setChecked(!state.getBoolean("voiceOnly", true));
-        voiceEnabled.setEnabled(!busy);
-        voicePreview.setEnabled(enabled && !busy);
         camera.setValue(cameraAllowed ? "Allowed" : "Allow");
         overlay.setValue(overlayAllowed ? "Allowed" : "Allow");
         notifications.setValue(granted(Manifest.permission.POST_NOTIFICATIONS) ? "Allowed" : "Allow");
@@ -538,7 +518,22 @@ public class TryOnActivity extends Activity {
     private void handleAction(Intent intent) {
         pendingAction = false;
         if (intent == null) return;
-        if (this instanceof TryOnRetryActivity && "retry".equals(intent.getAction())) {
+        String reviewMode = intent.getStringExtra("reviewMode");
+        if (OUTFIT.equals(reviewMode) || CHARACTER.equals(reviewMode)) {
+            Bundle change = new Bundle();
+            change.putString("mode", reviewMode);
+            result(TryOnController.draft(this, change));
+            return;
+        }
+        if (OUTFIT_SETTINGS.equals(intent.getAction())) {
+            scroll.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                jump(models);
+                // The saved editor draft might be a character. Never rewrite it to open Outfit settings.
+                RealtimeCallConfiguration outfit = TryOnController.configuration(this, OUTFIT);
+                if (!busy && !outfit.hasKey(this)) dialogs.key(outfit.providerId(), false);
+            });
+        } else if (this instanceof TryOnRetryActivity && "retry".equals(intent.getAction())) {
             result(TryOnController.retry(this));
         } else if (this instanceof TryOnRetryActivity && "expand".equals(intent.getAction())
                 && CallTryOnService.busy()) {
