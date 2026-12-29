@@ -94,6 +94,20 @@ public final class UiConfirmationVouchers {
                 throw new IllegalArgumentException("CAMERA_CONFIRMATION_REQUIRED");
             return SensitiveActionConfirmation.cameraRecordVideoDecision(lens, ((Number) duration).intValue(), withAudio, saveTo);
         }
+        if (matchesTool(tool, "quick_actions")) {
+            if (action.equals("screen_record_start")) {
+                if (!(args.opt("title") instanceof String title)) throw new IllegalArgumentException("QUICK_ACTIONS_CONFIRMATION_REQUIRED");
+                Object duration = args.opt("maxDurationSeconds");
+                if (!(duration instanceof Integer || duration instanceof Long) || ((Number)duration).longValue() < 1 || ((Number)duration).longValue() > 180)
+                    throw new IllegalArgumentException("QUICK_ACTIONS_CONFIRMATION_REQUIRED");
+                return SensitiveActionConfirmation.screenRecordStartDecision(title, ((Number)duration).intValue());
+            }
+            if (action.equals("wallpaper_set")) {
+                Object mediaId = args.opt("mediaId");
+                if (!(mediaId instanceof Integer || mediaId instanceof Long)) throw new IllegalArgumentException("QUICK_ACTIONS_CONFIRMATION_REQUIRED");
+                return SensitiveActionConfirmation.wallpaperSetDecision(((Number)mediaId).longValue(), args.optString("target"), args.optString("imageSha256"));
+            }
+        }
         if (matchesTool(tool, "recorder") && "start".equals(action)) {
             if (!(args.opt("title") instanceof String title)) throw new IllegalArgumentException("RECORDER_CONFIRMATION_REQUIRED");
             Object duration = args.opt("maxDurationSeconds");

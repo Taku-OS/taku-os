@@ -11,6 +11,7 @@
     <string name="chat_tool_screenshot">查看屏幕</string>
     <string name="chat_tool_swipe">滑动屏幕</string>
     <string name="chat_tool_touch">触摸屏幕</string>
+    <string name="chat_tool_quick_actions">系统快捷操作</string>
     <string name="chat_tool_apps">管理应用</string>
     <string name="chat_tool_request_apps">申请后台专屏</string>
     <string name="chat_tool_release_apps">释放后台专屏</string>

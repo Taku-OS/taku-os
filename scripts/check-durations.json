@@ -24,6 +24,7 @@
  "bash system/assistant/test-p3-capabilities-host.sh": 3.8,
  "bash system/assistant/test-photos-host.sh": 19.9,
  "bash system/assistant/test-proactive-events-host.sh": 40.9,
+ "bash system/assistant/test-quick-actions-host.sh": 4.8,
  "bash system/assistant/test-recorder-host.sh": 16.6,
  "bash system/assistant/test-sms-host.sh": 11.0,
  "bash system/assistant/test-song-audio-host.sh": 3.9,

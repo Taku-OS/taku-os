@@ -278,6 +278,7 @@ final class PhoneNativeTools {
   tools.put(WeatherBridge.definition());
   tools.put(RecorderBridge.definition());
   tools.put(CameraBridge.definition());
+  tools.put(QuickActionsBridge.definition());
   tools.put(LocationBridge.definition());
   tools.put(TravelPlanBridge.definition());
   tools.put(PhoneSurf.definition());
@@ -527,6 +528,17 @@ final class PhoneNativeTools {
     return text(CameraBridge.control(args,actionConfirmation).toString());
    };
   }
+  if(toolName(call).equals("quick_actions")) {
+   String snapshot=call.optJSONObject("arguments")==null?"{}":call.optJSONObject("arguments").toString();
+   return () -> {
+    if(!NativeBridge.phoneTurnActive(call))throw new IOException("TURN_NOT_ACTIVE");
+    JSONObject args=new JSONObject(snapshot);
+    String mode=NativeBridge.phonePermission(call.optString("threadId"));
+    if(!QuickActionsBridge.observation(args)&&("readOnly".equals(mode)||!approved&&("ask".equals(mode)||QuickActionsBridge.requiresApproval(args))))
+     throw new IOException("QUICK_ACTIONS_CONFIRMATION_REQUIRED");
+    return text(QuickActionsBridge.control(args,actionConfirmation).toString());
+   };
+  }
   if(toolName(call).equals("notifications")) {
    String snapshot=call.optJSONObject("arguments")==null?"{}":call.optJSONObject("arguments").toString();
    return () -> {
@@ -710,6 +722,12 @@ final class PhoneNativeTools {
    if(!CameraBridge.observation(args)&&("readOnly".equals(cameraMode)||"ask".equals(cameraMode)||CameraBridge.requiresApproval(args)))
     throw new IOException("CAMERA_CONFIRMATION_REQUIRED");
    return text(CameraBridge.control(args).toString());
+  }
+  if(name.equals("quick_actions")){
+   String quick_actionsMode=NativeBridge.phonePermission(p.optString("threadId"));
+   if(!QuickActionsBridge.observation(args)&&("readOnly".equals(quick_actionsMode)||"ask".equals(quick_actionsMode)||QuickActionsBridge.requiresApproval(args)))
+    throw new IOException("QUICK_ACTIONS_CONFIRMATION_REQUIRED");
+   return text(QuickActionsBridge.control(args).toString());
   }
   if(name.equals("notifications")){
    if(!NotificationsBridge.observation(args))throw new IOException("NOTIFICATIONS_CONFIRMATION_REQUIRED");

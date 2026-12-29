@@ -1,5 +1,6 @@
 package org.agentos.agent.home.design
 
+import android.app.WallpaperManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -34,9 +35,19 @@ class Backdrop(val sharp: ImageBitmap, val blurred: ImageBitmap, val screen: Int
   }
 
   companion object {
-    /** Loads the bundled Taku wallpaper, centre-cropped to the screen (Figma FILL). */
+    /** Returns the active static system wallpaper ID, or 0 when unavailable. */
+    fun systemWallpaperId(context: Context): Int = runCatching {
+      val manager = WallpaperManager.getInstance(context)
+      if (manager.wallpaperInfo != null) 0 else manager.getWallpaperId(WallpaperManager.FLAG_SYSTEM)
+    }.getOrDefault(0)
+
+    /**
+     * Loads the user's static Android system wallpaper when readable, falling back to the
+     * bundled Taku wallpaper, centre-cropped to the screen (Figma FILL).
+     */
     fun load(context: Context, screen: IntSize, blurSigmaPx: Float): Backdrop {
-      val source = context.assets.open("feed/home/wallpaper.jpg").use { BitmapFactory.decodeStream(it) }
+      val source = loadSystemWallpaper(context, screen)
+        ?: context.assets.open("feed/home/wallpaper.jpg").use { BitmapFactory.decodeStream(it) }
       val target = screen.width.toFloat() / screen.height
       val (cw, ch) = if (source.width.toFloat() / source.height > target) (source.height * target).roundToInt() to source.height
       else source.width to (source.width / target).roundToInt()
@@ -48,6 +59,26 @@ class Backdrop(val sharp: ImageBitmap, val blurred: ImageBitmap, val screen: Int
       val blurred = boxBlur3(small, (blurSigmaPx / scale).coerceAtLeast(0.5f))
       return Backdrop(sharp.asImageBitmap(), blurred.asImageBitmap(), screen)
     }
+
+    private fun loadSystemWallpaper(context: Context, screen: IntSize): Bitmap? = runCatching {
+      val manager = WallpaperManager.getInstance(context)
+      if (manager.wallpaperInfo != null || manager.getWallpaperId(WallpaperManager.FLAG_SYSTEM) <= 0) return null
+      val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+      // A bounds-only decode always returns null. Check the descriptor and dimensions instead.
+      val descriptor = manager.getWallpaperFile(WallpaperManager.FLAG_SYSTEM) ?: return null
+      descriptor.use { pfd ->
+        BitmapFactory.decodeFileDescriptor(pfd.fileDescriptor, null, bounds)
+      }
+      if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+      var sample = 1
+      val maxW = screen.width.coerceAtLeast(1) * 2
+      val maxH = screen.height.coerceAtLeast(1) * 2
+      while (bounds.outWidth / (sample * 2) >= maxW && bounds.outHeight / (sample * 2) >= maxH) sample *= 2
+      val decode = BitmapFactory.Options().apply { inSampleSize = sample; inPreferredConfig = Bitmap.Config.ARGB_8888 }
+      manager.getWallpaperFile(WallpaperManager.FLAG_SYSTEM)?.use { pfd ->
+        BitmapFactory.decodeFileDescriptor(pfd.fileDescriptor, null, decode)
+      }
+    }.getOrNull()
 
     /** Three box passes approximate a Gaussian of [sigma]. */
     private fun boxBlur3(src: Bitmap, sigma: Float): Bitmap {

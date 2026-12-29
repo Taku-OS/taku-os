@@ -27,7 +27,7 @@ final class OffDevicePolicy {
             "crop_card_image", "card_layout_guide", "screen_status", "inspect_uber_upcoming", "observe_background",
             "memory_search", "memory_get", "library_search", "notebook_recall", "notebook_read_video", "video_provider_status",
             "notebook_lists", "notebook_query", "apps", "matter", "events", "audio", "identify_song", "calendar", "calls", "contacts", "sms", "notifications", "photos", "clock", "files", "device_settings", "calculator", "updater", "backup", "location",
-            "travel_plan", "surf", "run_shortcut", "payment_split", "recorder", "camera", "media", "media_playback", "slack", "mail",
+            "travel_plan", "surf", "run_shortcut", "payment_split", "recorder", "camera", "quick_actions", "media", "media_playback", "slack", "mail",
             "app_usage", "content_assess", "content_wellbeing", "weather", "feed");
     /**
      * Tools that can send their arguments to a server, including searches via Taku Workers or a

@@ -11,6 +11,7 @@
     <string name="chat_tool_screenshot">View the screen</string>
     <string name="chat_tool_swipe">Swipe the screen</string>
     <string name="chat_tool_touch">Touch the screen</string>
+    <string name="chat_tool_quick_actions">System quick actions</string>
     <string name="chat_tool_apps">Manage apps</string>
     <string name="chat_tool_request_apps">Request a background screen</string>
     <string name="chat_tool_release_apps">Release the background screen</string>

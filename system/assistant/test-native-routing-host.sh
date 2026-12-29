@@ -69,6 +69,9 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/WeatherBridge.java \
  system/assistant/broker/org/agentos/lab/RecorderBridge.java \
  system/assistant/broker/org/agentos/lab/CameraBridge.java \
+ system/assistant/broker/org/agentos/lab/QuickActionsBridge.java \
+ system/assistant/broker/org/agentos/lab/QuickActionsCapture.java \
+ system/assistant/src/org/agentos/assistant/QuickActionsLogic.java \
  system/assistant/broker/org/agentos/lab/AppsBridge.java \
  system/assistant/broker/org/agentos/lab/SmsConfirmation.java \
  system/assistant/broker/org/agentos/lab/SensitiveActionConfirmation.java \
@@ -182,6 +185,9 @@ compile_jvm "$task_out/task-ownership" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/WeatherBridge.java \
  system/assistant/broker/org/agentos/lab/RecorderBridge.java \
  system/assistant/broker/org/agentos/lab/CameraBridge.java \
+ system/assistant/broker/org/agentos/lab/QuickActionsBridge.java \
+ system/assistant/broker/org/agentos/lab/QuickActionsCapture.java \
+ system/assistant/src/org/agentos/assistant/QuickActionsLogic.java \
  system/assistant/broker/org/agentos/lab/AppsBridge.java \
  system/assistant/broker/org/agentos/lab/SmsConfirmation.java \
  system/assistant/broker/org/agentos/lab/SensitiveActionConfirmation.java \

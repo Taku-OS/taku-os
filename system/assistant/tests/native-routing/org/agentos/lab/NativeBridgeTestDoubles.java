@@ -79,6 +79,14 @@ final class PhoneNativeTools {
                 return text(AppsBridge.control(new JSONObject(frozen), actionConfirmation).toString());
             };
         }
+        if (NativeBridge.matchesTool(call.optString("tool"), "quick_actions")) {
+            String frozen = call.getJSONObject("arguments").toString();
+            return () -> {
+                if (!NativeBridge.phoneTurnActive(call)) throw new IOException("TURN_NOT_ACTIVE");
+                executions.incrementAndGet();
+                return text(QuickActionsBridge.control(new JSONObject(frozen), actionConfirmation).toString());
+            };
+        }
         if (NativeBridge.matchesTool(call.optString("tool"), "camera")) {
             String frozen = call.getJSONObject("arguments").toString();
             return () -> {
@@ -273,6 +281,9 @@ final class MemoryBridge {
     static int callsPlaced;
     static int mmsSent;
     static int cameraWrites;
+    static int quickActionsWrites;
+    static JSONObject lastQuickActionsRequest;
+    static String lastQuickActionsMethod;
     static JSONObject lastMediaRequest;
     static String lastMediaMethod;
     static int mediaWrites;
@@ -295,6 +306,22 @@ final class MemoryBridge {
                     .put("available", false).put("stale", true).put("fetchedAt", 0).put("source", "Open-Meteo")).toString();
             lastWeatherRequest = new JSONObject(args[9]); lastWeatherMethod = args[7]; weatherWrites++;
             return new JSONObject().put("ok", true).put("result", new JSONObject().put("command", args[7])).toString();
+        }
+        if (args.length == 10 && args[5].equals("content://org.agentos.assistant.quick-actions")) {
+            if (NativeBridge.lockHeld()) throw new AssertionError("Quick actions IPC must run outside stateLock");
+            JSONObject input = new JSONObject(args[9]);
+            if (args[7].equals("resolve_action")) return new JSONObject().put("ok",true).put("result",new JSONObject()
+                    .put("mediaId",input.getLong("mediaId")).put("target",input.getString("target")).put("imageSha256","a".repeat(64))
+                    .put("displayName","Exact image.png").put("width",128).put("height",256)).toString();
+            if (args[7].equals("screen_record_status")) return new JSONObject().put("ok",true).put("result",new JSONObject().put("recording",true)
+                    .put("activeSession",new JSONObject().put("sessionId","session-1").put("title","Exact screen")
+                            .put("startedAtMs",100).put("elapsedMs",200).put("maxDurationSeconds",30))).toString();
+            lastQuickActionsRequest=input; lastQuickActionsMethod=args[7];
+            if (java.util.Set.of("screen_record_start","wallpaper_set").contains(args[7])
+                    && !"real-ui-voucher".equals(input.optJSONObject("confirmation")==null ? "" : input.getJSONObject("confirmation").optString("voucher")))
+                return new JSONObject().put("ok",false).put("code","QUICK_ACTIONS_CONFIRMATION_REQUIRED").toString();
+            if (!java.util.Set.of("clipboard_get","wallpaper_get").contains(args[7])) quickActionsWrites++;
+            return new JSONObject().put("ok",true).put("result",new JSONObject().put("command",args[7])).toString();
         }
         if (args.length == 10 && args[5].equals("content://org.agentos.assistant.apps")) {
             JSONObject input = new JSONObject(args[9]);

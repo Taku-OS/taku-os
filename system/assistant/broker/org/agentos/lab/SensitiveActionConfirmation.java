@@ -11,6 +11,19 @@ public final class SensitiveActionConfirmation {
     private static final Set<String> FLASH_MODES = Set.of("auto", "on", "off");
     private static final Set<String> SAVE_DESTINATIONS = Set.of("camera", "taku");
 
+    public static String screenRecordStartDecision(String title, int maxDurationSeconds) {
+        if (title == null || title.isBlank() || title.length() > 100 || title.indexOf('\0') >= 0 || maxDurationSeconds < 1 || maxDurationSeconds > 180)
+            throw new IllegalArgumentException("QUICK_ACTIONS_CONFIRMATION_REQUIRED");
+        return "quick_actions:screen_record_start:" + sha256(title + "\0" + maxDurationSeconds);
+    }
+
+    public static String wallpaperSetDecision(long mediaId, String target, String imageSha256) {
+        if (mediaId <= 0 || target == null || !Set.of("home", "lock", "both").contains(target)
+                || imageSha256 == null || !imageSha256.matches("[a-f0-9]{64}"))
+            throw new IllegalArgumentException("QUICK_ACTIONS_CONFIRMATION_REQUIRED");
+        return "quick_actions:wallpaper_set:" + sha256(mediaId + "\0" + target + "\0" + imageSha256);
+    }
+
     public static String recorderStartDecision(String title, int maxDurationSeconds) {
         if (title == null || title.length() > 100 || maxDurationSeconds < 1 || maxDurationSeconds > 3600) {
             throw new IllegalArgumentException("RECORDER_CONFIRMATION_REQUIRED");

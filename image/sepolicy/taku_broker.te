@@ -4,7 +4,8 @@ domain_trans(init, taku_runtime_exec, taku_broker)
 net_domain(taku_broker)
 binder_use(taku_broker)
 userfaultfd_use(taku_broker)
-binder_call(taku_broker, { system_server surfaceflinger servicemanager platform_app_all taku_system_app priv_app })
+binder_call(taku_broker, { system_server surfaceflinger servicemanager platform_app_all taku_system_app priv_app mediaserver mediaswcodec mediacodec })
+binder_call({ mediaserver mediaswcodec mediacodec }, taku_broker)
 allow taku_broker {
     activity_service
     activity_task_service
@@ -14,6 +15,7 @@ allow taku_broker {
     settings_service
     content_service
     display_service
+    gpu_service
     input_service
     surfaceflinger_service
     window_service
@@ -35,6 +37,9 @@ allow taku_broker {
     statusbar_service
     device_config_service
     media_session_service
+    mediaextractor_service
+    mediametrics_service
+    mediaserver_service
     shortcut_service
     autofill_service
     trust_service
@@ -50,6 +55,12 @@ allow taku_broker {
     cpuinfo_service
     diskstats_service
 }:service_manager find;
+
+# Silent screen recording (/system/bin/screenrecord) encodes frames through Codec2 / MediaServer.
+hal_client_domain(taku_broker, hal_codec2)
+hal_client_domain(taku_broker, hal_graphics_allocator)
+allow taku_broker dmabuf_system_heap_device:chr_file r_file_perms;
+get_prop(taku_broker, { codec2_config_prop media_variant_prop graphics_config_prop })
 
 allow taku_broker { zygote_exec shell_exec toolbox_exec system_file taku_runtime_exec taku_magpie_exec }:file { rx_file_perms execute_no_trans };
 allow taku_broker system_file:dir r_dir_perms;

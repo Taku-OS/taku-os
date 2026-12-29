@@ -328,6 +328,22 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
             'public int delete(Uri u, String s, String[] a) { enforceCaller();',
         ),
     },
+    ('system/assistant/AndroidManifest.xml', 'provider', '.QuickActionsProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/QuickActionsProvider.java',
+        'authorities': 'org.agentos.assistant.quick-actions',
+        'guards': (
+            'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "QUICK_ACTIONS_PERMISSION_DENIED");',
+            'public Bundle call(String method, String arg, Bundle extras) { enforceCaller(); JSONObject answer;',
+            'JSONObject input = NativeAppAccess.parseRequest(arg, 128_000); long identity = Binder.clearCallingIdentity();',
+            'finally { Binder.restoreCallingIdentity(identity); }',
+            'public Cursor query(Uri u, String[] p, String s, String[] a, String sort) { enforceCaller();',
+            'public String getType(Uri u) { enforceCaller();',
+            'public Uri insert(Uri u, ContentValues v) { enforceCaller();',
+            'public int update(Uri u, ContentValues v, String s, String[] a) { enforceCaller();',
+            'public int delete(Uri u, String s, String[] a) { enforceCaller();',
+        ),
+    },
     ('system/assistant/AndroidManifest.xml', 'provider', '.CalculatorProvider'): {
         'kind': 'provider',
         'source': 'system/assistant/src/org/agentos/assistant/CalculatorProvider.java',
@@ -655,7 +671,7 @@ def copy_audited_tree(target_root: pathlib.Path):
 
 class ExportedComponentSecurityTests(unittest.TestCase):
     def test_repo_permissionless_exports_match_audited_registry_and_invariants(self):
-        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 54)
+        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 55)
         validate_exported_components(ROOT)
 
     def test_rejects_weakened_provider_permissions(self):
@@ -692,6 +708,14 @@ class ExportedComponentSecurityTests(unittest.TestCase):
             ('AppsProvider', 'insert(Uri u, ContentValues v) { enforceCaller();', 'insert(Uri u, ContentValues v) {'),
             ('AppsProvider', 'update(Uri u, ContentValues v, String s, String[] a) { enforceCaller();', 'update(Uri u, ContentValues v, String s, String[] a) {'),
             ('AppsProvider', 'delete(Uri u, String s, String[] a) { enforceCaller();', 'delete(Uri u, String s, String[] a) {'),
+            ('QuickActionsProvider', 'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "QUICK_ACTIONS_PERMISSION_DENIED");', 'Binder.getCallingUid();'),
+            ('QuickActionsProvider', 'finally { Binder.restoreCallingIdentity(identity); }', 'finally {}'),
+            ('QuickActionsProvider', 'Bundle extras) {\n        enforceCaller();', 'Bundle extras) {'),
+            ('QuickActionsProvider', 'String sort) { enforceCaller();', 'String sort) {'),
+            ('QuickActionsProvider', 'getType(Uri u) { enforceCaller();', 'getType(Uri u) {'),
+            ('QuickActionsProvider', 'insert(Uri u, ContentValues v) { enforceCaller();', 'insert(Uri u, ContentValues v) {'),
+            ('QuickActionsProvider', 'update(Uri u, ContentValues v, String s, String[] a) { enforceCaller();', 'update(Uri u, ContentValues v, String s, String[] a) {'),
+            ('QuickActionsProvider', 'delete(Uri u, String s, String[] a) { enforceCaller();', 'delete(Uri u, String s, String[] a) {'),
             ('CalculatorProvider', 'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "CALCULATOR_PERMISSION_DENIED");', 'Binder.getCallingUid();'),
             ('CalculatorProvider', 'finally { Binder.restoreCallingIdentity(identity); }', 'finally {}'),
             ('CalculatorProvider', 'Bundle extras) {\n        enforceCaller();', 'Bundle extras) {'),
@@ -838,6 +862,20 @@ class ExportedComponentSecurityTests(unittest.TestCase):
                 manifest = tmp / 'system/assistant/AndroidManifest.xml'
                 lines = manifest.read_text().splitlines()
                 manifest.write_text('\n'.join(line.replace(before, after) if '.AppsProvider' in line else line for line in lines))
+                with self.assertRaisesRegex(AssertionError, 'Unexpected provider URI scope'):
+                    validate_exported_components(tmp)
+
+    def test_rejects_quick_actions_uri_grants_or_authority_changes(self):
+        for before, after in (
+            ('android:authorities="org.agentos.assistant.quick-actions"', 'android:authorities="org.agentos.assistant.any"'),
+            ('android:grantUriPermissions="false"', 'android:grantUriPermissions="true"'),
+        ):
+            with self.subTest(change=after), tempfile.TemporaryDirectory() as tmpdir:
+                tmp = pathlib.Path(tmpdir)
+                copy_audited_tree(tmp)
+                manifest = tmp / 'system/assistant/AndroidManifest.xml'
+                lines = manifest.read_text().splitlines()
+                manifest.write_text('\n'.join(line.replace(before, after) if '.QuickActionsProvider' in line else line for line in lines))
                 with self.assertRaisesRegex(AssertionError, 'Unexpected provider URI scope'):
                     validate_exported_components(tmp)
 

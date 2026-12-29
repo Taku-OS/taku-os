@@ -61,6 +61,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
   private lateinit var pool: ReactCardPool
   private var homeSignal by mutableIntStateOf(0)
+  private var wallpaperVersion by mutableIntStateOf(0)
+  private var lastWallpaperId = -1
   /**
    * `OPEN_PANEL`: the Panel to select once the directory holds it, with a counter so asking
    * twice still scrolls. The registry validated the id before starting us; the desktop checks
@@ -109,6 +111,14 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
     }
   }
 
+  private val wallpaperChanged = object : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+      lastWallpaperId = Backdrop.systemWallpaperId(applicationContext)
+      wallpaperVersion++
+    }
+  }
+
+  @Suppress("DEPRECATION")
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge(
       statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
@@ -119,6 +129,8 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
     pool = ReactCardPool(this)
     ContextCompat.registerReceiver(this, screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
+    ContextCompat.registerReceiver(this, wallpaperChanged, IntentFilter(Intent.ACTION_WALLPAPER_CHANGED), ContextCompat.RECEIVER_EXPORTED)
+    lastWallpaperId = Backdrop.systemWallpaperId(applicationContext)
     val repo = FeedRepository.get(this)
     requestPanel(intent)
     requestMyProjects(intent)
@@ -139,10 +151,11 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
       val feedList = rememberLazyListState()
       val homeScroll = rememberScrollState()
       val metrics = resources.displayMetrics
-      val backdrop by produceState<Backdrop?>(null) {
-        value = withContext(Dispatchers.Default) {
+      val backdrop by produceState<Backdrop?>(null, wallpaperVersion) {
+        val loaded = withContext(Dispatchers.Default) {
           runCatching { Backdrop.load(applicationContext, IntSize(metrics.widthPixels, metrics.heightPixels), 16f * metrics.density) }.getOrNull()
         }
+        if (loaded != null) value = loaded
       }
       LaunchedEffect(homeSignal) {
         if (homeSignal == 0) return@LaunchedEffect
@@ -363,6 +376,8 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
     // Start can run behind the keyguard, where voice is refused; resuming after unlock renews it.
     org.agentos.agent.home.assistant.AssistantSession.get(this).prewarmVoice()
     ensureWakeListening()
+    val currentWallpaperId = Backdrop.systemWallpaperId(applicationContext)
+    if (currentWallpaperId != lastWallpaperId) { lastWallpaperId = currentWallpaperId; wallpaperVersion++ }
     if (resetOnResume) { resetOnResume = false; resetAfterScreenOff = true; homeSignal++ }
   }
 
@@ -402,6 +417,7 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
     }
     window.decorView.removeOnLayoutChangeListener(edgeExclusion)
     unregisterReceiver(screenOff)
+    unregisterReceiver(wallpaperChanged)
     panelRequest = null
     PanelNavigation.publish(PanelNavigation.Snapshot())
     pool.destroy()

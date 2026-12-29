@@ -46,6 +46,8 @@
  <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
  <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
  <queries><package android:name="org.lineageos.recorder"/><package android:name="org.lineageos.twelve"/><intent><action android:name="android.intent.action.VIEW"/><data android:mimeType="audio/*"/></intent><package android:name="com.android.deskclock"/><package android:name="org.agentos.webpreview"/><package android:name="ai.taku.lab.claw"/><package android:name="ai.taku.lab.stickermedia"/><package android:name="org.agentos.agent"/><package android:name="org.agentos.surfaces"/><package android:name="org.agentos.memory"/><package android:name="org.agentos.audio"/><package android:name="org.taku.vault"/><provider android:authorities="org.taku.vault.open-access"/><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent><intent><action android:name="android.speech.RecognitionService"/></intent></queries>
+ <uses-permission android:name="android.permission.SET_WALLPAPER"/>
+ <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED"/>
  <application android:label="Taku System Assistant" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:usesCleartextTraffic="false" android:networkSecurityConfig="@xml/panel_network_security">
   <service android:name=".NotificationAccessService" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE" android:exported="true">
    <intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter>
@@ -90,6 +92,8 @@
   <provider android:name=".ActivityHistoryProvider" android:authorities="org.agentos.assistant.activity-history" android:exported="true" android:grantUriPermissions="false"/>
   <provider android:name=".CallsProvider" android:authorities="org.agentos.assistant.calls" android:exported="true" android:grantUriPermissions="false"/>
   <provider android:name=".MediaPlaybackProvider" android:authorities="org.agentos.assistant.media" android:exported="true" android:grantUriPermissions="false"/>
+  <provider android:name=".QuickActionsProvider" android:authorities="org.agentos.assistant.quick-actions" android:exported="true" android:grantUriPermissions="false"/>
+  <service android:name=".ScreenRecordIndicatorService" android:exported="false" android:foregroundServiceType="systemExempted"/>
   <provider android:name=".AppsProvider" android:authorities="org.agentos.assistant.apps" android:exported="true" android:grantUriPermissions="false"/>
   <provider android:name=".CalculatorProvider" android:authorities="org.agentos.assistant.calculator" android:exported="true" android:grantUriPermissions="false"/>
   <provider android:name=".UpdaterProvider" android:authorities="org.agentos.assistant.updater" android:exported="true" android:grantUriPermissions="false"/>

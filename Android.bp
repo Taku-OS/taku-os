@@ -78,6 +78,7 @@ android_app {
     exclude_srcs: [
         "system/assistant/src/org/agentos/assistant/ClawJobs.java",
         "system/assistant/src/org/agentos/assistant/ClawIdentity.java",
+        "system/assistant/src/org/agentos/assistant/QuickActionsLogic.java",
     ],
     // taku-design-system: the song recognition card's buttons, shapes and theme (org.agentos.design).
     static_libs: ["taku-surfaces-client", "agentos-task-broker", "taku-audio-client", "taku-design-system"],
@@ -138,6 +139,7 @@ java_library {
         ":taku-memory-recall-request",
         "system/assistant/src/org/agentos/assistant/ClawJobs.java",
         "system/assistant/src/org/agentos/assistant/ClawIdentity.java",
+        "system/assistant/src/org/agentos/assistant/QuickActionsLogic.java",
         "system/ai/client/org/agentos/ai/NotebookSocialSource.java",
         "tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java",
         // The app receipt rule the Home island compiles too; scripts/task-broker.sh lists the same.
