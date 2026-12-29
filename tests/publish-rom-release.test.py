@@ -643,11 +643,16 @@ class PublishRomReleaseTests(unittest.TestCase):
             dsu_dir = base / "dsu"
             dsu_dir.mkdir()
             dsu_manifest = dsu_dir / "dsu-manifest.json"
+            # Exact schema produced by image/gsi/package-dsu.py (taku.gsi-dsu/1 with filename-keyed files dict)
             dsu_manifest.write_text(json.dumps({
+                "schema": "taku.gsi-dsu/1",
+                "product": "lineage_taku_gsi_arm64",
+                "abi": "arm64-v8a",
                 "buildNumber": build,
-                "artifacts": {
-                    "system": {"filename": f"taku-gsi-arm64-{build}.system.img.gz", "bytes": 2625063216, "sha256": "2" * 64},
-                    "zip": {"filename": f"taku-gsi-arm64-{build}-dsu.zip", "bytes": 2625063432, "sha256": "3" * 64},
+                "system": {"filesystem": "ext4", "convertedFromSparse": True, "bytes": 4841938944, "sha256": "4" * 64},
+                "files": {
+                    f"taku-gsi-arm64-{build}.system.img.gz": {"bytes": 2625063216, "sha256": "2" * 64},
+                    f"taku-gsi-arm64-{build}-dsu.zip": {"bytes": 2625063432, "sha256": "3" * 64},
                 },
             }), encoding="utf-8")
             (dsu_dir / "SHA256SUMS").write_text(f"{'2' * 64}  taku-gsi-arm64-{build}.system.img.gz\n", encoding="utf-8")

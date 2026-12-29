@@ -1109,6 +1109,7 @@ def package_release(
         raw_build = str(dsu_doc.get("buildNumber") or dsu_doc.get("build") or "")
         if raw_build:
             require(raw_build == gsi_build, f"GSI dsu-manifest build {raw_build} != URL build {gsi_build}")
+        files_field = dsu_doc.get("files")
         artifacts_map = dsu_doc.get("artifacts") if isinstance(dsu_doc.get("artifacts"), dict) else {}
         expected_sys = f"taku-gsi-arm64-{gsi_build}.system.img.gz"
         expected_zip = f"taku-gsi-arm64-{gsi_build}-dsu.zip"
@@ -1117,15 +1118,21 @@ def package_release(
             "manifestUrl": f"{base_clean}/dsu-manifest.json",
             "sha256SumsUrl": f"{base_clean}/SHA256SUMS",
         }
+        sys_meta = dsu_doc.get("system")
+        if isinstance(sys_meta, dict) and type(sys_meta.get("bytes")) is int and sys_meta["bytes"] > 0:
+            gsi_entry["rawSystemBytes"] = sys_meta["bytes"]
         for out_key, expected_name in (("systemImgGz", expected_sys), ("dsuZip", expected_zip)):
             rec_obj = None
-            for cand in artifacts_map.values():
-                if isinstance(cand, dict) and cand.get("filename") == expected_name:
-                    rec_obj = cand
-                    break
-            if rec_obj is None and isinstance(dsu_doc.get("files"), list):
-                for cand in dsu_doc["files"]:
+            if isinstance(files_field, dict) and isinstance(files_field.get(expected_name), dict):
+                rec_obj = files_field[expected_name]
+            elif isinstance(files_field, list):
+                for cand in files_field:
                     if isinstance(cand, dict) and (cand.get("filename") == expected_name or cand.get("file") == expected_name):
+                        rec_obj = cand
+                        break
+            if rec_obj is None:
+                for cand in artifacts_map.values():
+                    if isinstance(cand, dict) and cand.get("filename") == expected_name:
                         rec_obj = cand
                         break
             require(isinstance(rec_obj, dict), f"GSI dsu-manifest.json missing artifact record for {expected_name}")
