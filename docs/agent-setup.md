@@ -8,17 +8,15 @@ Always resolve URLs and SHA-256 checksums dynamically from the live `releases/la
 
 | Artifact | Evergreen download | Checksum source |
 | --- | --- | --- |
-| Live release manifest (`tokay`) | [latest.json](https://github.com/Taku-OS/taku-os/releases/latest/download/latest.json) (in-repo snapshot: [`releases/latest.json`](releases/latest.json)) | Contains exact `fullOta.url`, `fullOta.sha256`, `recovery.url`, `recovery.sha256`, and `verification` flags |
-| Full OTA (`tokay`) | Read `fullOta.url` from `latest.json` (or reassemble `*-full.zip.001` + `*-full.zip.002` from [latest release](https://github.com/Taku-OS/taku-os/releases/latest)) | `fullOta.sha256` in `latest.json` / [SHA256SUMS.txt](https://github.com/Taku-OS/taku-os/releases/latest/download/SHA256SUMS.txt) |
+| Live release manifest (`tokay`) | [latest.json](https://github.com/Taku-OS/taku-os/releases/latest/download/latest.json) (in-repo snapshot: [`releases/latest.json`](releases/latest.json)) | Contains exact `fullOta.url`, `fullOta.sha256`, `recovery.url`, `recovery.sha256`, `emulator.arm64`, `gsi.arm64`, and `verification` flags |
+| Full OTA (`tokay`) | Read `fullOta.url` from `latest.json` (served from CloudFront CDN; also linked in [latest release](https://github.com/Taku-OS/taku-os/releases/latest)) | `fullOta.sha256` in `latest.json` / [SHA256SUMS.txt](https://github.com/Taku-OS/taku-os/releases/latest/download/SHA256SUMS.txt) |
 | Matching recovery (`tokay`) | [TakuOS-tokay-recovery.zip](https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-tokay-recovery.zip) | `recovery.sha256` in `latest.json` / [SHA256SUMS.txt](https://github.com/Taku-OS/taku-os/releases/latest/download/SHA256SUMS.txt) |
-| ARM64 emulator image | [TakuOS-emulator-arm64-images.tar.gz](https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-emulator-arm64-images.tar.gz) | [TakuOS-emulator-arm64-images.tar.gz.sha256](https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-emulator-arm64-images.tar.gz.sha256) |
+| ARM64 emulator image | Read `emulator.arm64.url` from `latest.json` (served from CloudFront CDN; also linked in [latest release](https://github.com/Taku-OS/taku-os/releases/latest)) | `emulator.arm64.sha256` in `latest.json` / [TakuOS-emulator-arm64-images.tar.gz.sha256](https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-emulator-arm64-images.tar.gz.sha256) |
+| Vanilla GSI / DSU (`gsi_arm64`) | Read `gsi.arm64.systemImgGz.url` or `gsi.arm64.dsuZip.url` from `latest.json` (served from CloudFront CDN) | [dsu-manifest.json](https://github.com/Taku-OS/taku-os/releases/latest/download/dsu-manifest.json) / [SHA256SUMS](https://github.com/Taku-OS/taku-os/releases/latest/download/SHA256SUMS) |
 | Windows x86_64 emulator (preview) | [emulator-x86_64-202612030738](https://github.com/Taku-OS/taku-os/releases/tag/emulator-x86_64-202612030738) (check [GitHub Releases](https://github.com/Taku-OS/taku-os/releases) for newer `emulator-x86_64-*` tags) | Companion `.sha256` asset on the release page |
 
 > [!NOTE]
-> If downloading the full OTA from GitHub Releases instead of `fullOta.url` in `latest.json`, concatenate the split parts before verifying the SHA-256 digest:
-> ```sh
-> cat TakuOS-*-full.zip.001 TakuOS-*-full.zip.002 > TakuOS-full.zip
-> ```
+> Large release archives (>2 GiB, including the Pixel 9 full OTA, ARM64 emulator image, and Vanilla GSI) are served directly from immutable CloudFront CDN URLs recorded in `latest.json` with HTTP Range resume support. If you download an older release tag that published split GitHub parts (`*-full.zip.001` + `*-full.zip.002`), concatenate them before checking SHA-256 (`cat TakuOS-*-full.zip.001 TakuOS-*-full.zip.002 > TakuOS-full.zip`).
 
 Fetch the live manifest before downloading so you always verify against the latest release:
 
@@ -54,13 +52,16 @@ Prerequisites: `git`, `python3`, and Android SDK (`emulator` + `platform-tools`)
 
 ```sh
 git clone --depth 1 https://github.com/Taku-OS/taku-os.git && cd taku-os
-curl -fLO "https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-emulator-arm64-images.tar.gz"
+curl -fsSL "https://github.com/Taku-OS/taku-os/releases/latest/download/latest.json" -o latest.json
+EMU_URL=$(python3 -c 'import json; print(json.load(open("latest.json"))["emulator"]["arm64"]["url"])')
+EMU_FILE=$(python3 -c 'import json; print(json.load(open("latest.json"))["emulator"]["arm64"]["filename"])')
+curl -fL "$EMU_URL" -o "$EMU_FILE"
 curl -fLO "https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-emulator-arm64-images.tar.gz.sha256"
 # Linux:
 sha256sum -c TakuOS-emulator-arm64-images.tar.gz.sha256
 # macOS:
 # shasum -a 256 -c TakuOS-emulator-arm64-images.tar.gz.sha256
-mkdir -p taku-emu && tar -xzf TakuOS-emulator-arm64-images.tar.gz -C taku-emu
+mkdir -p taku-emu && tar -xzf "$EMU_FILE" -C taku-emu
 python3 image/emulator/start.py --images taku-emu --avd-home ~/.taku-avd --name TakuOS_Latest --port 5580
 ```
 
