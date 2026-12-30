@@ -179,6 +179,9 @@ system service with its production identity and security policy.
 A missing helper or failure before command execution fails the sandbox checks.
 Never accept a nonzero exit or an absent file alone as evidence of isolation.
 
+For early diagnosis on a USB test device, run the [Codex device probe](qa-channel.md#codex-shell-diagnostic).
+It cannot populate the three production evidence fields.
+
 Include `runtimeChannel` alongside `candidateSha256` and `checks`. Copy the
 [verified target receipt](channel.md#nightly-integration) from the protected
 build record. The publisher checks the configured flag, public key fingerprint

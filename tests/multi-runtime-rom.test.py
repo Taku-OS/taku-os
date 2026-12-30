@@ -88,7 +88,19 @@ class PrepareRomTests(unittest.TestCase):
             write_text(tree / entry, 'module.exports = {};\n')
         return tree
 
-    def test_emulator_pin_is_exactly_the_opencode_download(self):
+    def test_opencode_is_hosted_in_both_arm64_layouts(self):
+        bp = re.sub(r'//.*', '', (ROOT / 'adapters/multi-runtime/Android.bp').read_text())
+        packages = {name: set(re.findall(r'"([^"]+)"', items)) for name, items in
+                    re.findall(r'phony\s*\{\s*name:\s*"([^"]+)",\s*required:\s*\[([^]]*)\]', bp)}
+        self.assertTrue({'TakuAcpHost', 'taku-acp-opencode-launcher', 'taku-acp-opencode-notices',
+                         'taku-acp-run', 'libtaku_acp_compat'}.issubset(packages['taku-acp-common']))
+        for name, pin in [('taku-acp-runtimes', 'taku-acp-opencode-pin'),
+                          ('taku-acp-on-demand', 'taku-acp-downloads')]:
+            self.assertIn('taku-acp-common', packages[name])
+            closure = packages[name] | packages['taku-acp-common']
+            self.assertEqual(closure & {'taku-acp-downloads', 'taku-acp-opencode-pin'}, {pin})
+
+    def test_preinstalled_pin_is_exactly_the_opencode_download(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for name in ('node', 'modules.tar.gz', 'claude', 'opencode'):

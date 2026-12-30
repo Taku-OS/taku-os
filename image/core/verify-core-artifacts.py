@@ -283,12 +283,12 @@ def verify_signatures(archive, names, config, expected_platform_sha256=None):
             if presigned.setdefault(module, fingerprint) != fingerprint:
                 raise CoreViolation('Presigned module copies are signed by different keys: ' + module)
     fingerprints = set(platform.values())
+    if len(fingerprints) > 1:
+        raise CoreViolation('Core platform modules are signed by different keys: ' + json.dumps(platform, sort_keys=True))
     for entry in apks.get('TakuAcpHost', ()):
         der = apk_signer_certificate(archive.read(entry))
         if not der or hashlib.sha256(der).hexdigest() in fingerprints:
             raise CoreViolation('ACP host must be signed separately from the platform')
-    if len(fingerprints) > 1:
-        raise CoreViolation('Core platform modules are signed by different keys: ' + json.dumps(platform, sort_keys=True))
     if expected_platform_sha256 and fingerprints and fingerprints != {expected_platform_sha256}:
         raise CoreViolation('Core platform key differs from the product line platform certificate: '
                             + next(iter(fingerprints)))
@@ -480,6 +480,76 @@ def _active_nameservers(raw_bytes):
     return servers
 
 
+def verify_frozen_acp(archive, staged, preinstall):
+    """Bind the selected layout to the staged inputs, not just an internally consistent URL."""
+    if type(preinstall) is not bool:
+        raise CoreViolation('Invalid run-input acpPreinstall')
+    expected = ('opencode.txt',) if preinstall else ('downloads.txt', 'modules.tree')
+    for name in expected:
+        entry = 'SYSTEM_EXT/etc/taku-acp/' + name
+        source = staged / name
+        if not source.is_file() or entry not in archive.namelist() or archive.read(entry) != source.read_bytes():
+            raise CoreViolation(('Preinstalled' if preinstall else 'On-demand') +
+                                ' ACP pins differ from the frozen build input: ' + name)
+    if preinstall:
+        # Both profiles must select the very same OpenCode build.
+        full = staged / 'downloads.txt'
+        rows = full.read_bytes().splitlines(keepends=True) if full.is_file() else []
+        if [row for row in rows if row.startswith(b'opencode ')] != [(staged / 'opencode.txt').read_bytes()]:
+            raise CoreViolation('Preinstalled OpenCode differs from the frozen on-demand pin')
+
+
+def verify_acp(archive, names, config):
+    """Check the Broker/host contract declared by the image, before any downloads."""
+    pins = 'SYSTEM_EXT/etc/taku-acp/downloads.txt'
+    acp = 'onDemandAcp' if pins in names else 'preinstalledAcp'
+    single = 'SYSTEM_EXT/etc/taku-acp/opencode.txt'
+    if single in names and pins in names:
+        raise CoreViolation('Conflicting ACP manifests')
+    for entry in config['requiredEntries'] + config[acp]:
+        if entry not in names:
+            raise CoreViolation('Missing Taku integration: ' + entry)
+    if 'SYSTEM_EXT/bin/opencode' in names or 'SYSTEM_EXT/bin/taku-opencode' in names:
+        raise CoreViolation('OpenCode must be downloaded on demand')
+    if pins in names and set(config['preinstalledAcp']) & names:
+        raise CoreViolation('Duplicate preinstalled ACP payload')
+    manifest = single if single in names else pins
+    rows = archive.read(manifest).decode().splitlines()
+    expected = ['opencode'] if single in names else ['node', 'modules.tar.gz', 'claude', 'opencode']
+    if [row.split(' ')[0] for row in rows] != expected:
+        raise CoreViolation('Incomplete ACP download pins')
+    for row in rows:
+        if not re.fullmatch(r'[^ ]+ [a-f0-9]{64} [1-9][0-9]* https://[^ ]+', row):
+            raise CoreViolation('Invalid ACP download pin')
+        name, digest, size, address = row.split()
+        if int(size) > 1024**3 or (not address.startswith('https://downloads.claude.ai/') if name == 'claude'
+                                  else address != f'https://nightly.taku.ai/runtimes/sha256/{digest}/{name}'):
+            raise CoreViolation('Untrusted ACP download pin')
+    if pins in names and rows[1].split()[1] != archive.read('SYSTEM_EXT/etc/taku-acp/modules.sha256').decode().strip():
+        raise CoreViolation('ACP archive digest mismatch')
+
+    # RuntimeHostAccess requires a system-UID caller, including on development
+    # images. A root broker cannot use the provider even with an intact host APK.
+    services, users = [], []
+    in_broker = False
+    for line in archive.read('SYSTEM_EXT/etc/init/taku-runtime.rc').decode().splitlines():
+        fields = line.partition('#')[0].split()
+        if not fields:
+            continue
+        if fields[0] in ('service', 'on', 'import'):
+            in_broker = fields[:2] == ['service', 'taku_broker']
+            if in_broker:
+                services.append(fields[2:])
+        elif in_broker and fields[0] == 'user':
+            users.append(fields[1:])
+    if services != [['/system_ext/bin/taku-runtime-start', 'broker']] or users not in ([['system']], [['1000']]):
+        raise CoreViolation('OpenCode requires a single system-UID taku_broker service')
+    # Both layouts validate the OpenCode row last. This is packaging evidence,
+    # independent of device installation, runtime availability or QA results.
+    _, digest, size, _ = rows[-1].split()
+    return {'manifest': manifest, 'sha256': digest, 'bytes': int(size), 'brokerUid': 1000}
+
+
 def verify_archive(archive, config=None, expected_platform_sha256=None, root=ROOT, tryon_preinstall=False):
     """Run every Core gate on an open target-files ZipFile; raise CoreViolation."""
     config = config or load_config()
@@ -492,32 +562,7 @@ def verify_archive(archive, config=None, expected_platform_sha256=None, root=ROO
     for suffix in config['requiredSuffixes']:
         if not any(n.endswith(suffix) for n in installed_names):
             raise CoreViolation('Missing Taku integration: ' + suffix)
-    pins = 'SYSTEM_EXT/etc/taku-acp/downloads.txt'
-    acp = 'onDemandAcp' if pins in names else 'preinstalledAcp'
-    single = 'SYSTEM_EXT/etc/taku-acp/opencode.txt'
-    if single in names and pins in names:
-        raise CoreViolation('Conflicting ACP manifests')
-    if pins in names or single in names:
-        if 'SYSTEM_EXT/bin/opencode' in names or 'SYSTEM_EXT/bin/taku-opencode' in names:
-            raise CoreViolation('OpenCode must be downloaded on demand')
-        if pins in names and set(config['preinstalledAcp']) & names:
-            raise CoreViolation('Duplicate preinstalled ACP payload')
-        rows = archive.read(single if single in names else pins).decode().splitlines()
-        expected = ['opencode'] if single in names else ['node', 'modules.tar.gz', 'claude', 'opencode']
-        if [row.split(' ')[0] for row in rows] != expected:
-            raise CoreViolation('Incomplete ACP download pins')
-        for row in rows:
-            if not re.fullmatch(r'[^ ]+ [a-f0-9]{64} [1-9][0-9]* https://[^ ]+', row):
-                raise CoreViolation('Invalid ACP download pin')
-            name, digest, size, address = row.split()
-            if int(size) > 1024**3 or (not address.startswith('https://downloads.claude.ai/') if name == 'claude'
-                                      else address != f'https://nightly.taku.ai/runtimes/sha256/{digest}/{name}'):
-                raise CoreViolation('Untrusted ACP download pin')
-        if pins in names and rows[1].split()[1] != archive.read('SYSTEM_EXT/etc/taku-acp/modules.sha256').decode().strip():
-            raise CoreViolation('ACP archive digest mismatch')
-    for entry in config['requiredEntries'] + config[acp]:
-        if entry not in names:
-            raise CoreViolation('Missing Taku integration: ' + entry)
+    opencode = verify_acp(archive, names, config)
     runtime_channel = verify_runtime_channel(archive, root)
     verify_bootanimation(archive, names, root)
     if tryon_preinstall:
@@ -555,7 +600,7 @@ def verify_archive(archive, config=None, expected_platform_sha256=None, root=ROO
     signatures = verify_signatures(archive, names, config, expected_platform_sha256)
     core_bytes = sum(archive.getinfo(entry).file_size for entry in core_entries)
     return {'schema': 'taku.core-verification/1', 'coreEntries': len(core_entries), 'coreBytes': core_bytes,
-            'runtimeChannel': runtime_channel,
+            'runtimeChannel': runtime_channel, 'managedOpenCode': opencode,
             'pageAlignment': {'pageSize': PAGE, 'scannedFiles': native['files'], 'arm64Elf': native['elf']},
             'signatures': signatures, 'sizes': image_sizes(archive, names), 'sourceLeakGate': 'passed'}
 

@@ -548,7 +548,7 @@ def write_downloads(output, assets):
             url = f'https://nightly.taku.ai/runtimes/sha256/{digest}/{name}'
         rows.append(f'{name} {digest} {size} {url}\n')
     (output / 'downloads.txt').write_text(''.join(rows))
-    # ARM64 emulators already ship Claude and DSH. Only OpenCode needs the host.
+    # Preinstalled layouts keep the separate OpenCode download list.
     (output / 'opencode.txt').write_text(next(row for row in rows if row.startswith('opencode ')))
 
 

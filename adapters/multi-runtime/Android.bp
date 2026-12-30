@@ -112,6 +112,8 @@ phony {
         "taku-acp-node",
         "taku-acp-claude-bin",
         "taku-acp-modules",
+        // Claude and DSH run from the image. Only OpenCode uses the download host.
+        "taku-acp-opencode-pin",
     ],
 }
 
@@ -179,25 +181,10 @@ prebuilt_etc {
 }
 
 phony {
-    name: "taku-acp-opencode-emulator",
-    required: [
-        "taku-acp-opencode-pin",
-        "taku-acp-opencode-launcher",
-        "taku-acp-opencode-notices",
-        "TakuAcpHost",
-        "libtaku_acp_compat",
-        "taku-acp-run",
-    ],
-}
-
-phony {
     name: "taku-acp-on-demand",
     required: [
         "taku-acp-common",
         "taku-acp-downloads",
-        "taku-acp-opencode-launcher",
-        "taku-acp-opencode-notices",
-        "TakuAcpHost",
         "taku-acp-tree-pin",
     ],
 }
@@ -218,6 +205,9 @@ prebuilt_etc {
 phony {
     name: "taku-acp-common",
     required: [
+        "taku-acp-opencode-launcher",
+        "taku-acp-opencode-notices",
+        "TakuAcpHost",
         "taku-acp-run",
         "taku-acp-verify-tree",
         "taku-acp-exec-path",
