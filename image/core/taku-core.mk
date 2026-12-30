@@ -34,6 +34,7 @@ _taku_core_packages := \
     TakuNotebook \
     TakuSurf \
     TakuVault \
+    TakuLocalRecording \
     TakuActionRecorder \
     TakuMemory \
     TakuInputMethod \
@@ -90,7 +91,8 @@ _taku_debug_packages += \
 PRODUCT_COPY_FILES += $(call find-copy-subdir-files,*,vendor/taku/system/plugins/rea-provider,$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/taku/rea-provider)
 endif
 
-# These modules ship locked ARM64-only native code (JNI or executables). Custom
+# These modules ship or require locked ARM64-only code. Local recording needs
+# the voice policy provided by TakuAudioEngine. Custom
 # Goldfish x86_64 images have no ARM translation, so x86_64 products set
 # TAKU_NATIVE_ABI := x86_64 and leave them out instead of installing dead bytes.
 # image/devices/emu64a/build.sh records the omitted modules in images.json.
@@ -98,6 +100,7 @@ TAKU_NATIVE_ABI ?= arm64
 TAKU_ARM64_ONLY_PACKAGES := \
     taku-appkit-native-tools \
     TakuInputMethod \
+    TakuLocalRecording \
     TakuAudioEngine \
     taku-magpie-runtime \
     taku-codex-runtime \

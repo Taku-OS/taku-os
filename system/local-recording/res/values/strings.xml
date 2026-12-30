@@ -1,0 +1,28 @@
+<resources>
+    <string name="app_name">Local recording</string>
+    <string name="off">Microphone off</string>
+    <string name="starting">Checking whether recording is safe…</string>
+    <string name="recording">Recording · Hey Taku is unavailable</string>
+    <string name="stopping">Stopping…</string>
+    <string name="paused">Paused · Confirm to resume</string>
+    <string name="gap">Interrupted · Recording stopped. The last incomplete clip was discarded.</string>
+    <string name="start">Start recording</string>
+    <string name="resume">Resume recording</string>
+    <string name="pause">Pause</string>
+    <string name="stop">Stop</string>
+    <string name="consent">Have you told everyone nearby?</string>
+    <string name="confirm">Everyone agrees. Start now</string>
+    <string name="notice">Hey Taku is unavailable during recording. The first version stops when the screen turns off or locks. This records nearby voices, even in other apps. Tell everyone and get their permission first. Clips stay on this device. At 500 MiB or 320 clips, the oldest clips are deleted first. Calls, screen lock and other microphone users interrupt recording. It never resumes by itself.</string>
+    <string name="requirements">Enable the microphone, notifications and phone state access to check for calls. Keep Taku AI and voice enabled, and close Live or other microphone apps. After granting permissions, tap Start again.</string>
+    <string name="history">Saved clips</string>
+    <string name="empty">No recordings</string>
+    <string name="remove">Delete</string>
+    <string name="delete_clip">Delete the recording from %1$s?</string>
+    <string name="failed">Unable to complete this action. Check permissions and storage.</string>
+    <string name="interrupted">Recording interrupted · Microphone stopped</string>
+    <string name="start_failed">Could not start. Check microphone access, notifications, voice settings, calls and other microphone apps.</string>
+    <string name="wake_busy">Could not start. Hey Taku could not give up the microphone. Pause it in Voice settings and try again.</string>
+    <string name="no_input">Could not start. No usable microphone signal. Check microphone privacy and try again.</string>
+    <string name="wake_restore">Could not restore Hey Taku. Check Voice settings.</string>
+    <string name="delete_failed">Deletion incomplete. Files may still be on the device.</string>
+</resources>

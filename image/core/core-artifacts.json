@@ -134,6 +134,7 @@
     "TakuAssistant",
     "TakuGodMode",
     "TakuAudioEngine",
+    "TakuLocalRecording",
     "TakuMemory",
     "TakuNotebook",
     "TakuSurfaces",

@@ -34,11 +34,11 @@ case "$arch" in
         target_product=lineage_taku_emu_arm64 target_device=taku_emu64a abi=arm64-v8a
         board=/taku/image/devices/emu64a/BoardConfig.mk default_google_apps=true omitted_modules=() ;;
     x86_64)
-        # The locked Google services/apps and these Taku modules are ARM64-only native code;
+        # The locked Google services/apps and these modules ship or require ARM64-only native code;
         # a custom Goldfish x86_64 image has no ARM translation (see image/core/taku-core.mk).
         target_product=lineage_taku_emu_x86_64 target_device=taku_emu64x abi=x86_64
         board=/taku/image/emulator/BoardConfig.x86_64.mk default_google_apps=false
-        omitted_modules=(taku-appkit-native-tools TakuInputMethod TakuAudioEngine taku-magpie-runtime
+        omitted_modules=(taku-appkit-native-tools TakuInputMethod TakuAudioEngine TakuLocalRecording taku-magpie-runtime
             taku-codex-runtime taku-code-mode-host taku-acp-runtimes) ;;
     *) echo "Invalid TAKU_EMULATOR_ARCH=$arch (expected arm64 or x86_64)" >&2; exit 1 ;;
 esac

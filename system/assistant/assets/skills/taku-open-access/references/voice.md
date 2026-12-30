@@ -2,6 +2,38 @@
 
 Use the [shell helpers and access rules](../SKILL.md) for these commands.
 
+## Local recording
+
+These commands control the separate local microphone recorder. They do not
+control voice memos. On builds with the recorder, use these commands without
+arguments or extras.
+
+```sh
+content call --uri content://org.agentos.recording.control --method status
+content call --uri content://org.agentos.recording.control --method stop
+am start -a org.agentos.recording.REQUEST_CONFIRMATION -n org.agentos.recording/.RecordingActivity
+```
+
+The first two calls accept root, system, shell and same-user platform-signed
+callers. Other callers get `PERMISSION_DENIED` even with a general app-control
+grant. Arguments get `INVALID_ARGUMENT`. Other methods, including `start`,
+get `UNSUPPORTED_OPERATION`. The only result field is `state`. Stop revokes
+capture and may return `stopping` during cleanup. Check status again for `off`.
+No API returns recordings, filenames, paths or history.
+
+The last command only requests the confirmation screen. Run it at the user's
+request while unlocked. Never automate the confirmation. The user must inform
+others, grant missing permissions and personally confirm each start or resume.
+A permission result cannot start capture. Do not infer success from opening
+the activity. Check for `recording` after `starting`. If already busy, the
+activity shows current controls instead.
+
+`paused` and `interrupted` require fresh confirmation. `start_failed` indicates
+a failed prerequisite. Check permissions, notifications, calls, other mic
+users and Taku AI voice policy. `wake_busy` means Hey Taku could not hand off
+the mic. `no_input` means the microphone session or signal was not ready.
+Hey Taku is unavailable while recording. Screen off or lock stops this version.
+
 ## Taku Audio settings
 
 The GUI for these settings is Settings › Voice in Taku Agent (`/system-ai?section=voice`; keys in Settings › Account › Voice). Video and call translation use `readTranslation`, `configureTranslation`, `startTranslation`, `stopTranslation` and `setTranslationOverlay` (see the taku-system-ai-settings skill); they are for trusted callers only, and an app gets `PERMISSION_DENIED` for them whatever it is granted.
