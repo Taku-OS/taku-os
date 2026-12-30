@@ -18,6 +18,9 @@ AGY_ROW = runpy.run_path(str(ROOT / 'adapters/multi-runtime/prepare-rom.py'))['a
     json.loads((ROOT / 'adapters/multi-runtime/agy.lock.json').read_bytes())).encode()
 RUNTIME_SOURCE = 'adapters/multi-runtime/runtime-channel.json'
 RUNTIME_ENTRY = 'SYSTEM_EXT/etc/taku-acp/runtime-channel.json'
+OC_PIN = 'SYSTEM_EXT/etc/taku-acp/opencode.txt'
+BROKER_RC = 'SYSTEM_EXT/etc/init/taku-runtime.rc'
+OC_ROW = f"opencode {'4'*64} 40 https://nightly.taku.ai/runtimes/sha256/{'4'*64}/opencode"
 # Pixel products retain a stock fingerprint independently of our build number.
 BUILD_FINGERPRINT='google/tokay/tokay:17/CP2A.260805.005/stock-id:user/release-keys'
 # Public AOSP test certificate, not a private key. Its DER fingerprint is fixed.
@@ -120,9 +123,15 @@ class ArtifactBoundary(unittest.TestCase):
                 if omit == 'preinstalled-acp' and name in ('bin/taku-node', 'bin/taku-claude', 'etc/taku-acp/modules.tar.gz'):
                     continue
                 z.writestr('SYSTEM_EXT/'+name, b'2'*64 if name == 'etc/taku-acp/modules.sha256' else b'contract fixture only')
-            for entry, contents in ((AGY_PIN, AGY_ROW), (AGY_LAUNCHER, b'launcher'), (ACP_HOST, b'host fixture')):
-                if omit != entry and entry not in (extra_entries or {}):
-                    z.writestr(entry, contents)
+            hosted = {AGY_PIN: AGY_ROW, AGY_LAUNCHER: b'launcher',
+                      ACP_HOST: b'host fixture', BROKER_RC: (ROOT / 'image/runtime/taku-runtime.rc').read_bytes(),
+                      'SYSTEM_EXT/bin/opencode-acp': b'launcher fixture',
+                      'SYSTEM_EXT/etc/taku-acp/OPENCODE-NOTICES': b'notices fixture'}
+            if 'SYSTEM_EXT/etc/taku-acp/downloads.txt' not in (extra_entries or {}):
+                hosted[OC_PIN] = OC_ROW.encode()
+            for name, content in hosted.items():
+                if name != omit and name not in (extra_entries or {}):
+                    z.writestr(name, content)
             if omit != RUNTIME_ENTRY and RUNTIME_ENTRY not in (extra_entries or {}):
                 z.writestr(RUNTIME_ENTRY, (ROOT / RUNTIME_SOURCE).read_bytes())
             for entry_path,entry_data in (extra_entries or {}).items():
@@ -177,17 +186,70 @@ class ArtifactBoundary(unittest.TestCase):
             result, _ = self.invoke(omit=required)
             self.assertIn(required, result.stderr)
 
-    def test_preinstalled_image_requires_separately_signed_acp_host(self):
-        result, _ = self.invoke(omit=ACP_HOST)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(ACP_HOST, result.stderr)
+    def test_preinstalled_requires_separately_signed_opencode_host(self):
+        for entry in (OC_PIN, ACP_HOST, 'SYSTEM_EXT/bin/opencode-acp', 'SYSTEM_EXT/etc/taku-acp/OPENCODE-NOTICES'):
+            with self.subTest(omitted=entry):
+                result, _ = self.invoke(omit=entry)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(entry, result.stderr)
         result, _ = self.invoke(signers={'TakuAcpHost': AOSP_TEST_CERTIFICATE})
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('ACP host must be signed separately', result.stderr)
+        self.assertIn('signed separately', result.stderr)
+        options = self.on_demand_options()
+        options['extra_entries'][OC_PIN] = OC_ROW.encode()
+        result, _ = self.invoke(**options)
+        self.assertIn('Conflicting ACP manifests', result.stderr)
 
-    def test_emulator_opencode_pin(self):
-        pins = 'SYSTEM_EXT/etc/taku-acp/opencode.txt'
-        row = f"opencode {'4'*64} 40 https://nightly.taku.ai/runtimes/sha256/{'4'*64}/opencode"
+    def test_hosted_opencode_requires_system_broker(self):
+        for options in ({}, self.on_demand_options()):
+            result, results = self.invoke(**options)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            receipt = json.loads((results / 'baseline-receipt.json').read_text())
+            manifest = 'SYSTEM_EXT/etc/taku-acp/downloads.txt' if options else OC_PIN
+            self.assertEqual(receipt['coreVerification']['managedOpenCode'],
+                             {'manifest': manifest, 'sha256': '4'*64, 'bytes': 40, 'brokerUid': 1000})
+            bad_rc = b'service taku_broker /system_ext/bin/taku-runtime-start broker\n    user root\n'
+            entries = {**options.get('extra_entries', {}), BROKER_RC: bad_rc}
+            result, _ = self.invoke(**{**options, 'extra_entries': entries})
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('system-UID taku_broker', result.stderr)
+
+    def test_frozen_acp_layout_and_opencode_identity(self):
+        core = runpy.run_path(str(ROOT / 'image/core/verify-core-artifacts.py'))
+        verify, error = core['verify_frozen_acp'], core['CoreViolation']
+        full = self.on_demand_options()['extra_entries']
+        pin = (OC_ROW + '\n').encode()
+        other = pin.replace(b'4' * 64, b'5' * 64)
+        with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(io.BytesIO(), 'w') as archive:
+            stage = pathlib.Path(tmp)
+            for name in ('downloads.txt', 'modules.tree'):
+                data = full['SYSTEM_EXT/etc/taku-acp/' + name]
+                (stage / name).write_bytes(data)
+                archive.writestr('SYSTEM_EXT/etc/taku-acp/' + name, data)
+            verify(archive, stage, False)
+            with self.assertRaisesRegex(error, 'Preinstalled ACP pins'):
+                verify(archive, stage, True)
+            with self.assertRaisesRegex(error, 'Invalid run-input'):
+                verify(archive, stage, 'false')
+            (stage / 'modules.tree').write_bytes(b'changed')
+            with self.assertRaisesRegex(error, 'modules.tree'):
+                verify(archive, stage, False)
+            with zipfile.ZipFile(io.BytesIO(), 'w') as single:
+                single.writestr(OC_PIN, pin)
+                (stage / 'opencode.txt').write_bytes(pin)
+                verify(single, stage, True)
+                with self.assertRaisesRegex(error, 'On-demand ACP pins'):
+                    verify(single, stage, False)
+                (stage / 'opencode.txt').write_bytes(other)
+                with self.assertRaisesRegex(error, 'opencode.txt'):
+                    verify(single, stage, True)
+                (stage / 'opencode.txt').write_bytes(pin)
+                for bad in (other, pin + pin, b''):
+                    (stage / 'downloads.txt').write_bytes(bad)
+                    with self.assertRaisesRegex(error, 'on-demand pin'):
+                        verify(single, stage, True)
+
+    def test_preinstalled_opencode_pin(self):
+        pins, row = OC_PIN, OC_ROW
         for content, error in [(row, None), (row.replace('nightly.taku.ai', 'example.org'), 'Untrusted'),
                                (row + '\n' + row, 'Incomplete')]:
             with self.subTest(error=error):

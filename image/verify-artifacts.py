@@ -392,12 +392,15 @@ with zipfile.ZipFile(packages[0]) as archive:
     # signer consistency, 16 KB alignment, device leakage and sizes. The platform
     # key is the one in this build tree; release keys are bound per product line
     # by image/core/signing_keys.py after signing.
-    if run_input.get('acpPreinstall') is False:
-        for name in ('downloads.txt', 'modules.tree'):
-            pins = 'SYSTEM_EXT/etc/taku-acp/' + name
-            staged = REPOSITORY / 'adapters/multi-runtime/downloads/rom' / name
-            if pins not in archive.namelist() or not staged.is_file() or archive.read(pins) != staged.read_bytes():
-                raise SystemExit('On-demand ACP pins differ from the frozen build input: ' + name)
+    # Pixel builds default to preinstallation. Nightly explicitly selects on-demand.
+    # Legacy standalone receipts without a snapshot have no frozen ROM inputs.
+    if 'acpPreinstall' in run_input or 'snapshotPath' in run_input:
+        try:
+            core_gate['verify_frozen_acp'](
+                archive, REPOSITORY / 'adapters/multi-runtime/downloads/rom',
+                run_input.get('acpPreinstall', True))
+        except core_gate['CoreViolation'] as error:
+            raise SystemExit(str(error))
     platform_certificate=pathlib.Path.cwd()/'build/make/target/product/security/platform.x509.pem'
     expected_platform=None
     if platform_certificate.is_file():

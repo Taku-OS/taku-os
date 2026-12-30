@@ -362,8 +362,8 @@ taku_call "$D" runtime/account/read '{"id":"claude"}'
 taku_call "$D" runtime/account/save '{"id":"claude","connectionMode":"direct","authKind":"api_key","apiKey":"SK_ANT_KEY"}'
 taku_call "$D" runtime/account/save '{"id":"claude","connectionMode":"magpie","magpieModel":"openai/gpt-5"}'
 taku_call "$D" runtime/account/save '{"id":"dsh","connectionMode":"magpie","magpieModel":"deepseek/deepseek-reasoner"}'
-# Pixel Nightly or ARM64 emulator with the built-in OpenCode launcher.
-# On ARM64 emulators Claude Code and DSH remain preinstalled. Confirm remainingBytes before installing OpenCode.
+# Compatible ARM64 images with the OpenCode launcher and system-managed host.
+# Preinstalled builds keep Claude Code and DSH in the ROM. Confirm remainingBytes before installing OpenCode.
 taku_call "$D" runtime/read '{"id":"opencode"}'
 taku_call "$D" runtime/install '{"id":"opencode"}'
 # Poll runtime/read until installed. Test before selecting for new chats.
@@ -380,7 +380,7 @@ taku_call "$D" runtime/account/clear '{"id":"claude"}'
 taku_call "$D" runtime/account/auth '{"id":"acp:host-claude","methodId":"oauth"}'
 ```
 
-`runtime/*` and `runtime/account/*` manage Taku OS's multi-runtime agent harness (`codex`, `claude`, `dsh`, `opencode` and `agy` on supported ARM64 builds, or custom `acp:<slug>` profiles) and their unified per-runtime connection & account model: `connectionMode` is either `"direct"` (provider **Subscription** login via `runtime/account/login` when `supportsSubscription == true` such as `codex` or `claude`, or isolated direct `api_key`) or `"magpie"` (routes through local Magpie `127.0.0.1:3425` with an optional `magpieModel` slug from the Magpie catalog), matching Settings: **Agent › Runtime** (`runtime/select`) and **Agent › Model** (`runtime/account/save` `connectionMode`/`magpieModel`; for Codex `manageSystemAi selectConnection`), **Account › Agent runtimes** (subscription sign-in, API key and base URL, sign out), and **Developer › Runtime bridges** (`runtime/configure`, `runtime/test`, `runtime/remove`). Errors: `RUNTIME_NOT_FOUND`, `RUNTIME_NOT_INSTALLED` (also a selected `opencode` on an image without it, listed as not installed), `RUNTIME_UNAVAILABLE`, `TASKS_RUNNING`, `INVALID_RUNTIME_CONFIG`, `INVALID_CREDENTIAL`, `UNSUPPORTED_RUNTIME_CAPABILITY`.
+`runtime/*` and `runtime/account/*` manage Taku OS's multi-runtime agent harness (`codex`, `claude`, `dsh`, `opencode` and `agy` on compatible preinstalled and on-demand ARM64 builds, or custom `acp:<slug>` profiles) and their unified per-runtime connection & account model: `connectionMode` is either `"direct"` (provider **Subscription** login via `runtime/account/login` when `supportsSubscription == true` such as `codex` or `claude`, or isolated direct `api_key`) or `"magpie"` (routes through local Magpie `127.0.0.1:3425` with an optional `magpieModel` slug from the Magpie catalog), matching Settings: **Agent › Runtime** (`runtime/select`) and **Agent › Model** (`runtime/account/save` `connectionMode`/`magpieModel`; for Codex `manageSystemAi selectConnection`), **Account › Agent runtimes** (subscription sign-in, API key and base URL, sign out), and **Developer › Runtime bridges** (`runtime/configure`, `runtime/test`, `runtime/remove`). Errors: `RUNTIME_NOT_FOUND`, `RUNTIME_NOT_INSTALLED` (also a selected `opencode` on an image without it, listed as not installed), `RUNTIME_UNAVAILABLE`, `TASKS_RUNNING`, `INVALID_RUNTIME_CONFIG`, `INVALID_CREDENTIAL`, `UNSUPPORTED_RUNTIME_CAPABILITY`.
 
 For on-demand Claude Code and DSH, choose a Magpie model from the current catalog or pass an empty `magpieModel` for automatic routing (`group/route-assistant`). Check `runtime/account/read` for the saved choice. The runtime's internal model name may differ. The broker applies the selected model to Messages and token-count requests. Keep the gateway URL and credentials out of the runtime settings. Direct connections use the provider's own credentials.
 

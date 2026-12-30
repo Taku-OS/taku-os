@@ -4,6 +4,7 @@ import hashlib
 import http.client
 import io
 import json
+import os
 from pathlib import Path
 import ssl
 import subprocess
@@ -11,12 +12,14 @@ import sys
 import tarfile
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts/runtime-qa'))
 import qa
+import codex_device
 from qa_https import Server
 
 # Just enough for the ARM64 ELF machine check. The fixture is never executed.
@@ -40,6 +43,52 @@ def candidate(source):
                 romFiles={path: 'a' * 64 for path in qa.release.LIBS})
     (source / 'runtime.lock.json').write_text(json.dumps(lock))
     return source / rel
+
+
+class CodexDeviceTest(unittest.TestCase):
+    def test_probe_handles_multiple_frames_and_partial_frame_timeout(self):
+        r, w = os.pipe()
+        pending = bytearray()
+        with os.fdopen(r, 'rb') as stream, os.fdopen(w, 'wb', buffering=0) as writer:
+            writer.write(b'{"id":1}\n{"id":2}\n{"partial":')
+            for expected in (1, 2):
+                event = codex_device.response(stream, pending, time.monotonic() + 1)
+                self.assertEqual(event['id'], expected)
+            with self.assertRaisesRegex(ValueError, 'timeout'):
+                codex_device.response(stream, pending, time.monotonic() + .05)
+
+    def test_search_path_matches_system_wrapper(self):
+        wrapper = (ROOT / 'adapters/codex-runtime/codex').read_text().splitlines()
+        self.assertIn('export PATH=' + codex_device.DEVICE_PATH, wrapper)
+
+    def test_unknown_kernel_features_are_not_assumed(self):
+        self.assertEqual(set(codex_device.features('').values()), {'unknown'})
+        result = codex_device.features(
+            'CONFIG_NET_NS=y\n# CONFIG_USER_NS is not set\n# CONFIG_PID_NS is not set\n')
+        self.assertEqual(result['NET_NS'], 'enabled')
+        self.assertEqual(result['USER_NS'], 'disabled')
+        self.assertEqual(result['PID_NS'], 'disabled')
+        self.assertEqual(result['SECCOMP_FILTER'], 'unknown')
+
+    def test_helper_failure_cannot_qualify_as_sandbox_isolation(self):
+        read = dict(exitCode=0, stdout='42\n')
+        write = dict(exitCode=1, stdout='started\n',
+                     stderr='cannot create ./qa-write-test: Read-only file system')
+        result = codex_device.classify(read, write, True)
+        self.assertTrue(result['readSucceeded'] and result['writeDenied'])
+        self.assertFalse(codex_device.classify(read, write, False)['writeDenied'])
+        for failure in ({}, dict(exitCode=101), dict(write, stdout=''), dict(write, exitCode=0),
+                        dict(write, exitCode=-1), dict(write, stderr='bwrap: Permission denied')):
+            self.assertFalse(codex_device.classify(read, failure, True)['writeDenied'])
+        self.assertFalse(codex_device.classify(dict(read, exitCode=1), write, True)['readSucceeded'])
+
+    def test_unrecognized_candidate_never_uploads(self):
+        with tempfile.TemporaryDirectory() as folder:
+            candidate = Path(folder) / codex_device.BIN
+            candidate.write_bytes(b'unreviewed')
+            pins = {candidate.name: dict(bytes=10, sha256='0' * 64)}
+            with self.assertRaisesRegex(ValueError, 'Unreviewed input'):
+                codex_device.exercise(self.fail, 'unused', Path(folder), '0.1.0', pins)
 
 
 class QaTest(unittest.TestCase):

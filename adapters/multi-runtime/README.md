@@ -51,9 +51,12 @@ for sign-in, transfer counts, cancellation and recovery.
 Nightly records `acpPreinstall: false` in the Pixel run input. The builder
 exports `TAKU_PREINSTALL_ACP=false` for that image. Emulator and offline QA
 builds keep their original preinstalled ARM64 runtimes. Codex stays installed.
-The ARM64 emulator also packages the download host, verified runner and
-OpenCode launcher. Its `opencode.txt` contains only the OpenCode row from
-`downloads.txt`, so Claude Code and DSH continue to launch from the ROM.
+Both preinstalled and on-demand ARM64 images include the download host,
+verified runner and OpenCode launcher. Preinstalled builds (including Pixel)
+use only `opencode.txt`, which selects the OpenCode row from `downloads.txt`.
+Claude Code and DSH continue to launch from the ROM. On-demand builds
+use only `downloads.txt`. Both layouts require the system UID broker and
+the separate host application. A custom OpenCode bridge retains its own ID.
 The x86_64 emulator does not include these ARM64 components.
 The standalone development installer above does not manage on-demand profiles.
 

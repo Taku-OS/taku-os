@@ -12,6 +12,9 @@ automatic schedule on a development channel with three installed runtimes.
 The scheduled time is the next eligible check. A sleeping or offline phone
 may run it later.
 
+[Physical Pixel 9 checks on December 30](pixel-qa-2026-12-30.md) cover the four
+update paths and the remaining system and release checks.
+
 ## Ownership of a version
 
 The ROM configuration records factory versions. The publisher builds one reviewed

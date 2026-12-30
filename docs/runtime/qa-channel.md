@@ -136,3 +136,30 @@ Loopback tests cannot establish production CDN availability, provider
 authentication, device deployment or release readiness. Run the host tests with
 `python3 -B tests/runtime-qa.test.py`. At the end, stop the server, close the
 development tunnel, restore the ordinary build and discard the private session.
+
+## Codex shell diagnostic
+
+Connect one physical ARM64 test phone with non-root USB debugging and enforcing
+SELinux. Use the local output directory of a recorded Taku Codex build.
+
+```sh
+python3 -B scripts/runtime-qa/codex_device.py --version 0.180.0 --candidate-dir "$CANDIDATE"
+```
+
+The probe verifies the CLI and code-mode host against the repository build
+record before execution. It uses a fresh home, disables command networking,
+and sends two read-only requests to the isolated app-server. An ordinary
+write in the same empty working directory establishes the control. The
+first sandboxed command must return 42. The second must start, receive an
+explicit denial for the test file and leave it absent. Exit 2 means the
+sandbox controls failed. Exit 1 indicates a setup or transport error.
+An interrupted USB session can leave a `/data/local/tmp/codex-qa.*`
+directory on the test device. Inspect only that run's directory.
+
+The report distinguishes unknown kernel options from disabled ones.
+The Linux backend in the recorded 0.180.0 build requests a user namespace.
+If the kernel has no user namespaces, installing the helper alone cannot
+provide that isolation. Keep the version held for a compatible image or
+a separately reviewed Android sandbox. Do not disable platform protections.
+Even a successful shell probe cannot sign off production worker checks.
+See the [release criteria](release.md).

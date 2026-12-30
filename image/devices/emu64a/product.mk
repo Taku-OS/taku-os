@@ -13,10 +13,6 @@ $(call inherit-product, vendor/taku/image/core/taku-core.mk)
 
 # Live Talk attaches this effect to its VOICE_COMMUNICATION AudioRecord session.
 PRODUCT_PACKAGES += libaudiopreprocessing
-# Keep the offline Claude/DSH payloads alongside the separately downloadable OpenCode.
-ifneq ($(TAKU_PREINSTALL_ACP),false)
-PRODUCT_PACKAGES += taku-acp-opencode-emulator
-endif
 
 PRODUCT_NAME := lineage_taku_emu_arm64
 PRODUCT_DEVICE := taku_emu64a
