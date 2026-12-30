@@ -34,7 +34,7 @@ public final class DecisionDriver {
             JSONObject p=call.params;
             switch(call.method){
                 case "thread/start" -> {
-                    require(call.codexMemory && !call.userWords && p.getBoolean("ephemeral")
+                    require(!call.userWords && p.getBoolean("ephemeral")
                             && p.getString("sandbox").equals("read-only") && p.getJSONArray("dynamicTools").length()==0
                             && !p.getBoolean("allowProviderModelFallback"));
                     call.result.complete(new JSONObject().put("thread",new JSONObject().put("id",UUID.randomUUID().toString()))

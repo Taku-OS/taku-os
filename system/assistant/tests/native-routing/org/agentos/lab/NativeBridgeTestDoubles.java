@@ -582,7 +582,8 @@ final class RuntimeManager {
     static void watchExit(String id, String slot, Process process, java.util.function.BooleanSupplier closed) {}
     static void stable(String id, String slot) { throw new AssertionError("Unexpected managed runtime slot"); }
     static final java.util.Set<String> acpThreads = ConcurrentHashMap.newKeySet();
-    static boolean isActiveCodex() { return true; }
+    static volatile boolean activeCodex = true;
+    static boolean isActiveCodex() { return activeCodex; }
     static boolean isCodexThread(String threadId) { return !acpThreads.contains(threadId); }
     static boolean isAnyRuntimeReady() { return CodexAppServer.shared != null; }
     static String threadRuntimeId(String threadId) { return "codex"; }
