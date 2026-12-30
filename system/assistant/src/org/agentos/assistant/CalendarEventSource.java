@@ -2,6 +2,7 @@ package org.agentos.assistant;
 
 import android.Manifest;
 import android.app.AlarmManager;
+import android.app.AppOpsManager;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.ContentUris;
@@ -47,11 +48,22 @@ public final class CalendarEventSource extends BroadcastReceiver {
         }, "calendar-events").start();
     }
 
+    // The Assistant runs as the system UID. A process-level permission check
+    // can still succeed after the user revokes the package's calendar grant.
+    static boolean canRead(Context context) {
+        String name=context.getPackageName();
+        if(context.getPackageManager().checkPermission(Manifest.permission.READ_CALENDAR,name)
+                !=PackageManager.PERMISSION_GRANTED)return false;
+        int mode=context.getSystemService(AppOpsManager.class).checkOpNoThrow(
+                AppOpsManager.OPSTR_READ_CALENDAR,android.os.Process.myUid(),name);
+        return mode==AppOpsManager.MODE_ALLOWED;
+    }
+
     static synchronized void scan(Context context) {
         long now = System.currentTimeMillis();
         UserManager users = context.getSystemService(UserManager.class);
         if (users != null && !users.isUserUnlocked()) return;
-        if (context.checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
+        if (!canRead(context)) {
             schedule(context, now + CalendarEventWindow.MAX_SLEEP_MS);
             return;
         }

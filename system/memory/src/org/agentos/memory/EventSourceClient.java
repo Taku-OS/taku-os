@@ -68,8 +68,10 @@ final class EventSourceClient {
                     // before the provider call so a sent event is never retried.
                     if(capture!=null && capture.defer(IO,()->publish(app,source,fields,done,capture,allowed)))return null;
                     if(!allowed.getAsBoolean())return null;
-                    return app.getContentResolver().call(PROVIDER, "publish",
-                            new JSONObject().put("source", source).put("fields", fields).toString(), null);
+                    try(var client=app.getContentResolver().acquireUnstableContentProviderClient(PROVIDER)){
+                        if(client==null)throw new java.io.IOException("SOURCE_UNAVAILABLE");
+                        return client.call("publish",new JSONObject().put("source", source).put("fields", fields).toString(),null);
+                    }
                 }, 10_000);
                 if(out==null && capture!=null)return;
                 answer = new JSONObject(out == null ? "{}" : out.getString("result", "{}"));

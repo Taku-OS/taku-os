@@ -102,6 +102,7 @@ public final class TaskBroker {
     static void finish(File dir, String outcome) throws Exception {
         write(new File(dir, "done"), outcome);
         ProactiveEvents.taskFinishedShared(dir, outcome);
+        MemoryBridge.taskFinished(dir);
     }
 
     static void state(File dir, JSONObject r, String s, String m) throws Exception {

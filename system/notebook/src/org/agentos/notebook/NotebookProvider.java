@@ -436,13 +436,14 @@ public final class NotebookProvider extends ContentProvider {
             return true;
         }
         long identity = Binder.clearCallingIdentity();
-        try {
+        try (var client = getContext().getContentResolver().acquireUnstableContentProviderClient(PERMISSIONS)) {
+            if (client == null) return false;
             var request = new JSONObject().put("uid", uid).put("scope", "taku.control");
-            var response = getContext().getContentResolver().call(PERMISSIONS, "check", request.toString(), null);
+            var response = client.call("check", request.toString(), null);
             if (response == null) return false;
             var result = new JSONObject(response.getString("result", "{}"));
             return result.optBoolean("ok") && Boolean.TRUE.equals(result.opt("allowed"));
-        } catch (IllegalArgumentException | JSONException | SecurityException unavailable) {
+        } catch (IllegalArgumentException | JSONException | SecurityException | android.os.RemoteException unavailable) {
             return false;
         } finally {
             Binder.restoreCallingIdentity(identity);

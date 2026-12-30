@@ -115,6 +115,27 @@ Both providers return case-sensitive `decisions/policy` errors in `message`.
 
 `USE_DECISION_POLICY` directs legacy edits to these controls. On `DECISION_UNAVAILABLE` or an unavailable action, discard the old reference.
 
+### Personal event sources
+
+Open `am start -n org.agentos.memory/.MemoryActivity --es page sources`. Use either trusted open-access provider. This policy is independent of `decisions/policy` and notification capture. Read `decisions/sources` and use the returned `revision` on every write. Only make selections, link records or change alerts on an explicit user request. The examples show the request shape. Substitute the current revision and actual reference values.
+
+```sh
+D=content://org.agentos.memory.open-access
+taku_call "$D" decisions/sources '{}'
+taku_call "$D" decisions/calendar '{"offset":0}'
+taku_call "$D" decisions/references '{"begin":BEGIN_MS,"end":END_MS}'
+taku_call "$D" decisions/sourcePolicy '{"revision":REV,"action":"toggle","source":"task","enabled":true}'
+taku_call "$D" decisions/sourcePolicy '{"revision":REV,"action":"select","calendarId":CAL_ID,"eventId":EVENT_ID,"begin":BEGIN_MS,"end":END_MS,"notify":false}'
+taku_call "$D" decisions/sourcePolicy '{"revision":REV,"action":"remove","occurrenceId":"OCCURRENCE_ID"}'
+```
+
+- `decisions/calendar` returns up to 40 eligible occurrences in the next seven days. Advance `offset` by the page size while `more` is true. Disambiguate using `calendarName`, `calendarId`, end and event ID. A selected occurrence includes its current `version`, `notify` and valid links. Preserve those IDs and revisions when changing just one setting. `permission` means Assistant lacks calendar permission. `unavailable` means current data could not be read. Never reuse a cached title or assume an empty agenda.
+- `select` requires the exact current calendar ID, event ID, start, end and explicit notification choice. It replaces the selection for that occurrence. `notify:true` requests one local reminder in the last 15 minutes before the start. `hasAlarm` reports a local or default calendar alert, excluding email/SMS-only reminders. The calendar owns that alert. `subscription` can be `none`, `possible`, `delivered` (a visible task proposal for the same instance), or `unavailable`. Possible overlap allows the proposal one minute at the start of the reminder window. A visible proposal takes priority. A blocked notification may retry before start. Rescheduling requires a new selection. `remove` stops following one occurrence.
+- `decisions/references` lists currently shared matching plans and shared note excerpts. On selection, optional `plan` and `note` each take an object with the selected Memory entry's `id` and `revision`. Omit a link to clear it. Do not send note text, an image, or an original notebook ID as a Memory ID.
+- `toggle` accepts `task`, `arrival` or `plugin`. Each applies only to new activity. Turning it off removes its entries from this view. A task must be explicitly handed off from Memory. Task notifications remain with the task service. The GUI opens the exact result on demand. Use the existing `readTaskDetail` with the listed decimal `taskId` to inspect a requested task through the trusted Assistant interface. Arrivals expose the watch’s `placeId` without coordinates. Community hints are historical receipts. Acceptance requires a matching presentation under the current grant, observer and policy revision. Choice cards do not publish another nudge. They do not start new watches, approve actions or run the model.
+- `decisions/sources` returns switches, current revision, `pluginAvailable`, `calendarState`, `taskState` and `items`. Use each item's `kind`, `occurrenceId`, `owner`, `state` and `expiresAt` for attribution. A posted notification is not proof of user visibility. `blocked` means notifications are disabled. An unavailable source cannot authorize a new action.
+- For `STALE_SOURCE_POLICY` reread the switches and confirm the intended change. For `STALE_INSTANCE` or `STALE_REFERENCE` discard the stale selection. Resolve `CALENDAR_UNAVAILABLE` before selecting, or remove an older watch at `SOURCE_LIMIT` (32). Invalid sources and actions are rejected.
+
 ### Personal library
 
 Taku Memory contains the saved collections previously called Notebook. Use `taku_phone.library_search` to find authorized memories and saved items in one call. Pass `query` and optionally `limit` (1–20 per group). Read `memories` separately from `saved`. The latter contains reference text and IDs, without image bytes. A save is not evidence of a preference or commitment. `memoryScope` is `disabled`, `shared_only` or `all_authorized`. A disabled history grant does not hide saved notes. Keep personal-only memories in the local editor.
