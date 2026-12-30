@@ -14,7 +14,7 @@ open class Context {
     companion object { const val RECEIVER_NOT_EXPORTED = 4 }
     val services = mutableMapOf<Class<*>, Any>()
     fun <T: Any> getSystemService(type: Class<T>): T = type.cast(services.getOrPut(type) { type.getConstructor().newInstance() })
-    val display = Any()
+    val display get() = getSystemService(android.hardware.display.DisplayManager::class.java).panel
     fun createWindowContext(d: Any, type: Int, options: Any?) = this
     fun createContextAsUser(user: android.os.UserHandle, flags: Int) = this
     val contentResolver = ContentResolver()
@@ -55,8 +55,10 @@ class ContentResolver {
     val observers = mutableMapOf<String,ContentObserver>()
     fun registerContentObserver(uri: Uri, nested: Boolean, observer: ContentObserver) { observers[uri.authority] = observer }
     fun unregisterContentObserver(observer: ContentObserver) { observers.clear() }
-    var fail = false
-    var enabled = true
+    @Volatile var fail = false
+    @Volatile var enabled = true
+    var onPause = Runnable {}
+    @Volatile var readsAfterFailure = -1
     var yield = true
     @Volatile var wake = "off"
     // Compile the actual keyword policy. The fake supplies only the platform events.
@@ -68,10 +70,12 @@ class ContentResolver {
     fun wakeState() = status().state
     val modes = java.util.concurrent.CopyOnWriteArrayList<String>()
     fun call(uri: Uri, method: String, arg: String, extras: Bundle?): Bundle {
-        if (fail) { fail = false; throw IllegalStateException() }
+        if (fail) { readsAfterFailure = 0; fail = false; throw IllegalStateException() }
+        if (readsAfterFailure >= 0) readsAfterFailure++
         val cmd = JSONObject(arg)
         if (cmd.optString("action") == "wakeControl") {
             val mode = cmd.getString("mode")
+            if (mode == "pause") onPause.run()
             modes.add(mode)
             if (yield) {
                 wake = if (mode == "pause") "paused" else "listening"

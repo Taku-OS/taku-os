@@ -15,6 +15,6 @@ Path(sys.argv[1]).write_text('package org.agentos.recording\nobject R { object d
                              'object string {\n' + '\n'.join(fields) + '\n} }\n')
 PY
 "$KOTLINC" tests/fakes/*.kt \
-    ../island/src/com/android/systemui/taku/island/RecordingIndicator.kt \
+    ../island/src/com/android/systemui/taku/island/Recording*.kt \
     ../audio-engine/src/org/agentos/audio/WakePolicy.kt "$work/R.kt" -nowarn -classpath "$json" -jvm-target 17 -include-runtime -d "$work/fakes.jar"
 printf '%s' "$work/fakes.jar:$json" > "$work/classpath"

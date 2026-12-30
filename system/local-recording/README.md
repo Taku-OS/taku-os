@@ -12,19 +12,25 @@ This uses only MIC, with the platform concurrent recording bypass permission.
 It never selects call audio, changes mode or routing, or requests audio focus.
 Whether a particular device and route deliver useful samples requires testing.
 
-Tap **Stop** on the SystemUI indicator, including while locked. Anyone holding
-the device can stop capture. The indicator is separate from island ranking
-and notification previews. It requires the matching SystemUI image. It shows
-only state and a per-session stop control. The recorder waits for SystemUI
-before opening the mic. Loss of the indicator for four seconds ends capture.
-Dismissing the ongoing notification also stops capture. Use the app or the
-notification to pause. A new confirmation is required after stopping.
+Tap **Stop** once. Anyone with the locked phone can stop the current session.
+The keyguard hosts the button below the status icons. A separate system panel
+above the shade takes over during full-screen calls, credential entry and
+shade expansion. Both require the matching SystemUI image. The recorder waits
+for confirmation before opening the microphone. An obscured or clipped button
+cannot renew the four-second visibility lease. When the display panel is off,
+an independent liveness signal can maintain an existing session only. Dismissing
+the ongoing notification stops capture. Use the app or notification to pause.
 
-Live has priority. A public Live foreground notice or active Taku Audio
-capture interrupts local recording. Switching users, system microphone mute,
-loss of permission, notification access or voice policy, and persistent
-non-call microphone contention also end the session. Unlocking or ending
-a call never starts the recorder.
+Call mute and other non-call microphone users create a gap for as long as
+input is unavailable. A muted communications client alone does not change
+our capture. When valid signal returns, the same session continues. Unlocking
+or ending a call never opens a new recorder.
+
+Live takes priority. Its public foreground notice or active engine capture
+ends local recording. User changes, system microphone privacy, loss of
+permission, loss of notification access or explicitly disabled voice policy
+also stop capture. An unavailable policy read is retried within the previous
+six-second grant. Only a positive check can start or renew a grant.
 
 ## Microphone handoff
 
@@ -72,10 +78,12 @@ The control provider accepts only trusted status and stop requests. See the
 [on-device voice guide](../assistant/assets/skills/taku-open-access/references/voice.md#local-recording).
 No request can start or resume capture without the user's confirmation.
 
-Each private mono 16 kHz WAV clip lasts at most one minute. Stop or pause
-saves the checked part. Interruption or process death can lose the incomplete
-minute. At 500 MiB or 320 clips the oldest completed clips are evicted first.
-This is about 4.5 hours at full clip length, not a fixed expiration time.
+Each private mono 16 kHz WAV clip lasts at most one minute. An orderly
+interruption, stop or pause saves previously checked blocks and discards
+the pending read. Abrupt process death or storage failure can still lose
+the last incomplete clip. At 500 MiB or 320 clips the oldest clips are evicted
+first. Full clips give about 4.5 hours. Repeated gaps split clips and can
+reach the count limit much earlier.
 
 While unlocked and stopped, choose **Delete** beside a timestamp and confirm.
 Deletion and rotation retire the entire clip directory together, then remove

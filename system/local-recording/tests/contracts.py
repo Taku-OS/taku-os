@@ -50,6 +50,19 @@ class RecordingBoundary(unittest.TestCase):
                     self.assertIsNone(re.search(r'TakuLiveRecall|RecordingRecall|recording/recall|'
                                                 r'org\.agentos\.recording', path.read_text()), path.name)
 
+    def test_island_engine_wires_control(self):
+        folder = ROOT.parent / 'island/src/com/android/systemui/taku/island'
+        engine = (folder / 'IslandEngine.kt').read_text()
+        start = engine.split('    fun start() {', 1)[1].split('\n    }', 1)[0]
+        self.assertEqual(1, start.count('recordingIndicator.bind(pipeline, users)'))
+
+        lock = ROOT.parent / 'lockscreen/src/com/android/systemui/taku/lockscreen/TakuLockStatusSection.kt'
+        self.assertIn('recording.keyguardHost(slot, shown)', lock.read_text())
+        self.assertIn('recording.keyguardHost(it, false)', lock.read_text())
+        self.assertIn('connect(recordingId, ConstraintSet.TOP, viewId, ConstraintSet.BOTTOM)', lock.read_text())
+        self.assertNotIn('FalsingManager', (folder / 'RecordingIndicator.kt').read_text())
+        self.assertNotIn('falseTap', (folder / 'RecordingIndicator.kt').read_text())
+
     def test_rom(self):
         self.assertIn('TakuLocalRecording', (ROOT.parents[1] / 'image/core/taku-core.mk').read_text())
 

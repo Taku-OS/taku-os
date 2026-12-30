@@ -50,10 +50,11 @@ final class CaptureLoop {
 
     private void flush() throws IOException {
         if (count > 0) {
-            lastClip = store.append(pcm, count, start, leadingGap);
+            int verified = count;
+            count = 0; // never retry a failed publication from the cleanup path
+            lastClip = store.append(pcm, verified, start, leadingGap);
             leadingGap = 0;
         }
-        count = 0;
     }
 
     private void append(byte[] block, int n) throws IOException {
@@ -136,17 +137,20 @@ final class CaptureLoop {
                 silent = 0;
                 append(block, n);
             }
+        } finally {
             if (run.active()) run.end(Run.End.GAP);
-            if (!run.interrupted()) {
+            try {
+                // Only pcm has passed both checks. Never append block, candidate or
+                // unresolved silence when stop, privacy or a read failure wins the race.
                 flush();
                 if (gap < 0 && (observed != epoch || silent > 0)) gap = lastSignal;
                 emptyGap = gap >= 0 && lastClip == null;
                 if (gap >= 0) store.gapAfter(lastClip, Math.max(1, source.elapsed() - gap));
+            } finally {
+                Arrays.fill(candidate, (byte) 0);
+                Arrays.fill(block, (byte) 0);
+                Arrays.fill(pcm, (byte) 0);
             }
-        } finally {
-            Arrays.fill(candidate, (byte) 0);
-            Arrays.fill(block, (byte) 0);
-            Arrays.fill(pcm, (byte) 0);
         }
     }
 }

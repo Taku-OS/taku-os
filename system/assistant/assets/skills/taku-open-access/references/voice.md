@@ -37,8 +37,10 @@ unlocked and outside a call. An established capture continues while locked,
 ringing and in calls. This uses the microphone and can pick up speaker sound.
 The user must obtain consent from everyone including call participants.
 `missing` means no usable audio is being saved and the same session is waiting
-for fresh input. Stop still works. Never describe this state as recording.
-Live takes priority. The lock-screen control only stops the current session.
+for fresh input. Call mute or microphone contention can cause this state.
+Stop still works. Never describe missing input as recording. If the signal
+returns, the same session can continue. Disabling system microphone access
+ends capture. Live takes priority. The lock-screen control only stops the current session.
 Unlocking or hanging up never starts a new one.
 
 ## Taku Audio settings

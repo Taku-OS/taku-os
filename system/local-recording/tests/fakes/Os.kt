@@ -48,3 +48,9 @@ class PowerManager { var isInteractive = true }
 data class UserHandle(val user: Int) {
     companion object { @JvmStatic fun of(id: Int) = UserHandle(id); @JvmStatic fun getUserHandleForUid(uid: Int) = UserHandle(uid / 100000) }
 }
+object InputConfig {
+    const val NOT_VISIBLE = 1
+    const val SPY = 2
+    const val NOT_TOUCHABLE = 4
+    const val NO_INPUT_CHANNEL = 8
+}

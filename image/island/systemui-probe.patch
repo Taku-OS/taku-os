@@ -1919,7 +1919,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandEngine.kt
-@@ -0,0 +1,513 @@
+@@ -0,0 +1,493 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
@@ -1933,8 +1933,6 @@
 +import android.os.Looper
 +import android.os.SystemClock
 +import android.provider.Settings
-+import com.android.systemui.classifier.FalsingCollector
-+import com.android.systemui.plugins.FalsingManager
 +import com.android.systemui.dagger.SysUISingleton
 +import com.android.systemui.dagger.qualifiers.Background
 +import com.android.systemui.dagger.qualifiers.Main
@@ -1971,24 +1969,12 @@
 +    private val users: UserTracker,
 +    private val lockscreenUsers: NotificationLockscreenUserManager,
 +    private val keyguard: KeyguardStateController,
-+    private val falsing: FalsingManager,
-+    private val collector: FalsingCollector,
++    private val recordingIndicator: RecordingIndicator,
 +    private val activityStarter: dagger.Lazy<ActivityStarter>,
 +    @Main private val handler: Handler,
 +    @Main private val mainExecutor: Executor,
 +    @Background private val worker: Executor,
 +) {
-+    private val recordingIndicator = RecordingIndicator(context, handler, { event ->
-+        // This touch does not travel through the shade's collector.
-+        if (keyguard.isShowing) {
-+            collector.onTouchEvent(event)
-+            handler.post { collector.onMotionEventComplete() }
-+        }
-+    }, { keyguard.isShowing && falsing.isFalseTap(FalsingManager.LOW_PENALTY) })
-+    private fun refreshRecording() {
-+        recordingIndicator.refresh(pipeline.getAllNotifs().map { it.sbn }, users.userId)
-+    }
-+
 +    private val store = IslandStore<IslandActivity>()
 +    private val diagnostics = ArrayDeque<String>()
 +    private val prefs = context.getSharedPreferences("taku_island_lifetimes", Context.MODE_PRIVATE)
@@ -2009,6 +1995,7 @@
 +
 +    fun start() {
 +        IslandRuntime.engine = this
++        recordingIndicator.bind(pipeline, users)
 +        policy.start { refresh() }
 +        users.addCallback(object : UserTracker.Callback {
 +            override fun onUserChanged(newUser: Int, userContext: Context) {
@@ -2023,16 +2010,10 @@
 +            }
 +        }, mainExecutor)
 +        pipeline.addCollectionListener(object : NotifCollectionListener {
-+            override fun onEntryAdded(entry: NotificationEntry) { update(entry); recordingChanged(entry) }
-+            override fun onEntryUpdated(entry: NotificationEntry) { update(entry); recordingChanged(entry) }
-+            private fun recordingChanged(entry: NotificationEntry) {
-+                when (entry.sbn.packageName) {
-+                    "org.agentos.recording", "org.agentos.audio" -> refreshRecording()
-+                }
-+            }
++            override fun onEntryAdded(entry: NotificationEntry) = update(entry)
++            override fun onEntryUpdated(entry: NotificationEntry) = update(entry)
 +            override fun onEntryRemoved(entry: NotificationEntry, reason: Int) {
 +                store.remove(entry.key)
-+                recordingChanged(entry)
 +                forgetLifetime(entry.key)
 +                changed()
 +            }
@@ -2076,7 +2057,6 @@
 +    }
 +
 +    fun refresh() {
-+        refreshRecording()
 +        pipeline.getAllNotifs().forEach(::update)
 +        changed()
 +    }
@@ -6411,8 +6391,69 @@
 +    }
 +}
 --- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/taku/island/RecordingExposure.kt
+@@ -0,0 +1,58 @@
++/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
++package com.android.systemui.taku.island
++
++import android.graphics.Rect
++import android.graphics.RectF
++import android.os.IBinder
++import android.os.InputConfig
++import android.view.InputWindowHandle
++import android.view.View
++import android.window.WindowInfosListener
++
++/** SystemUI already has ACCESS_SURFACE_FLINGER. Observe only while recording. The listener
++ * provides top-to-bottom windows in physical coordinates. Retain no titles or client identities. */
++internal class RecordingExposure : WindowInfosListener() {
++    private data class Layer(val display: Int, val windowBinder: IBinder?, val bounds: Rect, val touchable: Boolean)
++    @Volatile private var layers: List<Layer>? = null
++
++    @Synchronized fun start() {
++        val initial = register()
++        if (layers == null) onWindowInfosChanged(initial.first, initial.second)
++    }
++
++    fun close() = unregister()
++
++    @Synchronized override fun onWindowInfosChanged(windows: Array<InputWindowHandle>, displays: Array<DisplayInfo>) {
++        layers = windows.mapNotNull { window ->
++            val flags = window.inputConfig
++            if (flags and (InputConfig.NOT_VISIBLE or InputConfig.SPY) != 0 || window.alpha <= 0f) return@mapNotNull null
++            val display = displays.firstOrNull { it.mDisplayId == window.displayId } ?: return@mapNotNull null
++            val bounds = RectF(window.frame)
++            display.mTransform.mapRect(bounds)
++            Layer(window.displayId, window.windowToken, Rect().also { bounds.round(it) },
++                flags and (InputConfig.NOT_TOUCHABLE or InputConfig.NO_INPUT_CHANNEL) == 0)
++        }
++    }
++
++    fun visible(view: View): Boolean {
++        val windowBinder = view.windowToken ?: return false
++        val display = view.display ?: return false
++        val rect = Rect()
++        if (!view.isShown || !view.isEnabled || !view.isClickable || !view.getGlobalVisibleRect(rect) ||
++            rect.width() != view.width || rect.height() != view.height || rect.isEmpty) return false
++        var ancestor: View? = view
++        while (ancestor != null) {
++            if (ancestor.alpha <= 0f) return false
++            ancestor = ancestor.parent as? View
++        }
++        val point = IntArray(2)
++        view.getLocationOnScreen(point)
++        rect.offsetTo(point[0], point[1])
++        for (layer in layers ?: return false) {
++            if (layer.display != display.displayId) continue
++            if (layer.windowBinder == windowBinder) return layer.touchable && layer.bounds.contains(rect)
++            if (Rect.intersects(layer.bounds, rect)) return false
++        }
++        return false
++    }
++}
+--- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/RecordingIndicator.kt
-@@ -0,0 +1,167 @@
+@@ -0,0 +1,255 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
@@ -6432,18 +6473,27 @@
 +import android.os.UserHandle
 +import android.service.notification.StatusBarNotification
 +import android.view.Gravity
-+import android.view.MotionEvent
++import android.view.Display
++import android.widget.FrameLayout
++import com.android.systemui.dagger.SysUISingleton
++import com.android.systemui.dagger.qualifiers.Main
++import com.android.systemui.settings.UserTracker
++import com.android.systemui.statusbar.policy.KeyguardStateController
++import com.android.systemui.statusbar.notification.collection.NotifPipeline
++import com.android.systemui.statusbar.notification.collection.NotificationEntry
++import com.android.systemui.statusbar.notification.collection.notifcollection.NotifCollectionListener
++import javax.inject.Inject
 +import android.view.WindowManager
 +import android.widget.Button
 +
 +/** Safety control independent of island ranking, shade visibility and lock-screen previews.
 + * A per-capture Messenger can acknowledge visibility, stop, or interrupt. It cannot open an
 + * activity or unlock the device. Losing SystemUI also expires the lease in the recorder. */
-+internal class RecordingIndicator(
++@SysUISingleton
++class RecordingIndicator @Inject constructor(
 +    private val context: Context,
-+    private val handler: Handler,
-+    private val collect: (MotionEvent) -> Unit,
-+    private val falseTap: () -> Boolean,
++    @Main private val handler: Handler,
++    private val keyguard: KeyguardStateController,
 +) {
 +    private val recorder = "org.agentos.recording"
 +    private val engine = "org.agentos.audio"
@@ -6455,6 +6505,61 @@
 +    private var stoppingLabel = ""
 +    private var position = -1
 +    private var layout: WindowManager.LayoutParams? = null
++
++    private var slot: FrameLayout? = null
++    private var mounted: FrameLayout? = null
++    private var exposure: RecordingExposure? = null
++    private var label = ""
++
++    fun bind(pipeline: NotifPipeline, users: UserTracker) {
++        fun sync() = refresh(pipeline.getAllNotifs().map { it.sbn }, users.userId)
++        pipeline.addCollectionListener(object : NotifCollectionListener {
++            private fun changed(entry: NotificationEntry) {
++                if (entry.sbn.packageName == recorder || entry.sbn.packageName == engine) sync()
++            }
++            override fun onEntryAdded(entry: NotificationEntry) = changed(entry)
++            override fun onEntryUpdated(entry: NotificationEntry) = changed(entry)
++            override fun onEntryRemoved(entry: NotificationEntry, reason: Int) = changed(entry)
++        })
++        users.addCallback(object : UserTracker.Callback {
++            override fun onUserChanged(newUser: Int, userContext: Context) = sync()
++        }, context.mainExecutor)
++        // A short privacy toggle must revoke consent even between two periodic checks.
++        context.getSystemService(SensorPrivacyManager::class.java)
++            .addSensorPrivacyListener(SensorPrivacyManager.Sensors.MICROPHONE, context.mainExecutor) { _, blocked ->
++                if (blocked && control != null) {
++                    send(3)
++                    clear()
++                }
++            }
++        keyguard.addCallback(object : KeyguardStateController.Callback {
++            override fun onKeyguardShowingChanged() = relocate()
++            override fun onPrimaryBouncerShowingChanged() = relocate()
++        })
++        sync()
++    }
++
++    // The lock screen owns this slot. Never place a control underneath the bouncer,
++    // expanded shade, or an occluding full-screen call.
++    fun keyguardHost(host: FrameLayout, active: Boolean) {
++        if (active) slot = host else if (slot === host) slot = null
++        relocate()
++    }
++
++    private fun target() = slot?.takeIf {
++        it.isAttachedToWindow && it.isShown && keyguard.isShowing &&
++            !keyguard.isOccluded && !keyguard.isPrimaryBouncerShowing
++    }
++
++    private fun relocate() {
++        val session = control ?: return
++        if (mounted === target() && button != null) return
++        try {
++            detach()
++            attach(session).text = if (stopping) stoppingLabel else label
++            handler.post(renew)
++        } catch (_: Exception) { clear() }
++    }
 +
 +    private fun trusted(row: StatusBarNotification, user: Int, pkg: String, id: Int, channel: String): Boolean {
 +        if (row.packageName != pkg || row.opPkg != pkg || row.userId != user || row.id != id ||
@@ -6480,6 +6585,8 @@
 +                return clear()
 +            }
 +            starting = notice.extras.getBoolean("taku.mic.starting")
++            this.label = label
++            if (exposure == null) exposure = RecordingExposure().also { it.start() }
 +            val view = button ?: attach(next)
 +            stoppingLabel = notice.extras.getString("taku.mic.stopping") ?: return clear()
 +            if (!stopping) view.text = label
@@ -6491,9 +6598,10 @@
 +    }
 +
 +    private fun attach(session: Messenger): Button {
-+        val type = WindowManager.LayoutParams.TYPE_STATUS_BAR_ADDITIONAL
-+        val window = context.createWindowContext(context.display, type, null)
-+        val wm = window.getSystemService(WindowManager::class.java)
++        val host = target()
++        // Layer 18, above the shade (17). The normal island window (16) is below it.
++        val type = WindowManager.LayoutParams.TYPE_STATUS_BAR_SUB_PANEL
++        val window = host?.context ?: context.createWindowContext(context.display, type, null)
 +        val density = window.resources.displayMetrics.density
 +        val view = Button(window).apply {
 +            isAllCaps = false
@@ -6506,21 +6614,26 @@
 +            val pad = (14 * density).toInt()
 +            setPadding(pad, 0, pad, 0)
 +            filterTouchesWhenObscured = true
-+            setOnTouchListener { _, event -> collect(event); false }
 +            setOnClickListener {
-+                if (control == session && !stopping && !falseTap()) {
++                if (button === this && control == session && !stopping) {
 +                    stopping = true
 +                    text = stoppingLabel
 +                    send(2)
 +                }
 +            }
 +        }
++        if (host != null) {
++            host.addView(view)
++            mounted = host
++            button = view
++            return view
++        }
++        val wm = window.getSystemService(WindowManager::class.java)
 +        val params = WindowManager.LayoutParams(-2, -2, type,
-+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED, PixelFormat.TRANSLUCENT).apply {
-+            gravity = Gravity.TOP or Gravity.END
-+            x = (8 * density).toInt()
-+            y = (8 * density).toInt()
++            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL, PixelFormat.TRANSLUCENT).apply {
++            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
++            x = 0
++            y = (36 * density).toInt()
 +            title = "TakuMicStop"
 +        }
 +        layout = params
@@ -6543,8 +6656,8 @@
 +        position = next
 +        val params = layout ?: return
 +        val density = context.resources.displayMetrics.density
-+        params.x = ((8 + next % 3 * 4) * density).toInt()
-+        params.y = ((8 + next / 3 * 4) * density).toInt()
++        params.x = ((next % 3 - (if (awake) 0 else 1)) * 4 * density).toInt()
++        params.y = ((36 + next / 3 * 4) * density).toInt()
 +        params.alpha = if (awake) 1f else 0.6f
 +        manager?.updateViewLayout(view, params)
 +    }
@@ -6560,22 +6673,38 @@
 +                    send(3)
 +                    return clear()
 +                }
-+                if (view.isAttachedToWindow && view.isShown) {
++                if (mounted !== target()) return relocate()
++                if (view.isAttachedToWindow) {
 +                    position(view)
-+                    send(1)
++                    // A dark panel can have an empty compositor stack. It is not proof
++                    // of visibility and cannot authorize opening a new microphone.
++                    if (view.display?.state == Display.STATE_OFF) send(4)
++                    else if (exposure?.visible(view) == true) send(1)
 +                }
-+                if (button === view) handler.postDelayed(this, 1000)
++                if (button === view) handler.postDelayed(this, if (starting) 200 else 1000)
 +            } catch (_: Exception) { clear() }
 +        }
 +    }
 +
 +    private fun clear() {
-+        handler.removeCallbacks(renew)
 +        control = null
-+        button?.let { runCatching { manager?.removeViewImmediate(it) } }
++        stopping = false
++        exposure?.close()
++        exposure = null
++        detach()
++    }
++
++    private fun detach() {
++        handler.removeCallbacks(renew)
++        button?.let {
++            try {
++                mounted?.removeView(it)
++                manager?.removeViewImmediate(it)
++            } catch (_: IllegalArgumentException) { /* already detached */ }
++        }
++        mounted = null
 +        layout = null
 +        position = -1
-+        stopping = false
 +        button = null
 +        manager = null
 +    }

@@ -35,9 +35,11 @@ interface ShadeInteractor { val isAnyExpanded: kotlinx.coroutines.flow.StateFlow
     'Keyguard.kt': '''package com.android.systemui.statusbar.policy
 interface KeyguardStateController {
  val isShowing: Boolean
+ val isOccluded: Boolean
+ val isPrimaryBouncerShowing: Boolean
  fun canDismissLockScreen(): Boolean
  fun addCallback(callback: Callback)
- interface Callback { fun onKeyguardShowingChanged() {}; fun onUnlockedChanged() {} }
+ interface Callback { fun onPrimaryBouncerShowingChanged() {}; fun onKeyguardShowingChanged() {}; fun onUnlockedChanged() {} }
 }
 ''',
     'HiddenApi.kt': '''package com.android.systemui.taku.island

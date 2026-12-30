@@ -22,7 +22,7 @@ class TextView(c: Context) {
     fun setTextSize(size: Int) {}
     fun setPadding(a: Int, b: Int, c: Int, d: Int) {}
 }
-class Button(c: Context) {
+class Button(c: Context) : android.view.View(c) {
     companion object { @JvmField val all = java.util.concurrent.CopyOnWriteArrayList<Button>() }
     fun interface Listener { fun click(v: Button) }
     private lateinit var listener: Listener
@@ -30,8 +30,6 @@ class Button(c: Context) {
     fun setOnTouchListener(l: (Button,android.view.MotionEvent) -> Boolean) {}
     var minHeight = 0
     var background: Any? = null
-    var isAttachedToWindow = false
-    var isShown = true
     fun setTextColor(color: Int) {}
     fun setPadding(l: Int, t: Int, r: Int, b: Int) {}
     var isAllCaps = false
@@ -46,4 +44,19 @@ object Toast {
     @Volatile @JvmField var shown = false
     @JvmStatic fun makeText(c: Context, id: Int, duration: Int) = this
     fun show() { shown = true }
+}
+class FrameLayout(c: Context) : android.view.View(c) {
+    init { isAttachedToWindow = true; windowToken = android.window.WindowInfosListener.shade }
+    var child: Button? = null
+    fun addView(v:Button) {
+        child = v
+        v.parent = this
+        v.windowToken = windowToken
+        v.isAttachedToWindow = true
+    }
+    fun removeView(v:Button) {
+        child = null
+        v.parent = null
+        v.isAttachedToWindow = false
+    }
 }

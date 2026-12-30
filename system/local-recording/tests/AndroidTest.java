@@ -12,6 +12,10 @@ import android.os.SystemClock;
 import android.view.WindowManager;
 import android.service.notification.StatusBarNotification;
 import com.android.systemui.taku.island.RecordingIndicator;
+import com.android.systemui.settings.UserTracker;
+import com.android.systemui.statusbar.policy.KeyguardStateController;
+import com.android.systemui.statusbar.notification.collection.NotifPipeline;
+import android.widget.FrameLayout;
 import java.util.Set;
 import android.telecom.TelecomManager;
 import android.telephony.TelephonyManager;
@@ -33,12 +37,15 @@ public final class AndroidTest {
     final android.content.ContentResolver settings = service.getContentResolver();
 
     final WindowManager windows = service.getSystemService(WindowManager.class);
-    boolean falseTap;
-    final RecordingIndicator indicator = new RecordingIndicator(service, new Handler(android.os.Looper.getMainLooper()),
-            event -> kotlin.Unit.INSTANCE, () -> falseTap);
+    final KeyguardStateController keyguard = new KeyguardStateController();
+    final UserTracker users = new UserTracker();
+    final NotifPipeline pipeline = new NotifPipeline();
+    final RecordingIndicator indicator = new RecordingIndicator(service,
+            new Handler(android.os.Looper.getMainLooper()), keyguard);
 
     AndroidTest() {
-        notices.setObserver(n -> indicator.refresh(List.of(new StatusBarNotification(n)), 0));
+        indicator.bind(pipeline, users);
+        notices.setObserver(n -> pipeline.publish(new StatusBarNotification(n)));
     }
 
     static void check(boolean ok) { if (!ok) throw new AssertionError(); }
@@ -305,7 +312,17 @@ public final class AndroidTest {
         check(RUN.state() == Run.State.RECORDING);
         int before = AudioRecord.reads;
         await(() -> AudioRecord.reads > before + 4);
-        if (name.equals("weak")) {
+        if (name.equals("call-priority")) {
+            mode(AudioManager.MODE_IN_COMMUNICATION);
+            audio.setPhoneSilenced(true);
+            clients();
+            check(RUN.state() == Run.State.RECORDING);
+            mode(AudioManager.MODE_IN_CALL);
+            audio.setPhoneSilenced(false);
+            clients();
+            check(AudioRecord.starts == 1 && RUN.state() == Run.State.RECORDING);
+        }
+        if (name.equals("weak") || name.equals("call-priority")) {
             check(RUN.state() == Run.State.RECORDING);
             action(1);
             ended("OFF");
@@ -313,6 +330,22 @@ public final class AndroidTest {
             return;
         }
         switch (name) {
+            case "muted" -> { audio.setMicrophoneMute(true); clients(); }
+            case "other-app", "late-release" -> {
+                ring(0);
+                mode(AudioManager.MODE_IN_COMMUNICATION);
+                if (name.equals("other-app")) { audio.setExternal(false); clients(); }
+
+                mode(0);
+                if (name.equals("other-app")) { audio.setExternal(true); clients(); }
+                for (int interval = 0; interval < 2; interval++) {
+                    SystemClock.advance += 700;
+                    clients();
+                    check(RUN.state() == Run.State.MISSING && AudioRecord.starts == 1);
+                }
+                clients();
+                check(RUN.state() == Run.State.MISSING);
+            }
             case "silence-gap" -> AudioRecord.signal = 0;
             case "no-frames" -> { AudioRecord.signal = -1; SystemClock.advance += 2100; Handler.tick(); }
             case "route" -> { AudioRecord.route = 0; clients(); }
@@ -325,17 +358,25 @@ public final class AndroidTest {
         Binder.uid = 2000;
         check("missing".equals(new RecordingProvider().call("status", null, null).getString("state")));
         if (name.equals("stop-recovery")) {
+            SystemClock.advance += 1450;
             windows.getView().click();
             audio.setSilenced(false);
             clients();
             ended("OFF");
             check(AudioRecord.starts == 1);
+            var saved = RecordingService.clips(service).history();
+            check(saved.size() == 1 && saved.get(0).durationMs() > 0 && saved.get(0).gapAfterMs() >= 1450);
             return;
         }
         int mark = AudioRecord.reads;
         await(() -> AudioRecord.reads > mark + 4);
-        AudioRecord.route = 11;
         AudioRecord.signal = 2;
+        if (name.equals("muted")) {
+            SystemClock.advance += 1800;
+            audio.setMicrophoneMute(false);
+        } else if (name.equals("other-app")) mode(AudioManager.MODE_IN_COMMUNICATION);
+        else if (name.equals("late-release")) audio.setExternal(false);
+        else AudioRecord.route = 11;
         audio.setSilenced(false);
         if (name.equals("order")) mode(AudioManager.MODE_IN_COMMUNICATION);
         clients();
@@ -348,6 +389,7 @@ public final class AndroidTest {
         ended("OFF");
         var clips = RecordingService.clips(service).history();
         check(clips.size() == 2 && clips.get(1).gapAfterMs() > 0 && clips.get(0).durationMs() >= 200);
+        if (name.equals("muted")) check(clips.get(1).gapAfterMs() >= 1800);
         for (int index = 0; index < 2; index++) {
             byte[] bytes = Files.readAllBytes(service.getNoBackupFilesDir().toPath()
                     .resolve("clips").resolve(clips.get(index).id()).resolve("audio.wav"));
@@ -357,13 +399,96 @@ public final class AndroidTest {
 
     void scenario(String name) throws Exception {
         switch (name) {
-            case "timeline", "silence-gap", "no-frames", "route", "stop-recovery", "weak", "order" -> {
+            case "late-release", "muted", "other-app", "call-priority", "timeline", "silence-gap", "no-frames", "route", "stop-recovery", "weak", "order" -> {
                 timeline(name);
                 return;
             }
             case "wrong-user", "wrong-uid", "unsigned", "delegated", "forged-ack", "stale-stop",
                     "lost-chip", "sensor", "live", "engine", "blocked-read" -> {
                 indicator(name);
+                return;
+            }
+            case "mount", "bouncer", "occluded", "shade", "clipped", "transparent", "hidden-lock" -> {
+                recording();
+                FrameLayout host = new FrameLayout(service);
+                Button old = windows.getView();
+                keyguard.setShowing(true);
+                windows.setCoveringLayer(17);
+                indicator.keyguardHost(host, true);
+                check(windows.getView() == null && host.getChild() != null);
+                check(host.getChild().getText().equals(service.getString(R.string.chip_record)));
+                old.click();
+                check(RUN.active());
+                if (name.equals("clipped") || name.equals("transparent") || name.equals("hidden-lock")) {
+                    if (name.equals("clipped")) host.getChild().setClipped(true);
+                    if (name.equals("transparent")) host.setAlpha(0f);
+                    if (name.equals("hidden-lock")) windows.setCoveringLayer(20);
+                    SystemClock.advance += 3100;
+                    Handler.tick();
+                    SystemClock.advance += 1000;
+                    Handler.tick();
+                    ended("INTERRUPTED");
+                    return;
+                }
+                // Keep the session past the previous window's lease before testing the tap.
+                SystemClock.advance += 3000;
+                Handler.tick();
+                SystemClock.advance += 1200;
+                Handler.tick();
+                check(RUN.active());
+                Button stop = host.getChild();
+                if (!name.equals("mount")) {
+                    if (name.equals("bouncer")) {
+                        keyguard.setPrimaryBouncerShowing(true);
+                        keyguard.getListener().onPrimaryBouncerShowingChanged();
+                    } else if (name.equals("occluded")) {
+                        keyguard.setOccluded(true);
+                        keyguard.getListener().onKeyguardShowingChanged();
+                    } else indicator.keyguardHost(host, false);
+                    check(host.getChild() == null && windows.exposed());
+                    stop.click();
+                    check(RUN.active());
+                    stop = windows.getView();
+                }
+                stop.click();
+                ended("OFF");
+                check(keyguard.isShowing());
+                return;
+            }
+            case "pipeline-remove", "pipeline-user", "pipeline-replay" -> {
+                recording();
+                if (name.equals("pipeline-remove")) pipeline.remove();
+                if (name.equals("pipeline-user")) {
+                    users.setUserId(10);
+                    users.getListener().onUserChanged(10, service);
+                }
+                if (name.equals("pipeline-replay")) {
+                    var saved = pipeline.getCurrent();
+                    pipeline.remove();
+                    check(windows.getView() == null);
+                    pipeline.setCurrent(saved);
+                    new RecordingIndicator(service, new Handler(android.os.Looper.getMainLooper()), keyguard)
+                            .bind(pipeline, users);
+                    windows.getView().click();
+                    ended("OFF");
+                    return;
+                }
+                check(windows.getView() == null);
+                SystemClock.advance += 4200;
+                Handler.tick();
+                ended("INTERRUPTED");
+                return;
+            }
+            case "wake-opening" -> {
+                settings.setWake("listening");
+                AudioRecord.wake = true;
+                audio.setLive(true);
+                // During the starting notice the audio engine still owns the keyword microphone.
+                settings.setOnPause(() -> audio.setLive(false));
+                recording();
+                check(settings.getModes().equals(List.of("pause", "resume")));
+                action(1);
+                ended("OFF");
                 return;
             }
             case "no-indicator" -> notices.setObserver(null);
@@ -495,6 +620,7 @@ public final class AndroidTest {
             case "before-start" -> AudioRecord.duringBuild = () -> phone.setCallState(1);
             case "silenced" -> audio.setSilenced(true);
             default -> {
+                if (name.startsWith("policy-")) AudioRecord.stream = true;
                 recording();
                 switch (name) {
                     case "screen", "ring", "voip" -> {
@@ -510,17 +636,17 @@ public final class AndroidTest {
                             clients();
                         }
                         check(RUN.state() == Run.State.RECORDING);
-                        check((windows.getParams().getFlags() & WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED) != 0);
+                        windows.setCoveringLayer(WindowManager.LayoutParams.TYPE_NOTIFICATION_SHADE);
+                        check(windows.exposed());
                         check(windows.getView().getText().equals(service.getString(R.string.chip_record)));
-                        falseTap = true;
-                        windows.getView().click();
-                        check(RUN.active());
-                        falseTap = false;
                         if (name.equals("screen")) {
                             Handler.tick();
                             check(windows.getParams().getAlpha() < 1);
+                            service.getSystemService(android.os.PowerManager.class).setInteractive(true);
+                            Handler.tick();
+                            check(windows.exposed());
                         }
-                        windows.getView().click();
+                        check(windows.touchStop());
                         check(windows.getView().getText().equals(service.getString(R.string.stopping)));
                         ended("OFF");
                         check(lock.isKeyguardLocked());
@@ -530,22 +656,116 @@ public final class AndroidTest {
                         check(!RUN.busy() && AudioRecord.starts == 1);
                         return;
                     }
-                    case "settings" -> settings.getObservers().get("taku_ai_enabled").onChange(false);
-                    case "other-app" -> {
-                        audio.setExternal(true);
-                        clients();
-                        check(RUN.state() == Run.State.MISSING);
-                        SystemClock.advance += 1100;
-                        clients();
+                    case "settings" -> {
+                        settings.setEnabled(false);
+                        settings.getObservers().get("taku_ai_enabled").onChange(false);
                     }
                     case "compete" -> { audio.setDuplicate(true); clients(); }
-                    case "call-priority" -> {
-                        mode(AudioManager.MODE_IN_COMMUNICATION);
-                        audio.setExternal(true);
-                        audio.setPhoneSilenced(true);
-                        clients();
+                    case "covered", "invisible" -> {
+                        if (name.equals("covered")) windows.setCoveringLayer(20);
+                        else windows.getView().setShown(false);
+                        check(!windows.exposed());
+                        SystemClock.advance += 3000;
+                        Handler.tick();
+                        SystemClock.advance += 1300;
+                        Handler.tick();
+                        check(!RUN.active());
                     }
-                    case "muted" -> { audio.setMicrophoneMute(true); clients(); }
+                    case "false-tap" -> {
+                        lock.setKeyguardLocked(true);
+                        // The system can classify an intentional tap as false. No secondary veto.
+                        windows.getView().click();
+                        check(!RUN.active());
+                        ended("OFF");
+                        return;
+                    }
+                    case "voip-ring" -> {
+                        check(phone.getCallState() == 0 && !service.getSystemService(TelecomManager.class).isInCall());
+                        mode(AudioManager.MODE_RINGTONE);
+                        audio.setExternal(true);
+                        clients();
+                        SystemClock.advance += 1400;
+                        clients();
+                        check(RUN.state() == Run.State.RECORDING && AudioRecord.starts == 1);
+                        action(1);
+                        ended("OFF");
+                        return;
+                    }
+                    case "interrupt-notice" -> {
+                        service.emit(Intent.ACTION_USER_BACKGROUND);
+                        ended("INTERRUPTED");
+                        await(() -> notices.getPosted().containsKey(2));
+                        check(service.getString(R.string.interrupted).equals(
+                                notices.getPosted().get(2).extras.getString(Notification.EXTRA_TITLE)));
+                        return;
+                    }
+                    case "second-tick" -> {
+                        Handler.tick();
+                        check(RUN.active());
+                        service.setPermission(-1);
+                        Handler.tick();
+                        check(!RUN.active());
+                    }
+                    case "privacy-pulse" -> {
+                        var privacy = service.getSystemService(android.hardware.SensorPrivacyManager.class);
+                        privacy.toggle(true);
+                        privacy.toggle(false);
+                        check(!RUN.active());
+                    }
+                    case "settings-unavailable" -> {
+                        settings.setFail(true);
+                        settings.getObservers().get("taku_ai_enabled").onChange(false);
+                        await(() -> !settings.getFail());
+                        check(RUN.active());
+                        action(1);
+                        ended("OFF");
+                        return;
+                    }
+                    case "proximity" -> {
+                        mode(AudioManager.MODE_IN_CALL);
+                        service.getDisplay().setState(android.view.Display.STATE_OFF);
+                        windows.setCoveringLayer(20);
+                        SystemClock.advance += 3000;
+                        Handler.tick();
+                        SystemClock.advance += 1100;
+                        Handler.tick();
+                        check(RUN.active() && AudioRecord.starts == 1);
+                        windows.setCoveringLayer(0);
+                        service.getDisplay().setState(2);
+                        Handler.tick();
+                        check(windows.touchStop());
+                        ended("OFF");
+                        return;
+                    }
+                    case "periodic-off" -> {
+                        settings.setEnabled(false);
+                        await(() -> !RUN.active());
+                    }
+                    case "icons" -> {
+                        check(windows.getParams().getY() >= 32);
+                        action(1);
+                        ended("OFF");
+                        return;
+                    }
+                    case "policy-retry", "policy-expired" -> {
+                        settings.setFail(true);
+                        await(() -> !settings.getFail());
+                        Thread.sleep(60);
+                        check(RUN.state() == Run.State.RECORDING);
+                        if (name.equals("policy-expired")) {
+                            Handler.tick();
+                            SystemClock.advance += 3100;
+                            Handler.tick();
+                            check(!RUN.active());
+                        } else {
+                            Handler.tick();
+                            await(() -> settings.getReadsAfterFailure() > 0);
+                            check(RUN.state() == Run.State.RECORDING && AudioRecord.starts == 1);
+                            action(1);
+                            ended("OFF");
+                            return;
+                        }
+                    }
                     case "removed" -> { notices.setHidden(true); Handler.tick(); }
                     case "user" -> service.emit(Intent.ACTION_USER_BACKGROUND);
                     case "stale-active" -> {
