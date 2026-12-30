@@ -47,6 +47,7 @@ class IslandEngine @Inject constructor(
     private val users: UserTracker,
     private val lockscreenUsers: NotificationLockscreenUserManager,
     private val keyguard: KeyguardStateController,
+    private val recordingIndicator: RecordingIndicator,
     private val activityStarter: dagger.Lazy<ActivityStarter>,
     @Main private val handler: Handler,
     @Main private val mainExecutor: Executor,
@@ -72,6 +73,7 @@ class IslandEngine @Inject constructor(
 
     fun start() {
         IslandRuntime.engine = this
+        recordingIndicator.bind(pipeline, users)
         policy.start { refresh() }
         users.addCallback(object : UserTracker.Callback {
             override fun onUserChanged(newUser: Int, userContext: Context) {

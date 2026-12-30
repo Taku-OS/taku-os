@@ -22,7 +22,7 @@ final class Clips {
     private final Path root;
     private final long budget;
 
-    record Entry(String id, long millis) {}
+    record Entry(String id, long millis, long durationMs, long gapBeforeMs, long gapAfterMs) {}
 
     Clips(Path root, long budget) {
         this.root = root;
@@ -47,7 +47,12 @@ final class Clips {
             for (Path dir : dirs) {
                 String id = dir.getFileName().toString();
                 if (id.matches("[0-9]{16}-[0-9]{1,19}")) {
-                    entries.add(new Entry(id, Long.parseLong(id.substring(17))));
+                    long bytes = Files.size(dir.resolve("audio.wav")) - 44;
+                    Path before = dir.resolve("before");
+                    Path gap = dir.resolve("gap");
+                    entries.add(new Entry(id, Long.parseLong(id.substring(17)), bytes * 500 / RATE,
+                            Files.exists(before) ? ByteBuffer.wrap(Files.readAllBytes(before)).getLong() : 0,
+                            Files.exists(gap) ? ByteBuffer.wrap(Files.readAllBytes(gap)).getLong() : 0));
                 }
             }
         }
@@ -71,13 +76,18 @@ final class Clips {
         return bytes;
     }
 
-    synchronized void append(byte[] pcm, int count, long at) throws IOException {
+    void append(byte[] pcm, int count, long at) throws IOException {
+        append(pcm, count, at, 0);
+    }
+
+    synchronized String append(byte[] pcm, int count, long at, long leadingGap) throws IOException {
         if (count <= 0 || count > pcm.length || count > SEGMENT || count % 2 != 0 ||
                 count + 44L > budget || at < 0) throw new IllegalArgumentException();
         List<Entry> entries = history();
         // Sequence, not wall time, determines eviction order when the clock goes backwards.
         long sequence = entries.isEmpty() ? 1 : Long.parseLong(entries.get(0).id().substring(0, 16)) + 1;
-        long total = count + 44L;
+        long total = count + 44L + Long.BYTES + (leadingGap > 0 ? Long.BYTES : 0);
+        if (total > budget) throw new IllegalArgumentException();
         for (Entry entry : entries) total += size(entry);
         while (total > budget || entries.size() >= MAX_CLIPS) {
             Entry oldest = entries.remove(entries.size() - 1);
@@ -89,8 +99,19 @@ final class Clips {
             out.write(header(count));
             out.write(pcm, 0, count);
         }
+        if (leadingGap > 0) Files.write(pending.resolve("before"), ByteBuffer.allocate(8).putLong(leadingGap).array());
         String id = String.format(Locale.ROOT, "%016d-%d", sequence, at);
         Files.move(pending, root.resolve(id), StandardCopyOption.ATOMIC_MOVE);
+        return id;
+    }
+
+    // Only attach a duration to a clip from this capture. No caller, route or app identity.
+    synchronized void gapAfter(String id, long durationMs) throws IOException {
+        if (id == null || durationMs <= 0) return;
+        Path dir = root.resolve(id);
+        Path temp = dir.resolve("pending-gap");
+        Files.write(temp, ByteBuffer.allocate(8).putLong(durationMs).array());
+        Files.move(temp, dir.resolve("gap"), StandardCopyOption.ATOMIC_MOVE);
     }
 
     private static byte[] header(int bytes) {

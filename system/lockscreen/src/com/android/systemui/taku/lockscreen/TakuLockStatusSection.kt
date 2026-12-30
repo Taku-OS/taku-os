@@ -3,6 +3,8 @@ package com.android.systemui.taku.lockscreen
 import android.view.View
 import android.view.ViewTreeObserver
 import android.widget.ImageView
+import android.widget.FrameLayout
+import com.android.systemui.taku.island.RecordingIndicator
 import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.constraintlayout.widget.ConstraintSet
 import androidx.lifecycle.Lifecycle
@@ -53,12 +55,14 @@ import org.json.JSONObject
 class TakuLockStatusSection
 @Inject
 constructor(
+    private val recording: RecordingIndicator,
     private val lockStatus: IslandLockStatus,
     private val keyguardInteractor: KeyguardInteractor,
     private val containerViewModel: SharedNotificationContainerViewModel,
     private val deviceEntryIconViewModel: DeviceEntryIconViewModel,
     private val lockscreenIsland: TakuLockscreenIsland,
 ) : KeyguardSection() {
+    private val recordingId = View.generateViewId()
     private val viewId = View.generateViewId()
     private var binding: DisposableHandle? = null
     private var island: IslandStatusView? = null
@@ -85,6 +89,10 @@ constructor(
 
     override fun addViews(constraintLayout: ConstraintLayout) {
         if (constraintLayout.findViewById<View>(viewId) != null) return
+        constraintLayout.addView(FrameLayout(constraintLayout.context).apply {
+            id = recordingId
+            elevation = 12 * resources.displayMetrics.density
+        })
         constraintLayout.addView(IslandStatusView(constraintLayout.context).apply {
             id = viewId
             visibility = View.INVISIBLE
@@ -93,6 +101,7 @@ constructor(
 
     override fun bindData(constraintLayout: ConstraintLayout) {
         val view = constraintLayout.findViewById<IslandStatusView>(viewId) ?: return
+        val slot = constraintLayout.findViewById<FrameLayout>(recordingId) ?: return
         island?.removeOnLayoutChangeListener(reserve)
         island = view
         view.gestures = gestures
@@ -116,6 +125,7 @@ constructor(
                     combine(containerViewModel.isOnLockscreenWithoutShade, keyguardInteractor.isDozing) {
                         onLockscreen, dozing -> onLockscreen && !dozing
                     }.distinctUntilChanged().collect { shown ->
+                        recording.keyguardHost(slot, shown)
                         view.fadeShown(shown)
                         fitStatusBar()
                     }
@@ -161,6 +171,12 @@ constructor(
 
     override fun applyConstraints(constraintSet: ConstraintSet) {
         constraintSet.apply {
+            // Only the button occupies space, centered below the status icons and cutout.
+            constrainWidth(recordingId, ConstraintSet.WRAP_CONTENT)
+            constrainHeight(recordingId, ConstraintSet.WRAP_CONTENT)
+            connect(recordingId, ConstraintSet.TOP, viewId, ConstraintSet.BOTTOM)
+            connect(recordingId, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
+            connect(recordingId, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
             constrainWidth(viewId, ConstraintSet.MATCH_CONSTRAINT)
             // The view sizes itself to the status bar height.
             constrainHeight(viewId, ConstraintSet.WRAP_CONTENT)
@@ -175,6 +191,10 @@ constructor(
     override fun removeViews(constraintLayout: ConstraintLayout) {
         binding?.dispose()
         binding = null
+        constraintLayout.findViewById<FrameLayout>(recordingId)?.let {
+            recording.keyguardHost(it, false)
+            constraintLayout.removeView(it)
+        }
         island?.removeOnLayoutChangeListener(reserve)
         island = null
         carrier?.let { it.setPaddingRelative(it.paddingStart, it.paddingTop, carrierPaddingEnd, it.paddingBottom) }

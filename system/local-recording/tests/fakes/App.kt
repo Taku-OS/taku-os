@@ -53,7 +53,11 @@ class PendingIntent(val intent: Intent) {
     }
 }
 class Notification {
+    var flags = FLAG_FOREGROUND_SERVICE
+    var channelId = "local_mic"
+    var visibility = VISIBILITY_PUBLIC
     companion object {
+        const val FLAG_FOREGROUND_SERVICE = 64
         const val VISIBILITY_PUBLIC = 1
         const val FOREGROUND_SERVICE_IMMEDIATE = 1
         const val EXTRA_TITLE = "title"
@@ -92,5 +96,9 @@ class NotificationManager {
     fun getNotificationChannel(name: String) = channel
     fun getActiveNotifications() = if (hidden) emptyList() else posted.map { Row(it.key, it.value) }
     fun cancel(id: Int) { posted.remove(id) }
-    fun notify(id: Int, n: Notification) { posted[id] = n }
+    var observer: java.util.function.Consumer<Notification>? = null
+    fun notify(id: Int, n: Notification) {
+        posted[id] = n
+        if (id == 1) observer?.accept(n)
+    }
 }

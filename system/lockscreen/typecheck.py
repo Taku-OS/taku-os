@@ -139,6 +139,7 @@ abstract class IslandPresenter {
  abstract val lockScreen: kotlinx.coroutines.flow.StateFlow<LockScreen>
  abstract fun foldLockScreenCard()
 }
+class RecordingIndicator { fun keyguardHost(host: android.widget.FrameLayout, active: Boolean) {} }
 class IslandEngine { companion object { const val LOCKED = "locked" } }
 object IslandRuntime { fun call(method: String, arg: String?, extra: String?, scope: Int = -1): org.json.JSONObject = TODO() }
 class IslandStatusView(context: android.content.Context) : android.view.ViewGroup(context) {

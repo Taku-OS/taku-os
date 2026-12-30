@@ -148,6 +148,7 @@ public final class RecordingActivity extends Activity {
             case OFF -> R.string.off;
             case STARTING -> R.string.starting;
             case RECORDING -> R.string.recording;
+            case MISSING -> R.string.missing;
             case STOPPING -> R.string.stopping;
             case PAUSED -> R.string.paused;
             case INTERRUPTED -> R.string.gap;
@@ -177,7 +178,10 @@ public final class RecordingActivity extends Activity {
                     DateFormat format = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM);
                     for (Clips.Entry entry : entries) {
                         String time = format.format(new Date(entry.millis()));
-                        button(getString(R.string.remove) + " · " + time, () ->
+                        String label = getString(R.string.clip, time, entry.durationMs());
+                        if (entry.gapBeforeMs() > 0) label = getString(R.string.gap_before, entry.gapBeforeMs()) + label;
+                        if (entry.gapAfterMs() > 0) label += getString(R.string.gap_after, entry.gapAfterMs());
+                        button(getString(R.string.remove) + " · " + label, () ->
                                 confirm(getString(R.string.delete_clip, time), R.string.remove, () -> delete(entry)));
                     }
                 });

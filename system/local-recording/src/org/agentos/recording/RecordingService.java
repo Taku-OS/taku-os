@@ -8,6 +8,8 @@ import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.database.ContentObserver;
 import android.media.*;
+import android.hardware.display.DisplayManager;
+import android.view.Display;
 import android.os.*;
 import android.provider.Settings;
 import android.telecom.TelecomManager;
@@ -22,6 +24,8 @@ public final class RecordingService extends Service {
             Manifest.permission.READ_PHONE_STATE, Manifest.permission.POST_NOTIFICATIONS};
     private static final String CHANNEL = "local_mic";
     private static final int NOTICE = 1, INTERRUPTION = 2;
+    // Per-session Messenger protocol shared with SystemUI's RecordingIndicator.
+    private static final int VISIBLE = 1, STOP = 2, INTERRUPT = 3, PANEL_OFF = 4, MOUNTED = 5, UNCONFIRMED = 6;
     private final VoicePolicy policy = new VoicePolicy(this);
     private final Handler main = new Handler(Looper.getMainLooper());
     private NotificationManager notices;
@@ -29,7 +33,14 @@ public final class RecordingService extends Service {
     private volatile int session;
     private volatile boolean watching;
     private boolean listeningForCalls;
+    private volatile CaptureLoop loop;
+    private volatile long indicatorUntil;
+    private volatile String sessionKey;
+    private Messenger indicator;
+    private int route;
+    private static final String BYPASS = "android.permission.BYPASS_CONCURRENT_RECORD_AUDIO_RESTRICTION";
     private boolean wakeRestoreFailed;
+    private boolean noSamples;
     private volatile long policyUntil;
     private volatile Thread policyWorker;
     private volatile AudioRecord mic;
@@ -77,17 +88,20 @@ public final class RecordingService extends Service {
     /** Notification actions can only reduce access. Never expose a start or resume token. */
     public static final class Control extends BroadcastReceiver {
         @Override public void onReceive(Context context, Intent intent) {
-            stopCapture("pause".equals(intent.getAction()) ? Run.End.PAUSE : Run.End.STOP);
+            RecordingService current = owner;
+            if (current == null || !current.sessionKey.equals(intent.getIdentifier())) return;
+            if ("pause".equals(intent.getAction())) stopCapture(Run.End.PAUSE);
+            if ("stop".equals(intent.getAction())) stopCapture(Run.End.STOP);
         }
     }
 
     private PendingIntent control(String action) {
-        return PendingIntent.getBroadcast(this, 0, new Intent(this, Control.class).setAction(action),
+        return PendingIntent.getBroadcast(this, 0, new Intent(this, Control.class).setAction(action).setIdentifier(sessionKey),
                 PendingIntent.FLAG_IMMUTABLE);
     }
 
     private Notification notification(int title) {
-        return new Notification.Builder(this, CHANNEL)
+        Notification notice = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.microphone)
                 .setContentTitle(getString(title))
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
@@ -99,6 +113,45 @@ public final class RecordingService extends Service {
                 .addAction(new Notification.Action.Builder(null, getString(R.string.pause), control("pause")).build())
                 .addAction(new Notification.Action.Builder(null, getString(R.string.stop), control("stop")).build())
                 .build();
+        notice.extras.putParcelable("taku.mic.control", indicator);
+        notice.extras.putString("taku.mic.label", getString(title == R.string.starting ? R.string.chip_start
+                : title == R.string.recording ? R.string.chip_record : R.string.chip_gap));
+        notice.extras.putString("taku.mic.stopping", getString(R.string.stopping));
+        notice.extras.putBoolean("taku.mic.starting", title == R.string.starting);
+        return notice;
+    }
+
+    private boolean panelOff() {
+        Display panel = getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
+        return panel != null && panel.getState() == Display.STATE_OFF;
+    }
+
+    // Per-session channel. A notification listener cannot renew the SystemUI lease or
+    // use a stale button to stop a later recording. No action starts or resumes capture.
+    private Messenger indicatorChannel(String id) {
+        return new Messenger(new Handler(Looper.getMainLooper(), message -> {
+            if (owner != this || !id.equals(sessionKey) || !RUN.active()) return true;
+            int uid = message.sendingUid;
+            PackageManager pm = getPackageManager();
+            String[] packages = pm.getPackagesForUid(uid);
+            if (packages == null || !Arrays.asList(packages).contains("com.android.systemui")
+                    || pm.checkSignatures(android.os.Process.SYSTEM_UID, uid) != PackageManager.SIGNATURE_MATCH) return true;
+            Run.State state = RUN.state();
+            boolean ongoing = state == Run.State.RECORDING || state == Run.State.MISSING;
+            // Only a visible button may authorize startup. Once capturing, a mounted
+            // control can outlive an overlapping system dialog. SystemUI must stay alive.
+            boolean renew = switch (message.what) {
+                case VISIBLE -> state == Run.State.STARTING;
+                case PANEL_OFF -> ongoing && panelOff();
+                case MOUNTED -> ongoing;
+                default -> false;
+            };
+            if (renew) indicatorUntil = SystemClock.elapsedRealtime() + 4000;
+            if (message.what == UNCONFIRMED && state == Run.State.STARTING) indicatorUntil = 0;
+            if (message.what == STOP) stopCapture(Run.End.STOP);
+            if (message.what == INTERRUPT) stopCapture(Run.End.GAP);
+            return true;
+        }));
     }
 
     @Override public IBinder onBind(Intent intent) { return null; }
@@ -111,6 +164,10 @@ public final class RecordingService extends Service {
         if (watching) return START_NOT_STICKY;
         boolean approved = RUN.claim(ticket);
         try {
+            wakeRestoreFailed = noSamples = false;
+            sessionKey = java.util.UUID.randomUUID().toString();
+            indicatorUntil = policyUntil = 0;
+            indicator = indicatorChannel(sessionKey);
             notices = getSystemService(NotificationManager.class);
             notices.cancel(INTERRUPTION);
             audio = getSystemService(AudioManager.class);
@@ -118,6 +175,7 @@ public final class RecordingService extends Service {
                     getString(R.string.app_name), NotificationManager.IMPORTANCE_LOW);
             channel.setSound(null, null);
             notices.createNotificationChannel(channel);
+            if (approved) owner = this;
             startForeground(NOTICE, notification(R.string.starting), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
             // Even an already cancelled startForegroundService request owes Android promotion.
             if (!approved) {
@@ -125,7 +183,6 @@ public final class RecordingService extends Service {
                 stopSelf(startId);
                 return START_NOT_STICKY;
             }
-            owner = this;
             watch();
             new Thread(this::capture, "local-recording").start();
         } catch (RuntimeException unavailable) {
@@ -141,31 +198,49 @@ public final class RecordingService extends Service {
 
     private final class Calls extends TelephonyCallback implements TelephonyCallback.CallStateListener {
         @Override public void onCallStateChanged(int state) {
-            if (state != TelephonyManager.CALL_STATE_IDLE) interrupt();
+            recheck();
         }
     }
 
     private final Calls calls = new Calls();
     private final BroadcastReceiver interruption = new BroadcastReceiver() {
-        @Override public void onReceive(Context context, Intent intent) { interrupt(); }
+        @Override public void onReceive(Context context, Intent intent) {
+            if (Intent.ACTION_USER_BACKGROUND.equals(intent.getAction())) interrupt();
+            else recheck();
+        }
     };
     private final ContentObserver policyChange = new ContentObserver(main) {
-        @Override public void onChange(boolean self) { interrupt(); }
+        @Override public void onChange(boolean self) {
+            // Re-read on the policy thread. A change event alone does not mean disabled.
+            Thread worker = policyWorker;
+            if (worker != null) worker.interrupt();
+        }
     };
-    private final AudioManager.OnModeChangedListener modeChange = mode -> {
-        if (mode != AudioManager.MODE_NORMAL) interrupt();
-    };
+    private final AudioManager.OnModeChangedListener modeChange = mode -> recheck();
     private final AudioManager.AudioRecordingCallback inputs = new AudioManager.AudioRecordingCallback() {
         @Override public void onRecordingConfigChanged(List<AudioRecordingConfiguration> configs) {
-            if (session <= 0 || exclusive(configs)) return;
-            // A queued wake-client callback can arrive after pause has already succeeded.
-            // During startup only, recheck it against the live list. Never accept data here.
-            if (RUN.state() == Run.State.STARTING) {
-                try {
-                    if (exclusive(audio.getActiveRecordingConfigurations())) return;
-                } catch (RuntimeException unavailable) { /* fail closed */ }
+            recheck(); // the callback can describe a client that has already gone away
+        }
+    };
+
+    private void recheck() {
+        CaptureLoop current = loop;
+        if (current == null || !RUN.active()) return;
+        try {
+            if (!controlReady()) { interrupt(); return; }
+            switch (checkInput()) {
+                case STOP -> interrupt();
+                case MISSING -> current.invalidate();
+                case READY -> current.watchdog();
             }
-            interrupt();
+        } catch (RuntimeException unavailable) { interrupt(); }
+    }
+
+    private final Runnable heartbeat = new Runnable() {
+        @Override public void run() {
+            if (!watching || !RUN.active()) return;
+            recheck();
+            main.postDelayed(this, 250);
         }
     };
 
@@ -184,24 +259,32 @@ public final class RecordingService extends Service {
         }
         audio.addOnModeChangedListener(getMainExecutor(), modeChange);
         audio.registerAudioRecordingCallback(inputs, main);
+        main.postDelayed(heartbeat, 250);
     }
 
     private void renewPolicy() {
         boolean initial = true;
-        while (watching && RUN.active()) {
+        while (watching && RUN.active() && Thread.currentThread() == policyWorker) {
             long before = SystemClock.elapsedRealtime();
-            if (!policy.enabled() || (!initial && SystemClock.elapsedRealtime() >= policyUntil)) {
-                main.post(this::interrupt);
+            VoicePolicy.Access access = policy.access();
+            if (Thread.currentThread() != policyWorker || !RUN.active()) return;
+            long now = SystemClock.elapsedRealtime();
+            if (access == VoicePolicy.Access.DISABLED || (initial && access != VoicePolicy.Access.ENABLED)
+                    || (!initial && now >= policyUntil) || now >= before + 6000) {
+                Thread current = Thread.currentThread();
+                main.post(() -> { if (policyWorker == current) interrupt(); });
                 return;
             }
-            policyUntil = before + 6000;
+            if (access == VoicePolicy.Access.ENABLED) policyUntil = before + 6000;
             initial = false;
-            try { Thread.sleep(3000); } catch (InterruptedException stopped) { return; }
+            // Retry a lost read within the existing lease. Unknown never creates a new grant.
+            try { Thread.sleep(access == VoicePolicy.Access.UNKNOWN ? 500 : 3000); }
+            catch (InterruptedException changed) { /* recheck immediately if still active */ }
         }
     }
 
-    private boolean visible() {
-        if (!notices.areNotificationsEnabled() ||
+    private boolean controlReady() {
+        if (SystemClock.elapsedRealtime() >= indicatorUntil || !notices.areNotificationsEnabled() ||
                 notices.getNotificationChannel(CHANNEL).getImportance() < NotificationManager.IMPORTANCE_LOW) return false;
         for (var row : notices.getActiveNotifications()) {
             if (row.getId() == NOTICE) return true;
@@ -218,22 +301,68 @@ public final class RecordingService extends Service {
     }
 
     @SuppressWarnings("deprecation") // Aggregate state, not just the default subscription.
+    private boolean idle() {
+        return !getSystemService(TelecomManager.class).isInCall()
+                && getSystemService(TelephonyManager.class).getCallState() == TelephonyManager.CALL_STATE_IDLE;
+    }
+
+    private boolean permitted() {
+        return granted(this) && checkSelfPermission(BYPASS) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private Gate gate(boolean alone) {
+        return new Gate(SystemClock.elapsedRealtime() < policyUntil, controlReady(), unlocked(this),
+                permitted() && !audio.isMicrophoneMute(), idle(), audio.getMode() == AudioManager.MODE_NORMAL, alone);
+    }
+
     private boolean safe(boolean awaitingSession) {
         if (!RUN.active() || !watching) return false;
         var clients = audio.getActiveRecordingConfigurations();
-        boolean idle = !getSystemService(TelecomManager.class).isInCall()
-                && getSystemService(TelephonyManager.class).getCallState() == TelephonyManager.CALL_STATE_IDLE;
-        return new Gate(SystemClock.elapsedRealtime() < policyUntil, visible(), unlocked(this),
-                granted(this) && !audio.isMicrophoneMute(), idle, audio.getMode() == AudioManager.MODE_NORMAL,
-                exclusive(clients) && (mic == null || awaitingSession || !clients.isEmpty())).safe() && RUN.active();
+        return gate(exclusive(clients) && (mic == null || awaitingSession || !clients.isEmpty())).safe()
+                && RUN.active();
+    }
+
+    private synchronized CaptureLoop.Input checkInput() {
+        AudioRecord recorder = mic;
+        long now = SystemClock.elapsedRealtime();
+        if (!RUN.active() || !watching || recorder == null ||
+                !Gate.continuing(now < policyUntil, now < indicatorUntil, permitted())) {
+            return CaptureLoop.Input.STOP;
+        }
+        boolean own = false, silenced = false, competing = false;
+        for (var client : audio.getActiveRecordingConfigurations()) {
+            if (client.getClientAudioSessionId() == session) {
+                if (own) return CaptureLoop.Input.STOP;
+                own = true;
+                silenced = client.isClientSilenced();
+            } else {
+                // Android may silence a different client during call waiting.
+                // Only our own session tells us whether our microphone has input.
+                competing = true;
+            }
+        }
+        // Telecom mute and out-of-order VoIP callbacks are reversible. System sensor
+        // privacy is an independent hard stop from the trusted SystemUI monitor.
+        if (audio.isMicrophoneMute() || (competing && !inCall())) return CaptureLoop.Input.MISSING;
+        var device = recorder.getRoutedDevice();
+        int actual = device == null ? 0 : device.getId();
+        boolean changed = route != actual;
+        route = actual;
+        return !own || silenced || actual == 0 || changed ? CaptureLoop.Input.MISSING : CaptureLoop.Input.READY;
+    }
+
+    private boolean inCall() {
+        int mode = audio.getMode();
+        return mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_RINGTONE
+                || mode == AudioManager.MODE_IN_COMMUNICATION || mode == AudioManager.MODE_CALL_SCREENING || !idle();
     }
 
     private boolean safe() { return safe(false); }
 
     private boolean prepare() throws Exception {
         // Wait for Android to post the starting notification before asking wake to yield.
-        for (int i = 0; i < 20 && RUN.active() && !visible(); i++) SystemClock.sleep(50);
-        if (!RUN.active() || !visible() || !unlocked(this)) return false;
+        for (int i = 0; i < 40 && RUN.active() && !controlReady(); i++) SystemClock.sleep(50);
+        if (!RUN.active() || !controlReady() || !unlocked(this)) return false;
         RUN.startingFailure(Run.State.WAKE_BUSY);
         if (policy.yieldWake()) {
             long deadline = SystemClock.elapsedRealtime() + 1000;
@@ -296,11 +425,30 @@ public final class RecordingService extends Service {
                 recorder.startRecording();
                 if (recorder.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING ||
                         !inputReady(recorder) || !safe()) return;
-                notices.notify(NOTICE, notification(R.string.recording));
-                RUN.listening();
-                CaptureLoop.collect(RUN, clips(this), this::safe, (buffer, offset, length) ->
-                        recorder.read(buffer, offset, length, AudioRecord.READ_BLOCKING));
+                var device = recorder.getRoutedDevice();
+                if (device == null) return;
+                route = device.getId();
+                CaptureLoop.Source source = new CaptureLoop.Source() {
+                    public CaptureLoop.Input check() { return checkInput(); }
+                    public long elapsed() { return SystemClock.elapsedRealtime(); }
+                    public void waitForData() { SystemClock.sleep(50); }
+                    public int read(byte[] pcm) {
+                        return recorder.read(pcm, 0, pcm.length, AudioRecord.READ_NON_BLOCKING);
+                    }
+                    public void publish(boolean missing) {
+                        synchronized (RUN) {
+                            if (!RUN.active()) return;
+                            if (missing) RUN.missing(); else RUN.listening();
+                            notices.notify(NOTICE, notification(missing ? R.string.missing : R.string.recording));
+                        }
+                    }
+                };
+                source.publish(false);
+                loop = new CaptureLoop(RUN, clips(this), source);
+                loop.collect();
+                noSamples = loop.emptyGap();
             } finally {
+                loop = null;
                 mic = null;
                 recorder.release();
             }
@@ -316,6 +464,7 @@ public final class RecordingService extends Service {
 
     private void done() {
         watching = false;
+        main.removeCallbacks(heartbeat);
         if (owner == this) owner = null;
         stopForeground(STOP_FOREGROUND_REMOVE);
         stopSelf();
@@ -325,7 +474,7 @@ public final class RecordingService extends Service {
             case START_FAILED -> R.string.start_failed;
             case WAKE_BUSY -> R.string.wake_busy;
             case NO_INPUT -> R.string.no_input;
-            default -> 0;
+            default -> noSamples ? R.string.no_samples : 0;
         };
         if (message != 0 && notices != null) {
             // A generic lock-screen indication only. Never include a time, clip ID or text.
@@ -346,6 +495,7 @@ public final class RecordingService extends Service {
         interrupt();
         if (owner == this) owner = null;
         watching = false;
+        main.removeCallbacks(heartbeat);
         if (listeningForCalls) {
             try { getSystemService(TelephonyManager.class).unregisterTelephonyCallback(calls); }
             catch (RuntimeException ignored) { }

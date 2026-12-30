@@ -3,7 +3,7 @@
   "repository": "frameworks/base",
   "revision": "a13cf5bff16adc794aabde96c1855f2851fcbd4f",
   "patch": "systemui-lockscreen.patch",
-  "patchSha256": "6c514f2d2acac371b72153ecb0df8d7daf1831cd719ec138bc2657a6b7c90c40",
+  "patchSha256": "15d9c71f5a457d329ed954d40713690aa1311d92f43f13a33413a8308201fde7",
   "files": [
     {
       "path": "packages/SystemUI/AndroidManifest.xml",
@@ -214,7 +214,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuLockStatusSection.kt",
       "beforeSha256": null,
-      "afterSha256": "74c4549cceb2c4f9fe6e2dc081cb7793e796cd633b39448f7df15287aa6a8d4f",
+      "afterSha256": "d1df33b5a5753075266acce56895c523f6b9df70b45035abff9a8ae1e118cd41",
       "source": "system/lockscreen/src/com/android/systemui/taku/lockscreen/TakuLockStatusSection.kt"
     },
     {

@@ -25,7 +25,7 @@ public final class RecordingTest {
     private static void storage(Path parent, String scenario) {
         try {
             Path root = Files.createDirectory(parent.resolve(scenario));
-            Clips store = new Clips(root, 104);
+            Clips store = new Clips(root, 120);
             byte[] sample = {1, 2, 3, 4};
             store.append(sample, 4, 2000);
             Clips.Entry first = store.history().get(0);
@@ -33,6 +33,8 @@ public final class RecordingTest {
             byte[] wav = Files.readAllBytes(dir.resolve("audio.wav"));
             check(wav.length == 48 && Arrays.equals(sample, Arrays.copyOfRange(wav, 44, 48)));
             Files.writeString(dir.resolve("text"), "fixture");
+            store.gapAfter(first.id(), 1200);
+            check(store.history().get(0).gapAfterMs() == 1200);
             switch (scenario) {
                 case "delete" -> {
                     store.delete(first.id());
@@ -48,7 +50,7 @@ public final class RecordingTest {
                 case "recover" -> {
                     Files.move(dir, root.resolve("trash"));
                     Files.write(Files.createDirectory(root.resolve("pending")).resolve("audio.wav"), sample);
-                    check(new Clips(root, 104).history().isEmpty());
+                    check(new Clips(root, 120).history().isEmpty());
                     check(!Files.exists(root.resolve("pending")) && !Files.exists(root.resolve("trash")));
                 }
                 case "invalid" -> {
@@ -75,19 +77,80 @@ public final class RecordingTest {
         Clips store = new Clips(root, Clips.LIMIT);
         byte[][] held = new byte[1][];
         try {
-            CaptureLoop.collect(run, store, run::active, (pcm, offset, length) -> {
-                held[0] = pcm;
-                Arrays.fill(pcm, offset, offset + length, (byte) 7);
-                if (offset > 0) run.end(reason);
-                return length;
-            });
-            check(Arrays.equals(held[0], new byte[Clips.SEGMENT]));
-            if (reason == Run.End.GAP) {
-                check(store.history().isEmpty());
-            } else {
-                check(store.history().size() == 1);
-                Path audio = root.resolve(store.history().get(0).id()).resolve("audio.wav");
-                check(Files.size(audio) == 44 + 3200);
+            new CaptureLoop(run, store, new CaptureLoop.Source() {
+                public CaptureLoop.Input check() { return CaptureLoop.Input.READY; }
+                public long elapsed() { return 1; }
+                public void waitForData() { throw new AssertionError(); }
+                public void publish(boolean missing) { throw new AssertionError(); }
+                public int read(byte[] pcm) {
+                    if (held[0] != null) run.end(reason);
+                    held[0] = pcm;
+                    Arrays.fill(pcm, (byte) 7);
+                    return pcm.length;
+                }
+            }).collect();
+            check(Arrays.equals(held[0], new byte[3200]));
+            // Keep the first verified block, never the in-flight block at interruption.
+            check(store.history().size() == 1);
+            Path audio = root.resolve(store.history().get(0).id()).resolve("audio.wav");
+            check(Files.size(audio) == 44 + 3200);
+        } catch (java.io.IOException failure) { throw new AssertionError(failure); }
+    }
+
+    private static void sampleChecks(Path root, String scenario) {
+        Run run = new Run();
+        check(run.claim(run.confirm(true, true)));
+        run.listening();
+        Clips store = new Clips(root, Clips.LIMIT);
+        boolean gap = List.of("spike", "leading", "missing", "queued").contains(scenario);
+        class Script implements CaptureLoop.Source {
+            int reads;
+            public long elapsed() { return reads * 100L; }
+            public void waitForData() {}
+            public void publish(boolean missing) {
+                if (missing) run.missing();
+                else {
+                    RecordingTest.check(scenario.equals("leading") && reads == 4 ||
+                            scenario.equals("queued") && reads == 5);
+                    run.listening();
+                }
+            }
+            public CaptureLoop.Input check() {
+                if (scenario.equals("before") || scenario.equals("during") && reads > 0) return CaptureLoop.Input.STOP;
+                if (gap && reads == 0) return CaptureLoop.Input.MISSING;
+                return CaptureLoop.Input.READY;
+            }
+            public int read(byte[] block) {
+                reads++;
+                RecordingTest.check(reads < 7);
+                if (scenario.equals("queued")) {
+                    if (reads == 3) return 0; // end of the pre-recovery queue
+                    if (reads == 6) run.end(Run.End.STOP);
+                    Arrays.fill(block, (byte) (reads < 3 ? 9 : 2));
+                    return block.length;
+                }
+                if (reads == 2 && gap) return 0;
+                if (reads == (gap ? 5 : 2)) run.end(Run.End.STOP);
+                Arrays.fill(block, (byte) (scenario.equals("missing") || scenario.equals("spike") && reads == 4 ? 0 : 1));
+                return block.length;
+            }
+        }
+        Script script = new Script();
+        CaptureLoop loop = new CaptureLoop(run, store, script);
+        try {
+            loop.collect();
+            var clips = store.history();
+            switch (scenario) {
+                case "before" -> check(script.reads == 0 && clips.isEmpty());
+                case "during" -> check(script.reads == 1 && clips.isEmpty() && run.interrupted());
+                case "clean" -> check(clips.size() == 1 && clips.get(0).durationMs() == 100);
+                case "queued" -> {
+                    check(clips.size() == 1 && clips.get(0).durationMs() == 200);
+                    byte[] audio = Files.readAllBytes(root.resolve(clips.get(0).id()).resolve("audio.wav"));
+                    for (int i = 44; i < audio.length; i++) check(audio[i] == 2);
+                }
+                case "leading" -> check(clips.size() == 1 && clips.get(0).gapBeforeMs() > 0 && clips.get(0).durationMs() == 200);
+                default -> check(loop.emptyGap() && clips.isEmpty());
             }
         } catch (java.io.IOException failure) { throw new AssertionError(failure); }
     }
@@ -136,6 +199,18 @@ public final class RecordingTest {
                     () -> check(!new Gate(fault != 0, fault != 1, fault != 2, fault != 3,
                             fault != 4, fault != 5, fault != 6).safe()));
         }
+        test("existing consent survives lock and calls", () ->
+                check(Gate.continuing(true, true, true)));
+        test("missing cannot resurrect a stopped session", () -> {
+            Run run = new Run();
+            check(run.claim(run.confirm(true, true)));
+            run.listening();
+            run.missing();
+            check(run.active() && run.busy() && run.state() == Run.State.MISSING);
+            run.end(Run.End.STOP);
+            run.listening();
+            check(!run.active());
+        });
         test("pause keeps checked tail", () -> {
             Run run = new Run();
             check(run.claim(run.confirm(true, true)));
@@ -156,15 +231,9 @@ public final class RecordingTest {
             run.finish();
             check(run.state() == Run.State.INTERRUPTED);
         });
-        test("unsafe before read", () -> {
-            int n = Gate.read(() -> false, () -> { throw new AssertionError(); });
-            check(n == 0);
-        });
-        test("call during read discards block", () -> {
-            boolean[] allowed = {true};
-            check(Gate.read(() -> allowed[0], () -> { allowed[0] = false; return 3200; }) == 0);
-        });
-        test("safe block", () -> check(Gate.read(() -> true, () -> 32) == 32));
+        for (String scenario : List.of("before", "during", "clean", "spike", "leading", "missing", "queued")) {
+            test("sample checks " + scenario, () -> sampleChecks(Path.of(args[0], scenario), scenario));
+        }
         for (String scenario : List.of("delete", "rotate", "recover", "invalid", "oversize")) {
             test(scenario, () -> storage(Path.of(args[0]), scenario));
         }

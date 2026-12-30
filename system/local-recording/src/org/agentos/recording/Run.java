@@ -4,7 +4,7 @@ package org.agentos.recording;
 /** Process-local, one-shot approval. A service restart cannot create or renew it. */
 final class Run {
     enum End { STOP, PAUSE, GAP }
-    enum State { OFF, STARTING, RECORDING, STOPPING, PAUSED, INTERRUPTED, START_FAILED, WAKE_BUSY, NO_INPUT }
+    enum State { OFF, STARTING, RECORDING, MISSING, STOPPING, PAUSED, INTERRUPTED, START_FAILED, WAKE_BUSY, NO_INPUT }
 
     private State state = State.OFF;
     private int serial;
@@ -31,7 +31,7 @@ final class Run {
     }
 
     synchronized boolean active() {
-        return claimed && (state == State.STARTING || state == State.RECORDING);
+        return claimed && (state == State.STARTING || state == State.RECORDING || state == State.MISSING);
     }
 
     synchronized void listening() {
@@ -39,6 +39,10 @@ final class Run {
             state = State.RECORDING;
             onFailure = State.INTERRUPTED;
         }
+    }
+
+    synchronized void missing() {
+        if (state == State.RECORDING) state = State.MISSING;
     }
 
     synchronized void end(End why) {
@@ -52,7 +56,7 @@ final class Run {
     }
 
     synchronized boolean busy() {
-        return state == State.STARTING || state == State.RECORDING || state == State.STOPPING;
+        return state == State.STARTING || state == State.RECORDING || state == State.MISSING || state == State.STOPPING;
     }
 
     synchronized boolean interrupted() { return reason == End.GAP; }

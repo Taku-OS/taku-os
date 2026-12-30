@@ -29,11 +29,17 @@ final class VoicePolicy {
 
     private JSONObject read() throws Exception { return call("{\"action\":\"read\"}"); }
 
-    boolean enabled() {
+    enum Access { ENABLED, DISABLED, UNKNOWN }
+
+    Access access() {
         try {
             JSONObject value = read();
-            return Boolean.TRUE.equals(value.get("enabled")) && Boolean.TRUE.equals(value.get("audioEnabled"));
-        } catch (Exception unavailable) { return false; }
+            Object ai = value.opt("enabled");
+            Object audio = value.opt("audioEnabled");
+            if (Boolean.FALSE.equals(ai) || Boolean.FALSE.equals(audio)) return Access.DISABLED;
+            if (Boolean.TRUE.equals(ai) && Boolean.TRUE.equals(audio)) return Access.ENABLED;
+        } catch (Exception unavailable) { /* do not extend the previous grant */ }
+        return Access.UNKNOWN;
     }
 
     boolean yieldWake() throws Exception {
