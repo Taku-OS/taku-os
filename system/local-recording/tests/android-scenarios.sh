@@ -7,7 +7,9 @@ scenarios=(
     cancel-early first-block delayed timeout silent stale-callback
     wake wake-stuck wake-interrupt wake-paused wake-stop wake-no-input wake-held wake-cancel
     app-stop notification-title revoke confirm-locked
-    agent agent-confirm
+    agent agent-confirm no-bypass user stale-active call-priority muted removed no-indicator
+    timeline silence-gap no-frames route stop-recovery weak order blocked-read
+    wrong-user wrong-uid unsigned delegated forged-ack stale-stop lost-chip sensor live engine
 )
 for scenario in "${scenarios[@]}"; do
     data=$(mktemp -d "$work/$scenario.XXXXXX")

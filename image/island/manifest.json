@@ -3,7 +3,7 @@
   "repository": "frameworks/base",
   "revision": "a13cf5bff16adc794aabde96c1855f2851fcbd4f",
   "patch": "systemui-probe.patch",
-  "patchSha256": "d9ccd1694d7f5ec31a011f1cb5a22b8929da94814eaa0b66799e9c547ff2c2fd",
+  "patchSha256": "cefe132d48d68e06182d33dee9bf8d1851573522ee3f4c7d0f93c6808bec24d9",
   "files": [
     {
       "path": "packages/SystemUI/AndroidManifest.xml",
@@ -93,7 +93,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandEngine.kt",
       "beforeSha256": null,
-      "afterSha256": "26423b21bf33c02d8d21f9366e71a44433212f3c9a92a60ad62bb7c5646df2af",
+      "afterSha256": "e00f9bf5641cccf5fcebb07815e8453a59a5fa8dfe34975f993c3c855c054bb8",
       "source": "system/island/src/com/android/systemui/taku/island/IslandEngine.kt"
     },
     {
@@ -275,6 +275,12 @@
       "beforeSha256": null,
       "afterSha256": "18367c14eb39668be4c7d2f63be77a22c4c1f83185789702f8d36c624f24efab",
       "source": "system/island/src/com/android/systemui/taku/island/IslandTemplateCard.kt"
+    },
+    {
+      "path": "packages/SystemUI/src/com/android/systemui/taku/island/RecordingIndicator.kt",
+      "beforeSha256": null,
+      "afterSha256": "f5d3674d20506aaa86314796f25debbe1c2966a40ba364d3820f7cd0dff08de9",
+      "source": "system/island/src/com/android/systemui/taku/island/RecordingIndicator.kt"
     },
     {
       "path": "packages/SystemUI/src/org/agentos/island/DotMatrixLoader.java",

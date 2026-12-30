@@ -12,7 +12,7 @@
     <string name="stop">Stop</string>
     <string name="consent">Have you told everyone nearby?</string>
     <string name="confirm">Everyone agrees. Start now</string>
-    <string name="notice">Hey Taku is unavailable during recording. The first version stops when the screen turns off or locks. This records nearby voices, even in other apps. Tell everyone and get their permission first. Clips stay on this device. At 500 MiB or 320 clips, the oldest clips are deleted first. Calls, screen lock and other microphone users interrupt recording. It never resumes by itself.</string>
+    <string name="notice">Hey Taku is unavailable. The microphone stays on with the screen off, while locked, when ringing and during calls. Speaker audio may be picked up. Inform everyone nearby and on the call and get consent first. Gaps are marked until input returns. Switching users or starting Live stops recording. Clips stay on this device. Oldest clips are removed at 500 MiB or 320 clips.</string>
     <string name="requirements">Enable the microphone, notifications and phone state access to check for calls. Keep Taku AI and voice enabled, and close Live or other microphone apps. After granting permissions, tap Start again.</string>
     <string name="history">Saved clips</string>
     <string name="empty">No recordings</string>
@@ -25,4 +25,12 @@
     <string name="no_input">Could not start. No usable microphone signal. Check microphone privacy and try again.</string>
     <string name="wake_restore">Could not restore Hey Taku. Check Voice settings.</string>
     <string name="delete_failed">Deletion incomplete. Files may still be on the device.</string>
+    <string name="missing">No audio captured · Waiting for microphone input</string>
+    <string name="clip">%1$s · Captured %2$d ms</string>
+    <string name="gap_after"> · Following gap %1$d ms</string>
+    <string name="chip_start">Checking · Stop</string>
+    <string name="chip_record">Recording · Stop</string>
+    <string name="chip_gap">No audio captured · Stop</string>
+    <string name="gap_before">Earlier gap %1$d ms · </string>
+    <string name="no_samples">No audio captured · Nothing saved</string>
 </resources>

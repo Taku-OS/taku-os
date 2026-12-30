@@ -15,7 +15,14 @@ class RecordingBoundary(unittest.TestCase):
         self.assertEqual('false', m.find('application').get(A + 'allowBackup'))
         permissions = {p.get(A + 'name').split('.')[-1] for p in m.findall('uses-permission')}
         self.assertEqual(permissions, {'RECORD_AUDIO', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_MICROPHONE',
-                                      'POST_NOTIFICATIONS', 'READ_PHONE_STATE'})
+                                      'POST_NOTIFICATIONS', 'READ_PHONE_STATE',
+                                      'BYPASS_CONCURRENT_RECORD_AUDIO_RESTRICTION'})
+
+        self.assertIsNone(m.getroot().get(A + 'sharedUserId'))
+        self.assertIn('certificate: "platform"', (ROOT / 'Android.bp').read_text())
+        code = '\n'.join(f.read_text() for f in SRC.glob('*.java'))
+        self.assertEqual(['MediaRecorder.AudioSource.MIC'], re.findall(r'setAudioSource\((.*?)\)', code))
+        self.assertNotRegex(code, r'setMode\(|setPreferredDevice|setCommunicationDevice|AudioPlaybackCapture|requestAudioFocus')
 
     def test_no_live_recall_text_or_logging(self):
         sources = list(SRC.glob('*.java'))

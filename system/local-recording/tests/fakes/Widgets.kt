@@ -27,8 +27,15 @@ class Button(c: Context) {
     fun interface Listener { fun click(v: Button) }
     private lateinit var listener: Listener
     var text: CharSequence = ""
-    fun setAllCaps(flag: Boolean) {}
-    fun setFilterTouchesWhenObscured(flag: Boolean) {}
+    fun setOnTouchListener(l: (Button,android.view.MotionEvent) -> Boolean) {}
+    var minHeight = 0
+    var background: Any? = null
+    var isAttachedToWindow = false
+    var isShown = true
+    fun setTextColor(color: Int) {}
+    fun setPadding(l: Int, t: Int, r: Int, b: Int) {}
+    var isAllCaps = false
+    var filterTouchesWhenObscured = false
     fun setOnClickListener(l: Listener) { listener = l }
     var focused = true
     fun hasWindowFocus() = focused

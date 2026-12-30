@@ -14,6 +14,9 @@ open class Context {
     companion object { const val RECEIVER_NOT_EXPORTED = 4 }
     val services = mutableMapOf<Class<*>, Any>()
     fun <T: Any> getSystemService(type: Class<T>): T = type.cast(services.getOrPut(type) { type.getConstructor().newInstance() })
+    val display = Any()
+    fun createWindowContext(d: Any, type: Int, options: Any?) = this
+    fun createContextAsUser(user: android.os.UserHandle, flags: Int) = this
     val contentResolver = ContentResolver()
     val packageManager = android.content.pm.PackageManager()
     val packageName = "org.agentos.recording"
@@ -26,7 +29,8 @@ open class Context {
     var filter: IntentFilter? = null
     var request: Intent? = null
     var permission = 0
-    fun checkSelfPermission(p: String) = permission
+    var concurrent = true
+    fun checkSelfPermission(p: String) = if (!concurrent && p.endsWith("BYPASS_CONCURRENT_RECORD_AUDIO_RESTRICTION")) -1 else permission
     fun startForegroundService(intent: Intent) { request = intent }
     fun registerReceiver(r: BroadcastReceiver, f: IntentFilter, flags: Int) { receiver = r; filter = f }
     fun unregisterReceiver(r: BroadcastReceiver) { receiver = null }

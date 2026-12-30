@@ -11,6 +11,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import com.android.systemui.classifier.FalsingCollector
+import com.android.systemui.plugins.FalsingManager
 import com.android.systemui.dagger.SysUISingleton
 import com.android.systemui.dagger.qualifiers.Background
 import com.android.systemui.dagger.qualifiers.Main
@@ -47,11 +49,24 @@ class IslandEngine @Inject constructor(
     private val users: UserTracker,
     private val lockscreenUsers: NotificationLockscreenUserManager,
     private val keyguard: KeyguardStateController,
+    private val falsing: FalsingManager,
+    private val collector: FalsingCollector,
     private val activityStarter: dagger.Lazy<ActivityStarter>,
     @Main private val handler: Handler,
     @Main private val mainExecutor: Executor,
     @Background private val worker: Executor,
 ) {
+    private val recordingIndicator = RecordingIndicator(context, handler, { event ->
+        // This touch does not travel through the shade's collector.
+        if (keyguard.isShowing) {
+            collector.onTouchEvent(event)
+            handler.post { collector.onMotionEventComplete() }
+        }
+    }, { keyguard.isShowing && falsing.isFalseTap(FalsingManager.LOW_PENALTY) })
+    private fun refreshRecording() {
+        recordingIndicator.refresh(pipeline.getAllNotifs().map { it.sbn }, users.userId)
+    }
+
     private val store = IslandStore<IslandActivity>()
     private val diagnostics = ArrayDeque<String>()
     private val prefs = context.getSharedPreferences("taku_island_lifetimes", Context.MODE_PRIVATE)
@@ -86,10 +101,16 @@ class IslandEngine @Inject constructor(
             }
         }, mainExecutor)
         pipeline.addCollectionListener(object : NotifCollectionListener {
-            override fun onEntryAdded(entry: NotificationEntry) = update(entry)
-            override fun onEntryUpdated(entry: NotificationEntry) = update(entry)
+            override fun onEntryAdded(entry: NotificationEntry) { update(entry); recordingChanged(entry) }
+            override fun onEntryUpdated(entry: NotificationEntry) { update(entry); recordingChanged(entry) }
+            private fun recordingChanged(entry: NotificationEntry) {
+                when (entry.sbn.packageName) {
+                    "org.agentos.recording", "org.agentos.audio" -> refreshRecording()
+                }
+            }
             override fun onEntryRemoved(entry: NotificationEntry, reason: Int) {
                 store.remove(entry.key)
+                recordingChanged(entry)
                 forgetLifetime(entry.key)
                 changed()
             }
@@ -133,6 +154,7 @@ class IslandEngine @Inject constructor(
     }
 
     fun refresh() {
+        refreshRecording()
         pipeline.getAllNotifs().forEach(::update)
         changed()
     }

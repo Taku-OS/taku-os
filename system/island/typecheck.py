@@ -44,7 +44,17 @@ interface KeyguardStateController {
 // Hidden in android.jar, public to platform SystemUI; the member shadows this extension in the real build.
 fun android.app.KeyguardManager.isDeviceLocked(userId: Int): Boolean = TODO()
 ''',
+    'FalsingCollector.kt': '''package com.android.systemui.classifier
+interface FalsingCollector {
+ fun onTouchEvent(event: android.view.MotionEvent)
+ fun onMotionEventComplete()
+}
+''',
     'ActivityStarter.kt': '''package com.android.systemui.plugins
+interface FalsingManager {
+ companion object { const val LOW_PENALTY = 1 }
+ fun isFalseTap(penalty: Int): Boolean
+}
 interface ActivityStarter { fun startPendingIntentDismissingKeyguard(intent: android.app.PendingIntent) }
 ''',
     'Phone.kt': '''package com.android.systemui.statusbar.phone
