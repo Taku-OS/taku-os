@@ -3,7 +3,9 @@ package org.agentos.recording;
 
 import android.app.*;
 import android.content.Intent;
+import android.graphics.Rect;
 import android.media.*;
+import android.os.InputConfig;
 import android.os.Binder;
 import android.os.Handler;
 import android.os.Message;
@@ -397,6 +399,75 @@ public final class AndroidTest {
         }
     }
 
+    void decoration(String name) throws Exception {
+        boolean accessible = name.equals("decor-accessible") || name.equals("decor-touch");
+        int flags = name.equals("decor-flags") ? 0 : InputConfig.SLIPPERY;
+        if (!accessible) flags |= InputConfig.NOT_TOUCHABLE;
+        int uid = android.os.Process.myUid();
+        // Stop occupies [90,40..258,88]. The strip overlaps its upper edge.
+        windows.decorate(name.equals("decor-top") ? 52 : 800,
+                name.equals("decor-type") ? WindowManager.LayoutParams.TYPE_APPLICATION
+                        : WindowManager.LayoutParams.TYPE_NAVIGATION_BAR_PANEL,
+                name.equals("decor-foreign") ? uid + 1 : uid, flags,
+                List.of(new Rect(0, 0, 20, 20), name.equals("decor-touch")
+                        ? new Rect(120, 40, 150, 48) : new Rect(380, 0, 400, 20)));
+        switch (name) {
+            case "decor-full", "decor-top", "decor-accessible" -> {
+                recording();
+                check(windows.touchStop());
+                ended("OFF");
+                check(AudioRecord.starts == 1);
+            }
+            default -> {
+                begin(false);
+                ended("START_FAILED");
+                check(AudioRecord.opens == 0);
+            }
+        }
+    }
+
+    void overlay(String name) throws Exception {
+        AudioRecord.stream = true;
+        recording();
+        Button original = windows.getView();
+        int reads = AudioRecord.reads;
+        windows.setCoveringLayer(switch (name) {
+            case "screenshot" -> 26;
+            case "biometric" -> 19;
+            case "power-menu" -> 18;
+            default -> 20;
+        });
+        check(!windows.touchStop());
+        if (name.equals("lost-covered")) {
+            // A dead SystemUI cannot reattach when the next notification is posted.
+            notices.setObserver(null);
+            indicator.refresh(List.of(), 0);
+            SystemClock.advance += 3000;
+            Handler.tick();
+            check(RUN.active());
+            SystemClock.advance += 1100;
+            Handler.tick();
+            // Assert at this tick. Waiting for cleanup alone could pass on the
+            // unrelated six-second policy timeout even with a broken lease.
+            check(!RUN.active());
+            ended("INTERRUPTED");
+            return;
+        }
+        // Keep real samples and the independent voice-policy timer running. Cross
+        // the old four-second cutoff, including a six-second screenshot preview.
+        for (int i = 0; i < (name.equals("screenshot") ? 12 : 9); i++) {
+            Thread.sleep(500);
+            Handler.tick();
+            check(RUN.state() == Run.State.RECORDING);
+        }
+        check(AudioRecord.reads > reads && AudioRecord.starts == 1 && AudioRecord.releases == 0);
+        check(Messenger.lastCode == 5); // mounted, never a visibility assertion
+        windows.setCoveringLayer(0);
+        check(windows.getView() == original && windows.touchStop());
+        ended("OFF");
+        check(AudioRecord.starts == 1 && AudioRecord.releases == 1);
+    }
+
     void scenario(String name) throws Exception {
         switch (name) {
             case "late-release", "muted", "other-app", "call-priority", "timeline", "silence-gap", "no-frames", "route", "stop-recovery", "weak", "order" -> {
@@ -406,6 +477,31 @@ public final class AndroidTest {
             case "wrong-user", "wrong-uid", "unsigned", "delegated", "forged-ack", "stale-stop",
                     "lost-chip", "sensor", "live", "engine", "blocked-read" -> {
                 indicator(name);
+                return;
+            }
+            case "decor-full", "decor-top", "decor-accessible", "decor-touch", "decor-foreign",
+                    "decor-type", "decor-flags" -> {
+                decoration(name);
+                return;
+            }
+            case "covered-start" -> windows.setCoveringLayer(19);
+            case "covered-wake" -> {
+                settings.setWake("listening");
+                AudioRecord.wake = true;
+                settings.setOnPause(() -> {
+                    windows.setCoveringLayer(19);
+                    Handler.tick();
+                });
+                begin(false);
+                ended("START_FAILED");
+                check(settings.getModes().equals(List.of("pause", "resume")));
+                check(AudioRecord.opens == 0);
+                return;
+            }
+            case "mounted-start" -> notices.setObserver(n ->
+                    n.extras.getParcelable("taku.mic.control", Messenger.class).send(Message.obtain(null, 5)));
+            case "covered", "screenshot", "biometric", "power-menu", "lost-covered" -> {
+                overlay(name);
                 return;
             }
             case "mount", "bouncer", "occluded", "shade", "clipped", "transparent", "hidden-lock" -> {
@@ -419,10 +515,9 @@ public final class AndroidTest {
                 check(host.getChild().getText().equals(service.getString(R.string.chip_record)));
                 old.click();
                 check(RUN.active());
-                if (name.equals("clipped") || name.equals("transparent") || name.equals("hidden-lock")) {
+                if (name.equals("clipped") || name.equals("transparent")) {
                     if (name.equals("clipped")) host.getChild().setClipped(true);
                     if (name.equals("transparent")) host.setAlpha(0f);
-                    if (name.equals("hidden-lock")) windows.setCoveringLayer(20);
                     SystemClock.advance += 3100;
                     Handler.tick();
                     SystemClock.advance += 1000;
@@ -430,6 +525,7 @@ public final class AndroidTest {
                     ended("INTERRUPTED");
                     return;
                 }
+                if (name.equals("hidden-lock")) windows.setCoveringLayer(20);
                 // Keep the session past the previous window's lease before testing the tap.
                 SystemClock.advance += 3000;
                 Handler.tick();
@@ -437,7 +533,10 @@ public final class AndroidTest {
                 Handler.tick();
                 check(RUN.active());
                 Button stop = host.getChild();
-                if (!name.equals("mount")) {
+                if (name.equals("hidden-lock")) {
+                    check(Messenger.lastCode == 5);
+                    windows.setCoveringLayer(17);
+                } else if (!name.equals("mount")) {
                     if (name.equals("bouncer")) {
                         keyguard.setPrimaryBouncerShowing(true);
                         keyguard.getListener().onPrimaryBouncerShowingChanged();
@@ -661,9 +760,8 @@ public final class AndroidTest {
                         settings.getObservers().get("taku_ai_enabled").onChange(false);
                     }
                     case "compete" -> { audio.setDuplicate(true); clients(); }
-                    case "covered", "invisible" -> {
-                        if (name.equals("covered")) windows.setCoveringLayer(20);
-                        else windows.getView().setShown(false);
+                    case "invisible" -> {
+                        windows.getView().setShown(false);
                         check(!windows.exposed());
                         SystemClock.advance += 3000;
                         Handler.tick();

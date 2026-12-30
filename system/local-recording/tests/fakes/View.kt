@@ -1,4 +1,9 @@
 package android.view
+
+import android.graphics.Rect
+import android.graphics.Region
+import android.os.Process
+
 class Window { fun addFlags(flags: Int) {} }
 class MotionEvent
 object Gravity { const val TOP = 1; const val END = 2; const val CENTER_HORIZONTAL = 4 }
@@ -15,6 +20,7 @@ class WindowManager {
             const val TYPE_STATUS_BAR_ADDITIONAL = 16
             const val TYPE_NOTIFICATION_SHADE = 17
             const val TYPE_STATUS_BAR_SUB_PANEL = 18
+            const val TYPE_NAVIGATION_BAR_PANEL = 2024
         }
         var gravity = 0
         var x = 0
@@ -24,6 +30,14 @@ class WindowManager {
     }
     var coveringLayer = 0
         set(value) { field = value; sync() }
+    // Window type and z-order are independent. Decorations have window alpha 1
+    // even when most pixels (including the stop control) are transparent.
+    private var decor: InputWindowHandle? = null
+    fun decorate(height: Int, type: Int, uid: Int, config: Int, touches: List<Rect>) {
+        decor = InputWindowHandle(object : android.os.IBinder {}, Rect(0, 0, 400, height),
+            inputConfig = config, layoutParamsType = type, ownerUid = uid, touchableRegion = Region(touches))
+        sync()
+    }
     fun sync() {
         val stack = mutableListOf<Pair<Int,InputWindowHandle>>()
         fun frame() = android.graphics.Rect(0,0,400,800)
@@ -32,7 +46,9 @@ class WindowManager {
             stack.add(params!!.type to InputWindowHandle(it.windowToken, frame(),
                 inputConfig = if (disabled) android.os.InputConfig.NOT_TOUCHABLE else 0))
         }
-        if (coveringLayer > 0) stack.add(coveringLayer to InputWindowHandle(
+        decor?.let { stack.add(25 to it) }
+        // A newly opened panel goes above a pre-existing panel at the same level.
+        if (coveringLayer > 0) stack.add(0, coveringLayer to InputWindowHandle(
             if (coveringLayer == 17) android.window.WindowInfosListener.shade else object : android.os.IBinder {}, frame()))
         android.window.WindowInfosListener.update(stack.sortedByDescending { it.first }.map { it.second }.toTypedArray())
     }
@@ -61,7 +77,9 @@ class Display {
     var state = 2
 }
 class InputWindowHandle(val windowToken: android.os.IBinder, val frame: android.graphics.Rect,
-    val displayId: Int = 0, val inputConfig: Int = 0, val alpha: Float = 1f)
+    val displayId: Int = 0, val inputConfig: Int = 0, val alpha: Float = 1f,
+    val layoutParamsType: Int = WindowManager.LayoutParams.TYPE_APPLICATION,
+    val ownerUid: Int = Process.myUid(), val touchableRegion: Region = Region(listOf(frame)))
 
 open class View(val context: android.content.Context) {
     var isAttachedToWindow = false

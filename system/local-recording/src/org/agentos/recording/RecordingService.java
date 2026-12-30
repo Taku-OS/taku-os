@@ -24,6 +24,8 @@ public final class RecordingService extends Service {
             Manifest.permission.READ_PHONE_STATE, Manifest.permission.POST_NOTIFICATIONS};
     private static final String CHANNEL = "local_mic";
     private static final int NOTICE = 1, INTERRUPTION = 2;
+    // Per-session Messenger protocol shared with SystemUI's RecordingIndicator.
+    private static final int VISIBLE = 1, STOP = 2, INTERRUPT = 3, PANEL_OFF = 4, MOUNTED = 5, UNCONFIRMED = 6;
     private final VoicePolicy policy = new VoicePolicy(this);
     private final Handler main = new Handler(Looper.getMainLooper());
     private NotificationManager notices;
@@ -134,12 +136,20 @@ public final class RecordingService extends Service {
             String[] packages = pm.getPackagesForUid(uid);
             if (packages == null || !Arrays.asList(packages).contains("com.android.systemui")
                     || pm.checkSignatures(android.os.Process.SYSTEM_UID, uid) != PackageManager.SIGNATURE_MATCH) return true;
-            if (message.what == 1 || (message.what == 4 && RUN.state() != Run.State.STARTING
-                    && panelOff())) {
-                indicatorUntil = SystemClock.elapsedRealtime() + 4000;
-            }
-            if (message.what == 2) stopCapture(Run.End.STOP);
-            if (message.what == 3) stopCapture(Run.End.GAP);
+            Run.State state = RUN.state();
+            boolean ongoing = state == Run.State.RECORDING || state == Run.State.MISSING;
+            // Only a visible button may authorize startup. Once capturing, a mounted
+            // control can outlive an overlapping system dialog. SystemUI must stay alive.
+            boolean renew = switch (message.what) {
+                case VISIBLE -> state == Run.State.STARTING;
+                case PANEL_OFF -> ongoing && panelOff();
+                case MOUNTED -> ongoing;
+                default -> false;
+            };
+            if (renew) indicatorUntil = SystemClock.elapsedRealtime() + 4000;
+            if (message.what == UNCONFIRMED && state == Run.State.STARTING) indicatorUntil = 0;
+            if (message.what == STOP) stopCapture(Run.End.STOP);
+            if (message.what == INTERRUPT) stopCapture(Run.End.GAP);
             return true;
         }));
     }
@@ -217,7 +227,7 @@ public final class RecordingService extends Service {
         CaptureLoop current = loop;
         if (current == null || !RUN.active()) return;
         try {
-            if (!visible()) { interrupt(); return; }
+            if (!controlReady()) { interrupt(); return; }
             switch (checkInput()) {
                 case STOP -> interrupt();
                 case MISSING -> current.invalidate();
@@ -273,7 +283,7 @@ public final class RecordingService extends Service {
         }
     }
 
-    private boolean visible() {
+    private boolean controlReady() {
         if (SystemClock.elapsedRealtime() >= indicatorUntil || !notices.areNotificationsEnabled() ||
                 notices.getNotificationChannel(CHANNEL).getImportance() < NotificationManager.IMPORTANCE_LOW) return false;
         for (var row : notices.getActiveNotifications()) {
@@ -301,7 +311,7 @@ public final class RecordingService extends Service {
     }
 
     private Gate gate(boolean alone) {
-        return new Gate(SystemClock.elapsedRealtime() < policyUntil, visible(), unlocked(this),
+        return new Gate(SystemClock.elapsedRealtime() < policyUntil, controlReady(), unlocked(this),
                 permitted() && !audio.isMicrophoneMute(), idle(), audio.getMode() == AudioManager.MODE_NORMAL, alone);
     }
 
@@ -351,8 +361,8 @@ public final class RecordingService extends Service {
 
     private boolean prepare() throws Exception {
         // Wait for Android to post the starting notification before asking wake to yield.
-        for (int i = 0; i < 40 && RUN.active() && !visible(); i++) SystemClock.sleep(50);
-        if (!RUN.active() || !visible() || !unlocked(this)) return false;
+        for (int i = 0; i < 40 && RUN.active() && !controlReady(); i++) SystemClock.sleep(50);
+        if (!RUN.active() || !controlReady() || !unlocked(this)) return false;
         RUN.startingFailure(Run.State.WAKE_BUSY);
         if (policy.yieldWake()) {
             long deadline = SystemClock.elapsedRealtime() + 1000;

@@ -39,6 +39,16 @@ class RecordingIndicator @Inject constructor(
     @Main private val handler: Handler,
     private val keyguard: KeyguardStateController,
 ) {
+    // Per-session Messenger protocol shared with RecordingService.indicatorChannel.
+    private companion object {
+        const val VISIBLE = 1
+        const val STOP = 2
+        const val INTERRUPT = 3
+        const val PANEL_OFF = 4
+        const val MOUNTED = 5
+        const val UNCONFIRMED = 6
+    }
+
     private val recorder = "org.agentos.recording"
     private val engine = "org.agentos.audio"
     private var control: Messenger? = null
@@ -72,7 +82,7 @@ class RecordingIndicator @Inject constructor(
         context.getSystemService(SensorPrivacyManager::class.java)
             .addSensorPrivacyListener(SensorPrivacyManager.Sensors.MICROPHONE, context.mainExecutor) { _, blocked ->
                 if (blocked && control != null) {
-                    send(3)
+                    send(INTERRUPT)
                     clear()
                 }
             }
@@ -125,12 +135,16 @@ class RecordingIndicator @Inject constructor(
             // Taku Audio promotes Live before opening its mic. Its other playback notices are private.
             if (rows.any { trusted(it, user, engine, 100, "audio-reading") &&
                     it.notification.visibility == Notification.VISIBILITY_PUBLIC }) {
-                send(3)
+                send(INTERRUPT)
                 return clear()
             }
             starting = notice.extras.getBoolean("taku.mic.starting")
             this.label = label
-            if (exposure == null) exposure = RecordingExposure().also { it.start() }
+            if (starting && exposure == null) exposure = RecordingExposure().also { it.start() }
+            if (!starting) {
+                exposure?.close()
+                exposure = null
+            }
             val view = button ?: attach(next)
             stoppingLabel = notice.extras.getString("taku.mic.stopping") ?: return clear()
             if (!stopping) view.text = label
@@ -162,7 +176,7 @@ class RecordingIndicator @Inject constructor(
                 if (button === this && control == session && !stopping) {
                     stopping = true
                     text = stoppingLabel
-                    send(2)
+                    send(STOP)
                 }
             }
         }
@@ -214,16 +228,18 @@ class RecordingIndicator @Inject constructor(
                 val audio = context.getSystemService(AudioManager::class.java)
                 if (privacy.isSensorPrivacyEnabled(SensorPrivacyManager.Sensors.MICROPHONE) ||
                     !starting && audio.activeRecordingConfigurations.any { it.clientPackageName == engine }) {
-                    send(3)
+                    send(INTERRUPT)
                     return clear()
                 }
                 if (mounted !== target()) return relocate()
-                if (view.isAttachedToWindow) {
-                    position(view)
-                    // A dark panel can have an empty compositor stack. It is not proof
-                    // of visibility and cannot authorize opening a new microphone.
-                    if (view.display?.state == Display.STATE_OFF) send(4)
-                    else if (exposure?.visible(view) == true) send(1)
+                if (view.isAttachedToWindow) position(view)
+                val dark = view.display?.state == Display.STATE_OFF
+                when {
+                    // Revoke an earlier acknowledgment if covered while waiting for the mic.
+                    starting -> send(if (!dark && exposure?.visible(view) == true) VISIBLE else UNCONFIRMED)
+                    // Neither heartbeat asserts visibility or authorizes opening a mic.
+                    dark && view.isAttachedToWindow -> send(PANEL_OFF)
+                    view.display != null && RecordingExposure.usable(view) -> send(MOUNTED)
                 }
                 if (button === view) handler.postDelayed(this, if (starting) 200 else 1000)
             } catch (_: Exception) { clear() }

@@ -6392,20 +6392,23 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/RecordingExposure.kt
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,88 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
 +import android.graphics.Rect
 +import android.graphics.RectF
++import android.graphics.RegionIterator
 +import android.os.IBinder
 +import android.os.InputConfig
++import android.os.Process
 +import android.view.InputWindowHandle
 +import android.view.View
++import android.view.WindowManager
 +import android.window.WindowInfosListener
 +
-+/** SystemUI already has ACCESS_SURFACE_FLINGER. Observe only while recording. The listener
-+ * provides top-to-bottom windows in physical coordinates. Retain no titles or client identities. */
++/** Observe the top-to-bottom window stack only while starting. SystemUI already has
++ * ACCESS_SURFACE_FLINGER. Retain no window titles or client identities. */
 +internal class RecordingExposure : WindowInfosListener() {
 +    private data class Layer(val display: Int, val windowBinder: IBinder?, val bounds: Rect, val touchable: Boolean)
 +    @Volatile private var layers: List<Layer>? = null
@@ -6418,14 +6421,32 @@
 +    fun close() = unregister()
 +
 +    @Synchronized override fun onWindowInfosChanged(windows: Array<InputWindowHandle>, displays: Array<DisplayInfo>) {
-+        layers = windows.mapNotNull { window ->
-+            val flags = window.inputConfig
-+            if (flags and (InputConfig.NOT_VISIBLE or InputConfig.SPY) != 0 || window.alpha <= 0f) return@mapNotNull null
-+            val display = displays.firstOrNull { it.mDisplayId == window.displayId } ?: return@mapNotNull null
-+            val bounds = RectF(window.frame)
-+            display.mTransform.mapRect(bounds)
-+            Layer(window.displayId, window.windowToken, Rect().also { bounds.round(it) },
-+                flags and (InputConfig.NOT_TOUCHABLE or InputConfig.NO_INPUT_CHANNEL) == 0)
++        layers = buildList {
++            for (window in windows) {
++                val flags = window.inputConfig
++                if (flags and (InputConfig.NOT_VISIBLE or InputConfig.SPY) != 0 || window.alpha <= 0f) continue
++                val display = displays.firstOrNull { it.mDisplayId == window.displayId } ?: continue
++                val touchable = flags and (InputConfig.NOT_TOUCHABLE or InputConfig.NO_INPUT_CHANNEL) == 0
++                fun addLayer(frame: Rect) {
++                    val bounds = RectF(frame)
++                    display.mTransform.mapRect(bounds)
++                    add(Layer(window.displayId, window.windowToken, Rect().also { bounds.round(it) }, touchable))
++                }
++                // ScreenDecorations.getWindowLayoutBaseParams uses a translucent, slippery
++                // SystemUI panel for both HWC and edge strips. With accessibility touches
++                // enabled, RegionInterceptingFrameLayout exposes only the interactive pieces.
++                if (window.ownerUid == Process.myUid() &&
++                    window.layoutParamsType == WindowManager.LayoutParams.TYPE_NAVIGATION_BAR_PANEL &&
++                    flags and InputConfig.SLIPPERY != 0) {
++                    if (touchable) {
++                        val parts = RegionIterator(window.touchableRegion)
++                        val part = Rect()
++                        while (parts.next(part)) addLayer(part)
++                    }
++                } else {
++                    addLayer(window.frame)
++                }
++            }
 +        }
 +    }
 +
@@ -6433,13 +6454,7 @@
 +        val windowBinder = view.windowToken ?: return false
 +        val display = view.display ?: return false
 +        val rect = Rect()
-+        if (!view.isShown || !view.isEnabled || !view.isClickable || !view.getGlobalVisibleRect(rect) ||
-+            rect.width() != view.width || rect.height() != view.height || rect.isEmpty) return false
-+        var ancestor: View? = view
-+        while (ancestor != null) {
-+            if (ancestor.alpha <= 0f) return false
-+            ancestor = ancestor.parent as? View
-+        }
++        if (!usable(view, rect)) return false
 +        val point = IntArray(2)
 +        view.getLocationOnScreen(point)
 +        rect.offsetTo(point[0], point[1])
@@ -6450,10 +6465,25 @@
 +        }
 +        return false
 +    }
++
++    companion object {
++        // Local control health only. This cannot tell whether another window is above it.
++        fun usable(view: View, rect: Rect = Rect()): Boolean {
++            if (!view.isAttachedToWindow || !view.isShown || !view.isEnabled || !view.isClickable ||
++                !view.getGlobalVisibleRect(rect) || rect.width() != view.width ||
++                rect.height() != view.height || rect.isEmpty) return false
++            var ancestor: View? = view
++            while (ancestor != null) {
++                if (ancestor.alpha <= 0f) return false
++                ancestor = ancestor.parent as? View
++            }
++            return true
++        }
++    }
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/RecordingIndicator.kt
-@@ -0,0 +1,255 @@
+@@ -0,0 +1,271 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
@@ -6495,6 +6525,16 @@
 +    @Main private val handler: Handler,
 +    private val keyguard: KeyguardStateController,
 +) {
++    // Per-session Messenger protocol shared with RecordingService.indicatorChannel.
++    private companion object {
++        const val VISIBLE = 1
++        const val STOP = 2
++        const val INTERRUPT = 3
++        const val PANEL_OFF = 4
++        const val MOUNTED = 5
++        const val UNCONFIRMED = 6
++    }
++
 +    private val recorder = "org.agentos.recording"
 +    private val engine = "org.agentos.audio"
 +    private var control: Messenger? = null
@@ -6528,7 +6568,7 @@
 +        context.getSystemService(SensorPrivacyManager::class.java)
 +            .addSensorPrivacyListener(SensorPrivacyManager.Sensors.MICROPHONE, context.mainExecutor) { _, blocked ->
 +                if (blocked && control != null) {
-+                    send(3)
++                    send(INTERRUPT)
 +                    clear()
 +                }
 +            }
@@ -6581,12 +6621,16 @@
 +            // Taku Audio promotes Live before opening its mic. Its other playback notices are private.
 +            if (rows.any { trusted(it, user, engine, 100, "audio-reading") &&
 +                    it.notification.visibility == Notification.VISIBILITY_PUBLIC }) {
-+                send(3)
++                send(INTERRUPT)
 +                return clear()
 +            }
 +            starting = notice.extras.getBoolean("taku.mic.starting")
 +            this.label = label
-+            if (exposure == null) exposure = RecordingExposure().also { it.start() }
++            if (starting && exposure == null) exposure = RecordingExposure().also { it.start() }
++            if (!starting) {
++                exposure?.close()
++                exposure = null
++            }
 +            val view = button ?: attach(next)
 +            stoppingLabel = notice.extras.getString("taku.mic.stopping") ?: return clear()
 +            if (!stopping) view.text = label
@@ -6618,7 +6662,7 @@
 +                if (button === this && control == session && !stopping) {
 +                    stopping = true
 +                    text = stoppingLabel
-+                    send(2)
++                    send(STOP)
 +                }
 +            }
 +        }
@@ -6670,16 +6714,18 @@
 +                val audio = context.getSystemService(AudioManager::class.java)
 +                if (privacy.isSensorPrivacyEnabled(SensorPrivacyManager.Sensors.MICROPHONE) ||
 +                    !starting && audio.activeRecordingConfigurations.any { it.clientPackageName == engine }) {
-+                    send(3)
++                    send(INTERRUPT)
 +                    return clear()
 +                }
 +                if (mounted !== target()) return relocate()
-+                if (view.isAttachedToWindow) {
-+                    position(view)
-+                    // A dark panel can have an empty compositor stack. It is not proof
-+                    // of visibility and cannot authorize opening a new microphone.
-+                    if (view.display?.state == Display.STATE_OFF) send(4)
-+                    else if (exposure?.visible(view) == true) send(1)
++                if (view.isAttachedToWindow) position(view)
++                val dark = view.display?.state == Display.STATE_OFF
++                when {
++                    // Revoke an earlier acknowledgment if covered while waiting for the mic.
++                    starting -> send(if (!dark && exposure?.visible(view) == true) VISIBLE else UNCONFIRMED)
++                    // Neither heartbeat asserts visibility or authorizes opening a mic.
++                    dark && view.isAttachedToWindow -> send(PANEL_OFF)
++                    view.display != null && RecordingExposure.usable(view) -> send(MOUNTED)
 +                }
 +                if (button === view) handler.postDelayed(this, if (starting) 200 else 1000)
 +            } catch (_: Exception) { clear() }

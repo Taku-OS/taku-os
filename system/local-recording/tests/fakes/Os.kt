@@ -7,7 +7,7 @@ object Binder {
     @JvmStatic fun clearCallingIdentity() = 1L
     @JvmStatic fun restoreCallingIdentity(token: Long) {}
 }
-object Process { @JvmStatic fun myUserHandle() = UserHandle(0); const val SYSTEM_UID = 1000; const val SHELL_UID = 2000 }
+object Process { @JvmStatic fun myUid() = 10234; @JvmStatic fun myUserHandle() = UserHandle(0); const val SYSTEM_UID = 1000; const val SHELL_UID = 2000 }
 class Bundle {
     private val objects = mutableMapOf<String,Any>()
     fun putParcelable(key: String, item: Any) { objects[key] = item }
@@ -32,7 +32,8 @@ class Message(@JvmField val what: Int) {
     companion object { @JvmStatic fun obtain(h: Handler?, what: Int) = Message(what) }
 }
 class Messenger(private val handler: Handler) {
-    fun send(message: Message) { handler.callback!!.handle(message) }
+    companion object { @Volatile @JvmField var lastCode = 0 }
+    fun send(message: Message) { lastCode = message.what; handler.callback!!.handle(message) }
 }
 class Handler @JvmOverloads constructor(looper: Looper, val callback: Callback? = null) {
     fun interface Callback { fun handle(message: Message): Boolean }
@@ -53,4 +54,5 @@ object InputConfig {
     const val SPY = 2
     const val NOT_TOUCHABLE = 4
     const val NO_INPUT_CHANNEL = 8
+    const val SLIPPERY = 16
 }

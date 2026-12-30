@@ -16,10 +16,14 @@ Tap **Stop** once. Anyone with the locked phone can stop the current session.
 The keyguard hosts the button below the status icons. A separate system panel
 above the shade takes over during full-screen calls, credential entry and
 shade expansion. Both require the matching SystemUI image. The recorder waits
-for confirmation before opening the microphone. An obscured or clipped button
-cannot renew the four-second visibility lease. When the display panel is off,
-an independent liveness signal can maintain an existing session only. Dismissing
-the ongoing notification stops capture. Use the app or notification to pause.
+for a visible, tappable control before opening the microphone. SystemUI checks
+the window stack during startup, counting only the interactive portions of
+its rounded-corner panels. After startup, a screenshot preview, authentication
+prompt or power menu may cover the control without ending the session. Dismiss
+the overlay to tap Stop. There is no time limit on external coverage alone.
+The mounted control must still check in within four seconds. Panel-off and
+mounted signals cannot authorize startup. Losing SystemUI or dismissing the
+ongoing notification stops capture. Use the app or notification to pause.
 
 Call mute and other non-call microphone users create a gap for as long as
 input is unavailable. A muted communications client alone does not change

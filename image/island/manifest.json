@@ -3,7 +3,7 @@
   "repository": "frameworks/base",
   "revision": "a13cf5bff16adc794aabde96c1855f2851fcbd4f",
   "patch": "systemui-probe.patch",
-  "patchSha256": "34b25451f2f5fdb4a8fae178362016eb17d563d28710995e6a1e87f6334f4568",
+  "patchSha256": "b24d59441875194d1f573f7af3ee83ebb24c17eef73fd7d9adf552ed8fe392fc",
   "files": [
     {
       "path": "packages/SystemUI/AndroidManifest.xml",
@@ -279,13 +279,13 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/RecordingExposure.kt",
       "beforeSha256": null,
-      "afterSha256": "9b21ec9adb8a837e40cfcd0f7067276c70403c8f90d47c8e828728961d4d3eec",
+      "afterSha256": "d3c26890b1262578f2dfe1eab7d28eddd11bcd7d2bad17620e15a0fe9c1b601c",
       "source": "system/island/src/com/android/systemui/taku/island/RecordingExposure.kt"
     },
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/RecordingIndicator.kt",
       "beforeSha256": null,
-      "afterSha256": "b9cce37f3c7f1511e22155b50f78a871b0b3aac23f929d5222ba37359148d2d4",
+      "afterSha256": "6fb658b9341eaff6cd35a747b10f4579be64dab0a82e219fe88300cc6f1b15ae",
       "source": "system/island/src/com/android/systemui/taku/island/RecordingIndicator.kt"
     },
     {

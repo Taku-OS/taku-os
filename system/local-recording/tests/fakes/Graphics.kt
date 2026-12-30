@@ -17,3 +17,14 @@ class RectF(val src:Rect) {
     fun round(out:Rect) { out.left=src.left; out.top=src.top; out.right=src.right; out.bottom=src.bottom }
 }
 class Matrix { fun mapRect(r:RectF) {} }
+
+class Region(val rects: List<Rect> = emptyList())
+class RegionIterator(region: Region) {
+    private val parts = region.rects.iterator()
+    fun next(out: Rect): Boolean {
+        if (!parts.hasNext()) return false
+        val r = parts.next()
+        out.left = r.left; out.right = r.right; out.top = r.top; out.bottom = r.bottom
+        return true
+    }
+}
