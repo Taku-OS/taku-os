@@ -4,13 +4,23 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Warm Taku obsidian squircle -->
     <path
-        android:fillColor="#FF1B1B1B"
-        android:pathData="M20,0H88C99,0 108,9 108,20V88C108,99 99,108 88,108H20C9,108 0,99 0,88V20C0,9 9,0 20,0Z" />
+        android:fillColor="#FF161618"
+        android:pathData="M24,0H84C97.25,0 108,10.75 108,24V84C108,97.25 97.25,108 84,108H24C10.75,108 0,97.25 0,84V24C0,10.75 10.75,0 24,0Z" />
+    <!-- Stacked shortcut flow cards (subtle back card + crisp front card) -->
     <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M34,32L64,54L34,76Z" />
+        android:fillColor="#FF2E2E36"
+        android:pathData="M34,42L62,42C66.4,42 70,45.6 70,50L70,74C70,78.4 66.4,82 62,82L34,82C29.6,82 26,78.4 26,74L26,50C26,45.6 29.6,42 34,42Z" />
+    <path
+        android:fillColor="#FFF6F4EE"
+        android:pathData="M38,32L66,32C70.4,32 74,35.6 74,40L74,64C74,68.4 70.4,72 66,72L38,72C33.6,72 30,68.4 30,64L30,40C30,35.6 33.6,32 38,32Z" />
+    <!-- Minimalist flow bolt inside front card -->
+    <path
+        android:fillColor="#FF161618"
+        android:pathData="M53.5,40L43,54H51L48.5,64L61,49.5H52.5L53.5,40Z" />
+    <!-- Signature Taku Orange 4-point AI Sidekick sparkle -->
     <path
         android:fillColor="#FFFF5A1F"
-        android:pathData="M73,34m-9,0a9,9 0,1 1,18 0a9,9 0,1 1,-18 0" />
+        android:pathData="M79,19Q80.8,28.2 90,30Q80.8,31.8 79,41Q77.2,31.8 68,30Q77.2,28.2 79,19Z" />
 </vector>

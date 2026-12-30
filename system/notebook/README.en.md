@@ -6,19 +6,17 @@ Notebook stores user-saved screenshots, verified source links, and notes in one 
 
 ## Usage
 
-On first install, both **Screenshot actions** and **Remind me on arrival** are off by default in Notebook settings and can be enabled independently.
-
-1. In Notebook settings, enable **Screenshot actions**, photo access, and the **Taku Memory screenshots** accessibility service.
-2. In a supported social app (X, Instagram, YouTube, TikTok, Facebook, Discord, or Xiaohongshu), press Power + Volume Down. **Reading image** appears near the front camera, followed by **Save**, **Send to…**, and **Edit**. Saving completes without waiting for a model call.
-3. Tap **Save** to store the original image and access **View saved item**, **Change List**, and **Add note**. Filing, summarization, and source-post lookup run in the background while preserving any manual list or note edits.
+1. Enable AI Sidekick in Shortcuts. A screenshot in the unlocked owner session shows **Save** and **Ask Taku** by default. See [Agent controls](../assistant/assets/skills/taku-open-access/references/automation.md#ai-sidekick-controls) to customize the rail.
+2. Grant photo access to Taku Memory. For optional source metadata, enable **Include source details** and the **Taku Memory screenshots** accessibility service.
+3. Tap **Save** to store the current image. In Memory → Saved, open it, change its list or add a note. Background filing, summarization and source lookup preserve manual changes. Sharing and editing are available for Discord and supported social apps.
 4. Tap **View source** from an item detail screen to open the verified original post (X links open in the X app when installed, or fall back to the browser).
 
 ## Build and system integration
 
 - [Android.bp](Android.bp) provides `taku-notebook-library` to [TakuMemory](../memory/Android.bp). Open Saved in Taku Memory. The existing `content://org.agentos.notebook` authority remains available. See the [upgrade path](transfer/README.md).
 - [default-permissions.xml](default-permissions.xml) grants revocable photo and notification permissions; location permissions are owned by [TakuArrival](../environment-signals/arrival/README.md).
-- The interface uses [system/design-system](../design-system/README.md) directly; Notebook keeps no copy. The WebView page loads `tokens.css` and the shared fonts from the APK, and the source sheet, screenshot overlay and captured-frame preview use the shared Kotlin components. [Android.bp](Android.bp) and [build.sh](build.sh) package the same files, with license texts in `assets/licenses/`. Styles the design system does not have stay in `library.css`, each with its reason.
-- `NotebookAppearance` decides the appearance: the page follows it through `data-taku-theme`, and native windows are built with the context from `NotebookAppearance.themed()`. The screenshot overlay is always dark, like the Dynamic Island.
+- The interface uses [system/design-system](../design-system/README.md) directly; Notebook keeps no copy. The WebView page loads `tokens.css` and the shared fonts from the APK, and the source sheet and captured-frame preview use the shared Kotlin components. [Android.bp](Android.bp) and [build.sh](build.sh) package the same files, with license texts in `assets/licenses/`. Styles the design system does not have stay in `library.css`, each with its reason.
+- `NotebookAppearance` decides the appearance: the page follows it through `data-taku-theme`, and native windows are built with the context from `NotebookAppearance.themed()`.
 - Run `bash system/memory/build.sh` to build the unified app. The standalone Notebook build is for migration tests only. Use `bash system/notebook/test-host.sh` for component checks.
 - Source link recovery and agent tools also require current builds of `TakuAssistant` and `TaskBroker` (`bash system/assistant/build.sh`).
 
@@ -39,7 +37,7 @@ System integrations call `content://org.agentos.notebook` (direct access for Age
 
 ## Short reproduction
 
-1. Open a public X post with author and body text, take a system screenshot, and tap **Save -> View saved item**.
+1. Open a public X post with author and body text, take a system screenshot, and tap **Save → Go to Notebook**.
 2. Open the saved entry and verify the image, title, and list. Once **View source** appears, tap it to confirm it opens the same X post.
 3. Ask the Taku Agent to look up the saved item and verify it returns the same record and verified source URL.
 4. Enable arrival reminders and save a post mentioning a specific place. Verify location resolution via `placeReminderIntent`, inject locations on an isolated emulator moving from outside the geofence to inside it, wait for the arrival notification, and verify **View post** and **Go there** (authenticating first if a secure lock screen is enabled).

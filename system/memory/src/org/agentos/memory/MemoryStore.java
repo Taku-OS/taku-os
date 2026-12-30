@@ -35,6 +35,7 @@ final class MemoryStore extends SQLiteOpenHelper {
  final ScheduleDecisions decisions=new ScheduleDecisions(this);
  final InvitationSessions sessions=new InvitationSessions(this);
  final PersonalDecisions personal;
+ final SourceDecisions sources;
  final InvitationConflicts invitations = new InvitationConflicts(this);
  final ConflictCards conflictCards=new ConflictCards(this);
  synchronized JSONObject invitationStatus() throws Exception {
@@ -55,6 +56,7 @@ final class MemoryStore extends SQLiteOpenHelper {
     });
     prefs = c.getSharedPreferences("memory", 0);
     personal = new PersonalDecisions(this);
+    sources = new SourceDecisions(this,new SourceRuntime.AndroidPort(c));
     setWriteAheadLoggingEnabled(true);
  }
  void startSystemSettings(){observeSystemSettings();systemChanged();}

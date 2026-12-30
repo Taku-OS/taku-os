@@ -162,5 +162,6 @@
   <activity android:name=".DiningRideInputActivity" android:exported="false"
       android:label="@string/dining_ride_title" android:theme="@style/Theme.Taku.DiningRideForm"
       android:windowSoftInputMode="adjustResize|stateHidden"/>
+  <service android:name=".PersonalReceiptJob" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE"/>
  </application>
 </manifest>

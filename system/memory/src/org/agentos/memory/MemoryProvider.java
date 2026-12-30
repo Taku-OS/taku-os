@@ -21,6 +21,7 @@ public final class MemoryProvider extends ContentProvider {
    }
    if(needed)Recall.embedder(app);
   },"memory-prepare-recall").start();
+  SourceRuntime.watchCalendarAccess(app);
   MemoryMaintenance.schedule(app);return true;
  }
  @Override public Bundle call(String method,String arg,Bundle extras){
@@ -30,6 +31,13 @@ public final class MemoryProvider extends ContentProvider {
    boolean broker=root || Binder.getCallingUid()==android.os.Process.SYSTEM_UID;
    if(!own&&!root)getContext().enforceCallingPermission("org.agentos.memory.ACCESS_MEMORY","Memory access denied");
    switch(method){
+    case "sourceSignal":{
+      if(!broker)throw new SecurityException("Only the system source bridge may submit an event");
+      long identity=Binder.clearCallingIdentity();
+      try{r=new JSONObject().put("accepted",s.sources.signal(p));}
+      finally{Binder.restoreCallingIdentity(identity);}
+      break;
+    }
     case "status":r=s.status().put("explicitSharing",s.explicit.shared());break;
     case "decisionInputs":{
       if(!broker&&!own)throw new SecurityException("Only the Broker may read decision inputs");

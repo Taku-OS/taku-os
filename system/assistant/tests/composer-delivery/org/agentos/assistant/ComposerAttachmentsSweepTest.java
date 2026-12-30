@@ -57,12 +57,41 @@ public final class ComposerAttachmentsSweepTest {
             check(!unreferenced.exists() && !new File(folder, ".sweep/" + unreferenced.getName()).exists(), "the unreferenced file is gone");
             check(referenced.isFile() && recent.isFile() && screenshot.isFile(), "referenced, recent and screenshot files stay");
             check(!leftover.exists(), "files an earlier sweep left out of place are deleted");
+            testSidekickImages(context, prefs, folder);
         } finally {
             try (var paths = Files.walk(files)) {
                 for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
             }
         }
-        System.out.println("PASS ComposerAttachmentsSweepTest: unreferenced stale files freed outside the composer lock, references kept");
+        System.out.println("PASS ComposerAttachmentsSweepTest: unreferenced stale files freed outside the composer lock, Sidekick root fallback and image retention");
+    }
+
+    private static void testSidekickImages(Context context, SharedPreferences prefs, File fallback) throws Exception {
+        var bytes = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(8, 4, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", bytes);
+        var shared = new File(TaskRuntime.ROOT, "composer-attachments");
+        check(!shared.exists(), "no shared runtime yet");
+        File expired = sidekickImage(context, bytes);
+        check(expired.getParentFile().equals(fallback) && !shared.exists(), "fallback must not create a runtime directory");
+        File kept = sidekickImage(context, bytes);
+        File sent = sidekickImage(context, bytes);
+        check(expired.setLastModified(OLD) && kept.setLastModified(OLD), "age the fallback copies");
+        check(sent.setLastModified(System.currentTimeMillis() - TimeUnit.DAYS.toMillis(30)), "age a sent image");
+        check(prefs.edit().putString("saved-draft", new JSONObject().put("path", kept.getPath()).toString()).commit(),
+                "pin the old copy");
+        check(shared.mkdir(), "install shared runtime");
+        File next = sidekickImage(context, bytes);
+        check(next.getParentFile().equals(shared), "use shared runtime when available");
+        check(!expired.exists() && kept.exists() && sent.exists(), "sweep old fallback copies, preserving references and sent images");
+        check(next.setLastModified(OLD), "age shared image");
+        File fresh = sidekickImage(context, bytes);
+        check(!next.exists() && fresh.isFile(), "Sidekick-only traffic sweeps expired shared copies");
+    }
+
+    private static File sidekickImage(Context context, java.io.ByteArrayOutputStream bytes) throws Exception {
+        var item = ComposerAttachments.INSTANCE.sidekickImage(context, "image/png",
+                new java.io.ByteArrayInputStream(bytes.toByteArray()));
+        return new File(item.getString("path"));
     }
 
     private static void testNewTaskPreview(Context context, SharedPreferences prefs, File folder) throws Exception {

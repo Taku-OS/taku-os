@@ -1,5 +1,13 @@
 # Taku Memory 0.19.0
 
+## Event sources
+
+In **Settings → Event sources**, select one occurrence in the next seven days. It appears here by default. Optionally request a reminder 15 minutes before it starts. Android may defer delivery. A local or default calendar alert takes priority. Email-only reminders do not. If a task proposal for that occurrence is already visible, Memory skips its own alert. A blocked alert can retry while the meeting is still upcoming. A moved, cancelled, hidden or declined event drops out on revalidation. Select the new occurrence to follow it.
+
+Link a shared plan for the exact same interval and an authorized notebook excerpt if relevant. A matching time alone never links records. The link follows the selected revision and disappears when the grant or original evidence expires. The system calendar stays separate from the Memory library.
+
+Enable delegated tasks to follow terminal outcomes of suggestions and reminders handed off from Memory. Tap the entry to view that exact task result. The original task notification stays in charge of delivery. Arrivals show the configured place ID without its coordinates. Optional community hints show presentation and acceptance receipts from existing sources without starting new location watches or reading images. These switches default to off and apply to new activity. No event-source decision uses a model call.
+
 ## Personal reminders
 
 Choose a notification app and opt into review in Memory or conflict cards on Home. The local example uses no quota. New checks require explicit model consent and leave existing subscriptions intact. The model extracts the invitation time, then local retrieval checks shared plans. Turning the preset off withdraws pending results and cards. Inspect current reasons, evidence and the daily allowance on the same page. See [trusted controls](../assistant/assets/skills/taku-open-access/references/assistant.md#personal-reminders).

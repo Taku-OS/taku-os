@@ -241,6 +241,7 @@ final class HostRuntime implements SurfaceClient.Listener {
                 long now=SystemClock.elapsedRealtime();
                 registry.offered(offer.key(),offer.receipt(),bootCount,now,System.currentTimeMillis());
                 observers.get(offer.key()).offered(now);
+                EventSourceClient.personalReceipt(context,offer.receipt(),false);
                 send(peers.get(offer.key()),new JSONObject().put("ok",true).put("type","published").put("result",offer.receipt()));
             } else if(List.of("dismissed","expired","error").contains(type)) {
                 offers.remove(id);registry.trace(offer.key(),type,new JSONObject(offer.receipt().toString()).put("reason",value));
@@ -261,7 +262,10 @@ final class HostRuntime implements SurfaceClient.Listener {
             JSONObject receipt=new JSONObject(offer.receipt().toString()).put("actionId",event.actionId());
             if(declined)receipt.put("reason","declined");
             registry.trace(offer.key(),type,receipt);withdraw(offer.key());
-            if(!declined && spec.prompt()==null)publishAccepted(offer);
+            if(!declined){
+                if(spec.prompt()==null)publishAccepted(offer);
+                else EventSourceClient.personalReceipt(context,offer.receipt(),true);
+            }
             send(peers.get(offer.key()),new JSONObject().put("ok",true).put("type",type).put("result",receipt));
         }catch(Exception e){failure=e.getMessage();withdraw(offer.key());}
     }

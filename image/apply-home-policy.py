@@ -29,6 +29,7 @@ def load_contract():
         'frameworks/base': {'services/core/java/com/android/server/pm/ResolveIntentHelper.java',
                             'services/core/java/com/android/server/pm/TakuHomePolicy.java',
                             'services/core/java/com/android/server/policy/PhoneWindowManager.java',
+                            'packages/SystemUI/src/com/android/systemui/screenshot/ScreenshotController.kt',
                             'services/voiceinteraction/java/com/android/server/voiceinteraction/VoiceInteractionManagerService.java'},
         'packages/modules/Permission': {
             'PermissionController/role-controller/java/com/android/role/controller/behavior/HomeRoleBehavior.java',

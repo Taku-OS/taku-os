@@ -17,6 +17,7 @@ object SurfHostTest {
         taintOutlivesHistoryNavigation()
         writeFillScript(File(args[0]))
         // The passkey-hiding script runs in Node too (tests/no-webauthn-harness.mjs).
+        if (args.size > 2) File(args[2]).writeText(surfDocumentBootstrap("testBridge", "marker"))
         if (args.size > 1) File(args[1]).writeText(SURF_NO_WEBAUTHN_SCRIPT)
         println("ALL $passed SURF HOST TESTS PASSED")
     }

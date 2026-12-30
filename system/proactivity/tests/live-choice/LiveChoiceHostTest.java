@@ -134,6 +134,10 @@ public final class LiveChoiceHostTest implements AutoCloseable {
         Handler.advance(59999);
         context.deliver(accept);
         JSONObject receipt = last("accepted");
+        check(EventSourceClient.presented==1 && EventSourceClient.accepted==1
+                && receipt.getString("candidateId").equals(EventSourceClient.acceptedId)
+                && EventSourceClient.acceptedId.equals(EventSourceClient.shownId),
+                "choice upgrades the corresponding personal receipt");
         check("accept".equals(receipt.getString("actionId")) && "choice".equals(receipt.getString("promptType"))
             && LIVE.id().equals(receipt.getString("observerId"))
             && accept.getStringExtra("id").equals(receipt.getString("candidateId")), "one bound acceptance");
@@ -142,7 +146,7 @@ public final class LiveChoiceHostTest implements AutoCloseable {
         context.deliver(cancel);
         Handler.advance(1);
         check(manager.current == null && count("accepted") == 1 && count("dismissed") == 0
-            && EventSourceClient.events == 0, "no replay, duplicate dismissal or generic nudge");
+            && EventSourceClient.events == 0 && EventSourceClient.accepted==1, "no replay, duplicate dismissal or generic nudge");
     }
 
     private void cancel(boolean delete) throws Exception {

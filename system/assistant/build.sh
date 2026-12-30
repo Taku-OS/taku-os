@@ -66,6 +66,6 @@ python3 scripts/check-android-api.py "$ANDROID_JAR" out/broker-classes.jar
 JAVA_HOME="$JDK" "$TOOLS/d8" --min-api 36 --lib "$ANDROID_JAR" --output out/broker-dex out/broker-classes.jar "$KOTLIN_LIB/kotlin-stdlib.jar" \
  "${TASK_BROKER_LIBRARY_JARS[@]}"
 "$JDK/bin/jar" --create --file out/task-broker.jar -C out/broker-dex classes.dex \
- -C assets licenses/Kotlin-LICENSE.txt -C assets licenses/Kotlin-NOTICE.txt -C assets licenses/commonmark.txt
+ -C assets licenses/Kotlin-LICENSE.txt -C assets licenses/Kotlin-NOTICE.txt -C assets licenses/commonmark.txt -C assets shortcuts/templates/moon-reader-sidekick.json -C assets shortcuts/templates/taku-surf-sidekick.json
 # The parser reads its HTML entity table as a classpath resource; the dex step drops it.
 python3 ../../scripts/package-markdown-resources.py out/task-broker.jar

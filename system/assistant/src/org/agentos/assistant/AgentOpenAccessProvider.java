@@ -101,6 +101,11 @@ public final class AgentOpenAccessProvider extends ContentProvider {
         }
         // Root, system, shell and platform-signed components; the same rule admits them here and in AssistantRequests.
         boolean trusted = AppPermissionCatalog.isTrustedSubject(ctx, caller, AppPermissionCatalog.SCOPE_TAKU_CONTROL);
+        // Some images use a shared SystemUI uid. Authorize only the capture endpoint
+        // for that uid, after checking membership and the SystemUI platform signature.
+        if ("shortcuts/sidekick/capture".equals(method)) {
+            trusted = ShortcutCommands.canCall(ctx, caller, method);
+        }
         String denied = AgentOpenAccessPolicy.denial(method, trusted,
                 scope -> AppPermissionProvider.isAllowedLocal(ctx, caller, scope));
         if (denied != null) {
@@ -373,7 +378,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
         } finally { Binder.restoreCallingIdentity(identity); }
     }
     private Bundle callShortcut(Bundle out, Context context, int caller, String method, String arg) {
-        if (!ShortcutCommands.isTrustedCaller(context, caller)) {
+        if (!ShortcutCommands.canCall(context, caller, method)) {
             out.putString("result", error("PERMISSION_DENIED").toString());
             return out;
         }
