@@ -47,6 +47,18 @@ public final class NativeProviderJobs {
         workers.allowCoreThreadTimeOut(true);
     }
 
+    /** Link a broker callback to its submitting worker without exposing results across UIDs. */
+    static String currentOperationId() {
+        Job current = CURRENT.get();
+        return current == null ? null : current.id;
+    }
+
+    synchronized void checkParent(String id, String resource) throws java.io.IOException {
+        Job parent = jobs.get(id);
+        if (parent == null || !resource.equals(parent.resource) || parent.cancelled || parent.finished != 0)
+            throw new java.io.IOException("OPERATION_CANCELLED");
+    }
+
     public static boolean handles(String method) {
         return "operation/status".equals(method) || "operation/cancel".equals(method);
     }

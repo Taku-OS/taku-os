@@ -37,7 +37,6 @@ allow taku_broker {
     statusbar_service
     device_config_service
     media_session_service
-    mediaextractor_service
     mediametrics_service
     mediaserver_service
     shortcut_service

@@ -311,7 +311,7 @@ final class MemoryBridge {
             if (NativeBridge.lockHeld()) throw new AssertionError("Quick actions IPC must run outside stateLock");
             JSONObject input = new JSONObject(args[9]);
             if (args[7].equals("resolve_action")) return new JSONObject().put("ok",true).put("result",new JSONObject()
-                    .put("mediaId",input.getLong("mediaId")).put("target",input.getString("target")).put("imageSha256","a".repeat(64))
+                    .put("mediaId",input.getLong("mediaId")).put("target",input.getString("target")).put("imageSha256","a".repeat(64)).put("mimeType","image/png").put("volumeName","external_primary").put("generationModified",77).put("relativePath","Pictures/")
                     .put("displayName","Exact image.png").put("width",128).put("height",256)).toString();
             if (args[7].equals("screen_record_status")) return new JSONObject().put("ok",true).put("result",new JSONObject().put("recording",true)
                     .put("activeSession",new JSONObject().put("sessionId","session-1").put("title","Exact screen")

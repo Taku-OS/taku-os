@@ -4,6 +4,10 @@ import android.app.WallpaperManager;
 import android.content.*;
 import android.database.Cursor;
 import android.net.Uri;
+import android.media.MediaExtractor;
+import android.media.MediaMetadataRetriever;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import android.os.PersistableBundle;
 import java.awt.image.BufferedImage;
 import java.io.*;
@@ -20,11 +24,11 @@ public final class QuickActionsStoreTest {
     private static void check(boolean ok,String message){checks++;if(!ok)throw new AssertionError(message);}
     private interface Work{void run()throws Exception;}
     private static void fails(String code,Work work)throws Exception{
-        try{work.run();throw new AssertionError("Expected "+code);}catch(IOException|IllegalArgumentException|SecurityException expected){check(code.equals(expected.getMessage()),expected.toString());}
+        try{work.run();throw new AssertionError("Expected "+code);}catch(IOException|IllegalArgumentException|IllegalStateException|SecurityException expected){check(code.equals(expected.getMessage()),expected.toString());}
     }
     private static final class Resolver extends ContentResolver {
-        byte[] image,published;Map<String,Object> source=new LinkedHashMap<>(),row;int inserts,deletes;String fail="";
-        Resolver(byte[] image){this.image=image;source.put("_id",42L);source.put("_display_name","Image.png");source.put("_size",(long)image.length);source.put("is_pending",0);source.put("is_trashed",0);source.put("mime_type","image/png");}
+        byte[] image,published;Map<String,Object> source=new LinkedHashMap<>(),row;int inserts,deletes,updates;Runnable onOpen=()->{},onClose=()->{};String fail="";
+        Resolver(byte[] image){this.image=image;source.put("_id",42L);source.put("volume_name","external_primary");source.put("relative_path","Pictures/");source.put("generation_modified",77L);source.put("_display_name","Image.png");source.put("_size",(long)image.length);source.put("is_pending",0);source.put("is_trashed",0);source.put("mime_type","image/png");}
         public Cursor query(Uri uri,String[] columns,String selection,String[] args,String order){
             Map<String,Object> values=uri.toString().endsWith("/42")?source:row;
             if(values==source)check("is_pending=0 AND is_trashed=0".equals(selection),"Wallpaper excludes pending/trash at source");
@@ -33,6 +37,7 @@ public final class QuickActionsStoreTest {
             return (Cursor)Proxy.newProxyInstance(Cursor.class.getClassLoader(),new Class[]{Cursor.class},(proxy,method,input)->switch(method.getName()){
                 case "moveToFirst"->{position[0]=0;yield values!=null;}
                 case "moveToNext"->++position[0]<(fail.equals("duplicate")?2:1);
+                case "isNull"->values.get(columns[(int)input[0]])==null;
                 case "getString"->String.valueOf(values.get(columns[(int)input[0]]));
                 case "getLong"->((Number)values.get(columns[(int)input[0]])).longValue();
                 case "getInt"->((Number)values.get(columns[(int)input[0]])).intValue();
@@ -40,7 +45,7 @@ public final class QuickActionsStoreTest {
                 default->throw new AssertionError(method.getName());
             });
         }
-        public InputStream openInputStream(Uri uri){return new ByteArrayInputStream(image);}
+        public InputStream openInputStream(Uri uri){onOpen.run();return new ByteArrayInputStream(image);}
         public Uri insert(Uri uri,ContentValues values){
             inserts++;check(values.get("is_pending").equals(1),"Publish begins pending");
             row=new LinkedHashMap<>();row.put("_id",43L);row.put("_size",0L);row.put("is_trashed",0);row.put("duration",1234L);
@@ -49,10 +54,10 @@ public final class QuickActionsStoreTest {
         }
         public OutputStream openOutputStream(Uri uri){
             check(row.get("is_pending").equals(1),"Write only while pending");
-            return new ByteArrayOutputStream(){public void close(){published=toByteArray();row.put("_size",(long)published.length);}};
+            return new ByteArrayOutputStream(){public void close(){published=toByteArray();row.put("_size",(long)published.length);onClose.run();}};
         }
         public int update(Uri uri,ContentValues values,String selection,String[] args){
-            check(published!=null&&values.get("is_pending").equals(0),"Finalize only after output closes");row.put("is_pending",0);
+            updates++;check(published!=null&&values.get("is_pending").equals(0),"Finalize only after output closes");row.put("is_pending",0);
             switch(fail){case "size"->row.put("_size",1L);case "pending"->row.put("is_pending",1);case "trash"->row.put("is_trashed",1);
                 case "path"->row.put("relative_path","Elsewhere/");case "mime"->row.put("mime_type","bad");case "dimensions"->row.put("width",1);}
             return fail.equals("update")?0:1;
@@ -70,16 +75,35 @@ public final class QuickActionsStoreTest {
     public static void main(String[] args)throws Exception {
         ByteArrayOutputStream png=new ByteArrayOutputStream();ImageIO.write(new BufferedImage(128,256,BufferedImage.TYPE_INT_RGB),"png",png);
         Resolver resolver=new Resolver(png.toByteArray());Context context=new Context(resolver);
+        android.os.UserManager users=new android.os.UserManager();
+        context.services.put(android.os.UserManager.class,users);
+        users.foreground=false;
+        fails("ANDROID_USER_CHANGED",()->call(context,"screenshot"));
+        users.foreground=true;
         ClipboardManager clipboard=new ClipboardManager();WallpaperManager wallpaper=new WallpaperManager();
         android.app.KeyguardManager keyguard=new android.app.KeyguardManager();
         context.services.put(ClipboardManager.class,clipboard);context.services.put(WallpaperManager.class,wallpaper);
         context.services.put(android.app.KeyguardManager.class,keyguard);
+        context.services.remove(android.app.KeyguardManager.class);
+        fails("CLIPBOARD_LOCKED",()->call(context,"clipboard_get"));
+        context.services.put(android.app.KeyguardManager.class,keyguard);
+        keyguard.showing=true;
+        for(String method:new String[]{"clipboard_get","clipboard_clear","clipboard_set"})
+            fails("CLIPBOARD_LOCKED",()->QuickActionsStore.call(context,method,method.equals("clipboard_set")?new JSONObject().put("text","x"):new JSONObject()));
+        keyguard.showing=false;
         keyguard.locked=true;fails("CLIPBOARD_LOCKED",()->call(context,"clipboard_get"));keyguard.locked=false;
         context.clipboardPermission=-1;fails("QUICK_ACTIONS_PERMISSION_DENIED",()->call(context,"clipboard_get"));context.clipboardPermission=0;
         check(!call(context,"clipboard_get").getBoolean("hasClip"),"Empty clipboard");
         JSONObject set=QuickActionsStore.call(context,"clipboard_set",new JSONObject().put("text","Safe note"));
         check(set.getBoolean("set")&&set.getInt("charLength")==9,"Verified clipboard set");
         JSONObject get=call(context,"clipboard_get");check(get.getString("text").equals("Safe note")&&!get.getBoolean("redacted")&&get.getLong("timestampMs")==123,"Authoritative safe clipboard");
+        clipboard.onRead=()->keyguard.showing=true;
+        fails("CLIPBOARD_LOCKED",()->call(context,"clipboard_get"));
+        clipboard.onRead=()->{};keyguard.showing=false;
+        clipboard.clip=new ClipData("safe","123");clipboard.clip.addItem(new ClipData.Item("456"));
+        check(call(context,"clipboard_get").isNull("text"),"Split numeric code is redacted");
+        clipboard.clip=new ClipData("safe","ordinary");ClipData.Item html=new ClipData.Item(null);html.html="password=secret";
+        clipboard.clip.addItem(html);check(call(context,"clipboard_get").isNull("text"),"HTML-only item triggers redaction");
         for(String secret:new String[]{"123456","OTP 111222","password=hunter2","x".repeat(18000)+" api_key=secret"}){
             clipboard.clip=new ClipData("safe",secret);get=call(context,"clipboard_get");
             check(get.getBoolean("redacted")&&get.isNull("text")&&get.isNull("label")&&get.getString("redactionReason").equals("OTP_OR_SECRET_DETECTED"),"Full-content secret redaction");
@@ -94,13 +118,81 @@ public final class QuickActionsStoreTest {
         clipboard.reject=true;fails("CLIPBOARD_UPDATE_NOT_VERIFIED",()->QuickActionsStore.call(context,"clipboard_set",new JSONObject().put("text","other")));
         fails("CLIPBOARD_UPDATE_NOT_VERIFIED",()->call(context,"clipboard_clear"));clipboard.reject=false;
         check(call(context,"clipboard_clear").getBoolean("cleared")&&!clipboard.hasPrimaryClip(),"Clear verifies empty");
+        String sessionId=java.util.UUID.randomUUID().toString(),lease=java.util.UUID.randomUUID().toString();
+        JSONObject recording=new JSONObject().put("title","Approved").put("maxDurationSeconds",30)
+                .put("relativePath","Movies/ScreenRecordings/").put("withAudio",false);
+        String decision=UiConfirmationVouchers.quickActionDecision("screen_record_start",recording);
+        recording.put("sessionId",sessionId).put("lease",lease).put("startedAtMs",100).put("confirmation",new JSONObject()
+                .put("key","record-card").put("threadId","t").put("turnId","u").put("voucher",UiConfirmationVouchers.issue("record-card","t","u",decision)));
+        JSONObject authorized=QuickActionsStore.call(context,"consume_screen_record_voucher",recording);
+        check(authorized.getBoolean("authorized")&&!authorized.has("lease"),"Consume real voucher without exposing lease");
+        JSONObject publicId=new JSONObject().put("sessionId",sessionId);
+        fails("RECORDING_SESSION_MISMATCH",()->QuickActionsStore.call(context,"release_screen_record",publicId));
+        fails("RECORDING_SESSION_MISMATCH",()->QuickActionsStore.call(context,"finish_screen_record",publicId.put("lease",sessionId)));
+        check(ScreenRecordIndicatorService.active,"A public session ID cannot hide a live indicator");
+        QuickActionsStore.call(context,"release_screen_record",publicId.put("lease",lease));
+        check(!ScreenRecordIndicatorService.active,"Broker releases indicator");
+        fails("QUICK_ACTIONS_CONFIRMATION_REQUIRED",()->QuickActionsStore.call(context,"consume_screen_record_voucher",recording));
+        JSONObject stop=QuickActionsStore.dispatch(context,1000,"screen_record_stop",new JSONObject());
+        check(NativeClient.sent.await(2,TimeUnit.SECONDS),"Manual stop reached broker");
+        String parent=NativeClient.stopId;
+        check(parent.equals(stop.getString("operationId")),"Stop carries its own job identity");
+        QuickActionsStore.dispatch(context,1000,"operation/cancel",new JSONObject().put("operationId",parent));
+        JSONObject callback=QuickActionsStore.dispatch(context,1000,"finish_screen_record",new JSONObject().put("stopOperationId",parent));
+        fails("OPERATION_CANCELLED",()->{
+            JSONObject key=new JSONObject().put("operationId",callback.getString("operationId"));
+            for(int i=0;i<200;i++){
+                if(!QuickActionsStore.dispatch(context,1000,"operation/status",key).optBoolean("pending"))break;
+                Thread.sleep(5);
+            }
+        });
+        NativeClient.done.countDown();
         JSONObject metadata=call(context,"wallpaper_get");check(metadata.getInt("systemWallpaperId")==1&&!metadata.getBoolean("hasSeparateLockWallpaper")&&!metadata.getBoolean("isLiveWallpaper")&&metadata.isNull("systemColors"),"Actual wallpaper metadata and unavailable colors");
         JSONObject resolved=QuickActionsStore.call(context,"resolve_action",new JSONObject().put("action","wallpaper_set").put("mediaId",42).put("target","both"));
         check(resolved.getInt("width")==128&&resolved.getInt("height")==256&&resolved.getString("imageSha256").equals(QuickActionsMedia.sha256(resolver.image)),"Resolve actual decodable image and SHA-256");
+        resolver.image=java.util.Arrays.copyOf(resolver.image,resolver.image.length-1);
+        fails("MEDIA_CHANGED",()->QuickActionsMedia.image(resolver,42,"home"));
+        resolver.image=png.toByteArray();
         JSONObject changed=approve(resolved);resolver.image=java.util.Arrays.copyOf(resolver.image,resolver.image.length+1);resolver.source.put("_size",(long)resolver.image.length);
         fails("MEDIA_CHANGED",()->QuickActionsStore.call(context,"wallpaper_set",changed));check(wallpaper.writes==0,"Changed image never applied");
         fails("QUICK_ACTIONS_CONFIRMATION_REQUIRED",()->QuickActionsStore.call(context,"wallpaper_set",changed));
         resolver.image=png.toByteArray();resolver.source.put("_size",(long)resolver.image.length);
+        for(var change:Map.<String,Object>of("_display_name","Renamed.png","generation_modified",78L,"volume_name","sdcard","relative_path","Elsewhere/").entrySet()){
+            Object original=resolver.source.put(change.getKey(),change.getValue());
+            fails("MEDIA_CHANGED",()->QuickActionsStore.call(context,"wallpaper_set",approve(resolved)));
+            resolver.source.put(change.getKey(),original);
+        }
+        resolver.source.put("mime_type","image/jpeg");
+        fails("MEDIA_UNREADABLE",()->QuickActionsStore.call(context,"wallpaper_set",approve(resolved)));
+        resolver.source.put("mime_type","image/png");
+        resolver.image[resolver.image.length-1]^=1;
+        fails("MEDIA_CHANGED",()->QuickActionsStore.call(context,"wallpaper_set",approve(resolved)));
+        resolver.image=png.toByteArray();
+        for(String field:new String[]{"is_pending","is_trashed","generation_modified"}){
+            Object original=resolver.source.get(field);resolver.onOpen=()->resolver.source.put(field,1);
+            fails(field.equals("generation_modified")?"MEDIA_CHANGED":"MEDIA_NOT_FOUND",()->QuickActionsStore.call(context,"wallpaper_set",approve(resolved)));
+            resolver.source.put(field,original);
+        }
+        CountDownLatch reading=new CountDownLatch(1), resume=new CountDownLatch(1);
+        resolver.onOpen=()->{
+            reading.countDown();
+            try{resume.await(5,TimeUnit.SECONDS);}catch(InterruptedException swallowed){/* platform consumed it */}
+        };
+        JSONObject pending=QuickActionsStore.dispatch(context,1000,"wallpaper_set",approve(resolved));
+        JSONObject ticket=new JSONObject().put("operationId",pending.getString("operationId"));
+        check(reading.await(2,TimeUnit.SECONDS),"Worker started asynchronously");
+        fails("OPERATION_NOT_FOUND",()->QuickActionsStore.dispatch(context,2000,"operation/status",ticket));
+        fails("OPERATION_BUSY",()->QuickActionsStore.dispatch(context,1000,"wallpaper_set",approve(resolved)));
+        check(QuickActionsStore.dispatch(context,1000,"wallpaper_get",new JSONObject()).has("systemWallpaperId"),"Unrelated read while worker is blocked");
+        QuickActionsStore.dispatch(context,1000,"operation/cancel",ticket);resume.countDown();
+        fails("OPERATION_CANCELLED",()->{
+            for(int i=0;i<200;i++){
+                if(!QuickActionsStore.dispatch(context,1000,"operation/status",ticket).optBoolean("pending"))break;
+                Thread.sleep(5);
+            }
+        });
+        resolver.onOpen=()->{};
+        check(wallpaper.writes==0,"Cancelled and changed wallpaper never applied");
         JSONObject applied=QuickActionsStore.call(context,"wallpaper_set",approve(resolved));check(applied.getBoolean("applied")&&wallpaper.home==wallpaper.lock&&wallpaper.writes==1,"Exact approved bytes applied to both targets");
         for(String target:new String[]{"home","lock"}) {
             int home=wallpaper.home,lock=wallpaper.lock;
@@ -118,9 +210,65 @@ public final class QuickActionsStoreTest {
             resolver.fail=failure;int deletes=resolver.deletes;fails("MEDIA_SAVE_NOT_VERIFIED",()->QuickActionsMedia.screenshot(context,file,100));check(resolver.deletes==deletes+1,"Rollback failed publication: "+failure);
         }
         resolver.fail="";byte[] video=new byte[32];video[3]=24;video[4]='f';video[5]='t';video[6]='y';video[7]='p';Files.write(file.toPath(),video);
-        JSONObject saved=QuickActionsMedia.video(context,file,"Screen",100);
+        int updates=resolver.updates;
+        int originalInserts=resolver.inserts;
+        for (String audio:new String[]{"yes","unknown"}) {
+            MediaMetadataRetriever.audio=audio;
+            fails("RECORDING_FINALIZE_FAILED",()->QuickActionsMedia.video(context,file,"Screen",100,30));
+        }
+        MediaMetadataRetriever.audio=null;
+        for (String duration:new String[]{null,"invalid","0","99999"}) {
+            MediaMetadataRetriever.duration=duration;
+            fails("RECORDING_FINALIZE_FAILED",()->QuickActionsMedia.video(context,file,"Screen",100,30));
+        }
+        MediaMetadataRetriever.duration="1234";
+        check(resolver.inserts==originalInserts,"Contradictory or missing metadata rejected before insertion");
+        for(String[] tracks:new String[][]{{},{"audio/aac"},{"video/avc","audio/aac"},{null},{"application/octet-stream"}}){
+            MediaExtractor.tracks=tracks;int before=resolver.deletes;
+            fails("RECORDING_FINALIZE_FAILED",()->QuickActionsMedia.video(context,file,"Screen",100,30));
+            check(resolver.updates==updates&&resolver.deletes==before+1,"Unknown or audible tracks never visible");
+        }
+        MediaExtractor.tracks=new String[]{"video/avc"};
+        MediaMetadataRetriever.onClose=()->Thread.currentThread().interrupt();
+        int before=resolver.inserts;
+        fails("OPERATION_CANCELLED",()->QuickActionsMedia.video(context,file,"Screen",100,30));
+        check(Thread.interrupted()&&before==resolver.inserts,"Metadata cancellation precedes insert");
+        MediaMetadataRetriever.onClose=()->{};
+        MediaExtractor.onRelease=()->Thread.currentThread().interrupt();
+        int deleted=resolver.deletes;
+        fails("OPERATION_CANCELLED",()->QuickActionsMedia.video(context,file,"Screen",100,30));
+        check(Thread.interrupted()&&resolver.deletes==deleted+1&&resolver.updates==updates,"Cancel after track inspection rolls back pending output");
+        MediaExtractor.onRelease=()->{};
+        Files.write(file.toPath(),png.toByteArray());resolver.onClose=()->Thread.currentThread().interrupt();
+        fails("OPERATION_CANCELLED",()->QuickActionsMedia.screenshot(context,file,100));
+        check(Thread.interrupted()&&resolver.deletes==deleted+2&&resolver.updates==updates,"Cancel after PNG copy rolls back");
+        resolver.onClose=()->users.foreground=false;
+        fails("ANDROID_USER_CHANGED",()->QuickActionsMedia.screenshot(context,file,100));
+        check(resolver.deletes==deleted+3&&resolver.updates==updates,"User change while saving discards pending image");
+        users.foreground=true;
+        resolver.onClose=()->{};Files.write(file.toPath(),video);
+        JSONObject saved=QuickActionsMedia.video(context,file,"Screen",100,30);
         check(saved.getLong("durationMs")==1234&&saved.getString("relativePath").equals("Movies/ScreenRecordings/"),"Verified shared video row");
-        Files.write(file.toPath(),new byte[32]);int inserts=resolver.inserts;fails("RECORDING_FINALIZE_FAILED",()->QuickActionsMedia.video(context,file,"Screen",100));check(resolver.inserts==inserts,"Invalid MP4 never inserted");
+        Files.write(file.toPath(),new byte[32]);int inserts=resolver.inserts;fails("RECORDING_FINALIZE_FAILED",()->QuickActionsMedia.video(context,file,"Screen",100,30));check(resolver.inserts==inserts,"Invalid MP4 never inserted");
         System.out.println("QuickActionsStoreTest: "+checks+" checks passed");
+    }
+}
+
+/** Android service boundary only. The store still reserves, consumes and checks the lease. */
+final class ScreenRecordIndicatorService {
+    static boolean active;
+    static void acquire(Context context,String id){active=true;}
+    static void expire(Runnable cleanup,int seconds){}
+    static void release(Context context,String id){active=false;}
+}
+
+final class NativeClient {
+    static final CountDownLatch sent=new CountDownLatch(1), done=new CountDownLatch(1);
+    static String stopId;
+    static JSONObject exchange(JSONObject request) throws Exception {
+        stopId=request.getJSONObject("arguments").getString("stopOperationId");
+        sent.countDown();
+        try { done.await(5,TimeUnit.SECONDS); } catch(InterruptedException consumed) { done.await(5,TimeUnit.SECONDS); }
+        throw new IOException("OPERATION_CANCELLED");
     }
 }

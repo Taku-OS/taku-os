@@ -29,6 +29,7 @@ The shell examples below run on-device, for the current Android user. Successful
 `result` string containing `{"ok":true,"result":{...}}`; provider failures return
 `{"ok":false,"code":"...","message":"..."}`. Do not report success on a failed envelope.
 Unknown fields, wrong types, fractional integer arguments and unknown actions fail validation.
+The provider checks that its Android user is in the foreground. Approvals are checked against the current user at dispatch.
 
 ```sh
 Q=content://org.agentos.assistant.quick-actions
@@ -37,6 +38,25 @@ content call --user "$U" --uri "$Q" --method screen_record_status --arg '{}'
 content call --user "$U" --uri "$Q" --method wallpaper_get --arg '{}'
 content call --user "$U" --uri "$Q" --method clipboard_get --arg '{}'
 ```
+
+### Waiting for a result
+
+The phone tool polls automatically. Raw calls to `screenshot`, `resolve_action`, `wallpaper_set`,
+`screen_record_start` and `screen_record_stop` return a ticket such as
+`{"ok":true,"result":{"pending":true,"operationId":"..."}}`. Poll the same user and UID with
+the returned ID until the result is no longer pending. Submit the original command only once.
+
+```sh
+content call --user "$U" --uri "$Q" --method operation/status --arg '{"operationId":"<returned ID>"}'
+content call --user "$U" --uri "$Q" --method operation/cancel --arg '{"operationId":"<returned ID>"}'
+```
+
+Cancellation is cooperative. An accepted recording start cannot be cancelled. Cancelling a manual
+stop discards its pending save if it owns finalization. It cannot restart a stopped process or
+cancel an automatic save that already won the race. Check recording status after a lost reply. A wallpaper write already inside Android's
+setStream cannot be recalled. Check wallpaper IDs before requesting another change. Jobs with the same
+method are exclusive while running. Completed tickets expire after two minutes or eviction from the
+16-result cache.
 
 ## Screenshot
 
@@ -67,8 +87,9 @@ Protected/secure surfaces may be blank or refused by Android; there is no bypass
 ```
 
 Start accepts optional `title` (string, at most 100 characters) and `maxDurationSeconds` (integer 1..180,
-default 30). Title controls/path separators are removed; an empty sanitized title becomes
-`ScreenRecording_<timestamp>`. The exact sanitized title, default timestamp and duration are frozen
+default 30). Title controls, reserved filename characters and path separators are replaced.
+The title is limited to 251 UTF-8 bytes before adding the extension. An empty sanitized title becomes
+`ScreenRecording_<timestamp>`. The exact sanitized title, duration, silent mode and output folder are frozen
 before showing the approval and bound to its voucher. Only one screen recording can be active.
 
 The broker asks the provider to atomically consume that voucher and start the visible
@@ -77,7 +98,7 @@ The service uses `systemExempted`, not MediaProjection. The notification says sc
 and offers Stop. Recording contains video only; it captures no microphone or playback audio.
 
 Start returns `recording:true`, `sessionId`, `title`, `startedAtMs`, `elapsedMs`, `maxDurationSeconds`.
-Status returns `recording` for a live capture, `finalizing` while saving after the process exits,
+Status returns `recording` for a live capture, `finalizing` during shutdown and saving,
 `activeSession` (those session fields or null) and `lastCompleted` (the last
 saved result, or a stopped/unsaved state and error code, or null). It describes this broker's session;
 Android does not expose arbitrary external screen-recording sessions through this interface.
@@ -96,13 +117,14 @@ its PID in a private sidecar; titles never become shell code.
 
 A completion watcher also finalizes automatically at the time limit without requiring another tool call.
 Manual stop and automatic completion share one completion owner. A valid, nonempty ISO BMFF/`ftyp` MP4
-and measured video metadata are required before publishing to MediaStore Video, pending then complete,
+and measured video metadata are required. MediaExtractor must identify exactly one video track and
+no audio on the pending MediaStore output before publication
 under `Movies/ScreenRecordings/`. It verifies the stored row, removes private staging and stops the
 indicator even on failure. The capture watchdog also stops on an Android user change or the 512 MiB
 staging limit. Failed finalization is never reported as a saved video.
 
 Saved result: `stopped:true`, `sessionId`, `mediaId`, `displayName`, `relativePath`, `mimeType`, `sizeBytes`,
-`durationMs`, `contentUri` (plus measured dimensions/date). A later stop after automatic completion
+`durationMs`, `withAudio:false`, `contentUri` (plus measured dimensions/date). A later stop after automatic completion
 returns `NO_ACTIVE_RECORDING`; status exposes `lastCompleted` for discovery.
 
 ## Clipboard and secret redaction
@@ -123,10 +145,10 @@ Read uses the current Android clipboard. Empty results have `hasClip:false`, `re
 `mimeTypes`, `label`, `timestampMs`, `truncated`.
 
 The provider scans the complete text of all text items and HTML, including beyond the return-length
-limit. `ClipDescription.EXTRA_IS_SENSITIVE`, `OneTimeCodeFilter` matches, bare numeric or mixed alphanumeric 4–8 character codes,
+limit. Individual values longer than 65,536 UTF-16 units are redacted without pattern matching. `ClipDescription.EXTRA_IS_SENSITIVE`, `OneTimeCodeFilter` matches, bare numeric or mixed alphanumeric 4–8 character codes,
 and credential/password/API-key patterns redact the content. Redacted results contain `text:null`,
 `label:null`, `redacted:true`, and `redactionReason` equal to `SENSITIVE_CLIPBOARD_FLAG` or
-`OTP_OR_SECRET_DETECTED`. Labels are checked too. There is no API to disable this redaction or retrieve
+`OTP_OR_SECRET_DETECTED`. Labels are checked too. Redacted results suppress MIME strings. There is no API to disable this redaction or retrieve
 the secret. Pattern detection is conservative; an unlabeled arbitrary password may be indistinguishable
 from ordinary text, so producers should set Android's sensitive flag for all secret clips.
 
@@ -164,16 +186,21 @@ or 100 million pixels. Preparation can be inspected without changing wallpaper:
 content call --user "$U" --uri "$Q" --method resolve_action --arg '{"action":"wallpaper_set","mediaId":42,"target":"home"}'
 ```
 
-It returns `mediaId`, `target`, `displayName`, `width`, `height`, `imageSha256`. Native approval freezes
-these values. The voucher binds media ID, target and the SHA-256 of the exact bytes. Execution consumes
-the voucher once, re-reads the bytes and refuses `MEDIA_CHANGED` if the digest differs. It checks
-wallpaper support/permission, applies that immutable byte snapshot with `WallpaperManager.setStream`,
+It returns `mediaId`, `target`, `displayName`, `relativePath`, `volumeName`, `generationModified`, `mimeType`, `width`, `height`
+and `imageSha256`. The voucher binds all these fields. Execution consumes it once, checks the row
+before and after reading the image, and compares the approved snapshot. A rename, move, revision or
+digest change invalidates approval. Missing, pending or trashed rows and mismatches between the
+stored MIME and decoded format are refused. The provider checks wallpaper support and permissions,
+applies the immutable byte snapshot with `WallpaperManager.setStream`,
 and verifies the resulting wallpaper IDs.
 
 Result: `applied:true`, `mediaId`, `target`, `displayName`, `imageSha256`, `systemWallpaperId`,
 `lockWallpaperId` (plus the approved dimensions). A raw `wallpaper_set` cannot bypass approval.
 
 ## Failures and internal operations
+
+Ticket errors include OPERATION_BUSY, OPERATION_NOT_FOUND, OPERATION_NOT_CANCELLABLE,
+OPERATION_CANCELLED, OPERATION_TIMEOUT and OPERATION_FAILED.
 
 Validation: `INVALID_ARGUMENT`, `INVALID_JSON`, `REQUEST_TOO_LARGE`, `INVALID_TITLE`,
 `INVALID_MAX_DURATION`, `INVALID_SESSION_ID`, `INVALID_TEXT`, `INVALID_LABEL`, `INVALID_MEDIA_ID`,
@@ -187,13 +214,14 @@ Capture/media: `SCREENSHOT_FAILED`, `SCREEN_RECORDING_ALREADY_ACTIVE`, `NO_ACTIV
 `RECORDING_FINALIZE_TIMEOUT`, `RECORDING_FINALIZE_FAILED`, `MEDIA_SAVE_FAILED`, `MEDIA_SAVE_NOT_VERIFIED`,
 `INVALID_STAGED_FILE`. Wallpaper/clipboard: `MEDIA_NOT_FOUND`, `MEDIA_UNREADABLE`, `MEDIA_CHANGED`,
 `WALLPAPER_UNAVAILABLE`, `WALLPAPER_UPDATE_NOT_VERIFIED`, `CLIPBOARD_LOCKED`, `CLIPBOARD_UPDATE_NOT_VERIFIED`.
-Clipboard calls require an unlocked device (`CLIPBOARD_LOCKED` otherwise) and background clipboard permission (`QUICK_ACTIONS_PERMISSION_DENIED` otherwise), so denied Android reads are never misreported as an empty clipboard.
+Clipboard calls require an unlocked device (`CLIPBOARD_LOCKED` otherwise) and background clipboard permission (`QUICK_ACTIONS_PERMISSION_DENIED` otherwise), and fail closed if keyguard state is unavailable. Android can also return an empty clip without an explicit error.
 
-The trusted broker uses `publish_screenshot(stagedName,dateTakenMs)`,
-`consume_screen_record_voucher(title,maxDurationSeconds,sessionId,startedAtMs,confirmation)`,
-`finish_screen_record(sessionId,stagedName)` and `release_screen_record(sessionId)` internally.
+The trusted broker uses
+`consume_screen_record_voucher(title,maxDurationSeconds,withAudio,relativePath,sessionId,lease,startedAtMs,confirmation)`,
+`finish_screen_record(sessionId,lease,stagedName[,stopOperationId])` and `release_screen_record(sessionId,lease)` internally.
 Only generated UUID filenames inside the private capture directory are accepted, never arbitrary
-paths; finish must match the approved active session. These are not model tool actions.
+paths. A private broker lease is required to finish or release a session. The public session ID alone
+cannot stop the indicator. These internal calls are unavailable as model tool actions.
 Broker socket operations `quickActionsScreencap` and `quickActionsScreenRecord` additionally require
 an Assistant UID/SELinux-domain peer; root/shell clients cannot invoke these helpers directly.
 Silent screen recording requires the `taku_broker` SELinux media/Codec2 rules from the ROM image; capture failures remain errors rather than empty fabricated results.

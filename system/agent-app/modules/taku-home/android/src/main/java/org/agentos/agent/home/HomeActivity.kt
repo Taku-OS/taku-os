@@ -63,6 +63,7 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
   private var homeSignal by mutableIntStateOf(0)
   private var wallpaperVersion by mutableIntStateOf(0)
   private var lastWallpaperId = -1
+  private val wallpaperDispatcher = Dispatchers.Default.limitedParallelism(1)
   /**
    * `OPEN_PANEL`: the Panel to select once the directory holds it, with a counter so asking
    * twice still scrolls. The registry validated the id before starting us; the desktop checks
@@ -129,7 +130,7 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
     pool = ReactCardPool(this)
     ContextCompat.registerReceiver(this, screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
-    ContextCompat.registerReceiver(this, wallpaperChanged, IntentFilter(Intent.ACTION_WALLPAPER_CHANGED), ContextCompat.RECEIVER_EXPORTED)
+    ContextCompat.registerReceiver(this, wallpaperChanged, IntentFilter(Intent.ACTION_WALLPAPER_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED)
     lastWallpaperId = Backdrop.systemWallpaperId(applicationContext)
     val repo = FeedRepository.get(this)
     requestPanel(intent)
@@ -151,11 +152,12 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
       val feedList = rememberLazyListState()
       val homeScroll = rememberScrollState()
       val metrics = resources.displayMetrics
-      val backdrop by produceState<Backdrop?>(null, wallpaperVersion) {
-        val loaded = withContext(Dispatchers.Default) {
+      val version = wallpaperVersion
+      val backdrop by produceState<Backdrop?>(null, version) {
+        val loaded = withContext(wallpaperDispatcher) {
           runCatching { Backdrop.load(applicationContext, IntSize(metrics.widthPixels, metrics.heightPixels), 16f * metrics.density) }.getOrNull()
         }
-        if (loaded != null) value = loaded
+        if (version == wallpaperVersion) value = loaded
       }
       LaunchedEffect(homeSignal) {
         if (homeSignal == 0) return@LaunchedEffect

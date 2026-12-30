@@ -21,17 +21,22 @@ public final class ScreenRecordIndicatorService extends Service {
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         String id = intent == null ? null : intent.getStringExtra("sessionId");
         if (intent != null && "stop".equals(intent.getAction())) {
-            QuickActionsStore.stopFromIndicator(this, id); return START_NOT_STICKY;
+            if (id != null && id.equals(sessionId)) QuickActionsStore.stopFromIndicator(this, id);
+            else if (sessionId == null) stopSelf(startId);
+            return START_NOT_STICKY;
         }
         try {
             synchronized (ScreenRecordIndicatorService.class) {
                 if (ready == null || id == null || !id.equals(requestedSession)) { stopSelf(startId); return START_NOT_STICKY; }
                 NotificationManager manager = getSystemService(NotificationManager.class);
                 manager.createNotificationChannel(new NotificationChannel("screen-recording", "Screen recording", NotificationManager.IMPORTANCE_LOW));
+                if (!manager.areNotificationsEnabled() || manager.getNotificationChannel("screen-recording").getImportance() == NotificationManager.IMPORTANCE_NONE)
+                    throw new IllegalStateException("SCREEN_RECORD_SERVICE_UNAVAILABLE");
                 PendingIntent stop = PendingIntent.getService(this, 2,
-                        new Intent(this, ScreenRecordIndicatorService.class).setAction("stop").putExtra("sessionId", id),
+                        new Intent(this, ScreenRecordIndicatorService.class).setAction("stop").setIdentifier(id).putExtra("sessionId", id),
                         PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
                 Notification notification = new Notification.Builder(this, "screen-recording")
+                        .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
                         .setSmallIcon(R.drawable.taku_ic_camera).setColor(getColor(R.color.taku_brand))
                         .setContentTitle("Taku screen recording is active")
                         .setContentText("Silent video. Tap Stop to finish and save.")
@@ -63,6 +68,9 @@ public final class ScreenRecordIndicatorService extends Service {
             context.startForegroundService(new Intent(context, ScreenRecordIndicatorService.class).putExtra("sessionId", sessionId));
         }
         pending.get(10, TimeUnit.SECONDS);
+    }
+    static void expire(Runnable cleanup, int seconds) {
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(cleanup, (seconds + 60L) * 1000);
     }
     static void release(Context context, String sessionId) {
         synchronized (ScreenRecordIndicatorService.class) {

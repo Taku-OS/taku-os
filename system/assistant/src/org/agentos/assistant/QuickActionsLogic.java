@@ -11,6 +11,7 @@ import org.agentos.lab.OneTimeCodeFilter;
 public final class QuickActionsLogic {
     public static final int MAX_TEXT = 16_384, MAX_IMAGE_BYTES = 33_554_432, MAX_DIMENSION = 16_384;
     public static final long MAX_VIDEO_BYTES = 512L * 1024 * 1024;
+    public static final Set<String> IMAGE_FIELDS = Set.of("displayName", "width", "height", "imageSha256", "volumeName", "generationModified", "mimeType", "relativePath");
     public static final Set<String> READS = Set.of("screen_record_status", "clipboard_get", "wallpaper_get");
     public static final Set<String> SENSITIVE = Set.of("screen_record_start", "wallpaper_set");
     public static final Map<String, Set<String>> FIELDS = Map.of(
@@ -18,7 +19,8 @@ public final class QuickActionsLogic {
             "screen_record_start", Set.of("title", "maxDurationSeconds"), "screen_record_stop", Set.of("sessionId"),
             "clipboard_get", Set.of(), "clipboard_set", Set.of("text", "label", "sensitive"), "clipboard_clear", Set.of(),
             "wallpaper_get", Set.of(), "wallpaper_set", Set.of("mediaId", "target"));
-    public static final Set<String> ERRORS = Set.of("QUICK_ACTIONS_PERMISSION_DENIED", "QUICK_ACTIONS_PROVIDER_ERROR",
+    public static final Set<String> ERRORS = Set.of("OPERATION_BUSY", "OPERATION_NOT_FOUND", "OPERATION_NOT_CANCELLABLE",
+            "OPERATION_TIMEOUT", "OPERATION_CANCELLED", "OPERATION_FAILED", "QUICK_ACTIONS_PERMISSION_DENIED", "QUICK_ACTIONS_PROVIDER_ERROR",
             "QUICK_ACTIONS_SOURCE_UNAVAILABLE", "QUICK_ACTIONS_ACTION_UNSUPPORTED", "QUICK_ACTIONS_CONFIRMATION_REQUIRED",
             "INVALID_ARGUMENT", "INVALID_JSON", "REQUEST_TOO_LARGE", "INVALID_TITLE", "INVALID_MAX_DURATION", "INVALID_SESSION_ID",
             "INVALID_TEXT", "INVALID_LABEL", "INVALID_MEDIA_ID", "INVALID_TARGET", "MEDIA_NOT_FOUND", "MEDIA_UNREADABLE",
@@ -36,7 +38,8 @@ public final class QuickActionsLogic {
         Map<String, Object> args = new LinkedHashMap<>(input);
         for (String key : args.keySet()) {
             boolean extra = frozen && (action.equals("screen_record_stop") && key.equals("title")
-                    || action.equals("wallpaper_set") && Set.of("displayName", "width", "height", "imageSha256").contains(key));
+                    || action.equals("wallpaper_set") && IMAGE_FIELDS.contains(key)
+                    || action.equals("screen_record_start") && Set.of("withAudio", "relativePath").contains(key));
             if (!FIELDS.get(action).contains(key) && !extra) throw invalid("INVALID_ARGUMENT");
         }
         if (action.equals("screen_record_start")) {
@@ -66,15 +69,20 @@ public final class QuickActionsLogic {
     public static String title(String raw, long now) {
         String value = raw == null ? "" : raw.replaceAll("[\\p{Cc}\\p{Cf}/\\\\]", " ")
                 .replace("..", " ").replaceAll("[\\s\\p{Z}]+", " ").trim();
-        value = truncate(value, 100).trim();
+        value = truncate(value.replaceAll("[\"*:<>?|]", " ").replaceAll(" +", " "), 100).trim();
+        // MediaStore uses a 255-byte filename, including the extension.
+        while (value.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 251)
+            value = truncate(value, value.length() - 1).trim();
         return value.isEmpty() || value.equals(".") ? "ScreenRecording_" + now : value;
     }
     public static boolean secret(String text) {
         if (text == null) return false;
+        // Fail closed on oversized, untrusted clips before regex analysis.
+        if (text.length() > 65_536) return true;
         String normalized = Normalizer.normalize(text, Normalizer.Form.NFKC).replaceAll("[\\p{Cf}\\u034f\\ufe00-\\ufe0f]", "");
         return OneTimeCodeFilter.matches(text) || SECRET.matcher(normalized).find()
-                || normalized.trim().matches("[0-9]{4,8}")
-                || normalized.trim().matches("(?=[A-Za-z0-9]{4,8}$)(?=.*[0-9])(?=.*[A-Za-z])[A-Za-z0-9]+");
+                || normalized.strip().matches("\\p{Nd}(?:[\\s\\p{Z}-]*\\p{Nd}){3,7}")
+                || normalized.strip().matches("(?=[A-Za-z0-9]{4,8}$)(?=.*[0-9])(?=.*[A-Za-z])[A-Za-z0-9]+");
     }
     public static String truncate(String value, int max) {
         if (value.length() <= max) return value;
@@ -108,7 +116,7 @@ public final class QuickActionsLogic {
         return ((Number)value).longValue();
     }
     public static String text(Object value, int max, String code) {
-        if (!(value instanceof String text) || text.length() > max) throw invalid(code);
+        if (!(value instanceof String text) || text.length() > max || text.codePoints().anyMatch(c -> Character.getType(c) == Character.SURROGATE)) throw invalid(code);
         return text;
     }
     private static IllegalArgumentException invalid(String code) { return new IllegalArgumentException(code); }

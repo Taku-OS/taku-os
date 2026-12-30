@@ -42,8 +42,11 @@ final class QuickActionsCapture {
     private static int lastUser = -1;
     private static final class Session {
         final String id = UUID.randomUUID().toString(), title;
+        // Status exposes the session ID, never the authority to release its indicator.
+        final String lease = UUID.randomUUID().toString();
         final int seconds, user;
-        final long startedAtMs = System.currentTimeMillis(), startedNanos = System.nanoTime();
+        final long startedAtMs = System.currentTimeMillis();
+        volatile long startedNanos;
         final AtomicBoolean finishing = new AtomicBoolean();
         final CompletableFuture<Void> started = new CompletableFuture<>();
         final CompletableFuture<JSONObject> completed = new CompletableFuture<>();
@@ -62,23 +65,28 @@ final class QuickActionsCapture {
         if (Os.getuid() == 0) Os.chown(STAGING.getPath(), -1, 1000);
         File file = new File(STAGING, name);
         if (!file.createNewFile()) throw new IOException("INVALID_STAGED_FILE");
-        Os.chmod(file.getPath(), 0660);
-        if (Os.getuid() == 0) Os.chown(file.getPath(), -1, 1000);
-        return file;
+        try {
+            Os.chmod(file.getPath(), 0660);
+            if (Os.getuid() == 0) Os.chown(file.getPath(), -1, 1000);
+            return file;
+        } catch (Exception failure) { remove(file); throw failure; }
     }
-    static JSONObject screenshot() throws Exception {
+    static JSONObject screenshot(String name) throws Exception {
+        if (name == null || !name.matches("[a-f0-9-]{36}\\.png")) throw new IOException("INVALID_STAGED_FILE");
         int user = runtime.currentUser(); long now = System.currentTimeMillis();
-        File file = runtime.stage(UUID.randomUUID() + ".png"); Process process = null;
+        File file = runtime.stage(name); Process process = null; boolean handedOff = false;
         try {
             process = runtime.capture(file, 0);
             process.getOutputStream().close();
             if (!process.waitFor(10, TimeUnit.SECONDS) || process.exitValue() != 0
                     || file.length() <= 0 || file.length() > QuickActionsLogic.MAX_IMAGE_BYTES) throw new IOException("SCREENSHOT_FAILED");
             if (runtime.currentUser() != user) throw new IOException("ANDROID_USER_CHANGED");
-            return runtime.provider(user, "publish_screenshot", new JSONObject().put("stagedName", file.getName()).put("dateTakenMs", now));
+            JSONObject result = new JSONObject().put("dateTakenMs", now);
+            handedOff = true;
+            return result;
         } finally {
-            if (process != null && process.isAlive()) { process.destroyForcibly(); process.waitFor(5, TimeUnit.SECONDS); }
-            remove(file);
+            try { if (process != null && process.isAlive()) { process.destroyForcibly(); process.waitFor(5, TimeUnit.SECONDS); } }
+            finally { if (!handedOff) remove(file); }
         }
     }
     static JSONObject control(String action, JSONObject args) throws Exception {
@@ -95,7 +103,7 @@ final class QuickActionsCapture {
             // Reserving the slot and consuming a voucher do not establish a running capture.
             boolean started = active != null && active.user == user && active.started.isDone()
                     && !active.started.isCompletedExceptionally();
-            boolean running = started && active.process.isAlive();
+            boolean running = started && !active.finishing.get() && active.process.isAlive();
             JSONObject session = running ? active.info() : null;
             return new JSONObject().put("recording", running).put("finalizing", started && !running)
                     .put("activeSession", session == null ? JSONObject.NULL : session)
@@ -104,11 +112,12 @@ final class QuickActionsCapture {
     }
     private static JSONObject start(JSONObject input) throws Exception {
         JSONObject args = new JSONObject(input.toString()); JSONObject confirmation = args.optJSONObject("confirmation"); args.remove("confirmation");
-        args = QuickActionsBridge.payload(args.put("action", "screen_record_start"), false); args.remove("action");
+        args = QuickActionsBridge.payload(args.put("action", "screen_record_start"), true); args.remove("action");
         if (confirmation == null || confirmation.optString("voucher").isEmpty() || !args.has("title") || !input.has("maxDurationSeconds"))
             throw new IOException("QUICK_ACTIONS_CONFIRMATION_REQUIRED");
         String title = args.getString("title"); int seconds = args.getInt("maxDurationSeconds");
-        if (!title.equals(QuickActionsLogic.title(title, 0))) throw new IOException("QUICK_ACTIONS_CONFIRMATION_REQUIRED");
+        if (!Boolean.FALSE.equals(args.opt("withAudio")) || !SensitiveActionConfirmation.SCREEN_RECORD_FOLDER.equals(args.opt("relativePath"))
+                || !title.equals(QuickActionsLogic.title(title, 0))) throw new IOException("QUICK_ACTIONS_CONFIRMATION_REQUIRED");
         Session pending = new Session(title, seconds, runtime.currentUser());
         synchronized (LOCK) {
             if (active != null) throw new IOException("SCREEN_RECORDING_ALREADY_ACTIVE");
@@ -117,16 +126,19 @@ final class QuickActionsCapture {
         try {
             pending.file = runtime.stage(pending.id + ".mp4");
             JSONObject authorized = runtime.provider(pending.user, "consume_screen_record_voucher", args.put("confirmation", confirmation)
-                    .put("sessionId", pending.id).put("startedAtMs", pending.startedAtMs));
+                    .put("sessionId", pending.id).put("lease", pending.lease).put("startedAtMs", pending.startedAtMs));
             if (!authorized.optBoolean("authorized") || !pending.id.equals(authorized.optString("sessionId"))
+                    || !Boolean.FALSE.equals(authorized.opt("withAudio")) || !SensitiveActionConfirmation.SCREEN_RECORD_FOLDER.equals(authorized.opt("relativePath"))
                     || !pending.title.equals(authorized.optString("title")) || pending.seconds != authorized.optInt("maxDurationSeconds"))
                 throw new IOException("QUICK_ACTIONS_CONFIRMATION_REQUIRED");
             if (runtime.currentUser() != pending.user) throw new IOException("ANDROID_USER_CHANGED");
+            pending.startedNanos = System.nanoTime();
             pending.process = runtime.capture(pending.file, seconds);
             pending.process.getOutputStream().close();
             if (pending.process.waitFor(100, TimeUnit.MILLISECONDS) || !pending.process.isAlive())
                 throw new IOException("RECORDING_FAILED");
             if (runtime.currentUser() != pending.user) throw new IOException("ANDROID_USER_CHANGED");
+            if (!pending.process.isAlive()) throw new IOException("RECORDING_FAILED");
             pending.started.complete(null);
             Thread watcher = new Thread(() -> watch(pending), "screen-record-completion"); watcher.setDaemon(true); watcher.start();
             return pending.info().put("recording", true);
@@ -138,15 +150,18 @@ final class QuickActionsCapture {
         }
     }
     private static JSONObject stop(JSONObject input) throws Exception {
-        JSONObject args = QuickActionsBridge.payload(new JSONObject(input.toString()).put("action", "screen_record_stop"), true);
+        JSONObject request = new JSONObject(input.toString());
+        Object stopId = request.remove("stopOperationId");
+        JSONObject args = QuickActionsBridge.payload(request.put("action", "screen_record_stop"), true);
         int user = runtime.currentUser(); Session pending;
         synchronized (LOCK) {
             pending = active;
             if (pending == null || pending.user != user) throw new IOException("NO_ACTIVE_RECORDING");
-            if (args.has("sessionId") && !pending.id.equals(args.getString("sessionId"))) throw new IOException("RECORDING_SESSION_MISMATCH");
+            if (args.has("title") && !pending.title.equals(args.opt("title"))
+                    || args.has("sessionId") && !pending.id.equals(args.getString("sessionId"))) throw new IOException("RECORDING_SESSION_MISMATCH");
         }
         pending.started.get(15, TimeUnit.SECONDS);
-        finish(pending, true);
+        finish(pending, true, stopId);
         try { return new JSONObject(pending.completed.get(35, TimeUnit.SECONDS).toString()); }
         catch (java.util.concurrent.ExecutionException failed) {
             if (failed.getCause() instanceof Exception failure) throw failure;
@@ -155,25 +170,29 @@ final class QuickActionsCapture {
     }
     private static void watch(Session pending) {
         try {
-            while (!pending.process.waitFor(1, TimeUnit.SECONDS)) {
-                if (System.nanoTime() - pending.startedNanos > TimeUnit.SECONDS.toNanos(pending.seconds + 5L)
-                        || pending.file.length() > QuickActionsLogic.MAX_VIDEO_BYTES || runtime.currentUser() != pending.user) {
-                    finish(pending, true); return;
+            long limit = TimeUnit.SECONDS.toNanos(pending.seconds);
+            while (true) {
+                long remaining = limit - (System.nanoTime() - pending.startedNanos);
+                if (remaining <= 0 || pending.file.length() > QuickActionsLogic.MAX_VIDEO_BYTES || runtime.currentUser() != pending.user) {
+                    finish(pending, true, null); return;
                 }
+                if (pending.process.waitFor(Math.min(remaining, TimeUnit.SECONDS.toNanos(1)), TimeUnit.NANOSECONDS)) break;
             }
-            finish(pending, false);
-        } catch (Exception failure) { finish(pending, true); }
+            finish(pending, false, null);
+        } catch (Exception failure) { finish(pending, true, null); }
     }
-    private static void finish(Session pending, boolean interrupt) {
+    private static void finish(Session pending, boolean interrupt, Object stopId) {
         if (!pending.finishing.compareAndSet(false, true)) return;
         JSONObject result = null; Exception failure = null;
         try {
             if (interrupt && pending.process.isAlive()) runtime.interrupt(pending.process, pending.file);
-            else if (pending.process.exitValue() != 0) throw new IOException("RECORDING_FAILED");
+            if (pending.process.isAlive() || pending.process.exitValue() != 0) throw new IOException("RECORDING_FAILED");
+            if (runtime.currentUser() != pending.user) throw new IOException("ANDROID_USER_CHANGED");
             result = runtime.provider(pending.user, "finish_screen_record",
-                    new JSONObject().put("sessionId", pending.id).put("stagedName", pending.file.getName()));
+                    new JSONObject().put("sessionId", pending.id).put("lease", pending.lease)
+                            .put("stopOperationId", stopId).put("stagedName", pending.file.getName()));
             if (!result.optBoolean("stopped") || !pending.id.equals(result.optString("sessionId"))
-                    || result.optLong("mediaId") <= 0) throw new IOException("MEDIA_SAVE_NOT_VERIFIED");
+                    || !Boolean.FALSE.equals(result.opt("withAudio")) || result.optLong("mediaId") <= 0) throw new IOException("MEDIA_SAVE_NOT_VERIFIED");
         } catch (Exception error) { result = null; failure = error; }
         finally {
             cleanup(pending);
@@ -209,7 +228,8 @@ final class QuickActionsCapture {
         }
     }
     private static void cleanup(Session pending) {
-        try { runtime.provider(pending.user, "release_screen_record", new JSONObject().put("sessionId", pending.id)); }
+        if (pending.process != null && pending.process.isAlive()) pending.process.destroyForcibly();
+        try { runtime.provider(pending.user, "release_screen_record", new JSONObject().put("sessionId", pending.id).put("lease", pending.lease)); }
         catch (Exception ignored) { /* finish_screen_record already releases the same host. */ }
         remove(pending.file);
         if (pending.file != null) remove(new File(pending.file.getPath() + ".pid"));

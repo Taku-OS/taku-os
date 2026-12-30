@@ -552,7 +552,7 @@ final class NativeBridge {
    case "appPermissions":answer=AppPermissionPolicy.control(input,uid);break;
    case "quickActionsScreencap":
     if(!assistantPeer(uid,peerDomain(s)))throw new SecurityException("QUICK_ACTIONS_PERMISSION_DENIED");
-    answer=QuickActionsCapture.screenshot();break;
+    answer=QuickActionsCapture.screenshot(input.getString("stagedName"));break;
    case "quickActionsScreenRecord":
     if(!assistantPeer(uid,peerDomain(s)))throw new SecurityException("QUICK_ACTIONS_PERMISSION_DENIED");
     answer=QuickActionsCapture.control(input.getString("action"),input.optJSONObject("arguments")==null?new JSONObject():input.getJSONObject("arguments"));break;

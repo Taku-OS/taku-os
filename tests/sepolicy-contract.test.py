@@ -411,6 +411,11 @@ class SepolicyContractTests(unittest.TestCase):
             self.assertIn('content://org.agentos.assistant.photos/images', text, name)
             self.assertNotIn('content://media/external/images/media', text, name)
 
+    def test_quick_actions_track_inspection_stays_in_assistant(self):
+        self.assertIn('mediaextractor_service:service_manager find', self.read_te('taku_system_app.te'))
+        self.assertNotIn('mediaextractor_service', self.read_te('taku_broker.te'))
+        self.assertNotIn('hal_codec2', self.read_te('taku_agent_worker.te'))
+
     def test_accessibility_callback_and_photo_boundary(self):
         broker = self.read_te('taku_broker.te')
         self.assertIn('neverallow untrusted_app_all taku_broker:binder call;', broker)

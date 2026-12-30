@@ -18,9 +18,10 @@ public final class QuickActionsProvider extends ContentProvider {
         enforceCaller();
         JSONObject answer;
         try {
+            int uid = Binder.getCallingUid();
             JSONObject input = NativeAppAccess.parseRequest(arg, 128_000);
             long identity = Binder.clearCallingIdentity();
-            try { answer = NativeAppAccess.ok(QuickActionsStore.call(getContext(), method, input)); }
+            try { answer = NativeAppAccess.ok(QuickActionsStore.dispatch(getContext(), uid, method, input)); }
             finally { Binder.restoreCallingIdentity(identity); }
         } catch (Exception failure) {
             String code = failure instanceof SecurityException ? "QUICK_ACTIONS_PERMISSION_DENIED" : failure.getMessage();

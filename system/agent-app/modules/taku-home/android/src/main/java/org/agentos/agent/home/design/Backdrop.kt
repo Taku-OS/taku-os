@@ -47,10 +47,10 @@ class Backdrop(val sharp: ImageBitmap, val blurred: ImageBitmap, val screen: Int
      */
     fun load(context: Context, screen: IntSize, blurSigmaPx: Float): Backdrop {
       val source = loadSystemWallpaper(context, screen)
-        ?: context.assets.open("feed/home/wallpaper.jpg").use { BitmapFactory.decodeStream(it) }
+        ?: context.assets.open("feed/home/wallpaper.jpg").use { checkNotNull(BitmapFactory.decodeStream(it)) }
       val target = screen.width.toFloat() / screen.height
-      val (cw, ch) = if (source.width.toFloat() / source.height > target) (source.height * target).roundToInt() to source.height
-      else source.width to (source.width / target).roundToInt()
+      val (cw, ch) = if (source.width.toFloat() / source.height > target) (source.height * target).roundToInt().coerceIn(1, source.width) to source.height
+      else source.width to (source.width / target).roundToInt().coerceIn(1, source.height)
       val cropped = Bitmap.createBitmap(source, (source.width - cw) / 2, (source.height - ch) / 2, cw, ch)
       val sharp = Bitmap.createScaledBitmap(cropped, screen.width, screen.height, true)
       // Blur at 1/8 scale: σ scales with it and the result is upsampled smoothly.
@@ -62,21 +62,17 @@ class Backdrop(val sharp: ImageBitmap, val blurred: ImageBitmap, val screen: Int
 
     private fun loadSystemWallpaper(context: Context, screen: IntSize): Bitmap? = runCatching {
       val manager = WallpaperManager.getInstance(context)
-      if (manager.wallpaperInfo != null || manager.getWallpaperId(WallpaperManager.FLAG_SYSTEM) <= 0) return null
-      val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-      // A bounds-only decode always returns null. Check the descriptor and dimensions instead.
-      val descriptor = manager.getWallpaperFile(WallpaperManager.FLAG_SYSTEM) ?: return null
-      descriptor.use { pfd ->
-        BitmapFactory.decodeFileDescriptor(pfd.fileDescriptor, null, bounds)
-      }
-      if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-      var sample = 1
-      val maxW = screen.width.coerceAtLeast(1) * 2
-      val maxH = screen.height.coerceAtLeast(1) * 2
-      while (bounds.outWidth / (sample * 2) >= maxW && bounds.outHeight / (sample * 2) >= maxH) sample *= 2
-      val decode = BitmapFactory.Options().apply { inSampleSize = sample; inPreferredConfig = Bitmap.Config.ARGB_8888 }
+      val id = systemWallpaperId(context)
+      if (id <= 0) return null
+      // decodeFileDescriptor leaves the descriptor position unchanged. Both passes
+      // must use the same open file even if a wallpaper change races this load.
       manager.getWallpaperFile(WallpaperManager.FLAG_SYSTEM)?.use { pfd ->
-        BitmapFactory.decodeFileDescriptor(pfd.fileDescriptor, null, decode)
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFileDescriptor(pfd.fileDescriptor, null, bounds)
+        val sample = WallpaperDecode.sample(bounds.outWidth, bounds.outHeight, screen.width, screen.height)
+        if (sample == 0) return null
+        val decode = BitmapFactory.Options().apply { inSampleSize = sample; inPreferredConfig = Bitmap.Config.ARGB_8888 }
+        BitmapFactory.decodeFileDescriptor(pfd.fileDescriptor, null, decode)?.takeIf { systemWallpaperId(context) == id }
       }
     }.getOrNull()
 

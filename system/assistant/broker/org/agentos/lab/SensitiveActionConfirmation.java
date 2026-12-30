@@ -11,17 +11,25 @@ public final class SensitiveActionConfirmation {
     private static final Set<String> FLASH_MODES = Set.of("auto", "on", "off");
     private static final Set<String> SAVE_DESTINATIONS = Set.of("camera", "taku");
 
-    public static String screenRecordStartDecision(String title, int maxDurationSeconds) {
-        if (title == null || title.isBlank() || title.length() > 100 || title.indexOf('\0') >= 0 || maxDurationSeconds < 1 || maxDurationSeconds > 180)
+    public static final String SCREEN_RECORD_FOLDER = "Movies/ScreenRecordings/";
+
+    public static String screenRecordStartDecision(String title, int maxDurationSeconds, boolean withAudio, String folder) {
+        if (title == null || title.isBlank() || title.length() > 100 || title.indexOf('\0') >= 0 || maxDurationSeconds < 1 || maxDurationSeconds > 180
+                || withAudio || !SCREEN_RECORD_FOLDER.equals(folder))
             throw new IllegalArgumentException("QUICK_ACTIONS_CONFIRMATION_REQUIRED");
-        return "quick_actions:screen_record_start:" + sha256(title + "\0" + maxDurationSeconds);
+        return "quick_actions:screen_record_start:" + sha256(title + "\0" + maxDurationSeconds + "\0" + withAudio + "\0" + folder);
     }
 
-    public static String wallpaperSetDecision(long mediaId, String target, String imageSha256) {
+    public static String wallpaperSetDecision(long mediaId, String target, String imageSha256, String volume, long generation,
+                                               String path, String name, String mime, int width, int height) {
         if (mediaId <= 0 || target == null || !Set.of("home", "lock", "both").contains(target)
-                || imageSha256 == null || !imageSha256.matches("[a-f0-9]{64}"))
+                || imageSha256 == null || !imageSha256.matches("[a-f0-9]{64}") || generation <= 0 || width <= 0 || height <= 0
+                || volume == null || volume.isBlank() || volume.indexOf('\0') >= 0 || name == null || name.isBlank() || name.indexOf('\0') >= 0
+                || path == null || path.isBlank() || path.indexOf('\0') >= 0
+                || mime == null || !mime.startsWith("image/") || mime.indexOf('\0') >= 0)
             throw new IllegalArgumentException("QUICK_ACTIONS_CONFIRMATION_REQUIRED");
-        return "quick_actions:wallpaper_set:" + sha256(mediaId + "\0" + target + "\0" + imageSha256);
+        return "quick_actions:wallpaper_set:" + sha256(mediaId + "\0" + target + "\0" + imageSha256 + "\0" + volume
+                + "\0" + generation + "\0" + path + "\0" + name + "\0" + mime + "\0" + width + "\0" + height);
     }
 
     public static String recorderStartDecision(String title, int maxDurationSeconds) {

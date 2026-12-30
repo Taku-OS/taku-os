@@ -65,6 +65,26 @@ public final class UiConfirmationVouchers {
         return SmsConfirmation.decision(address, body);
     }
 
+    static String quickActionDecision(String action, JSONObject args) {
+        if (action.equals("screen_record_start") && args.opt("title") instanceof String title
+                && args.opt("withAudio") instanceof Boolean audio && args.opt("relativePath") instanceof String folder)
+            return SensitiveActionConfirmation.screenRecordStartDecision(title, (int) positive(args, "maxDurationSeconds", 180), audio, folder);
+        if (action.equals("wallpaper_set") && args.opt("target") instanceof String target && args.opt("imageSha256") instanceof String digest
+                && args.opt("volumeName") instanceof String volume && args.opt("displayName") instanceof String name
+                && args.opt("mimeType") instanceof String mime && args.opt("relativePath") instanceof String path)
+            return SensitiveActionConfirmation.wallpaperSetDecision(positive(args, "mediaId", Long.MAX_VALUE), target, digest, volume,
+                    positive(args, "generationModified", Long.MAX_VALUE), path, name, mime,
+                    (int) positive(args, "width", 16384), (int) positive(args, "height", 16384));
+        throw new IllegalArgumentException("QUICK_ACTIONS_CONFIRMATION_REQUIRED");
+    }
+
+    private static long positive(JSONObject args, String key, long max) {
+        Object value = args.opt(key);
+        if (!(value instanceof Integer || value instanceof Long) || ((Number)value).longValue() <= 0 || ((Number)value).longValue() > max)
+            throw new IllegalArgumentException("QUICK_ACTIONS_CONFIRMATION_REQUIRED");
+        return ((Number)value).longValue();
+    }
+
     /** Exact decision bound to frozen arguments for every provider-enforced UI confirmation voucher. */
     public static String phoneApprovalDecision(JSONObject params) {
         if (params == null) return null;
@@ -94,20 +114,8 @@ public final class UiConfirmationVouchers {
                 throw new IllegalArgumentException("CAMERA_CONFIRMATION_REQUIRED");
             return SensitiveActionConfirmation.cameraRecordVideoDecision(lens, ((Number) duration).intValue(), withAudio, saveTo);
         }
-        if (matchesTool(tool, "quick_actions")) {
-            if (action.equals("screen_record_start")) {
-                if (!(args.opt("title") instanceof String title)) throw new IllegalArgumentException("QUICK_ACTIONS_CONFIRMATION_REQUIRED");
-                Object duration = args.opt("maxDurationSeconds");
-                if (!(duration instanceof Integer || duration instanceof Long) || ((Number)duration).longValue() < 1 || ((Number)duration).longValue() > 180)
-                    throw new IllegalArgumentException("QUICK_ACTIONS_CONFIRMATION_REQUIRED");
-                return SensitiveActionConfirmation.screenRecordStartDecision(title, ((Number)duration).intValue());
-            }
-            if (action.equals("wallpaper_set")) {
-                Object mediaId = args.opt("mediaId");
-                if (!(mediaId instanceof Integer || mediaId instanceof Long)) throw new IllegalArgumentException("QUICK_ACTIONS_CONFIRMATION_REQUIRED");
-                return SensitiveActionConfirmation.wallpaperSetDecision(((Number)mediaId).longValue(), args.optString("target"), args.optString("imageSha256"));
-            }
-        }
+        if (matchesTool(tool, "quick_actions") && (action.equals("screen_record_start") || action.equals("wallpaper_set")))
+            return quickActionDecision(action, args);
         if (matchesTool(tool, "recorder") && "start".equals(action)) {
             if (!(args.opt("title") instanceof String title)) throw new IllegalArgumentException("RECORDER_CONFIRMATION_REQUIRED");
             Object duration = args.opt("maxDurationSeconds");

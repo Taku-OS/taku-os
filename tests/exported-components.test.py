@@ -334,6 +334,8 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
         'authorities': 'org.agentos.assistant.quick-actions',
         'guards': (
             'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "QUICK_ACTIONS_PERMISSION_DENIED");',
+            'int uid = Binder.getCallingUid(); JSONObject input = NativeAppAccess.parseRequest(arg, 128_000);',
+            'QuickActionsStore.dispatch(getContext(), uid, method, input)',
             'public Bundle call(String method, String arg, Bundle extras) { enforceCaller(); JSONObject answer;',
             'JSONObject input = NativeAppAccess.parseRequest(arg, 128_000); long identity = Binder.clearCallingIdentity();',
             'finally { Binder.restoreCallingIdentity(identity); }',
@@ -709,6 +711,7 @@ class ExportedComponentSecurityTests(unittest.TestCase):
             ('AppsProvider', 'update(Uri u, ContentValues v, String s, String[] a) { enforceCaller();', 'update(Uri u, ContentValues v, String s, String[] a) {'),
             ('AppsProvider', 'delete(Uri u, String s, String[] a) { enforceCaller();', 'delete(Uri u, String s, String[] a) {'),
             ('QuickActionsProvider', 'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "QUICK_ACTIONS_PERMISSION_DENIED");', 'Binder.getCallingUid();'),
+            ('QuickActionsProvider', 'int uid = Binder.getCallingUid();', 'int uid = 1000;'),
             ('QuickActionsProvider', 'finally { Binder.restoreCallingIdentity(identity); }', 'finally {}'),
             ('QuickActionsProvider', 'Bundle extras) {\n        enforceCaller();', 'Bundle extras) {'),
             ('QuickActionsProvider', 'String sort) { enforceCaller();', 'String sort) {'),
@@ -864,6 +867,13 @@ class ExportedComponentSecurityTests(unittest.TestCase):
                 manifest.write_text('\n'.join(line.replace(before, after) if '.AppsProvider' in line else line for line in lines))
                 with self.assertRaisesRegex(AssertionError, 'Unexpected provider URI scope'):
                     validate_exported_components(tmp)
+
+    def test_screen_record_indicator_is_private(self):
+        manifest = ET.parse(ROOT / 'system/assistant/AndroidManifest.xml')
+        service = manifest.find(f"./application/service[@{ANDROID_NS}name='.ScreenRecordIndicatorService']")
+        self.assertIsNotNone(service)
+        self.assertEqual(service.get(ANDROID_NS + 'exported'), 'false')
+        self.assertEqual(service.get(ANDROID_NS + 'foregroundServiceType'), 'systemExempted')
 
     def test_rejects_quick_actions_uri_grants_or_authority_changes(self):
         for before, after in (

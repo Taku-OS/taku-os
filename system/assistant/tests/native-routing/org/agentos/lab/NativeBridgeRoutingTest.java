@@ -1290,9 +1290,9 @@ public final class NativeBridgeRoutingTest {
                 check(NativeBridge.hasPhoneQuestion(thread)&&!server.replies.containsKey(request),"Quick actions approval "+action+" in "+mode);
                 JSONObject pending=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
                 String details=pending.getJSONArray("approvalDetails").toString();
-                if(action.equals("screen_record_start"))check(details.contains("Exact screen")&&details.contains("30")&&details.contains("Silent"),"Exact silent recording approval");
+                if(action.equals("screen_record_start"))check(details.contains("Exact screen")&&details.contains("30")&&details.contains("Silent")&&details.contains("ScreenRecordings"),"Exact silent recording approval");
                 if(action.equals("screen_record_stop"))check(details.contains("Exact screen")&&details.contains("session-1"),"Exact stop session");
-                if(action.equals("wallpaper_set"))check(details.contains("Exact image.png")&&details.contains("both")&&details.contains("a".repeat(64)),"Exact wallpaper digest approval");
+                if(action.equals("wallpaper_set"))check(details.contains("Exact image.png")&&details.contains("external_primary")&&details.contains("revision 77")&&details.contains("both")&&details.contains("a".repeat(64)),"Exact wallpaper digest approval");
                 NativeBridge.respond(key(thread),new JSONObject().put("decision","cancel"));
                 check(!server.replies.get(request).getBoolean("success")&&MemoryBridge.quickActionsWrites==writes,"Cancellation never writes");
                 request=id++;moduleRequest(server,call(request,thread,turn,"taku_phone/quick_actions",args));
