@@ -75,6 +75,12 @@ def verify(old_root, new_root, source_root, results):
     for item in new['files']:
         if digest(new_root / item['path']) != item['sha256']:
             raise ValueError('New immutable snapshot differs: ' + item['path'])
+    # These hooks share signed interfaces across system_server, SystemUI, Jelly and Assistant.
+    # A built source tree cannot shed an old hook by swapping vendor inputs alone.
+    for name in ('image/home/manifest.json', 'image/home/framework-home.patch', 'image/apply-home-policy.py',
+                 'image/jelly/manifest.json', 'image/jelly/selection.patch', 'image/apply-jelly-selection.py'):
+        if previous.get(name) != current.get(name):
+            raise ValueError('Changed Sidekick platform integration requires a cold build: ' + name)
     verify_camera_checkpoint(previous, current, new_root, source_root)
     # A first install can patch stock Settings. Once installed, don't strand
     # deleted hooks or assets by swapping snapshots under a patched checkout.

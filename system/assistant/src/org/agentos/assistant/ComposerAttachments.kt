@@ -13,6 +13,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.util.UUID
 import org.json.JSONObject
 
@@ -33,6 +34,13 @@ internal object ComposerAttachments {
     private const val SWEEP_FOLDER = ".sweep"
     /** An attachment path as stored in preferences; JSON text may escape the slash. */
     private val STORED_NAME = Regex("""composer-attachments\\?/([0-9a-fA-F-]{36})""")
+
+    /** Sidekick publishes directly through TaskRequests and skips ComposerDelivery.finish. */
+    fun sidekickImage(context: Context, mime: String, input: InputStream): JSONObject {
+        val root = SongAttachment.root(context)
+        try { sweep(context) } catch (_: Exception) { /* Best effort, just like normal sends. */ }
+        return SidekickDelivery.attachment(root, mime, input)
+    }
 
     @JvmStatic
     fun attach(context: Context, input: JSONObject, extras: Bundle?, uid: Int, pid: Int): JSONObject {
@@ -64,8 +72,16 @@ internal object ComposerAttachments {
     /** [sweep], with [free] deleting each file it condemned once the composer lock is released. */
     @JvmStatic
     fun sweep(context: Context, free: (File) -> Unit) {
-        val root = if (File(TaskRuntime.ROOT, "composer-attachments").isDirectory) TaskRuntime.ROOT else context.filesDir
-        val folder = File(root, "composer-attachments")
+        // Old app-private copies also expire after the shared runtime directory appears.
+        for (root in listOf(TaskRuntime.ROOT, context.filesDir).distinct()) {
+            val folder = File(root, "composer-attachments")
+            if (folder.isDirectory && folder.canonicalFile.parentFile == root.canonicalFile) {
+                sweepFolder(context, folder, free)
+            }
+        }
+    }
+
+    private fun sweepFolder(context: Context, folder: File, free: (File) -> Unit) {
         val trash = File(folder, SWEEP_FOLDER)
         // What an earlier sweep took out of place but did not get to delete.
         trash.listFiles()?.forEach { it.delete() }

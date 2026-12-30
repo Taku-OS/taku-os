@@ -692,6 +692,34 @@ final class ProactiveEventSources {
                 .put("eventWake", request.has("eventWake") || "agent_control".equals(request.optString("kind")));
     }
 
+    /** The owner of the task files confirms a durable Memory handoff. Never
+     * read result.txt or copy a prompt, conversation or result to this channel. */
+    static JSONObject delegated(File directory) throws Exception {
+        String id=directory.getName();
+        if(!id.matches("[0-9]{13,17}"))return null;
+        String done=readText(new File(directory,"done")).trim();
+        if(!Set.of("completed","failed","cancelled").contains(done))return null;
+        var request=readJson(new File(directory,"request.json"));
+        if(!id.equals(request.optString("id")) || request.has("eventWake")
+                || "agent_control".equals(request.optString("kind"))
+                || request.has("memoryId")==request.has("memoryNudge"))return null;
+        var state=readJson(new File(directory,"state.json"));
+        if(!id.equals(state.optString("id")) || !done.equals(state.optString("state")) || state.optLong("updatedAt")<=0)
+            return null;
+        String thread=request.optString("conversationId");
+        if(!thread.matches("[a-f0-9-]{36}"))return null;
+        File root=directory.getParentFile().getParentFile();
+        var marker=readJson(new File(root,"thread-availability/"+thread+".json"));
+        if(thread.equals(marker.optString("threadId")) && Set.of("deleted","archived").contains(marker.optString("state")))
+            return null;
+        var retired=readJson(new File(directory,"notification-retired.json"));
+        if(id.equals(retired.optString("id")) && thread.equals(retired.optString("conversationId"))
+                && request.optLong("createdAt")>0 && retired.optLong("createdAt")==request.optLong("createdAt"))return null;
+        String field=request.has("memoryId")?"memoryId":"memoryNudge";
+        return new JSONObject().put("kind","task").put("taskId",id).put(field,request.optString(field))
+                .put("state",done).put("at",state.getLong("updatedAt"));
+    }
+
     // ---------------------------------------------------------------- helpers
 
     /** Control characters removed (newlines kept only in body text), trimmed, cut to {@code max} with an ellipsis. */

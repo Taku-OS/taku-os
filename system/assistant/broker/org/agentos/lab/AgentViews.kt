@@ -20,10 +20,18 @@ internal class AgentViews {
         private val replies = HashMap<String, MainReplySession>()
         private val liveThreads = HashSet<String>()
 
+        /**
+         * The runtime marks a thread it never stores as ephemeral: title and memory organizer runs
+         * (MemoryGen). Their input is the organizer's evidence and their output its raw JSON, so
+         * they get no view, no checkpoint and no row in the conversation list.
+         */
+        private fun conversation(thread: JSONObject) = !thread.optBoolean("ephemeral")
+
         @JvmStatic
         @Throws(Exception::class)
         fun save(thread: JSONObject) {
             synchronized(AgentViews::class.java) {
+                if (!conversation(thread)) return
                 val id = thread.getString("id")
                 val raw = project(JSONObject(thread.toString()))
                 if (id in liveThreads) AgentSessionReducer.retainActiveTurns(raw, rawThreads[id])
@@ -47,6 +55,7 @@ internal class AgentViews {
         @Throws(Exception::class)
         fun saveMetadata(metadata: JSONObject) {
             synchronized(AgentViews::class.java) {
+                if (!conversation(metadata)) return
                 val bounded = AgentViewProjection.mergeMetadata(null, metadata)
                 val id = bounded.getString("id")
                 val raw = rawThreads[id]

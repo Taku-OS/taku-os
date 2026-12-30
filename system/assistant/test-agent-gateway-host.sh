@@ -171,6 +171,7 @@ sweep_classes="$task_out/sweep-classes"
 rm -rf "$sweep_classes"
 JAVACMD="$JDK/bin/java" "$KOTLINC" -jvm-target 17 -no-stdlib -no-reflect -Xfriend-paths="$task_out/classes" \
  -classpath "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" -d "$sweep_classes" \
+ system/assistant/src/org/agentos/assistant/SidekickDelivery.kt \
  system/assistant/src/org/agentos/assistant/ComposerAttachments.kt
 "$JDK/bin/javac" --release 17 -cp "$sweep_classes:$delivery_classes:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" \
  -d "$sweep_classes" system/assistant/tests/claw-web/android/graphics/{Bitmap,BitmapFactory}.java \

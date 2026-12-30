@@ -113,7 +113,78 @@
              @Override
 --- a/services/core/java/com/android/server/policy/PhoneWindowManager.java
 +++ b/services/core/java/com/android/server/policy/PhoneWindowManager.java
-@@ -4690,15 +4690,31 @@ public class PhoneWindowManager implements WindowManagerPolicy {
+@@ -531,6 +531,70 @@
+ 
+     private Supplier<GlobalActions> mGlobalActionsFactory;
+     private GlobalActions mGlobalActions;
++    // Observe the physical key alongside Android's normal volume path, never consume it.
++    static final class SidekickHold {
++        static final long DELAY_MS = 2000;
++        private long held = -1;
++
++        synchronized boolean start(long downTime, int repeat) {
++            if (repeat != 0 || held == downTime) return false;
++            held = downTime;
++            return true;
++        }
++
++        synchronized boolean finish(long downTime, long now, boolean release, boolean cancelled) {
++            if (held < 0 || held != downTime) return false;
++            boolean due = !cancelled && now - held >= DELAY_MS;
++            if (release || cancelled || due) held = -1;
++            return due;
++        }
++
++        synchronized void cancel() {
++            held = -1;
++        }
++    }
++
++    private final SidekickHold mSidekickHold = new SidekickHold();
++
++    private void observeSidekickKey(KeyEvent event, boolean allowed) {
++        final int key = event.getKeyCode();
++        if (!allowed || key == KeyEvent.KEYCODE_VOLUME_DOWN || key == KeyEvent.KEYCODE_POWER) {
++            mSidekickHold.cancel();
++            return;
++        }
++        if (key != KeyEvent.KEYCODE_VOLUME_UP) return;
++        final long time = event.getDownTime();
++        if (event.getAction() == KeyEvent.ACTION_DOWN && !event.isCanceled()) {
++            if (mSidekickHold.start(time, event.getRepeatCount())) {
++                mHandler.postAtTime(() -> {
++                    if (mSidekickHold.finish(time, SystemClock.uptimeMillis(), false, false)) {
++                        showTakuSidekick();
++                    }
++                }, time + SidekickHold.DELAY_MS);
++            }
++        } else if (mSidekickHold.finish(time, event.getEventTime(), true, event.isCanceled())) {
++            // The policy looper may have been busy when the deadline passed.
++            mHandler.post(this::showTakuSidekick);
++        }
++    }
++
++    private void showTakuSidekick() {
++        if (mCurrentUserId != UserHandle.USER_SYSTEM || keyguardOn()
++                || !mDefaultDisplayPolicy.isAwake()) return;
++        com.android.internal.os.BackgroundThread.getHandler().post(() -> {
++            try {
++                if (Settings.Secure.getIntForUser(mContext.getContentResolver(),
++                        "taku_sidekick_enabled", 0, UserHandle.USER_SYSTEM) == 1) {
++                    mContext.getContentResolver().call(
++                            android.net.Uri.parse("content://org.agentos.assistant.open-access"),
++                            "shortcuts/sidekick/show", "{}", null);
++                }
++            } catch (RuntimeException unavailable) {
++                Log.w(TAG, "Sidekick unavailable", unavailable);
++            }
++        });
++    }
++
+     private Handler mHandler;
+ 
+     // FIXME This state is shared between the input reader and handler thread.
+@@ -4690,15 +4754,31 @@
       * Launches ACTION_VOICE_ASSIST. Does nothing on keyguard except for watches. Delegates it to
       * keyguard if present on watch.
       */
@@ -147,7 +218,18 @@
          }
      }
  
-@@ -6004,6 +6020,15 @@ public class PhoneWindowManager implements WindowManagerPolicy {
+@@ -5170,6 +5250,10 @@
+         final int defaultDisplayState = mDefaultDisplay.getState();
+         final boolean isDefaultDisplayAwake = mDefaultDisplayPolicy.isAwake();
+         final boolean interactiveAndAwake = interactive && isDefaultDisplayAwake;
++        if (!isInjected && (event.getFlags() & KeyEvent.FLAG_FALLBACK) == 0) {
++            observeSidekickKey(event, interactiveAndAwake && !keyguardActive && !isKeyGestureTriggered
++                    && mCurrentUserId == UserHandle.USER_SYSTEM);
++        }
+         if (isKeyGestureTriggered) {
+             // If key gesture is triggered outside policy, reset gesture handlers here
+             mSingleKeyGestureDetector.reset();
+@@ -6004,6 +6088,15 @@
  
      void launchVoiceAssistWithWakeLock() {
          sendCloseSystemWindows(SYSTEM_DIALOG_REASON_ASSIST);
@@ -163,3 +245,50 @@
  
          final Intent voiceIntent;
          if (!keyguardOn()) {
+--- a/packages/SystemUI/src/com/android/systemui/screenshot/ScreenshotController.kt
++++ b/packages/SystemUI/src/com/android/systemui/screenshot/ScreenshotController.kt
+@@ -201,6 +201,44 @@
+             requestCallback.onFinish()
+             return
+         }
++        // A capture has one UI owner. Keep the normal exporter, shutter and finisher,
++        // but do not attach the screenshot shelf or start scroll capture for Sidekick.
++        if (display.displayId == Display.DEFAULT_DISPLAY &&
++            screenshot.userHandle == UserHandle.SYSTEM && screenshot.customSaveUri == null &&
++            Settings.Secure.getInt(context.contentResolver, "taku_sidekick_enabled", 0) == 1 &&
++            context.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked == false
++        ) {
++            val order = android.os.SystemClock.elapsedRealtimeNanos()
++            val capturedAt = System.currentTimeMillis()
++            val source = screenshot.packageNameString.ifBlank { "android" }
++            screenshotSoundController.playScreenshotSoundAsync()
++            screenshotHandler.cancelTimeout()
++            fun notifySidekick(uri: Uri?) {
++                java.util.concurrent.CompletableFuture.runAsync {
++                    val delivered = runCatching {
++                        val input = org.json.JSONObject().put("packageName", source)
++                            .put("order", order).put("capturedAt", capturedAt)
++                        if (uri != null) input.put("uri", uri.toString())
++                        val response = context.contentResolver.call(
++                            Uri.parse("content://org.agentos.assistant.open-access"),
++                            "shortcuts/sidekick/capture", input.toString(), null
++                        )
++                        val envelope = org.json.JSONObject(response?.getString("result") ?: "{}")
++                        envelope.optBoolean("ok") || envelope.optString("code") == "SIDEKICK_SELECTION_EXPIRED"
++                    }.getOrDefault(false)
++                    if (uri != null && !delivered) mainExecutor.execute {
++                        Toast.makeText(context, R.string.screenshot_saved_title, Toast.LENGTH_SHORT).show()
++                    }
++                }
++            }
++            notifySidekick(null)
++            saveScreenshotInBackground(screenshot, UUID.randomUUID(), finisher) { result ->
++                result.uri?.let { notifySidekick(it) }
++            }
++            screenBitmap = null
++            requestCallback.onFinish()
++            return
++        }
+         currentRequestCallbacks.add(requestCallback)
+ 
+         broadcastSender.sendBroadcast(

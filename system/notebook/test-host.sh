@@ -19,6 +19,8 @@ if hashlib.sha256(path.read_bytes()).hexdigest() != digest: raise SystemExit('Un
 PY
 "$JDK/bin/javac" --release 17 -cp "$task_json:$ANDROID_JAR" -d "$task_out/classes" \
   system/ai/client/org/agentos/ai/NotebookSocialSource.java \
+  system/notebook/src/org/agentos/notebook/NotebookSidekick.java \
+  system/notebook/tests/org/agentos/notebook/NotebookSidekickTest.java \
   system/notebook/src/org/agentos/notebook/NotebookRecall.java \
   system/notebook/src/org/agentos/notebook/NotebookNoteRequest.java \
   system/notebook/tests/org/agentos/notebook/NotebookNoteRequestTest.java \
@@ -31,7 +33,7 @@ PY
   system/assistant/broker/org/agentos/lab/AgentViewProjection.java \
   system/notebook/tests/org/agentos/notebook/NotebookRecallTest.java \
   system/notebook/tests/org/agentos/lab/*.java
-for task_test in org.agentos.notebook.NotebookNoteRequestTest org.agentos.notebook.NotebookRecallTest org.agentos.lab.NotebookVideoSourceTest org.agentos.lab.NotebookVideoProjectionProbe org.agentos.lab.NotebookBridgeUserTest; do
+for task_test in org.agentos.notebook.NotebookSidekickTest org.agentos.notebook.NotebookNoteRequestTest org.agentos.notebook.NotebookRecallTest org.agentos.lab.NotebookVideoSourceTest org.agentos.lab.NotebookVideoProjectionProbe org.agentos.lab.NotebookBridgeUserTest; do
   "$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR" "$task_test"
 done
 # The source sheet's locking runs on stand-ins for Android's views, whose SDK stubs only throw.

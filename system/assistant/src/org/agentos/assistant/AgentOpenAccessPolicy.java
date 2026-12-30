@@ -40,6 +40,17 @@ public final class AgentOpenAccessPolicy {
             "runtime/install", "runtime/install/cancel", "runtime/uninstall",
             "runtime/account/save", "runtime/account/clear", "runtime/account/login", "runtime/account/cancel", "runtime/account/auth");
 
+    // The platform Shortcuts UI has no blanket taku.root grant. callShortcut additionally
+    // checks the caller package, platform signature and unlocked owner before dispatch.
+    private static final Set<String> SIDEKICK_UI = Set.of(
+            // The Shortcuts home screen loads these four lists alongside the Sidekick switch.
+            "shortcuts/list", "shortcuts/runs", "shortcuts/triggers/list", "recordings/drafts",
+            "shortcuts/sidekick/status", "shortcuts/sidekick/setEnabled", "shortcuts/sidekick/respond",
+            "shortcuts/sidekick/run", "shortcuts/sidekick/quickAction",
+            "shortcuts/sidekick/operation", "shortcuts/sidekick/cancel",
+            "shortcuts/sidekick/config/get", "shortcuts/sidekick/config/set",
+            "shortcuts/sidekick/show", "shortcuts/sidekick/dismiss", "shortcuts/sidekick/capture");
+
     private static final Set<String> TRUSTED_TASKS = Set.of("interrupt", "cancelQueued", "readTaskDetail",
             "nativeFigurineDelivery", "nativeFigurineReady", "figurine/read", "figurine/view", "figurine/island");
     // A frame shows everything inspectUi reads and more, including fields the Vault masks.
@@ -71,6 +82,7 @@ public final class AgentOpenAccessPolicy {
     }
 
     public static String denial(String method, boolean trusted, Predicate<String> allowed) {
+        if (SIDEKICK_UI.contains(method)) return trusted ? null : "PERMISSION_DENIED";
         // Workspace leases and shared conversation stores have no third-party UID ownership.
         if (TRUSTED_WORKSPACES.contains(method)) return trusted ? null : "WORKSPACE_PERMISSION_DENIED";
         if (CREDENTIAL_METHODS.contains(method)) return trusted ? null : "PERMISSION_DENIED";

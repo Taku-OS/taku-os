@@ -22,6 +22,30 @@ public final class MemoryActivity extends Activity {
  MemoryStore store;
  MemoryUi ui;
  LibraryPage library;
+ SourcePage sourcePage;
+ private String calendarRequest;
+ void saveCalendar(JSONObject request){
+  if(request.optBoolean("notify") && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){
+   calendarRequest=request.toString();
+   requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},408);
+   return;
+  }
+  async(()->store.sources.update(request),ignored->{if(screen.equals("sources"))render();});
+ }
+ @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] results){
+  super.onRequestPermissionsResult(code,permissions,results);
+  if(code!=408 || calendarRequest==null)return;
+  String pending=calendarRequest;
+  calendarRequest=null;
+  try{
+   JSONObject event=new JSONObject(pending);
+   if(results.length>0 && results[0]==PackageManager.PERMISSION_GRANTED)saveCalendar(event);
+   else new AlertDialog.Builder(this).setMessage(s(R.string.source_denied))
+           .setNegativeButton(R.string.cancel,null).setPositiveButton(R.string.source_review,(d,i)->{
+              async(()->store.sources.update(event.put("notify",false)),ignored->{if(screen.equals("sources"))render();});
+           }).show();
+  }catch(JSONException e){message(s(R.string.read_error));}
+ }
  MemoryCopy copy;
  LinearLayout root,body,list;
  ScrollView scroll;
@@ -40,13 +64,14 @@ public final class MemoryActivity extends Activity {
  boolean awaitingPage;
  final Runnable refresh=()->refreshTasks(null);
  final ContentObserver decisionsObserver=new ContentObserver(main){
-    @Override public void onChange(boolean self){if(screen.equals("decisions"))refreshContent();}
+    @Override public void onChange(boolean self){if(screen.equals("decisions")||screen.equals("sources"))refreshContent();}
  };
  final ContentObserver observer=new ContentObserver(main){public void onChange(boolean self){refreshContent();}};
 
  int dp(int n){return ui.dp(n);}
  @Override public void onCreate(Bundle saved){
   super.onCreate(saved);ui=new MemoryUi(this);copy=new MemoryCopy(this);store=MemoryStore.get(this);library=new LibraryPage(this);
+  if(saved!=null)calendarRequest=saved.getString("calendarRequest");
   if(saved!=null){tab=saved.getString("tab","memory");query=saved.getString("query","");category=saved.getString("category","");sourceFilter=saved.getString("source","");screen=saved.getString("screen","home");detailId=saved.getString("id","");visible=saved.getInt("visible",20);positions.put(key(),saved.getInt("scroll",0));}
   if(saved==null)destination(getIntent());
   else if(saved.containsKey("showShared"))showShared=saved.getBoolean("showShared");
@@ -61,8 +86,8 @@ public final class MemoryActivity extends Activity {
  }
  private void destination(Intent intent){
   String page=intent.getStringExtra("page");
-  screen="explicit".equals(page)?"explicit":"decisions".equals(page)?"decisions":"home";
-  tab="decisions".equals(page)?"settings":"saved".equals(page)?"saved":"settings".equals(page)?"settings":
+  screen="sources".equals(page)?"sources":"explicit".equals(page)?"explicit":"decisions".equals(page)?"decisions":"home";
+  tab=("sources".equals(page)||"decisions".equals(page))?"settings":"saved".equals(page)?"saved":"settings".equals(page)?"settings":
           "suggestions".equals(intent.getStringExtra("tab"))?"suggestions":"memory";
  }
  @Override protected void onNewIntent(Intent intent){
@@ -76,10 +101,13 @@ public final class MemoryActivity extends Activity {
   hideKeyboard();
   render();
  }
- @Override public void onSaveInstanceState(Bundle out){super.onSaveInstanceState(out);if(showShared!=null)out.putBoolean("showShared",showShared);out.putString("tab",tab);out.putString("query",query);out.putString("category",category);out.putString("source",sourceFilter);out.putString("screen",screen);out.putString("id",detailId);out.putInt("visible",visible);out.putInt("scroll",scroll==null?0:restoringScroll?pendingScroll:scroll.getScrollY());}
- @Override public void onStart(){super.onStart();getContentResolver().registerContentObserver(PersonalDecisions.URI,false,decisionsObserver);getContentResolver().registerContentObserver(MemoryStore.URI,true,observer);getContentResolver().registerContentObserver(android.net.Uri.parse("content://org.agentos.notebook"),true,observer);refreshContent();if(!screen.equals("explicit") && !screen.equals("decisions") && !tab.equals("saved"))refreshSystemModel();
+ @Override public void onSaveInstanceState(Bundle out){super.onSaveInstanceState(out);out.putString("calendarRequest",calendarRequest);if(showShared!=null)out.putBoolean("showShared",showShared);out.putString("tab",tab);out.putString("query",query);out.putString("category",category);out.putString("source",sourceFilter);out.putString("screen",screen);out.putString("id",detailId);out.putInt("visible",visible);out.putInt("scroll",scroll==null?0:restoringScroll?pendingScroll:scroll.getScrollY());}
+ @Override public void onStart(){super.onStart();getContentResolver().registerContentObserver(PersonalDecisions.URI,false,decisionsObserver);getContentResolver().registerContentObserver(MemoryStore.URI,true,observer);getContentResolver().registerContentObserver(android.net.Uri.parse("content://org.agentos.notebook"),true,observer);refreshContent();if(!screen.equals("explicit") && !screen.equals("decisions") && !screen.equals("sources") && !tab.equals("saved"))refreshSystemModel();
   if(store.feedOn()&&FeedCards.available(this)){Context app=getApplicationContext();ProactiveNotice.FEED.execute(()->ProactiveNotice.readBack(app,store,store.now()));}}   // Read back Home reactions; store changes notify the UI to refresh.
- @Override public void onStop(){pageGeneration++;main.removeCallbacks(refresh);getContentResolver().unregisterContentObserver(decisionsObserver);getContentResolver().unregisterContentObserver(observer);super.onStop();}
+ @Override public void onStop(){closeSourcePage();pageGeneration++;main.removeCallbacks(refresh);getContentResolver().unregisterContentObserver(decisionsObserver);getContentResolver().unregisterContentObserver(observer);super.onStop();}
+ private void closeSourcePage(){
+  if(sourcePage!=null){sourcePage.close();sourcePage=null;}
+ }
  @Override public void onDestroy(){io.shutdownNow();super.onDestroy();}
  String key(){return screen.equals("home")?tab:screen+detailId;}
  void savePosition(){if(scroll!=null&&!renderedKey.isEmpty())positions.put(renderedKey,restoringScroll?pendingScroll:scroll.getScrollY());}
@@ -102,6 +130,7 @@ public final class MemoryActivity extends Activity {
  }
  void render(){
   if(isFinishing()||editing)return;
+  closeSourcePage();
   pageGeneration++;
   main.removeCallbacks(refresh);
   awaitingPage=false;
@@ -112,7 +141,7 @@ public final class MemoryActivity extends Activity {
    if(screen.equals("home"))homeHeader();else readingHeader();
    scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setClipToPadding(false);scroll.setVerticalScrollBarEnabled(false);
    body=ui.col();body.setPadding(dp(22),dp(12),dp(22),dp(24));scroll.addView(body);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-   switch(screen){case "decisions":new DecisionPage(this).show(body);break;case "explicit":explicitPage();break;case "detail":detailPage();break;case "diagnostics":diagnostics();break;case "board":boardPage();break;case "profile":profilePage();break;default:switch(tab){case "settings":settings();break;case "suggestions":suggestions();break;default:list=ui.col();body.addView(list);renderList();}}
+   switch(screen){case "sources":sourcePage=new SourcePage(this);sourcePage.show();break;case "decisions":new DecisionPage(this).show(body);break;case "explicit":explicitPage();break;case "detail":detailPage();break;case "diagnostics":diagnostics();break;case "board":boardPage();break;case "profile":profilePage();break;default:switch(tab){case "settings":settings();break;case "suggestions":suggestions();break;default:list=ui.col();body.addView(list);renderList();}}
    if(screen.equals("home"))bottomNav();
   }catch(Exception e){showReadFailure(e);}
   setContentView(root);
@@ -136,9 +165,9 @@ public final class MemoryActivity extends Activity {
   empty(body,"document",s(R.string.read_unavailable),error.getMessage()==null?s(R.string.try_again):error.getMessage(),
           s(R.string.back_memories),()->{screen="home";tab="memory";render();});
  }
- private interface Draw<T>{void show(T data)throws Exception;}
+ interface Draw<T>{void show(T data)throws Exception;}
  // Only the destination that requested this snapshot may publish it or restore its scroll.
- private <T> void loadPage(Callable<T> read,Draw<T> draw){
+ <T> void loadPage(Callable<T> read,Draw<T> draw){
   int generation=pageGeneration;
   awaitingPage=true;
   io.execute(()->{
@@ -200,7 +229,7 @@ public final class MemoryActivity extends Activity {
   for(String t:new String[]{"memory","saved","suggestions","settings"}){boolean selected=t.equals(tab);LinearLayout item=ui.col();item.setGravity(Gravity.CENTER);item.setPadding(0,dp(3),0,dp(3));item.setBackground(ui.touch(Color.TRANSPARENT,18,0));item.addView(ui.icon(t.equals("memory")?"memory":t.equals("saved")?"saved":t.equals("suggestions")?"spark":"settings",selected?ORANGE:MUTED,23));TextView text=ui.text(tabLabel(t),11,selected?ORANGE:MUTED);add(item,text,5,0);text.setGravity(Gravity.CENTER);item.setContentDescription(tabLabel(t));item.setSelected(selected);item.setFocusable(true);item.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);item.setOnClickListener(v->{hideKeyboard();tab=t;screen="home";render();});nav.addView(item,new LinearLayout.LayoutParams(0,dp(58),1));}
   rule(root);root.addView(nav);
  }
- void readingHeader(){LinearLayout bar=ui.row();bar.setPadding(dp(6),dp(4),dp(8),dp(4));bar.addView(ui.iconButton("back",s(R.string.back),this::goBack));bar.addView(ui.bold(s(switch(screen){case "decisions"->R.string.decision_title;case "explicit"->R.string.explicit_title;case "detail"->R.string.memory_detail;case "board"->R.string.board;case "profile"->R.string.user_card;default->R.string.diagnostics;}),16,INK),new LinearLayout.LayoutParams(0,-2,1));bar.addView(ui.brand(24,false));if(screen.equals("detail"))bar.addView(ui.iconButton("more",s(R.string.more_actions),this::detailMenu));root.addView(bar);}
+ void readingHeader(){LinearLayout bar=ui.row();bar.setPadding(dp(6),dp(4),dp(8),dp(4));bar.addView(ui.iconButton("back",s(R.string.back),this::goBack));bar.addView(ui.bold(s(switch(screen){case "sources"->R.string.source_title;case "decisions"->R.string.decision_title;case "explicit"->R.string.explicit_title;case "detail"->R.string.memory_detail;case "board"->R.string.board;case "profile"->R.string.user_card;default->R.string.diagnostics;}),16,INK),new LinearLayout.LayoutParams(0,-2,1));bar.addView(ui.brand(24,false));if(screen.equals("detail"))bar.addView(ui.iconButton("more",s(R.string.more_actions),this::detailMenu));root.addView(bar);}
  String s(int id,Object... args){return getString(id,args);}
  String tabLabel(String key){return s(switch(key){case "saved"->R.string.tab_saved;case "suggestions"->R.string.tab_suggestions;case "settings"->R.string.tab_settings;default->R.string.tab_memory;});}
  String categoryLabel(String key){return s(switch(key){case "工作"->R.string.category_work;case "生活"->R.string.category_life;case "出行"->R.string.category_travel;case "学习"->R.string.category_learn;case "其他"->R.string.category_other;default->R.string.category_unclassified;});}
@@ -537,7 +566,7 @@ public final class MemoryActivity extends Activity {
   for(int i=0;i<r.length();i++)switch(r.optString(i)){case "selected"->out.add(s(R.string.feed_reaction_selected));case "asked"->out.add(s(R.string.feed_reaction_asked));case "opened"->out.add(s(R.string.feed_reaction_opened));case "pinned"->out.add(s(R.string.feed_reaction_pinned));case "removed"->out.add(s(R.string.feed_reaction_removed));default->{}}
   return String.join(s(R.string.feed_reaction_sep),out);
  }
- String taskState(String s){return switch(s){case "completed"->s(R.string.task_completed);case "failed"->s(R.string.task_failed);case "needs_user"->s(R.string.task_needs_user);case "unconfirmed"->s(R.string.task_unconfirmed);case "reserved"->s(R.string.task_reserved);default->s(R.string.task_processing);};}
+ String taskState(String s){return switch(s){case "cancelled"->s(R.string.source_cancelled);case "completed"->s(R.string.task_completed);case "failed"->s(R.string.task_failed);case "needs_user"->s(R.string.task_needs_user);case "unconfirmed"->s(R.string.task_unconfirmed);case "reserved"->s(R.string.task_reserved);default->s(R.string.task_processing);};}
  // Poll only while the suggestions page is visible, with at most one poll in flight.
  private void refreshTasks(JSONArray firstPage){
   int generation=pageGeneration;
@@ -621,6 +650,7 @@ public final class MemoryActivity extends Activity {
  private void drawSettings(SettingsPage snapshot)throws Exception{
   JSONObject cfg=snapshot.status();
   LinearLayout personal=card(body);
+  settingRow(personal,s(R.string.source_title),s(R.string.source_entry),()->{screen="sources";render();});rule(personal);
   settingRow(personal,s(R.string.decision_title),s(R.string.decision_entry),()->{screen="decisions";render();});
   section(s(R.string.capture_section));LinearLayout capture=card(body);toggle(capture,s(R.string.auto_capture),s(R.string.capture_summary),"enabled",cfg.getBoolean("enabled"));rule(capture);settingRow(capture,s(R.string.capture_apps),s(R.string.selected_apps,cfg.getJSONArray("sources").length()),this::sources);rule(capture);toggle(capture,s(R.string.taku_chats),s(R.string.taku_chats_summary),"takuChats",cfg.getBoolean("takuChats"));rule(capture);settingRow(capture,s(R.string.observation_service),cfg.getBoolean("observationConnected")?s(R.string.connected):s(R.string.a11y_enable),()->startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));rule(capture);settingRow(capture,s(R.string.notification_access),snapshot.listener()?s(R.string.notification_on):s(R.string.notification_off),()->startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
   if(snapshot.shared()){

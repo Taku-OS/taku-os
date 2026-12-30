@@ -6,6 +6,20 @@ import java.util.concurrent.*;
 
 /** Read-only memories and accepted suggestions use the existing native runtime and TaskBroker queue. */
 final class MemoryBridge {
+ private static final ThreadPoolExecutor completions=new ThreadPoolExecutor(0,1,30,TimeUnit.SECONDS,
+         new ArrayBlockingQueue<>(32),task->{Thread t=new Thread(task,"memory-completions");t.setDaemon(true);return t;});
+ // This is only a refresh signal. Durable task records are re-read on the next
+ // snapshot, including after process death or if the provider is busy.
+ static void taskFinished(File directory){
+  try{
+   completions.execute(()->{
+    try{
+     JSONObject task=ProactiveEventSources.delegated(directory);
+     if(task!=null)MemoryProviderClient.call("sourceSignal",task.toString());
+    }catch(Exception unavailable){System.err.println("Memory completion refresh unavailable");}
+   });
+  }catch(RejectedExecutionException busy){System.err.println("Memory completion refresh busy");}
+ }
  static JSONObject provider(String method,JSONObject params)throws Exception{
   if(method.equals("context"))return MemoryProviderClient.context(params);
   String output=command("/system/bin/content","call","--user","0","--uri","content://org.agentos.memory","--method",method,"--arg",params.toString());
@@ -32,6 +46,31 @@ final class MemoryBridge {
  }
  static JSONObject control(JSONObject p)throws Exception{
   switch(p.optString("action")){
+   case "calendarDelivery":return ProactiveEvents.shared().bus.calendarDelivery(p.getJSONArray("instances"));
+   case "personalTaskResult":{
+    String id=p.getString("taskId");
+    if(!id.matches("[0-9]{13,17}"))throw new IllegalArgumentException("INVALID_TASK_ID");
+    File dir=new File(TaskBroker.TASKS,id);
+    var task=ProactiveEventSources.delegated(dir);
+    if(task==null)throw new IllegalStateException("STALE_TASK");
+    String origin=task.has("memoryId")?"memoryId":"memoryNudge";
+    if(!task.getString(origin).equals(p.optString(origin)) || task.getLong("at")!=p.getLong("at"))
+      throw new IllegalStateException("STALE_TASK");
+    File result=new File(dir,"result.txt");
+    if(result.isFile())task.put("result.txt",TaskBroker.read(result));
+    return task;
+   }
+   case "personalTasks":{
+    JSONArray ids=p.getJSONArray("ids"),items=new JSONArray();
+    if(ids.length()>32)throw new IllegalArgumentException("TOO_MANY_TASKS");
+    for(int i=0;i<ids.length();i++){
+     String id=ids.getString(i);
+     if(!id.matches("[0-9]{13,17}"))throw new IllegalArgumentException("INVALID_TASK_ID");
+     JSONObject task=ProactiveEventSources.delegated(new File(TaskBroker.TASKS,id));
+     if(task!=null)items.put(task);
+    }
+    return new JSONObject().put("items",items);
+   }
    case "systemModel":return SystemAi.resolve("memory","text",p.optString("model"));
    case "models":{JSONArray all=SystemAi.models(),models=new JSONArray();for(int i=0;i<all.length();i++)if(all.getJSONObject(i).optBoolean("textInput"))models.put(all.getJSONObject(i));return new JSONObject().put("models",models).put("systemModel",MagpieSettings.binding("memory","text"));}
    case "decideBatch":{

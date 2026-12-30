@@ -197,6 +197,14 @@ taku_call "$D" shortcuts/kv/list '{"scope":"global"}'
 taku_call "$D" shortcuts/kv/get '{"scope":"shortcut","shortcutId":"SHORTCUT_UUID","key":"last_balance"}'
 taku_call "$D" shortcuts/kv/set '{"scope":"global","key":"daily_goal","value":"100"}'
 taku_call "$D" shortcuts/kv/delete '{"scope":"global","key":"daily_goal"}'
+taku_call "$D" shortcuts/sidekick/status '{}'
+taku_call "$D" shortcuts/sidekick/setEnabled '{"enabled":true}'
+taku_call "$D" shortcuts/sidekick/respond '{"suggestionId":"SUGGESTION_UUID","action":"confirm"}'
+taku_call "$D" shortcuts/sidekick/run '{"shortcutId":"SHORTCUT_UUID","inputs":{}}'
+taku_call "$D" shortcuts/sidekick/context '{"type":"text_selected","packageName":"com.flyersoft.moonreader","screenName":"ActivityMain","text":"Highlighted passage"}'
+taku_call "$D" shortcuts/sidekick/quickAction '{"action":"save","selectionId":"SELECTION_UUID"}'
+taku_call "$D" shortcuts/sidekick/quickAction '{"action":"translate","selectionId":"SELECTION_UUID","targetLanguage":"fr-FR"}'
+taku_call "$D" shortcuts/sidekick/quickAction '{"action":"translate","text":"Bonjour tout le monde","targetLanguage":"en-US"}'
 ```
 
 Recording and repair commands:
@@ -235,8 +243,66 @@ Portable schema `taku.shortcut/1`:
   - `deviceEnv` (`output` default `env`: `batteryLevel` 0–100, `charging`, `wifiConnected` — each `null` when it cannot be read — plus `hour`, `minute`, `dayOfWeek`, `dayOfWeekNum`, `timestampMs`), `settingGet` (`namespace`: `system`|`global`|`secure`, `key`, `output`), `settingSet` (`namespace`: `system`|`global`, allowlisted `key` in `screen_brightness`, `screen_off_timeout`, `accelerometer_rotation`, `zen_mode`, `low_power`, `stay_on_while_plugged_in`, `value`).
   - `clipboardGet` (`output` default `clipboard`; `""` for an empty clipboard, `CLIPBOARD_UNAVAILABLE` when the read fails), `clipboardSet` (`value`; `CLIPBOARD_UNAVAILABLE` unless the copy is confirmed), `mediaControl` (`action`: `playPause`|`next`|`previous`|`volumeUp`|`volumeDown`|`mute`).
   - `httpFetch` (`method`: `GET`|`POST`|`PUT`, `url` HTTPS to any host or plain HTTP to exactly `127.0.0.1`/`localhost`, optional `headers`/`body`, `timeoutMs` 500–15000, `output` returning `{status,ok,body,json?}`). The interpolated URL is parsed before each request: user info (`http://localhost@host`), look-alike hosts and other schemes fail with `INVALID_ARGUMENT`. `GET` follows up to 5 redirects, each checked the same way; `POST`/`PUT` return the 3xx response. Before the request and every redirect the host is resolved, and each address it resolves to must be public unicast: a loopback, private (including LAN names such as `*.local`), link-local, carrier-grade NAT, documentation, multicast or reserved address, also inside IPv4-mapped or NAT64 IPv6, fails with `ADDRESS_NOT_ALLOWED` before connecting. Only the literal `127.0.0.1`/`localhost` URLs above are exempt. HTTPS checks the certificate against the host name before sending anything, so a lookup answered differently at connect time fails the handshake.
-  - `memorySearch` (`query`, `limit` 1–10, `output`), `aiTransform` (`mode`: `extract`|`summarize`|`classify`|`decide`|`generate`, `prompt`, optional `choices` 2–8, optional `fallbackTemplate`, `output`, `timeoutMs` 100–30000), `notify` (`title`, `body`, `channel`: `island`|`notification`).
+  - `memorySearch` (`query`, `limit` 1–10, `output`), `aiTransform` (`mode`: `extract`|`summarize`|`classify`|`decide`|`generate`, `prompt`, optional `choices` 2–8, optional `fallbackTemplate`, `output`, `timeoutMs` 100–30000), `notify` (`title`, `body`, `channel`: `island`|`notification`), `notebookSave` (`title`, `body`, optional `category`/`sourcePackage`/`sourceLabel`/`sourceUrl`, optional `output`).
+  - Optional `"sidekick"` block on `taku.shortcut/1` (`enabled`, `icon` in `bookmark|note|sparkles|search|copy|play|bolt`, optional `shortLabel`, `packages` 1–16 package names, optional `screens` substrings, optional `triggers` array of `{event:"text_selected"|"click"|"text_changed"|"screen_enter"|"content_match", selector?, textContains?, minLength?, prompt, confirmLabel?, autoRun?}`, optional `contextInputs` mapping shortcut input names to `selection|elementText|screenName|packageName|sourceUrl|clipboard|treeSummary`). Importing a Sidekick Shortcut JSON (`shortcuts/import` or via **Shortcuts → Import .json**) activates it for matching foreground apps whenever AI Sidekick mode is enabled (`shortcuts/sidekick/setEnabled`). Only local read steps and control flow over those steps can use `autoRun` without confirmation. HTTP (including GET), AI, child shortcuts, app input and writes need confirmation. Direct import with `save:true` rejects those automatic triggers with `APP_INPUT_CONFIRMATION_REQUIRED`. Existing shortcuts show a confirmation card. A selection-bound card shows alongside the rail and expires with that selection. Other suggestions last up to 90 seconds. `shortcuts/sidekick/respond` checks expiry (`SIDEKICK_SUGGESTION_EXPIRED`) and revision (`REVISION_CHANGED`). Turning Sidekick off, locking the device or switching Android users clears in-memory selections and recent interactions. Built-in templates `tpl_moon_reader_sidekick` (`system/assistant/assets/shortcuts/templates/moon-reader-sidekick.json`) and `tpl_taku_surf_sidekick` (`system/assistant/assets/shortcuts/templates/taku-surf-sidekick.json`) save highlighted Moon+ Reader passages and selected Taku Surf web text (with clickable `sourceUrl`) to Taku Notebook; note that on enforcing production ROMs where `taku_broker` cannot read untrusted app databases (`mrbooks.db`), Moon+ Reader's `Copy` trigger uses the clipboard while direct highlight-DB lookup is unavailable.
+  - Taku Surf and the bundled Jelly browser forward read-only web selections and collapse events. Jelly excludes private tabs. Other browsers depend on their own Android accessibility events. Check `status.selection` for a live selection. The historical `lastSelection` can still be populated after dismissal. A standalone Notebook opens its collection list. On unified images, Memory opens the Saved page. Assistant AI access defaults to off when unset. Check `readSystemAi` for `org.agentos.assistant`. Its `manageSystemAi` switch controls both translation and flow compilation.
+  - AI Sidekick also has built-in actions. No Shortcut import is required. See [AI Sidekick controls](#ai-sidekick-controls) below.
 - Titles and optional step labels are 1–80 Unicode code points; identifiers match `[a-z][a-z0-9_]{0,31}`; UI step `timeoutMs` is 100–10000 ms; `appId` is at most 400 characters; selector strings are 1–512 Unicode code points; each UI step has at most 8 `stopIf` guards. Duplicate JSON keys and unknown fields fail `INVALID_ARGUMENT`. `effect` is `appInput` if any step (recursively) is `click`, `scroll`, `setText`, `settingSet`, `clipboardSet`, `mediaControl`, or non-`GET` `httpFetch`; else `read`. `appInput` runs and tests require `confirmAppInput:true` (`APP_INPUT_CONFIRMATION_REQUIRED`).
+
+### AI Sidekick controls
+
+Use `shortcuts/sidekick/setEnabled` to switch Sidekick on or off. Read `status` before acting. On an unlocked owner session, a read-only selection, a system screenshot or a post bookmark in X or Instagram opens the rail. Holding Volume Up for two seconds opens it once per press. Manual invocation reuses a live selection or screenshot. Without either, a tap reads accessible, non-editable text in the foreground app. Holding Volume Up again or calling `show` again hides a visible `manual` rail. It also closes on Back, an outside tap or 15 seconds of inactivity while waiting for an action. When no text is available, ask the user to select text or take a screenshot. Recording, sensitive fields, protected apps and lock screens can suppress actions. Deselecting hides the text controls.
+
+| Scene | Default order | Other available actions |
+| --- | --- | --- |
+| `selection`, `bookmark`, `manual` | `save`, `translate` | `send_to_agent` |
+| `screenshot` | `save`, `send_to_agent` | `extract_text`, `translate`, plus `share` and `edit` for Discord or a supported Notebook social source |
+
+For “把侧边栏改成 3 个键，放在屏幕左侧，从上到下分别是翻译、收藏和发送给 Taku Agent”, read the current overrides, then update the global layout. Check for explicit scene overrides and preserve them unless the user asked to change them too.
+
+```sh
+taku_call "$D" shortcuts/sidekick/config/get '{}'
+taku_call "$D" shortcuts/sidekick/config/set '{"position":"left","actions":["translate","save","send_to_agent"]}'
+taku_call "$D" shortcuts/sidekick/status '{}'
+```
+
+`config/get` and `config/set` return the action `catalog`, `defaults`, global `position` and persisted `overrides`. The default edge is `right`. Omit `scene` for `global`. Each scene independently inherits missing fields. Supply the full ordered list of 1–5 distinct IDs to add, remove or reorder buttons. Unsupported actions are filtered for the current app and scene. An empty filtered list falls back to scene defaults. Unknown actions, duplicates and incompatible scene assignments return `INVALID_ARGUMENT`. Use only the calls the user requested.
+
+```sh
+taku_call "$D" shortcuts/sidekick/config/set '{"scene":"screenshot","position":"right","actions":["extract_text","share","edit","save","send_to_agent"]}'
+taku_call "$D" shortcuts/sidekick/config/set '{"scene":"bookmark","actions":["send_to_agent"]}'
+taku_call "$D" shortcuts/sidekick/config/set '{"scene":"bookmark","reset":true}'
+taku_call "$D" shortcuts/sidekick/show '{}'
+```
+
+To hide the current rail in any scene, read `status.selection.selectionId` and pass that exact ID. Never dismiss a different selection after a delayed reply.
+
+```sh
+taku_call "$D" shortcuts/sidekick/dismiss '{"selectionId":"CURRENT_ID"}'
+```
+
+`dismiss` returns `dismissed:true` only for the visible ID. A stale or already hidden ID returns `dismissed:false`. Hiding leaves a pinned action in flight until its original expiry. A new screenshot replaces the previous ID immediately. After `send_to_agent`, `share` or `edit` returns `opened:true`, the matching rail closes automatically. Failed navigation keeps it available. For actions tapped on the rail, closing the save, translation or extracted-text result also closes that rail. The save confirmation disappears after five seconds. A delayed result never dismisses a newer selection or screenshot.
+
+`status.scene`, `position` and ordered `actions` (id, label, labelZh, icon and capability metadata) describe the effective layout. `selection.actions` contains the displayed IDs. Run an applicable action by ID even if hidden from the layout. Use the live `selection.selectionId`, never historical text. Context expires after 60 seconds. A subsequent screenshot replaces the earlier ID, even if exports finish out of order. Only SystemUI can deliver a capture. Never supply file paths or URIs to quickAction.
+
+```sh
+taku_call "$D" shortcuts/sidekick/quickAction '{"action":"send_to_agent","selectionId":"CURRENT_ID"}'
+taku_call "$D" shortcuts/sidekick/quickAction '{"action":"extract_text","selectionId":"SCREENSHOT_ID"}'
+taku_call "$D" shortcuts/sidekick/quickAction '{"action":"translate","selectionId":"SCREENSHOT_ID","targetLanguage":"zh-CN"}'
+taku_call "$D" shortcuts/sidekick/operation '{"operationId":"OPERATION_ID","selectionId":"SCREENSHOT_ID"}'
+taku_call "$D" shortcuts/sidekick/cancel '{"operationId":"OPERATION_ID","selectionId":"SCREENSHOT_ID"}'
+taku_call "$D" shortcuts/sidekick/quickAction '{"action":"save","selectionId":"SCREENSHOT_ID"}'
+taku_call "$D" shortcuts/sidekick/quickAction '{"action":"share","selectionId":"SUPPORTED_SCREENSHOT_ID"}'
+taku_call "$D" shortcuts/sidekick/quickAction '{"action":"edit","selectionId":"SUPPORTED_SCREENSHOT_ID"}'
+```
+
+- `save` returns `note` in Notebook (Memory → Saved). For text the receipt contains `id` and `title`. Text `translate` returns `translation` and accepts an optional BCP 47 `targetLanguage` (defaults to device language). For text, both retain the original `status` result including `lastQuickAction`, and accept explicit `text` (1–4000 characters) instead of an ID. Omitting both targets the visible context.
+- `send_to_agent` (Ask Taku / 发给 Taku) submits to a **new** conversation and opens it. It includes source app and available URL, post author/body when exposed, or a read-only copy of the current image. Check `threadId`, `taskId` and `opened`. A queued message with `opened:false` was submitted. Open that thread with `shortcuts/openThread` and do not resend.
+- Screenshot `extract_text` and `translate` return `operationId` and `state:pending`. Poll `operation` with that ID and the same selection from the same caller until `state:succeeded` returns `extractedText` or `translation` once. Use `cancel` to stop waiting. Results expire with the screenshot. Analysis times out after 25 seconds. `AI_BUSY` means this caller already has an operation or both worker slots are occupied.
+- The rail presents the text and a Copy button. `share` launches the Android chooser and `edit` opens an image editor. Both report `opened`.
+- On `SIDEKICK_SELECTION_EXPIRED` re-read status and confirm the intended source. Respect `PERMISSION_DENIED` and `USER_LOCKED`. Report `AI_DISABLED`, `AI_TIMEOUT`, `NO_TEXT`, `NOTEBOOK_UNAVAILABLE` or the user-facing `AI_UNAVAILABLE` reason/message. Never retry a submission whose outcome is uncertain.
+
+### Compile a shortcut
 
 `shortcuts/compileGoal` (`goal` 1–500 characters, optional `createDraft`) turns a goal into a flow with System AI only, on the assistant's consumer and "App text processing" route (the same switch and route as notification AI actions: `manageSystemAi` `setApp` `{"app":"org.agentos.assistant","enabled":true}` and a group bound to `org.agentos.assistant.text`). It returns `{compiledBy:"system_ai",definition,draft?}`; the model is told to add only the steps the goal asks for and to honour its constraints, so review the draft before running it. There is no offline fallback, and no draft is created on failure: `AI_UNAVAILABLE` with `reason` `paused` (Taku AI paused), `assistant_off` (Taku AI off for the assistant), `no_model` (nothing bound to App text processing), `busy`, `timeout` or `unavailable`; `COMPILE_FAILED` with `reason` `invalid_output` (no JSON flow in the answer) or `invalid_definition` (it does not validate). Both carry a user-facing `message`. For a ready-made starting point use `shortcuts/templates`.
 
@@ -248,7 +314,7 @@ Runtime and retention: standalone runs allocate a BScreen directly through the w
 
 Model tools in new conversations: `taku_phone.list_shortcuts {}` lists only published Shortcuts with `modelAllowed:true` (default `false`); `taku_phone.run_shortcut {"shortcutId","revision","requestId","inputs"}` runs on the active turn's already-authorized BScreen with the target app held and on top (or directly for app-less `taku.shortcut/1` flows). A conversation runs a Shortcut without asking only when it neither sends app input nor contains `httpFetch` (any method), `notify`, `kvSet`, `clipboardGet` or `callShortcut`. Any other Shortcut is refused in read-only conversations with `APP_INPUT_CONFIRMATION_REQUIRED` and needs the phone-tool approval card in `ask` mode, even when its `effect` is `read`. A `callShortcut` child must itself have `modelAllowed:true`, or the run fails with `MODEL_ACCESS_DISABLED`. Turning off `modelAllowed` or deleting the Shortcut invalidates pending approvals, cancels active model runs, and clears cached model results.
 
-Errors: `INVALID_ARGUMENT`, `PERMISSION_DENIED`, `USER_LOCKED`, `USER_UNAVAILABLE`, `SHORTCUT_NOT_FOUND`, `RUN_NOT_FOUND`, `DRAFT_NOT_FOUND`, `RECORDING_NOT_FOUND`, `TRIGGER_NOT_FOUND`, `REVISION_CHANGED`, `REQUEST_ID_CONFLICT`, `RECORDING_ACTIVE`, `RECORDING_BUSY`, `APP_NOT_ALLOWED`, `BACKGROUND_WORK_DISABLED`, `APP_IN_USE`, `SCREEN_LIMIT_REACHED`, `APP_NOT_OPENED_ON_SCREEN`, `OPEN_LANDED_ON_MAIN`, `SCREEN_CHANGED`, `SCREEN_AGENT_PAUSED`, `TURN_NOT_ACTIVE`, `SCREEN_INPUT_BUSY`, `TARGET_NOT_FOUND`, `TARGET_AMBIGUOUS`, `TARGET_STALE`, `SNAPSHOT_INCOMPLETE`, `VALUE_UNAVAILABLE`, `SIGN_IN_REQUIRED`, `UNEXPECTED_PAGE`, `UI_INSPECT_PROTECTED`, `UI_INSPECT_UNAVAILABLE`, `UI_INSPECT_BUSY`, `UI_INSPECT_TIMEOUT`, `ACTION_NOT_SUPPORTED`, `ACTION_REJECTED`, `ACTION_OUTCOME_UNKNOWN`, `RUN_TIMEOUT`, `BROKER_RESTARTED`, `APP_INPUT_CONFIRMATION_REQUIRED`, `MODEL_ACCESS_DISABLED`, `AI_UNAVAILABLE`, `CYCLE_DETECTED`, `SETTING_NOT_ALLOWED`, `HTTP_FAILED`, `ADDRESS_NOT_ALLOWED`, `CLIPBOARD_UNAVAILABLE`, `STORAGE_FULL`, `COMPILE_FAILED`. Errors that say why (`AI_UNAVAILABLE`, `COMPILE_FAILED`) add `reason` and a user-facing `message`. Android limitations: `FLAG_SECURE` windows, password/accessibility-sensitive subtrees, and pixel-only custom surfaces cannot produce semantic steps or outputs; browser DOM automation stays on Taku Surf.
+Errors: `INVALID_ARGUMENT`, `PERMISSION_DENIED`, `USER_LOCKED`, `USER_UNAVAILABLE`, `SHORTCUT_NOT_FOUND`, `SIDEKICK_SUGGESTION_EXPIRED`, `SIDEKICK_SELECTION_EXPIRED`, `NOTEBOOK_UNAVAILABLE`, `RUN_NOT_FOUND`, `DRAFT_NOT_FOUND`, `RECORDING_NOT_FOUND`, `TRIGGER_NOT_FOUND`, `REVISION_CHANGED`, `REQUEST_ID_CONFLICT`, `RECORDING_ACTIVE`, `RECORDING_BUSY`, `APP_NOT_ALLOWED`, `BACKGROUND_WORK_DISABLED`, `APP_IN_USE`, `SCREEN_LIMIT_REACHED`, `APP_NOT_OPENED_ON_SCREEN`, `OPEN_LANDED_ON_MAIN`, `SCREEN_CHANGED`, `SCREEN_AGENT_PAUSED`, `TURN_NOT_ACTIVE`, `SCREEN_INPUT_BUSY`, `TARGET_NOT_FOUND`, `TARGET_AMBIGUOUS`, `TARGET_STALE`, `SNAPSHOT_INCOMPLETE`, `VALUE_UNAVAILABLE`, `SIGN_IN_REQUIRED`, `UNEXPECTED_PAGE`, `UI_INSPECT_PROTECTED`, `UI_INSPECT_UNAVAILABLE`, `UI_INSPECT_BUSY`, `UI_INSPECT_TIMEOUT`, `ACTION_NOT_SUPPORTED`, `ACTION_REJECTED`, `ACTION_OUTCOME_UNKNOWN`, `RUN_TIMEOUT`, `BROKER_RESTARTED`, `APP_INPUT_CONFIRMATION_REQUIRED`, `MODEL_ACCESS_DISABLED`, `AI_UNAVAILABLE`, `CYCLE_DETECTED`, `SETTING_NOT_ALLOWED`, `HTTP_FAILED`, `ADDRESS_NOT_ALLOWED`, `CLIPBOARD_UNAVAILABLE`, `STORAGE_FULL`, `COMPILE_FAILED`. Errors that say why (`AI_UNAVAILABLE`, `COMPILE_FAILED`) add `reason` and a user-facing `message`. Android limitations: `FLAG_SECURE` windows, password/accessibility-sensitive subtrees, and pixel-only custom surfaces cannot produce semantic steps or outputs; browser DOM automation stays on Taku Surf.
 
 ## Location arrival events
 

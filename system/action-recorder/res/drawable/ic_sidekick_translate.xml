@@ -1,0 +1,44 @@
+<!-- AI Sidekick "Translate" quick action icon (Figma 1064:1381). Shown at 24dp, 32dp pressed.
+     Converted from the Figma asset with its path data unchanged. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:strokeColor="#FF5FB391"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M4.99995 8.0001L11 14.0001"/>
+    <path
+        android:strokeColor="#FF5FB391"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M4.00005 14.0001L10 8.0001L12 5.0001"/>
+    <path
+        android:strokeColor="#FF5FB391"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M1.99995 5.0001H14"/>
+    <path
+        android:strokeColor="#FF5FB391"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M7.00005 2.0001H8.00005"/>
+    <path
+        android:strokeColor="#FF5FB391"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M22 22L17 12L12 22"/>
+    <path
+        android:strokeColor="#FF5FB391"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M14 18H20"/>
+</vector>

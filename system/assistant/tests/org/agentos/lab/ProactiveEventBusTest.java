@@ -64,6 +64,7 @@ public final class ProactiveEventBusTest {
 
     public static void main(String[] args) throws Exception {
         invitationSetup();
+        calendarOwnership();
         dedupeAndRouting();
         immediateAndDebounce();
         batchAndDoNotDisturb();
@@ -76,6 +77,29 @@ public final class ProactiveEventBusTest {
         contentNeverRoutes();
         boundsAndLifecycle();
         System.out.println("ProactiveEventBusTest: " + checks + " checks passed");
+    }
+
+    static void calendarOwnership() throws Exception {
+        clock.set(Instant.parse("2026-12-01T02:00:00Z").toEpochMilli());
+        var bus=bus(new Memory());
+        var event=new JSONObject().put("calendarId",3).put("eventId",42).put("begin",clock.get()+600000)
+                .put("end",clock.get()+1200000);
+        String key="cal:42:"+event.getLong("begin");
+        var request=new JSONArray().put(event);
+        userBinding(bus,A,"calendar","*",new JSONObject().put("cadence","silent_buffer"));
+        check(!bus.calendarDelivery(request).getJSONObject(key).optBoolean("possible"),"silent subscriptions do not suppress personal alerts");
+        userBinding(bus,B,"calendar","cal-3",new JSONObject().put("authorization","proposal").put("debounceMs",0));
+        var before=bus.calendarDelivery(request).getJSONObject(key);
+        check(before.getBoolean("possible") && before.getJSONArray("tasks").length()==0,"subscription only warns");
+        bus.publish(ProactiveEventBus.Producer.firstParty("org.agentos.assistant",null),"calendar","cal-3",key,event);
+        var wakes=flush(bus);
+        finishAll(bus,wakes);
+        check(wakes.size()==1 && bus.calendarDelivery(request).getJSONObject(key).getJSONArray("tasks")
+                .getString(0).equals(wakes.get(0).getString("taskId")),"matching proposal can be checked against active task notices");
+        event.put("calendarId",4);
+        check(bus.calendarDelivery(request).getJSONObject(key).getJSONArray("tasks").length()==0,"different calendar has no claim");
+        event.put("calendarId",3).put("end",clock.get()+1800000);
+        check(bus.calendarDelivery(request).getJSONObject(key).getJSONArray("tasks").length()==0,"changed time is a new occurrence");
     }
 
     static void dedupeAndRouting() throws Exception {

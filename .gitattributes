@@ -7,6 +7,8 @@ system/tryon/app/third-party/webrtc-NOTICES.md -whitespace
 image/branding/*.patch -whitespace
 adapters/codex-runtime/plugin-transaction/*.patch -whitespace
 adapters/codex-runtime/*.patch -whitespace
+image/home/*.patch -whitespace
+image/jelly/*.patch -whitespace
 image/launcher/*.patch -whitespace
 image/island/*.patch -whitespace
 image/recents/*.patch -whitespace

@@ -18,10 +18,12 @@ public final class StoreTests extends Instrumentation {
  interface Failure{void run()throws Exception;}
  void fails(Failure f,String name)throws Exception{boolean failed=false;try{f.run();}catch(Exception expected){failed=true;}check(failed,name);}
  private boolean validityOnly, intentsOnly, hybridOnly, explicitOnly, recallOnly;
+ private boolean sourcesOnly;
  @Override public void onCreate(Bundle b){
   super.onCreate(b);
   validityOnly = b != null && "validity".equals(b.getString("suite"));
   recallOnly = b != null && "immediate".equals(b.getString("suite"));
+  sourcesOnly = b != null && "sources".equals(b.getString("suite"));
   explicitOnly = b != null && "explicit".equals(b.getString("suite"));
   hybridOnly = b != null && "hybrid".equals(b.getString("suite"));
   intentsOnly = b != null && "intents".equals(b.getString("suite"));
@@ -1130,6 +1132,12 @@ public final class StoreTests extends Instrumentation {
   MemoryStore s=new MemoryStore(getTargetContext(),()->{});String source="org.agentos.memorytests";
   check(!s.config().getBoolean("enabled"),"disabled by default");check(!s.config().getBoolean("queryEnabled"),"agent query off by default");
   JSONObject c=s.configure(new JSONObject().put("enabled",true).put("analysisEnabled",true).put("queryEnabled",true).put("model","real-catalog-model").put("sources",new JSONArray().put(source)));long generation=c.getLong("generation");
+  if (sourcesOnly) {
+   new SourceDecisionTests(this,s).run();
+   out.putString("result",new JSONObject().put("suite","sources").put("checks",checks).put("passed",true).toString());
+   finish(-1,out);
+   return;
+  }
   if (validityOnly) {
    new MemoryValidityTests(this,s,source).run();
    out.putString("result",new JSONObject().put("suite","validity").put("checks",checks).put("passed",true).toString());

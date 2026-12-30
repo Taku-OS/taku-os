@@ -434,6 +434,52 @@ final class ProactiveEventBus {
         return count;
     }
 
+    /** Only a posted task notification can take over a personal alert. A binding
+     * is an overlap warning, never proof of delivery. No task content leaves the bus. */
+    synchronized JSONObject calendarDelivery(JSONArray instances)throws Exception{
+        if(instances.length()>40)throw new IllegalArgumentException("TOO_MANY_INSTANCES");
+        JSONObject result=new JSONObject(), bindings=state.getJSONObject("bindings");
+        Map<String,String> calendars=new HashMap<>();
+        Map<String,Long> ends=new HashMap<>();
+        for(int i=0;i<instances.length();i++){
+            var row=instances.getJSONObject(i);
+            String occurrence="cal:"+row.getLong("eventId")+":"+row.getLong("begin");
+            String calendar="cal-"+row.getLong("calendarId");
+            calendars.put(occurrence,calendar);
+            ends.put(occurrence,row.getLong("end"));
+            var info=new JSONObject().put("tasks",new JSONArray());
+            for(var keys=bindings.keys();keys.hasNext();){
+                var b=bindings.getJSONObject(keys.next());
+                if(b.optBoolean("enabled") && !b.optBoolean("consumed") && "calendar".equals(b.optString("source"))
+                        && "proposal".equals(b.optString("authorization")) && "immediate".equals(b.optString("cadence"))
+                        && (ANY_KEY.equals(b.optString("matchKey")) || calendar.equals(b.optString("matchKey")))){
+                    info.put("possible",true);
+                    break;
+                }
+            }
+            result.put(occurrence,info);
+        }
+        var events=state.getJSONArray("events");
+        Map<String,String> selected=new HashMap<>();
+        for(int i=0;i<events.length();i++){
+            var event=events.getJSONObject(i);
+            String key=event.optString("dedupeKey");
+            if("calendar".equals(event.optString("source")) && event.getString("matchKey").equals(calendars.get(key))
+                    && event.getJSONObject("payload").getLong("end")==ends.get(key))selected.put(event.getString("id"),key);
+        }
+        var wakes=state.getJSONArray("wakes");
+        for(int i=0;i<wakes.length();i++){
+            var wake=wakes.getJSONObject(i);
+            if(!"proposed".equals(wake.optString("state")))continue;
+            var ids=wake.getJSONArray("eventIds");
+            for(int j=0;j<ids.length();j++){
+                String key=selected.get(ids.getString(j));
+                if(key!=null)result.getJSONObject(key).put("possible",true).getJSONArray("tasks").put(wake.getString("taskId"));
+            }
+        }
+        return result;
+    }
+
     synchronized JSONArray listBindings(Caller caller, String threadFilter) throws Exception {
         List<JSONObject> rows = new ArrayList<>();
         JSONObject bindings = state.getJSONObject("bindings");

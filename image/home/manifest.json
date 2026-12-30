@@ -7,7 +7,7 @@
       "path": "frameworks/base",
       "revision": "a13cf5bff16adc794aabde96c1855f2851fcbd4f",
       "patch": "framework-home.patch",
-      "patchSha256": "2f5181946c780eb88cd97de71ae2e04e0201b325541cabaf26d9c16b0a9b51fe",
+      "patchSha256": "3a638891364afb507b4538ab367374f706dd19d5304fd72f34da61eaa90fe34a",
       "files": [
         {
           "path": "services/core/java/com/android/server/pm/ResolveIntentHelper.java",
@@ -27,7 +27,12 @@
         {
           "path": "services/core/java/com/android/server/policy/PhoneWindowManager.java",
           "beforeSha256": "e33b366d4867070de5aa375154b8138f8c9cb23dd30cade0547e297d9794fda7",
-          "afterSha256": "0a174c920c7001e46e78db26b772fe2923182f88f73ec5b16b56d5ae8356d4c1"
+          "afterSha256": "5d2d1c6516c5cd52a50c1508ae5e9deecb13850ce0f44a771202b7d9aafb14a1"
+        },
+        {
+          "path": "packages/SystemUI/src/com/android/systemui/screenshot/ScreenshotController.kt",
+          "beforeSha256": "e8283e79a9f3574a50160654470fd04254cd772ef2313445706216f7feea0ea0",
+          "afterSha256": "489d41ca4ee724b113ee0a32b967fa38ec586827b8dc2cacc7ad639c72f3775d"
         }
       ]
     },

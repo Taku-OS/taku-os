@@ -575,7 +575,8 @@ final class ThreadActivity {
 /** The routing fixtures exercise Codex; ACP runs against the loopback fixture, except acpThreads' steers. */
 final class RuntimeManager {
     static final java.util.Set<String> acpThreads = ConcurrentHashMap.newKeySet();
-    static boolean isActiveCodex() { return true; }
+    static volatile boolean activeCodex = true;
+    static boolean isActiveCodex() { return activeCodex; }
     static boolean isCodexThread(String threadId) { return !acpThreads.contains(threadId); }
     static boolean isAnyRuntimeReady() { return CodexAppServer.shared != null; }
     static String threadRuntimeId(String threadId) { return "codex"; }

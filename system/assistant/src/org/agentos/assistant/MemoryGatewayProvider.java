@@ -10,9 +10,17 @@ public final class MemoryGatewayProvider extends ContentProvider {
  public boolean onCreate(){return true;}
  @Override public Bundle call(String method,String arg,Bundle extras){
   Bundle out=new Bundle();try{
-   if(!"memory".equals(method)||arg==null||arg.length()>16000)throw new IllegalArgumentException("Invalid memory request");
-   JSONObject input=new JSONObject(arg);input.put("op","memory");
-   out.putString("result",new JSONObject().put("ok",true).put("result",NativeClient.exchange(input)).toString());
+   if(arg==null||arg.length()>16000)throw new IllegalArgumentException("Invalid memory request");
+   JSONObject input=new JSONObject(arg);
+   JSONObject result=switch(method){
+    case "personalCalendar","personalTasks","personalTaskResult" -> PersonalSourceBridge.read(getContext(),method,input);
+    case "memory" -> {
+     if(java.util.Set.of("personalTasks","personalTaskResult","calendarDelivery").contains(input.optString("action")))throw new SecurityException("Use the Memory-only projection");
+     yield NativeClient.exchange(input.put("op","memory"));
+    }
+    default -> throw new IllegalArgumentException("Invalid memory request");
+   };
+   out.putString("result",new JSONObject().put("ok",true).put("result",result).toString());
   }catch(Exception error){try{out.putString("result",new JSONObject().put("ok",false).put("message","Memory connection failed. Check the model, runtime, and authorization.").toString());}catch(Exception ignored){}}
   return out;
  }

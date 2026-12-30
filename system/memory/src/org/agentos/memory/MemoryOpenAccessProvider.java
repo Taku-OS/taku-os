@@ -36,8 +36,9 @@ public final class MemoryOpenAccessProvider extends ContentProvider {
   if("memory.read".equals(scope)&&ctx.checkPermission("org.agentos.memory.ACCESS_MEMORY",Binder.getCallingPid(),uid)==PackageManager.PERMISSION_GRANTED){
    return true;
   }
-  try{
-   Bundle res=ctx.getContentResolver().call(PERMISSION_GATE,"check",new JSONObject().put("uid",uid).put("scope",scope).toString(),null);
+  try(var client=ctx.getContentResolver().acquireUnstableContentProviderClient(PERMISSION_GATE)){
+   if(client==null)return false;
+   Bundle res=client.call("check",new JSONObject().put("uid",uid).put("scope",scope).toString(),null);
    if(res==null)return false;
    String raw=res.getString("result");if(raw==null||raw.isEmpty())return false;
    JSONObject verdict=new JSONObject(raw);
