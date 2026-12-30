@@ -411,6 +411,11 @@ class SepolicyContractTests(unittest.TestCase):
             self.assertIn('content://org.agentos.assistant.photos/images', text, name)
             self.assertNotIn('content://media/external/images/media', text, name)
 
+    def test_quick_actions_uses_the_codec2_hal_for_vendor_codecs(self):
+        broker = re.sub(r'#.*', '', self.read_te('taku_broker.te'))
+        self.assertIn('hal_client_domain(taku_broker, hal_codec2)', broker)
+        self.assertNotRegex(broker, r'\bmediacodec\b')
+
     def test_quick_actions_track_inspection_stays_in_assistant(self):
         self.assertIn('mediaextractor_service:service_manager find', self.read_te('taku_system_app.te'))
         self.assertNotIn('mediaextractor_service', self.read_te('taku_broker.te'))

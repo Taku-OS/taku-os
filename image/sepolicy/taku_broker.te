@@ -4,8 +4,8 @@ domain_trans(init, taku_runtime_exec, taku_broker)
 net_domain(taku_broker)
 binder_use(taku_broker)
 userfaultfd_use(taku_broker)
-binder_call(taku_broker, { system_server surfaceflinger servicemanager platform_app_all taku_system_app priv_app mediaserver mediaswcodec mediacodec })
-binder_call({ mediaserver mediaswcodec mediacodec }, taku_broker)
+binder_call(taku_broker, { system_server surfaceflinger servicemanager platform_app_all taku_system_app priv_app mediaserver mediaswcodec })
+binder_call({ mediaserver mediaswcodec }, taku_broker)
 allow taku_broker {
     activity_service
     activity_task_service
@@ -56,6 +56,7 @@ allow taku_broker {
 }:service_manager find;
 
 # Silent screen recording (/system/bin/screenrecord) encodes frames through Codec2 / MediaServer.
+# The HAL client attribute covers vendor codec servers whose types are private to vendor policy.
 hal_client_domain(taku_broker, hal_codec2)
 hal_client_domain(taku_broker, hal_graphics_allocator)
 allow taku_broker dmabuf_system_heap_device:chr_file r_file_perms;
