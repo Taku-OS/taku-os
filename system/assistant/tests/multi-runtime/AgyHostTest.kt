@@ -1,12 +1,10 @@
 package org.agentos.lab
 
 import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.URL
 import java.nio.file.Files
 import java.security.MessageDigest
-import java.util.zip.GZIPOutputStream
 import org.json.JSONArray
 import org.json.JSONObject
 import org.taku.acphost.*
@@ -15,32 +13,7 @@ import org.taku.acphost.*
 internal object AgyHostTest {
     private const val ADDRESS =
         "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.0.1-123/android-arm/cli_android_arm64.tar.gz"
-    private val elf = ByteArray(64).apply {
-        byteArrayOf(127, 69, 76, 70, 2, 1, 1).copyInto(this)
-        byteArrayOf(3, 0, -73, 0).copyInto(this, 16)
-    }
     private fun ByteArray.sha() = MessageDigest.getInstance("SHA-256").digest(this).hex()
-
-    val executableHash get() = elf.sha()
-
-    fun archive(member: String = "antigravity", type: String = "0", extra: Boolean = false): ByteArray {
-        val header = ByteArray(512)
-        fun field(offset: Int, value: String) = value.toByteArray().copyInto(header, offset)
-        field(0, member)
-        field(124, elf.size.toString(8))
-        field(156, type)
-        field(257, "ustar")
-        header.fill(32, 148, 156)
-        field(148, header.sumOf { it.toInt() }.toString(8).padStart(6, '0') + "\u0000 ")
-        val output = ByteArrayOutputStream()
-        GZIPOutputStream(output).use {
-            it.write(header)
-            it.write(elf.copyOf(512))
-            if (extra) it.write(header)
-            it.write(ByteArray(1024))
-        }
-        return output.toByteArray()
-    }
 
     fun run() {
         verifyHandshake()
@@ -67,13 +40,13 @@ internal object AgyHostTest {
     }
 
     private fun verify(dir: File) {
-        val bytes = archive()
+        val bytes = AgyArchiveFixture.archive()
         val pin = File(dir, "agy.txt")
         val cache = File(dir, "acp")
         val home = File(dir, "agy").apply { mkdir() }
         val marker = File(home, "preserved").apply { writeText("snapshot") }
-        val hash = elf.sha()
-        val pinRow = "agy.tar.gz ${bytes.sha()} ${bytes.size} $ADDRESS $hash ${elf.size}\n"
+        val hash = AgyArchiveFixture.executableHash
+        val pinRow = "agy.tar.gz ${bytes.sha()} ${bytes.size} $ADDRESS $hash ${AgyArchiveFixture.executableSize}\n"
         var truncate = true
         val offsets = mutableListOf<Long>()
         val transport = Transport { url, offset ->
@@ -140,7 +113,7 @@ internal object AgyHostTest {
         check(runCatching { slots.verify(release) }.exceptionOrNull()?.message == "RUNTIME_INTEGRITY_FAILED")
         slots.prune("agy", emptySet())
         check(marker.readText() == "snapshot")
-        for (bad in listOf(archive("../outside"), archive(type = "2"), archive(extra = true))) {
+        for (bad in listOf(AgyArchiveFixture.archive("../outside"), AgyArchiveFixture.archive(type = "2"), AgyArchiveFixture.archive(extra = true))) {
             val malformed = File(dir, "malformed").apply { writeBytes(bad) }
             check(runCatching { extractAgy(malformed, marker, hash) }.exceptionOrNull()?.message == "RUNTIME_INTEGRITY_FAILED")
             check(marker.readText() == "snapshot")

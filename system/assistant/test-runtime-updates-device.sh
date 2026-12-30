@@ -35,7 +35,7 @@ fun main() {
 }
 KOTLIN
 compile_jvm "$work/classes" "$ANDROID_JAR" ../../adapters/multi-runtime/updates/*.kt \
-    broker/org/agentos/lab/RuntimeUpdates.kt tests/multi-runtime/{RuntimeDnsTest,RuntimeUpdatesTest}.kt \
+    broker/org/agentos/lab/RuntimeUpdates.kt tests/multi-runtime/{AgyArchiveFixture,RuntimeDnsTest,RuntimeUpdatesTest}.kt \
     "$work/CheckRuntime.kt"
 "$JDK/bin/jar" cf "$work/test.jar" -C "$work/classes" .
 "$TOOLS/d8" --min-api 36 --lib "$ANDROID_JAR" --output "$work" "$work/test.jar" "$KOTLIN_LIB/kotlin-stdlib.jar"

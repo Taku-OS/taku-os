@@ -65,7 +65,7 @@ internal object RuntimeUpdatesTest {
                 }
                 val files = JSONArray()
                 for (name in names) {
-                    val bytes = if (id == "agy") AgyHostTest.archive() else "$v:$name".toByteArray()
+                    val bytes = if (id == "agy") AgyArchiveFixture.archive() else "$v:$name".toByteArray()
                     val hash = MessageDigest.getInstance("SHA-256").digest(bytes).hex()
                     val url = when (name) {
                         "agy.tar.gz" -> "https://storage.googleapis.com/antigravity-public/antigravity-cli/$v-123/android-arm/cli_android_arm64.tar.gz"
@@ -78,7 +78,7 @@ internal object RuntimeUpdatesTest {
                 val links = JSONObject()
                 if (id != "agy") for (name in common) links.put(name, File(system, name).sha256())
                 val tree = when (id) {
-                    "agy" -> AgyHostTest.executableHash
+                    "agy" -> AgyArchiveFixture.executableHash
                     "opencode" -> null
                     else -> "a".repeat(64)
                 }
@@ -327,7 +327,7 @@ internal object RuntimeUpdatesTest {
         store = open()
         val agy = store.active("agy")!!
         check(agy.version == "1.0.6" && agy.romFiles.isEmpty() && agy.layout.hostOnly && !agy.layout.modules)
-        check(File(slots.verify(agy), "agy").sha256() == AgyHostTest.executableHash)
+        check(File(slots.verify(agy), "agy").sha256() == AgyArchiveFixture.executableHash)
         check(store.unhealthy("agy", agy.slot))
         store = open()
         checkAll()
