@@ -11,33 +11,55 @@ import org.json.JSONObject
 internal object SidekickDelivery {
     private const val MAX_BYTES = 20_000_000L
 
-    fun attachment(root: File, mime: String, source: InputStream): JSONObject = source.use { input ->
-        if (mime !in setOf("image/png", "image/jpeg", "image/webp")) throw IOException("ATTACHMENT_UNAVAILABLE")
-        val directory = File(root, "composer-attachments")
-        if (!directory.isDirectory && !directory.mkdirs() && !directory.isDirectory) throw IOException("ATTACHMENT_UNAVAILABLE")
-        if (directory.canonicalFile.parentFile != root.canonicalFile) throw IOException("ATTACHMENT_ACCESS_DENIED")
-        val file = File(directory, UUID.randomUUID().toString())
-        if (!file.createNewFile()) throw IOException("ATTACHMENT_UNAVAILABLE")
+    const val SWEEP_FOLDER = ".sweep"
+
+    /** Keep ownership until both streams, including a provider-backed input, close successfully. */
+    fun attachment(root: File, mime: String, source: InputStream): JSONObject {
+        var owned: File? = null
         try {
-            val buffer = ByteArray(65536)
-            var size = 0L
-            file.outputStream().use { output ->
-                while (true) {
-                    val n = input.read(buffer)
-                    if (n < 0) break
-                    size += n
-                    if (size > MAX_BYTES) throw IOException("ATTACHMENT_LIMIT")
-                    output.write(buffer, 0, n)
+            val copy = source.use { input ->
+                if (mime !in setOf("image/png", "image/jpeg", "image/webp")) throw IOException("ATTACHMENT_UNAVAILABLE")
+                val directory = File(root, "composer-attachments")
+                if (!directory.isDirectory && !directory.mkdirs() && !directory.isDirectory) throw IOException("ATTACHMENT_UNAVAILABLE")
+                if (directory.canonicalFile.parentFile != root.canonicalFile) throw IOException("ATTACHMENT_ACCESS_DENIED")
+                val file = File(directory, UUID.randomUUID().toString())
+                if (!file.createNewFile()) throw IOException("ATTACHMENT_UNAVAILABLE")
+                owned = file
+                val buffer = ByteArray(65536)
+                var size = 0L
+                file.outputStream().use { output ->
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        size += n
+                        if (size > MAX_BYTES) throw IOException("ATTACHMENT_LIMIT")
+                        output.write(buffer, 0, n)
+                    }
+                    output.fd.sync()
                 }
-                output.fd.sync()
+                if (size == 0L || !file.setReadOnly()) throw IOException("ATTACHMENT_UNAVAILABLE")
+                JSONObject().put("path", file.absolutePath).put("size", size).put("mime", mime)
+                    .put("name", "Screenshot." + mime.substringAfter('/'))
             }
-            if (size == 0L || !file.setReadOnly()) throw IOException("ATTACHMENT_UNAVAILABLE")
-            JSONObject().put("path", file.absolutePath).put("size", size).put("mime", mime)
-                .put("name", "Screenshot." + mime.substringAfter('/'))
-        } catch (e: Exception) {
-            file.delete()
-            throw e
+            owned = null
+            return copy
+        } finally {
+            owned?.let(::discard)
         }
+    }
+
+    internal fun discard(file: File) {
+        if (runCatching { file.delete() }.getOrDefault(false)) return
+        // The next ComposerAttachments sweep retries these before applying sent-image retention.
+        runCatching {
+            val parent = file.parentFile ?: return
+            val trash = File(parent, SWEEP_FOLDER)
+            trash.mkdir()
+            if (trash.canonicalFile == File(parent.canonicalFile, SWEEP_FOLDER) &&
+                file.renameTo(File(trash, file.name))) return
+        }
+        // If even rename failed, make this unreferenced file eligible on the next sweep.
+        runCatching { file.setLastModified(1L) }
     }
 
     fun execute(
@@ -82,13 +104,22 @@ internal object SidekickDelivery {
             append(plan.optString("text"))
         }
         val options = JSONObject().put("includeScreenshot", false).put("responseStyle", "concise")
-        if (plan.getString("scene") == "screenshot") {
-            options.put("attachments", JSONArray().put(image(plan.getString("imageUri"))))
+        val threadId: String
+        val task: String
+        var unpublished: JSONObject? = null
+        try {
+            if (plan.getString("scene") == "screenshot") {
+                unpublished = image(plan.getString("imageUri"))
+                options.put("attachments", JSONArray().put(unpublished))
+            }
+            val created = create()
+            threadId = created.optJSONObject("thread")?.optString("id")?.takeIf { it.isNotBlank() }
+                ?: created.optString("threadId").takeIf { it.isNotBlank() } ?: throw IOException("THREAD_UNAVAILABLE")
+            task = submit(prompt, label, threadId, options)
+            unpublished = null // TaskRequests has published the ready marker.
+        } finally {
+            unpublished?.let { discard(File(it.getString("path"))) }
         }
-        val created = create()
-        val threadId = created.optJSONObject("thread")?.optString("id")?.takeIf { it.isNotBlank() }
-            ?: created.optString("threadId").takeIf { it.isNotBlank() } ?: throw IOException("THREAD_UNAVAILABLE")
-        val task = submit(prompt, label, threadId, options)
         // Once published, navigation failure must not cause a second submission.
         result.put("threadId", threadId).put("taskId", task).put("state", "queued")
             .put("opened", runCatching { open(threadId) }.getOrDefault(false))

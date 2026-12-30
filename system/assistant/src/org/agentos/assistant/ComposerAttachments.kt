@@ -31,7 +31,7 @@ internal object ComposerAttachments {
     private const val SENT_THUMBNAIL_PX = 512
     private val FILE_ID = Regex("[0-9a-fA-F-]{36}")
     /** Inside the attachments folder: files [sweep] took out of place, deleted outside the composer lock. */
-    private const val SWEEP_FOLDER = ".sweep"
+    private const val SWEEP_FOLDER = SidekickDelivery.SWEEP_FOLDER
     /** An attachment path as stored in preferences; JSON text may escape the slash. */
     private val STORED_NAME = Regex("""composer-attachments\\?/([0-9a-fA-F-]{36})""")
 

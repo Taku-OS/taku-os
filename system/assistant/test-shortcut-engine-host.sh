@@ -40,6 +40,8 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
   system/assistant/tests/shortcut-engine/org/agentos/lab/VaultPhoneHostAdapters.java \
   system/assistant/tests/shortcut-engine/org/agentos/lab/TaskBroker.java \
   system/action-recorder/src/org/taku/actionrecorder/SidekickFeedback.kt \
+  system/action-recorder/src/org/taku/actionrecorder/OverlayWindows.kt \
+  system/action-recorder/tests/android/view/SidekickCaptureTest.kt \
   system/assistant/src/org/agentos/assistant/SidekickDelivery.kt \
   system/assistant/tests/shortcut-engine/org/agentos/lab/SidekickTest.kt \
   system/assistant/tests/shortcut-engine/org/agentos/lab/ShortcutEngineTest.kt
