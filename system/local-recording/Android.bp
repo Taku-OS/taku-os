@@ -1,0 +1,11 @@
+android_app {
+    name: "TakuLocalRecording",
+    manifest: "AndroidManifest.xml",
+    srcs: ["src/**/*.java"],
+    resource_dirs: ["res"],
+    sdk_version: "current",
+    min_sdk_version: "36",
+    java_version: "17",
+    certificate: "platform",
+    system_ext_specific: true,
+}

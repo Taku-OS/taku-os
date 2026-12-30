@@ -43,6 +43,21 @@ TRUSTED_CLAW_CALLER = (
 # Exact reviewed inventory of android:exported="true" components without android:permission.
 # Adding any new permissionless exported component requires an explicit security audit entry here.
 AUDITED_PERMISSIONLESS_EXPORTS = {
+    # Local recording exposes only status and stop. Confirmation stays in the foreground activity.
+    ('system/local-recording/AndroidManifest.xml', 'provider', '.RecordingProvider'): {
+        'kind': 'provider',
+        'source': 'system/local-recording/src/org/agentos/recording/RecordingProvider.java',
+        'authorities': 'org.agentos.recording.control',
+        'guards': (
+            'Bundle call(String method, String arg, Bundle extras) {'
+            'if (!trusted(Binder.getCallingUid())) throw new SecurityException("PERMISSION_DENIED");',
+            'private boolean trusted(int uid) {'
+            'if (uid == 0 || uid == Process.SYSTEM_UID || uid == Process.SHELL_UID) return true;'
+            'return UserHandle.getUserHandleForUid(uid).equals(Process.myUserHandle())'
+            ' && getContext().getPackageManager().checkSignatures(Process.SYSTEM_UID, uid)'
+            ' == PackageManager.SIGNATURE_MATCH; }',
+        ),
+    },
     # Preview is a separate application. Only its own receipt lookup bypasses the trusted UID gate.
     ('system/web-preview/AndroidManifest.xml', 'provider', '.PreviewProvider'): {
         'kind': 'provider',
@@ -591,11 +606,14 @@ def copy_audited_tree(target_root: pathlib.Path):
 
 class ExportedComponentSecurityTests(unittest.TestCase):
     def test_repo_permissionless_exports_match_audited_registry_and_invariants(self):
-        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 50)
+        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 51)
         validate_exported_components(ROOT)
 
     def test_rejects_weakened_provider_permissions(self):
         for provider, before, after in (
+            ('RecordingProvider', 'if (!trusted(Binder.getCallingUid()))', 'if (trusted(Binder.getCallingUid()))'),
+            ('RecordingProvider', 'UserHandle.getUserHandleForUid(uid).equals(Process.myUserHandle())', 'true'),
+            ('RecordingProvider', '== PackageManager.SIGNATURE_MATCH', '!= PackageManager.SIGNATURE_MATCH'),
             ('NotificationsProvider', 'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "NOTIFICATIONS_PERMISSION_DENIED");', 'Binder.getCallingUid();'),
             ('NotificationsProvider', 'finally { Binder.restoreCallingIdentity(identity); }', 'finally {}'),
             ('NotificationsProvider', 'Bundle extras) {\n        enforceCaller();', 'Bundle extras) {'),
