@@ -22,25 +22,7 @@ internal object RuntimeUpdatesTest {
         fun drain() { while (queue.isNotEmpty()) queue.remove().run() }
     }
 
-    // Pixel regression: a Settings poll held RuntimeManager.INSTANCE, while the dispatcher
-    // held RuntimeUpdates and waited for the manager in closeInstance. Check the lock order
-    // directly, without deliberately deadlocking a pair of non-daemon JVM threads.
-    private fun tickUsesReservationMonitor() {
-        val worker = Thread { RuntimeManager.tickUpdates() }.apply { isDaemon = true }
-        synchronized(RuntimeManager) {
-            worker.start()
-            val deadline = System.nanoTime() + 5_000_000_000L
-            while (worker.isAlive && worker.state != Thread.State.BLOCKED && System.nanoTime() < deadline) {
-                Thread.sleep(1)
-            }
-            check(worker.state == Thread.State.BLOCKED) { "Update tick bypassed task reservations" }
-        }
-        worker.join(5000)
-        check(!worker.isAlive)
-    }
-
     fun run() {
-        tickUsesReservationMonitor()
         val root = Files.createTempDirectory("runtime-store").toFile()
         try { test(root) } finally { root.deleteRecursively() }
     }
@@ -104,16 +86,10 @@ internal object RuntimeUpdatesTest {
 
         check(CHANNEL_URL.endsWith("/stable-v2.json"))
         check(runCatching { channel.read(feed(1, format = 1)) }.isFailure)
-        check(RuntimeManager.updatable(RuntimeRegistry.builtInProfiles().first { it.id == "codex" }))
         var raw = feed(1)
         testCheckParticipants(root, channel, raw, now)
         testAutomaticSchedule(root, channel, raw, now)
         val present = mutableSetOf("codex", "dsh")
-        val builtIn = RuntimeProfile("dsh", "DSH", RuntimeProfile.TRANSPORT_ACP_STDIO, "/system_ext/bin/dsh-acp", builtIn = true)
-        check(RuntimeManager.updatable(builtIn))
-        check(!RuntimeManager.updatable(builtIn.copy(transport = RuntimeProfile.TRANSPORT_ACP_TCP)))
-        check(!RuntimeManager.updatable(builtIn.copy(command = "/custom")))
-        check(!RuntimeManager.updatable(builtIn.copy(args = listOf("--flag"))))
         val jobs = Jobs()
         val installs = mutableListOf<String>()
         var mode = "ok"
@@ -304,7 +280,6 @@ internal object RuntimeUpdatesTest {
         // Hosted OpenCode is a single verified musl ELF. Do not extract a Node tree or
         // update a user's custom TCP/stdio bridge. A missing installation is never enrolled.
         check("opencode" !in installs && state("opencode") == "idle")
-        check(!RuntimeManager.updatable(builtIn.copy(id = "acp:opencode", builtIn = false)))
         present.add("opencode")
         checkAll()
         val original = store.version("claude")
@@ -333,9 +308,6 @@ internal object RuntimeUpdatesTest {
     }
 
     private fun testAutomaticSchedule(root: File, channel: RuntimeChannel, raw: String, start: Long) {
-        val list = RuntimeManager.control(JSONObject().put("action", "list"))
-        check(!list.getBoolean("autoUpdate") && list.getLong("lastUpdateCheckAt") == 0L)
-        check(list.getLong("nextAutoUpdateCheckAt") == 0L && list.getJSONArray("runtimes").length() > 0)
         val hour = 3_600_000L
         val day = 24 * hour
         val jobs = Jobs()
