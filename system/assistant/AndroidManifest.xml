@@ -12,6 +12,7 @@
  <uses-permission android:name="android.permission.READ_SMS"/>
  <uses-permission android:name="android.permission.SEND_SMS"/>
  <uses-permission android:name="android.permission.RECEIVE_SMS"/>
+ <uses-permission android:name="android.permission.CALL_PHONE"/>
  <uses-permission android:name="android.permission.READ_CALL_LOG"/>
  <uses-permission android:name="android.permission.WRITE_CALL_LOG"/>
  <uses-permission android:name="android.permission.READ_CONTACTS"/>
@@ -44,7 +45,7 @@
  <uses-permission android:name="android.permission.MODIFY_AUDIO_ROUTING"/>
  <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
  <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
- <queries><package android:name="org.lineageos.recorder"/><package android:name="org.lineageos.twelve"/><intent><action android:name="android.intent.action.VIEW"/><data android:mimeType="audio/*"/></intent><package android:name="com.android.deskclock"/><package android:name="org.agentos.webpreview"/><package android:name="ai.taku.lab.claw"/><package android:name="ai.taku.lab.stickermedia"/><package android:name="org.agentos.agent"/><package android:name="org.agentos.surfaces"/><package android:name="org.agentos.memory"/><package android:name="org.agentos.audio"/><package android:name="org.taku.vault"/><provider android:authorities="org.taku.vault.open-access"/><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent><intent><action android:name="android.speech.RecognitionService"/></intent></queries>
+ <queries><provider android:authorities="org.agentos.environment.arrival"/><provider android:authorities="org.agentos.notebook"/><provider android:authorities="org.taku.surf.open-access"/><package android:name="org.lineageos.recorder"/><package android:name="org.lineageos.twelve"/><intent><action android:name="android.intent.action.VIEW"/><data android:mimeType="audio/*"/></intent><package android:name="com.android.deskclock"/><package android:name="org.agentos.webpreview"/><package android:name="org.agentos.nshgenui"/><provider android:authorities="org.agentos.nshgenui.compiler"/><provider android:authorities="org.agentos.nshgenui.host"/><package android:name="ai.taku.lab.claw"/><package android:name="ai.taku.lab.stickermedia"/><package android:name="org.agentos.agent"/><package android:name="org.agentos.surfaces"/><package android:name="org.agentos.memory"/><package android:name="org.agentos.audio"/><package android:name="org.taku.vault"/><provider android:authorities="org.taku.vault.open-access"/><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent><intent><action android:name="android.speech.RecognitionService"/></intent></queries>
  <application android:label="Taku System Assistant" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:usesCleartextTraffic="false" android:networkSecurityConfig="@xml/panel_network_security">
   <service android:name=".NotificationAccessService" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE" android:exported="true">
    <intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter>
@@ -70,7 +71,7 @@
   <activity android:name=".SongRecognitionActivity" android:exported="false" android:excludeFromRecents="true"
       android:theme="@style/Theme.Taku.SongOverlay" android:taskAffinity="org.agentos.assistant.song"/>
   <service android:name=".SongMicCaptureService" android:exported="false" android:foregroundServiceType="microphone"/>
-  <service android:name=".CameraCaptureService" android:exported="false" android:foregroundServiceType="camera"/>
+  <service android:name=".CameraCaptureService" android:exported="false" android:foregroundServiceType="camera|microphone"/>
   <service android:name=".VoiceRecorderService" android:exported="false" android:foregroundServiceType="microphone"/>
   <service android:name=".AudioCaptureService" android:exported="false" android:foregroundServiceType="microphone"/>
   <receiver android:name=".MatterReceiver" android:exported="false">
@@ -89,9 +90,14 @@
   <provider android:name=".ActivityHistoryProvider" android:authorities="org.agentos.assistant.activity-history" android:exported="true" android:grantUriPermissions="false"/>
   <provider android:name=".CallsProvider" android:authorities="org.agentos.assistant.calls" android:exported="true" android:grantUriPermissions="false"/>
   <provider android:name=".MediaPlaybackProvider" android:authorities="org.agentos.assistant.media" android:exported="true" android:grantUriPermissions="false"/>
+  <provider android:name=".AppsProvider" android:authorities="org.agentos.assistant.apps" android:exported="true" android:grantUriPermissions="false"/>
+  <provider android:name=".CalculatorProvider" android:authorities="org.agentos.assistant.calculator" android:exported="true" android:grantUriPermissions="false"/>
+  <provider android:name=".UpdaterProvider" android:authorities="org.agentos.assistant.updater" android:exported="true" android:grantUriPermissions="false"/>
+  <provider android:name=".BackupProvider" android:authorities="org.agentos.assistant.backup" android:exported="true" android:grantUriPermissions="false"/>
   <provider android:name=".CameraProvider" android:authorities="org.agentos.assistant.camera" android:exported="true" android:grantUriPermissions="false"/>
   <provider android:name=".RecorderProvider" android:authorities="org.agentos.assistant.recorder" android:exported="true" android:grantUriPermissions="false"/>
   <provider android:name=".NotificationsProvider" android:authorities="org.agentos.assistant.notifications" android:exported="true" android:grantUriPermissions="false"/>
+  <provider android:name=".MmsPduProvider" android:authorities="org.agentos.assistant.mms-pdu" android:exported="false" android:grantUriPermissions="true"/>
   <provider android:name=".SmsProvider" android:authorities="org.agentos.assistant.sms" android:exported="true" android:grantUriPermissions="false"/>
   <provider android:name=".ContactsProvider" android:authorities="org.agentos.assistant.contacts" android:exported="true" android:grantUriPermissions="false"/>
   <provider android:name=".ClockProvider" android:authorities="org.agentos.assistant.clock" android:exported="true" android:grantUriPermissions="false"/>

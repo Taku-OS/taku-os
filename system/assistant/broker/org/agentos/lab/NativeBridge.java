@@ -550,6 +550,9 @@ final class NativeBridge {
     break;
    }
    case "appPermissions":answer=AppPermissionPolicy.control(input,uid);break;
+   case "appsRuntimePermission":
+    if(!assistantPeer(uid,peerDomain(s)))throw new SecurityException("APPS_PERMISSION_DENIED");
+    answer=AppsBridge.runtimePermission(input.getJSONObject("arguments"));break;
    case "sessionRemovals":answer=SessionRemovalRuntime.control(input);break;
    case "dedicatedScreensDebug":answer=dedicatedScreensDebug(uid,input);break;
    case "protocol":answer=protocol();break;
@@ -673,6 +676,9 @@ final class NativeBridge {
     if(cause instanceof IOException && "UI_CONFIRMATION_REQUIRED".equals(cause.getMessage()))error.put("code","UI_CONFIRMATION_REQUIRED");
     if("systemAi".equals(input.optString("op")) && cause instanceof ImeReplyError ai
             && "rate_limited".equals(ai.code))error.put("code",ai.code);
+    // A caller that pays per request must know whether this one was sent.
+    if("ui".equals(input.optString("op")))error.put("dispatched",!(failure instanceof SystemAi.NotSent))
+            .put("code",cause instanceof ImeReplyError ai?"UI_"+ai.code.toUpperCase(Locale.ROOT):"UI_UNAVAILABLE");
    }
    s.getOutputStream().write(error.toString().getBytes(StandardCharsets.UTF_8));
    return;
@@ -805,7 +811,7 @@ final class NativeBridge {
    JSONObject thread=result.getJSONObject("thread");String id=thread.getString("id");
    DedicatedScreensOnDevice.shared().observeRemovalThread(thread);
    if(method.equals("thread/start")||method.equals("thread/read")||method.equals("thread/resume"))threadAvailability(id,"current");
-   if((method.equals("thread/read")||method.equals("thread/resume"))&&!MemoryGen.owns(id))AgentViews.prepareReply(id,HarnessCatalog.replyContract(),true);
+   if((method.equals("thread/read")||method.equals("thread/resume"))&&!MemoryGen.owns(id))AgentViews.prepareReply(id,true);
    boolean metadata=method.equals("thread/resume")&&params!=null&&params.optBoolean("excludeTurns")||method.equals("thread/read")&&(params==null||!params.optBoolean("includeTurns"));
    if(metadata)AgentViews.saveMetadata(thread);else AgentViews.save(thread);
    if(method.equals("thread/start"))CodexAppServer.shared.rememberNativeThread(result);
@@ -813,7 +819,7 @@ final class NativeBridge {
    scheduleReferenceGrantRefresh(thread.optJSONArray("turns"), false);
   }
   if(method.equals("thread/turns/list")&&params!=null){
-   String id=params.getString("threadId");if(!MemoryGen.owns(id))AgentViews.prepareReply(id,HarnessCatalog.replyContract(),true);
+   String id=params.getString("threadId");if(!MemoryGen.owns(id))AgentViews.prepareReply(id,true);
    boolean descending=!params.optString("sortDirection","desc").equals("asc"),hasCursor=!params.optString("cursor").isEmpty();
    JSONArray page=result.getJSONArray("data");
    AgentViews.mergeTurnPage(id,page,descending,descending?hasCursor:!hasCursor,params.optString("itemsView").equals("full"));
@@ -894,6 +900,8 @@ final class NativeBridge {
   if(method.equals("turn/completed")){JSONObject completed=p.getJSONObject("turn");String turn=completed.getString("id");PhoneGestures.endTurn(thread,turn);cancelPhoneWorkers(thread,turn);
    turnMedia.remove(thread+"\n"+turn);
    PhoneNativeTools.actionTurnEnded(thread,turn);
+   if("completed".equals(completed.optString("status")))PhoneGenUi.clearTurnBuilds(thread,turn);
+   else PhoneGenUi.cancelTurnBuilds(thread,turn);
    phonePolicyChanges.remove(thread+"\n"+turn);
    boolean current=turn.equals(s.optString("activeTurnId"));
    requests.values().removeIf(q->{JSONObject params=q.optJSONObject("params");if(params!=null&&thread.equals(params.optString("threadId"))&&(turn.equals(params.optString("turnId"))||(current&&params.optString("turnId").isEmpty()))){releaseBrokerAction(q);return true;}return false;});
@@ -1050,10 +1058,13 @@ final class NativeBridge {
   String tool=params.optString("tool");
   boolean phoneTool=method.equals("item/tool/call")&&(tool.startsWith("taku_phone")||params.optString("namespace").equals("taku_phone"));
   boolean inspectTool=phoneTool&&matchesTool(tool,"inspect_ui");
-  // Pin a budget approval to the current Android user before showing it. Run am outside the bridge lock.
+  // Pin a budget or visit approval to the current Android user before showing it. Run am outside the bridge lock.
   boolean budget=phoneTool&&matchesTool(tool,"content_wellbeing");
   boolean budgetRead=budget&&params.optJSONObject("arguments")!=null&&"evaluate".equals(params.getJSONObject("arguments").optString("action"));
-  if(budget&&!budgetRead){
+  boolean visits=phoneTool&&matchesTool(tool,"location_history");
+  JSONObject visitArgs=visits?params.optJSONObject("arguments"):null;
+  boolean visitRead=visitArgs!=null&&("list".equals(visitArgs.opt("action"))||"status".equals(visitArgs.opt("action")));
+  if((budget&&!budgetRead)||(visits&&!visitRead)){
    try{params=new JSONObject(params.toString()).put("_budgetUser",PhoneAppCatalog.currentUser());}
    catch(Exception unavailable){server.nativeReply(event.get("id"),PhoneNativeTools.failure("CURRENT_ANDROID_USER_UNAVAILABLE"));return;}
   }
@@ -1139,7 +1150,7 @@ final class NativeBridge {
     DedicatedScreensOnDevice.shared().asked(params.optString("threadId"),shown.optString(confirmation?"title":"question"),shown.optString("returnTo"));
     queuePhoneCard(event.get("id"),confirmation?"phone/confirmAction":"phone/askUser",snapshot);return;
    }
-   boolean observation=inspectTool||matchesTool(tool,"list_shortcuts")||matchesTool(tool,"vault_list")||tool.endsWith("device_info")||matchesTool(tool,"crop_card_image")||matchesTool(tool,"card_layout_guide")||matchesTool(tool,"screen_status")||matchesTool(tool,"inspect_uber_upcoming")||tool.endsWith("observe_background")||matchesTool(tool,"library_search")||tool.endsWith("memory_search")||tool.endsWith("memory_get")||matchesTool(tool,"notebook_recall")||matchesTool(tool,"notebook_read_video")||matchesTool(tool,"video_provider_status")||matchesTool(tool,"notebook_lists")||matchesTool(tool,"notebook_query")||matchesTool(tool,"apps")||(matchesTool(tool,"matter")&&params.optJSONObject("arguments")!=null&&params.getJSONObject("arguments").optString("action").equals("read"))||(matchesTool(tool,"events")&&ProactiveEvents.observation(params.optJSONObject("arguments")))||(matchesTool(tool,"audio")&&params.optJSONObject("arguments")!=null&&(params.getJSONObject("arguments").optString("action").equals("capabilities")||params.getJSONObject("arguments").optString("operation").equals("status")));
+   boolean observation=inspectTool||matchesTool(tool,"list_shortcuts")||matchesTool(tool,"vault_list")||tool.endsWith("device_info")||matchesTool(tool,"crop_card_image")||matchesTool(tool,"screen_status")||matchesTool(tool,"inspect_uber_upcoming")||tool.endsWith("observe_background")||matchesTool(tool,"library_search")||tool.endsWith("memory_search")||tool.endsWith("memory_get")||matchesTool(tool,"notebook_recall")||matchesTool(tool,"notebook_read_video")||matchesTool(tool,"video_provider_status")||matchesTool(tool,"notebook_lists")||matchesTool(tool,"notebook_query")||(matchesTool(tool,"apps")&&AppsBridge.observation(params.optJSONObject("arguments")))||(matchesTool(tool,"matter")&&params.optJSONObject("arguments")!=null&&params.getJSONObject("arguments").optString("action").equals("read"))||(matchesTool(tool,"events")&&ProactiveEvents.observation(params.optJSONObject("arguments")))||(matchesTool(tool,"audio")&&params.optJSONObject("arguments")!=null&&(params.getJSONObject("arguments").optString("action").equals("capabilities")||params.getJSONObject("arguments").optString("operation").equals("status")));
    if(matchesTool(tool,"media_playback"))observation=true;
    // Cards and tracked items on this phone only, and only in the automatic reminders conversation (FeedAgent.tool).
    if(matchesTool(tool,"feed"))observation=true;
@@ -1172,6 +1183,10 @@ final class NativeBridge {
    boolean smsApproval=SmsBridge.requiresApproval(smsArgs);
    JSONObject recorderArgs=matchesTool(tool,"recorder")?params.optJSONObject("arguments"):null;
    boolean recorderApproval=RecorderBridge.requiresApproval(recorderArgs);
+   JSONObject backupArgs=matchesTool(tool,"backup")?params.optJSONObject("arguments"):null;
+   boolean backupApproval=BackupBridge.requiresApproval(backupArgs);
+   JSONObject appsArgs=matchesTool(tool,"apps")?params.optJSONObject("arguments"):null;
+   boolean appsApproval=AppsBridge.requiresApproval(appsArgs);
    JSONObject cameraArgs=matchesTool(tool,"camera")?params.optJSONObject("arguments"):null;
    boolean cameraApproval=CameraBridge.requiresApproval(cameraArgs);
    JSONObject mediaArgs=matchesTool(tool,"media")?params.optJSONObject("arguments"):null;
@@ -1188,6 +1203,9 @@ final class NativeBridge {
    if(matchesTool(tool,"calendar"))observation=CalendarBridge.observation(calendarArgs);
    if(matchesTool(tool,"calls"))observation=CallsBridge.observation(callsArgs);
    if(matchesTool(tool,"photos"))observation=PhotosBridge.observation(photosArgs);
+   if(matchesTool(tool,"calculator"))observation=CalculatorBridge.observation(params.optJSONObject("arguments"));
+   if(matchesTool(tool,"updater"))observation=UpdaterBridge.observation(params.optJSONObject("arguments"));
+   if(matchesTool(tool,"backup"))observation=BackupBridge.observation(backupArgs);
    if(matchesTool(tool,"device_settings"))observation=DeviceSettingsBridge.observation(deviceSettingsArgs);
    if(matchesTool(tool,"clock"))observation=ClockBridge.observation(clockArgs);
    if(matchesTool(tool,"files"))observation=FilesBridge.observation(filesArgs);
@@ -1205,6 +1223,7 @@ final class NativeBridge {
    if(preparedShortcut!=null)observation=!preparedShortcut.getDefinition().getNeedsConversationConfirmation();
    if(outbound)observation=false;
    if(matchesTool(tool,"app_usage")||matchesTool(tool,"activity_history")||matchesTool(tool,"content_assess"))observation=true;
+   if(visits)observation=visitRead;
    if(budget)observation=budgetRead;
    if(matchesTool(tool,"mail")){
     if(!mailReadOnly(params.optJSONObject("arguments"))){
@@ -1233,7 +1252,7 @@ final class NativeBridge {
     try{params=PhoneNativeTools.bindActionTarget(params);}
     catch(Exception denied){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(denied)));return;}
    }
-   if(!observation&&(mode.equals("ask")||calendarApproval||callsApproval||photosApproval||clockApproval||deviceSettingsApproval||filesApproval||contactsApproval||smsApproval||notificationsApproval||recorderApproval||cameraApproval||notebookApproval||matchesTool(tool,"content_wellbeing"))){
+   if(!observation&&(mode.equals("ask")||calendarApproval||callsApproval||photosApproval||clockApproval||deviceSettingsApproval||filesApproval||contactsApproval||smsApproval||notificationsApproval||recorderApproval||cameraApproval||appsApproval||backupApproval||notebookApproval||matchesTool(tool,"location_history")||matchesTool(tool,"content_wellbeing"))){
     JSONObject visible=new JSONObject(params.toString()).put("reason",phoneApprovalReason(tool,params.optJSONObject("arguments")));
     // Details are generated from the very arguments that will run on acceptance.
     visible.remove("approvalDetails");
@@ -1247,7 +1266,7 @@ final class NativeBridge {
      try{visible.put("approvalDetails",CalendarBridge.approvalDetails(calendarArgs));}
      catch(IOException invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(invalid)));return;}
     }
-    if(callsArgs!=null||photosArgs!=null||deviceSettingsArgs!=null||clockArgs!=null
+    if(appsArgs!=null||backupArgs!=null||callsArgs!=null||photosArgs!=null||deviceSettingsArgs!=null||clockArgs!=null
             ||filesArgs!=null||contactsApproval||smsApproval
             ||recorderArgs!=null||cameraArgs!=null||mediaArgs!=null||matchesTool(tool,"weather")||notificationsApproval){
      prepareNativeApproval(server,event.get("id"),visible,mode);
@@ -1294,8 +1313,22 @@ final class NativeBridge {
    try {
     String tool=visible.getString("tool");
     JSONObject args=visible.optJSONObject("arguments");
-    if(matchesTool(tool,"calls"))visible.put("approvalDetails",CallsBridge.approvalDetails(args));
-    else if(matchesTool(tool,"photos"))visible.put("approvalDetails",PhotosBridge.approvalDetails(args));
+    if(matchesTool(tool,"calls")){
+     var prepared=CallsBridge.prepareApproval(args);
+     visible.put("arguments",prepared.arguments()).put("approvalDetails",prepared.details());
+    }
+    else if(matchesTool(tool,"photos")){
+     var prepared=PhotosBridge.prepareApproval(args);
+     visible.put("arguments",prepared.arguments()).put("approvalDetails",prepared.details());
+    }
+    else if(matchesTool(tool,"apps")){
+     var prepared=AppsBridge.prepareApproval(args);
+     visible.put("arguments",prepared.arguments()).put("approvalDetails",prepared.details());
+    }
+    else if(matchesTool(tool,"backup")){
+     var prepared=BackupBridge.prepareApproval(args);
+     visible.put("arguments",prepared.arguments()).put("approvalDetails",prepared.details());
+    }
     else if(matchesTool(tool,"device_settings"))visible.put("approvalDetails",DeviceSettingsBridge.approvalDetails(args));
     else if(matchesTool(tool,"clock")){
      var prepared=ClockBridge.prepareApproval(args);
@@ -1414,6 +1447,13 @@ final class NativeBridge {
       &&"webapp_inspect".equals(args.optString("action"));
  }
  private static String phoneApprovalReason(String tool,JSONObject args){
+  if(matchesTool(tool,"location_history") && args!=null){
+   return switch(args.optString("action")){
+    case "delete" -> args.optBoolean("all") ? "Permanently delete all location history?" : "Permanently delete the selected visits, including stops crossing the date range?";
+    case "rename" -> "Change this place name for every visit here?";
+    default -> "Change location history settings? Background location can record stops. Area lookup may send coordinates to Android location services. Shorter retention deletes older records.";
+   };
+  }
   if(matchesTool(tool,"request_apps"))return "Allow this task to reserve the listed apps in a background workspace?";
   if(matchesTool(tool,"release_apps"))return "Allow this task to release the listed apps from its background workspace?";
   if(matchesTool(tool,"identify_song"))return "Allow song identification? After you confirm on your phone, Taku sends a short audio clip to Shazam Core through RapidAPI. Each lookup costs 3 credits, even if there is no match.";
@@ -1437,6 +1477,8 @@ final class NativeBridge {
   if(matchesTool(tool,"contacts")&&args!=null)return ContactsBridge.approvalReason(args);
   if(matchesTool(tool,"sms")&&args!=null)return SmsBridge.approvalReason(args);
   if(matchesTool(tool,"recorder")&&args!=null)return RecorderBridge.approvalReason(args);
+  if(matchesTool(tool,"backup")&&args!=null)return BackupBridge.approvalReason(args);
+  if(matchesTool(tool,"apps")&&args!=null)return AppsBridge.approvalReason(args);
   if(matchesTool(tool,"camera")&&args!=null)return CameraBridge.approvalReason(args);
   if(matchesTool(tool,"media")&&args!=null)return MediaBridge.approvalReason(args);
   if(matchesTool(tool,"location")&&args!=null&&"dining_area".equals(args.optString("action")))
@@ -1451,7 +1493,7 @@ final class NativeBridge {
   if(matchesTool(tool,"run_shortcut"))return "Allow running Shortcut "+(args==null?"":args.optString("shortcutId"))+" (revision "+(args==null?"":args.optInt("revision"))+")? It can act in the held app on this exact screen allocation, contact websites, show notifications or read the clipboard.";
   if(matchesTool(tool,"prepare_foreground_draft"))return "Allow preparing a draft in the current conversation input field without sending it?";
   if(matchesTool(tool,"understand_video"))return "Allow sending this video link and question to the configured cloud video analysis service?";
-  if(matchesTool(tool,"fetch_card_image"))return "Allow opening this web page to get a picture for the card? The address leaves the device.";
+  if(matchesTool(tool,"fetch_card_image"))return "Allow getting a picture for the card from this web address? The address leaves the device.";
   if(matchesTool(tool,"food_delivery")){
    String app="doordash".equals(args.optString("platform"))?"DoorDash":"Uber Eats";
    return FoodDeliveryTool.launchesApp(args)
@@ -1576,8 +1618,11 @@ final class NativeBridge {
   if (params == null) return null;
   String tool = params.optString("tool");
   JSONObject args = params.optJSONObject("arguments");
+  if (matchesTool(tool, "calls") && CallsBridge.requiresVoucher(args)) return "CALLS_CONFIRMATION_REQUIRED";
   if (matchesTool(tool, "sms") && SmsBridge.sends(args)) return "SMS_CONFIRMATION_REQUIRED";
   if (matchesTool(tool, "recorder") && RecorderBridge.requiresVoucher(args)) return "RECORDER_CONFIRMATION_REQUIRED";
+  if (matchesTool(tool, "backup") && BackupBridge.requiresVoucher(args)) return "BACKUP_CONFIRMATION_REQUIRED";
+  if (matchesTool(tool, "apps") && AppsBridge.requiresVoucher(args)) return "APPS_CONFIRMATION_REQUIRED";
   if (matchesTool(tool, "camera") && CameraBridge.requiresVoucher(args)) return "CAMERA_CONFIRMATION_REQUIRED";
   if (matchesTool(tool, "notifications") && NotificationsBridge.requiresVoucher(args)) return "NOTIFICATIONS_CONFIRMATION_REQUIRED";
   return null;
@@ -1866,6 +1911,8 @@ final class NativeBridge {
     ||matchesTool(tool,"notifications")&&!NotificationsBridge.observation(args)
     ||matchesTool(tool,"media")&&!MediaBridge.observation(args)
     ||matchesTool(tool,"recorder")&&!RecorderBridge.observation(args)
+    ||matchesTool(tool,"backup")&&!BackupBridge.observation(args)
+    ||matchesTool(tool,"apps")&&!AppsBridge.observation(args)
     ||matchesTool(tool,"camera")&&!CameraBridge.observation(args)
     ||matchesTool(tool,"weather")&&!WeatherBridge.observation(args);
   if(!mutation)return action;
@@ -1875,6 +1922,7 @@ final class NativeBridge {
     if(!phoneTurnActive(params)||Thread.currentThread().isInterrupted())throw new IOException("TURN_NOT_ACTIVE");
     String mode=phonePermissions.getOrDefault(thread,"full");
     if("readOnly".equals(mode)||"ask".equals(mode)&&!approved
+      ||!approved&&providerVoucherError(params)!=null
       ||epoch!=phoneWriteEpochs.getOrDefault(thread,0L)
       ||phonePolicyChanges.containsKey(thread+"\n"+params.optString("turnId")))throw new IOException("PERMISSION_DENIED");
    }
@@ -1949,6 +1997,20 @@ final class NativeBridge {
     return;
    }
   }
+  if(changes.isEmpty()&&matchesTool(tool,"backup")&&!BackupBridge.observation(params.optJSONObject("arguments"))){
+   String mode=phonePermissions.getOrDefault(params.optString("threadId"),"full");
+   if("readOnly".equals(mode)||!approved){
+    try{server.nativeReply(id,PhoneNativeTools.rejected(params,"BACKUP_CONFIRMATION_REQUIRED"));}catch(Exception ignored){}
+    return;
+   }
+  }
+  if(changes.isEmpty()&&matchesTool(tool,"apps")&&!AppsBridge.observation(params.optJSONObject("arguments"))){
+   String mode=phonePermissions.getOrDefault(params.optString("threadId"),"full");
+   if("readOnly".equals(mode)||!approved&&("ask".equals(mode)||AppsBridge.requiresApproval(params.optJSONObject("arguments")))){
+    try{server.nativeReply(id,PhoneNativeTools.rejected(params,"This app operation requires a writable conversation and the applicable approval"));}catch(Exception ignored){}
+    return;
+   }
+  }
   if(changes.isEmpty()&&matchesTool(tool,"camera")&&!CameraBridge.observation(params.optJSONObject("arguments"))){
    String mode=phonePermissions.getOrDefault(params.optString("threadId"),"full");
    if("readOnly".equals(mode)||!approved&&("ask".equals(mode)||CameraBridge.requiresApproval(params.optJSONObject("arguments")))){
@@ -2004,10 +2066,10 @@ final class NativeBridge {
   boolean vaultTool=matchesTool(tool,"vault_fill");
   boolean outbound=outboundWebResource(params);
   PhoneNativeTools.Dispatch subjectCrop=subjectCrops.remove(params);
-  boolean turnBound = matchesTool(tool,"activity_history")
+  boolean turnBound = matchesTool(tool,"activity_history") || matchesTool(tool,"location_history")
       || matchesTool(tool,"library_search") || matchesTool(tool,"library_write") || matchesTool(tool,"memory_search") || matchesTool(tool,"memory_get") || subjectCrop!=null || outbound || search!=null || surfTool || inspectTool || shortcutTool || vaultTool
       || matchesTool(tool,"content_wellbeing") || matchesTool(tool,"app_usage")
-      || matchesTool(tool,"identify_song") || matchesTool(tool,"calls") || matchesTool(tool,"clock") || matchesTool(tool,"device_settings") || matchesTool(tool,"files") || matchesTool(tool,"photos") || matchesTool(tool,"contacts") || matchesTool(tool,"sms") || matchesTool(tool,"notifications") || matchesTool(tool,"media") || matchesTool(tool,"recorder") || matchesTool(tool,"camera")
+      || matchesTool(tool,"identify_song") || matchesTool(tool,"calls") || matchesTool(tool,"clock") || matchesTool(tool,"device_settings") || matchesTool(tool,"calculator") || matchesTool(tool,"updater") || matchesTool(tool,"backup") || matchesTool(tool,"files") || matchesTool(tool,"photos") || matchesTool(tool,"contacts") || matchesTool(tool,"sms") || matchesTool(tool,"notifications") || matchesTool(tool,"media") || matchesTool(tool,"recorder") || matchesTool(tool,"camera")
       || matchesTool(tool,"payment_split") || matchesTool(tool,"notebook_save_note") || matchesTool(tool,"weather")
       || matchesTool(tool,"memory_remember") || matchesTool(tool,"memory_manage") || PhoneNativeTools.observedAction(params);
   PhoneNativeTools.Dispatch dispatch=guardPhoneDispatch(params,approved,
@@ -2015,7 +2077,7 @@ final class NativeBridge {
   Thread worker=new Thread(()->{
    try{
     if(Thread.currentThread().isInterrupted()){if(preparedShortcut!=null)preparedShortcut.clearInputs();return;}
-    if(approved && matchesTool(tool,"content_wellbeing") && params.optInt("_budgetUser",-1)!=PhoneAppCatalog.currentUser())
+    if(approved && (matchesTool(tool,"content_wellbeing") || matchesTool(tool,"location_history")) && params.optInt("_budgetUser",-1)!=PhoneAppCatalog.currentUser())
      throw new IOException("ANDROID_USER_CHANGED");
     if(inspectTool){publishInspection(server,id,params,owner,inspectionDeadline);return;}
     JSONObject result;

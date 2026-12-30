@@ -21,6 +21,15 @@ public final class SmsConfirmation {
         return text;
     }
 
+    /** Captions may be omitted/empty; unlike SMS text, all control/format characters are rejected. */
+    public static String mmsBody(Object value) {
+        if (value == null) return "";
+        if (!(value instanceof String text) || text.length() > 1000
+                || text.codePoints().anyMatch(c -> Character.isISOControl(c) || Character.getType(c) == Character.FORMAT))
+            throw new IllegalArgumentException("INVALID_SMS_BODY");
+        return text.isEmpty() ? "" : body(text);
+    }
+
     public static String address(Object value) {
         if (!(value instanceof String text) || text.length() > 128 || !text.matches("[+0-9\\s\\p{Z}().-]+")
                 || text.trim().startsWith("-")) throw new IllegalArgumentException("INVALID_SMS_ADDRESS");

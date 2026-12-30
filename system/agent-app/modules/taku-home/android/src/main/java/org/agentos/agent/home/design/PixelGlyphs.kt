@@ -41,6 +41,20 @@ object PixelGlyphs {
     "photo" to listOf(".........", "XXXXXXXXX", "X.......X", "X.XX....X", "X.XX..X.X", "X....XXXX", "X..XXXXXX", "XXXXXXXXX", "........."),
     "pin" to listOf("..XXXXX..", ".XXXXXXX.", "XXX...XXX", "XXX...XXX", ".XXXXXXX.", "..XXXXX..", "...XXX...", "....X....", "........."),
     "home" to listOf("....X....", "...XXX...", "..XXXXX..", ".XXXXXXX.", "XXXXXXXXX", ".XX...XX.", ".XX.X.XX.", ".XX.X.XX.", ".XXXXXXX."),
+    "plane" to listOf("...X.....", "...XX....", "....XX...", "X...XXX..", "XXXXXXXXX", "X...XXX..", "....XX...", "...XX....", "...X....."),
+    "train" to listOf("..XXXXX..", ".X.....X.", ".X.....X.", ".XXXXXXX.", ".XXXXXXX.", ".X.XXX.X.", ".XXXXXXX.", "..X...X..", ".X.....X."),
+    "wallet" to listOf(".........", ".XXXXXX..", "X......X.", "XXXXXXXXX", "X.......X", "X....XXXX", "X....X.XX", "X....XXXX", "XXXXXXXXX"),
+    "timer" to listOf("...XXX...", "....X....", "..XXXXX..", ".X..X..X.", ".X..X..X.", ".X..XX.X.", ".X.....X.", "..XXXXX..", "........."),
+    "check" to listOf(".XXXXXXX.", "X.......X", "X......XX", "X.....XXX", "XX...XX.X", "XXX.XX..X", "X.XXX...X", "X..X....X", ".XXXXXXX."),
+    "dumbbell" to listOf(".........", ".X.....X.", "XX.....XX", "XX.....XX", "XXXXXXXXX", "XX.....XX", "XX.....XX", ".X.....X.", "........."),
+    "heart" to listOf(".........", ".XX...XX.", "XXXX.XXXX", "XXXXXXXXX", "XXXXXXXXX", ".XXXXXXX.", "..XXXXX..", "...XXX...", "....X...."),
+    "cloud" to listOf(".........", "...XXX...", "..XXXXX..", ".XXXXXXX.", "XXXXXXXXX", "XXXXXXXXX", ".XXXXXXX.", ".........", "........."),
+    "bowl" to listOf("...X.X...", "..X.X....", "...X.X...", ".........", "XXXXXXXXX", "XXXXXXXXX", ".XXXXXXX.", "..XXXXX..", "...XXX..."),
+    "book" to listOf(".........", "XXXX.XXXX", "X...X...X", "X...X...X", "X...X...X", "X...X...X", "XXXX.XXXX", "....X....", "........."),
+    "bag" to listOf("...XXX...", "..X...X..", "..X...X..", "XXXXXXXXX", "XXXXXXXXX", "XXXXXXXXX", "XXXXXXXXX", "XXXXXXXXX", ".XXXXXXX."),
+    "trophy" to listOf("XXXXXXXXX", "X.XXXXX.X", "X.XXXXX.X", ".XXXXXXX.", "..XXXXX..", "...XXX...", "....X....", "...XXX...", "..XXXXX.."),
+    "calendar" to listOf("..X...X..", "XXXXXXXXX", "XXXXXXXXX", "X.......X", "X.X.X.X.X", "X.......X", "X.X.X...X", "X.......X", "XXXXXXXXX"),
+    "spark" to listOf("....X....", "....X....", "...XXX...", "..XXXXX..", "XXXXXXXXX", "..XXXXX..", "...XXX...", "....X....", "....X...."),
   )
 
   private val aliases = mapOf("checklist" to "list", "tasks" to "list", "coffee" to "cup", "message" to "chat", "location" to "pin")

@@ -509,6 +509,66 @@ public final class NativeTurnSkillsTest {
             check(rig.requests("skills/list").size() == 3, "legacy run adds no duplicate discovery RPC");
         }
     }
+    /** One queued turn of a conversation, and the replyContract its model was given. */
+    private static JSONObject replyContract(Rig rig, String id, JSONObject request) throws Exception {
+        int before = rig.requests("thread/inject_items").size();
+        File task = new File(rig.root, id);
+        task.mkdirs();
+        CodexAppServer.run(task, request.put("id", id).put("conversationId", rig.thread).put("prompt", "fixture"));
+        check(TaskBroker.read(new File(task, "done")).equals("completed"), id + " completes");
+        return injectedContext(rig, before).getJSONObject("replyContract");
+    }
+
+    /** The Feed agent's turns run in a conversation too, but make cards with another tool and for another place. */
+    private static void automaticRemindersAreNoChat() throws Exception {
+        try (Rig rig = new Rig(true, "")) {
+            List<String> chatOnly = List.of("`genui` tool: that is the only way to show UI", "The Home Feed is not yours to fill", "submit_project", "@taku.reply/1");
+            JSONObject chat = replyContract(rig, "chat-turn", new JSONObject());
+            check(chat.getString("mode").equals("conversation"), "a chat turn answers in the conversation");
+            for (String rule : chatOnly) check(chat.getString("instructions").contains(rule), "a chat turn is told: " + rule);
+
+            JSONObject reminders = replyContract(rig, "feed-turn", new JSONObject().put("feedAgent", true));
+            String told = reminders.getString("instructions");
+            check(reminders.getString("mode").equals("automatic-reminders"), "a Feed turn has a contract of its own");
+            for (String rule : chatOnly) check(!told.contains(rule), "a Feed turn is not told: " + rule);
+            check(told.contains("replaces every earlier replyContract") && told.contains("`taku_phone.feed` only") && told.contains("`taku-nsh-1`")
+                    && !told.contains("do not make cards"), "a Feed turn makes its cards with the feed tool");
+
+            check(replyContract(rig, "next-chat-turn", new JSONObject()).similar(chat), "the next chat turn gets its rules back");
+        }
+    }
+    /** The next report to GenUI about a turn of this conversation, as method and turn. */
+    private static String turnReport(String thread) throws Exception {
+        while (true) {
+            List<String> command = MemoryBridge.commands.poll(5, TimeUnit.SECONDS);
+            check(command != null, "GenUI hears about the turn");
+            JSONObject turn = new JSONObject(command.get(command.indexOf("--arg") + 1));
+            if (turn.getString("threadId").equals(thread)) return command.get(command.indexOf("--method") + 1) + " " + turn.getString("turnId");
+        }
+    }
+    private static void everyTurnThatBeginsEnds() throws Exception {
+        for (String end : List.of("completed", "interrupted", "lost")) {
+            try (Rig rig = new Rig(true, "")) {
+                TaskBroker.write(new File(rig.root, "turn-end"), end);
+                NativeBridge.state.put(rig.thread, new JSONObject());
+                File task = new File(rig.root, "task");
+                task.mkdirs();
+                JSONObject request = new JSONObject().put("id", "task").put("conversationId", rig.thread).put("prompt", "fixture");
+                try {
+                    CodexAppServer.run(task, request, () -> {
+                        // The clock is first read once the turn is under way, which is when the user stops it.
+                        if (end.equals("interrupted")) new File(task, "cancel").mkdir();
+                        return System.nanoTime();
+                    });
+                    check(TaskBroker.read(new File(task, "done")).equals(end.equals("interrupted") ? "cancelled" : end), "the turn is " + end);
+                } catch (IOException exited) {
+                    check(end.equals("lost"), "only a lost runtime fails the task: " + exited);
+                }
+                check(turnReport(rig.thread).equals("genui/turns/active fixture-turn"), "a turn is reported when it begins: " + end);
+                check(turnReport(rig.thread).equals("genui/turns/ended fixture-turn"), "and then when it is over: " + end);
+            }
+        }
+    }
     /** Production queue startup -> event store -> native turn -> injected context, without Android. */
     private static void confirmedPhotoTurn(String mode, String override, boolean fresh) throws Exception {
         try (Rig rig = new Rig(false, "")) {
@@ -566,7 +626,7 @@ public final class NativeTurnSkillsTest {
             check(!params.has("outputSchema") && params.getJSONArray("input").toString().contains(HIGGSFIELD), "primary chat and selected Higgsfield skill reach turn/start");
             JSONObject current = HarnessContext.read(rig.thread).getJSONObject("current");
             check(current.getJSONObject("environment").getJSONObject("current").getString("backgroundDisplayId").isEmpty(), "Harness accepts missing display");
-            check(current.getJSONObject("replyContract").getString("mode").equals("primary-card"), "event wake retains primary reply contract");
+            check(current.getJSONObject("replyContract").getString("mode").equals("conversation"), "event wake answers like the conversation it woke");
             JSONObject wake = current.getJSONObject("proactiveEvents").getJSONObject("wake");
             check(wake.getString("bindingId").equals(binding.getJSONObject("binding").getString("id"))
                     && wake.getString("bindingInstructions").contains("cap 1"), "owner binding instructions arrive through real context injection");
@@ -696,12 +756,15 @@ public final class NativeTurnSkillsTest {
                     result.put("thread", new JSONObject().put("id", thread)).put("model", "fixture");
                 } else if (method.equals("account/read")) result.put("account", new JSONObject());
                 else if (method.equals("turn/start")) result.put("turn", new JSONObject().put("id", "fixture-turn"));
-                else if (!Set.of("initialize", "thread/inject_items", "thread/realtime/start").contains(method))
+                else if (!Set.of("initialize", "thread/inject_items", "thread/realtime/start", "turn/interrupt").contains(method))
                     throw new AssertionError("Unexpected RPC: " + method);
                 output.println(response.put("result", result));
-                if (method.equals("turn/start")) output.println(new JSONObject().put("method", "turn/completed")
+                File turnEnd = new File(root, "turn-end");
+                String end = turnEnd.exists() ? TaskBroker.read(turnEnd) : "completed";
+                if (method.equals("turn/start") && end.equals("lost")) return;
+                if (method.equals(end.equals("interrupted") ? "turn/interrupt" : "turn/start")) output.println(new JSONObject().put("method", "turn/completed")
                         .put("params", new JSONObject().put("threadId", request.getJSONObject("params").getString("threadId"))
-                                .put("turn", new JSONObject().put("id", "fixture-turn").put("status", "completed"))));
+                                .put("turn", new JSONObject().put("id", "fixture-turn").put("status", end))));
             }
         }
     }
@@ -742,6 +805,8 @@ public final class NativeTurnSkillsTest {
             immediateMemory();
             concurrentPreparation();
             legacyEntrypoints();
+            automaticRemindersAreNoChat();
+            everyTurnThatBeginsEnds();
             System.out.println("NativeTurnSkillsTest: " + checks + " checks passed (real native/context/skill code; device and RPC fixtures)");
         } finally { skillsHome(original); }
     }

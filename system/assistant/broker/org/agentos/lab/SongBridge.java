@@ -152,6 +152,7 @@ final class SongBridge {
         for (int i = 0; i < artists.length(); i++) if (!name(artists.opt(i))) return invalidResponse();
         String title = response.getString("title");
         result.put("title", title).put("artists", artists);
+        if (response.opt("savedToNotebook") instanceof Boolean saved) result.put("savedToNotebook",saved);
         // Never forward URLs supplied by the provider. Build a Spotify link from a validated
         // track ID, or label it as a search when no exact track is known.
         if (response.opt("spotifyTrackId") instanceof String id && id.matches("[A-Za-z0-9]{22}")) {

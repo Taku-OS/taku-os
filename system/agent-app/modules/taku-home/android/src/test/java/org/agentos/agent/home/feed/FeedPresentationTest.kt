@@ -2,6 +2,8 @@ package org.agentos.agent.home.feed
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -9,7 +11,7 @@ class FeedPresentationTest {
   private fun card(id: String) = FeedCard.parse(JSONObject("""
     {"schema":"taku.feed-card/1","id":"$id","source":{"id":"agent","app":"Notes"},
      "summary":"A note","pin":{"label":"Note","icon":{"kind":"pixel","glyph":"chat"}},
-     "ui":{"catalog":"taku-feed-1","spec":{"root":"r","elements":{"r":{"type":"Text","props":{"text":"Hi"}}}}}}
+     "ui":{"catalog":"taku-nsh-1","project":{"presentationRef":"feed:$id","projectId":"taku.test.$id","projectRevision":1,"artifactKey":"taku-test-v1"}}}
   """))
 
   @Test fun moreThanOneThousandDismissalsSurvivePersistenceWithoutResurrectingCards() {
@@ -34,6 +36,29 @@ class FeedPresentationTest {
     val restored = projectFeedCards(listOf(card), removed.copy(removed = emptySet()), leaving)
     assertEquals(listOf(card), restored.cards)
     assertTrue(restored.leaving.isEmpty())
+  }
+
+  @Test fun aRemovalItsPublisherHasNotReadIsNotUndoneByPublishingAgain() {
+    fun publication(revision: Long) = card("note").apply { json.put("revision", revision) }
+    val removed = FeedPreferences().removing("note")
+    fun refused(current: FeedCard?, since: Long?) = try {
+      assertTrue(removed.publishing(publication(9), current, since).removed.isEmpty())
+      false
+    } catch (e: FeedException) {
+      assertEquals("CARD_REMOVED", e.code)
+      true
+    }
+    assertTrue(refused(publication(4), since = 4))
+    // A later publication reached the Feed without its publisher learning so, and was removed there.
+    assertTrue(refused(publication(5), since = 4))
+    // The publisher knows of the removal, or numbers nothing: publishing brings the card back.
+    assertFalse(refused(publication(4), since = 9))
+    assertFalse(refused(publication(4), since = null))
+    assertFalse(refused(null, since = 4))
+    // One that numbers nothing says itself whether it knows.
+    assertEquals("CARD_REMOVED", assertThrows(FeedException::class.java) { removed.publishing(publication(9), publication(4), null, knowsOfRemoval = false) }.code)
+    val present = FeedPreferences(pins = listOf("note"))
+    assertEquals(present, present.publishing(publication(5), publication(4), 4))
   }
 
   @Test fun republishedPinnedAndRetractedCardsCannotRemainInTheRemovalAnimation() {

@@ -6,6 +6,7 @@ task_out="$(mktemp -d "${TMPDIR:-/tmp}/taku-device-settings.XXXXXX")"
 trap 'rm -rf "$task_out"' EXIT
 python3 -B scripts/fetch-host-json.py "$task_out/json.jar"
 mkdir -p "$task_out/classes"
+# Sound/ringer tests use fake sources only: no device audio, vibration or settings mutations.
 # Settings validation compiles without Android or JSON; the provider compiles against the real SDK.
 "$JDK/bin/javac" --release 17 -d "$task_out/classes" system/assistant/src/org/agentos/assistant/DeviceSettingsLogic.java
 "$JDK/bin/javac" --release 17 -cp "$task_out/classes:$task_out/json.jar:$ANDROID_JAR" -d "$task_out/classes" \

@@ -1,8 +1,6 @@
 package org.agentos.agent.home.ui
 
 import org.agentos.agent.home.design.*
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -27,11 +25,14 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.platform.LocalContext
 import org.agentos.agent.home.steward.StewardComputers
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -40,8 +41,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
@@ -52,6 +54,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.semantics.Role
@@ -60,25 +63,30 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.unit.toSize
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import org.agentos.agent.home.feed.CardSpan
 import org.agentos.agent.home.feed.CardSurface
 import org.agentos.agent.home.feed.FeedCard
 import org.agentos.agent.home.feed.FeedState
+import org.agentos.agent.shared.nsh.NshGenUiHostView
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 /** A feed row: one full card, or up to two half cards side by side. */
-private data class FeedRow(val key: String, val cards: List<FeedCard>)
+internal data class FeedRow(val key: String, val cards: List<FeedCard>)
 
-private fun rows(cards: List<FeedCard>): List<FeedRow> {
+/** Only two squares stand side by side: a control is a strip, which would be cut off beside one and leave a gap below. */
+private val FeedCard.isTile get() = span == CardSpan.HALF && surface != CardSurface.CONTROL
+
+internal fun rows(cards: List<FeedCard>): List<FeedRow> {
   val out = ArrayList<FeedRow>()
   var pending: FeedCard? = null
   for (card in cards) {
-    if (card.span == CardSpan.HALF) {
+    if (card.isTile) {
       val first = pending
       if (first == null) pending = card else { out += FeedRow("${first.id}|${card.id}", listOf(first, card)); pending = null }
     } else {
@@ -98,7 +106,20 @@ fun feedIndex(cards: List<FeedCard>, cardId: String): Int? = rows(cards).indexOf
 fun FeedPage(state: FeedState, controller: HomeController, backdrop: Backdrop?, listState: LazyListState, topInset: Dp, bottomInset: Dp) {
   val context = LocalContext.current.applicationContext
   val paired by remember(context) { StewardComputers.paired(context) }.collectAsState(initial = false)
-  val feedRows = remember(state.cards) { rows(state.cards) }
+  val arrivals = remember { FeedArrivals() }
+  val feedRows = remember(state.cards, state.endReached) { rows(state.cards).also { arrivals.update(it, state.endReached) } }
+  val overshoot = with(LocalDensity.current) { 2.dp.toPx() }
+  val makeRoom = remember(overshoot) { MakeRoom(overshoot) }
+  // Rows close ranks only when one has gone. At any other time they stand where the layout has them: chasing
+  // a place that a card above changes with every frame of its new height, they would run into each other.
+  var closing by remember(feedRows) { mutableStateOf(arrivals.rowsLeft) }
+  LaunchedEffect(feedRows) {
+    delay(MakeRoom.DURATION_MS)
+    closing = false
+    arrivals.settle()
+  }
+  // Above each item but the first, and within it, so that a new row makes room for its own.
+  val gap = Modifier.padding(top = TakuSpacing.lg)
   var pinnedBounds by remember { mutableStateOf(Rect.Zero) }
   LaunchedEffect(listState, feedRows.size, state.loading, state.endReached, state.error) {
     // A page may contain only pinned cards, leaving the visible row count unchanged.
@@ -123,37 +144,41 @@ fun FeedPage(state: FeedState, controller: HomeController, backdrop: Backdrop?, 
     LazyColumn(
       state = listState,
       contentPadding = PaddingValues(top = topInset, bottom = bottomInset),
-      verticalArrangement = Arrangement.spacedBy(TakuSpacing.lg),
       modifier = Modifier.fillMaxSize(),
     ) {
       item(key = "header", contentType = "header") { Header(Modifier.padding(horizontal = TakuSpacing.gutter)) }
       item(key = "pins", contentType = "pins") {
-        PinnedRow(state.pins, controller, backdrop, Modifier.onGloballyPositioned { pinnedBounds = it.boundsInRoot() })
+        Box(gap) { PinnedRow(state.pins, controller, backdrop, Modifier.onGloballyPositioned { pinnedBounds = it.boundsInRoot() }) }
       }
       // Home's own My projects card (not a published FeedCard): Open Panel slides to its page.
       if (paired) item(key = "my-projects", contentType = "my-projects") {
-        org.agentos.agent.home.steward.MyProjectsFeedCard(controller.pool, backdrop, Modifier.padding(horizontal = TakuSpacing.gutter))
+        org.agentos.agent.home.steward.MyProjectsFeedCard(controller.pool, backdrop, gap.padding(horizontal = TakuSpacing.gutter))
       }
       items(feedRows, key = { it.key }, contentType = { if (it.cards.size == 2) "pair" else it.cards[0].surface.name }) { row ->
+        val room = rememberRoom(row.key, arrivals)
         Row(
           horizontalArrangement = Arrangement.spacedBy(TakuSpacing.lg),
           modifier = Modifier
+            .animateItem(fadeInSpec = null, placementSpec = if (closing) makeRoom else null)
+            .openUp(room, makeRoom)
+            .then(gap)
             .padding(horizontal = TakuSpacing.gutter)
-            .fillMaxWidth()
-            .animateItem(fadeInSpec = spring(stiffness = Spring.StiffnessMediumLow), placementSpec = spring(dampingRatio = 0.82f, stiffness = 380f)),
+            .fillMaxWidth(),
         ) {
-          for (card in row.cards) FeedCardItem(card, controller, backdrop, leaving = card.id in state.leaving, reported = state.heights[card.id], modifier = Modifier.weight(1f))
-          if (row.cards.size == 1 && row.cards[0].span == CardSpan.HALF) Spacer(Modifier.weight(1f))
+          for (card in row.cards) DropIn(card.id, arrivals, room) { movement ->
+            FeedCardItem(card, controller, backdrop, leaving = card.id in state.leaving, reported = state.heights[card.id], width = state.widths[card.id], modifier = Modifier.weight(1f).then(movement))
+          }
+          if (row.cards.size == 1 && row.cards[0].isTile) Spacer(Modifier.weight(1f))
         }
       }
       if (state.emptyState != null) item(key = "welcome", contentType = "welcome") {
-        FeedWelcomeCard(backdrop, Modifier.padding(horizontal = TakuSpacing.gutter)) { controller.feedCardTapped(); controller.openTextInput() }
+        FeedWelcomeCard(backdrop, gap.padding(horizontal = TakuSpacing.gutter)) { controller.feedCardTapped(); controller.openTextInput() }
       }
       // Keep a failed request distinguishable from a successfully loaded, empty Feed.
       if (state.cards.isEmpty() && !state.loading && state.error != null) item(key = "empty", contentType = "empty") {
-        FeedLoadError(Modifier.padding(horizontal = TakuSpacing.gutter)) { controller.repo.loadMore() }
+        FeedLoadError(gap.padding(horizontal = TakuSpacing.gutter)) { controller.repo.loadMore() }
       }
-      if (!state.endReached) item(key = "more", contentType = "more") { Spacer(Modifier.height(1.dp)) }
+      if (!state.endReached) item(key = "more", contentType = "more") { Spacer(gap.height(1.dp)) }
     }
   }
 }
@@ -171,11 +196,17 @@ private fun FeedLoadError(modifier: Modifier, onRetry: () -> Unit) {
 @Composable
 private fun Header(modifier: Modifier = Modifier) {
   val type = TakuTheme.type
-  val date = remember { SimpleDateFormat("EEEE, MMM d", Locale.getDefault()).format(Date()) }
+  val date = remember { feedDate(Date(), Locale.getDefault()) }
   // Settings open from Taku Agent's sidebar (TAKU-581); the feed header is only the date.
   Row(verticalAlignment = Alignment.CenterVertically, modifier = modifier.fillMaxWidth().height(40.dp)) {
-    BasicText(date.replaceFirstChar { it.titlecase(Locale.getDefault()) }, style = type.headingXl)
+    BasicText(date, style = type.headingXl)
   }
+}
+
+/** "Tuesday, Dec 29", "星期二，12月29日". */
+internal fun feedDate(date: Date, locale: Locale): String {
+  val pattern = if (locale.language == Locale.CHINESE.language) "EEEE，M月d日" else "EEEE, MMM d"
+  return SimpleDateFormat(pattern, locale).format(date).replaceFirstChar { it.titlecase(locale) }
 }
 
 /**
@@ -183,27 +214,28 @@ private fun Header(modifier: Modifier = Modifier) {
  * can redraw the card above the scrim and the dissolve can snapshot it.
  */
 @Composable
-fun FeedCardItem(card: FeedCard, controller: HomeController, backdrop: Backdrop?, leaving: Boolean, reported: Float?, modifier: Modifier = Modifier) {
+fun FeedCardItem(card: FeedCard, controller: HomeController, backdrop: Backdrop?, leaving: Boolean, reported: Float?, width: Float?, modifier: Modifier = Modifier) {
   val haptics = LocalHapticFeedback.current
   val layer = rememberGraphicsLayer()
   DisposableEffect(card.id, layer) {
     controller.register(card.id, layer)
     onDispose { controller.unregister(card.id, layer) }
   }
-  CardFrame(card, controller.pool, backdrop, cardSizing(card, reported, squareHalf = true), modifier, layer, leaving,
-    onPlaced = { controller.place(card.id, it) },
-    onTap = controller::feedCardTapped,
-    onLongPress = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); controller.openMenu(card.id) })
+  CompositionLocalProvider(LocalCardConcealed provides (controller.isBehindMenu(card.id) || LocalCardConcealed.current)) {
+    CardFrame(card, reported, { controller.repo.setHeight(card.id, it) }, backdrop, cardSizing(card), modifier, layer, leaving,
+      bodyWidth = width, onBodyWidth = { controller.repo.setWidth(card.id, it) },
+      onPlaced = { controller.place(card.id, it) },
+      lifted = { controller.isLifted(card.id) },
+      onTap = controller::feedCardTapped,
+      onLongPress = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); controller.openMenu(card.id) })
+  }
 }
 
-/** The card's frame height: control 64, half square (feed) or the reported body plus padding. */
-fun cardSizing(card: FeedCard, reported: Float?, squareHalf: Boolean): Modifier {
-  val padding = cardPadding(card.surface)
-  return when {
-    card.surface == CardSurface.CONTROL -> Modifier.fillMaxWidth().height(64.dp)
-    card.span == CardSpan.HALF && squareHalf -> Modifier.fillMaxWidth().aspectRatio(1f)
-    else -> Modifier.fillMaxWidth().height(((reported ?: ESTIMATE) + 2 * padding.value).dp)
-  }
+/** The card's frame: a control 64 high and as wide as its body, see [Capsule], a half one square, any other as high as its body, see [CardBody]. */
+fun cardSizing(card: FeedCard): Modifier = when {
+  card.surface == CardSurface.CONTROL -> Modifier.fillMaxWidth().height(TakuSize.pill)
+  card.span == CardSpan.HALF -> Modifier.fillMaxWidth().aspectRatio(1f)
+  else -> Modifier.fillMaxWidth()
 }
 
 fun cardPadding(surface: CardSurface): Dp = when (surface) {
@@ -212,61 +244,95 @@ fun cardPadding(surface: CardSurface): Dp = when (surface) {
   CardSurface.CARD -> TakuSpacing.md
 }
 
+/** What [CardFrame] draws behind a card's body; a media body covers the frame itself. */
+@Composable
+internal fun cardFill(surface: CardSurface): Color = when (surface) {
+  CardSurface.CONTROL -> TakuTheme.colors.surfaceGlass
+  CardSurface.MEDIA -> Color.Transparent
+  CardSurface.CARD -> TakuTheme.colors.surfaceCard
+}
+
+/**
+ * The color a card on [area] of the screen stands on when its body is an NSH project. The project's
+ * surface lies below the window and shows through a hole in it, which also takes away the wallpaper
+ * and [fill] drawn there; below them is only black. So the project paints an opaque ground itself, and
+ * the frame around it paints the same single color instead of the wallpaper's gradient.
+ */
+@Composable
+internal fun projectGround(fill: Color, backdrop: Backdrop?, area: () -> Rect): Color {
+  val canvas = TakuTheme.colors.canvas
+  val ground by remember(fill, backdrop, canvas) { derivedStateOf { fill.compositeOver(backdrop?.blurredAverage(area()) ?: canvas) } }
+  return ground
+}
+
+/** [onTap] and [onLongPress] of a card whose project has the touch in its own window, where [longPressOver] sees none of it. */
+@Composable
+private fun rememberCardTouches(onTap: (() -> Unit)?, onLongPress: (() -> Unit)?): NshGenUiHostView.Touches? {
+  val tapped by rememberUpdatedState(onTap)
+  val held by rememberUpdatedState(onLongPress)
+  return if (onTap == null && onLongPress == null) null else remember {
+    object : NshGenUiHostView.Touches {
+      override fun onTap() { tapped?.invoke() }
+      override fun onLongPress() { held?.invoke() }
+    }
+  }
+}
+
 /**
  * The native card frame shared by the feed and the panel pages: glass surface (blurred
  * wallpaper + Surface/900, radius 24, padding 12; the fully-rounded Surface/600 control track;
- * or no glass for a media card whose body draws a photo) hosting the card's React Native body.
+ * one color of both around an NSH project, see [projectGround];
+ * or no glass for a media card whose body draws a photo) hosting the card's [CardBody].
  * Everything is recorded into [layer] (menus and dissolves redraw it).
  */
 @Composable
 fun CardFrame(
-  card: FeedCard, pool: ReactCardPool, backdrop: Backdrop?, sizing: Modifier, modifier: Modifier = Modifier,
+  card: FeedCard, bodyHeight: Float?, onBodyHeight: (Float) -> Unit, backdrop: Backdrop?, sizing: Modifier, modifier: Modifier = Modifier,
   layer: GraphicsLayer = rememberGraphicsLayer(), leaving: Boolean = false,
-  onPlaced: (Rect) -> Unit = {}, onLongPress: (() -> Unit)? = null,
-  /** Observes a tap without consuming it; the React body still handles the tap. */
+  /** How wide the body of a control is, once it has said so. */
+  bodyWidth: Float? = null, onBodyWidth: (Float) -> Unit = {},
+  onPlaced: (Rect) -> Unit = {},
+  /**
+   * Whether [layer] is drawn above the page instead. The hole of a project is not to be in the page then: a page that is
+   * blurred has a soft edge around each, through which the window's background shines.
+   */
+  lifted: () -> Boolean = { false },
+  onLongPress: (() -> Unit)? = null,
+  /** Observes a tap without consuming it; the body still handles the tap. */
   onTap: (() -> Unit)? = null,
 ) {
-  var origin by remember { mutableStateOf(Offset.Zero) }
+  var area by remember { mutableStateOf(Rect.Zero) }
   val control = card.surface == CardSurface.CONTROL
-  val media = card.surface == CardSurface.MEDIA
   val shape = if (control) CircleShape else RoundedCornerShape(TakuRadius.card)
-  val fill = if (control) TakuTheme.colors.surfaceGlass else TakuTheme.colors.surfaceCard
+  val fill = cardFill(card.surface)
+  val hasProject = remember(card) { card.project != null }
+  val ground = if (hasProject) projectGround(fill, backdrop) { area } else fill
+  val padding = cardPadding(card.surface)
+  val capsule = if (control) rememberCapsule(bodyWidth?.let { it.dp + padding * 2 }) else null
+  val touches = rememberCardTouches(onTap, onLongPress)
   Box(
     modifier
       .then(sizing)
-      .onGloballyPositioned { origin = it.positionInRoot(); onPlaced(it.boundsInRoot()) }
+      .then(capsule?.frame ?: Modifier)
+      .onGloballyPositioned { area = Rect(it.positionInRoot(), it.size.toSize()); onPlaced(area) }
       .graphicsLayer { alpha = if (leaving) 0f else 1f }
       .drawWithContent {
         layer.record { this@drawWithContent.drawContent() }
-        drawLayer(layer)
+        if (!lifted()) drawLayer(layer)
       }
       .clip(shape)
       .drawBehind {
-        if (media) return@drawBehind
-        if (backdrop != null) with(backdrop) { drawBlurredAt(origin) }
-        drawRect(fill)
+        if (fill == Color.Transparent) return@drawBehind
+        if (backdrop != null && !hasProject) with(backdrop) { drawBlurredAt(area.topLeft) }
+        drawRect(ground)
       }
+      .then(if (fill == Color.Transparent) Modifier else Modifier.cardRim(shape))
       .then(if (onLongPress != null) Modifier.longPressOver(enabled = !leaving, onTap = onTap) { onLongPress() } else Modifier)
       .semantics { contentDescription = "${card.app}: ${card.summary}" }
-      .padding(cardPadding(card.surface)),
+      .padding(padding),
   ) {
-    CardBody(card, pool)
+    CompositionLocalProvider(LocalCardConcealed provides (leaving || LocalCardConcealed.current)) {
+      CardBody(card, bodyHeight, ground, onBodyHeight, capsule?.body ?: Modifier, onWidth = onBodyWidth, touches = touches)
+    }
   }
 }
-
-@Composable
-fun CardBody(card: FeedCard, pool: ReactCardPool, modifier: Modifier = Modifier) {
-  val type = TakuTheme.type
-  val probe = remember(card.id) { pool.host != null }
-  if (!probe) {
-    BasicText(card.summary, style = type.bodyMd, modifier = modifier.fillMaxWidth())
-    return
-  }
-  AndroidView(
-    factory = { pool.acquire(card.id) ?: android.widget.Space(it) },
-    onRelease = { pool.release(card.id) },
-    modifier = modifier.fillMaxSize(),
-  )
-}
-
-private const val ESTIMATE = 180f

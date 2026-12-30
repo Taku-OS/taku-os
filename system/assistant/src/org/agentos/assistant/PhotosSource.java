@@ -11,6 +11,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.InvalidPathException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.Path;
 import java.util.List;
 
@@ -57,6 +61,50 @@ final class PhotosSource implements Closeable {
                 throw failure;
             }
         } finally { parent.close(); }
+    }
+
+    /** Pin the public root itself: Android ancestors may be searchable but not readable. */
+    interface AlbumIo {
+        default void create(Path path) throws IOException { Files.createDirectory(path); }
+        default BasicFileAttributes attributes(Path path, boolean noFollow) throws IOException {
+            return Files.readAttributes(path, BasicFileAttributes.class,
+                    noFollow ? new LinkOption[]{LinkOption.NOFOLLOW_LINKS} : new LinkOption[0]);
+        }
+    }
+
+    static boolean createAlbum(Path root, String album) throws IOException {
+        return createAlbum(root, album, new AlbumIo() {});
+    }
+
+    static boolean createAlbum(Path root, String album, AlbumIo io) throws IOException {
+        album = PhotosLogic.album(album);
+        try {
+            try { io.create(root); }
+            catch (FileAlreadyExistsException existing) { /* Validate without following links below. */ }
+            directory(root, io);
+            try (ParcelFileDescriptor pinned = openPinned(root.toString(), true)) {
+                Path target = Path.of(child(pinned, album));
+                boolean created;
+                try { io.create(target); created = true; }
+                catch (FileAlreadyExistsException existing) { created = false; }
+                directory(target, io);
+                // Reject a root replacement during the operation instead of claiming a visible album.
+                BasicFileAttributes live = directory(root, io);
+                BasicFileAttributes held = io.attributes(Path.of("/proc/self/fd/" + pinned.getFd()), false);
+                if (live.fileKey() == null || !live.fileKey().equals(held.fileKey())) throw new IOException("PHOTO_INVALID_ALBUM");
+                return created;
+            }
+        } catch (IOException failure) {
+            if ("PHOTO_SYMLINK_REJECTED".equals(failure.getMessage())) throw failure;
+            throw new IOException("PHOTO_INVALID_ALBUM", failure);
+        }
+    }
+
+    private static BasicFileAttributes directory(Path path, AlbumIo io) throws IOException {
+        BasicFileAttributes attributes = io.attributes(path, true);
+        if (attributes.isSymbolicLink()) throw new IOException("PHOTO_SYMLINK_REJECTED");
+        if (!attributes.isDirectory()) throw new IOException("PHOTO_INVALID_ALBUM");
+        return attributes;
     }
 
     private static String child(ParcelFileDescriptor parent, String segment) {

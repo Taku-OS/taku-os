@@ -11,7 +11,7 @@ final class PhotosBridge {
     private static final Set<String> READS = Set.of("list", "get", "albums");
     private static final Map<String, String> METHODS = Map.of("list", "media/list", "get", "media/get",
             "albums", "albums/list", "favorite", "media/favorite", "trash", "media/trash",
-            "restore", "media/restore", "save", "media/save");
+            "restore", "media/restore", "save", "media/save", "create_album", "albums/create", "move", "media/move");
 
     static boolean observation(JSONObject args) { return args != null && READS.contains(args.optString("action")); }
     static boolean requiresApproval(JSONObject args) {
@@ -23,12 +23,61 @@ final class PhotosBridge {
             case "trash" -> "Allow moving this media item to the system Trash for 30 days?";
             case "save" -> "Allow saving this image to the phone photo library?";
             case "favorite" -> "Allow changing this media item's favorite status?";
+            case "create_album" -> "Allow creating this shared photo album directory?";
+            case "move" -> "Allow moving this media item to the displayed album?";
             case "restore" -> "Allow restoring this media item from the system Trash?";
             default -> "Allow this photo library operation?";
         };
     }
 
-    static JSONArray approvalDetails(JSONObject args) throws Exception {
+    record Approval(JSONObject arguments, JSONArray details) {}
+
+    static Approval prepareApproval(JSONObject input) throws Exception {
+        JSONObject args = new JSONObject(input.toString()); args.remove("expectedMedia");
+        String action = args.optString("action");
+        if (action.equals("create_album")) {
+            String album = album(args), root = root(args, null);
+            args.put("album", album).put("root", root);
+            return new Approval(args, details("Create album: ", new JSONObject().put("album", album).put("relativePath", root + "/" + album + "/")));
+        }
+        if (action.equals("move")) {
+            Object id = args.opt("mediaId");
+            if (!(id instanceof Integer || id instanceof Long) || ((Number) id).longValue() <= 0) throw new IOException("INVALID_MEDIA_ID");
+            JSONObject query = new JSONObject().put("mediaId", id).put("includeTrashed", false);
+            if (args.has("mediaType")) query.put("mediaType", args.get("mediaType"));
+            JSONObject current = callProvider("media/get", query);
+            String type = current.getString("mediaType"), album = album(args), root = root(args, type);
+            if (current.optBoolean("isTrashed", false)) throw new IOException("PHOTO_NOT_FOUND");
+            String expected = current.getString("revision");
+            if (current.getLong("mediaId") != ((Number) id).longValue() || expected.isBlank())
+                throw new IOException("PHOTO_CHANGED_SINCE_APPROVAL");
+            args.put("mediaType", type).put("album", album).put("root", root).put("expectedMedia", expected);
+            JSONObject shown = new JSONObject();
+            for (String field : new String[]{"mediaId", "mediaType", "displayName", "relativePath", "sizeBytes", "mimeType"}) shown.put(field, current.get(field));
+            shown.put("targetAlbum", album).put("targetRelativePath", root + "/" + album + "/");
+            return new Approval(args, details("Move media: ", shown));
+        }
+        return new Approval(args, legacyDetails(args));
+    }
+
+    private static String album(JSONObject args) throws IOException {
+        if (!(args.opt("album") instanceof String value) || value.length() < 1 || value.length() > 64
+                || value.isBlank() || !value.matches("[A-Za-z0-9 \\-_\\p{IsHan}]+")) throw new IOException("INVALID_ALBUM");
+        return value.trim();
+    }
+
+    private static String root(JSONObject args, String type) throws IOException {
+        String fallback = "video".equals(type) ? "Movies" : "Pictures";
+        Object value = args.has("root") ? args.opt("root") : fallback;
+        if (!(value instanceof String root) || !Set.of("Pictures", "Movies", "DCIM").contains(root)
+                || "image".equals(type) && root.equals("Movies") || "video".equals(type) && root.equals("Pictures"))
+            throw new IOException("INVALID_ALBUM_ROOT");
+        return root;
+    }
+
+    static JSONArray approvalDetails(JSONObject args) throws Exception { return prepareApproval(args).details(); }
+
+    private static JSONArray legacyDetails(JSONObject args) throws Exception {
         String action = args.optString("action");
         if (action.equals("save")) {
             Object path = args.opt("sourcePath"), album = args.has("album") ? args.opt("album") : "Taku";
@@ -97,8 +146,9 @@ final class PhotosBridge {
 
     static JSONObject definition() throws Exception {
         JSONObject fields = new JSONObject()
-                .put("action", new JSONObject().put("type", "string").put("enum", new JSONArray(new String[]{"list", "get", "albums", "favorite", "trash", "restore", "save"})))
+                .put("action", new JSONObject().put("type", "string").put("enum", new JSONArray(new String[]{"list", "get", "albums", "favorite", "trash", "restore", "save", "create_album", "move"})))
                 .put("mediaType", new JSONObject().put("type", "string").put("enum", new JSONArray(new String[]{"all", "image", "video"})))
+                .put("root", new JSONObject().put("type", "string").put("enum", new JSONArray(new String[]{"Pictures", "Movies", "DCIM"})))
                 .put("mediaId", new JSONObject().put("type", "integer").put("minimum", 1))
                 .put("album", PhoneNativeTools.string(255)).put("query", PhoneNativeTools.string(256))
                 .put("preset", new JSONObject().put("type", "string").put("enum", new JSONArray(new String[]{"today", "yesterday", "last_7_days"})))
@@ -110,7 +160,7 @@ final class PhotosBridge {
                 .put("favorite", new JSONObject().put("type", "boolean"))
                 .put("sourcePath", PhoneNativeTools.string(4096)).put("displayName", PhoneNativeTools.string(120).put("minLength", 1));
         return new JSONObject().put("type", "function").put("name", "photos")
-                .put("description", "Search and manage local photos and videos in Android MediaStore. ALWAYS use this tool or CLI for searching media, albums, favorites, trash/restore and saving images; NEVER open Gallery/Google Photos to scroll or screenshot. list defaults to mediaType all, newest first (capture time or added time, then ID descending), limit 20 (1..50), offset 0; no default time restriction. Optional exact album, case-insensitive query across filename/album/relativePath, favoriteOnly, includeTrashed (default false); preset today/yesterday/last_7_days uses device timezone or supply both from/to epoch milliseconds [from,to), never both forms. albums groups non-trashed items by album+relativePath; limit 50 (1..100). Both return items,total,nextOffset (null at end). get/favorite/trash/restore require mediaId; mediaType may be image/video (omit to search both; ambiguous ID needs a type). get includes trash by default. Non-trashed images include readUri for content read; video bytes and cloud-only items are unavailable. favorite requires boolean favorite and cannot modify trash. trash sets system Trash with 30-day expiry, never hard-deletes; restore clears trash/expiry. save accepts a symlink-free regular sourcePath strictly under /data/local/agentos/work or /data/local/agentos/tmp, 1..64 MiB JPEG/PNG/WebP/GIF; album defaults Taku (1..64 letters/digits/spaces/hyphen/underscore/CJK), optional safe displayName (1..120), no traversal or path separators. Saves publish to Pictures/<album> and return authoritative metadata. trash/save ALWAYS require native approval; favorite/restore ask in ask mode. Every write is blocked in read-only conversations. Do not call confirm_action separately. Permission failures are errors, never empty results.")
+                .put("description", "Search and manage local photos and videos in Android MediaStore. ALWAYS use this tool or CLI for searching media, albums, favorites, trash/restore and saving images; NEVER open Gallery/Google Photos to scroll or screenshot. list defaults to mediaType all, newest first (capture time or added time, then ID descending), limit 20 (1..50), offset 0; no default time restriction. Optional exact album, case-insensitive query across filename/album/relativePath, favoriteOnly, includeTrashed (default false); preset today/yesterday/last_7_days uses device timezone or supply both from/to epoch milliseconds [from,to), never both forms. albums groups non-trashed items by album+relativePath; limit 50 (1..100). Both return items,total,nextOffset (null at end). get/favorite/trash/restore require mediaId; mediaType may be image/video (omit to search both; ambiguous ID needs a type). get includes trash by default. Non-trashed images include readUri for content read; video bytes and cloud-only items are unavailable. favorite requires boolean favorite and cannot modify trash. trash sets system Trash with 30-day expiry, never hard-deletes; restore clears trash/expiry. save accepts a symlink-free regular sourcePath strictly under /data/local/agentos/work or /data/local/agentos/tmp, 1..64 MiB JPEG/PNG/WebP/GIF; album defaults Taku (1..64 letters/digits/spaces/hyphen/underscore/CJK), optional safe displayName (1..120), no traversal or path separators. Saves publish to Pictures/<album> and return authoritative metadata. create_album requires a safe album (1..64 letters/digits/spaces/hyphen/underscore/CJK), root Pictures (default), Movies or DCIM; creates a symlink-free shared directory and returns album,relativePath,created,alreadyExisted. Empty albums appear in albums only once published image/video rows exist. move requires mediaId and album, optional mediaType (image/video); images use Pictures (default) or DCIM, videos use Movies (default) or DCIM (Pictures is invalid for video). Moves update the authoritative collection and return verified metadata plus previousRelativePath. create_album/move ask in ask mode and run in full. trash/save ALWAYS require native approval; favorite/restore ask in ask mode. Every write is blocked in read-only conversations. Do not call confirm_action separately. Permission failures are errors, never empty results.")
                 .put("inputSchema", new JSONObject().put("type", "object").put("properties", fields)
                         .put("required", new JSONArray().put("action")).put("additionalProperties", false));
     }

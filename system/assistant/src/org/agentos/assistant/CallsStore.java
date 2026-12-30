@@ -1,5 +1,12 @@
 package org.agentos.assistant;
 
+import android.Manifest;
+import android.content.pm.PackageManager;
+import android.os.Bundle;
+import android.telecom.TelecomManager;
+import android.telephony.TelephonyManager;
+import android.telephony.PhoneNumberUtils;
+import org.agentos.lab.SensitiveActionConfirmation;
 import android.content.ActivityNotFoundException;
 import android.content.ContentValues;
 import android.content.Context;
@@ -31,6 +38,8 @@ final class CallsStore {
                 case "get" -> item(get(context, callId(input.opt("callId"))), NativeAppAccess.flag(input, "includeRawNumber"));
                 case "mark_read" -> markRead(context, input);
                 case "dial_prepare" -> dialPrepare(context, input);
+                case "resolve_call" -> resolveCall(context, input);
+                case "place_call" -> placeCall(context, input);
                 default -> throw new IllegalArgumentException("CALLS_ACTION_UNSUPPORTED");
             };
         } catch (SecurityException denied) {
@@ -158,6 +167,66 @@ final class CallsStore {
                 .put("contactName", name == null ? "" : name).put("numberSuffix", NativeAppAccess.phoneSuffix(number));
         if (row != null) result.put("callId", row.callId());
         return result;
+    }
+
+    static JSONObject resolveCall(Context context, JSONObject input) throws Exception {
+        fields(input, Set.of("number", "callId"));
+        if (input.has("callId") == input.has("number")) throw new IllegalArgumentException("INVALID_DIAL_TARGET");
+        CallsLogic.Call row = input.has("callId") ? get(context, callId(input.opt("callId"))) : null;
+        String number;
+        if (row != null) {
+            try { number = CallsLogic.dialableNumber(row.number()); }
+            catch (IllegalArgumentException invalid) { throw new IllegalArgumentException("CALL_NUMBER_UNAVAILABLE"); }
+        } else number = CallsLogic.dialableNumber(text(input, "number", "", 128, "INVALID_PHONE_NUMBER"));
+        rejectEmergency(context, number);
+        String name = DeviceEventSources.contactName(context, number);
+        name = name == null ? "" : name.replaceAll("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]", " ");
+        if (name.length() > 1000) throw new IllegalArgumentException("TOO_LARGE_TO_CONFIRM");
+        JSONObject result = new JSONObject().put("number", number).put("contactName", name)
+                .put("numberSuffix", NativeAppAccess.phoneSuffix(number)).put("numberMasked", NativeAppAccess.maskPhoneNumber(number));
+        if (row != null) result.put("callId", row.callId());
+        return result;
+    }
+
+    private static void rejectEmergency(Context context, String number) {
+        if (CallsLogic.emergencyPrefix(number) || PhoneNumberUtils.isEmergencyNumber(number))
+            throw new IllegalArgumentException("EMERGENCY_CALL_UNSUPPORTED");
+        TelephonyManager phone = context.getSystemService(TelephonyManager.class);
+        if (phone == null) throw new IllegalStateException("CALLS_SERVICE_UNAVAILABLE");
+        // If the platform cannot determine emergency routing, fail closed instead of placing a call.
+        if (phone.isEmergencyNumber(number)) throw new IllegalArgumentException("EMERGENCY_CALL_UNSUPPORTED");
+    }
+
+    static void consumeCallConfirmation(JSONObject input) {
+        JSONObject confirmation = input.optJSONObject("confirmation");
+        if (confirmation == null || input.has("callId") || !(input.opt("number") instanceof String number)
+                || !(input.opt("contactName") instanceof String name)) throw new IllegalArgumentException("CALLS_CONFIRMATION_REQUIRED");
+        for (String field : new String[]{"key", "threadId", "turnId", "voucher"})
+            if (!(confirmation.opt(field) instanceof String value) || value.isEmpty()) throw new IllegalArgumentException("CALLS_CONFIRMATION_REQUIRED");
+        if (!UiConfirmationVouchers.consume(confirmation.optString("key"), confirmation.optString("threadId"),
+                confirmation.optString("turnId"), SensitiveActionConfirmation.callPlaceDecision(number, name), confirmation.optString("voucher")))
+            throw new IllegalArgumentException("CALLS_CONFIRMATION_REQUIRED");
+    }
+
+    private static JSONObject placeCall(Context context, JSONObject input) throws Exception {
+        consumeCallConfirmation(input); // Atomic, single-use gate BEFORE permission/service/resolver access.
+        fields(input, Set.of("number", "contactName", "confirmation"));
+        String number = CallsLogic.dialableNumber(input.getString("number"));
+        if (context.checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED)
+            throw new SecurityException("CALLS_PERMISSION_DENIED");
+        TelecomManager telecom = context.getSystemService(TelecomManager.class);
+        if (telecom == null) throw new IllegalStateException("CALLS_SERVICE_UNAVAILABLE");
+        // The number is frozen. A changed contact must never inherit the previous card's consent.
+        JSONObject target = resolveCall(context, new JSONObject().put("number", number));
+        if (!target.getString("contactName").equals(input.getString("contactName")))
+            throw new IllegalArgumentException("CALLS_CONFIRMATION_REQUIRED");
+        telecom.placeCall(Uri.fromParts("tel", number, null), new Bundle());
+        return new JSONObject().put("placed", true).put("state", "submitted").put("action", "PLACE_CALL").put("contactName", input.getString("contactName"))
+                .put("numberSuffix", NativeAppAccess.phoneSuffix(number)).put("numberMasked", NativeAppAccess.maskPhoneNumber(number));
+    }
+
+    private static void fields(JSONObject input, Set<String> allowed) {
+        for (var keys = input.keys(); keys.hasNext();) if (!allowed.contains(keys.next())) throw new IllegalArgumentException("INVALID_ARGUMENT");
     }
 
     static long callId(Object value) {

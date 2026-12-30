@@ -40,6 +40,53 @@ content call --uri content://org.agentos.assistant.recorder --method list --arg 
 content call --uri content://org.agentos.assistant.recorder --method restore --arg '{"recordingId":42}'
 ```
 
-`status.recording` describes only this provider's session. LineageOS Recorder has no upstream session control interface here: its saved `Recordings/` files are discoverable, but its in-progress sessions cannot be inspected/stopped through this provider. There is no transcript, waveform, pause/resume, editing, remote upload, or permanent-delete method.
+`status.recording` describes only this provider's session. LineageOS Recorder has no upstream session control interface here: its saved `Recordings/` files are discoverable, but its in-progress sessions cannot be inspected/stopped through this provider. There is no transcript, waveform, microphone-capture pause/resume, editing, remote upload, or permanent-delete method.
 
 Errors include `RESOURCE_BUSY`, `CAPTURE_SILENCED`, `RECORDING_CANCELLED`, `RECORDER_SAVE_PENDING`, `MEDIA_LIBRARY_BUSY`, `MEDIA_LIBRARY_TIMEOUT`, `MICROPHONE_PERMISSION_DENIED`, `RECORDER_PERMISSION_DENIED`, `RECORDER_CONFIRMATION_REQUIRED`, `RECORDING_ALREADY_ACTIVE`, `NO_ACTIVE_RECORDING`, `RECORDING_SESSION_MISMATCH`, `RECORDING_NOT_FOUND` (also out-of-scope IDs), `RECORDER_SOURCE_UNAVAILABLE`, `RECORDER_SERVICE_UNAVAILABLE`, `RECORDER_UPDATE_NOT_VERIFIED`, `RECORDER_SAVE_FAILED`, `RECORDER_SAVE_NOT_VERIFIED`, `RECORDING_UNSUPPORTED`, `RECORDING_UNAVAILABLE`, `RECORDING_NOT_STARTED`, `RECORDING_FAILED`, `RECORDING_FINALIZE_TIMEOUT`, `RECORDING_FINALIZE_FAILED`, `INVALID_RECORDING_ID`, `INVALID_TITLE`, `INVALID_MAX_DURATION`, `INVALID_SESSION_ID`, `INVALID_QUERY`, `INVALID_LIMIT`, `INVALID_OFFSET`, `INVALID_ARGUMENT`, `INVALID_JSON`, `REQUEST_TOO_LARGE`, `RESULT_TOO_LARGE_NARROW_QUERY`, `TOO_LARGE_TO_CONFIRM`, `RECORDER_ACTION_UNSUPPORTED`, `RECORDER_PROVIDER_ERROR`. Permission/source errors never mean an empty library. A stop failure may have already ended capture; check status before retrying.
+
+## Playback of shared voice memos
+
+`playback_status` is an observation allowed in `readOnly`. The same object appears
+at `status.playback`: `{playing:boolean,paused:boolean,state:"idle"|"preparing"|"playing"|"paused",
+recordingId:long|null,title:string|null,displayName:string|null,positionMs:long,durationMs:long}`.
+Idle has null identity and zero positions. State and timing come from this provider's
+MediaPlayer; other apps' current playback is not exposed here.
+
+`play` accepts optional positive integer `recordingId` and optional integer
+`positionMs` in `0..durationMs`. An explicit ID starts the verified, published,
+non-trashed MediaStore Audio item under `Recordings/`; any prior player is released.
+An omitted ID resumes only a paused memo and rechecks its current trash state.
+An omitted position starts at zero for a new ID and preserves the paused position
+for resume. Seeking waits for the player; seeking exactly to duration can finish
+immediately and return idle after completion. The native tool waits for the verified
+playback object. The raw provider returns `{pending:true,operationId}` for `play`.
+Poll `operation/status` as the same UID until complete. Preparation and seeking
+share an eight-second deadline. Use `stop_playback` to interrupt a pending start.
+A second play during preparation returns `OPERATION_BUSY`. A stopped attempt
+returns `OPERATION_CANCELLED` and cannot start later.
+`pause` requires playing state and returns paused state. `stop_playback`
+accepts preparing, playing or paused state, releases playback, and returns the idle object
+plus `stopped:true`. Both idle stop and idle/non-playing pause fail with
+`NO_ACTIVE_PLAYBACK`; stop is intentionally not idempotent.
+
+These three writes ask in `ask`, run in `full`, and are blocked in `readOnly`.
+They do not require a high-risk voucher. Play approval freezes the requested memo
+and position; resume approval resolves the paused memo/position before displaying.
+Execution rechecks the current turn and permission. MediaPlayer uses `USAGE_MEDIA`
+and `CONTENT_TYPE_SPEECH`; completion/error releases it and resets idle. Play during
+microphone capture fails `RECORDING_ALREADY_ACTIVE`; a newly approved `start` stops
+any active playback under the same lock before opening the microphone.
+
+```sh
+content call --uri content://org.agentos.assistant.recorder --method playback_status
+content call --uri content://org.agentos.assistant.recorder --method play --arg '{"recordingId":42,"positionMs":0}'
+content call --uri content://org.agentos.assistant.recorder --method operation/status --arg '{"operationId":"<id from play>"}'
+content call --uri content://org.agentos.assistant.recorder --method pause
+content call --uri content://org.agentos.assistant.recorder --method play
+content call --uri content://org.agentos.assistant.recorder --method stop_playback
+```
+
+Playback errors: `INVALID_RECORDING_ID`, `INVALID_POSITION`, `RECORDING_NOT_FOUND`
+(including non-Recordings/pending IDs), `RECORDING_IS_TRASHED`, `RECORDING_ALREADY_ACTIVE`,
+`NO_ACTIVE_PLAYBACK`, `RECORDER_PLAYBACK_FAILED`, and existing permission/source errors.
+Failed replacement or invalid seek may have stopped the previous player; inspect status.

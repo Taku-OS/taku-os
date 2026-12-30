@@ -144,7 +144,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
         Context context = getContext();
         if (composer || method.startsWith("song/") || AgentGatewayProtocol.FIGURINE_ACTIONS.contains(method) || method.equals("nativeFigurineReady") ||
                 method.equals("nativeFigurineDelivery") || method.startsWith("capture/") || method.startsWith("accounts/") || method.startsWith("requests/") ||
-                method.startsWith("runtime/") || NativeProviderJobs.handles(method) ||
+                method.startsWith("runtime/") || method.startsWith("genui/") || NativeProviderJobs.handles(method) ||
                 method.startsWith("taku_account/") || method.startsWith("taku_account_") || method.startsWith("taku_relay/") ||
                 method.startsWith("connectors/") || method.startsWith("taku_service/") || method.startsWith("events/") ||
                 method.equals("readTaskDetail") || SYSTEM_AI.contains(method) || TURN_CONTROL.contains(method) ||
@@ -221,7 +221,8 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 }
                 return transport(out, new JSONObject().put("ok", true).put("result", result), caller);
             }
-            if (arg != null && arg.length() > AgentGatewayProtocol.MAX_REQUEST) throw new IOException("INVALID_ARGUMENT");
+            int maxReq = method.equals("genui/builds/submit") ? MAX_RESULT_BYTES : AgentGatewayProtocol.MAX_REQUEST;
+            if (arg != null && arg.length() > maxReq) throw new IOException("INVALID_ARGUMENT");
             JSONObject input = arg == null || arg.isEmpty() ? new JSONObject() : new JSONObject(arg);
             // Relay requests run on workers. They are the only open-access operations with tickets.
             if (method.startsWith("taku_relay/") || NativeProviderJobs.handles(method)) {
@@ -248,6 +249,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 result = ContentBudgetManager.execute(context, input);
             }
             else if (method.startsWith("panels/")) result = PanelRegistry.get(getContext()).call(method.substring(7), input);
+            else if (method.startsWith("genui/")) result = GenUiCoordinator.get(context).call(method, input, GenUiCoordinator.Caller.owner(caller));
             else if (method.startsWith("events/")) {
                 if (input.has("op") || input.has("action")) throw new IOException("UNSUPPORTED_PARAMETER");
                 result = TaskNotifications.events(context, method.substring(7), input);
@@ -352,6 +354,11 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             return transport(out, envelope, caller);
         } catch (ComposerState.RevisionConflict conflict) {
             out.putString("result", error("DRAFT_REVISION_CONFLICT", conflict.getRevision()).toString());
+            return out;
+        } catch (GenUiUnpublished unpublished) {
+            JSONObject env = error(unpublished.getCode());
+            try { env.put("details", unpublished.getDetails()); } catch (Exception ignored) { }
+            out.putString("result", env.toString());
             return out;
         } catch (TakuServiceBridge.ServiceFailure svcFailure) {
             String code = svcFailure.getCode();

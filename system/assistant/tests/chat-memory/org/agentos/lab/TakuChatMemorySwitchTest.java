@@ -160,7 +160,3 @@ final class MemoryBridge {
 final class MemoryGen {
     static boolean owns(String thread) { return false; }
 }
-
-final class HarnessCatalog {
-    static JSONObject replyContract() { throw new AssertionError("no assistant replies in this test"); }
-}

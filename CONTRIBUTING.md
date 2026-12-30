@@ -86,7 +86,7 @@ Choose the row that matches what you are changing.
 | Read the SDK method list and make a first change | Git and Node.js 22+. No `npm install` |
 | Run the full offline checks | Node.js 22+, Python 3.11+ (3.12 recommended) and JDK 17+ |
 | Build the React Native UI (`system/agent-app`) | Node.js 22.18+ or 24.x (CI pins `24.22.2` with `npm >= 11.19`) and npm dependencies. Android builds also need a JDK and the Android SDK |
-| Build the native Android components | Bash, Python 3.11+ (3.12 recommended), JDK 17+, Kotlin JVM compiler (`kotlinc`, configurable via `TAKU_KOTLINC`), Android SDK 36, zip, unzip, and `npm --prefix system/agent-app ci` (for `export-reply-contract.ts` / `zod` during the Assistant build) |
+| Build the native Android components | Bash, Python 3.11+ (3.12 recommended), JDK 17+, Kotlin JVM compiler (`kotlinc`, configurable via `TAKU_KOTLINC`), Android SDK 36, zip and unzip |
 | Build the full Pixel 9 image | The Docker builder and pinned inputs described in [getting started](docs/getting-started.md#build-the-full-image) |
 
 ### Get the source

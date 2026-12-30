@@ -212,7 +212,7 @@ final class TakuChatMemory {
      */
     static String readable(String thread, String turn, String text) {
         try {
-            MainReplyStream stream = new MainReplyStream(HarnessCatalog.replyContract(), thread, turn, 0, "");
+            MainReplyStream stream = new MainReplyStream(thread, turn, 0, "");
             stream.push(text);
             stream.finish("completed");
             if (stream.isPlain()) return text;

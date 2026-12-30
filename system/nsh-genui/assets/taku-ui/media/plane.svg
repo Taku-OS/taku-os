@@ -1,0 +1,20 @@
+<svg width="44" height="22" viewBox="30 70 820 300" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="body" x1="450" y1="130" x2="480" y2="312" gradientUnits="userSpaceOnUse"><stop stop-color="#FFFFFF"/><stop offset="0.5" stop-color="#EDEDED"/><stop offset="1" stop-color="#8F8F8F"/></linearGradient>
+    <linearGradient id="wing" x1="230" y1="100" x2="200" y2="190" gradientUnits="userSpaceOnUse"><stop stop-color="#E4E4E4"/><stop offset="1" stop-color="#9A9A9A"/></linearGradient>
+    <linearGradient id="engine" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#FFFFFF"/><stop offset="0.55" stop-color="#E2E2E2"/><stop offset="1" stop-color="#8A8A8A"/></linearGradient>
+    <linearGradient id="fin" x1="110" y1="130" x2="190" y2="240" gradientUnits="userSpaceOnUse"><stop stop-color="#F4F4F4"/><stop offset="1" stop-color="#BDBDBD"/></linearGradient>
+  </defs>
+  <path d="M430 296 565 266 640 288 577 354C560 356 548 350 540 344Z" fill="#8C8C8C"/>
+  <path d="M570 286C600 278 630 278 640 279 668 284 668 346 636 350 600 352 575 350 566 345 550 335 550 296 570 286Z" fill="url(#engine)"/>
+  <ellipse cx="645" cy="314" rx="17" ry="28" fill="#2E2E2E"/>
+  <path d="M106 134C112 130 130 131 136 134L178 200C190 214 200 220 220 224L126 254Z" fill="url(#fin)"/>
+  <path d="M94 278C100 262 160 236 216 222L480 176C560 160 640 138 700 134 750 132 790 150 815 168 836 184 840 196 836 204 826 222 780 240 730 250 640 266 480 300 330 304 240 312 170 310 140 302 110 294 92 288 94 278Z" fill="url(#body)"/>
+  <path d="M46 242C50 238 60 238 70 241L148 262C152 268 140 274 120 274 104 272 60 252 46 242Z" fill="#BFBFBF"/>
+  <path d="M232 240 302 227M486 194 664 162" stroke="#3A3A3A" stroke-width="9" stroke-dasharray="7 8"/>
+  <path d="M738 160 746 147 762 147 768 160ZM768 148 790 151 802 162 776 160Z" fill="#3A3A3A"/>
+  <path d="M62 84C70 80 84 82 100 88L335 160 516 222C500 232 400 250 340 250 310 236 290 215 262 196 200 150 110 112 66 96 60 92 60 88 62 84Z" fill="url(#wing)"/>
+  <path d="M345 160C370 148 400 146 412 146 450 150 452 222 414 226 380 232 350 232 336 226 320 210 322 172 345 160Z" fill="url(#engine)"/>
+  <ellipse cx="425" cy="186" rx="20" ry="37" fill="#2E2E2E"/>
+  <ellipse cx="418" cy="187" rx="7" ry="13" fill="#9A9A9A"/>
+</svg>

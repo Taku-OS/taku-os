@@ -102,8 +102,8 @@ public final class MemoryProvider extends ContentProvider {
        }
        if (p.optBoolean("card")) {
            r.put("card", brief
-                   ? FeedCards.evening(getContext(), "memory.brief.preview", title, Proactive.strings(output.optJSONArray("items")), at)
-                   : FeedCards.message(getContext(), "memory.nudge.preview", title, text, output.getString("text"),
+                   ? FeedCards.evening(getContext(), FeedCards.Design.of(s), "memory.brief.preview", title, Proactive.strings(output.optJSONArray("items")), at)
+                   : FeedCards.message(getContext(), FeedCards.Design.of(s), "memory.nudge.preview", title, text, output.getString("text"),
                            FeedCards.MessageKind.of(conflict, request), pkg, at));
        }
        break;}
@@ -129,22 +129,17 @@ public final class MemoryProvider extends ContentProvider {
        if(!BuildFlags.DEBUG||!root)throw new SecurityException("Available only in debug builds");long at=p.optLong("now",s.now());boolean all=p.optBoolean("withdraw");
        JSONObject out=ProactiveNotice.FEED.submit(()->{JSONObject o=new JSONObject();if(all)o.put("withdrawn",ProactiveNotice.withdraw(getContext(),s));else o.put("read",ProactiveNotice.readBack(getContext(),s,at)).put("swept",ProactiveNotice.sweep(getContext(),s,at));return o.put("feedExpiring",ProactiveNotice.expiringCards(s));}).get(150,java.util.concurrent.TimeUnit.SECONDS);
        r=out;break;}
-      case "feedPreview":{   // Debug: construct a Home card or its AI description from supplied reminder content, without model calls/publication, to compare Home validation.
+      case "feedPreview":{   // Debug: construct a Home card from supplied reminder content, without publication, to compare Home validation.
        if(!BuildFlags.DEBUG||!root)throw new SecurityException("Available only in debug builds");long at=p.optLong("now",s.now());boolean evening=p.optString("kind").equals("evening");
        String title = p.optString("title"), text = p.optString("text"), pkg = p.optString("package");
        FeedCards.MessageKind kind = FeedCards.MessageKind.of(p.optBoolean("conflict"),
                !evening && Proactive.request(s.intents, title, text));
-       if (p.optBoolean("describe")) {
-           r = (evening
-                   ? FeedCards.describeEvening(getContext(), title, Proactive.strings(p.optJSONArray("items")), at)
-                   : FeedCards.describeMessage(getContext(), title, text, p.getString("say"), kind, pkg, at)).json();
-       } else {
-           r = new JSONObject().put("card", evening
-                   ? FeedCards.evening(getContext(), p.optString("id", "memory.brief.preview"), title,
-                           Proactive.strings(p.optJSONArray("items")), at)
-                   : FeedCards.message(getContext(), p.optString("id", "memory.nudge.preview"), title,
-                           text, p.getString("say"), kind, pkg, at));
-       }
+       FeedCards.Design design = FeedCards.Design.of(s);
+       r = new JSONObject().put("card", evening
+               ? FeedCards.evening(getContext(), design, p.optString("id", "memory.brief.preview"), title,
+                       Proactive.strings(p.optJSONArray("items")), at)
+               : FeedCards.message(getContext(), design, p.optString("id", "memory.nudge.preview"), title,
+                       text, p.getString("say"), kind, pkg, at));
        break;}
       case "proactiveReplay":{   // Replay evaluation: process each record chronologically as "Just received" through local trigger checks, without models, writing lines to an app-private file.
        if(!BuildFlags.DEBUG||!root)throw new SecurityException("Available only in debug builds");

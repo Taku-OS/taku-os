@@ -9,7 +9,7 @@
       "id": "agent"
     },
     "expiresAt": 1797505200000,
-    "revision": 3,
+    "revision": 1,
     "layout": {
       "surface": "card",
       "span": "full"
@@ -24,138 +24,43 @@
       "detail": "Acme needs the revised quote to\u2026"
     },
     "ui": {
-      "catalog": "taku-feed-1",
-      "state": {},
-      "spec": {
-        "root": "card",
-        "elements": {
-          "buttons": {
-            "children": [
-              "open",
-              "go"
-            ],
-            "type": "Row",
-            "props": {"gap": 8}
+      "catalog": "taku-nsh-1",
+      "project": {
+        "presentationRef": "feed:rec.connector.gmail.646473819d1a75e989ac",
+        "projectRevision": 1,
+        "artifactKey": "art-proj-1",
+        "buildId": "bld-proj-1",
+        "params": {
+          "app": "Gmail",
+          "quote": "Could you send the revised quote before 5pm? We split the $48k as design 30, build 18.",
+          "sender": "Ada Lovelace",
+          "due": {
+            "unit": "PM",
+            "label": "Due today",
+            "value": "5:00"
           },
-          "suggestion": {
-            "children": [
-              "suggestionLabel",
-              "suggestionText"
-            ],
-            "type": "Column",
-            "props": {"gap": 4}
-          },
-          "go": {
-            "children": [],
-            "type": "Button",
-            "props": {
-              "flex": 1,
-              "variant": "primary",
-              "icon": "sparkle",
-              "label": "Reply"
+          "suggestion": "Hi Ada, I'll send the revised quote by 4pm today.",
+          "parts": [
+            {
+              "label": "Design",
+              "detail": "$30k",
+              "value": 30
             },
-            "on": {"press": {
-              "action": "dispatch",
-              "params": {"actionId": "go"}
-            }}
-          },
-          "suggestionLabel": {
-            "children": [],
-            "type": "Text",
-            "props": {
-              "tone": "tertiary",
-              "variant": "body-sm-medium",
-              "text": "Suggested reply"
+            {
+              "tone": "brand",
+              "label": "Build",
+              "detail": "$18k",
+              "value": 18
             }
-          },
-          "title": {
-            "children": [],
-            "type": "Text",
-            "props": {
-              "tone": "primary",
-              "variant": "body-lg-medium",
-              "text": "Acme needs the revised quote today",
-              "lines": 2
-            }
-          },
-          "body": {
-            "children": [],
-            "type": "Text",
-            "props": {
-              "tone": "secondary",
-              "variant": "body-md",
-              "text": "Could you send the revised quote before 5pm?",
-              "lines": 4
-            }
-          },
-          "quoted": {
-            "children": [
-              "from",
-              "body"
-            ],
-            "type": "Column",
-            "props": {
-              "padding": 12,
-              "gap": 4
-            }
-          },
-          "quote": {
-            "children": ["quoted"],
-            "type": "Inset",
-            "props": {}
-          },
-          "header": {
-            "children": [],
-            "type": "AppHeader",
-            "props": {
-              "trailing": "Today 5:00 PM",
-              "title": "Gmail"
-            }
-          },
-          "from": {
-            "children": [],
-            "type": "Text",
-            "props": {
-              "tone": "tertiary",
-              "variant": "body-sm-medium",
-              "text": "Ada Lovelace"
-            }
-          },
-          "card": {
-            "children": [
-              "header",
-              "title",
-              "quote",
-              "suggestion",
-              "buttons"
-            ],
-            "type": "Column",
-            "props": {"gap": 12}
-          },
-          "open": {
-            "children": [],
-            "type": "Button",
-            "props": {
-              "flex": 1,
-              "variant": "secondary",
-              "label": "Open"
-            },
-            "on": {"press": {
-              "action": "dispatch",
-              "params": {"actionId": "open"}
-            }}
-          },
-          "suggestionText": {
-            "children": [],
-            "type": "Text",
-            "props": {
-              "tone": "primary",
-              "variant": "body-md",
-              "text": "Hi Ada, I'll send the revised quote by 4pm today.",
-              "lines": 3
-            }
+          ],
+          "received": "2:10 PM",
+          "headline": "Acme needs the revised quote",
+          "actions": {
+            "go": {"label": "Reply"},
+            "open": {"label": "Open"}
           }
-        }
+        },
+        "projectId": "proj-1"
       }
     },
     "rank": 1.33797472861,
@@ -171,10 +76,6 @@
           "text": "Hi Ada, I'll send the revised quote by 4pm today.",
           "type": "reply-email"
         }
-      },
-      "done": {
-        "label": "Done",
-        "intent": {"type": "dismiss"}
       },
       "open": {
         "label": "Open",
@@ -195,7 +96,7 @@
       "id": "agent"
     },
     "expiresAt": 1797505200000,
-    "revision": 4,
+    "revision": 3,
     "layout": {
       "surface": "card",
       "span": "full"
@@ -210,51 +111,17 @@
       "detail": "Acme needs the revised quote to\u2026"
     },
     "ui": {
-      "catalog": "taku-feed-1",
-      "state": {},
-      "spec": {
-        "root": "card",
-        "elements": {
-          "buttons": {
-            "children": ["done"],
-            "type": "Row",
-            "props": {"gap": 8}
-          },
-          "header": {
-            "children": [],
-            "type": "AppHeader",
-            "props": {"title": "Gmail"}
-          },
-          "title": {
-            "children": [],
-            "type": "Text",
-            "props": {
-              "variant": "body-lg-medium",
-              "text": "Acme needs the revised quote today"
-            }
-          },
-          "done": {
-            "children": [],
-            "type": "Button",
-            "props": {
-              "variant": "secondary",
-              "label": "Done"
-            },
-            "on": {"press": {
-              "action": "dispatch",
-              "params": {"actionId": "done"}
-            }}
-          },
-          "card": {
-            "children": [
-              "header",
-              "title",
-              "buttons"
-            ],
-            "type": "Column",
-            "props": {"gap": 12}
-          }
-        }
+      "catalog": "taku-nsh-1",
+      "project": {
+        "presentationRef": "feed:rec.connector.gmail.8428edd2c25cbf9ade16",
+        "projectRevision": 1,
+        "artifactKey": "art-proj-2",
+        "buildId": "bld-proj-2",
+        "params": {
+          "title": "Acme needs the revised quote today",
+          "actions": {"done": {"label": "Done"}}
+        },
+        "projectId": "proj-2"
       }
     },
     "rank": 1.33797472861,

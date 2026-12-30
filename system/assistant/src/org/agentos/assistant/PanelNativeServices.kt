@@ -5,16 +5,14 @@ import android.content.Intent
 import android.net.Uri
 import java.io.File
 import java.io.IOException
+import org.agentos.lab.UiCardRequest
 import org.json.JSONArray
 import org.json.JSONObject
 
 internal class PanelNativeServices(private val context: Context) {
     val submissions = AgentGatewaySubmissions.get(context.filesDir)
     private fun preferences() = context.getSharedPreferences("agent-settings", 0)
-    private val installedContractHash: String by lazy {
-        context.assets.open("native/reply-contract.json").use { JSONObject(String(it.readBytes(), Charsets.UTF_8)).getString("contractHash") }
-    }
-    fun contractHash(): String = installedContractHash
+    fun contractHash(): String = UiCardRequest.CONTRACT_HASH
     fun reply(input: JSONObject): JSONObject = NativeClient.exchange(input)
     fun threadState(thread: String): String {
         val marker = try { SourceAdapters.readObject(File(TaskRuntime.ROOT, "thread-availability/$thread.json")) } catch (_: Exception) { null }

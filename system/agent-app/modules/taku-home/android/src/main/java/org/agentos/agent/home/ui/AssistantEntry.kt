@@ -81,6 +81,7 @@ internal fun BoxScope.AssistantEntry(scene: GraphicsLayer, controller: HomeContr
   val visible = lerp(118.dp, 158.dp, e)
   val region = rememberGraphicsLayer()
   val fade = TakuTheme.colors.edgeFade
+  val dark = TakuTheme.colors.isDark
   val effectKey = remember { arrayOfNulls<Any>(1) }
 
   Canvas(
@@ -105,9 +106,9 @@ internal fun BoxScope.AssistantEntry(scene: GraphicsLayer, controller: HomeContr
       floatArrayOf(235f * w / 412f - drift, 176f * d, 46f * d, 34f * d),
     )
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      val key = listOf(w, h, e, fade)
+      val key = listOf(w, h, e, fade, dark)
       if (effectKey[0] != key) {
-        region.renderEffect = Shaders.bottomGlass(w, h, 158f * d, d, ellipse, e, glows, 12f * d, fade).asComposeRenderEffect()
+        region.renderEffect = Shaders.bottomGlass(w, h, 158f * d, d, ellipse, e, glows, 12f * d, fade, dark).asComposeRenderEffect()
         effectKey[0] = key
       }
     }

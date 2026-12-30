@@ -239,7 +239,7 @@ final class NativePollTask {
             if (!WorkspaceControl.isQuiescent(WorkspaceControl.runtime(thread)))
                 throw new IOException("POLL_EXECUTION_BUSY");
             if (AgentViews.restoreAcp(thread) == null) throw new IOException("POLL_EXECUTION_UNAVAILABLE");
-            AgentViews.prepareReply(thread, null, false);
+            AgentViews.prepareReply(thread, false);
             TaskBroker.write(new File(dir, "runtime-info.json"), new JSONObject().put("taskId", taskId)
                     .put("threadId", thread).put("turnId", poll.turn).put("turnStarted", true)
                     .put("runtime", "native-poll").put("screenshotAttached", false).toString());

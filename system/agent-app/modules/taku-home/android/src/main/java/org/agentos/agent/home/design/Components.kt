@@ -87,15 +87,21 @@ fun GlassSurface(
   )
 }
 
-/** Full-screen dimming layer that dismisses on tap; [strength] 0..1 animates it in. */
+/** The lit edge of a glass card or pill in [shape], one pixel over whatever it holds. */
 @Composable
-fun Scrim(strength: Float, onDismiss: () -> Unit, modifier: Modifier = Modifier, color: Color = TakuTheme.colors.scrim, content: @Composable BoxScope.() -> Unit = {}) {
+fun Modifier.cardRim(shape: Shape): Modifier = border(Dp.Hairline, TakuTheme.colors.cardRim, shape)
+
+/** Full-screen dimming layer that dismisses on tap; [strength] 0..1 animates it in. Null [onDismiss]: it is on its way out and lets touches through. */
+@Composable
+fun Scrim(strength: Float, onDismiss: (() -> Unit)?, modifier: Modifier = Modifier, color: Color = TakuTheme.colors.scrim, content: @Composable BoxScope.() -> Unit = {}) {
   Box(
     modifier
       .fillMaxSize()
       .drawBehind { drawRect(color, alpha = strength.coerceIn(0f, 1f)) }
-      .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onDismiss)
-      .semantics { contentDescription = "Close" },
+      .then(
+        if (onDismiss == null) Modifier
+        else Modifier.clickable(remember { MutableInteractionSource() }, indication = null, onClick = onDismiss).semantics { contentDescription = "Close" },
+      ),
     content = content,
   )
 }
@@ -132,7 +138,7 @@ enum class ButtonStyle {
 
 enum class ButtonSize(val height: Dp) { Large(40.dp), Medium(32.dp) }
 
-/** Pill button for native chrome. Card bodies use the React Native equivalent. */
+/** Pill button for native chrome. */
 @Composable
 fun TakuButton(
   label: String,
@@ -280,9 +286,8 @@ fun TakuTextField(
 data class MenuAction(val label: String, val onClick: () -> Unit, val style: ButtonStyle = ButtonStyle.Glass, val icon: TakuIcons? = null)
 
 /**
- * Row of pill actions anchored to [anchor] (root coordinates): below it, or above when
- * there is no room. [leading] actions sit at the anchor's left edge and [actions] at its right
- * (the 0-3 layout); with no leading actions the row is centred on the anchor.
+ * Row of pill actions below [anchor] (root coordinates), whose owner leaves room for them.
+ * [leading] actions sit at the anchor's left edge and [actions] at its right (the 0-3 layout); with no leading actions the row is centred on the anchor.
  */
 @Composable
 fun AnchoredMenu(
@@ -292,7 +297,6 @@ fun AnchoredMenu(
   modifier: Modifier = Modifier,
   leading: List<MenuAction> = emptyList(),
   spanAnchor: Boolean = leading.isNotEmpty(),
-  bottomReserve: Dp = 140.dp,
 ) {
   Layout(modifier = modifier.fillMaxSize(), content = {
     Row(horizontalArrangement = Arrangement.spacedBy(TakuSpacing.sm), verticalAlignment = Alignment.CenterVertically,
@@ -305,11 +309,9 @@ fun AnchoredMenu(
     val row = measurables.first().measure(Constraints())
     val gap = TakuSpacing.sm.roundToPx()
     val margin = TakuSpacing.gutter.roundToPx()
-    val below = anchor.bottom + gap + row.height < constraints.maxHeight - bottomReserve.roundToPx()
     val x = if (spanAnchor) anchor.left.roundToInt()
     else (anchor.center.x - row.width / 2f).roundToInt().coerceIn(margin, (constraints.maxWidth - margin - row.width).coerceAtLeast(margin))
-    val y = if (below) anchor.bottom.roundToInt() + gap else anchor.top.roundToInt() - gap - row.height
-    layout(constraints.maxWidth, constraints.maxHeight) { row.place(x, y) }
+    layout(constraints.maxWidth, constraints.maxHeight) { row.place(x, anchor.bottom.roundToInt() + gap) }
   }
 }
 

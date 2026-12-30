@@ -32,6 +32,8 @@ internal object NativeClient {
         val reason: String? = null,
         val saved: org.json.JSONArray? = null,
         val incomplete: org.json.JSONArray? = null,
+        /** Whether a request for the model may have been sent to it, when the service says (`ui`). */
+        val dispatched: Boolean? = null,
     ) : IOException(message)
 
     @JvmField val io: ExecutorService = Executors.newCachedThreadPool()
@@ -72,8 +74,13 @@ internal object NativeClient {
      */
     @JvmStatic
     @Throws(Exception::class)
-    fun exchangeWhole(request: JSONObject, deadline: Deadline): JSONObject = try {
-        exchange(request, deadline.requireTime(), deadline, null)
+    fun exchangeWhole(request: JSONObject, deadline: Deadline): JSONObject = exchangeWhole(request, deadline, null)
+
+    /** The same, for a caller that has to know whether anything may have been sent. */
+    @JvmStatic
+    @Throws(Exception::class)
+    fun exchangeWhole(request: JSONObject, deadline: Deadline, beforeWrite: BeforeWrite?): JSONObject = try {
+        exchange(request, deadline.requireTime(), deadline, beforeWrite)
     } catch (failure: Exception) {
         deadline.requireTime()
         throw failure
@@ -113,6 +120,7 @@ internal object NativeClient {
                     answer.optString("reason").ifEmpty { null },
                     answer.optJSONArray("saved"),
                     answer.optJSONArray("incomplete"),
+                    if (answer.has("dispatched")) answer.getBoolean("dispatched") else null,
                 )
             }
             throw IOException(message)

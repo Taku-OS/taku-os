@@ -5,35 +5,13 @@
  * fades on the native driver. Rows keep their gestures: nothing here takes a touch. With the
  * system's Remove animations on, everything lands at once.
  */
-import React, {useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore} from 'react';
-import {AccessibilityInfo, Animated, Easing, type LayoutChangeEvent, type StyleProp, type ViewStyle} from 'react-native';
+import React, {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
+import {Animated, Easing, type LayoutChangeEvent, type StyleProp, type ViewStyle} from 'react-native';
+import {useReducedMotion} from '../hooks/useReducedMotion';
 import {Icon} from './icons';
 import {departures, liveDepartures, playMotion, withLeaving, MOTION, type Leaving, type Shown} from './motionPlan.ts';
 
 const CURVE = Easing.bezier(0.2, 0.8, 0.2, 1);
-
-let reduceMotion = false;
-let watchingMotion = false;
-const motionListeners = new Set<() => void>();
-function setReduceMotion(value: boolean) {
-  if (value === reduceMotion) return;
-  reduceMotion = value;
-  motionListeners.forEach(listener => listener());
-}
-function subscribeReduceMotion(listener: () => void) {
-  if (!watchingMotion) {
-    watchingMotion = true;
-    void AccessibilityInfo.isReduceMotionEnabled().then(setReduceMotion).catch(() => {});
-    AccessibilityInfo.addEventListener('reduceMotionChanged', setReduceMotion);
-  }
-  motionListeners.add(listener);
-  return () => { motionListeners.delete(listener); };
-}
-
-/** The system's Remove animations setting, shared by every surface that moves. */
-export function useReducedMotion(): boolean {
-  return useSyncExternalStore(subscribeReduceMotion, () => reduceMotion);
-}
 
 /**
  * [appear]: grows from nothing when mounted (read once). [leaving]: folds to nothing, then

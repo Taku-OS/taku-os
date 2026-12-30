@@ -7,23 +7,26 @@ import android.graphics.Rect;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.UncheckedIOException;
-import java.net.HttpURLConnection;
 import java.net.URI;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.Set;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
  * Card images the agent supplies: a picture cropped from
- * its execution screen or a public page's cover. Each is re-encoded as a
- * JPEG under runtime/card-media/<kind>/<sha256>.jpg, served to the app by the system gateway, and
- * named in cards by a taku-media:// handle. The model never writes an image URL into a card.
+ * its execution screen or one from a public address. Each is re-encoded under
+ * runtime/card-media/<kind>/<id>, served to the app by the system gateway, and named in cards by a
+ * taku-media:// handle. The model never writes an image URL into a card. A fetched picture belongs to the
+ * Taku account it was fetched for: its ID is made of both, and GenUiImages gives it to no other account.
  */
 final class CardMedia {
     private CardMedia() {}
@@ -32,8 +35,13 @@ final class CardMedia {
     /** Crops stay thumbnail-sized; fetched covers are drawn wider (hotel and dish photos). */
     static final int CROP_PX = 512, FETCH_PX = 1024;
     private static final int SUBJECT_PX = 2048;
-    static final long FETCH_TTL_MS = 30L * 24 * 60 * 60 * 1000;
-    static final int MAX_PAGE_BYTES = 2_000_000, MAX_IMAGE_BYTES = 8_000_000, MAX_ENTRIES = 2000;
+    /** How long an address is not asked again, and how long a new project may use the picture it gave. */
+    static final long FETCH_TTL_MS = 24L * 60 * 60 * 1000;
+    static final int MAX_PAGE_BYTES = 2_000_000, MAX_IMAGE_BYTES = 2 * 1024 * 1024, MAX_ENTRIES = 2000;
+    static final long MAX_CACHE_BYTES = 64L * 1024 * 1024;
+    /** For one call, from its lookup to the last byte of the picture, redirects included. */
+    private static final long FETCH_BUDGET_NANOS = TimeUnit.SECONDS.toNanos(6);
+    private static final Semaphore FETCHES = new Semaphore(2, true);
     /** `settings put secure taku_card_image_fetch 0` turns fetching off; it is on by default. */
     static final String FETCH_SETTING = "taku_card_image_fetch";
 
@@ -42,7 +50,7 @@ final class CardMedia {
         Bitmap piece = region(files.image(source), box, SUBJECT_PX);
         try {
             int[] size = CardMediaPolicy.fit(piece.getWidth(), piece.getHeight(), SUBJECT_PX);
-            return new JSONObject().put("path", files.saveInput(encode(piece, SUBJECT_PX, 95), holder).toString())
+            return new JSONObject().put("path", files.saveInput(encode(piece, Bitmap.CompressFormat.JPEG, SUBJECT_PX, 95), holder).toString())
                     .put("width", size[0]).put("height", size[1]);
         } finally { piece.recycle(); }
     }
@@ -79,9 +87,9 @@ final class CardMedia {
         if (screen == null) throw new IOException("SCREEN_FRAME_UNAVAILABLE");
         try {
             Bitmap piece = Bitmap.createBitmap(screen, rect[0], rect[1], rect[2], rect[3]);
-            byte[] jpeg = encode(piece, CROP_PX, 82);
+            byte[] jpeg = encode(piece, Bitmap.CompressFormat.JPEG, CROP_PX, 82);
             String hash = sha256(jpeg);
-            store("crop", hash, jpeg, new JSONObject().put("kind", "crop").put("createdAt", System.currentTimeMillis()));
+            store("crop", hash, "jpg", jpeg, new JSONObject().put("kind", "crop").put("createdAt", System.currentTimeMillis()));
             return new JSONObject().put("image", CardMediaPolicy.handle("crop", hash));
         } finally {
             screen.recycle();
@@ -89,126 +97,151 @@ final class CardMedia {
     }
 
     /**
-     * The image for a public entity from its own page: the requested image when the page carries
-     * it, else the page's cover. Cached by page and request for 30 days with its source for credit.
+     * The picture at a public address, or the one a public entity's own page shows: the requested image when
+     * the page carries it, else the page's cover. The same request of the same account is answered from the
+     * cache for {@link #FETCH_TTL_MS}. Neither the log nor the cache keeps the address, only its host for credit.
      */
-    static JSONObject fetch(JSONObject args, boolean enabled) throws Exception {
+    static JSONObject fetch(JSONObject args, boolean enabled, String owner, CardMediaPolicy.Download download, BooleanSupplier cancelled) throws Exception {
         if (!enabled) throw new IOException("IMAGE_FETCH_DISABLED");
-        String pageUrl = args.getString("pageUrl"), requested = args.optString("imageUrl", "");
-        String entity = args.optString("entity", "");
-        if (entity.length() > 120) throw new IOException("INVALID_ARGUMENT");
-        CardMediaPolicy.publicHttps(pageUrl);
-        if (!requested.isEmpty()) CardMediaPolicy.publicHttps(requested);
-        String hash = sha256((pageUrl + "\n" + requested).getBytes(StandardCharsets.UTF_8));
-        File meta = file("cache", hash, ".json"), image = file("cache", hash, ".jpg");
-        if (meta.isFile() && image.isFile()) {
-            JSONObject saved = new JSONObject(TaskBroker.read(meta));
-            if (saved.optLong("expiresAt") > System.currentTimeMillis()) return result(hash, saved);
-        }
-        String html = new String(download(pageUrl, MAX_PAGE_BYTES, "text/html"), StandardCharsets.UTF_8);
-        String source = CardMediaPolicy.entityImage(html, pageUrl, requested);
-        if (source == null) throw new IOException("PAGE_HAS_NO_IMAGE");
-        CardMediaPolicy.publicHttps(source);
-        byte[] bytes = download(source, MAX_IMAGE_BYTES, "image/");
-        Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
-        if (bitmap == null) throw new IOException("IMAGE_UNREADABLE");
-        byte[] jpeg;
-        try { jpeg = encode(bitmap, FETCH_PX, 85); } finally { bitmap.recycle(); }
+        String pageUrl = args.optString("pageUrl", ""), imageUrl = args.optString("imageUrl", "");
+        if (pageUrl.isEmpty() && imageUrl.isEmpty() || args.optString("entity", "").length() > 120) throw new IOException("INVALID_ARGUMENT");
+        if (!pageUrl.isEmpty()) CardMediaPolicy.publicHttps(pageUrl);
+        if (!imageUrl.isEmpty()) CardMediaPolicy.publicHttps(imageUrl);
+        File index = file("index", digest(owner, pageUrl, imageUrl), "json");
+        JSONObject saved = cached(index, owner);
+        if (saved == null) saved = download(index, owner, pageUrl, imageUrl, download, cancelled);
+        JSONObject result = new JSONObject().put("image", CardMediaPolicy.handle("cache", saved.getString("id"))).put("format", saved.getString("format"))
+                .put("width", saved.getInt("width")).put("height", saved.getInt("height")).put("source", saved.getString("source"));
+        return pageUrl.isEmpty() ? result : result.put("pageUrl", pageUrl);
+    }
+
+    private static synchronized JSONObject cached(File index, String owner) throws Exception {
         long now = System.currentTimeMillis();
-        JSONObject saved = new JSONObject().put("kind", "cache").put("pageUrl", pageUrl).put("imageUrl", source).put("entity", entity)
-            .put("source", URI.create(pageUrl).getHost()).put("createdAt", now).put("expiresAt", now + FETCH_TTL_MS);
-        store("cache", hash, jpeg, saved);
-        return result(hash, saved);
+        if (!index.isFile()) return null;
+        JSONObject entry = new JSONObject(TaskBroker.read(index));
+        File meta = file("cache", entry.getString("id"), "json");
+        if (entry.getLong("expiresAt") <= now || !meta.isFile()) return null;
+        JSONObject saved = new JSONObject(TaskBroker.read(meta));
+        File image = file("cache", saved.getString("id"), saved.getString("format"));
+        if (!owner.equals(saved.getString("owner")) || !image.isFile()) return null;
+        image.setLastModified(now);
+        return saved;
     }
 
-    private static JSONObject result(String hash, JSONObject saved) throws Exception {
-        return new JSONObject().put("image", CardMediaPolicy.handle("cache", hash)).put("source", saved.optString("source")).put("pageUrl", saved.optString("pageUrl"));
-    }
-
-    private static byte[] download(String url, int limit, String type) throws Exception {
-        return download(url, limit, type, 3);
-    }
-
-    /** Each redirect target passes the same public-host check before it is requested. */
-    private static byte[] download(String url, int limit, String type, int redirects) throws Exception {
-        URI uri = CardMediaPolicy.publicHttps(url);
-        CardMediaPolicy.requirePublicHost(uri.getHost());
-        HttpURLConnection connection = (HttpURLConnection) uri.toURL().openConnection();
-        connection.setConnectTimeout(10_000);
-        connection.setReadTimeout(15_000);
-        connection.setInstanceFollowRedirects(false);
-        connection.setRequestProperty("User-Agent", "TakuOS-CardImage/1.0");
+    private static JSONObject download(File index, String owner, String pageUrl, String imageUrl, CardMediaPolicy.Download download,
+            BooleanSupplier cancelled) throws Exception {
+        long deadline = System.nanoTime() + FETCH_BUDGET_NANOS;
+        if (!FETCHES.tryAcquire(FETCH_BUDGET_NANOS, TimeUnit.NANOSECONDS)) throw new IOException("IMAGE_FETCH_BUSY");
         try {
-            int status = connection.getResponseCode();
-            String location = connection.getHeaderField("Location");
-            if (status >= 300 && status < 400 && location != null) {
-                if (redirects == 0) throw new IOException("IMAGE_TOO_MANY_REDIRECTS");
-                return download(uri.resolve(location).toString(), limit, type, redirects - 1);
+            String source = imageUrl;
+            if (!pageUrl.isEmpty()) {
+                byte[] page = download.get(pageUrl, Set.of("text/html"), MAX_PAGE_BYTES, deadline, cancelled).bytes();
+                source = CardMediaPolicy.entityImage(new String(page, StandardCharsets.UTF_8), pageUrl, imageUrl);
+                if (source == null) throw new IOException("PAGE_HAS_NO_IMAGE");
             }
-            return body(connection, status, limit, type);
-        } finally {
-            connection.disconnect();
-        }
+            Bitmap bitmap = still(download.get(source, CardMediaPolicy.IMAGE_TYPES, MAX_IMAGE_BYTES, deadline, cancelled));
+            try {
+                boolean clear = translucent(bitmap);
+                byte[] image = encode(bitmap, clear ? Bitmap.CompressFormat.PNG : Bitmap.CompressFormat.JPEG, FETCH_PX, 85);
+                if (image.length > MAX_IMAGE_BYTES) throw new IOException("IMAGE_SOURCE_TOO_LARGE");
+                String hash = sha256(image), id = digest(owner, hash), format = clear ? "png" : "jpg";
+                long now = System.currentTimeMillis(), expires = now + FETCH_TTL_MS;
+                JSONObject saved = new JSONObject().put("kind", "cache").put("id", id).put("owner", owner).put("sha256", hash).put("format", format)
+                        .put("width", bitmap.getWidth()).put("height", bitmap.getHeight())
+                        .put("source", URI.create(pageUrl.isEmpty() ? imageUrl : pageUrl).getHost()).put("createdAt", now).put("expiresAt", expires);
+                store("cache", id, format, image, saved);
+                remember(index, new JSONObject().put("id", id).put("expiresAt", expires));
+                return saved;
+            } finally { bitmap.recycle(); }
+        } finally { FETCHES.release(); }
     }
 
-    private static byte[] body(HttpURLConnection connection, int status, int limit, String type) throws Exception {
-        if (status != 200) throw new IOException("IMAGE_SOURCE_HTTP_" + status);
-        String contentType = String.valueOf(connection.getContentType()).toLowerCase(java.util.Locale.ROOT);
-        if (!contentType.startsWith(type)) throw new IOException("IMAGE_SOURCE_TYPE");
-        if (connection.getContentLengthLong() > limit) throw new IOException("IMAGE_SOURCE_TOO_LARGE");
-        try (InputStream in = connection.getInputStream()) {
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buffer = new byte[16384];
-            int n;
-            while ((n = in.read(buffer)) != -1) {
-                out.write(buffer, 0, n);
-                if (out.size() > limit) throw new IOException("IMAGE_SOURCE_TOO_LARGE");
-            }
-            return out.toByteArray();
-        }
+    /** Decoded upright and no larger than a card needs, once its size, its type and that it is a still picture are known. */
+    private static Bitmap still(CardMediaPolicy.Fetched file) throws IOException {
+        String type = CardMediaPolicy.stillImage(file.bytes());
+        if (!type.equals(file.type())) throw new IOException("IMAGE_SOURCE_TYPE");
+        try {
+            return ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(file.bytes())), (decoder, info, source) -> {
+                int w = info.getSize().getWidth(), h = info.getSize().getHeight();
+                try {
+                    CardMediaPolicy.requireDecodable(w, h);
+                    if (info.isAnimated() || !type.equals(info.getMimeType())) throw new IOException("IMAGE_SOURCE_TYPE");
+                } catch (IOException invalid) { throw new UncheckedIOException(invalid); }
+                int[] size = CardMediaPolicy.fit(w, h, FETCH_PX);
+                decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                decoder.setTargetSize(size[0], size[1]);
+            });
+        } catch (UncheckedIOException invalid) { throw invalid.getCause(); }
+        catch (IOException damaged) { throw new IOException("IMAGE_UNREADABLE"); }
     }
 
-    private static byte[] encode(Bitmap bitmap, int longest, int quality) throws IOException {
+    private static boolean translucent(Bitmap bitmap) {
+        if (!bitmap.hasAlpha()) return false;
+        int[] row = new int[bitmap.getWidth()];
+        for (int y = 0; y < bitmap.getHeight(); y++) {
+            bitmap.getPixels(row, 0, row.length, 0, y, row.length, 1);
+            for (int pixel : row) if (pixel >>> 24 != 255) return true;
+        }
+        return false;
+    }
+
+    private static byte[] encode(Bitmap bitmap, Bitmap.CompressFormat format, int longest, int quality) throws IOException {
         int[] size = CardMediaPolicy.fit(bitmap.getWidth(), bitmap.getHeight(), longest);
         Bitmap scaled = size[0] == bitmap.getWidth() && size[1] == bitmap.getHeight() ? bitmap : Bitmap.createScaledBitmap(bitmap, size[0], size[1], true);
         try {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
-            if (!scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)) throw new IOException("IMAGE_ENCODE_FAILED");
+            if (!scaled.compress(format, quality, out)) throw new IOException("IMAGE_ENCODE_FAILED");
             return out.toByteArray();
         } finally {
             if (scaled != bitmap) scaled.recycle();
         }
     }
 
-    private static File file(String kind, String hash, String suffix) {
-        return new File(new File(ROOT, kind), hash + suffix);
+    private static File file(String kind, String id, String extension) {
+        return new File(new File(ROOT, kind), id + "." + extension);
     }
 
-    private static synchronized void store(String kind, String hash, byte[] jpeg, JSONObject meta) throws Exception {
+    private static File directory(String kind) throws IOException {
         File directory = new File(ROOT, kind);
         if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException("MEDIA_STORAGE_UNAVAILABLE");
-        TaskBroker.writeBytes(file(kind, hash, ".jpg"), jpeg);
-        TaskBroker.write(file(kind, hash, ".json"), meta.toString());
+        return directory;
+    }
+
+    private static synchronized void store(String kind, String id, String extension, byte[] image, JSONObject meta) throws Exception {
+        File directory = directory(kind);
+        TaskBroker.writeBytes(file(kind, id, extension), image);
+        TaskBroker.write(file(kind, id, "json"), meta.toString());
         prune(directory);
     }
 
-    /** Expired covers go first, then the oldest entries beyond the cap. */
-    private static void prune(File directory) {
-        File[] metas = directory.listFiles((dir, name) -> name.endsWith(".json"));
-        if (metas == null) return;
+    /** Which picture an address gave. Entries that have expired answer nothing and go. */
+    private static synchronized void remember(File index, JSONObject entry) throws Exception {
         long now = System.currentTimeMillis();
-        Arrays.sort(metas, Comparator.comparingLong(File::lastModified));
-        int kept = metas.length;
-        for (File meta : metas) {
-            boolean expired = false;
-            try { long expires = new JSONObject(TaskBroker.read(meta)).optLong("expiresAt"); expired = expires > 0 && expires < now; } catch (Exception unreadable) { expired = true; }
-            if (expired || kept > MAX_ENTRIES) {
-                String name = meta.getName().substring(0, meta.getName().length() - 5);
-                new File(directory, name + ".jpg").delete();
-                meta.delete();
-                kept--;
-            }
+        for (File other : files(directory("index"), ".json")) if (other.lastModified() < now - FETCH_TTL_MS) other.delete();
+        TaskBroker.write(index, entry.toString());
+    }
+
+    /** Keeps the pictures used last, as many as fit. */
+    private static void prune(File directory) {
+        File[] images = files(directory, ".jpg", ".png");
+        Arrays.sort(images, Comparator.comparingLong(File::lastModified).reversed());
+        long bytes = 0;
+        for (int i = 0; i < images.length; i++) {
+            bytes += images[i].length();
+            if (i < MAX_ENTRIES && bytes <= MAX_CACHE_BYTES) continue;
+            String name = images[i].getName();
+            images[i].delete();
+            new File(directory, name.substring(0, name.lastIndexOf('.')) + ".json").delete();
         }
+    }
+
+    private static File[] files(File directory, String... extensions) {
+        File[] files = directory.listFiles((parent, name) -> Arrays.stream(extensions).anyMatch(name::endsWith));
+        return files == null ? new File[0] : files;
+    }
+
+    private static String digest(String... parts) throws Exception {
+        return sha256(String.join("\n", parts).getBytes(StandardCharsets.UTF_8));
     }
 
     static String sha256(byte[] bytes) throws Exception {

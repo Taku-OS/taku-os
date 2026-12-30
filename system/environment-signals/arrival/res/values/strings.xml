@@ -1,0 +1,33 @@
+<resources>
+    <string name="title">Location history</string>
+    <string name="track">Record visits</string>
+    <string name="tracking_info">Detect stops of at least five minutes, even with the screen off. Saved on this device for up to 30 days. Taku can read visits on request.</string>
+    <string name="lookup">Look up nearby areas</string>
+    <string name="lookup_info">Android may send approximate coordinates to its location service. Nearby streets and areas are estimates.</string>
+    <string name="weak">Weak signal. Recording an approximate area requires at least eight minutes of stable readings.</string>
+    <string name="approximate">Approximate area only</string>
+    <string name="waiting">Waiting for a reliable location. Some visits may be missing.</string>
+    <string name="permissions">Review location access</string>
+    <string name="access">Turn on location and grant precise location access all the time to record visits.</string>
+    <string name="empty">No visits recorded on this day.</string>
+    <string name="paused">Tracking is off. Previous visits are hidden and will expire automatically.</string>
+    <string name="unknown">Unnamed place</string>
+    <string name="near">Near %1$s</string>
+    <string name="last">Last seen %1$s</string>
+    <string name="gap">Signal interrupted · last seen %1$s</string>
+    <string name="manage">Manage visit</string>
+    <string name="rename">Name this place</string>
+    <string name="hint">Name for all visits here</string>
+    <string name="delete">Delete this visit</string>
+    <string name="day_delete">Delete visits on this day</string>
+    <string name="confirm_day">Permanently delete all visits on %1$s? Visits that overlap this date will be deleted in full.</string>
+    <string name="clear">Delete all visits</string>
+    <string name="confirm">Remove these records permanently? Visits crossing the chosen date will be removed in full.</string>
+    <string name="keep">Keep visits for %1$d days</string>
+    <string name="shorten">Shortening the retention period immediately removes older visits.</string>
+    <string name="more">More visits</string>
+    <string name="error">Could not update history. Check permissions and try again.</string>
+    <string name="prev">Previous day</string>
+    <string name="next">Next day</string>
+    <string name="duration">%1$d min</string>
+</resources>

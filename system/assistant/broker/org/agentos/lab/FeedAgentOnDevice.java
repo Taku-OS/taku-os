@@ -9,7 +9,7 @@ import org.json.JSONObject;
 
 /**
  * {@link FeedAgent} on the phone: the Home Feed's provider reached via
- * {@code content call}, a new conversation on the
+ * {@code content call}, the NSH project compiler ({@link PhoneGenUi#build}), a new conversation on the
  * selected runtime, the system language and the device's time zone. Kept apart so that the agent's
  * rules and the cards are tested off the device.
  */
@@ -20,7 +20,7 @@ final class FeedAgentOnDevice {
     private FeedAgentOnDevice() {}
 
     static FeedAgent create(Connectors connectors) {
-        ConnectorFeed cards = new ConnectorFeed(DIRECTORY, FeedAgentOnDevice::call, System::currentTimeMillis, ZoneId::systemDefault);
+        ConnectorFeed cards = new ConnectorFeed(DIRECTORY, FeedAgentOnDevice::call, PhoneGenUi::build, System::currentTimeMillis, ZoneId::systemDefault);
         return new FeedAgent(DIRECTORY, cards, new FeedAgent.Host() {
             @Override public String activeRuntime() {
                 return RuntimeManager.activeRuntimeId();

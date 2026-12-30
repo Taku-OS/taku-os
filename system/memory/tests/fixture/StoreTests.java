@@ -785,7 +785,7 @@ public final class StoreTests extends Instrumentation {
    check(trigger.getBoolean("request") == expected, "request flag: " + trigger);
    check(trigger.getBoolean("wake") == expected, "only the request wakes on the contact alone");
    FeedCards.MessageKind kind = FeedCards.MessageKind.of(trigger.optBoolean("conflict"), trigger.getBoolean("request"));
-   JSONObject card = FeedCards.message(s.context, "memory.nudge.preview", "Sheila", text,
+   JSONObject card = FeedCards.message(s.context, DESIGNED, "memory.nudge.preview", "Sheila", text,
            "Team meeting", kind, "", now);
    String label = card.getJSONObject("actions").getJSONObject("go").getString("label");
    check(label.equals(s.context.getString(expected ? R.string.feed_reply : R.string.feed_ask)),
@@ -930,39 +930,41 @@ public final class StoreTests extends Instrumentation {
   fails(()->s.query("search",new JSONObject().put("query","bike").put("from","2026-11-28").put("to","2026-11-27"),false,true),"from must not be after to");
   s.forget(said.getString("id"));s.forget(reply.getString("id"));s.forget(plan.getString("id"));s.forget(steered.getString("id"));s.configure(new JSONObject().put("takuChats",false));
  }
+ /** AI may design the bodies of these cards. */
+ static final FeedCards.Design DESIGNED=new FeedCards.Design(true,1);
  /** Home feed cards: what the home module's FeedCard parser and the taku-feed-1 catalog require, checked without the home app. */
  void feedCards()throws Exception{
   android.content.Context c=getTargetContext();long now=System.currentTimeMillis();
-  JSONObject brief=FeedCards.evening(c,"memory.brief.7","今晚确认体验课",List.of("11月5日晚上前确认私教体验课，逾期位置让给别人。","11月6日 18:00 前提交打车报销 236 元。",""),now);
-  JSONObject chat=FeedCards.message(c,"memory.nudge.8","小雨","明晚一起吃个饭吧？","明晚 19:00 已答应婷婷在西村日料吃饭，还要带伞还她；可以问小雨改天吗？",FeedCards.MessageKind.CONFLICT,"com.tencent.mm",now);
-  JSONObject invite=FeedCards.message(c,"memory.nudge.english","Jo","Can we meet after lunch?",
+  JSONObject brief=FeedCards.evening(c,DESIGNED,"memory.brief.7","今晚确认体验课",List.of("11月5日晚上前确认私教体验课，逾期位置让给别人。","11月6日 18:00 前提交打车报销 236 元。",""),now);
+  JSONObject chat=FeedCards.message(c,DESIGNED,"memory.nudge.8","小雨","明晚一起吃个饭吧？","明晚 19:00 已答应婷婷在西村日料吃饭，还要带伞还她；可以问小雨改天吗？",FeedCards.MessageKind.CONFLICT,"com.tencent.mm",now);
+  JSONObject invite=FeedCards.message(c,DESIGNED,"memory.nudge.english","Jo","Can we meet after lunch?",
    "Your train arrives at noon.",FeedCards.MessageKind.REQUEST,"",now);
   check(invite.getJSONObject("actions").getJSONObject("go").getString("label").equals(c.getString(R.string.feed_reply)),
         "requests offer a reply even without a scheduling conflict");
-  JSONObject parcel=FeedCards.message(c,"memory.nudge.9","驿站","您的包裹已到小区驿站，取件码 6-1-3305","明晚 21:00 前取表哥寄的请柬。",FeedCards.MessageKind.NOTICE,"",now);
+  JSONObject parcel=FeedCards.message(c,DESIGNED,"memory.nudge.9","驿站","您的包裹已到小区驿站，取件码 6-1-3305","明晚 21:00 前取表哥寄的请柬。",FeedCards.MessageKind.NOTICE,"",now);
   for(JSONObject card:List.of(brief,chat,parcel))feedCardValid(card);
-  JSONObject be=brief.getJSONObject("ui").getJSONObject("spec").getJSONObject("elements");
-  check(be.has("item0")&&be.has("item1")&&!be.has("item2")&&!be.has("pager")&&brief.getJSONObject("actions").getJSONObject("plan").getJSONObject("intent").getString("prompt").contains("打车报销"),"the bedtime card lists the brief's items and hands them to Taku as a draft");
-  JSONObject longBrief=FeedCards.evening(c,"memory.brief.10","",List.of("一","二","三","四","五","六","七"),now);feedCardValid(longBrief);
-  JSONObject le=longBrief.getJSONObject("ui").getJSONObject("spec").getJSONObject("elements");
-  check(le.has("pager")&&le.getJSONObject("pager").getJSONArray("children").length()==3&&le.getJSONObject("dots").getJSONObject("props").getInt("count")==3&&le.has("item6"),"a long brief pages three items at a time with dots");
+  JSONObject bp=brief.getJSONObject("ui").getJSONObject("params");
+  check(bp.getJSONArray("items").length()==2&&brief.getJSONObject("actions").getJSONObject("plan").getJSONObject("intent").getString("prompt").contains("打车报销"),"the bedtime card lists the brief's items and hands them to Taku as a draft");
+  JSONObject longBrief=FeedCards.evening(c,DESIGNED,"memory.brief.10","",List.of("一","二","三","四","五","六","七"),now);feedCardValid(longBrief);
+  JSONObject lp=longBrief.getJSONObject("ui").getJSONObject("params");
+  check(lp.getJSONArray("items").length()==7,"a long brief keeps every item for its body to page through");
   check(brief.getLong("expiresAt")>now+86400000L-1&&brief.getJSONObject("pin").getString("detail").length()<=32,"the bedtime card expires after tomorrow and fits the pinned pill");
-  JSONObject ce=chat.getJSONObject("ui").getJSONObject("spec").getJSONObject("elements");
-  check(ce.has("tags")&&chat.getJSONObject("actions").getJSONObject("open").getJSONObject("intent").getString("package").equals("com.tencent.mm"),"a clash card is tagged and opens the app the message came from");
+  JSONObject chatParams=chat.getJSONObject("ui").getJSONObject("params");
+  check("CONFLICT".equals(chatParams.getString("kind"))&&chat.getJSONObject("actions").getJSONObject("open").getJSONObject("intent").getString("package").equals("com.tencent.mm"),"a clash card is tagged and opens the app the message came from");
   String prompt=chat.getJSONObject("actions").getJSONObject("go").getJSONObject("intent").getString("prompt");
   check(prompt.contains("明晚一起吃个饭吧")&&prompt.contains("19:00"),"the reply draft carries the message and what memory said, unchanged");
-  check(parcel.getJSONObject("actions").getJSONObject("hide").getJSONObject("intent").getString("type").equals("dismiss")&&!parcel.getJSONObject("ui").getJSONObject("spec").getJSONObject("elements").has("tags"),"without a known app the secondary button hides the card; no clash, no tag");
+  check(parcel.getJSONObject("actions").getJSONObject("hide").getJSONObject("intent").getString("type").equals("dismiss")&&"NOTICE".equals(parcel.getJSONObject("ui").getJSONObject("params").getString("kind")),"without a known app the secondary button hides the card; no clash, no tag");
   check(FeedCards.cut("一二三四五六七八九十",5).equals("一二三四…")&&FeedCards.cut("abc",5).equals("abc"),"text is cut by characters with an ellipsis");
   // 首页按 UTF-16 数长度（emoji 占两个），超了会拒收整张卡
   check(FeedCards.cut("ab😀cd",4).equals("ab…")&&FeedCards.cut("abc😀d",4).equals("abc…")&&FeedCards.cut("😀😀😀",4).equals("😀…")&&FeedCards.cut("😀😀",4).equals("😀😀"),"a cut counts UTF-16 units and never splits an emoji");
   String flowers="🌸小雨🌸的小号🌸🌸🌸🌸🌸🌸🌸🌸🌸🌸🌸🌸🌸🌸🌸🌸🌸🌸🌸";
-  JSONObject emoji=FeedCards.message(c,"memory.nudge.10",flowers,"明晚一起吃个饭吧？🍣","明晚 19:00 已答应婷婷在西村日料吃饭🍣，还要带伞☂️还她；可以问小雨改天吗？😊",FeedCards.MessageKind.CONFLICT,"com.tencent.mm",now);
+  JSONObject emoji=FeedCards.message(c,DESIGNED,"memory.nudge.10",flowers,"明晚一起吃个饭吧？🍣","明晚 19:00 已答应婷婷在西村日料吃饭🍣，还要带伞☂️还她；可以问小雨改天吗？😊",FeedCards.MessageKind.CONFLICT,"com.tencent.mm",now);
   feedCardValid(emoji);JSONObject epin=emoji.getJSONObject("pin");String elabel=epin.getString("label"),edetail=epin.getString("detail");
   check(elabel.length()<=24&&edetail.length()<=32&&(elabel+edetail).codePoints().noneMatch(cp->cp>=0xD800&&cp<=0xDFFF),"a sender name and a reminder full of emoji still fit the home feed's pin limits: "+elabel+" / "+edetail);
-  JSONObject later=FeedCards.message(c,"memory.nudge.11","驿站","您的包裹已到小区驿站","明晚 21:00 前取件。",FeedCards.MessageKind.NOTICE,"",now+3600000L);
-  JSONObject briefMonthLater=FeedCards.evening(c,"memory.brief.12","",List.of("下周一前交报告。"),now+30L*86400000L);
+  JSONObject later=FeedCards.message(c,DESIGNED,"memory.nudge.11","驿站","您的包裹已到小区驿站","明晚 21:00 前取件。",FeedCards.MessageKind.NOTICE,"",now+3600000L);
+  JSONObject briefMonthLater=FeedCards.evening(c,DESIGNED,"memory.brief.12","",List.of("下周一前交报告。"),now+30L*86400000L);
   check(later.getDouble("rank")>parcel.getDouble("rank")&&later.getDouble("rank")<chat.getDouble("rank")&&briefMonthLater.getDouble("rank")<parcel.getDouble("rank"),"a newer reminder of the same kind ranks above an older one, and kinds keep their order");
-  fails(()->FeedCards.evening(c,"memory.brief.x","",List.of(""," "),now),"an empty brief makes no card");
+  fails(()->FeedCards.evening(c,DESIGNED,"memory.brief.x","",List.of(""," "),now),"an empty brief makes no card");
   check(brief.getDouble("rank")>0.99&&parcel.getDouble("rank")>brief.getDouble("rank")&&chat.getDouble("rank")>parcel.getDouble("rank"),"reminders rank above the home feed's design samples (0.70–0.99): a clash, then a message, then the brief");
   check(parcel.getJSONObject("pin").getJSONObject("icon").getString("glyph").equals("chat")&&brief.getJSONObject("pin").getJSONObject("icon").getString("glyph").equals("moon"),"message cards pin with the chat glyph, the brief with the moon");
  }
@@ -1016,64 +1018,27 @@ public final class StoreTests extends Instrumentation {
   check(row!=null&&row.getString("card").equals("memory.nudge."+id)&&row.getJSONArray("feedback").length()==2&&row.getJSONArray("reactions").toString().equals("[\"asked\",\"pinned\"]")&&s.nudge(id).getJSONArray("feedback").length()==2,"the reminder carries its card, the events and the reactions");
   check(FeedFeedback.parse("not json").length()==0&&FeedFeedback.parse("").length()==0,"unreadable feedback reads as none");
  }
- void feedDescribe()throws Exception{
-  android.content.Context c=getTargetContext();long now=System.currentTimeMillis();
-  List<String> items=List.of("11月5日晚上前确认私教体验课，逾期位置让给别人。","11月6日 18:00 前提交打车报销 236 元。","");
-  FeedCards.Ask brief=FeedCards.describeEvening(c,"今晚确认体验课",items,now);
-  check(brief.prompt.contains(c.getString(R.string.nudge_evening_title))&&brief.prompt.contains("今晚确认体验课")&&brief.prompt.contains("\n· 11月5日晚上前确认私教体验课")&&brief.prompt.contains("\n· 11月6日 18:00 前")&&brief.prompt.split("\n· ",-1).length==3,"the brief description lists every item as written, unnumbered, and skips blanks");
-  check(brief.prompt.contains(brief.actions.toString(1))&&brief.actions.keys().next().equals("hide")&&brief.texts.size()==2,"the brief description carries the exact actions, indented, hide first, and the items to keep");
-  check(brief.prompt.contains(c.getString(R.string.feed_describe_tree_brief))&&brief.prompt.contains(FeedCards.briefSummary(c,"今晚确认体验课",brief.texts))&&FeedCards.briefSummary(c,"今晚确认体验课",brief.texts).equals(fixedSummary(c,items,now)),"the brief description gives the element tree and the summary to use, the fixed card's summary");
-  check(FeedCheck.keys(brief.actions).equals(FeedCheck.keys(FeedCards.evening(c,"memory.brief.1","今晚确认体验课",items,now).getJSONObject("actions"))),"described and fixed brief cards have the same buttons");
-  check(brief.expires==FeedCards.expiresTomorrow(now)&&brief.expires>now,"a described brief is cleared after tomorrow");
-  FeedCards.Ask chat=FeedCards.describeMessage(c,"小雨","明晚一起吃个饭吧？","明晚 19:00 已答应婷婷在西村日料吃饭，还要带伞还她；可以问小雨改天吗？",FeedCards.MessageKind.CONFLICT,"com.tencent.mm",now);
-  check(chat.prompt.contains("明晚一起吃个饭吧？")&&chat.prompt.contains("已答应婷婷")&&chat.prompt.contains(c.getString(R.string.feed_conflict))&&chat.prompt.contains(c.getString(R.string.feed_from,"小雨")),"the message description quotes the message, what memory said and the clash tag");
-  check(chat.actions.keys().next().equals("open")&&chat.actions.getJSONObject("go").getJSONObject("intent").getString("prompt").equals(c.getString(R.string.feed_reply_prompt,"小雨","明晚一起吃个饭吧？","明晚 19:00 已答应婷婷在西村日料吃饭，还要带伞还她；可以问小雨改天吗？")),"secondary button first; the hand-off still says never send");
-  check(chat.expires==now+24L*3600000L,"a described message card is cleared after a day");
-  check(chat.prompt.contains(c.getString(R.string.feed_describe_tree_message))&&(chat.prompt.contains("：明晚 19:00 已答应婷婷在西村日料吃饭，还要带伞还她；可以问小雨改天吗？")||chat.prompt.contains(": 明晚 19:00 已答应婷婷在西村日料吃饭，还要带伞还她；可以问小雨改天吗？")),"the message description gives the element tree and uses what Taku says as the summary");
-  FeedCards.Ask quiet=FeedCards.describeMessage(c,"驿站","您的包裹已到小区驿站","明晚 21:00 前取表哥寄的请柬。",FeedCards.MessageKind.NOTICE,"",now);
-  check(!quiet.prompt.contains(c.getString(R.string.feed_conflict))&&quiet.actions.has("hide")&&!quiet.actions.has("open"),"no clash, no tag; without an app the card can be hidden");
-  FeedCards.Ask slash=FeedCards.describeEvening(c,"",List.of("今晚核对共享盘/产品/留存_10月.xlsx 的口径。","宽带按 99 元/月续费。"),now);
-  check(!slash.prompt.contains("\\/")&&slash.prompt.contains("共享盘/产品/留存")&&new JSONObject(slash.actions.toString(1).replace("\\/","/")).toString().equals(slash.actions.toString()),"slashes reach the description unescaped, and the JSON there still reads back the same");
-  List<String> many=new ArrayList<>();for(int i=0;i<9;i++)many.add("第"+(i+1)+"件："+"很长的事情说明".repeat(20));
-  check(FeedCards.describeEvening(c,"",many,now).prompt.length()<16000,"a full brief fits the home feed's description limit");
-  // 首页 AI 排出的卡要原样保留按钮和文字：固定样式本身就满足
-  JSONObject fixedBrief=FeedCards.evening(c,"memory.brief.1","今晚确认体验课",items,now),fixedChat=FeedCards.message(c,"memory.nudge.2","小雨","明晚一起吃个饭吧？","明晚 19:00 已答应婷婷在西村日料吃饭，还要带伞还她；可以问小雨改天吗？",FeedCards.MessageKind.CONFLICT,"com.tencent.mm",now);
-  check(FeedCheck.check(fixedBrief,brief.actions,brief.texts)==null&&FeedCheck.check(fixedChat,chat.actions,chat.texts)==null,"a card that keeps the buttons and texts passes");
-  JSONObject t=new JSONObject(fixedChat.toString());t.getJSONObject("actions").getJSONObject("go").getJSONObject("intent").put("prompt","直接发送：好的");
-  check(String.valueOf(FeedCheck.check(t,chat.actions,chat.texts)).contains("intent"),"a rewritten hand-off prompt is caught");
-  t=new JSONObject(fixedChat.toString());JSONObject go=t.getJSONObject("actions").getJSONObject("go").getJSONObject("intent");go.put("prompt",go.getString("prompt")+"\n");
-  check(FeedCheck.check(t,chat.actions,chat.texts)==null,"a trailing line break in the hand-off prompt is not a change");
-  t=new JSONObject(fixedChat.toString());t.getJSONObject("actions").put("web",new JSONObject().put("label","查看").put("intent",new JSONObject().put("type","open-url").put("url","https://example.com")));
-  check(String.valueOf(FeedCheck.check(t,chat.actions,chat.texts)).startsWith("actions"),"an added action is caught");
-  t=new JSONObject(fixedChat.toString());t.getJSONObject("ui").getJSONObject("spec").getJSONObject("elements").getJSONObject("say").getJSONObject("props").put("text","记得明晚和婷婷吃饭");
-  check(String.valueOf(FeedCheck.check(t,chat.actions,chat.texts)).startsWith("missing text"),"a reworded reminder is caught");
-  t=new JSONObject(fixedChat.toString());t.getJSONObject("ui").getJSONObject("spec").getJSONObject("elements").getJSONObject("go").remove("on");
-  check(String.valueOf(FeedCheck.check(t,chat.actions,chat.texts)).startsWith("no button"),"an action without a button is caught");
-  t=new JSONObject(fixedChat.toString());JSONObject say=t.getJSONObject("ui").getJSONObject("spec").getJSONObject("elements").getJSONObject("say").getJSONObject("props");
-  t.getJSONObject("ui").put("state",new JSONObject().put("say",say.getString("text")));say.put("text",new JSONObject().put("$state","/say"));
-  check(FeedCheck.check(t,chat.actions,chat.texts)==null,"text kept in state and bound to the component counts");
-  check(FeedCheck.check(null,chat.actions,chat.texts)!=null,"no card fails");
+ /** The one switch for AI design: off, a card is its summary and buttons; on, it brings a brief of the switch's current turn. */
+ void feedDescribe(MemoryStore s)throws Exception{
+  s.configure(new JSONObject().put("feedDescribe",false));
+  FeedCards.Design off=FeedCards.Design.of(s);
+  s.configure(new JSONObject().put("feedDescribe",true));
+  FeedCards.Design on=FeedCards.Design.of(s);
+  check(!off.on()&&on.on()&&on.generation()==off.generation()+1,"turning the switch starts a generation");
+  s.configure(new JSONObject().put("feedDescribe",true));
+  check(FeedCards.Design.of(s).equals(on)&&s.conflictCards.snapshot().getJSONObject("designs").toString().equals(on.json().toString()),"setting it again does not, and Home reads the current one");
+  s.configure(new JSONObject().put("feedDescribe",false));
+  check(FeedCards.Design.of(s).generation()==on.generation()+1,"nor does turning it back restore an earlier one");
  }
  static JSONObject cardOf(JSONArray rows,long id)throws Exception{for(int i=0;i<rows.length();i++)if(rows.getJSONObject(i).getLong("id")==id)return rows.getJSONObject(i);return null;}
- String fixedSummary(android.content.Context c,List<String> items,long now)throws Exception{return FeedCards.evening(c,"memory.brief.1","今晚确认体验课",items,now).getString("summary");}
  void feedCardValid(JSONObject card)throws Exception{
   String id=card.getString("id");
   check(card.getString("schema").equals("taku.feed-card/1")&&id.matches("^[A-Za-z0-9._:-]{1,96}$")&&!card.getJSONObject("source").getString("app").isBlank(),id+": envelope");
   check(!card.getString("summary").isBlank()&&card.toString().length()<256*1024,id+": summary and size");
   JSONObject pin=card.getJSONObject("pin");
   check(pin.getString("label").length()<=24&&pin.optString("detail").length()<=32&&pin.getJSONObject("icon").getString("kind").equals("pixel"),id+": pin");
-  JSONObject ui=card.getJSONObject("ui"),spec=ui.getJSONObject("spec"),el=spec.getJSONObject("elements"),actions=card.getJSONObject("actions");
-  check(ui.getString("catalog").equals("taku-feed-1")&&el.has(spec.getString("root")),id+": catalog and root");
-  Set<String> reach=new HashSet<>();Deque<String> todo=new ArrayDeque<>(List.of(spec.getString("root")));
-  while(!todo.isEmpty()){String k=todo.pop();if(!reach.add(k))continue;JSONArray ch=el.getJSONObject(k).getJSONArray("children");for(int i=0;i<ch.length();i++){check(el.has(ch.getString(i)),id+": child "+ch.getString(i)+" exists");todo.push(ch.getString(i));}}
-  for(Iterator<String> it=el.keys();it.hasNext();){String k=it.next();JSONObject e=el.getJSONObject(k),p=e.getJSONObject("props");String type=e.getString("type");
-   check(FeedCards.TYPES.contains(type)&&reach.contains(k),id+": "+k+" is a known, reachable component");
-   if(type.equals("Button"))check(p.getString("label").length()<=32,id+": button label");
-   if(type.equals("Tags"))for(int i=0;i<p.getJSONArray("items").length();i++)check(p.getJSONArray("items").getString(i).length()<=24,id+": tag length");
-   if(type.equals("Checklist"))check(p.getJSONArray("items").length()<=12,id+": checklist size");
-   if(type.equals("Text"))check(p.optInt("lines",1)>=1&&p.optInt("lines",1)<=12,id+": text lines");
-   JSONObject on=e.optJSONObject("on");if(on!=null)for(Iterator<String> ev=on.keys();ev.hasNext();){JSONObject b=on.getJSONObject(ev.next());check(b.getString("action").equals("dispatch")&&actions.has(b.getJSONObject("params").getString("actionId")),id+": "+k+" dispatches a declared action");}
-  }
+  JSONObject ui=card.getJSONObject("ui"),actions=card.getJSONObject("actions");
+  check(ui.getString("catalog").equals("taku-nsh-1")&&!ui.has("project")&&!ui.getString("brief").isBlank()&&ui.getString("brief").length()<=1000,id+": a body for Home to have designed");
   for(Iterator<String> it=actions.keys();it.hasNext();){JSONObject in=actions.getJSONObject(it.next()).getJSONObject("intent");String ty=in.getString("type");
    check(ty.equals("dismiss")||ty.equals("none")||(ty.equals("ask-taku")&&!in.getString("prompt").isBlank())||(ty.equals("open-app")&&!in.getString("package").isBlank()),id+": intent "+ty);}
  }
@@ -1174,7 +1139,7 @@ public final class StoreTests extends Instrumentation {
    languages(s, source);
    chats(s);
    feedCards();
-   feedDescribe();
+   feedDescribe(s);
    out.putString("result", new JSONObject().put("suite", "intents").put("passed", true).put("checks", checks).toString());
    finish(-1, out);
    return;
@@ -1241,7 +1206,7 @@ public final class StoreTests extends Instrumentation {
   check(!ids.isEmpty()&&s.suggestionRecords().length()==1&&s.suggestionRecords().getJSONObject(0).getString("id").equals(olderId),"accepted suggestion remains reachable beyond latest twenty");
   derived(s,source);
   privacyEnglish(s);
-  agenda(s,source);proactive(s);languages(s,source);chats(s);changes(s);feedCards();feedDescribe();feedFeedback(s);
+  agenda(s,source);proactive(s);languages(s,source);chats(s);changes(s);feedCards();feedDescribe(s);feedFeedback(s);
   long queryGeneration=s.configure(new JSONObject().put("enabled",true).put("queryEnabled",false).put("sources",new JSONArray().put(source))).getLong("generation");
   JSONObject queryRecord=s.ingest(source,"query-policy","Original synthetic title","Old synthetic evidence must not leak from an edit receipt.",queryGeneration);
   String queryId=queryRecord.getString("id");

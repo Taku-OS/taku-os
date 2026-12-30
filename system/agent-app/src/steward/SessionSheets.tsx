@@ -20,6 +20,7 @@ import {Icon, ProviderTile, type IconName} from './icons';
 import {approvalClass, type ModelChoice, type SessionGrant} from './runtime.ts';
 import {steward, useSteward} from './store.ts';
 import {DiffNumbers, IconButton, Notice, PillButton, ink, type, ui} from './ui';
+import {stewardStyles} from './palette.ts';
 
 const MAX_LINES_PER_FILE = 400;
 
@@ -168,13 +169,13 @@ function FileDiff({file, open, onToggle, width}: {file: DiffFile; open: boolean;
       <View style={{width: widths.row}}>
         {hunks.map((hunk, index) => {
           return <View key={index} style={diff.hunk}>
-            {hunk.header ? <Text style={[type(11.5, 'mono', '#6B7280', 1.6), diff.hunkHead]}>{hunk.header}</Text> : null}
+            {hunk.header ? <Text style={[type(11.5, 'mono', ink.hunkText, 1.6), diff.hunkHead]}>{hunk.header}</Text> : null}
             {hunk.lines.map((line, row) => <View key={row} style={[diff.line, {width: widths.row}, line.kind === 'add' && diff.add, line.kind === 'del' && diff.del]}>
-              <Text style={[type(11.5, 'mono', 'rgba(0,0,0,0.32)', 1.6), diff.number, {width: widths.number}]}>{line.newLine ?? line.oldLine ?? ''}</Text>
-              <Text style={[type(11.5, 'mono', line.kind === 'add' ? '#1E5A32' : line.kind === 'del' ? '#8A2A1B' : ink.primary, 1.6), diff.sign]}>
+              <Text style={[type(11.5, 'mono', ink.muted, 1.6), diff.number, {width: widths.number}]}>{line.newLine ?? line.oldLine ?? ''}</Text>
+              <Text style={[type(11.5, 'mono', line.kind === 'add' ? ink.addText : line.kind === 'del' ? ink.errorText : ink.primary, 1.6), diff.sign]}>
                 {line.kind === 'add' ? '+' : line.kind === 'del' ? '−' : ' '}
               </Text>
-              <Text style={[type(11.5, 'mono', line.kind === 'add' ? '#1E5A32' : line.kind === 'del' ? '#8A2A1B' : ink.primary, 1.6), diff.code,
+              <Text style={[type(11.5, 'mono', line.kind === 'add' ? ink.addText : line.kind === 'del' ? ink.errorText : ink.primary, 1.6), diff.code,
                 {width: widths.row - widths.number - 14}]}>{diffLineText(line.text)}</Text>
             </View>)}
           </View>;
@@ -233,8 +234,8 @@ function Segments({items, value, onChange}: {items: {id: string; label: string; 
       const on = item.id === value;
       return <Pressable key={item.id} accessibilityRole="radio" accessibilityState={{selected: on}} accessibilityLabel={item.label}
         onPress={() => onChange(item.id)} style={[model.segItem, on && model.segOn]}>
-        {item.icon ? <Icon name={item.icon} size={14} color={on ? '#FFFFFF' : '#3D423D'} strokeWidth={2}/> : null}
-        <Text numberOfLines={1} style={[type(13, 'regular', on ? '#FFFFFF' : '#3D423D', 1.2), model.segmentText]}>{item.label}</Text>
+        {item.icon ? <Icon name={item.icon} size={14} color={on ? ink.onInverse : ink.chipText} strokeWidth={2}/> : null}
+        <Text numberOfLines={1} style={[type(13, 'regular', on ? ink.onInverse : ink.chipText, 1.2), model.segmentText]}>{item.label}</Text>
       </Pressable>;
     })}
   </View>;
@@ -322,7 +323,7 @@ export function DeclineSheet({approval, onClose, onDecline}: {
     <View style={[ui.row, {gap: 8, flexWrap: 'wrap'}]}>
       {DECLINE_REASONS.map(item => <Pressable key={item} accessibilityRole="button" onPress={() => setReason(item)}
         style={({pressed}) => [decline.chip, (reason === item || pressed) && decline.chipOn]}>
-        <Text style={type(13.5, 'regular', reason === item ? '#FFFFFF' : ink.primary, 1.2)}>{item}</Text>
+        <Text style={type(13.5, 'regular', reason === item ? ink.onInverse : ink.primary, 1.2)}>{item}</Text>
       </Pressable>)}
     </View>
     <TextInput value={reason} onChangeText={setReason} placeholder="Reason (optional)" placeholderTextColor={ink.tertiary} multiline maxLength={2000}
@@ -398,9 +399,9 @@ export function NewSessionSheet({visible, onClose, onStarted}: {
             const up = !!live[c.computerId]?.online;
             return <Pressable key={c.computerId} accessibilityRole="radio" accessibilityState={{selected: on}} onPress={() => { setComputerId(c.computerId); setProjectId(''); }}
               style={[fresh.chip, on && fresh.chipOn]}>
-              <Icon name="laptop" size={16} color={on ? 'rgba(255,255,255,0.7)' : ink.secondary}/>
-              <Text numberOfLines={1} style={type(13.5, 'regular', on ? '#FFFFFF' : ink.primary, 1.2)}>{c.name}</Text>
-              <View style={[fresh.dot, {backgroundColor: up ? ink.ok : on ? 'rgba(255,255,255,0.45)' : ink.tertiary}]}/>
+              <Icon name="laptop" size={16} color={on ? ink.onInverseSoft : ink.secondary}/>
+              <Text numberOfLines={1} style={type(13.5, 'regular', on ? ink.onInverse : ink.primary, 1.2)}>{c.name}</Text>
+              <View style={[fresh.dot, {backgroundColor: up ? ink.ok : on ? ink.onInverseFaint : ink.tertiary}]}/>
             </Pressable>;
           })}
         </ScrollView>
@@ -415,7 +416,7 @@ export function NewSessionSheet({visible, onClose, onStarted}: {
           : shared.map((item, index) => {
             const on = item.id === project?.id;
             return <Pressable key={item.id} accessibilityRole="radio" accessibilityState={{selected: on}} onPress={() => setProjectId(item.id)}
-              style={[model.row, {minHeight: 54}, index > 0 && {borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: 'rgba(0,0,0,0.1)'}]}>
+              style={[model.row, {minHeight: 54}, index > 0 && {borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: ink.line}]}>
               <Icon name="folder" size={20} color={ink.secondary}/>
               <View style={{flex: 1, minWidth: 0}}>
                 <Text numberOfLines={1} style={type(14.5, 'medium', ink.primary, 1.3)}>{item.name}</Text>
@@ -432,7 +433,7 @@ export function NewSessionSheet({visible, onClose, onStarted}: {
           return <Pressable key={id} accessibilityRole="radio" accessibilityState={{selected: on}} accessibilityLabel={providerName(id)}
             onPress={() => setProvider(id)} style={[model.segItem, {flexDirection: 'row', gap: 8}, on && model.segOn]}>
             <ProviderTile provider={id} size={22}/>
-            <Text style={type(14, 'regular', on ? '#FFFFFF' : '#3D423D', 1.2)}>{providerName(id)}</Text>
+            <Text style={type(14, 'regular', on ? ink.onInverse : ink.chipText, 1.2)}>{providerName(id)}</Text>
           </Pressable>;
         })}
       </View>
@@ -444,56 +445,56 @@ export function NewSessionSheet({visible, onClose, onStarted}: {
   </Sheet>;
 }
 
-const sheet = StyleSheet.create({
+const sheet = stewardStyles(() => StyleSheet.create({
   fill: {flex: 1, justifyContent: 'flex-end'},
   inWindow: {...StyleSheet.absoluteFill, zIndex: 10},
-  scrim: {position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(28,38,52,0.3)'},
+  scrim: {position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: ink.scrim},
   body: {paddingHorizontal: 16, borderTopLeftRadius: 30, borderTopRightRadius: 30, backgroundColor: ink.sheet,
     shadowColor: '#14202D', shadowOpacity: 0.2, shadowRadius: 24, shadowOffset: {width: 0, height: -6}, elevation: 16},
   handle: {paddingTop: 10},
-  grab: {width: 36, height: 5, borderRadius: 4, alignSelf: 'center', marginBottom: 12, backgroundColor: 'rgba(0,0,0,0.18)'},
-});
+  grab: {width: 36, height: 5, borderRadius: 4, alignSelf: 'center', marginBottom: 12, backgroundColor: ink.switchOff},
+}));
 
-const diff = StyleSheet.create({
-  file: {borderRadius: 18, backgroundColor: '#FFFFFF', overflow: 'hidden', marginBottom: 8},
+const diff = stewardStyles(() => StyleSheet.create({
+  file: {borderRadius: 18, backgroundColor: ink.tile, overflow: 'hidden', marginBottom: 8},
   fileHead: {flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 48, paddingLeft: 14, paddingRight: 12},
-  hunk: {borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: 'rgba(0,0,0,0.08)'},
-  hunkHead: {paddingHorizontal: 14, paddingVertical: 4, backgroundColor: '#F3F5F8', flexShrink: 0},
+  hunk: {borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: ink.edge},
+  hunkHead: {paddingHorizontal: 14, paddingVertical: 4, backgroundColor: ink.hunkFill, flexShrink: 0},
   line: {flexDirection: 'row'},
-  add: {backgroundColor: '#E8F5EC'},
-  del: {backgroundColor: '#FBEAE7'},
+  add: {backgroundColor: ink.addFill},
+  del: {backgroundColor: ink.errorFill},
   number: {textAlign: 'right', paddingRight: 8, flexShrink: 0},
   sign: {width: 14, flexShrink: 0},
   code: {flexShrink: 0, paddingRight: 12},
   foot: {position: 'absolute', left: 0, right: 0, bottom: 0, flexDirection: 'row', gap: 8, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 28,
-    backgroundColor: 'rgba(242,244,247,0.96)'},
-});
+    backgroundColor: ink.sheetFoot},
+}));
 
-const decline = StyleSheet.create({
-  chip: {minHeight: 36, paddingHorizontal: 14, borderRadius: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFF',
-    borderWidth: 1, borderColor: 'rgba(0,0,0,0.1)'},
-  chipOn: {backgroundColor: '#1B1B1B', borderColor: '#1B1B1B'},
-  field: {marginTop: 12, minHeight: 84, maxHeight: 160, paddingHorizontal: 14, paddingVertical: 12, borderRadius: 16, backgroundColor: '#FFFFFF',
+const decline = stewardStyles(() => StyleSheet.create({
+  chip: {minHeight: 36, paddingHorizontal: 14, borderRadius: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: ink.tile,
+    borderWidth: 1, borderColor: ink.line},
+  chipOn: {backgroundColor: ink.inverse, borderColor: ink.inverse},
+  field: {marginTop: 12, minHeight: 84, maxHeight: 160, paddingHorizontal: 14, paddingVertical: 12, borderRadius: 16, backgroundColor: ink.tile,
     textAlignVertical: 'top'},
-});
+}));
 
-const fresh = StyleSheet.create({
+const fresh = stewardStyles(() => StyleSheet.create({
   label: {marginTop: 14, marginBottom: 8, marginHorizontal: 6},
-  chip: {flexDirection: 'row', alignItems: 'center', gap: 7, height: 38, paddingLeft: 11, paddingRight: 13, borderRadius: 19, backgroundColor: '#FFFFFF'},
-  chipOn: {backgroundColor: '#1B1B1B'},
+  chip: {flexDirection: 'row', alignItems: 'center', gap: 7, height: 38, paddingLeft: 11, paddingRight: 13, borderRadius: 19, backgroundColor: ink.tile},
+  chipOn: {backgroundColor: ink.inverse},
   dot: {width: 6, height: 6, borderRadius: 3},
-  input: {marginTop: 14, minHeight: 88, maxHeight: 180, paddingHorizontal: 14, paddingVertical: 12, borderRadius: 18, backgroundColor: '#FFFFFF',
+  input: {marginTop: 14, minHeight: 88, maxHeight: 180, paddingHorizontal: 14, paddingVertical: 12, borderRadius: 18, backgroundColor: ink.tile,
     textAlignVertical: 'top'},
-});
+}));
 
-const model = StyleSheet.create({
-  group: {borderRadius: 20, backgroundColor: '#FFFFFF', overflow: 'hidden'},
+const model = stewardStyles(() => StyleSheet.create({
+  group: {borderRadius: 20, backgroundColor: ink.tile, overflow: 'hidden'},
   row: {flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 60, paddingVertical: 8, paddingHorizontal: 14},
-  divider: {borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: 'rgba(0,0,0,0.1)'},
+  divider: {borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: ink.line},
   label: {marginTop: 14, marginBottom: 6, marginHorizontal: 6},
-  seg: {flexDirection: 'row', padding: 4, gap: 4, borderRadius: 16, backgroundColor: '#FFFFFF'},
+  seg: {flexDirection: 'row', padding: 4, gap: 4, borderRadius: 16, backgroundColor: ink.tile},
   segItem: {flex: 1, flexDirection: 'row', gap: 5, minHeight: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center', paddingVertical: 4},
-  segOn: {backgroundColor: '#252525'},
+  segOn: {backgroundColor: ink.segmentOn},
   segmentText: {textAlign: 'center'},
   grant: {flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 8, paddingVertical: 6, paddingHorizontal: 10},
-});
+}));

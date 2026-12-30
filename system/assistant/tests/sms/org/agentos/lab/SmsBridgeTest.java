@@ -24,7 +24,7 @@ public final class SmsBridgeTest {
         check(!OffDevicePolicy.contained("sms_fake"), "No prefix trust");
         JSONObject definition = SmsBridge.definition(), schema = definition.getJSONObject("inputSchema"), fields = schema.getJSONObject("properties");
         check(definition.getString("name").equals("sms") && !schema.getBoolean("additionalProperties") && !fields.has("confirmation"), "No model-visible approval credential");
-        check(fields.getJSONObject("action").getJSONArray("enum").length() == 6 && fields.getJSONObject("body").getInt("maxLength") == 1000, "Bounded schema");
+        check(fields.getJSONObject("action").getJSONArray("enum").length() == 7 && fields.getJSONObject("body").getInt("maxLength") == 1000, "Bounded schema");
         JSONObject input = new JSONObject().put("action", "list").put("query", "Alice");
         MemoryBridge.result = new JSONObject().put("ok", true).put("result", new JSONObject().put("items", new JSONArray()));
         SmsBridge.control(input);
@@ -58,6 +58,19 @@ public final class SmsBridgeTest {
         JSONObject sent = new JSONObject(MemoryBridge.command[9]);
         check(sent.getJSONObject("confirmation").getString("voucher").equals("ui-voucher")
                 && !sent.toString().contains("model-injected"), "Only separately supplied UI credential forwarded");
+        JSONObject mms=new JSONObject().put("action","send_mms").put("contactId",42).put("mediaId",7);
+        check(SmsBridge.requiresApproval(mms) && SmsBridge.sends(mms),"MMS mandatory native voucher");
+        MemoryBridge.result=new JSONObject().put("ok",true).put("result",new JSONObject().put("address","+12025550123")
+                .put("contactName","Alice").put("addressMasked","****0123").put("body","").put("mediaId",7)
+                .put("attachmentSha256","a".repeat(64)).put("displayName","image.png").put("mimeType","image/png").put("sizeBytes",100).put("width",12).put("height",8));
+        var mmsApproval=SmsBridge.prepareApproval(mms);
+        check(MemoryBridge.command[7].equals("resolve_mms") && !mmsApproval.arguments().has("contactId") && mmsApproval.arguments().getString("body").isEmpty(),"MMS resolves selector, default empty caption");
+        check(mmsApproval.details().toString().contains("image.png") && mmsApproval.details().toString().contains("SHA-256") && SmsBridge.approvalReason(mmsApproval.arguments()).contains("carrier MMS") && !mmsApproval.details().toString().contains("carrier MMS"),"Card shows exact attachment details and carrier notice");
+        fails("SMS_CONFIRMATION_REQUIRED",()->SmsBridge.control(mmsApproval.arguments()));
+        SmsBridge.control(mmsApproval.arguments(),proof);
+        check(MemoryBridge.command[7].equals("send_mms") && new JSONObject(MemoryBridge.command[9]).getString("attachmentSha256").equals("a".repeat(64)),"Frozen attachment forwarded with voucher");
+        fails("INVALID_MEDIA_ID",()->SmsBridge.prepareApproval(new JSONObject(mms.toString()).put("mediaId",0)));
+        fails("INVALID_SMS_BODY",()->SmsBridge.prepareApproval(new JSONObject(mms.toString()).put("body","caption\ncontrol")));
         MemoryBridge.result = new JSONObject().put("ok", false).put("code", "SMS_CONFIRMATION_REQUIRED");
         fails("SMS_CONFIRMATION_REQUIRED", () -> SmsBridge.control(send, proof));
         MemoryBridge.result.put("code", "SMS_PERMISSION_DENIED");

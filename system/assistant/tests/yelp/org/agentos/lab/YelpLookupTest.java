@@ -501,8 +501,8 @@ public final class YelpLookupTest {
         check("Hog Island Oyster Co".equals(cards.getJSONObject(1).getString("name")), "cuisine + rating ranks #2");
         check("https://s3-media0.fl.yelpcdn.com/bphoto/hog1/ms.jpg".equals(cards.getJSONObject(1).getString("photoUrl")),
                 "nearby search synthesizes Yelp CDN photo");
-        check(cards.getJSONObject(1).has("replyBlock") && cards.getJSONObject(1).has("replyElement"),
-                "valid photo produces replyBlock and replyElement");
+        check(cards.getJSONObject(1).has("replyBlock") && !cards.getJSONObject(1).has("replyElement"),
+                "valid photo produces replyBlock and no layout of it");
         check("La Mar Cebicheria".equals(cards.getJSONObject(2).getString("name"))
                 && cards.getJSONObject(2).getString("url").isEmpty()
                 && cards.getJSONObject(2).getString("photoUrl").isEmpty()

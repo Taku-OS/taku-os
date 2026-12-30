@@ -194,7 +194,7 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
             'checkProfile(context); JSONObject response = JOBS.call(uid, method, input, null, true, () -> execute(context, method, input));',
             'if (!users.isUserForeground()) throw new SecurityException("USAGE_CURRENT_USER_ONLY");',
             'if (!users.isUserUnlocked()) throw new SecurityException("USAGE_USER_LOCKED");',
-            'if (AppBudgetAccess.read(context).revision() != response.getLong("policyRevision")) throw new SecurityException("APP_NOT_ALLOWED"); checkProfile(context); return response.getJSONObject("data");',
+            'if (AppBudgetAccess.read(context).revision() != response.getLong("policyRevision")) throw new SecurityException("APP_NOT_ALLOWED"); if (response.has("visitRevision")) HistoryRecords.checkVisits(context,response.getString("visitRevision")); checkProfile(context); return response.getJSONObject("data");',
         ),
     },
     # Shared call-log data stays trusted-only, before parsing or Binder identity changes.
@@ -302,6 +302,70 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
         'authorities': 'org.agentos.assistant.recorder',
         'guards': (
             'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "RECORDER_PERMISSION_DENIED");',
+            'public Bundle call(String method, String arg, Bundle extras) { enforceCaller(); JSONObject answer;',
+            'JSONObject input = NativeAppAccess.parseRequest(arg, 32_000); long identity = Binder.clearCallingIdentity();',
+            'finally { Binder.restoreCallingIdentity(identity); }',
+            'public Cursor query(Uri u, String[] p, String s, String[] a, String sort) { enforceCaller();',
+            'public String getType(Uri u) { enforceCaller();',
+            'public Uri insert(Uri u, ContentValues v) { enforceCaller();',
+            'public int update(Uri u, ContentValues v, String s, String[] a) { enforceCaller();',
+            'public int delete(Uri u, String s, String[] a) { enforceCaller();',
+        ),
+    },
+    ('system/assistant/AndroidManifest.xml', 'provider', '.AppsProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/AppsProvider.java',
+        'authorities': 'org.agentos.assistant.apps',
+        'guards': (
+            'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "APPS_PERMISSION_DENIED");',
+            'public Bundle call(String method, String arg, Bundle extras) { enforceCaller(); JSONObject answer;',
+            'JSONObject input = NativeAppAccess.parseRequest(arg, 32_000); long identity = Binder.clearCallingIdentity();',
+            'finally { Binder.restoreCallingIdentity(identity); }',
+            'public Cursor query(Uri u, String[] p, String s, String[] a, String sort) { enforceCaller();',
+            'public String getType(Uri u) { enforceCaller();',
+            'public Uri insert(Uri u, ContentValues v) { enforceCaller();',
+            'public int update(Uri u, ContentValues v, String s, String[] a) { enforceCaller();',
+            'public int delete(Uri u, String s, String[] a) { enforceCaller();',
+        ),
+    },
+    ('system/assistant/AndroidManifest.xml', 'provider', '.CalculatorProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/CalculatorProvider.java',
+        'authorities': 'org.agentos.assistant.calculator',
+        'guards': (
+            'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "CALCULATOR_PERMISSION_DENIED");',
+            'public Bundle call(String method, String arg, Bundle extras) { enforceCaller(); JSONObject answer;',
+            'JSONObject input = NativeAppAccess.parseRequest(arg, 32_000); long identity = Binder.clearCallingIdentity();',
+            'finally { Binder.restoreCallingIdentity(identity); }',
+            'public Cursor query(Uri u, String[] p, String s, String[] a, String sort) { enforceCaller();',
+            'public String getType(Uri u) { enforceCaller();',
+            'public Uri insert(Uri u, ContentValues v) { enforceCaller();',
+            'public int update(Uri u, ContentValues v, String s, String[] a) { enforceCaller();',
+            'public int delete(Uri u, String s, String[] a) { enforceCaller();',
+        ),
+    },
+    ('system/assistant/AndroidManifest.xml', 'provider', '.UpdaterProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/UpdaterProvider.java',
+        'authorities': 'org.agentos.assistant.updater',
+        'guards': (
+            'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "UPDATER_PERMISSION_DENIED");',
+            'public Bundle call(String method, String arg, Bundle extras) { enforceCaller(); JSONObject answer;',
+            'JSONObject input = NativeAppAccess.parseRequest(arg, 32_000); long identity = Binder.clearCallingIdentity();',
+            'finally { Binder.restoreCallingIdentity(identity); }',
+            'public Cursor query(Uri u, String[] p, String s, String[] a, String sort) { enforceCaller();',
+            'public String getType(Uri u) { enforceCaller();',
+            'public Uri insert(Uri u, ContentValues v) { enforceCaller();',
+            'public int update(Uri u, ContentValues v, String s, String[] a) { enforceCaller();',
+            'public int delete(Uri u, String s, String[] a) { enforceCaller();',
+        ),
+    },
+    ('system/assistant/AndroidManifest.xml', 'provider', '.BackupProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/BackupProvider.java',
+        'authorities': 'org.agentos.assistant.backup',
+        'guards': (
+            'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "BACKUP_PERMISSION_DENIED");',
             'public Bundle call(String method, String arg, Bundle extras) { enforceCaller(); JSONObject answer;',
             'JSONObject input = NativeAppAccess.parseRequest(arg, 32_000); long identity = Binder.clearCallingIdentity();',
             'finally { Binder.restoreCallingIdentity(identity); }',
@@ -432,6 +496,10 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
         'kind': 'provider',
         'source': 'system/notebook/src/org/agentos/notebook/NotebookProvider.java',
     },
+    ('system/environment-signals/arrival/AndroidManifest.xml', 'activity-alias', '.VisitLauncher'): {
+        'kind': 'launcher_activity_alias',
+        'target': '.VisitActivity',
+    },
     ('system/notebook/AndroidManifest.xml', 'activity-alias', '.NotebookLauncher'): {
         'kind': 'launcher_activity_alias',
         'target': '.NotebookLibraryActivity',
@@ -458,6 +526,20 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
     ('system/vault/AndroidManifest.xml', 'provider', '.VaultProvider'): {
         'kind': 'provider',
         'source': 'system/vault/src/org/taku/vault/VaultProvider.kt',
+    },
+    # Non-privileged NSH GenUI compiler worker and render host; every exported endpoint
+    # enforces CallerAuth.isTrusted (UID 0/1000/2000 or platform-signed Assistant/Agent).
+    ('system/nsh-genui/AndroidManifest.xml', 'provider', '.CompilerProvider'): {
+        'kind': 'provider',
+        'source': 'system/nsh-genui/src/org/agentos/nshgenui/CompilerProvider.kt',
+    },
+    ('system/nsh-genui/AndroidManifest.xml', 'provider', '.RenderHostProvider'): {
+        'kind': 'provider',
+        'source': 'system/nsh-genui/src/org/agentos/nshgenui/RenderHostProvider.kt',
+    },
+    ('system/nsh-genui/AndroidManifest.xml', 'service', '.InlineRenderService'): {
+        'kind': 'messenger_service',
+        'source': 'system/nsh-genui/src/org/agentos/nshgenui/InlineRenderService.kt',
     },
 }
 
@@ -591,7 +673,7 @@ def copy_audited_tree(target_root: pathlib.Path):
 
 class ExportedComponentSecurityTests(unittest.TestCase):
     def test_repo_permissionless_exports_match_audited_registry_and_invariants(self):
-        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 50)
+        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 58)
         validate_exported_components(ROOT)
 
     def test_rejects_weakened_provider_permissions(self):
@@ -620,6 +702,38 @@ class ExportedComponentSecurityTests(unittest.TestCase):
             ('RecorderProvider', 'insert(Uri u, ContentValues v) { enforceCaller();', 'insert(Uri u, ContentValues v) {'),
             ('RecorderProvider', 'update(Uri u, ContentValues v, String s, String[] a) { enforceCaller();', 'update(Uri u, ContentValues v, String s, String[] a) {'),
             ('RecorderProvider', 'delete(Uri u, String s, String[] a) { enforceCaller();', 'delete(Uri u, String s, String[] a) {'),
+            ('AppsProvider', 'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "APPS_PERMISSION_DENIED");', 'Binder.getCallingUid();'),
+            ('AppsProvider', 'finally { Binder.restoreCallingIdentity(identity); }', 'finally {}'),
+            ('AppsProvider', 'Bundle extras) {\n        enforceCaller();', 'Bundle extras) {'),
+            ('AppsProvider', 'String sort) { enforceCaller();', 'String sort) {'),
+            ('AppsProvider', 'getType(Uri u) { enforceCaller();', 'getType(Uri u) {'),
+            ('AppsProvider', 'insert(Uri u, ContentValues v) { enforceCaller();', 'insert(Uri u, ContentValues v) {'),
+            ('AppsProvider', 'update(Uri u, ContentValues v, String s, String[] a) { enforceCaller();', 'update(Uri u, ContentValues v, String s, String[] a) {'),
+            ('AppsProvider', 'delete(Uri u, String s, String[] a) { enforceCaller();', 'delete(Uri u, String s, String[] a) {'),
+            ('CalculatorProvider', 'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "CALCULATOR_PERMISSION_DENIED");', 'Binder.getCallingUid();'),
+            ('CalculatorProvider', 'finally { Binder.restoreCallingIdentity(identity); }', 'finally {}'),
+            ('CalculatorProvider', 'Bundle extras) {\n        enforceCaller();', 'Bundle extras) {'),
+            ('CalculatorProvider', 'String sort) { enforceCaller();', 'String sort) {'),
+            ('CalculatorProvider', 'getType(Uri u) { enforceCaller();', 'getType(Uri u) {'),
+            ('CalculatorProvider', 'insert(Uri u, ContentValues v) { enforceCaller();', 'insert(Uri u, ContentValues v) {'),
+            ('CalculatorProvider', 'update(Uri u, ContentValues v, String s, String[] a) { enforceCaller();', 'update(Uri u, ContentValues v, String s, String[] a) {'),
+            ('CalculatorProvider', 'delete(Uri u, String s, String[] a) { enforceCaller();', 'delete(Uri u, String s, String[] a) {'),
+            ('UpdaterProvider', 'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "UPDATER_PERMISSION_DENIED");', 'Binder.getCallingUid();'),
+            ('UpdaterProvider', 'finally { Binder.restoreCallingIdentity(identity); }', 'finally {}'),
+            ('UpdaterProvider', 'Bundle extras) {\n        enforceCaller();', 'Bundle extras) {'),
+            ('UpdaterProvider', 'String sort) { enforceCaller();', 'String sort) {'),
+            ('UpdaterProvider', 'getType(Uri u) { enforceCaller();', 'getType(Uri u) {'),
+            ('UpdaterProvider', 'insert(Uri u, ContentValues v) { enforceCaller();', 'insert(Uri u, ContentValues v) {'),
+            ('UpdaterProvider', 'update(Uri u, ContentValues v, String s, String[] a) { enforceCaller();', 'update(Uri u, ContentValues v, String s, String[] a) {'),
+            ('UpdaterProvider', 'delete(Uri u, String s, String[] a) { enforceCaller();', 'delete(Uri u, String s, String[] a) {'),
+            ('BackupProvider', 'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "BACKUP_PERMISSION_DENIED");', 'Binder.getCallingUid();'),
+            ('BackupProvider', 'finally { Binder.restoreCallingIdentity(identity); }', 'finally {}'),
+            ('BackupProvider', 'Bundle extras) {\n        enforceCaller();', 'Bundle extras) {'),
+            ('BackupProvider', 'String sort) { enforceCaller();', 'String sort) {'),
+            ('BackupProvider', 'getType(Uri u) { enforceCaller();', 'getType(Uri u) {'),
+            ('BackupProvider', 'insert(Uri u, ContentValues v) { enforceCaller();', 'insert(Uri u, ContentValues v) {'),
+            ('BackupProvider', 'update(Uri u, ContentValues v, String s, String[] a) { enforceCaller();', 'update(Uri u, ContentValues v, String s, String[] a) {'),
+            ('BackupProvider', 'delete(Uri u, String s, String[] a) { enforceCaller();', 'delete(Uri u, String s, String[] a) {'),
             ('CameraProvider', 'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "CAMERA_PERMISSION_DENIED");', 'Binder.getCallingUid();'),
             ('CameraProvider', 'finally { Binder.restoreCallingIdentity(identity); }', 'finally {}'),
             ('CameraProvider', 'Bundle extras) {\n        enforceCaller();', 'Bundle extras) {'),
@@ -636,6 +750,7 @@ class ExportedComponentSecurityTests(unittest.TestCase):
             ('ActivityHistoryProvider', 'if (!users.isUserForeground())', 'if (false)'),
             ('ActivityHistoryProvider', 'if (!users.isUserUnlocked())', 'if (false)'),
             ('ActivityHistoryProvider', 'AppBudgetAccess.read(context).revision() != response.getLong("policyRevision")', 'false'),
+            ('ActivityHistoryProvider', 'HistoryRecords.checkVisits(context,response.getString("visitRevision"));', 'return null;'),
             ('ActivityHistoryProvider', 'String sort) { enforceCaller();', 'String sort) {'),
             ('ClockProvider', 'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "CLOCK_PERMISSION_DENIED");', 'Binder.getCallingUid();'),
             ('ClockProvider', 'finally { Binder.restoreCallingIdentity(identity); }', 'finally {}'),
@@ -728,6 +843,62 @@ class ExportedComponentSecurityTests(unittest.TestCase):
                 manifest = tmp / 'system/assistant/AndroidManifest.xml'
                 lines = manifest.read_text().splitlines()
                 manifest.write_text('\n'.join(line.replace(before, after) if '.RecorderProvider' in line else line for line in lines))
+                with self.assertRaisesRegex(AssertionError, 'Unexpected provider URI scope'):
+                    validate_exported_components(tmp)
+
+    def test_rejects_apps_uri_grants_or_authority_changes(self):
+        for before, after in (
+            ('android:authorities="org.agentos.assistant.apps"', 'android:authorities="org.agentos.assistant.any"'),
+            ('android:grantUriPermissions="false"', 'android:grantUriPermissions="true"'),
+        ):
+            with self.subTest(change=after), tempfile.TemporaryDirectory() as tmpdir:
+                tmp = pathlib.Path(tmpdir)
+                copy_audited_tree(tmp)
+                manifest = tmp / 'system/assistant/AndroidManifest.xml'
+                lines = manifest.read_text().splitlines()
+                manifest.write_text('\n'.join(line.replace(before, after) if '.AppsProvider' in line else line for line in lines))
+                with self.assertRaisesRegex(AssertionError, 'Unexpected provider URI scope'):
+                    validate_exported_components(tmp)
+
+    def test_rejects_calculator_uri_grants_or_authority_changes(self):
+        for before, after in (
+            ('android:authorities="org.agentos.assistant.calculator"', 'android:authorities="org.agentos.assistant.any"'),
+            ('android:grantUriPermissions="false"', 'android:grantUriPermissions="true"'),
+        ):
+            with self.subTest(change=after), tempfile.TemporaryDirectory() as tmpdir:
+                tmp = pathlib.Path(tmpdir)
+                copy_audited_tree(tmp)
+                manifest = tmp / 'system/assistant/AndroidManifest.xml'
+                lines = manifest.read_text().splitlines()
+                manifest.write_text('\n'.join(line.replace(before, after) if '.CalculatorProvider' in line else line for line in lines))
+                with self.assertRaisesRegex(AssertionError, 'Unexpected provider URI scope'):
+                    validate_exported_components(tmp)
+
+    def test_rejects_updater_uri_grants_or_authority_changes(self):
+        for before, after in (
+            ('android:authorities="org.agentos.assistant.updater"', 'android:authorities="org.agentos.assistant.any"'),
+            ('android:grantUriPermissions="false"', 'android:grantUriPermissions="true"'),
+        ):
+            with self.subTest(change=after), tempfile.TemporaryDirectory() as tmpdir:
+                tmp = pathlib.Path(tmpdir)
+                copy_audited_tree(tmp)
+                manifest = tmp / 'system/assistant/AndroidManifest.xml'
+                lines = manifest.read_text().splitlines()
+                manifest.write_text('\n'.join(line.replace(before, after) if '.UpdaterProvider' in line else line for line in lines))
+                with self.assertRaisesRegex(AssertionError, 'Unexpected provider URI scope'):
+                    validate_exported_components(tmp)
+
+    def test_rejects_backup_uri_grants_or_authority_changes(self):
+        for before, after in (
+            ('android:authorities="org.agentos.assistant.backup"', 'android:authorities="org.agentos.assistant.any"'),
+            ('android:grantUriPermissions="false"', 'android:grantUriPermissions="true"'),
+        ):
+            with self.subTest(change=after), tempfile.TemporaryDirectory() as tmpdir:
+                tmp = pathlib.Path(tmpdir)
+                copy_audited_tree(tmp)
+                manifest = tmp / 'system/assistant/AndroidManifest.xml'
+                lines = manifest.read_text().splitlines()
+                manifest.write_text('\n'.join(line.replace(before, after) if '.BackupProvider' in line else line for line in lines))
                 with self.assertRaisesRegex(AssertionError, 'Unexpected provider URI scope'):
                     validate_exported_components(tmp)
 

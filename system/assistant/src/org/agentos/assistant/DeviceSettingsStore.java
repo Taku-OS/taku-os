@@ -8,6 +8,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.media.AudioManager;
+import android.media.Ringtone;
+import android.media.RingtoneManager;
+import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.BatteryManager;
 import android.os.PowerManager;
@@ -35,6 +38,8 @@ final class DeviceSettingsStore {
         boolean putDisplay(String field, Object value);
         Volume volume(String stream);
         int ringerMode();
+        String ringtoneTitle(int type);
+        void setRingerMode(int mode);
         void setVolume(String stream, int level);
         Dnd dnd();
         void setDnd(String mode);
@@ -78,6 +83,7 @@ final class DeviceSettingsStore {
                 case "status" -> status(source, (String) fields.getOrDefault("section", "all"));
                 case "display/set" -> setDisplay(source, fields);
                 case "volume/set" -> setVolume(source, (String) fields.get("stream"), fields.get("level"));
+                case "sound/set" -> setRingerMode(source, (String) fields.get("ringerMode"));
                 case "dnd/set" -> setDnd(source, (String) fields.get("mode"));
                 case "connectivity/set" -> setConnectivity(source, fields);
                 default -> throw new IllegalArgumentException("SETTINGS_ACTION_UNSUPPORTED");
@@ -96,6 +102,7 @@ final class DeviceSettingsStore {
                 case "storage" -> storage(require(source.storage()));
                 case "display" -> display(require(source.display()));
                 case "volume" -> volumes(source);
+                case "sound" -> sound(source);
                 case "dnd" -> dnd(require(source.dnd()));
                 case "connectivity" -> connectivity(require(source.connectivity()));
                 default -> throw new IllegalStateException("SETTINGS_SOURCE_UNAVAILABLE");
@@ -127,6 +134,33 @@ final class DeviceSettingsStore {
                     .put("muted", actual.muted()).put("ringerMode", source.ringerMode()));
         } while (pause(source, deadline));
         throw new IllegalStateException("SETTINGS_UPDATE_NOT_VERIFIED");
+    }
+    private static JSONObject setRingerMode(Source source, String mode) throws Exception {
+        int requested = switch (mode) {
+            case "silent" -> AudioManager.RINGER_MODE_SILENT;
+            case "vibrate" -> AudioManager.RINGER_MODE_VIBRATE;
+            case "normal" -> AudioManager.RINGER_MODE_NORMAL;
+            default -> throw new IllegalArgumentException("INVALID_RINGER_MODE");
+        };
+        source.setRingerMode(requested);
+        long deadline = source.elapsedMs() + VERIFY_MS;
+        do {
+            int actual = source.ringerMode();
+            if (actual == requested) return new JSONObject().put("sound", sound(source, actual));
+        } while (pause(source, deadline));
+        throw new IllegalStateException("SETTINGS_UPDATE_NOT_VERIFIED");
+    }
+    private static JSONObject sound(Source source) throws Exception { return sound(source, source.ringerMode()); }
+    private static JSONObject sound(Source source, int code) throws Exception {
+        return new JSONObject().put("ringerMode", switch (code) {
+            case AudioManager.RINGER_MODE_SILENT -> "silent";
+            case AudioManager.RINGER_MODE_VIBRATE -> "vibrate";
+            case AudioManager.RINGER_MODE_NORMAL -> "normal";
+            default -> "unknown";
+        }).put("ringerModeCode", code >= 0 && code <= 2 ? code : JSONObject.NULL)
+                .put("ringtoneTitle", nullable(source.ringtoneTitle(RingtoneManager.TYPE_RINGTONE)))
+                .put("notificationTitle", nullable(source.ringtoneTitle(RingtoneManager.TYPE_NOTIFICATION)))
+                .put("alarmTitle", nullable(source.ringtoneTitle(RingtoneManager.TYPE_ALARM)));
     }
     private static JSONObject setDnd(Source source, String mode) throws Exception {
         require(source.dnd());
@@ -267,6 +301,15 @@ final class DeviceSettingsStore {
             AudioManager audio = service(AudioManager.class); int stream = stream(name);
             return new Volume(audio.getStreamVolume(stream), audio.getStreamMinVolume(stream), audio.getStreamMaxVolume(stream), audio.isStreamMute(stream));
         }
+        @Override public String ringtoneTitle(int type) {
+            try {
+                Uri uri = RingtoneManager.getActualDefaultRingtoneUri(context, type);
+                if (uri == null) return null;
+                Ringtone ringtone = RingtoneManager.getRingtone(context, uri);
+                return ringtone == null ? null : ringtone.getTitle(context);
+            } catch (RuntimeException unavailable) { return null; }
+        }
+        @Override public void setRingerMode(int mode) { service(AudioManager.class).setRingerMode(mode); }
         @Override public int ringerMode() { return service(AudioManager.class).getRingerMode(); }
         @Override public void setVolume(String name, int level) { service(AudioManager.class).setStreamVolume(stream(name), level, 0); }
         @Override public Dnd dnd() {

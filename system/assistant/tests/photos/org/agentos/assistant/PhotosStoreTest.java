@@ -39,7 +39,7 @@ public final class PhotosStoreTest {
         final List<Bundle> queries = new ArrayList<>();
         ContentValues lastUpdate;
         Uri lastUri;
-        boolean denied, nullCursor, ignoreWrite;
+        boolean moveDuringUpdate, denied, nullCursor, ignoreWrite, wrongAlbum, wrongPath, wrongMoveSize, missingMove;
         int updated = 1, closed;
         boolean nullInsert, nullOutput, failOutput, incorrectSize;
         int deletes, materialized, albumRows;
@@ -51,7 +51,7 @@ public final class PhotosStoreTest {
             if (nullCursor) return null;
             queries.add(args);
             Set<String> allowed = Set.of("_id", "_display_name", "datetaken", "date_added", "relative_path", "mime_type",
-                    "_size", "bucket_display_name", "width", "height", "duration", "is_favorite", "is_trashed", "is_pending");
+                    "_size", "bucket_display_name", "width", "height", "duration", "is_favorite", "is_trashed", "is_pending", "volume_name", "generation_modified");
             for (String column : columns) check(allowed.contains(column), "Public projection only: " + column);
             boolean video = uri.toString().contains("/video/");
             if (columns.length > 4) check(video == List.of(columns).contains("duration"), "Duration only for Video collection");
@@ -96,6 +96,7 @@ public final class PhotosStoreTest {
                     }
                     yield advanced;
                 }
+                case "isNull" -> rows.get(at[0])[mapping[(int) values[0]]] == null;
                 case "getString" -> rows.get(at[0])[mapping[(int) values[0]]];
                 case "getLong" -> ((Number) rows.get(at[0])[mapping[(int) values[0]]]).longValue();
                 case "getInt" -> ((Number) rows.get(at[0])[mapping[(int) values[0]]]).intValue();
@@ -106,11 +107,30 @@ public final class PhotosStoreTest {
 
         @Override public int update(Uri uri, ContentValues values, String selection, String[] args) {
             if (denied) throw new SecurityException("private data");
-            check(selection == null && args == null, "Item-scoped update");
+            if (values.containsKey("relative_path")) {
+                check(selection.equals("volume_name=? AND _id=? AND generation_modified=? AND is_pending=0 AND is_trashed=0"),
+                        "Conditional published revision update");
+                check(uri.toString().startsWith("content://media/" + args[0] + "/"), "Volume-scoped update");
+                for (Object[] row : uri.toString().contains("/video/") ? videos : images) {
+                    if (!row[0].toString().equals(args[1])) continue;
+                    if (moveDuringUpdate) { row[3] = "DCIM/Elsewhere/"; row[14] = 19L; }
+                    if (!row[13].equals(args[0]) || !row[14].toString().equals(args[2])
+                            || (int) row[11] != 0 || (int) row[12] != 0) return 0;
+                }
+            } else check(selection == null && args == null, "Item-scoped update");
             lastUpdate = values; lastUri = uri;
             if (!ignoreWrite && updated == 1) {
                 for (Object[] row : uri.toString().contains("/video/") ? videos : images) {
                     if (((Number) row[0]).longValue() != ContentUris.parseId(uri)) continue;
+                    if (values.containsKey("relative_path")) {
+                        String path = (String) values.get("relative_path");
+                        boolean video = uri.toString().contains("/video/");
+                        check(video ? path.startsWith("Movies/") || path.startsWith("DCIM/") : path.startsWith("Pictures/") || path.startsWith("DCIM/"), "MediaProvider type-specific roots");
+                        row[3] = wrongPath ? "DCIM/Wrong/" : path;
+                        row[2] = wrongAlbum ? "Wrong" : path.split("/")[1];
+                        if (wrongMoveSize) row[5] = 999L;
+                        if (missingMove) row[12] = 1;
+                    }
                     if (values.containsKey("is_favorite")) row[10] = values.get("is_favorite");
                     if (values.containsKey("is_trashed")) row[11] = values.get("is_trashed");
                     if (values.containsKey("is_pending")) row[12] = values.get("is_pending");
@@ -163,7 +183,7 @@ public final class PhotosStoreTest {
 
     private static Object[] row(long id, boolean video, int trash, int pending) {
         return new Object[]{id, "Trip.jpg", "Camera", "DCIM/Camera/", video ? "video/mp4" : "image/jpeg", 123L,
-                100, 200, 0L, 100L, 0, trash, pending, 3000L};
+                100, 200, 0L, 100L, 0, trash, pending, "external_primary", 17L, 3000L};
     }
     private static JSONObject call(Resolver resolver, String method, JSONObject input) throws Exception {
         return PhotosStore.call(new Context(resolver), method, input);
@@ -243,6 +263,8 @@ public final class PhotosStoreTest {
         fails("PHOTO_PERMISSION_DENIED", () -> call(resolver, "media/list", new JSONObject()));
         fails("PHOTO_PERMISSION_DENIED", () -> call(resolver, "media/trash", target));
         pagedLibrary();
+        moveChecks();
+        albumChecks(Path.of(args[0]).toRealPath());
         saveChecks(Path.of(args[0]).toRealPath());
         System.out.println("PhotosStoreTest: " + checks + " checks passed (MediaStore boundary double)");
     }
@@ -317,6 +339,95 @@ public final class PhotosStoreTest {
             Thread.sleep(5);
         }
         throw new AssertionError("Save did not settle");
+    }
+
+    private static void moveChecks() throws Exception {
+        for (String type : new String[]{"image", "video"}) {
+            for (String root : new String[]{"default", "DCIM"}) {
+                Resolver r = new Resolver(); (type.equals("video") ? r.videos : r.images).add(row(1, type.equals("video"), 0, 0));
+                JSONObject input = new JSONObject().put("mediaId", 1).put("album", "旅行");
+                if (!root.equals("default")) input.put("root", root);
+                JSONObject result = call(r, "media/move", input);
+                String expected = root.equals("default") ? (type.equals("video") ? "Movies" : "Pictures") : root;
+                check(result.getString("relativePath").equals(expected + "/旅行/") && result.getString("previousRelativePath").equals("DCIM/Camera/"), "Move default and explicit root for " + type);
+                check(result.getString("album").equals("旅行") && r.lastUri.toString().contains(type.equals("video") ? "/video/media/" : "/images/media/"), "Correct authoritative collection");
+            }
+            Resolver r = new Resolver(); (type.equals("video") ? r.videos : r.images).add(row(1, type.equals("video"), 0, 0));
+            JSONObject input = new JSONObject().put("mediaId", 1).put("album", "Trips");
+            fails("INVALID_ALBUM_ROOT", () -> call(r, "media/move", new JSONObject(input.toString()).put("root", type.equals("video") ? "Pictures" : "Movies")));
+            check(r.lastUpdate == null, "Invalid root rejected before update");
+            fails("PHOTO_CHANGED_SINCE_APPROVAL", () -> call(r, "media/move", new JSONObject(input.toString()).put("expectedMedia", "stale")));
+            Object[] selected = (type.equals("video") ? r.videos : r.images).get(0);
+            input.put("expectedMedia", call(r, "media/get", input).getString("revision"));
+            selected[14] = 18L;
+            fails("PHOTO_CHANGED_SINCE_APPROVAL", () -> call(r, "media/move", input));
+            check(r.lastUpdate == null, "Same-size edit rejected before update");
+            input.put("expectedMedia", call(r, "media/get", input).getString("revision"));
+            r.moveDuringUpdate = true;
+            fails("PHOTO_CHANGED_SINCE_APPROVAL", () -> call(r, "media/move", input));
+            check(selected[3].equals("DCIM/Elsewhere/"), "Concurrent move preserved");
+        }
+        Resolver ambiguous = new Resolver(); ambiguous.images.add(row(1, false, 0, 0)); ambiguous.videos.add(row(1, true, 0, 0));
+        JSONObject input = new JSONObject().put("mediaId", 1).put("album", "Trips");
+        fails("PHOTO_AMBIGUOUS_ID", () -> call(ambiguous, "media/move", input));
+        check(call(ambiguous, "media/move", new JSONObject(input.toString()).put("mediaType", "video")).getString("relativePath").equals("Movies/Trips/"), "Move disambiguation");
+        Resolver trashed = new Resolver(); trashed.images.add(row(1, false, 1, 0));
+        fails("PHOTO_NOT_FOUND", () -> call(trashed, "media/move", input));
+        for (int scenario = 0; scenario < 6; scenario++) {
+            Resolver r = new Resolver(); r.images.add(row(1, false, 0, 0));
+            r.ignoreWrite = scenario == 0; r.updated = scenario == 1 ? 0 : 1; r.wrongAlbum = scenario == 2;
+            r.wrongPath = scenario == 3; r.wrongMoveSize = scenario == 4; r.missingMove = scenario == 5;
+            fails(scenario == 1 ? "PHOTO_CHANGED_SINCE_APPROVAL" : "PHOTO_UPDATE_NOT_VERIFIED", () -> call(r, "media/move", input));
+        }
+    }
+
+    private static void albumChecks(Path temp) throws Exception {
+        Path base = Files.createDirectory(temp.resolve("albums"));
+        PhotosSource.AlbumIo io = new PhotosSource.AlbumIo() {
+            private Path host(Path path) {
+                String value = path.toString(), prefix = "/proc/self/fd/";
+                if (!value.startsWith(prefix)) return path;
+                String[] parts = value.substring(prefix.length()).split("/", 2);
+                Path pinned = Path.of(android.system.Os.descriptorPath(Integer.parseInt(parts[0])));
+                return parts.length == 1 ? pinned : pinned.resolve(parts[1]);
+            }
+            @Override public void create(Path path) throws IOException { Files.createDirectory(host(path)); }
+            @Override public java.nio.file.attribute.BasicFileAttributes attributes(Path path, boolean noFollow) throws IOException {
+                return PhotosSource.AlbumIo.super.attributes(host(path), noFollow);
+            }
+        };
+        for (String root : new String[]{"Pictures", "Movies", "DCIM"}) {
+            JSONObject input = new JSONObject().put("album", "旅行").put("root", root);
+            JSONObject created = PhotosStore.createAlbum(input, base::resolve, io);
+            check(created.getBoolean("created") && !created.getBoolean("alreadyExisted") && Files.isDirectory(base.resolve(root).resolve("旅行")), "Authoritative album directory created");
+            check(created.getString("relativePath").equals(root + "/旅行/"), "Exact relative path");
+            check(PhotosStore.createAlbum(input, base::resolve, io).getBoolean("alreadyExisted"), "Existing album idempotent");
+        }
+        JSONObject defaults = PhotosStore.createAlbum(new JSONObject().put("album", "Default"), base::resolve, io);
+        check(defaults.getString("relativePath").equals("Pictures/Default/"), "Create default Pictures");
+        check(call(new Resolver(), "albums/list", new JSONObject()).getInt("total") == 0, "Empty directories do not invent MediaStore albums");
+        Path root = base.resolve("Pictures"), outside = Files.createDirectory(base.resolve("Outside"));
+        Files.createSymbolicLink(root.resolve("Link"), outside);
+        fails("PHOTO_SYMLINK_REJECTED", () -> PhotosSource.createAlbum(root, "Link", io));
+        Path linkedRoot = Files.createSymbolicLink(base.resolve("LinkedRoot"), root);
+        fails("PHOTO_SYMLINK_REJECTED", () -> PhotosSource.createAlbum(linkedRoot, "Album", io));
+        Files.writeString(root.resolve("File"), "existing");
+        fails("PHOTO_INVALID_ALBUM", () -> PhotosSource.createAlbum(root, "File", io));
+        for (String invalid : new String[]{"", "..", ".secret", "a/b", "a\\b", "a\u202eb", "a\nb", "a\0b", "x".repeat(65)})
+            fails("INVALID_ALBUM", () -> PhotosStore.createAlbum(new JSONObject().put("album", invalid), base::resolve, io));
+        for (String invalid : new String[]{"Download", "pictures", "../Pictures", "Pictures/"})
+            fails("INVALID_ALBUM_ROOT", () -> PhotosStore.createAlbum(new JSONObject().put("album", "A").put("root", invalid), base::resolve, io));
+        Path sealed = Files.createDirectory(base.resolve("sealed")); Path matched = Files.createDirectory(sealed.resolve("Pictures"));
+        Files.setPosixFilePermissions(sealed, java.nio.file.attribute.PosixFilePermissions.fromString("--x--x--x"));
+        try { check(PhotosSource.createAlbum(matched, "Album", io), "Root pinned directly beneath search-only ancestor"); }
+        finally { Files.setPosixFilePermissions(sealed, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------")); }
+        Path swap = Files.createDirectory(base.resolve("Swap"));
+        android.system.Os.afterOpen = opened -> {
+            if (opened.equals(swap.toString())) { android.system.Os.afterOpen = null; Files.move(swap, base.resolve("Moved")); Files.createSymbolicLink(swap, outside); }
+        };
+        try { fails("PHOTO_SYMLINK_REJECTED", () -> PhotosSource.createAlbum(swap, "Pinned", io)); }
+        finally { android.system.Os.afterOpen = null; }
+        check(!Files.exists(outside.resolve("Pinned")) && Files.isDirectory(base.resolve("Moved/Pinned")), "Root swap cannot redirect write into symlink target");
     }
 
     private static void saveChecks(Path temp) throws Exception {

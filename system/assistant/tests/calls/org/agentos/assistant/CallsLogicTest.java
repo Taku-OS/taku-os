@@ -113,6 +113,22 @@ public final class CallsLogicTest {
         for (String raw : new String[]{"", "abc", "tel:123", "12;34", "*123#", "+", "12+34", "-1", "123\u0000", "1".repeat(33)})
             fails("INVALID_PHONE_NUMBER", () -> CallsLogic.dialableNumber(raw));
 
+        for (String number : new String[]{"911", "112", "999", "110", "119", "120", "122", "000", "118", "911123", "+112"})
+            check(CallsLogic.emergencyPrefix(number), "Conservative emergency block: " + number);
+        check(!CallsLogic.emergencyPrefix("+12025550123"), "Ordinary international number is not a prefix");
+        fails("CALLS_CONFIRMATION_REQUIRED", () -> CallsStore.call(null,"place_call",new JSONObject().put("number","+12025550123")));
+        JSONObject frozen = new JSONObject().put("number","+12025550123").put("contactName","Alice");
+        String decision = UiConfirmationVouchers.phoneApprovalDecision(new JSONObject().put("tool","taku_phone.calls")
+                .put("arguments",new JSONObject(frozen.toString()).put("action","place_call")));
+        String voucher = UiConfirmationVouchers.issue("call-card","thread","turn",decision);
+        frozen.put("confirmation",new JSONObject().put("key","call-card").put("threadId","thread").put("turnId","turn").put("voucher",voucher));
+        for (Object[] mutation : new Object[][]{{"number","+12025550999"},{"contactName","Mallory"},{"callId",42}})
+            fails("CALLS_CONFIRMATION_REQUIRED", () -> CallsStore.consumeCallConfirmation(new JSONObject(frozen.toString()).put((String)mutation[0],mutation[1])));
+        JSONObject wrongTurn = new JSONObject(frozen.toString());wrongTurn.getJSONObject("confirmation").put("turnId","other");
+        fails("CALLS_CONFIRMATION_REQUIRED", () -> CallsStore.consumeCallConfirmation(wrongTurn));
+        CallsStore.consumeCallConfirmation(frozen);
+        fails("CALLS_CONFIRMATION_REQUIRED", () -> CallsStore.consumeCallConfirmation(frozen));
+        fails("CALLS_CONFIRMATION_REQUIRED", () -> CallsStore.call(null,"place_call",frozen)); // No Context/Telecom access even on replay.
         check(NativeAppAccess.parseRequest(null, 32).length() == 0 && NativeAppAccess.parseRequest("{}", 32).length() == 0, "Empty request defaults");
         for (String raw : new String[]{"", "{", "[]", "null", "{} trailing", "{\"x\":}"}) fails("INVALID_JSON", () -> NativeAppAccess.parseRequest(raw, 32));
         fails("REQUEST_TOO_LARGE", () -> NativeAppAccess.parseRequest(" ".repeat(33), 32));

@@ -1,18 +1,19 @@
 # Native device quick settings
 
-Use `taku_phone.device_settings` as the primary authoritative path for battery, storage, brightness, rotation, timeout, volume, DND, Wi-Fi, Bluetooth and airplane-mode status. It calls `content://org.agentos.assistant.device-settings` in the native system app, which reads the same Android APIs/settings as the GUI. NEVER guess battery or settings from a screenshot or scroll/tap Quick Settings to discover state.
+Use `taku_phone.device_settings` as the primary authoritative path for battery, storage, brightness, rotation, timeout, volume, sound/ringer mode, DND, Wi-Fi, Bluetooth and airplane-mode status. It calls `content://org.agentos.assistant.device-settings` in the native system app, which reads the same Android APIs/settings as the GUI. NEVER guess battery or settings from a screenshot or scroll/tap Quick Settings to discover state.
 
 The agent worker runs in SELinux domain `taku_agent_worker`. Raw `dumpsys`/`cmd` service discovery is blocked there (for example, `dumpsys battery` can say `Can't find service: battery` even when the phone has a battery). Use the native tool/provider, not shell retries or inferred values. The system app has the service access; no additional SELinux rules are needed.
 
 ## Actions and arguments
 
-JSON types are strict: integers cannot be strings or decimals, booleans cannot be strings or 0/1, enums are case-sensitive, and unknown keys are errors. Each mutation returns its named section with authoritative readback. `status` returns named section objects; `section: "all"` returns all six sections. Missing services fail honestly; use a narrower section to read an independent service.
+JSON types are strict: integers cannot be strings or decimals, booleans cannot be strings or 0/1, enums are case-sensitive, and unknown keys are errors. Each mutation returns its named section with authoritative readback. `status` returns named section objects; `section: "all"` returns all seven sections. Missing services fail honestly; use a narrower section to read an independent service.
 
 | Tool action | Provider method | Arguments |
 | --- | --- | --- |
-| `status` | `status` | Optional `section`: `all` (default), `battery`, `storage`, `display`, `volume`, `dnd`, `connectivity` |
+| `status` | `status` | Optional `section`: `all` (default), `battery`, `storage`, `display`, `volume`, `sound`, `dnd`, `connectivity` |
 | `set_display` | `display/set` | At least one: `brightness` integer 0..255, `brightnessMode` `manual`/`auto`, `autoRotate` boolean, `screenTimeoutMs` integer 15000..1800000 |
 | `set_volume` | `volume/set` | Required `stream`: `media`/`ring`/`alarm`/`notification`, and integer `level` within the returned stream's `min`..`max` |
+| `set_ringer_mode` | `sound/set` | Required `ringerMode`: `normal`/`vibrate`/`silent` |
 | `set_dnd` | `dnd/set` | Required `mode`: `off`/`priority`/`alarms`/`none` |
 | `set_connectivity` | `connectivity/set` | At least one boolean `wifi` or `bluetooth`. `airplaneMode` is recognized but any write is unsupported, including false or an unchanged value. |
 
@@ -32,7 +33,7 @@ Read the stream's range before choosing a volume index; 5 is only an example, no
 
 ## Approval and read-only behavior
 
-`status` is a local observation: it works read-only without approval. All mutations are blocked in read-only conversations. Ordinary mutations require native approval in `ask` mode. The following always require native approval, including in `full` mode: alarm `level: 0`, DND `mode: "none"`, Wi-Fi or Bluetooth `false`, and airplaneMode `true`. Prior conversational consent does not bypass this card; do not call `confirm_action` separately.
+`status` is a local observation: it works read-only without approval. All mutations are blocked in read-only conversations. Ordinary mutations require native approval in `ask` mode. The following always require native approval, including in `full` mode: alarm `level: 0`, DND `mode: "none"`, Wi-Fi or Bluetooth `false`, airplaneMode `true`, and ringerMode `"silent"` (Android policy can also alter DND). Prior conversational consent does not bypass this card; do not call `confirm_action` separately.
 
 The confirmation card fetches the current section through the provider and shows both current state and requested fields. Disabling radios can drop the agent connection or disconnect accessories; reconnection may need the phone controls. Airplane-mode cards explicitly explain that the write is unsupported and no fields in that request will run. If the current section cannot be read, no confirmation is queued.
 
@@ -45,6 +46,8 @@ Storage uses `StatFs("/data")`: `path`, `totalBytes`, `availableBytes`, `usedByt
 Display reads/writes `Settings.System` for the provider's Android user: `screen_brightness`, `screen_brightness_mode`, `accelerometer_rotation`, `screen_off_timeout`. Setting only `brightness` preserves the current mode; every display response includes both brightness and brightnessMode. The integer is a legacy level, not nits or a guaranteed percentage. Auto brightness and thermal policy can alter actual luminance. Auto-rotation permits the sensor or locks current rotation; it does not select an orientation. Timeout is milliseconds; device policy or an app keeping the screen awake can affect behavior. Missing settings are errors, not invented defaults. Writes check the platform return value and read back the requested settings.
 
 Volume reads `AudioManager` stream `level`, `min`, `max`, `muted`, plus numeric `ringerMode` (0 silent, 1 vibrate, 2 normal). Status has four named streams. Mutation readback has `stream`, `level`, `min`, `max`, `muted`, `ringerMode` inside `volume`. Writes use `setStreamVolume(stream, level, 0)` with no volume UI or sound flags. DND, routing and linked ring/notification volumes can affect audible output; a verified index does not prove audibility.
+
+Sound returns `ringerMode` (`silent`/`vibrate`/`normal`/`unknown`), `ringerModeCode` (0/1/2, null if unknown), and `ringtoneTitle`, `notificationTitle`, `alarmTitle` (strings or null). It reads `AudioManager.getRingerMode()` and actual default URIs through `RingtoneManager.getActualDefaultRingtoneUri()` followed by title lookup only. An unset/silent ringtone URI or unavailable title is null. Ringer silence does not erase the configured default titles. No audio preview, playback or vibration is triggered. `sound/set` uses `AudioManager.setRingerMode()` and polls readback for at most three seconds. `silent` always has a native approval notice showing current/requested mode and DND implications; `normal`/`vibrate` ask in ask mode and run in full. All writes recheck the live turn and permission before dispatch. Never test mode mutations on a person's phone without authorization; use host mocks or an isolated emulator.
 
 DND returns `mode`, `interruptionFilter`, raw `zenMode` (-1 if unavailable), and `policyAccessGranted`. `off` allows interruptions; `priority` uses configured exceptions; `alarms` allows alarms; `none` suppresses interruptions including alarms. These modes do not delete DeskClock records. Writes call `NotificationManager.setInterruptionFilter()` and verify the effective filter. Policy access failures return `SETTINGS_PERMISSION_DENIED`; automatic rules may subsequently change the mode. Never write `zen_mode` directly.
 
@@ -68,7 +71,9 @@ Writes to the same settings section return `OPERATION_BUSY` while verification i
 # U is the active Android user ID supplied by the native broker/host.
 content call --user "$U" --uri content://org.agentos.assistant.device-settings --method status --arg '{}'
 content call --user "$U" --uri content://org.agentos.assistant.device-settings --method status --arg '{"section":"battery"}'
-# Authorized trusted-shell diagnostic examples only:
+content call --user "$U" --uri content://org.agentos.assistant.device-settings --method status --arg '{"section":"sound"}'
+# Authorized trusted-shell diagnostic examples only (use an isolated emulator for sound changes):
+content call --user "$U" --uri content://org.agentos.assistant.device-settings --method sound/set --arg '{"ringerMode":"normal"}'
 content call --user "$U" --uri content://org.agentos.assistant.device-settings --method display/set --arg '{"brightness":128}'
 content call --user "$U" --uri content://org.agentos.assistant.device-settings --method volume/set --arg '{"stream":"media","level":5}'
 content call --user "$U" --uri content://org.agentos.assistant.device-settings --method dnd/set --arg '{"mode":"priority"}'
@@ -77,7 +82,7 @@ content call --user "$U" --uri content://org.agentos.assistant.device-settings -
 
 `Bundle.result` is `{"ok":true,"result":{...}}` or `{"ok":false,"code":"...","message":"..."}`; caller rejection is `SecurityException: SETTINGS_PERMISSION_DENIED`. Requests are bounded to 32000 characters. Only `call` is supported; query/insert/update/delete authorize first, then throw `UnsupportedOperationException("Use call")`.
 
-Errors: `SETTINGS_PERMISSION_DENIED`, `SETTINGS_ACTION_UNSUPPORTED`, `INVALID_JSON`, `REQUEST_TOO_LARGE`, `INVALID_SECTION`, `INVALID_ARGUMENT`, `INVALID_BRIGHTNESS`, `INVALID_TIMEOUT`, `INVALID_STREAM`, `INVALID_VOLUME_LEVEL`, `INVALID_DND_MODE`, `SETTINGS_WRITE_UNSUPPORTED`, `SETTINGS_UPDATE_NOT_VERIFIED`, `SETTINGS_SOURCE_UNAVAILABLE`, `SETTINGS_PROVIDER_ERROR`. Raw exception messages and stack traces are never returned. A failed multi-field write may leave earlier fields changed; there is no cross-service transaction or rollback. `SETTINGS_UPDATE_NOT_VERIFIED` or a lost reply can mean a pending transition or partial change. Read back before retrying; never report success from command exit alone.
+Errors: `SETTINGS_PERMISSION_DENIED`, `SETTINGS_ACTION_UNSUPPORTED`, `INVALID_JSON`, `REQUEST_TOO_LARGE`, `INVALID_SECTION`, `INVALID_ARGUMENT`, `INVALID_BRIGHTNESS`, `INVALID_TIMEOUT`, `INVALID_STREAM`, `INVALID_VOLUME_LEVEL`, `INVALID_DND_MODE`, `INVALID_RINGER_MODE`, `SETTINGS_WRITE_UNSUPPORTED`, `SETTINGS_UPDATE_NOT_VERIFIED`, `SETTINGS_SOURCE_UNAVAILABLE`, `SETTINGS_PROVIDER_ERROR`. Raw exception messages and stack traces are never returned. A failed multi-field write may leave earlier fields changed; there is no cross-service transaction or rollback. `SETTINGS_UPDATE_NOT_VERIFIED` or a lost reply can mean a pending transition or partial change. Read back before retrying; never report success from command exit alone.
 
 ## Remaining trusted-shell diagnostics
 

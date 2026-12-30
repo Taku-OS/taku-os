@@ -8,6 +8,8 @@ import org.json.JSONObject;
 /** On-device call-log operations; dial preparation always has its own native approval. */
 final class CallsBridge {
     private static final Set<String> READS = Set.of("list", "list_missed", "get");
+    record Approval(JSONObject arguments, JSONArray details) {}
+    static boolean requiresVoucher(JSONObject args) { return args != null && "place_call".equals(args.optString("action")); }
     private static final String DIAL_NOTICE = "Open dialer prefilled with this number (will not auto-call)";
 
     static boolean observation(JSONObject args) {
@@ -15,15 +17,31 @@ final class CallsBridge {
     }
 
     static boolean requiresApproval(JSONObject args) {
-        return args != null && "dial_prepare".equals(args.optString("action"));
+        return args != null && Set.of("dial_prepare", "place_call").contains(args.optString("action"));
     }
 
     static String approvalReason(JSONObject args) {
-        return requiresApproval(args) ? "Allow opening the dialer with this number? This will not place a call."
+        return requiresVoucher(args) ? "Place a real phone call now? Carrier charges may apply." : requiresApproval(args) ? "Allow opening the dialer with this number? This will not place a call."
                 : "Allow marking these call-log entries as read?";
     }
 
+    static Approval prepareApproval(JSONObject args) throws Exception {
+        if (!requiresVoucher(args)) return new Approval(new JSONObject(args.toString()), approvalDetails(args));
+        for (var keys = args.keys(); keys.hasNext();) if (!Set.of("action", "callId", "number").contains(keys.next())) throw new IOException("INVALID_ARGUMENT");
+        if (args.has("callId") == args.has("number")) throw new IOException("INVALID_DIAL_TARGET");
+        JSONObject request = new JSONObject(args.toString()); request.remove("action");
+        JSONObject resolved = callProvider("resolve_call", request);
+        String number = resolved.getString("number"), name = resolved.getString("contactName");
+        try { SensitiveActionConfirmation.callPlaceDecision(number, name); }
+        catch (IllegalArgumentException invalid) { throw new IOException(invalid.getMessage()); }
+        JSONObject frozen = new JSONObject().put("action", "place_call").put("number", number).put("contactName", name);
+        JSONArray details = new JSONArray().put("Contact: " + (name.isBlank() ? "Unknown contact" : name))
+                .put("Number: " + resolved.getString("numberMasked"));
+        return new Approval(frozen, details);
+    }
+
     static JSONArray approvalDetails(JSONObject args) throws Exception {
+        if (requiresVoucher(args)) return prepareApproval(args).details();
         JSONArray details = new JSONArray();
         if (!requiresApproval(args)) {
             details.put("Mark read and clear the new flag for call IDs: "
@@ -61,13 +79,20 @@ final class CallsBridge {
         return clean.isBlank() ? "Unknown contact" : clean.substring(0, Math.min(200, clean.length()));
     }
 
-    static JSONObject control(JSONObject input) throws Exception {
+    static JSONObject control(JSONObject input) throws Exception { return control(input, null); }
+    static JSONObject control(JSONObject input, JSONObject confirmation) throws Exception {
         if (input == null) throw new IOException("CALLS_ACTION_UNSUPPORTED");
         JSONObject args = new JSONObject(input.toString());
         String action = args.optString("action");
-        if (!READS.contains(action) && !Set.of("mark_read", "dial_prepare").contains(action))
+        if (!READS.contains(action) && !Set.of("mark_read", "dial_prepare", "place_call").contains(action))
             throw new IOException("CALLS_ACTION_UNSUPPORTED");
-        args.remove("action");
+        args.remove("action"); args.remove("confirmation");
+        if (action.equals("place_call")) {
+            if (confirmation == null || confirmation.optString("voucher").isEmpty() || args.has("callId")
+                    || !(args.opt("number") instanceof String) || !(args.opt("contactName") instanceof String)) throw new IOException("CALLS_CONFIRMATION_REQUIRED");
+            for (var keys = args.keys(); keys.hasNext();) if (!Set.of("number", "contactName").contains(keys.next())) throw new IOException("INVALID_ARGUMENT");
+            args.put("confirmation", new JSONObject(confirmation.toString()));
+        }
         return callProvider(action, args);
     }
 
@@ -82,7 +107,7 @@ final class CallsBridge {
 
     static JSONObject definition() throws Exception {
         JSONObject fields = new JSONObject()
-                .put("action", new JSONObject().put("type", "string").put("enum", new JSONArray(new String[]{"list", "list_missed", "get", "mark_read", "dial_prepare"})))
+                .put("action", new JSONObject().put("type", "string").put("enum", new JSONArray(new String[]{"list", "list_missed", "get", "mark_read", "dial_prepare", "place_call"})))
                 .put("type", new JSONObject().put("type", "string").put("enum", new JSONArray(new String[]{"all", "missed", "incoming", "outgoing", "rejected", "blocked"})))
                 .put("preset", new JSONObject().put("type", "string").put("enum", new JSONArray(new String[]{"today", "yesterday", "last_7_days"})))
                 .put("query", new JSONObject().put("type", "string").put("maxLength", 256))
@@ -99,7 +124,7 @@ final class CallsBridge {
         for (String key : new String[]{"unreadOnly", "includeRawNumber"})
             fields.put(key, new JSONObject().put("type", "boolean").put("default", false));
         return new JSONObject().put("type", "function").put("name", "calls")
-                .put("description", "Read the authoritative on-device call log. Always use this tool for missed calls and call history; never screenshot or scroll the Dialer. list defaults to all call types today; list_missed forces missed, including read and unread calls (not rejected or blocked). Use preset today/yesterday/last_7_days in the device timezone, or from/to epoch milliseconds [from,to), max 366 days, never both. last_7_days includes today. Optional query matches contact name or number; unreadOnly defaults false, limit 20 (max 50), offset 0. items preserve individual calls; summary groups this page's missed calls by full caller identity, most recent first. nextOffset is null at the end. Numbers are masked unless includeRawNumber is explicitly true; prefer callId to keep raw numbers on-device. get needs callId. mark_read needs callId or callIds (1..50) and verifies IS_READ=1, NEW=0; asks in ask mode. dial_prepare needs callId or number, always asks for approval, and only opens ACTION_DIAL prefilled: it never places a call. Both writes are blocked in read-only conversations.")
+                .put("description", "Read the authoritative on-device call log. Always use this tool for missed calls and call history; never screenshot or scroll the Dialer. list defaults to all call types today; list_missed forces missed, including read and unread calls (not rejected or blocked). Use preset today/yesterday/last_7_days in the device timezone, or from/to epoch milliseconds [from,to), max 366 days, never both. last_7_days includes today. Optional query matches contact name or number; unreadOnly defaults false, limit 20 (max 50), offset 0. items preserve individual calls; summary groups this page's missed calls by full caller identity, most recent first. nextOffset is null at the end. Numbers are masked unless includeRawNumber is explicitly true; prefer callId to keep raw numbers on-device. get needs callId. mark_read needs callId or callIds (1..50) and verifies IS_READ=1, NEW=0; asks in ask mode. dial_prepare needs callId or number, always asks for approval, and only opens ACTION_DIAL prefilled: it never places a call. place_call takes exactly one callId or number, resolves and freezes the exact dialable number and contact name, and places a real phone call through TelecomManager ONLY after mandatory native approval and a single-use provider-side voucher, including in full mode. Emergency numbers/prefixes are unsupported. Raw CLI place_call cannot bypass confirmation. All writes are blocked in read-only conversations.")
                 .put("inputSchema", new JSONObject().put("type", "object").put("properties", fields)
                         .put("required", new JSONArray().put("action")).put("additionalProperties", false));
     }

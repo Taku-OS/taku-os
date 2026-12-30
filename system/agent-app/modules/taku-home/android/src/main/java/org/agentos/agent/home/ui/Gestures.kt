@@ -24,7 +24,11 @@ fun Modifier.longPressOver(enabled: Boolean = true, onTap: (() -> Unit)? = null,
         while (true) {
           val event = awaitPointerEvent(PointerEventPass.Initial)
           val change = event.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull true
-          if (!change.pressed) { released = true; return@withTimeoutOrNull true }
+          if (!change.pressed) {
+            // Compose ends a gesture the window lost, to a card's own window or to the system, in a consumed release.
+            released = !change.isConsumed
+            return@withTimeoutOrNull true
+          }
           if (change.isConsumed || (change.position - down.position).getDistance() > viewConfiguration.touchSlop) return@withTimeoutOrNull true
         }
         @Suppress("UNREACHABLE_CODE") true

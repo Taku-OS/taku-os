@@ -125,8 +125,8 @@ const subscribe = subscribeChatAppearance;
 /** The active appearance; re-renders the caller when it changes. */
 export const useChatAppearance = (): ChatAppearance => useSyncExternalStore(subscribe, getChatAppearance);
 
-/** A read-only view whose properties always come from the active appearance's value. */
-function live<T extends object>(pick: () => T): T {
+/** A read-only view whose properties always come from the value [pick] gives now, such as the active appearance's. */
+export function live<T extends object>(pick: () => T): T {
   return new Proxy({} as T, {
     get: (_, key) => (pick() as Record<PropertyKey, unknown>)[key],
     has: (_, key) => key in pick(),

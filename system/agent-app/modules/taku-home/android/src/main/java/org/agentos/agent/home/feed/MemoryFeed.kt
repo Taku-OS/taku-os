@@ -137,7 +137,8 @@ internal class MemoryFeed(
     }
   }
 
-  private data class Snapshot(val cards: List<FeedCard>, val retained: Set<String>, val owner: IBinder?)
+  /** [designs]: the state of Memory's switch for designed cards that is on now, or null while it is off. */
+  private data class Snapshot(val cards: List<FeedCard>, val retained: Set<String>, val designs: Long?, val owner: IBinder?)
 
   // Waiting for a one-way ResultReceiver reply suspends, without keeping a Binder worker occupied.
   private suspend fun request(): Bundle? = suspendCancellableCoroutine { waiting ->
@@ -169,23 +170,29 @@ internal class MemoryFeed(
         val cards = result.getJSONArray("cards")
         val parsed = (0 until cards.length()).mapNotNull { index ->
           try {
-            FeedCard.parse(cards.getJSONObject(index), "agent").also { card ->
-              require(card.id.startsWith(PREFIX) && card.id in retained && card.expiresAt != null)
-              require(card.json.getJSONObject("source").getString("package") == PACKAGE)
-              require(references(card).isNotEmpty())
-            }
-          } catch (_: Exception) {
-            android.util.Log.w("TakuHome", "Invalid invitation at index $index")
+            MemoryInvitation.parse(cards.getJSONObject(index), retained)
+          } catch (invalid: Exception) {
+            android.util.Log.w("TakuHome", "Invalid invitation at index $index: ${invalid.message}")
             null
           }
         }
-        Snapshot(parsed, retained, response?.getBinder("owner"))
+        Snapshot(parsed, retained, result.optJSONObject("designs")?.takeIf { it.getBoolean("on") }?.getLong("generation"), response?.getBinder("owner"))
       } catch (cancelled: kotlinx.coroutines.CancellationException) {
         throw cancelled
       } catch (_: Exception) {
         null
       }
     }
+  }
+
+  /**
+   * Whether a body may be designed for [card], or shown once it was. Memory's own switch decides for its
+   * cards, published ones included, and a card made before it was last turned is not covered by it.
+   */
+  suspend fun permitsDesign(card: FeedCard): Boolean {
+    if (card.packageName != PACKAGE) return true
+    val generation = card.json.getJSONObject("ui").opt("designGeneration") as? Number ?: return false
+    return snapshot()?.designs == generation.toLong()
   }
 
   /** Ask Taku must re-read all decision versions, even if the observer callback is queued. */
@@ -202,18 +209,7 @@ internal class MemoryFeed(
   fun matches(expected: FeedCard, current: FeedCard?): Boolean {
     val now = System.currentTimeMillis()
     return current != null && current.id == expected.id && current.summary == expected.summary &&
-      !current.expired(now) && !expected.expired(now) && references(current) == references(expected)
-  }
-
-  private fun references(card: FeedCard): List<Pair<String, Long>> {
-    val state = card.json.getJSONObject("ui").getJSONObject("state")
-    val refs = state.getJSONArray("decisions")
-    return List(refs.length()) { index ->
-      val ref = refs.getJSONObject(index)
-      ref.getString("decisionId") to ref.getLong("decisionRevision")
-    } + if (state.has("groupRevision")) {
-      listOf(state.getString("groupRevision").also { require(it.isNotBlank()) } to state.getLong("decisionCount"))
-    } else emptyList()
+      !current.expired(now) && !expected.expired(now) && MemoryInvitation.references(current) == MemoryInvitation.references(expected)
   }
 
   companion object {

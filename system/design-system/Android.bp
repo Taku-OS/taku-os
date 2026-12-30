@@ -32,3 +32,11 @@ filegroup {
     name: "taku-design-system-licenses",
     srcs: ["licenses/*.txt"],
 }
+
+// For an app that lays out text with the faces itself and so needs the files, not font resources.
+// Chinese text falls back to Android's Noto Sans CJK, so the Noto Sans SC faces are left out.
+filegroup {
+    name: "taku-design-system-latin-fonts",
+    srcs: ["res/font/*.ttf"],
+    exclude_srcs: ["res/font/noto_sans_sc_*.ttf"],
+}

@@ -2685,7 +2685,9 @@ public final class TakuServicesTest {
         final AtomicInteger accepted = new AtomicInteger();
         final List<String> connects = Collections.synchronizedList(new ArrayList<>());
         final List<String> log = Collections.synchronizedList(new ArrayList<>());
+        /** By name, its addresses separated by commas; {@code dnsNext} is what the name turns into once it was asked for. */
         final Map<String, String> dns = new ConcurrentHashMap<>();
+        final Map<String, String> dnsNext = new ConcurrentHashMap<>();
         final Map<String, String> origins = new ConcurrentHashMap<>();
         final Set<String> refused = ConcurrentHashMap.newKeySet();
         /**
@@ -2777,11 +2779,12 @@ public final class TakuServicesTest {
         }
 
         private String dnsAnswer(String name) throws Exception {
-            String address = dns.get(name);
-            JSONObject answer = address == null ? new JSONObject().put("Status", 3) : new JSONObject().put("Status", 0)
-                    .put("Answer", new JSONArray()
-                            .put(new JSONObject().put("name", name).put("type", 5).put("data", "edge." + name + "."))
-                            .put(new JSONObject().put("name", "edge." + name).put("type", 1).put("data", address)));
+            String addresses = dns.get(name), next = dnsNext.remove(name);
+            if (next != null) dns.put(name, next);
+            JSONArray records = new JSONArray().put(new JSONObject().put("name", name).put("type", 5).put("data", "edge." + name + "."));
+            for (String address : addresses == null ? new String[0] : addresses.split(","))
+                records.put(new JSONObject().put("name", "edge." + name).put("type", 1).put("data", address));
+            JSONObject answer = addresses == null ? new JSONObject().put("Status", 3) : new JSONObject().put("Status", 0).put("Answer", records);
             byte[] body = answer.toString().getBytes(StandardCharsets.UTF_8);
             return "200 OK\r\nConnection: close\r\nContent-Type: application/dns-json\r\nContent-Length: "
                     + body.length + "\r\n\r\n" + answer;
@@ -2832,6 +2835,8 @@ public final class TakuServicesTest {
         private final SocketFactory sockets;
         private final Runnable beforeSocket;
         private final Map<String, String> headers = new HashMap<>();
+        /** The headers the download asked to send. */
+        Map<String, List<String>> told = Map.of();
         private SSLSocket tls;
         private InputStream body;
         private int status;
@@ -2847,6 +2852,7 @@ public final class TakuServicesTest {
         @Override
         public void connect() throws IOException {
             if (connected) return;
+            told = Map.copyOf(getRequestProperties());
             Socket raw = sockets.createSocket();
             if (beforeSocket != null) beforeSocket.run();
             raw.connect(new InetSocketAddress(address, 443), getConnectTimeout());
@@ -3166,6 +3172,119 @@ public final class TakuServicesTest {
         } finally {
             gateway.customDownloadManifest = null;
         }
+    }
+
+    /** The way out for card pictures and the pages that show them: {@link TakuServices#downloadPublic}. */
+    private static void testPublicPictures(FakeGateway gateway, Path temp) throws Exception {
+        Path setting = temp.resolve("picture-proxy");
+        List<SocketFactoryHttps> opened = Collections.synchronizedList(new ArrayList<>());
+        AtomicInteger systemLookups = new AtomicInteger();
+        AtomicReference<TakuProxyRelay.TokenResult> account = new AtomicReference<>(TakuProxyRelay.TokenResult.ok("user-sub-1"));
+        TakuProxyRelay.TokenSupplier accounts = new TakuProxyRelay.TokenSupplier() {
+            public TakuProxyRelay.TokenResult getAccessToken(boolean refresh) { throw new AssertionError("a picture needs no token"); }
+            public TakuProxyRelay.TokenResult getLocalAccountSubject(int timeoutMs) { return account.get(); }
+        };
+        TakuServices services = new TakuServices(gateway.base(), accounts, List.of(), temp.resolve("picture-stage").toFile(), false,
+                host -> { systemLookups.incrementAndGet(); return new InetAddress[] {InetAddress.getByName("93.184.216.34")}; },
+                (uri, addresses, sockets) -> { SocketFactoryHttps conn = new SocketFactoryHttps(uri, addresses, sockets, null); opened.add(conn); return conn; },
+                TakuServices.DEFAULT_STAGE_TTL_NANOS, new PhoneNetwork(setting.toFile(), 7890));
+        Set<String> images = CardMediaPolicy.IMAGE_TYPES;
+        interface Picture { CardMediaPolicy.Fetched get(String url, int seconds, BooleanSupplier cancelled) throws Exception; }
+        Picture picture = (url, seconds, cancelled) -> services.downloadPublic(url, images, 8, System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds), cancelled);
+        String ok = "200 OK\r\nConnection: close\r\nContent-Type: image/png\r\n", doh = "1.1.1.1:443", cdn = "93.184.216.34:443", models = "151.101.1.1:443";
+        String base = "https://cdn.example.com";
+        try (TunnelProxy proxy = new TunnelProxy(gateway.executor)) {
+            Files.writeString(setting, "http://127.0.0.1:" + proxy.port() + "\n");
+            proxy.dns.put("cdn.example.com", "93.184.216.34");
+            proxy.dns.put("models.example.net", "151.101.1.1");
+            proxy.origins.put("cdn.example.com /a.png", ok + "Content-Length: 4\r\n\r\nlogo");
+            proxy.origins.put("models.example.net /b.png?sig=1", ok + "Content-Length: 5\r\n\r\ncover");
+            proxy.origins.put("cdn.example.com /moved", "302 Found\r\nConnection: close\r\nLocation: https://models.example.net/b.png?sig=1\r\n\r\n");
+            CardMediaPolicy.Fetched moved = picture.get(base + "/moved", 5, () -> false);
+            check(moved.type().equals("image/png") && "cover".equals(new String(moved.bytes(), StandardCharsets.US_ASCII)), "a picture is found behind a redirect to another host");
+            check(proxy.connects.equals(List.of(doh, cdn, doh, models)), "each hop is looked up and tunnelled to its own checked address: " + proxy.connects);
+            for (SocketFactoryHttps conn : opened) {
+                boolean resolver = conn.getURL().getHost().equals("1.1.1.1");
+                check(conn.told.equals(Map.of("User-Agent", List.of("TakuOS-CardImage/1.0"), "Accept", List.of(resolver ? "application/dns-json" : "image/jpeg, image/png, image/webp"))),
+                        "the resolver and the host are told the same general name and nothing else: " + conn.told);
+                check(conn.getConnectTimeout() == 2000 && conn.getReadTimeout() == 3000 && !conn.getInstanceFollowRedirects(), "short waits and no redirect of its own");
+            }
+
+            for (String address : List.of("10.0.0.8", "172.16.0.1", "192.168.1.1", "127.0.0.1", "169.254.169.254", "100.64.0.1", "198.18.0.9", "0.0.0.0", "93.184.216.34,10.0.0.8")) {
+                proxy.connects.clear();
+                proxy.dns.put("inside.example.com", address);
+                expectIoError(() -> picture.get("https://inside.example.com/a.png", 5, () -> false), "IMAGE_HOST_REFUSED", "a name for " + address);
+                check(proxy.connects.equals(List.of(doh)), "no tunnel is opened for " + address);
+            }
+            proxy.origins.put("cdn.example.com /again", "302 Found\r\nConnection: close\r\nLocation: /a.png\r\n\r\n");
+            proxy.connects.clear();
+            proxy.dnsNext.put("cdn.example.com", "10.0.0.8");
+            expectIoError(() -> picture.get(base + "/again", 5, () -> false), "IMAGE_HOST_REFUSED", "a name that turns private between two hops");
+            check(proxy.connects.equals(List.of(doh, cdn, doh)), "the first hop kept its checked address, the second got none: " + proxy.connects);
+            proxy.dns.put("cdn.example.com", "93.184.216.34");
+
+            proxy.connects.clear();
+            for (String url : List.of("http://cdn.example.com/a.png", "https://user@cdn.example.com/a.png", base + ":8443/a.png", "https://localhost/a.png", "https://printer.local/a.png", "file:///a.png", base + "/" + "a".repeat(2048)))
+                expectIoError(() -> picture.get(url, 5, () -> false), "IMAGE_HOST_REFUSED", url);
+            check(proxy.connects.isEmpty(), "such an address is not even looked up");
+            for (String target : List.of("http://cdn.example.com/a.png", "https://localhost/a.png", "https://cdn.example.com:444/a.png")) {
+                proxy.connects.clear();
+                proxy.origins.put("cdn.example.com /down", "301 Moved\r\nConnection: close\r\nLocation: " + target + "\r\n\r\n");
+                expectIoError(() -> picture.get(base + "/down", 5, () -> false), "IMAGE_HOST_REFUSED", "a redirect to " + target);
+                check(proxy.connects.equals(List.of(doh, cdn)), "is not followed: " + proxy.connects);
+            }
+            proxy.connects.clear();
+            proxy.origins.put("cdn.example.com /round", "302 Found\r\nConnection: close\r\nLocation: /round\r\n\r\n");
+            expectIoError(() -> picture.get(base + "/round", 5, () -> false), "IMAGE_HOST_UNAVAILABLE", "a redirect without end");
+            check(Collections.frequency(proxy.connects, cdn) == 4, "three redirects are followed");
+
+            proxy.origins.put("cdn.example.com /svg", "200 OK\r\nConnection: close\r\nContent-Type: image/svg+xml\r\n\r\n<svg/>");
+            proxy.origins.put("cdn.example.com /large", ok + "Content-Length: 9\r\n\r\n123456789");
+            proxy.origins.put("cdn.example.com /endless", ok + "\r\n123456789");
+            proxy.origins.put("cdn.example.com /exact", ok + "\r\n12345678");
+            proxy.origins.put("cdn.example.com /cut", ok + "Content-Length: 8\r\n\r\n1234");
+            expectIoError(() -> picture.get(base + "/svg", 5, () -> false), "IMAGE_SOURCE_TYPE", "a type that is not asked for");
+            expectIoError(() -> picture.get(base + "/large", 5, () -> false), "IMAGE_SOURCE_TOO_LARGE", "a stated length over the limit");
+            expectIoError(() -> picture.get(base + "/endless", 5, () -> false), "IMAGE_SOURCE_TOO_LARGE", "an unstated length over the limit");
+            check(picture.get(base + "/exact", 5, () -> false).bytes().length == 8, "the limit itself is allowed");
+            expectIoError(() -> picture.get(base + "/cut", 5, () -> false), "IMAGE_HOST_UNAVAILABLE", "a body that ends early");
+            expectIoError(() -> picture.get(base + "/absent", 5, () -> false), "IMAGE_SOURCE_HTTP_404", "a missing picture");
+
+            proxy.silent.add(cdn);
+            long started = System.nanoTime();
+            expectIoError(() -> picture.get(base + "/a.png", 1, () -> false), "IMAGE_FETCH_TIMEOUT", "a server that says nothing");
+            check(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < 1500, "the call ends with its time");
+            expectIoError(() -> picture.get(base + "/a.png", 5, () -> true), "TURN_NOT_ACTIVE", "a turn that has stopped");
+            proxy.silent.clear();
+            proxy.refused.add(cdn);
+            expectIoError(() -> picture.get(base + "/a.png", 5, () -> false), "IMAGE_HOST_UNAVAILABLE", "a proxy that refuses the address");
+            proxy.refused.clear();
+
+            // The setting goes while the first hop is under way: the rest does not leave by another way.
+            proxy.connects.clear();
+            proxy.stalled.clear();
+            AtomicBoolean gone = new AtomicBoolean();
+            picture.get(base + "/moved", 5, () -> {
+                if (proxy.connects.contains(cdn) && gone.compareAndSet(false, true)) {
+                    try { Files.delete(setting); } catch (IOException failure) { throw new java.io.UncheckedIOException(failure); }
+                }
+                return false;
+            });
+            check(gone.get() && proxy.connects.equals(List.of(doh, cdn, doh, models)), "every hop goes the way the first one went: " + proxy.connects);
+            Files.writeString(setting, "http://127.0.0.1:" + proxy.port() + "\n");
+        }
+        expectIoError(() -> picture.get(base + "/a.png", 5, () -> false), "IMAGE_HOST_UNAVAILABLE", "a proxy that is not running");
+        Files.writeString(setting, "http://192.168.1.2:8080\n");
+        expectIoError(() -> picture.get(base + "/a.png", 5, () -> false), "IMAGE_HOST_REFUSED", "a proxy that is not this phone's");
+        check(systemLookups.get() == 0, "with a proxy set, nothing is ever looked up or fetched around it");
+
+        String owner = services.cardImageOwner();
+        account.set(TakuProxyRelay.TokenResult.ok("user-sub-2"));
+        check(owner.matches("[a-f0-9]{64}") && !owner.equals(services.cardImageOwner()), "each account has pictures of its own");
+        account.set(TakuProxyRelay.TokenResult.error("ERR_NOT_SIGNED_IN"));
+        check(services.cardImageOwner().isEmpty(), "nobody signed in");
+        account.set(TakuProxyRelay.TokenResult.error("ERR_TRANSIENT_OFFLINE"));
+        expectIoError(services::cardImageOwner, "IMAGE_OWNER_UNAVAILABLE", "an account that cannot be told is not nobody");
     }
 
     private static void testProxySetting(Path temp) throws Exception {
@@ -5226,6 +5345,7 @@ public final class TakuServicesTest {
             testProxySetting(tempRoot);
             testAutomaticProxy(tempRoot);
             testPhoneProxy(gateway, supplier, allowedDir, tempRoot);
+            testPublicPictures(gateway, tempRoot);
             TakuServices strictDefault = new TakuServices(
                     gateway.base(), supplier, Collections.singletonList(allowedDir.toFile()),
                     stagingDir.toFile(), false, InetAddress::getAllByName, null);

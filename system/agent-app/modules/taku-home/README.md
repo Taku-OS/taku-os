@@ -1,7 +1,8 @@
 # Taku Home (`modules/taku-home`)
 
-Native Kotlin + Jetpack Compose home screen inside the `org.agentos.agent` app, so the
-same process hosts the React Native runtime that renders AI-generated card bodies.
+Native Kotlin + Jetpack Compose home screen inside the `org.agentos.agent` app. AI-generated
+card bodies and Panel pages are NSH projects in a native host view; only My projects is
+drawn by the app's React Native runtime.
 Design source: Figma “Taku Mobile OS”, frames 0, 0-0 … 0-5 and 4-1.
 
 | Piece | File |
@@ -20,14 +21,15 @@ Design source: Figma “Taku Mobile OS”, frames 0, 0-0 … 0-5 and 4-1.
 | Card model, sources, repository, intents | `feed/*.kt` |
 | Agent access | `feed/HomeFeedProvider.kt` |
 | New-card generation and headless runtime | `feed/FeedGeneration.kt` |
-| JS bridge for `TakuFeedCard` | `TakuHomeModule.kt` |
-| React Native card renderer (`taku-feed-1` catalog) | `../../src/feed/` |
-| Dynamic native Panel pages and shared GenUI root | `panels/PanelPageUi.kt`, `../../src/panels/PanelRoot.tsx` |
+| Card bodies (`taku-nsh-1` projects) | `ui/FeedCardBody.kt`, `ui/FeedCardProject.kt`, `ui/NshProjectBody.kt` |
+| NSH host view shared with Chat, touch check for card actions | `../taku-shared/` |
+| Panel pages: reads, live matter, drawing | `panels/PanelPageUi.kt`, `panels/PanelReader.kt`, `panels/PanelContent.kt` |
+| JS bridge | `TakuHomeModule.kt` |
 | Design system: tokens, theme, components | `design/` (see `design/README.md`) |
 | Card/bridge contract | `CONTRACT.md` |
 | Host description / real JSON file caller | `scripts/generate-feed-card.mjs` |
 | Host event replay and listener | `scripts/read-feed-events.mjs` |
-| Sample data from the design | `android/src/main/assets/feed/sample-feed.json` |
+| Sample data for the web gallery and tests | `android/src/main/assets/feed/sample-feed.json` |
 
 ## Pages
 
@@ -50,9 +52,9 @@ while an icon is dragged past the last app page, and an app page other than 0 di
   Android's normal viewport without a second zoom or circular mask. Non-adaptive icons fit
   their original aspect ratio; transparent areas remain over the glass.
 * **Panel pages** follow all app pages and come from the Assistant's authoritative
-  `PanelRegistry`. There are no default Kyoto, Home or Work panels. Compose hosts the
-  page and its lifecycle; the `TakuPanel` React Native root accepts only `panelId`,
-  resolves the current Matter, and uses the same GenUI and card state as chat.
+  `PanelRegistry`. There are no default Kyoto, Home or Work panels. Compose draws the
+  page: it resolves the panel's project or current Matter from `panelId` and mounts the
+  project in the host view the Feed and chat use.
   The public `content://org.agentos.assistant.open-access` `panels/open` command opens
   Home at that exact ID. Rename, move, unpin and continue use the same native validation
   as the GUI. See the [Panel contract](../../../../docs/panel-rebuild-spec.md) and the
@@ -100,7 +102,8 @@ while an icon is dragged past the last app page, and an app page other than 0 di
 ## Data pipeline
 
 Memory / Agent `feed/publish` → `FeedCard` (`taku.feed-card/1`) → `FeedRepository`
-→ Compose shell + React Native body. A recommendation service becomes another
+→ Compose shell + NSH body. A card published with `ui.brief` gets its body afterwards (`feed/FeedComposer.kt`,
+see [Card bodies](CONTRACT.md#card-bodies)). A recommendation service becomes another
 `FeedSource` returning the same `FeedCard`s; nothing in the UI changes. Agent cards
 enter through `feed/generate` to create a new card or `feed/publish` to upsert a caller-owned ID, and are ranked with the rest.
 Recommendation producers: see [Pushing proactive recommendations into the Feed](../../../../docs/feed-recommendation-api.en.md)
@@ -123,6 +126,10 @@ cannot read new database changes. Corrupt migration input is an explicit failure
 Events have no count or time retention limit. `feed/reset` clears current Feed state
 and adds a reset event while preserving history and the UUID. Clearing app data or
 replacing the database invalidates old cursors.
+
+The first start after an update also renames, once, the pills Taku Assistant gave its own cards before it
+told a short name and a glyph from what a card is for (`GeneratedPin.kt`). Pills that were chosen, the order
+of the pins and the publications of the cards stay as they are.
 
 ## Web gallery
 
@@ -193,16 +200,16 @@ content call --uri $U --method feed/reset --arg '{}'
 | `feed/pin` | `id`, optional `index` into the `pins` shown by `feed/list` (default 0 = first); no pin limit | `pinned`, `changed`, `index` |
 | `feed/unpin` | `id` | `pinned`, `changed` |
 | `feed/reorder-pins` | `ids` = permutation of the `pins` shown by `feed/list` (stored pins that do not resolve right now, e.g. a source page not loaded yet, keep their place) | `pins` |
-| `feed/action` | `id`, `actionId`, optional `values` (state path → JSON value) | `eventCursor`, `effect` (`ask-taku`, `open-app`, `open-url`, `dismiss`, `none`), and details |
+| `feed/action` | `id`, `actionId`, optional `values` (state path → JSON value), optional `revision` (the `card.revision` the action was chosen on; `CARD_CHANGED` if another one replaced it) | `eventCursor`, `effect` (`ask-taku`, `open-app`, `open-url`, `dismiss`, `none`), and details |
 | `feed/ask-taku` | `id` | `eventCursor`; opens the conversation with the card as an editable draft |
-| `feed/publish` | `card` (`taku.feed-card/1`; `source.id` is forced to `agent`) | `id`, `replaced` |
+| `feed/publish` | `card` (`taku.feed-card/1`; `source.id` is forced to `agent`), optional `unlessRemovedSince` (a `card.revision`), optional `replaces` (a `publication`, `""` for none) with `restores` (the publisher knows that the user removed it; see `CONTRACT.md`) | `id`, `replaced`, `publication` |
 | `feed/generate` | exactly one of `prompt` (description) or `card` (full parsed `taku.feed-card/1`) | fresh `id`, `replaced:false`, actual `model` for description success |
 | `feed/retract` | `id` of an Agent card | `retracted` |
 | `feed/reset` | – | clears pins, removals, and Agent cards, reloads sources, preserves event history |
 
 Errors (`ok:false`, `code`): `NOT_FOUND` (card not loaded – call `feed/list` or
 `feed/load-more`), `INVALID_ARGUMENT`, `INVALID_CARD` (message names the field),
-`CARD_TOO_LARGE` (256 KiB), `CARD_REMOVED` (restore before pinning),
+`CARD_TOO_LARGE` (256 KiB), `CARD_REMOVED` (restore before pinning; or the user removed the card at or after `unlessRemovedSince`, or since the publication it `replaces`),
 `INVALID_ORDER`, `ID_CONFLICT` (id belongs to another source), `NOT_AGENT_CARD`,
 `UNKNOWN_ACTION`, `APP_NOT_INSTALLED`, `NO_ACTIVITY`, `STATE_READ_FAILED`,
 `STATE_WRITE_FAILED`, `EVENT_TOO_LARGE`, `TIMEOUT`, `UNKNOWN_METHOD`.
@@ -334,9 +341,11 @@ python3 system/agent-app/modules/taku-home/scripts/verify-feed-events.py --seria
 ```
 
 The [device verification script](scripts/verify-feed-events.py) publishes and
-generates more than 100 cards through each path, replays 75 actions with selected
-values, and exercises cursor recovery. `--gui` also changes a real card control and
-presses its button. It records evidence in `--out`. This command mutates Feed state
+generates more than 100 `taku-nsh-1` cards through each path, replays 75 actions with
+selected values, exercises cursor recovery, and checks that the retired `taku-feed-1`
+format is refused. The cards' NSH project ([`feed-acceptance`](../../../nsh-genui/examples/feed-acceptance/App.tsx))
+is compiled on the device. `--gui` also waits for a real card to be drawn, changes its
+control and presses its button. It records evidence in `--out`. This command mutates Feed state
 on its target emulator. Supply the explicit serial of an isolated AVD.
 
 ## Generate a new Feed card
@@ -360,18 +369,19 @@ the file contains the inner FeedCard object, without a request wrapper. For exam
   "summary": "Review the supplied draft.",
   "pin": {"label": "Review draft", "icon": {"kind": "pixel", "glyph": "list"}},
   "ui": {
-    "catalog": "taku-feed-1",
-    "state": {},
-    "spec": {
-      "root": "body",
-      "elements": {
-        "body": {"type": "Text", "props": {"text": "Review the supplied draft.", "variant": "body-xl-medium"}, "children": []}
-      }
+    "catalog": "taku-nsh-1",
+    "project": {
+      "presentationRef": "feed:review-template",
+      "projectId": "proj-abc", "projectRevision": 1, "artifactKey": "KEY_FROM_THE_BUILD",
+      "params": {"text": "Review the supplied draft."}
     }
   },
   "actions": {}
 }
 ```
+
+`projectId`, `projectRevision` and `artifactKey` come from a compiled `genui/builds/submit` with
+`skipAutoPublish:true`; add its `buildId`. A card with `ui.brief` or `ui.body` instead of a project goes through `feed/publish`.
 
 Success prints `{"ok":true,"result":{"id":"agent-generated:...","replaced":false}}`;
 description success also includes the configured model or routing-group ID. Each call creates a fresh card,
@@ -380,7 +390,7 @@ rank, creation time, `source.id="agent"`, and `pinned=false`. File content, layo
 representation, initial state and declared actions are preserved. The new card starts
 above the currently loaded cards, without evicting or pinning an existing card.
 
-Descriptions use the existing configured `generateUi` route and the Feed catalog.
+Descriptions use the existing configured `generateUi` route and compile the returned NSH project.
 Files use the same body validator without calling the model. Both work without an
 open Feed page and publish only after validation and successful storage. Generation
 does not execute declared actions. The caller does not prepare providers or retry;
@@ -393,7 +403,7 @@ Taku AI's model-service management page, then bind a text-capable routing group 
 `agent-ui.text`. See the [Android Magpie guide](../../../../adapters/magpie-runtime/README.md).
 
 The compact request must fit 96,000 UTF-8 bytes. Descriptions allow at most 16,000
-UTF-16 units; bodies allow at most 96 elements. Invalid bodies return `INVALID_SPEC`,
+UTF-16 units. Invalid bodies return `INVALID_CARD`, the retired format `LEGACY_FORMAT_RETIRED`,
 malformed model text returns `INVALID_MODEL_OUTPUT`, and existing gateway codes such
 as `RUNTIME_UNAVAILABLE` are preserved. `MODEL_GATEWAY_NOT_READY` means the device's
 authenticated Magpie gateway has not provisioned a readable credential;

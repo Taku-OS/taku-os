@@ -1,14 +1,11 @@
 package org.agentos.agent.home.ui.onboarding
 
 import android.content.Context
-import android.graphics.Color
 import android.os.Bundle
 import android.util.Log
 import android.view.WindowManager
 import android.widget.Toast
-import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
@@ -47,6 +44,7 @@ import org.agentos.agent.home.design.TakuTheme
 import org.agentos.agent.home.onboarding.Connection
 import org.agentos.agent.home.onboarding.OnboardingException
 import org.agentos.agent.home.onboarding.OnboardingRepository
+import org.agentos.agent.home.design.drawBehindSystemBars
 import org.agentos.agent.home.onboarding.OnboardingService
 import org.agentos.agent.home.onboarding.ServiceSetup
 
@@ -58,7 +56,7 @@ import org.agentos.agent.home.onboarding.ServiceSetup
  */
 class ServiceSetupActivity : AppCompatActivity() {
   override fun onCreate(state: Bundle?) {
-    enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
+    drawBehindSystemBars(dark = true)
     super.onCreate(state)
     val service = OnboardingService.parse(intent.getStringExtra(ServiceSetup.EXTRA_SERVICE))
       ?.takeIf { it != OnboardingService.CHATGPT }

@@ -83,6 +83,6 @@ test('only reads are asked again by themselves; anything that changes or starts 
     'composer/options/read', 'getWorkspaces', 'requests/list'])
     assert.equal(isGatewayRead(action), true, action);
   for (const action of ['answer', 'sendMessage', 'steer', 'composer/submit', 'composer/write', 'setMainThread', 'createThread', 'interrupt', 'cancelQueued',
-    'requests/submit', 'panels', 'cardView', 'dispatchMatter', 'pluginManager', 'generateUi', 'openWorkspace'])
+    'requests/submit', 'panels', 'pluginManager', 'generateUi', 'openWorkspace'])
     assert.equal(isGatewayRead(action), false, action);
 });

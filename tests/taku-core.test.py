@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CORE = 'vendor/taku/image/core/taku-core.mk'
 EMU = 'image/devices/emu64a/product.mk'
 EMU_X86_64 = 'image/emulator/lineage_taku_emu_x86_64.mk'
-ARM64_ONLY = ('taku-appkit-native-tools', 'TakuInputMethod', 'TakuAudioEngine', 'taku-magpie-runtime',
+ARM64_ONLY = ('taku-appkit-native-tools', 'TakuInputMethod', 'TakuNshGenUi', 'TakuAudioEngine', 'taku-magpie-runtime',
               'taku-codex-runtime', 'taku-code-mode-host', 'taku-acp-runtimes')
 CODEX_ARCHIVES = ('taku-codex-runtime-archive', 'taku-code-mode-runtime-archive')
 FIELDS = (
@@ -100,7 +100,7 @@ class TakuCoreTest(unittest.TestCase):
         required_packages = {
             'TakuSetupWizard',
             'TakuSurfaces', 'TakuArrival', 'TakuNotebook', 'TakuSurf',
-            'TakuWebPreview', 'taku-web', 'TakuMemory', 'TakuInputMethod', 'TakuAssistant', 'TakuAgent', 'TakuClock',
+            'TakuWebPreview', 'TakuNshGenUi', 'taku-web', 'TakuMemory', 'TakuInputMethod', 'TakuAssistant', 'TakuAgent', 'TakuClock',
             'TakuWeather', 'TakuMusic', 'TakuAudioEngine', 'taku-netguard', 'taku-data-owner', 'taku-codex-runtime',
             'taku-code-mode-host', 'taku-magpie-gate', 'taku-magpie-runtime',
         }

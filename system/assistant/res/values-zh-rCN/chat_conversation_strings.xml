@@ -11,7 +11,7 @@
     <string name="chat_tool_screenshot">查看屏幕</string>
     <string name="chat_tool_swipe">滑动屏幕</string>
     <string name="chat_tool_touch">触摸屏幕</string>
-    <string name="chat_tool_apps">查找应用</string>
+    <string name="chat_tool_apps">管理应用</string>
     <string name="chat_tool_request_apps">申请后台专屏</string>
     <string name="chat_tool_release_apps">释放后台专屏</string>
     <string name="chat_tool_screen_status">查看专屏状态</string>
@@ -36,4 +36,8 @@
     <string name="chat_tool_image_result">工具返回了图片</string>
     <string name="chat_tool_exit_code">退出码：%1$d</string>
     <string name="chat_tool_output_tail">…（仅显示末尾输出）</string>
+    <string name="chat_tool_calculator">计算器</string>
+    <string name="chat_tool_updater">系统更新状态</string>
+    <string name="chat_tool_backup">系统备份</string>
+    <string name="chat_tool_device_settings">设备设置</string>
 </resources>

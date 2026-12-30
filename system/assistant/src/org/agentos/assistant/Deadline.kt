@@ -15,6 +15,9 @@ internal class Deadline @JvmOverloads constructor(timeoutMs: Int, private val cl
         return if (left <= 0) 0 else ((left + 999_999) / 1_000_000).toInt()
     }
 
+    /** One step's share of this deadline: its own [timeoutMs], and never more than is left. */
+    fun atMost(timeoutMs: Int) = Deadline(minOf(timeoutMs, remainingMs()), clock)
+
     /** [remainingMs], which is never 0: a deadline that has passed is the failure. */
     @Throws(SocketTimeoutException::class)
     fun requireTime(): Int = remainingMs().also { if (it == 0) throw timedOut() }

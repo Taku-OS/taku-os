@@ -1,12 +1,10 @@
 package org.agentos.agent.home.assistant
 
 import android.content.Intent
-import android.graphics.Color
 import android.os.Bundle
-import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
+import org.agentos.agent.home.design.drawBehindSystemBars
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
@@ -46,7 +44,7 @@ class AssistantOverlayActivity : AppCompatActivity() {
   private var hosting = false
 
   override fun onCreate(state: Bundle?) {
-    enableEdgeToEdge(SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT), SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT))
+    drawBehindSystemBars(resources.configuration.isNightModeActive)
     super.onCreate(state)
     window.isNavigationBarContrastEnforced = false
     // No blur behind (BUG-0051): Android turns cross-window blur off and on by itself (tunnelled

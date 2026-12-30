@@ -3,6 +3,11 @@ package org.agentos.lab;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.URI;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
@@ -20,6 +25,52 @@ final class CardMediaPolicy {
     /** Smallest picture worth a crop; anything smaller is an icon or a glyph. */
     static final int MIN_BOX = 24;
     static final Pattern HANDLE = Pattern.compile("taku-media://(crop|cache)/([a-f0-9]{64})");
+
+    /** Pictures a card can show; everything is re-encoded, so nothing of the file itself reaches one. */
+    static final Set<String> IMAGE_TYPES = Set.of("image/png", "image/jpeg", "image/webp");
+    static final int MAX_SIDE = 4096;
+    static final long MAX_PIXELS = 16_000_000;
+
+    /** A public file as it was answered: its type without parameters, and its bytes. */
+    record Fetched(String type, byte[] bytes) {}
+
+    /** The broker's checked way out ({@code TakuServices.downloadPublic}), through the phone's proxy. */
+    interface Download {
+        Fetched get(String url, Set<String> types, int maxBytes, long deadlineNanos, BooleanSupplier cancelled) throws Exception;
+    }
+
+    static String mediaType(String header) {
+        String type = header == null ? "" : header.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
+        return type.equals("image/jpg") ? "image/jpeg" : type;
+    }
+
+    /** The type of a still PNG, JPEG or WebP by its own bytes; anything else, or one that moves, is refused. */
+    static String stillImage(byte[] file) throws IOException {
+        ByteBuffer data = ByteBuffer.wrap(file);
+        if (file.length > 3 && (data.getInt(0) >>> 8) == 0xffd8ff) return "image/jpeg";
+        if (file.length > 16 && data.getLong(0) == 0x89504e470d0a1a0aL) {
+            // Chunks up to the picture's data: length, name, content, checksum. An animation announces itself there.
+            for (long at = 8; at + 12 <= file.length; at += 12 + (data.getInt((int) at) & 0xffffffffL)) {
+                String chunk = ascii(file, (int) at + 4);
+                if (chunk.equals("acTL")) throw new IOException("IMAGE_SOURCE_TYPE");
+                if (chunk.equals("IDAT")) return "image/png";
+            }
+        }
+        if (file.length > 20 && ascii(file, 0).equals("RIFF") && ascii(file, 8).equals("WEBP")) {
+            boolean animated = ascii(file, 12).equals("VP8X") && (file[20] & 2) != 0;
+            if (!animated) return "image/webp";
+        }
+        throw new IOException("IMAGE_SOURCE_TYPE");
+    }
+
+    private static String ascii(byte[] file, int at) {
+        return new String(file, at, 4, StandardCharsets.ISO_8859_1);
+    }
+
+    static void requireDecodable(int width, int height) throws IOException {
+        if (width < 1 || height < 1 || width > MAX_SIDE || height > MAX_SIDE || (long) width * height > MAX_PIXELS)
+            throw new IOException("INVALID_IMAGE_SIZE");
+    }
 
     static String handle(String kind, String hash) {
         if (!HANDLE.matcher("taku-media://" + kind + "/" + hash).matches()) throw new IllegalArgumentException("INVALID_MEDIA_HANDLE");
@@ -68,24 +119,17 @@ final class CardMediaPolicy {
     }
 
     /**
-     * A public HTTPS URL on a host that resolves only to public addresses. Card images are fetched
-     * by the system, so a page may not point it at the phone itself or the local network.
+     * An HTTPS URL that may name a public host. Card images are fetched by the system, so a page may not
+     * point it at the phone itself or the local network; the download checks each resolved address as well.
      */
     static URI publicHttps(String raw) throws IOException {
         URI uri;
         try { uri = new URI(raw); } catch (Exception invalid) { throw new IOException("INVALID_IMAGE_URL"); }
         if (raw.length() > 2048 || !"https".equals(uri.getScheme()) || uri.getHost() == null || uri.getHost().isEmpty() || uri.getRawUserInfo() != null
                 || uri.getPort() != -1 && uri.getPort() != 443) throw new IOException("INVALID_IMAGE_URL");
-        String host = uri.getHost().toLowerCase(java.util.Locale.ROOT);
+        String host = uri.getHost().toLowerCase(Locale.ROOT);
         if (host.equals("localhost") || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) throw new IOException("PRIVATE_IMAGE_HOST");
         return uri;
-    }
-
-    /** Resolve [host] and refuse loopback, private, link-local and wildcard addresses. */
-    static void requirePublicHost(String host) throws IOException {
-        InetAddress[] addresses;
-        try { addresses = InetAddress.getAllByName(host); } catch (Exception unknown) { throw new IOException("IMAGE_HOST_UNAVAILABLE"); }
-        for (InetAddress address : addresses) if (!publicAddress(address)) throw new IOException("PRIVATE_IMAGE_HOST");
     }
 
     static boolean publicAddress(InetAddress address) {
@@ -121,8 +165,8 @@ final class CardMediaPolicy {
             String key = null, content = null;
             Matcher attribute = ATTRIBUTE.matcher(meta.group());
             while (attribute.find()) {
-                String name = attribute.group(1).toLowerCase(java.util.Locale.ROOT), value = attribute.group(3) != null ? attribute.group(3) : attribute.group(4);
-                if (name.equals("property") || name.equals("name")) key = value.toLowerCase(java.util.Locale.ROOT);
+                String name = attribute.group(1).toLowerCase(Locale.ROOT), value = attribute.group(3) != null ? attribute.group(3) : attribute.group(4);
+                if (name.equals("property") || name.equals("name")) key = value.toLowerCase(Locale.ROOT);
                 else if (name.equals("content")) content = value;
             }
             if (key == null || content == null || content.isBlank()) continue;

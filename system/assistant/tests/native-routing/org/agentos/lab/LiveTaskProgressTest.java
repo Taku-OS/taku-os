@@ -29,6 +29,14 @@ public final class LiveTaskProgressTest {
     private static JSONObject running(JSONObject item) { return item.put("status", "inProgress"); }
 
     public static void main(String[] args) throws Exception {
+        for(String[] spec:new String[][]{{"camera","record_video","Recording a video"},{"calls","place_call","Placing a phone call"},{"sms","send_mms","Sending an MMS"},{"recorder","play","Playing a voice memo"}}) {
+            for(boolean encoded:new boolean[]{true,false}) {
+                JSONObject details=new JSONObject().put("action",spec[1]).put("number","+12025550123").put("body","private caption");
+                String label=progress(view(running(new JSONObject().put("type","dynamicToolCall").put("tool","taku_phone."+spec[0])
+                        .put("arguments",encoded?details.toString():details))));
+                check(label.equals(spec[2]),"Native action progress labels exclude arguments: "+spec[1]);
+            }
+        }
         // Commands: the executable's name only, never its arguments.
         String curl = progress(view(running(new JSONObject().put("type", "commandExecution")
                 .put("command", "/usr/bin/curl -u alice:hunter2 https://api.example.com/v1?token=abc"))));

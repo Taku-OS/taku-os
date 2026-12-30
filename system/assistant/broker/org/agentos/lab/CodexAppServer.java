@@ -445,7 +445,7 @@ public final class CodexAppServer implements AutoCloseable {
                     .put("includeScreenshot", false).put("replyMode", primary ? "primary" : "disabled"));
         }
         if (call.params != null && (call.method.equals("turn/start") || call.method.equals("thread/realtime/start")) && MemoryGen.owns(call.params.optString("threadId")))
-            AgentViews.prepareReply(call.params.getString("threadId"), null, false);
+            AgentViews.prepareReply(call.params.getString("threadId"), false);
         NativeBridge.admissions.requireCurrent(call.admission);
         prepareExecution(call.method, call.params);
         if (call.workspaceGuard != null) call.workspaceGuard.check();
@@ -1126,7 +1126,7 @@ public final class CodexAppServer implements AutoCloseable {
             } else throw new IOException("Unsupported conversation operation");
             if (result.has("thread")) {
                 String id = result.getJSONObject("thread").getString("id");
-                if (method.equals("thread/read") || method.equals("thread/name/set")) AgentViews.prepareReply(id, HarnessCatalog.replyContract(), true);
+                if (method.equals("thread/read") || method.equals("thread/name/set")) AgentViews.prepareReply(id, true);
                 result.put("thread", AgentViews.snapshot(id));
             }
             answer.put("ok", true).put("result", result);
@@ -1236,8 +1236,8 @@ public final class CodexAppServer implements AutoCloseable {
                     request.optString("foreground"), request.optString("prompt"))) {
                 request.put("includeScreenshot", false).remove("screenshot");
             }
-            HarnessContext.prepare(server, activeThread,
-                    new JSONObject(request.toString()).put("replyMode", chat ? "primary" : "disabled"));
+            String replyMode = !chat ? "disabled" : request.optBoolean("feedAgent") ? "feedAgent" : "primary";
+            HarnessContext.prepare(server, activeThread, new JSONObject(request.toString()).put("replyMode", replyMode));
             JSONArray content = ComposerInput.text(request.getString("prompt"));
             if (request.has("panelUpdate")) ComposerInput.appendPanelContext(content, request.optString("panelContext"));
             ComposerInput.appendQuote(content, request.optJSONObject("quote"));
@@ -1369,6 +1369,7 @@ public final class CodexAppServer implements AutoCloseable {
             TaskBroker.finish(directory, status);
         } finally {
             PhoneGestures.endTurn(activeThread,activeTurn);
+            HarnessContext.turnEnded(activeThread, activeTurn);
             currentRequest = null;
             server.routeCheckDue = System.nanoTime();
             activeThread = "";

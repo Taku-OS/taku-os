@@ -6,6 +6,7 @@ source scripts/android-env.sh
 source scripts/kotlin-env.sh
 T=system/memory/tests/home-conflicts
 H=system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/feed
+N=system/agent-app/modules/taku-shared/android/src/main/java/org/agentos/agent/shared/nsh
 A=system/assistant/src/org/agentos/assistant
 O=system/memory/out/tests/home-conflicts
 serial=${1:?specify an isolated emulator serial}
@@ -16,7 +17,8 @@ mkdir -p "$O/dex" "$O/java"
 "$JDK/bin/jar" --create --file "$O/main.jar" -C "$O/java" .
 COR="$KOTLIN_LIB/kotlinx-coroutines-core-jvm.jar"
 "$KOTLINC" -jvm-target 17 -classpath "$ANDROID_JAR:$COR:$O/main.jar" \
-  "$H"/{FeedCard,FeedEventStreams,FeedEvents,FeedPresentation,FeedRepository,FeedSource,FeedStore,MemoryFeed,FeedActions,HomeFeedProvider}.kt \
+  "$H"/{FeedCard,FeedComposer,FeedDesign,FeedEventStreams,FeedEvents,FeedPresentation,FeedRepository,FeedSource,FeedStore,MemoryFeed,MemoryInvitation,FeedActions,HomeFeedProvider}.kt \
+  "$N"/{NshProject,NshProjectReports,NshReceipts}.kt \
   "$A"/{ComposerState,ComposerPreferences,ComposerPlugins,ComposerQuote,LegacyMenuFrame,PanelProtocol,AgentGatewayProtocol,GatewayAdmission,ConnectorsRequest}.kt \
   "$H"/../{TakuCallerAccess,MainThread,assistant/HomeComposer}.kt "$T"/*.kt -d "$O/feed.jar"
 "$TOOLS/d8" --min-api 36 --lib "$ANDROID_JAR" --output "$O/dex" "$O/feed.jar" "$O/main.jar" "$KOTLIN_LIB/kotlin-stdlib.jar" "$COR"

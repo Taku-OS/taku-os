@@ -81,17 +81,17 @@ The table records retirement work; evidence is in section 12. The disposition co
 
 ### 4.2 Launcher reuses actual GenUI rendering
 
-The launcher RN root `TakuPanel` accepts only `panelId` and is registered in `system/agent-app/index.ts`. Compose `PanelPage` owns page structure, title, navigation, and lifecycle. The RN root resolves Matter through the shared catalog, reusing chat's GenUI rendering and native Matter subscriptions.
+Compose `PanelPage` owns the page: structure, title, content, navigation, and lifecycle. From `panelId` it resolves the panel's NSH project or its Matter, and mounts the project in the native host view that chat and Feed use (`NshGenUiHostView` in `modules/taku-shared`).
 
-`TakuFeedCard` still handles only FeedCard; Matter records are never disguised as FeedCards. Dedicated `PanelCards` and `isPanelCard` branches are removed; real panels no longer use the sample-card bridge.
+Matter records are never disguised as FeedCards. Dedicated `PanelCards` and `isPanelCard` branches are removed; real panels no longer use the sample-card bridge.
 
-The launcher mounts only the visible panel and one bounded preload page on either side (`HomeController.mountedPanelIds`). Unopened Pins retain sources without keeping an RN Surface or frequent subscription alive for every pinned panel.
+The launcher mounts only the visible panel and one bounded preload page on either side (`HomeController.mountedPanelIds`). Unopened Pins retain sources without keeping a render session or frequent subscription alive for every pinned panel.
 
 ### 4.3 Shared subscriptions without stopping another surface
 
-The old bridge had one `matterReader`: a new subscription stopped the old one, and backgrounding either Activity also stopped it. Directly mounting chat cards on the launcher would therefore break updates elsewhere. The new path coordinates subscriptions by visible surface inside the shared ReactHost.
+The old bridge had one `matterReader`: a new subscription stopped the old one, and backgrounding either Activity also stopped it. Directly mounting chat cards on the launcher would therefore break updates elsewhere. Subscriptions are therefore independent leases, one owner per visible surface.
 
-Chat and launcher independently register visible sources with `src/panels/matterDemand.ts`; leaving one entry releases only its lease. Native readers are independent per lease (`TakuAgentModule.matterReaders` is keyed by subscriptionId, and `MatterStreams` Lease is UID-bound), replacing the former global replacement behavior.
+Chat registers its visible sources with `src/panels/matterDemand.ts`. The selected launcher page holds its own lease (`followMatter` in `PanelReader.kt`) while Home is started. Leaving one entry releases only its lease. Native readers are independent per lease (`TakuAgentModule.matterReaders` is keyed by subscriptionId, and `MatterStreams` Lease is UID-bound), replacing the former global replacement behavior.
 
 Subscriptions group at most 32 Matters per batch, respecting the native limit of two simultaneous leases. Clients renew every 90 seconds; native leases expire after 120 seconds. Only visible and bounded preload content is subscribed; catalog size is not limited. Excess preloads are dropped; excess visible items show their real state (client error `SUBSCRIPTION_LIMITED`) without silently stopping another surface. Renewal, reconnection, and foreground restoration reread full snapshots rather than assuming cursor replay.
 
@@ -103,9 +103,9 @@ Subscriptions group at most 32 Matters per batch, respecting the native limit of
 | Assistant `MatterStore.kt` (version 2), `MatterRetention.kt`, `CardViewStateStore.kt`, `PanelNativeServices.kt` | Database upgrade, Pin retention/collection, separation of card state and trusted snapshots, notification/navigation services |
 | `AgentGatewayProvider.kt`, `AgentGatewayProtocol.kt`, `AgentOpenAccessProvider.java` | GUI `panels`/`cardView` actions and ordinary-UID `panels/*`, `card-view/*`, `matter/read`, `matter/dispatch`, sharing validation and results |
 | `MatterRuntime.kt` and `PanelRegistry.publish` | Trusted target context, exact completion-source association, old-action invalidation, `sourceVersion` protection, publication transaction |
-| Agent App `src/panels/PanelRoot.tsx`, `client.ts`, `host.ts`, `usePanelCatalog.ts`, `matterDemand.ts`, `cardViewSync.ts` | Resolve native sources by Panel ID, reuse GenUI/shared inputs without copying business state; JS catalog, navigation, subscription coordination |
+| Agent App `src/panels/client.ts`, `host.ts`, `usePanelCatalog.ts`, `matterDemand.ts` | Resolve native sources by Panel ID, reuse GenUI/shared inputs without copying business state; JS catalog, subscription coordination |
 | `src/chat/TakuHomePage.tsx`, `src/panels/PanelCatalogView.tsx`, `src/components/GenUiCard.tsx`, `src/hooks/useGenUi.ts` | Real list, Pin state, Open/Unpin, rename/reorder, replacement of old save path |
-| `index.ts` and Home `panels/PanelDirectory.kt`, `PanelDirectoryPages.kt`, `PanelNavigation.kt`, `PanelNavigationProvider.kt`, `PanelPageUi.kt`, `ui/HomeController.kt`, `ui/HomeScreen.kt`, `HomeActivity.kt`, `apps/HomePanelAnchor.kt` | New RN root registration, dynamic pages in catalog order, reanchoring/exact navigation by `panelId`, `panels/navigation` projection |
+| Home `panels/PanelDirectory.kt`, `PanelDirectoryPages.kt`, `PanelNavigation.kt`, `PanelNavigationProvider.kt`, `PanelPageUi.kt`, `PanelReader.kt`, `PanelContent.kt`, `ui/HomeController.kt`, `ui/HomeScreen.kt`, `HomeActivity.kt`, `apps/HomePanelAnchor.kt` | Native Panel pages in catalog order, reanchoring/exact navigation by `panelId`, `panels/navigation` projection |
 | `TakuAgentModule.kt`, `PanelLaunch.kt`, `PanelLaunchIntents.kt`, `LaunchRoute.kt` | Independent leases per visible entry, Continue route, one-time `launchId` consumption, actual sending through `panels/continue` |
 | Assistant skills, harness, build/image validation | New contract discovery (bundled `taku-open-access`), existing-install upgrade, old-asset retirement, real APK binding |
 
@@ -198,7 +198,7 @@ The list supports open, rename, move up/down, and Unpin. Pagination covers all p
 
 The launcher places panels after app pages in catalog order, using `panelId` as a stable Pager key. Adding/removing pages must not reinterpret the selected ID as another panel. Removing the current page selects the nearest surviving neighbor, or the main desktop when none remains.
 
-On cold start, each RN root runs one read queue: contract check, `panels/get`, and `readMatter` execute serially; only the latest queued request is retained and obsolete-generation results are discarded. Three mounted roots each have at most one active read; catalog/foreground notifications do not accumulate parallel requests. Subscribe to invalidations before the initial read and retain the first catalog replay, which may contain commits made during startup. The queue coalesces duplicate notifications; repeated observer startup does not launch another read. Failed `readMatter` requests show an error and **Retry**, not a blank page.
+On cold start, each mounted page runs one read at a time: contract check, `panels/get`, `genui/views/get`, and `readMatter` execute serially; only the latest change is retained for the next read. Three mounted pages each have at most one active read; catalog/foreground notifications do not accumulate parallel requests. Subscribe to invalidations before the initial read and retain the first catalog replay, which may contain commits made during startup. The queue coalesces duplicate notifications; repeated observer startup does not launch another read. Failed `readMatter` requests show an error and **Retry**, not a blank page.
 
 Open launches only the new `HomeActivity` and selects the requested ID. A missing panel returns `PANEL_NOT_FOUND`, without old-Activity or sample-page fallback. Assistant/Agent App contract mismatch displays an update prompt (client `PANEL_CONTRACT_MISMATCH`) rather than invoking old code. Launcher card load failures likewise show an error and Retry, not an empty panel.
 
@@ -421,7 +421,7 @@ Main code and Interface entries:
 
 - [Authoritative catalog](../system/assistant/src/org/agentos/assistant/PanelRegistry.kt), [MatterRuntime](../system/assistant/src/org/agentos/assistant/MatterRuntime.kt), [shared card state](../system/assistant/src/org/agentos/assistant/CardViewStateStore.kt), and [persistence](../system/assistant/src/org/agentos/assistant/MatterStore.kt).
 - [Public provider](../system/assistant/src/org/agentos/assistant/AgentOpenAccessProvider.java), [GUI gateway](../system/assistant/src/org/agentos/assistant/AgentGatewayProvider.kt), [preinstalled commands](../system/assistant/assets/skills/taku-open-access/SKILL.md).
-- [Launcher root](../system/agent-app/src/panels/PanelRoot.tsx), [shared GenUI](../system/agent-app/src/components/GenUiCard.tsx), [lease coordination](../system/agent-app/src/panels/matterDemand.ts), [launcher catalog](../system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/panels/PanelDirectory.kt), and [native launcher contract](../system/agent-app/modules/taku-home/CONTRACT.md).
+- [Launcher page](../system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/panels/PanelPageUi.kt), [shared GenUI](../system/agent-app/src/components/GenUiCard.tsx), [lease coordination](../system/agent-app/src/panels/matterDemand.ts), [launcher catalog](../system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/panels/PanelDirectory.kt), and [native launcher contract](../system/agent-app/modules/taku-home/CONTRACT.md).
 - [Device acceptance CLI](../scripts/test-panels-device.py), [ordinary-UID probe](../system/assistant/tests/panels-device/org/agentos/panelsprobe/PanelsProbe.java), [APK input validation](../image/agent_ui.py), and [asset lock](../image/runtime-assets.lock.json).
 
 Verification boundaries:

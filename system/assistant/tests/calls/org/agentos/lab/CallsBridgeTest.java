@@ -27,7 +27,7 @@ public final class CallsBridgeTest {
         JSONObject definition = CallsBridge.definition();
         JSONObject schema = definition.getJSONObject("inputSchema"), properties = schema.getJSONObject("properties");
         check(definition.getString("name").equals("calls") && !schema.getBoolean("additionalProperties"), "Definition");
-        check(properties.getJSONObject("action").getJSONArray("enum").length() == 5 && schema.getJSONArray("required").getString(0).equals("action"), "Actions and required field");
+        check(properties.getJSONObject("action").getJSONArray("enum").length() == 6 && schema.getJSONArray("required").getString(0).equals("action"), "Actions and required field");
         check(properties.getJSONObject("limit").getInt("maximum") == 50 && properties.getJSONObject("callIds").getInt("maxItems") == 50, "Bounded schema");
         JSONObject input = new JSONObject().put("action", "list_missed").put("preset", "today");
         MemoryBridge.result = new JSONObject().put("ok", true).put("result", new JSONObject().put("items", new JSONArray()));
@@ -49,6 +49,20 @@ public final class CallsBridgeTest {
         String direct = CallsBridge.approvalDetails(new JSONObject().put("action", "dial_prepare").put("number", "+12025550123")).toString();
         check(direct.contains("0123") && !direct.contains("12025550123"), "Direct number approval is masked");
         check(CallsBridge.approvalDetails(new JSONObject().put("action", "mark_read").put("callIds", new JSONArray().put(42))).toString().contains("42"), "Read update detail");
+        JSONObject place = new JSONObject().put("action","place_call").put("callId",42);
+        check(CallsBridge.requiresApproval(place) && CallsBridge.requiresVoucher(place),"Direct call always approved with voucher");
+        MemoryBridge.result = new JSONObject().put("ok",true).put("result",new JSONObject().put("number","+12025550123")
+                .put("contactName","Alice").put("numberSuffix","0123").put("numberMasked","****0123"));
+        var frozen = CallsBridge.prepareApproval(place);
+        check(MemoryBridge.command[7].equals("resolve_call") && !frozen.arguments().has("callId")
+                && frozen.arguments().getString("number").equals("+12025550123"),"Frozen canonical number replaces mutable ID");
+        check(CallsBridge.approvalReason(frozen.arguments()).contains("real phone call") && !frozen.details().toString().contains("real phone call") && frozen.details().toString().contains("Alice"),"Direct call notice and identity");
+        fails("CALLS_CONFIRMATION_REQUIRED",()->CallsBridge.control(frozen.arguments()));
+        JSONObject proof=new JSONObject().put("voucher","ui-voucher");
+        CallsBridge.control(frozen.arguments(),proof);
+        check(MemoryBridge.command[7].equals("place_call") && new JSONObject(MemoryBridge.command[9]).getJSONObject("confirmation").getString("voucher").equals("ui-voucher"),"Separate UI voucher forwarded");
+        fails("CALLS_CONFIRMATION_REQUIRED",()->CallsBridge.control(place,proof));
+        fails("INVALID_DIAL_TARGET",()->CallsBridge.prepareApproval(new JSONObject(place.toString()).put("number","1234")));
         MemoryBridge.result = new JSONObject().put("ok", false).put("code", "CALLS_PERMISSION_DENIED");
         fails("CALLS_PERMISSION_DENIED", () -> CallsBridge.control(input));
         MemoryBridge.result = null;
