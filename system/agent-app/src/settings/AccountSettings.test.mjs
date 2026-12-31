@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {accountTextFor} from '../i18n/accounts.ts';
+import {settingsTextFor} from '../i18n/settings.ts';
 import {replaceModules} from '../testing/replaceModules.mjs';
 
 // ChatGptAccount runs with hooks kept by call order and plain elements for everything it renders.
-const runtime = {hooks: [], index: 0, effects: [], dirty: false, call: null, t: null, opened: async () => {}};
+const runtime = {hooks: [], index: 0, effects: [], dirty: false, call: null, t: null, settingsText: key => key, opened: async () => {}};
 globalThis[Symbol.for('taku.settings.account-test')] = runtime;
 const access = "const runtime = globalThis[Symbol.for('taku.settings.account-test')];";
 const moduleUrl = source => `data:text/javascript,${encodeURIComponent(`${access}\n${source}`)}`;
@@ -50,7 +51,7 @@ await replaceModules(import.meta.url, [
     ${names(['DialogField', 'HIDDEN_KEY', 'InlineDialog', 'Note', 'SavedKeyDialog', 'SecretDialog'])}
     export const confirm = (_overlay, _t, options) => { runtime.dialog = {type: 'confirm', props: options}; };
     export const failureText = () => 'updateFailed';
-    const settings = {accountText: (...words) => runtime.t(...words), t: key => key, call: (...request) => runtime.call(...request),
+    const settings = {accountText: (...words) => runtime.t(...words), t: (...words) => runtime.settingsText(...words), call: (...request) => runtime.call(...request),
       toast: () => {}, device: {audio: request => runtime.audio(request), audioKey: (...request) => runtime.audioKey(...request)}};
     const overlay = {present: dialog => { runtime.dialog = dialog; }, dismiss: () => { runtime.dialog = null; }};
     export const useSettings = () => settings, useOverlay = () => overlay;
@@ -139,7 +140,7 @@ test('a problem met in one state is not kept beside the next one', async t => {
 });
 
 /** Account › Voice over Taku Audio's settings, which answer every request with [live] merged over a phone without keys. */
-async function openKeys(t, preferred, live = {}) {
+async function openKeys(t, preferred, {fal, ...live} = {}) {
   const none = {configured: false, masked: null, error: null};
   const phone = {requests: [], refusal: null, live: {gemini: none, moss: none, qwen: {...none, workspace: null},
     local: {configured: false, endpoint: null, model: null, key: none}, ...live}};
@@ -147,7 +148,7 @@ async function openKeys(t, preferred, live = {}) {
     phone.requests.push(request);
     const code = typeof phone.refusal === 'function' ? phone.refusal(request) : phone.refusal;
     if (code) throw Object.assign(new Error('refused'), {code});
-    return {fal: none, live: phone.live};
+    return {fal: fal ?? none, live: phone.live};
   };
   Object.assign(runtime, {hooks: [], dirty: false, dialog: null, audio: answer,
     audioKey: (fieldId, action, fields) => answer({fieldId, action, ...fields})});
@@ -240,3 +241,25 @@ test('a model server key is saved for the address the user saw', async t => {
   await again.tree.props.onSubmit(null, 'field-2');
   assert.deepEqual(phone.requests.at(-1), {fieldId: 'field-2', action: 'saveLocalKey', expectedEndpoint: 'https://studio.lan/v2'});
 });
+
+for (const [language, titles] of [
+  ['en', [['fal', 'fal key', 'Delete fal key?'], ['Gemini API', 'Gemini API key', 'Delete Gemini API key?'], ['MOSS', 'MOSS key', 'Delete MOSS key?'],
+    ['Qwen', 'Qwen key', 'Delete Qwen key?'], ['Model server key', 'Model server key', 'Delete model server key?']]],
+  ['zh', [['fal', 'fal 密钥', '删除 fal 密钥？'], ['Gemini API', 'Gemini API 密钥', '删除 Gemini API 密钥？'], ['MOSS', 'MOSS 密钥', '删除 MOSS 密钥？'],
+    ['Qwen', 'Qwen 密钥', '删除 Qwen 密钥？'], ['模型服务器密钥', '模型服务器密钥', '删除模型服务器密钥？']]],
+]) {
+  test(`the dialogs of a voice key say "key" once (${language})`, async t => {
+    const plain = runtime.settingsText;
+    runtime.settingsText = settingsTextFor(language);
+    t.after(() => { runtime.settingsText = plain; });
+    const local = {configured: true, endpoint: 'https://studio.lan/v1', model: 'm'};
+    const none = {configured: false, masked: null, error: null}, saved = {configured: true, masked: '•••• 1234', error: null};
+    const empty = await openKeys(t, undefined, {local: {...local, key: none}});
+    for (const [row, add] of titles) assert.equal((await empty.dialog(row)).tree.props.title, add);
+    const full = await openKeys(t, undefined, {fal: saved, gemini: saved, moss: saved, qwen: {...saved, workspace: null}, local: {...local, key: saved}});
+    for (const [row, , remove] of titles) {
+      full.row(row).onPress();
+      assert.equal(runtime.dialog.props.title, remove);
+    }
+  });
+}

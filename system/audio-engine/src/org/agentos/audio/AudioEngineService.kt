@@ -129,7 +129,7 @@ class AudioEngineService : Service(), LiveVideoHost {
         }
         if(!next.optBoolean("enabled") || !next.optBoolean("audioEnabled"))runtime.revoke("POLICY_REVOKED")
         if(next.optJSONObject("fal")?.optBoolean("configured")!=true)runtime.revokeProfiles(AudioProfiles.fal,"PROVIDER_REMOVED")
-        runtime.revokeProfiles(AudioSettings.endedLive(current,next),"PROVIDER_REMOVED")
+        AudioSettings.endedLive(current,next).forEach{(profile,reason)->runtime.revokeProfiles(setOf(profile),reason)}
         for((binder,value) in clients.toMap()) {
             val uid=value.first.substringBefore(':').toInt()
             if(!allowedConfig(uid)) {

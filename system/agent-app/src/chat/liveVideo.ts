@@ -67,6 +67,8 @@ function liveErrorText(error: string, kind: LiveRemediation['kind'] | undefined)
     case 'PROVIDER_AUTH_FAILED': return kind && notAccepted[kind] || 'liveErrAuth';
     case 'PROVIDER_NOT_CONFIGURED':
     case 'PROVIDER_REMOVED': return kind && notConfigured[kind] || 'liveErrNotConfigured';
+    // Still set up, unlike PROVIDER_REMOVED: only the call that began before the change had to end.
+    case 'PROVIDER_CHANGED': return 'liveErrChanged';
     case 'UNSUPPORTED_PROFILE': return 'liveErrUnsupported';
     case 'PROVIDER_REJECTED': return 'liveErrRejected';
     case 'PROVIDER_RATE_LIMITED': return 'liveErrRateLimited';
@@ -122,7 +124,8 @@ export function liveFix({key, remediation}: LiveToastInfo): {label: ChatTextKey;
 
 /** The toast's text. A problem with the provider names it: the failed call's, not the one selected since. */
 export function liveToastMessage({key, remediation}: LiveToastInfo, provider: string | null | undefined, language: Language): string {
-  const named = provider && remediation && ['account', 'voice-key', 'local-endpoint', 'provider'].includes(remediation.kind);
+  const named = provider && (key === 'liveErrChanged'
+    || remediation && ['account', 'voice-key', 'local-endpoint', 'provider'].includes(remediation.kind));
   return (named ? `${liveProviderName(provider, language)} · ` : '') + chatText(language)(key);
 }
 

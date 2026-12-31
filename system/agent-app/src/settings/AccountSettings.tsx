@@ -331,7 +331,9 @@ export function AgyGeminiAccount({onChanged}: {onChanged?: () => void}) {
 type AudioKeysSnapshot = {fal: AudioKey; live: LiveSettings;
   dictation?: Record<string, {isDefault?: boolean; backends?: {profileId: string; available: boolean}[]}>};
 
-type VoiceKey = {id: 'fal' | 'gemini' | 'moss' | 'qwen' | 'local'; name: string; note: string; key: AudioKey; save: AudioKeyAction; remove: string; fields?: AudioKeyFields};
+type VoiceKey = {id: 'fal' | 'gemini' | 'moss' | 'qwen' | 'local'; name: string; note: string; key: AudioKey; save: AudioKeyAction; remove: string; fields?: AudioKeyFields;
+  /** Dialog titles for a [name] that already says "key"; the usual ones add the word to it. */
+  titles?: {add: string; remove: string}};
 const serverChanged = (problem: unknown) => (problem as {code?: string} | null)?.code === 'SERVER_CHANGED';
 const isInvalid = (problem: unknown) => (problem as {code?: string} | null)?.code === 'INVALID_ARGUMENT';
 
@@ -358,7 +360,7 @@ export function AudioKeys({preferred}: {preferred?: string}) {
       save: 'saveQwenKey', remove: 'removeQwenKey'},
   ] : [];
   // A saved (or unreadable) key can only be deleted; an empty one opens the field to add it.
-  const remove = (entry: VoiceKey) => overlay.present(<SavedKeyDialog title={t('deleteNamedKeyTitle', {name: entry.name})}
+  const remove = (entry: VoiceKey) => overlay.present(<SavedKeyDialog title={entry.titles?.remove ?? t('deleteNamedKeyTitle', {name: entry.name})}
     message={t('deleteKeyBody', {name: entry.name})} source={{provider: entry.id, masked: entry.key.masked}} confirmLabel={t('deleteKey')}
     onDelete={() => void device.audio<AudioKeysSnapshot>({action: entry.remove}).then(next => { setSnapshot(next); toast(t('keyDeleted')); },
       () => toast(t('updateFailed'), 'error'))} />);
@@ -402,7 +404,7 @@ export function AudioKeys({preferred}: {preferred?: string}) {
     value={local.model ?? t('addKey')} onPress={editServer} />});
   // A key belongs to an address, so there is none to add before the server is saved.
   if (local?.configured && local.endpoint) rows.push(keyRow({id: 'local', name: t('localServerKey'), note: t('localServerKeyNote'), key: local.key, save: 'saveLocalKey', remove: 'removeLocalKey',
-    fields: {expectedEndpoint: local.endpoint}}));
+    fields: {expectedEndpoint: local.endpoint}, titles: {add: t('localServerKey'), remove: t('localServerKeyDelete')}}));
   return <ListGroup title={t('voice')}>
     {!snapshot ? (unavailable ? <ListRow type="info" label={t('featureUnavailable')} /> : <SkeletonRow />) : null}
     {rows.sort((a, b) => Number(b.id === preferred) - Number(a.id === preferred)).map(({row}) => row)}
@@ -414,7 +416,7 @@ function VoiceKeyDialog({entry, onSubmit, onSaved}: {entry: VoiceKey; onSubmit: 
   const {t} = useSettings();
   const [workspace, setWorkspace] = useState('');
   const qwen = entry.id === 'qwen';
-  return <SecretDialog title={t('keyActions', {name: entry.name})} placeholder={t('keyFieldPlaceholder')} confirmLabel={t('save')}
+  return <SecretDialog title={entry.titles?.add ?? t('keyActions', {name: entry.name})} placeholder={t('keyFieldPlaceholder')} confirmLabel={t('save')}
     errorText={problem => serverChanged(problem) ? t('localServerChanged') : isInvalid(problem) ? t(qwen ? 'qwenKeyInvalid' : 'voiceKeyInvalid') : null}
     footer={qwen ? <DialogField><TextField label={t('qwenWorkspace')} value={workspace} onChangeText={setWorkspace} autoCapitalize="none" autoCorrect={false} /></DialogField> : null}
     onSubmit={(_field, fieldId) => onSubmit(fieldId, qwen && workspace.trim() ? {workspace: workspace.trim()} : entry.fields ?? {})} onSaved={onSaved} />;

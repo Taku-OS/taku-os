@@ -382,15 +382,23 @@ internal object AudioSettings {
     }
 
     /**
-     * The Live models whose calls cannot go on once [current] has become [next]: the key, login or address is
-     * gone, Skydive's sign-in is another one, or the user's own server or its key was changed, however alike it looks.
-     * A call never changes accounts, however good the new one is.
+     * The Live models whose calls cannot go on once [current] has become [next], each with the reason to end them:
+     * `PROVIDER_REMOVED` when the key, login or address is gone, `PROVIDER_CHANGED` when Skydive's sign-in is another
+     * one, or the user's own server or its key was changed, however alike it looks. A call never changes accounts,
+     * however good the new one is, but a new call can start at once.
      */
-    fun endedLive(current: JSONObject?, next: JSONObject): Set<String> =
-        AudioProfiles.liveProfiles.filterNot { liveConfigured(next, it) }.mapTo(HashSet()) { it.id }.apply {
-            if (current != null && skydiveAuthorization(current) != skydiveAuthorization(next)) add(AudioProfiles.LIVE_SKYDIVE)
-            if (current != null && localRevision(current) != localRevision(next)) add(AudioProfiles.LIVE_LOCAL)
-        }
+    fun endedLive(current: JSONObject?, next: JSONObject): Map<String, String> {
+        val changed = if (current == null) emptySet() else setOfNotNull(
+            AudioProfiles.LIVE_SKYDIVE.takeIf { skydiveAuthorization(current) != skydiveAuthorization(next) },
+            AudioProfiles.LIVE_LOCAL.takeIf { localRevision(current) != localRevision(next) })
+        return AudioProfiles.liveProfiles.mapNotNull { profile ->
+            when {
+                !liveConfigured(next, profile) -> profile.id to "PROVIDER_REMOVED"
+                profile.id in changed -> profile.id to "PROVIDER_CHANGED"
+                else -> null
+            }
+        }.toMap()
+    }
 
     private val WAKE_FIELDS = setOf("enabled", "allowWhenLocked")
     private val WAKE_MODES = setOf("pause", "resume", "stop")

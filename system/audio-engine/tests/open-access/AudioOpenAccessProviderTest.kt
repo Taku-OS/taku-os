@@ -153,17 +153,18 @@ fun main() {
     check(EngineConfig.requests.size == writesBefore)
     check(live.isNull("error") && !live.has("skydiveAuthorization") && AudioSettings.skydiveAuthorization(JSONObject().put("live", JSONObject().put("skydiveAuthorization", "a:1"))) == "a:1" &&
         AudioSettings.skydiveAuthorization(JSONObject().put("live", JSONObject().put("skydiveAuthorization", JSONObject.NULL))) == null) { "which sign-in it is stays between broker and engine" }
-    // Which calls end when the settings change.
+    // Which calls end when the settings change, and why: what is gone must be added again, what was changed only takes a new call.
     fun state(authorization: Any, signedIn: Boolean = true) = EngineConfig.control(JSONObject()).apply {
         getJSONObject("live").put("skydiveAuthorization", authorization).put("chatgptLiveSignedIn", signedIn) }
-    val unconfigured = setOf("fal-grok", "gemini-live", "moss-live", "local")
+    val unconfigured = listOf("fal-grok", "gemini-live", "moss-live", "local").associateWith { "PROVIDER_REMOVED" }
     check(AudioSettings.endedLive(state("a:1"), state("a:1")) == unconfigured && AudioSettings.endedLive(null, state("a:1")) == unconfigured)
-    check(AudioSettings.endedLive(state("a:1"), state("a:2")) == unconfigured + "skydive") { "another sign-in ends the call, though it is as good" }
-    check(AudioSettings.endedLive(state("a:1"), state(JSONObject.NULL, signedIn = false)) == unconfigured + "skydive")
+    check(AudioSettings.endedLive(state("a:1"), state("a:2")) == unconfigured + ("skydive" to "PROVIDER_CHANGED")) { "another sign-in ends the call, though it is as good" }
+    check(AudioSettings.endedLive(state("a:1"), state(JSONObject.NULL, signedIn = false)) == unconfigured + ("skydive" to "PROVIDER_REMOVED"))
     // The masked key and the address look the same; only the Broker's number tells that they were changed.
     fun server(revision: Long) = state("a:1").apply { getJSONObject("live").put("localRevision", revision).getJSONObject("local").put("configured", true) }
     check("local" !in AudioSettings.endedLive(server(3), server(3)) && "local" !in AudioSettings.endedLive(null, server(3)))
-    check("local" in AudioSettings.endedLive(server(3), server(4))) { "another key or address ends the call, however alike it looks" }
+    check(AudioSettings.endedLive(server(3), server(4))["local"] == "PROVIDER_CHANGED") { "another key or address, or no key any more, ends the call, however alike it looks" }
+    check(AudioSettings.endedLive(server(3), state("a:1").apply { getJSONObject("live").put("localRevision", 4L) })["local"] == "PROVIDER_REMOVED") { "a deleted server is gone, not changed" }
     EngineConfig.provider = "future-live"
     call(2000, action("read")).getJSONObject("result").getJSONObject("live").let { check(it.getString("profileId") == "future-live" && it.getString("error") == "UNSUPPORTED_PROFILE") { "$it" } }
     check(AudioSettings.failure("UNSUPPORTED_PROFILE").code == "UNSUPPORTED_PROFILE")

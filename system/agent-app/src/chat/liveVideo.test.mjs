@@ -80,6 +80,7 @@ test('each failure of a call opens the page that the call names, in a link Setti
       ['PROVIDER_REMOVED', fix('voice-key', key), 'liveErrNotConfigured', 'liveAddKey', voice(key)],
       ['PROVIDER_AUTH_FAILED', fix('voice-key', key), 'liveErrAuth', 'liveManageKey', voice(key)]]),
     ['PROVIDER_NOT_CONFIGURED', fix('local-endpoint', 'local'), 'liveErrNoServer', 'liveSetServer', voice('local')],
+    ['PROVIDER_REMOVED', fix('local-endpoint', 'local'), 'liveErrNoServer', 'liveSetServer', voice('local')],
     ['PROVIDER_AUTH_FAILED', fix('local-endpoint', 'local'), 'liveErrServerAuth', 'liveSetServer', voice('local')],
     ['PROVIDER_NOT_CONFIGURED', fix('provider'), 'liveErrUnsupported', 'liveOpenAudioSettings', {name: 'voice', params: {picker: 'live'}}],
     ['UNSUPPORTED_PROFILE', fix('provider'), 'liveErrUnsupported', 'liveOpenAudioSettings', {name: 'voice', params: {picker: 'live'}}],
@@ -94,7 +95,7 @@ test('each failure of a call opens the page that the call names, in a link Setti
     const query = new URLSearchParams(button.page.split('?')[1]);
     assert.deepEqual(settingsStack(query.get('section') ?? undefined, query.get('from') ?? undefined).at(-1), page);
   }
-  for (const code of ['PROVIDER_RATE_LIMITED', 'CONNECT_TIMEOUT'])
+  for (const code of ['PROVIDER_RATE_LIMITED', 'CONNECT_TIMEOUT', 'PROVIDER_CHANGED'])
     assert.deepEqual(liveFix(liveToastForError(code, fix('retry', 'call'))), {label: 'retry', page: null, retry: 'call'});
 });
 
@@ -103,6 +104,10 @@ test('a problem with the provider names the one that failed', () => {
   assert.equal(liveToastMessage(info, 'skydive', 'en'), 'Skydive · Sign in to ChatGPT first.');
   assert.equal(liveToastMessage(info, null, 'zh'), '请先登录 ChatGPT。');
   assert.equal(liveToastMessage(liveToastForError('NETWORK_FAILED', fix('retry', 'call')), 'skydive', 'en').includes('Skydive'), false);
+  // Deleting the optional key of a model server ends the call, but there is no server to add.
+  const changed = liveToastForError('PROVIDER_CHANGED', fix('retry', 'call'));
+  assert.equal(liveToastMessage(changed, 'local', 'en'), 'Local model · Settings changed. Start the call again.');
+  assert.equal(liveToastMessage(changed, 'local', 'zh'), '本地模型 · 设置已更改，请重新开始通话。');
   assert.equal(liveProviderName('future-live', 'en'), 'future-live');
 });
 

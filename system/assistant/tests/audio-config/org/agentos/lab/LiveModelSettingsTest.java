@@ -98,6 +98,10 @@ public final class LiveModelSettingsTest {
   static JSONObject credential(String endpoint, long revision) throws Exception {
     return AudioConfigBridge.localCredential(new JSONObject().put("op", "localCredential").put("endpoint", endpoint).put("revision", revision));
   }
+  static String refusedCredential(String endpoint, long revision) throws Exception {
+    try { credential(endpoint, revision); throw new AssertionError("a call from before got a key"); }
+    catch (AudioConfigFailure refused) { return refused.code; }
+  }
   /** What the engine was told last. */
   static long told(java.util.concurrent.BlockingQueue<String> engine) {
     java.util.List<String> all = new java.util.ArrayList<>(); engine.drainTo(all);
@@ -112,12 +116,12 @@ public final class LiveModelSettingsTest {
     settings(saveKey("first-key", home)); check(told(engine) == at + 1, "a key where there was none");
     check(credential(home, at + 1).getString("key").equals("first-key"), "the key of now");
     settings(saveKey("other-key", home)); check(told(engine) == at + 2, "another key that looks the same");
-    try { credential(home, at + 1); throw new AssertionError("a call from before got the new key"); }
-    catch (AudioConfigFailure refused) { check(refused.code.equals("PROVIDER_NOT_CONFIGURED"), refused.code); }
+    check(refusedCredential(home, at + 1).equals("PROVIDER_CHANGED"), "a call from before the new key");
     settings(new JSONObject().put("action", "removeLocalKey")); check(told(engine) == at + 3, "no key any more");
     settings(new JSONObject().put("action", "removeLocalKey")); check(told(engine) == -1, "nothing left to remove");
     settings(server("https://192.168.1.31/v1", "m")); settings(server(home, "m")); check(told(engine) == at + 5, "there and back is not the same");
     settings(new JSONObject().put("action", "removeLocalEndpoint")); check(told(engine) == at + 6, "no server any more");
+    check(refusedCredential(home, at + 5).equals("PROVIDER_NOT_CONFIGURED"), "a call to a deleted server");
     check(!live().toString().contains("evision"), "a matter between broker and engine: " + live());
 
     // Whoever asks in the middle of a change gets neither the old key under the new number nor the other way round.

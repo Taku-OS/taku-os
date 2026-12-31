@@ -309,7 +309,10 @@ final class AudioConfigBridge {
  }
  /** The key for the call that was opened under [revision][LOCAL_REVISION], or a refusal once anything about it changed. */
  static synchronized JSONObject localCredential(JSONObject request)throws Exception {
-  if(request.getLong("revision")!=localRevision(audioSettings()))throw new AudioConfigFailure("PROVIDER_NOT_CONFIGURED","The model server or its key has changed");
+  JSONObject current=audioSettings();
+  if(request.getLong("revision")!=localRevision(current))throw localEndpoint(current)==null
+   ?new AudioConfigFailure("PROVIDER_NOT_CONFIGURED","The model server was deleted")
+   :new AudioConfigFailure("PROVIDER_CHANGED","The model server or its key has changed");
   return NativeBridge.byok.localCredential(request);
  }
  /** What the engine subscribes to. Unlike [settingsSnapshot] it names what a Skydive or a local call is bound to. */

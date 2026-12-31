@@ -90,6 +90,7 @@ fun main() = runBlocking {
     for (code in listOf("UNSUPPORTED_PROFILE", "PROVIDER_BILLING", "PROVIDER_QUOTA_EXHAUSTED", "PROVIDER_REJECTED")) check(fix(code, "qwen-omni") == "provider" to null) { code }
     for (code in listOf("PERMISSION_DENIED", "MIC_PERMISSION_DENIED")) check(fix(code, null) == "permission" to "microphone") { code }
     for (code in listOf("NETWORK_FAILED", "CONNECT_TIMEOUT", "RESOURCE_BUSY")) check(fix(code, "skydive") == "retry" to "call") { code }
+    for (provider in listOf("local", "skydive")) check(fix("PROVIDER_CHANGED", provider) == "retry" to "call") { "$provider is still set up: a new call is enough" }
     for (code in listOf("DEVICE_LOCKED", "FOREGROUND_REQUIRED")) check(fix(code, "skydive") == null) { code }
 
     // In the snapshot: from the refused call, with the selected model read from the settings when the engine named none.

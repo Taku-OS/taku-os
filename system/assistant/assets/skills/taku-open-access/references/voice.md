@@ -282,7 +282,8 @@ same `live-set-mic` and `live-stop` methods. Automatic reconnect continues while
 when Taku Audio is absent. Audio Engine errors appear in `result.liveTalk.error`.
 `PROVIDER_NOT_CONFIGURED` means the selected provider's key, login or server address is missing or
 unreadable. `PROVIDER_AUTH_FAILED` means the provider rejected it. `PROVIDER_REMOVED` means it was removed
-during the session. `result.liveTalk.remediation` says where to fix a failure, for these and all other errors.
+during the session. `PROVIDER_CHANGED` means the ChatGPT sign-in, or the model server's address or key, was changed during
+the session (deleting the server's optional key included): start the call again. `result.liveTalk.remediation` says where to fix a failure, for these and all other errors.
 It is null when there is nothing to fix, else `{kind, target}`:
 
 | `kind` | `target` | Fix |
