@@ -1,16 +1,19 @@
 package org.agentos.assistant;
 
 import java.time.format.DateTimeFormatter;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-/**
- * Confirmed native receipts rendered with the existing Home feed vocabulary, never a second feed.
- */
+/** Confirmed native receipts as Home feed cards, never a second feed. */
 final class DiningReservationFeedCard {
+    /** What the card's body is for; Home has Taku Assistant design it. */
+    private static final String BODY =
+            "The receipt of a confirmed restaurant reservation. restaurantName leads;"
+                    + " scheduled is the date, time and party size, and seating where they sit."
+                    + " Make it plain that the booking is confirmed.";
+
     private DiningReservationFeedCard() {}
 
     /**
@@ -24,76 +27,6 @@ final class DiningReservationFeedCard {
         DiningPollBookingFlow.Receipt receipt = DiningPollBookingFlow.receipt(state);
         editIntent = intent(editIntent);
         shareIntent = intent(shareIntent);
-        Map<String, Object> elements = new LinkedHashMap<>();
-        elements.put(
-                "header",
-                node("AppHeader", map("title", "OpenTable", "trailing", "Reservation confirmed")));
-        elements.put(
-                "name",
-                node(
-                        "Text",
-                        map(
-                                "text",
-                                receipt.restaurantName(),
-                                "variant",
-                                "body-xl-medium",
-                                "lines",
-                                2)));
-        elements.put(
-                "when",
-                node(
-                        "Text",
-                        map(
-                                "text",
-                                scheduled(receipt),
-                                "variant",
-                                "body-md",
-                                "tone",
-                                "secondary")));
-        List<String> copy = new ArrayList<>(List.of("name", "when"));
-        // Generic agent cards are readable through feed/list. Keep the booking-management
-        // code in the native receipt and the user's explicit share preview.
-        String detail = receipt.seating();
-        if (!detail.isEmpty()) {
-            elements.put(
-                    "detail",
-                    node("Text", map("text", detail, "variant", "body-sm", "tone", "tertiary")));
-            copy.add("detail");
-        }
-        elements.put("copy", node("Column", map("gap", 6, "flex", 1), copy.toArray(String[]::new)));
-        List<String> content = new ArrayList<>();
-        if (!receipt.photoUrl().isEmpty()) {
-            elements.put(
-                    "photo",
-                    node(
-                            "Image",
-                            map(
-                                    "src",
-                                    receipt.photoUrl(),
-                                    "alt",
-                                    receipt.restaurantName(),
-                                    "width",
-                                    80,
-                                    "height",
-                                    80,
-                                    "radius",
-                                    12,
-                                    "fit",
-                                    "cover")));
-            content.add("photo");
-        }
-        content.add("copy");
-        elements.put(
-                "content",
-                node(
-                        "Row",
-                        map("gap", 12, "padding", 12, "align", "center"),
-                        content.toArray(String[]::new)));
-        elements.put("inset", node("Inset", map("fill", "content-100", "radius", 12), "content"));
-        elements.put("edit", button("Open OpenTable", "secondary", "edit"));
-        elements.put("share", button("Share to group", "primary", "share"));
-        elements.put("buttons", node("Row", map("gap", 8), "edit", "share"));
-        elements.put("card", node("Column", map("gap", 12), "header", "inset", "buttons"));
         String id =
                 "dining.reservation."
                         + DiningPollBookingFlow.key("card", state.booking().key()).substring(5);
@@ -132,11 +65,20 @@ final class DiningReservationFeedCard {
                 "ui",
                 map(
                         "catalog",
-                        "taku-feed-1",
-                        "spec",
-                        map("root", "card", "elements", elements),
-                        "state",
-                        map()),
+                        "taku-nsh-1",
+                        "brief",
+                        BODY,
+                        // Generic agent cards are readable through feed/list. Keep the
+                        // booking-management code in the native receipt and the user's explicit
+                        // share preview.
+                        "params",
+                        map(
+                                "restaurantName",
+                                receipt.restaurantName(),
+                                "scheduled",
+                                scheduled(receipt),
+                                "seating",
+                                receipt.seating())),
                 "actions",
                 map(
                         "edit",
@@ -208,19 +150,6 @@ final class DiningReservationFeedCard {
                         || !(value.get("args") instanceof Map<?, ?>)))
             throw new DiningPollBookingFlow.Invalid("ACTION_ADAPTER_REQUIRED");
         return Map.copyOf(value);
-    }
-
-    private static Map<String, Object> button(String label, String variant, String action) {
-        Map<String, Object> node =
-                new LinkedHashMap<>(
-                        node("Button", map("label", label, "variant", variant, "flex", 1)));
-        node.put("on", map("press", map("action", "dispatch", "params", map("actionId", action))));
-        return Map.copyOf(node);
-    }
-
-    private static Map<String, Object> node(
-            String type, Map<String, Object> props, String... children) {
-        return map("type", type, "props", props, "children", List.of(children));
     }
 
     private static String cut(String value, int limit) {

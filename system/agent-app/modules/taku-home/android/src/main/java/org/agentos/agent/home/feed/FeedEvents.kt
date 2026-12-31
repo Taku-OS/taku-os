@@ -7,7 +7,25 @@ import java.security.MessageDigest
 import java.util.HexFormat
 import java.util.UUID
 
-enum class FeedOrigin(val wire: String) { GUI("gui"), AGENT("agent") }
+/**
+ * Who acts on a card. [attests] is whether the action itself is the user's word: only a tap on
+ * Home's own controls is. An action that needs it is otherwise a request, which Home's own dialog
+ * puts to the user.
+ */
+enum class FeedOrigin(val wire: String, val attests: Boolean) {
+  GUI("gui", attests = true),
+  /**
+   * The card's body, drawn by its publisher's code in another process and passed on by Home's surface
+   * view. Recorded as the user's use of the card, but that code can call an action without a tap.
+   */
+  CARD("gui", attests = false),
+  AGENT("agent", attests = false);
+
+  companion object {
+    /** Who a provider call acts for: Home calls its own provider only to pass on what a card's body asks. */
+    fun ofCaller(callerUid: Int, homeUid: Int): FeedOrigin = if (callerUid == homeUid) CARD else AGENT
+  }
+}
 
 internal enum class FeedOperation(val wire: String) {
   ACTION("action"), PUBLISH("publish"), GENERATE("generate"), REMOVE("remove"), RESTORE("restore"),
@@ -128,9 +146,21 @@ internal class FeedSelectionValues private constructor(private val encoded: Stri
   }
 }
 
+/** The publication of a card somebody acted on, by Home's name for it or its publisher's number; [ANY] when they name neither. */
+data class SeenCard(val publication: String? = null, val revision: Long? = null) {
+  fun isStill(card: FeedCard?) = (publication == null || card?.publication == publication) && (revision == null || card?.revision == revision)
+
+  companion object {
+    val ANY = SeenCard()
+  }
+}
+
 internal sealed interface FeedActionRequest {
   val cardId: String
-  data class Declared(override val cardId: String, val actionId: String, val values: FeedSelectionValues) : FeedActionRequest
+  /** [seen]: the publication of the card the action was chosen on. */
+  data class Declared(
+    override val cardId: String, val actionId: String, val values: FeedSelectionValues, val seen: SeenCard = SeenCard.ANY,
+  ) : FeedActionRequest
   data class AskAbout(override val cardId: String) : FeedActionRequest
 }
 
@@ -156,8 +186,8 @@ internal class FeedEvent private constructor(private val fields: JSONObject, val
    * from one on the card that replaced it. A card without a revision adds nothing.
    */
   fun revisionOf(card: FeedCard?): FeedEvent {
-    val revision = card?.json?.opt("revision") as? Number ?: return this
-    fields.put("revision", revision.toLong())
+    val revision = card?.revision ?: return this
+    fields.put("revision", revision)
     return this
   }
   fun indexTime(): Long? = (fields.opt("at") as? Number)?.toLong()
@@ -168,6 +198,7 @@ internal class FeedEvent private constructor(private val fields: JSONObject, val
     private fun current(origin: FeedOrigin, operation: FeedOperation, cardId: String?) = envelope()
       .put("at", System.currentTimeMillis()).put("origin", origin.wire).put("op", operation.wire)
       .put("cardId", cardId ?: JSONObject.NULL)
+      .apply { if (origin == FeedOrigin.CARD) put("via", "card") }
 
     fun mutation(origin: FeedOrigin, operation: FeedOperation, cardId: String?, detail: JSONObject? = null) =
       FeedEvent(current(origin, operation, cardId).put("detail", detail ?: JSONObject.NULL))
@@ -182,7 +213,7 @@ internal class FeedEvent private constructor(private val fields: JSONObject, val
         is Intent.ReplyEmail -> Intent.ReplyEmail.TYPE
         Intent.ConfirmDiningShare -> {
           if (values.json().length() != 0) throw FeedException("INVALID_ARGUMENT", "Dining share confirmation takes no values")
-          if (origin == FeedOrigin.AGENT) phase = "requested"
+          if (!origin.attests) phase = "requested"
           Intent.ConfirmDiningShare.ID
         }
         Intent.Dismiss -> "dismiss"

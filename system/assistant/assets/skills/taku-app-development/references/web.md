@@ -97,12 +97,8 @@ web=/system_ext/bin/taku-web
    rerun the failing plan and a clean entry test. Finish with an interaction that produces
    a visible change (frameChanged=true). Motion alone cannot prove the gesture worked. If the experience still fails, describe the actual remaining problem.
 6. Only after verification, run `"$web" deliver PROJECT REVISION`. In the final Chat
-   response briefly describe what works, controls and any gaps. In primary-card mode
-   use a composed card. Put the description in a text block and the exact emitted
-   `taku-web-app:PROJECT@REVISION` alone in the text field of a separate final kind=text
-   block. Follow it only with done. Omit presets, items and actions. Never append text
-   outside JSONL. For a plain reply put the receipt alone on the last line, after a blank
-   line. Never invent a receipt, put it in a link or code fence, or include it in commentary.
+   response briefly describe what works, controls and any gaps. Put the exact emitted
+   `taku-web-app:PROJECT@REVISION` alone on the last line, after a blank line. Never invent a receipt, put it in a link or code fence, or include it in commentary.
    Chat checks the receipt against the installed host before opening.
 
 ## Edit or roll back

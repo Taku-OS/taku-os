@@ -14,7 +14,8 @@ import zipfile
 SOURCE = 'system/memory/org.agentos.memory.xml'
 TARGET = 'SYSTEM_EXT/etc/permissions/TakuMemory.xml'
 PACKAGE = 'org.agentos.memory'
-PERMISSION = 'android.permission.DUMP'
+DUMP = 'android.permission.DUMP'
+WATCH_APPOPS = 'android.permission.WATCH_APPOPS'
 APK = 'SYSTEM_EXT/priv-app/TakuMemory/TakuMemory.apk'
 FRAMEWORK = 'SYSTEM/framework/framework-res.apk'
 ASSISTANT_APK = 'SYSTEM_EXT/priv-app/TakuAssistant/TakuAssistant.apk'
@@ -133,7 +134,7 @@ def verify(archive, source_sha, requested_permissions):
     if (not isinstance(requested_permissions, list)
             or any(not isinstance(p, str) for p in requested_permissions)
             or requested_permissions != sorted(set(requested_permissions))
-            or PERMISSION not in requested_permissions):
+            or DUMP not in requested_permissions):
         raise ValueError('Actual Memory APK permission request differs')
     for path in (TARGET, APK):
         if archive.namelist().count(path) != 1 or stat.S_ISLNK(archive.getinfo(path).external_attr >> 16):
@@ -147,12 +148,16 @@ def verify(archive, source_sha, requested_permissions):
     metadata = fs.get('system_ext/etc/permissions/TakuMemory.xml')
     if not metadata or metadata[:2] != ['0', '0'] or int(metadata[2], 8) != 0o644:
         raise ValueError('Memory permission policy ownership/mode differs')
+    # The frozen H repair has a DUMP-only APK. A calendar-aware APK must
+    # request both grants and cannot use that earlier policy, or vice versa.
+    reviewed = [DUMP, WATCH_APPOPS] if WATCH_APPOPS in requested_permissions else [DUMP]
     root = ET.fromstring(raw)
     if (root.tag != 'permissions' or root.attrib or len(root) != 1
             or root[0].tag != 'privapp-permissions' or root[0].attrib != {'package': PACKAGE}
-            or len(root[0]) != 1 or root[0][0].tag != 'permission'
-            or root[0][0].attrib != {'name': PERMISSION} or len(root[0][0])):
-        raise ValueError('Memory permission policy must grant only its reviewed DUMP permission')
+            or len(root[0]) != len(reviewed)
+            or any(node.tag != 'permission' or set(node.attrib) != {'name'} or len(node) for node in root[0])
+            or sorted(node.attrib['name'] for node in root[0]) != reviewed):
+        raise ValueError('Memory permission policy must grant exactly the reviewed APK permissions')
     # A second stanza (including a deny) could change the effective permission.
     for info in archive.infolist():
         if info.filename == TARGET or not re.fullmatch(r'SYSTEM_EXT/etc/permissions/[^/]+\.xml', info.filename):
@@ -164,7 +169,7 @@ def verify(archive, source_sha, requested_permissions):
             raise ValueError('Conflicting additional Memory permission policy')
     return {'schema': 'taku.memory-privapp-policy/1', 'package': PACKAGE,
             'targetFile': TARGET, 'sourceFile': SOURCE, 'sourceSha256': source_sha,
-            'sha256': sha(raw), 'bytes': len(raw), 'grantedPermissions': [PERMISSION],
+            'sha256': sha(raw), 'bytes': len(raw), 'grantedPermissions': reviewed,
             'requestedPermissions': requested_permissions, 'apkSha256': sha(archive.read(APK))}
 
 

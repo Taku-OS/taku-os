@@ -15,12 +15,14 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -45,7 +47,19 @@ final class ConnectorFeed {
         JSONObject call(String method, JSONObject argument) throws Exception;
     }
 
-    /** The Home Feed answered and refused, with its code ({@code INVALID_CARD}, {@code NOT_FOUND}, ...). */
+    /** The phone's NSH projects ({@code genui/*}): compiles a card's body, or finds one compiled before. */
+    interface Projects {
+        /**
+         * Builds {@code project} (a new source, or {@code projectId} and {@code projectRevision} of an
+         * earlier one) for {@code presentationRef} without showing it anywhere, and returns its
+         * {@code projectId}, {@code projectRevision}, {@code artifactKey} and {@code buildId}. {@link Refused} when it
+         * does not compile or is not there. What the card says is not given to it: mail and calendar
+         * text belongs to the card alone, and goes when the card goes.
+         */
+        JSONObject build(String presentationRef, JSONObject project) throws Exception;
+    }
+
+    /** The Home Feed or the project compiler answered and refused, with its code ({@code INVALID_CARD}, {@code COMPILE_FAILED}, ...). */
     static final class Refused extends IOException {
         final String code;
 
@@ -66,10 +80,11 @@ final class ConnectorFeed {
     }
 
     /**
-     * What a write of the Feed agent must still be bound to: called with the item's app (null for a
-     * retraction, which checks the account only) under this class's lock, before anything changes,
-     * and throws {@link Rejected} when the turn's account or that app's reminders changed since the
-     * turn was woken ({@link FeedAgent}).
+     * What a write of the Feed agent must still be bound to: called under this class's lock, first
+     * with null (the account only) before that account's cards are even opened ({@link #open}), then
+     * with the item's app before anything changes, and for a card once more after the Home Feed's
+     * events are read ({@link #readActions(JSONObject, long, Iterable, Guard)}). Throws {@link Rejected} when the signed-in
+     * account or that app's reminders are no longer what the turn was woken for ({@link FeedAgent}).
      */
     interface Guard {
         void check(String app);
@@ -80,14 +95,11 @@ final class ConnectorFeed {
     static final long MAX_LIFE = 48 * HOUR;
 
     static final Set<String> DISPOSITIONS = Set.of("card", "digest", "track", "ignore");
-    /** Components of the Home Feed's {@code taku-feed-1} catalog (system/agent-app/src/feed/feedCatalog.ts). */
-    static final Set<String> COMPONENTS = Set.of("Column", "Row", "Spacer", "Text", "Value", "Icon", "AppHeader", "CornerTag", "Inset",
-            "MessageQuote", "Button", "IconButton", "Tags", "Segmented", "ProductImage", "Image", "Avatar", "Checklist", "ProgressBar",
-            "ArcGauge", "MapRoute", "OptionRow", "MediaStack", "SlideToAct", "Pager", "Cover", "Chip", "Switch", "LevelTrack", "Timeline",
-            "FlightRoute", "Link", "Dots");
     static final Set<String> INTENTS = Set.of("ask-taku", "open-app", "open-url", "reply-email", "dismiss", "none");
-    static final String PREFIX = "rec.connector.", ICON = "asset:feed/icons/sparkle-8.svg";
-    static final int MAX_ELEMENTS = 96, MAX_CARD_CHARS = 100_000, MAX_ACTIONS_KEPT = 500, MAX_ITEMS = 1000, MAX_REPLIES_KEPT = 200;
+    static final String PREFIX = "rec.connector.", ICON = "asset:feed/icons/sparkle-8.svg", CATALOG = GenUiGuide.CATALOG;
+    /** A project's source and params travel as one command argument, which the kernel holds to 128 KB. */
+    static final int MAX_BODY_BYTES = 96 * 1024;
+    static final int MAX_CARD_CHARS = 100_000, MAX_ACTIONS_KEPT = 500, MAX_ITEMS = 1000, MAX_REPLIES_KEPT = 200;
     /** A tracked item's check that the event bus did not take is offered again after this, doubling up to {@link #MAX_CHECK_RETRY}. */
     static final long CHECK_RETRY = MINUTE, MAX_CHECK_RETRY = HOUR;
     /** An item with no live card that has not changed for this long is forgotten. */
@@ -95,13 +107,15 @@ final class ConnectorFeed {
 
     private final File directory;
     private final Feed feed;
+    private final Projects projects;
     private final Connectors.Clock clock;
     private final Supplier<ZoneId> zone;
     private JSONObject state;
 
-    ConnectorFeed(File directory, Feed feed, Connectors.Clock clock, Supplier<ZoneId> zone) {
+    ConnectorFeed(File directory, Feed feed, Projects projects, Connectors.Clock clock, Supplier<ZoneId> zone) {
         this.directory = directory;
         this.feed = feed;
+        this.projects = projects;
         this.clock = clock;
         this.zone = zone;
     }
@@ -117,7 +131,7 @@ final class ConnectorFeed {
      */
     synchronized JSONObject track(String account, JSONObject args, Guard guard) throws Exception {
         long now = clock.now();
-        JSONObject items = load(account).getJSONObject("items");
+        JSONObject items = open(account, guard).getJSONObject("items");
         guard.check(appOf(itemKey(args.optString("item"))));
         JSONObject item = upsert(items, args, now);
         if (item.optString("disposition").equals("ignore") && !item.optString("cardId").isEmpty()) withdraw(item.getString("cardId"));
@@ -144,13 +158,18 @@ final class ConnectorFeed {
                     .put("removedStates", new JSONArray());
             items.put(key, item);
         }
-        item.put("disposition", disposition).put("updatedAt", now).put("revision", item.optLong("revision") + 1).put("judgedDay", day(now));
+        changed(item).put("disposition", disposition).put("updatedAt", now).put("judgedDay", day(now));
         for (String field : new String[] {"title", "summary"}) if (args.has(field)) item.put(field, cut(args.optString(field), field.equals("title") ? 160 : 400));
         if (args.has("state")) item.put("state", cut(args.optString("state"), 200));
         item.put("judgedState", item.optString("state"));
         for (String field : new String[] {"startsAt", "endsAt", "dueAt"}) if (args.has(field)) item.put(field, time(args.opt(field), field));
         if (check >= 0) item.put("nextCheckAt", check);
         return item;
+    }
+
+    /** The item was judged, retracted or acted on: a card compiled from what it was before is out of date ({@link Draft#basis}). */
+    private static JSONObject changed(JSONObject item) throws Exception {
+        return item.put("revision", item.optLong("revision") + 1);
     }
 
     /** Open items, newest first; ignored items without a card are left out. */
@@ -182,24 +201,49 @@ final class ConnectorFeed {
     // ---------------------------------------------------------------- cards
 
     /**
+     * A card the checks let through, still without its body, and where it goes. {@code basis} is what
+     * it was made from: the revision of each item it is about, and of the digest card it replaces.
+     */
+    private record Draft(String key, String app, String cardId, String state, JSONObject card, long[] window, long now, JSONObject members,
+            Map<String, Long> basis) {}
+
+    /** The checks of one kind of card against the present; changes nothing. */
+    private interface Checks {
+        Draft run() throws Exception;
+    }
+
+    /** Records on the items a card is about that it is being published. */
+    private interface Tracking {
+        void record(Draft draft) throws Exception;
+    }
+
+    /**
      * Publishes (or schedules) the card of one item. The agent gives {@code item}, {@code score}
-     * (0 to 1), {@code title}, {@code summary}, the card's {@code spec}, {@code uiState} and
-     * {@code actions} in {@code taku-feed-1} form, an optional {@code pin}, the item's {@code state},
+     * (0 to 1), {@code title}, {@code summary}, the card's body (an NSH {@code project} and the
+     * {@code params} it draws), its {@code actions}, an optional {@code pin}, the item's {@code state},
      * and when the card shows ({@code showAt}, now when left out) and goes ({@code expiresAt}),
      * which {@link #window} checks. The item's own times ({@code startsAt}, {@code endsAt},
      * {@code dueAt}) are kept with it, and do not move the card.
      */
-    synchronized JSONObject publish(String account, JSONObject args, Guard guard) throws Exception {
+    JSONObject publish(String account, JSONObject args, Guard guard) throws Exception {
+        return compiled(() -> itemDraft(account, args, guard), args, draft -> {
+            JSONObject trackArgs = new JSONObject(args.toString()).put("disposition", "card").put("state", draft.state());
+            for (String field : new String[] {"project", "params", "actions", "pin", "score", "showAt", "expiresAt"}) trackArgs.remove(field);
+            upsert(state.getJSONObject("items"), trackArgs, draft.now()).put("cardId", draft.cardId());
+        });
+    }
+
+    private Draft itemDraft(String account, JSONObject args, Guard guard) throws Exception {
         long now = clock.now();
-        JSONObject items = load(account).getJSONObject("items");
-        String key = itemKey(args.optString("item"));
-        guard.check(appOf(key));
-        JSONObject existing = items.optJSONObject(key);
+        String key = itemKey(args.optString("item")), app = appOf(key);
+        JSONObject root = open(account, guard);
+        guard.check(app);
+        readActions(root, now, List.of(app), guard);
+        JSONObject existing = root.getJSONObject("items").optJSONObject(key);
         String stateValue = cut(args.optString("state", existing == null ? "" : existing.optString("state")), 200);
         if (existing != null && contains(existing.optJSONArray("removedStates"), stateValue))
             throw new Rejected("REMOVED_BY_USER", "the user removed this item's card in this state; publish again only when the item changes");
         long[] window = window(args, now);
-        String app = appOf(key);
         JSONObject declared = args.optJSONObject("actions");
         for (Iterator<String> ids = declared == null ? java.util.Collections.emptyIterator() : declared.keys(); ids.hasNext(); ) {
             String id = ids.next();
@@ -208,23 +252,29 @@ final class ConnectorFeed {
                 throw new Rejected("INVALID_CARD", "actions." + id + ": a reply-email card replies in its own item's app (" + app + ")");
         }
         String cardId = PREFIX + app + "." + digest(key);
-        JSONObject card = envelope(cardId, appName(app), "bolt", args, window, now);
-        JSONObject trackArgs = new JSONObject(args.toString()).put("disposition", "card").put("state", stateValue);
-        for (String field : new String[] {"spec", "uiState", "actions", "pin", "score", "showAt", "expiresAt"}) trackArgs.remove(field);
-        JSONObject item = upsert(items, trackArgs, now);
-        item.put("cardId", cardId);
-        return place(key, app, cardId, stateValue, card, window, now, null);
+        return new Draft(key, app, cardId, stateValue, envelope(cardId, appName(app), "bolt", args, window, now), window, now, null,
+                Map.of(key, existing == null ? 0L : existing.optLong("revision")));
     }
 
     /**
      * The daily digest: one card for several items ({@code items}, keys of tracked items), with the
-     * agent's {@code title}, {@code summary}, {@code spec}, {@code uiState} and {@code actions}. One
+     * agent's {@code title}, {@code summary}, {@code project}, {@code params} and {@code actions}. One
      * digest a day; publishing it again the same day replaces it. Its times are fixed: it shows now
      * and expires at the next 08:00 ({@link #digestWindow}).
      */
-    synchronized JSONObject digestCard(String account, JSONObject args, Guard guard) throws Exception {
+    JSONObject digestCard(String account, JSONObject args, Guard guard) throws Exception {
+        return compiled(() -> digestDraft(account, args, guard), args, draft -> {
+            JSONObject items = state.getJSONObject("items");
+            JSONArray keys = draft.members().getJSONArray("items");
+            for (int index = 0; index < keys.length(); index++)
+                changed(items.getJSONObject(keys.getString(index))).put("disposition", "digest").put("digestCard", draft.cardId())
+                        .put("updatedAt", draft.now()).put("judgedDay", day(draft.now()));
+        }).put("items", args.getJSONArray("items").length());
+    }
+
+    private Draft digestDraft(String account, JSONObject args, Guard guard) throws Exception {
         long now = clock.now();
-        JSONObject items = load(account).getJSONObject("items");
+        JSONObject root = open(account, guard), items = root.getJSONObject("items");
         JSONArray covered = args.optJSONArray("items");
         if (covered == null || covered.length() == 0 || covered.length() > 50) throw new Rejected("INVALID_ITEMS", "items lists 1 to 50 tracked item keys");
         if (args.has("showAt") || args.has("expiresAt"))
@@ -238,30 +288,80 @@ final class ConnectorFeed {
             keys.add(key);
             sources.add(appOf(key));
         }
+        readActions(root, now, sources, guard);
         JSONObject declared = args.optJSONObject("actions");
         if (declared != null && declared.toString().contains("\"reply-email\""))
             throw new Rejected("INVALID_CARD", "the digest offers no reply; reply-email belongs on an item's own card");
         long[] window = digestWindow(now);
-        String cardId = PREFIX + "digest." + day(now).replace("-", "");
-        JSONObject card = envelope(cardId, "Taku", "list", args, window, now);
-        for (String key : keys) items.getJSONObject(key).put("disposition", "digest").put("digestCard", cardId).put("updatedAt", now).put("judgedDay", day(now));
+        String day = day(now), cardId = PREFIX + "digest." + day.replace("-", "");
         // The digest's member items and their apps, so switching an app off or disconnecting it takes the digest down too.
         JSONObject members = new JSONObject().put("items", new JSONArray(keys)).put("sources", new JSONArray(sources));
-        return place("digest:" + day(now), "digest", cardId, day(now), card, window, now, members).put("items", keys.size());
+        // Nothing but the card itself remembers that the user took a digest down, so its publication is part of what this one is made from.
+        Map<String, Long> basis = new java.util.HashMap<>();
+        for (String key : keys) basis.put(key, items.getJSONObject(key).optLong("revision"));
+        JSONObject current = root.getJSONObject("cards").optJSONObject(cardId);
+        basis.put(cardId, current == null || current.optString("pending").equals("retract") ? 0L : current.optLong("revision"));
+        return new Draft("digest:" + day, "digest", cardId, day, envelope(cardId, "Taku", "list", args, window, now), window, now, members, basis);
+    }
+
+    /**
+     * Publishes one card with its project compiled, the single way for an item's card and the digest.
+     * The checks run first, so what they refuse is never compiled. Compiling takes seconds and holds
+     * no lock, so they run again before anything changes: the account signed in, the app's switch and
+     * what the user did with the card up to now. A card whose items were judged again, retracted or
+     * acted on meanwhile is out of date, whatever the checks still allow, and is not published.
+     */
+    private JSONObject compiled(Checks checks, JSONObject args, Tracking tracking) throws Exception {
+        Draft drawn;
+        synchronized (this) {
+            drawn = checks.run();
+        }
+        JSONObject ui = body(drawn, args);
+        synchronized (this) {
+            Draft draft = checks.run();
+            if (!draft.basis().equals(drawn.basis()))
+                throw new Rejected("STALE_TURN", "what this card is about was changed, retracted or removed by the user while it was compiled; nothing was published. Read items and judge again");
+            if (draft.card().put("ui", ui).toString().length() > MAX_CARD_CHARS)
+                throw new Rejected("CARD_TOO_LARGE", "the card is larger than " + MAX_CARD_CHARS + " characters");
+            tracking.record(draft);
+            return place(draft);
+        }
+    }
+
+    /** The card's {@code ui}: its project, compiled, and the params the project draws. */
+    private JSONObject body(Draft draft, JSONObject args) throws Exception {
+        JSONObject source = source(args.getJSONObject("project")), params = params(args, draft.card().getJSONObject("actions"));
+        if ((source.toString() + params).getBytes(StandardCharsets.UTF_8).length > MAX_BODY_BYTES)
+            throw new Rejected("CARD_TOO_LARGE", "project and params are larger than " + MAX_BODY_BYTES / 1024 + " KB together");
+        String presentationRef = "feed:" + draft.cardId();
+        JSONObject built;
+        try {
+            built = projects.build(presentationRef, source);
+        } catch (Refused refused) {
+            throw new Rejected(refused.code, refused.getMessage());
+        }
+        return new JSONObject().put("catalog", CATALOG).put("project", new JSONObject().put("presentationRef", presentationRef)
+                .put("projectId", built.getString("projectId")).put("projectRevision", built.getLong("projectRevision"))
+                .put("artifactKey", built.getString("artifactKey")).put("buildId", built.getString("buildId")).put("params", params));
     }
 
     /** Takes an item's card down ({@code item}), or one card by its ID ({@code cardId}). {@code ignore:true} also stops tracking the item. */
     synchronized JSONObject retract(String account, JSONObject args, Guard guard) throws Exception {
-        JSONObject root = load(account);
-        guard.check(null);
+        JSONObject root = open(account, guard), items = root.getJSONObject("items"), cards = root.getJSONObject("cards");
         String cardId = args.optString("cardId");
+        JSONObject item;
         if (cardId.isEmpty()) {
-            JSONObject item = root.getJSONObject("items").optJSONObject(itemKey(args.optString("item")));
+            item = items.optJSONObject(itemKey(args.optString("item")));
             if (item == null) throw new Rejected("UNKNOWN_ITEM", "no such tracked item");
             cardId = item.optString("cardId");
             if (args.optBoolean("ignore")) item.put("disposition", "ignore");
+        } else item = cards.has(cardId) ? items.optJSONObject(cards.getJSONObject(cardId).optString("item")) : null;
+        // Also without a card: one may be compiling for the item right now.
+        if (item != null) changed(item);
+        if (cardId.isEmpty() || !cards.has(cardId)) {
+            save();
+            throw new Rejected("NO_CARD", "this item has no card");
         }
-        if (cardId.isEmpty() || !root.getJSONObject("cards").has(cardId)) throw new Rejected("NO_CARD", "this item has no card");
         withdraw(cardId);
         save();
         return new JSONObject().put("cardId", cardId).put("retracted", true);
@@ -280,7 +380,7 @@ final class ConnectorFeed {
                     .put("line", pin == null ? "" : pin.optString("detail"))
                     .put("score", card.optDouble("score")).put("rank", card.optDouble("rank")).put("createdAt", card.optLong("createdAt"))
                     .put("showFrom", card.optLong("showFrom")).put("expiresAt", card.optLong("expiresAt"))
-                    .put("shown", card.optBoolean("shown")).put("waiting", !card.optBoolean("shown") && card.optLong("showFrom") > now)
+                    .put("project", projectRef(card)).put("shown", card.optBoolean("shown")).put("waiting", !card.optBoolean("shown") && card.optLong("showFrom") > now)
                     .put("refused", card.optString("refused")));
         }
         rows.sort((a, b) -> Double.compare(b.optDouble("rank"), a.optDouble("rank")));
@@ -383,10 +483,8 @@ final class ConnectorFeed {
         }
         JSONObject item = root.getJSONObject("items").optJSONObject(entry.optString("item"));
         if (item != null) {
-            JSONArray removed = item.optJSONArray("removedStates") == null ? new JSONArray() : item.getJSONArray("removedStates");
-            if (!contains(removed, entry.optString("state"))) removed.put(entry.optString("state"));
-            while (removed.length() > 20) removed.remove(0);
-            item.put("removedStates", removed).put("disposition", "ignore");
+            keepRemoved(item, entry.optString("state"));
+            changed(item).put("disposition", "ignore");
         }
         boolean gone = withdraw(cardId);
         save();
@@ -421,7 +519,23 @@ final class ConnectorFeed {
         return out;
     }
 
-    private JSONObject place(String key, String app, String cardId, String stateValue, JSONObject card, long[] window, long now, JSONObject members) throws Exception {
+    /** What a kept card draws ({@code ui}); empty when the entry cannot be read. */
+    private static JSONObject body(JSONObject entry) {
+        JSONObject card = entry.optJSONObject("card"), ui = card == null ? null : card.optJSONObject("ui");
+        return ui == null ? new JSONObject() : ui;
+    }
+
+    /** The project a card draws, as {@code publish} takes it to draw another card with it; null for a card of the retired format. */
+    private static JSONObject projectRef(JSONObject entry) throws Exception {
+        JSONObject project = body(entry).optJSONObject("project");
+        return project == null ? null : new JSONObject().put("projectId", project.getString("projectId")).put("projectRevision", project.getLong("projectRevision"));
+    }
+
+    private JSONObject place(Draft draft) throws Exception {
+        String cardId = draft.cardId();
+        JSONObject card = draft.card();
+        long[] window = draft.window();
+        long now = draft.now();
         JSONObject cards = state.getJSONObject("cards");
         JSONObject before = cards.optJSONObject(cardId);
         // Every publication has its own revision, never reused (not even after the card went), so the
@@ -429,11 +543,14 @@ final class ConnectorFeed {
         long revision = state.optLong("revision") + 1;
         state.put("revision", revision);
         card.put("revision", revision);
-        JSONObject entry = new JSONObject().put("cardId", cardId).put("item", key).put("app", app).put("state", stateValue).put("revision", revision)
+        JSONObject entry = new JSONObject().put("cardId", cardId).put("item", draft.key()).put("app", draft.app()).put("state", draft.state()).put("revision", revision)
                 .put("score", card.getDouble("score")).put("rank", card.getDouble("rank")).put("createdAt", now)
                 .put("showFrom", window[0]).put("expiresAt", window[1]).put("card", card)
                 .put("shown", before != null && before.optBoolean("shown")).put("pending", "");
-        if (members != null) entry.put("members", members);
+        if (draft.members() != null) entry.put("members", draft.members());
+        // The publication the Feed holds until this one reaches it: the one the user still sees, and may remove.
+        if (before != null) entry.put("replaces", before.has("replaces") ? before.getJSONObject("replaces")
+                : new JSONObject().put("revision", before.optLong("revision")).put("state", before.optString("state")));
         cards.put(cardId, entry);
         if (window[0] <= now) show(entry);
         else if (entry.optBoolean("shown")) {
@@ -441,11 +558,16 @@ final class ConnectorFeed {
             if (withdrawFromFeed(entry)) entry.put("shown", false);
             else entry.put("pending", "hide");
         }
-        if (before == null) record(now, cardId, key, app, "published");
+        if (cards.optJSONObject(cardId) != entry) {
+            save();
+            throw new Rejected("REMOVED_BY_USER", "the user removed this card just now; it was not published again. If the item changed since that card, it comes back to be judged");
+        }
+        if (before == null) record(now, cardId, draft.key(), draft.app(), "published");
         save();
         JSONObject answer = new JSONObject().put("cardId", cardId).put("showFrom", Instant.ofEpochMilli(window[0]).toString())
                 .put("expiresAt", Instant.ofEpochMilli(window[1]).toString()).put("shown", entry.optBoolean("shown"))
-                .put("waiting", window[0] > now).put("replaced", before != null).put("rank", entry.getDouble("rank")).put("revision", revision);
+                .put("waiting", window[0] > now).put("replaced", before != null).put("rank", entry.getDouble("rank")).put("revision", revision)
+                .put("project", projectRef(entry));
         if (!entry.optString("refused").isEmpty()) answer.put("refusedByFeed", entry.getString("refused"));
         return answer;
     }
@@ -487,8 +609,9 @@ final class ConnectorFeed {
     // ---------------------------------------------------------------- the card itself
 
     /**
-     * The Home Feed card ({@code taku.feed-card/1}) from the agent's parts, after checking them. Its
-     * rank comes from the agent's score; {@code glyph} is the pin's icon when the agent gives no pin.
+     * The Home Feed card ({@code taku.feed-card/1}) from the agent's parts, after checking them, still
+     * without its body ({@link #body}). Its rank comes from the agent's score; {@code glyph} is the
+     * pin's icon when the agent gives no pin.
      */
     private JSONObject envelope(String cardId, String appName, String glyph, JSONObject args, long[] window, long now) throws Exception {
         if (!args.has("score")) throw new Rejected("MISSING_SCORE", "score is a number from 0 to 1");
@@ -496,27 +619,19 @@ final class ConnectorFeed {
         if (Double.isNaN(score) || score < 0 || score > 1) throw new Rejected("INVALID_SCORE", "score is a number from 0 to 1");
         String title = cut(args.optString("title"), 120), summary = cut(args.optString("summary"), 200);
         if (title.isEmpty() || summary.isEmpty()) throw new Rejected("MISSING_TEXT", "title and summary are required (summary at most 200 characters)");
-        JSONObject spec = args.optJSONObject("spec");
-        JSONObject uiState = args.has("uiState") ? args.optJSONObject("uiState") : new JSONObject();
         JSONObject actions = args.optJSONObject("actions") == null ? new JSONObject() : args.getJSONObject("actions");
-        if (spec == null) throw new Rejected("MISSING_SPEC", "spec is the card body: {root, elements} of taku-feed-1 components");
-        List<String> issues = check(spec, uiState, actions);
+        List<String> issues = check(args.optJSONObject("project"), args.has("params") ? args.optJSONObject("params") : new JSONObject(), actions);
         if (!issues.isEmpty()) throw new Rejected("INVALID_CARD", String.join("; ", issues.subList(0, Math.min(issues.size(), 8))));
-        headerLogos(spec);
         JSONObject pin = args.optJSONObject("pin");
         if (pin == null) pin = new JSONObject().put("label", cut(appName, 24)).put("detail", cut(title, 32))
                 .put("icon", new JSONObject().put("kind", "pixel").put("glyph", glyph));
         else pin = checkedPin(pin);
         double rank = 1.0 + 0.4 * score + now * 1e-14;
-        JSONObject card = new JSONObject().put("schema", "taku.feed-card/1").put("id", cardId)
+        return new JSONObject().put("schema", "taku.feed-card/1").put("id", cardId)
                 .put("source", new JSONObject().put("id", "agent").put("app", cut(appName, 40)).put("icon", ICON))
                 .put("layout", new JSONObject().put("span", "full").put("surface", "card"))
                 .put("rank", rank).put("score", score).put("createdAt", now).put("showAt", window[0]).put("expiresAt", window[1]).put("pinned", false)
-                .put("summary", summary).put("pin", pin)
-                .put("ui", new JSONObject().put("catalog", "taku-feed-1").put("state", uiState).put("spec", spec))
-                .put("actions", actions);
-        if (card.toString().length() > MAX_CARD_CHARS) throw new Rejected("CARD_TOO_LARGE", "the card is larger than " + MAX_CARD_CHARS + " characters");
-        return card;
+                .put("summary", summary).put("pin", pin).put("actions", actions);
     }
 
     private static JSONObject checkedPin(JSONObject pin) throws Exception {
@@ -530,45 +645,37 @@ final class ConnectorFeed {
         return out;
     }
 
+    /** An action ID written out in a source: {@code host.call("taku.action", {actionId: "open"})}. */
+    private static final Pattern ACTION_ID = Pattern.compile("\\bactionId[\"']?\\s*:\\s*[\"'`]([^\"'`]+)[\"'`]");
+    /** A string in a source that starts with a remote address. */
+    private static final Pattern REMOTE = Pattern.compile("[\"'`]\\s*(?:https?|ftp|wss?)://", Pattern.CASE_INSENSITIVE);
+
     /**
-     * The checks the task service can make before the Home Feed renders the card: known components,
-     * children that exist, no cycle, at most {@link #MAX_ELEMENTS} elements, handlers that dispatch a
-     * declared action, actions with a known intent and its fields, label lengths, and no remote
-     * address in the body (an image address could carry what the agent read off the device). The
-     * Home Feed checks each component's props in full when it renders.
+     * The checks the task service makes before the project is compiled: a source or an earlier
+     * project, buttons that name a declared action, actions with a known intent and its fields,
+     * label lengths, and no remote address in the body (it is drawn without a network, and an address
+     * could carry what the agent read off the device). The compiler checks the source itself, and the
+     * Home Feed refuses an action the card does not declare.
      */
-    static List<String> check(JSONObject spec, JSONObject uiState, JSONObject actions) {
+    static List<String> check(JSONObject project, JSONObject params, JSONObject actions) {
         List<String> issues = new ArrayList<>();
-        JSONObject elements = spec.optJSONObject("elements");
-        String root = spec.optString("root");
-        if (elements == null || elements.length() == 0) { issues.add("spec.elements is an object of elements"); return issues; }
-        if (elements.length() > MAX_ELEMENTS) issues.add("at most " + MAX_ELEMENTS + " elements");
-        if (!elements.has(root)) issues.add("spec.root names an element");
-        for (Iterator<String> names = elements.keys(); names.hasNext(); ) {
+        JSONObject files = project == null ? null : project.optJSONObject("files");
+        boolean earlier = project != null && !project.optString("projectId").isBlank() && project.optLong("projectRevision") > 0;
+        if (files == null && !earlier)
+            issues.add("project is {files:{\"App.tsx\": source}}, or {projectId, projectRevision} of a card published before");
+        if (files != null && files.length() == 0) issues.add("project.files holds the source, App.tsx first");
+        for (Iterator<String> names = files == null ? java.util.Collections.emptyIterator() : files.keys(); names.hasNext(); ) {
             String name = names.next();
-            JSONObject element = elements.optJSONObject(name);
-            if (element == null) { issues.add(name + " is not an object"); continue; }
-            String type = element.optString("type");
-            if (!COMPONENTS.contains(type)) issues.add(name + ": unknown component " + type);
-            if (element.has("props") && element.optJSONObject("props") == null) issues.add(name + ": props is an object");
-            JSONArray children = element.optJSONArray("children");
-            if (element.has("children") && children == null) issues.add(name + ": children is an array");
-            for (int index = 0; children != null && index < children.length(); index++)
-                if (!elements.has(children.optString(index))) issues.add(name + ": child " + children.optString(index) + " is not an element");
-            JSONObject props = element.optJSONObject("props");
-            if (props != null && type.equals("Button") && props.optString("label").length() > 32) issues.add(name + ": Button label at most 32 characters");
-            remote(name, props, issues);
-            JSONObject on = element.optJSONObject("on");
-            for (Iterator<String> events = on == null ? java.util.Collections.emptyIterator() : on.keys(); events.hasNext(); ) {
-                JSONObject handler = on.optJSONObject(events.next());
-                if (handler == null) continue;
-                if (!handler.optString("action").equals("dispatch")) { issues.add(name + ": a handler is {action:\"dispatch\", params:{actionId}}"); continue; }
-                JSONObject params = handler.optJSONObject("params");
-                String actionId = params == null ? "" : params.optString("actionId");
-                if (!actions.has(actionId)) issues.add(name + ": dispatches undeclared action " + actionId);
-            }
+            if (!(files.opt(name) instanceof String source)) { issues.add(name + " is the file's text"); continue; }
+            if (REMOTE.matcher(source).find()) issues.add(name + NO_REMOTE);
+            for (Matcher used = ACTION_ID.matcher(source); used.find(); )
+                if (!actions.has(used.group(1))) issues.add(name + ": dispatches undeclared action " + used.group(1));
         }
-        if (issues.isEmpty() && cyclic(elements, root, new HashSet<>(), new HashSet<>())) issues.add("the elements form a cycle");
+        if (params == null) issues.add("params is an object");
+        else {
+            if (params.has("actions")) issues.add("params.actions is filled in from actions; leave it out");
+            remote("params", params, issues);
+        }
         for (Iterator<String> ids = actions.keys(); ids.hasNext(); ) {
             String id = ids.next();
             JSONObject action = actions.optJSONObject(id), intent = action == null ? null : action.optJSONObject("intent");
@@ -582,8 +689,29 @@ final class ConnectorFeed {
             if (type.equals("open-url") && !intent.optString("url").startsWith("https://")) issues.add("actions." + id + ": open-url needs an https url");
             if (type.equals("reply-email")) replyIssues("actions." + id, intent, issues);
         }
-        if (uiState == null) issues.add("uiState is an object");
         return issues;
+    }
+
+    /**
+     * What goes to the compiler: the source, or the reference to an earlier project, and nothing else
+     * the agent may have added. The source was written from outside text, so it is not offered to
+     * other conversations ({@code genui/projects/find}).
+     */
+    private static JSONObject source(JSONObject project) throws Exception {
+        JSONObject source = new JSONObject();
+        String[] fields = project.optJSONObject("files") == null ? new String[] {"projectId", "projectRevision"} : new String[] {"entry", "files", "assets"};
+        for (String field : fields) if (project.has(field)) source.put(field, project.get(field));
+        return source.has("files") ? source.put("purpose", "Automatic reminders card").put("reusable", false).put("sourceIndependentOfConversation", false) : source;
+    }
+
+    /** What the project draws: the agent's params, and each action's label, so buttons read as the card's actions do. */
+    private static JSONObject params(JSONObject args, JSONObject actions) throws Exception {
+        JSONObject labels = new JSONObject();
+        for (Iterator<String> ids = actions.keys(); ids.hasNext(); ) {
+            String id = ids.next();
+            labels.put(id, new JSONObject().put("label", actions.getJSONObject(id).getString("label")));
+        }
+        return new JSONObject(args.has("params") ? args.getJSONObject("params").toString() : "{}").put("actions", labels);
     }
 
     /**
@@ -605,45 +733,18 @@ final class ConnectorFeed {
         if (text.isBlank() || text.length() > Connectors.MAX_REPLY_CHARS) issues.add(name + ": reply-email text is the suggested reply, 1 to " + Connectors.MAX_REPLY_CHARS + " characters");
     }
 
-    /** The apps whose own logo the Home Feed carries ({@code asset:feed/<app>/logo.svg}); other headers show their title alone. */
-    static final Set<String> HEADER_LOGOS = Set.of("asset:feed/slack/logo.svg", "asset:feed/instagram/logo.svg");
+    private static final String NO_REMOTE = ": no remote addresses in the card body (a link the user taps is an open-url action)";
 
-    /**
-     * An AppHeader's icon stays only when it is one of {@link #HEADER_LOGOS}: a generic glyph there
-     * (the 8 dp sparkle) drew as empty space before the app's name on Gmail and Calendar cards.
-     */
-    private static void headerLogos(JSONObject spec) {
-        JSONObject elements = spec.optJSONObject("elements");
-        if (elements == null) return;
-        for (Iterator<String> ids = elements.keys(); ids.hasNext(); ) {
-            JSONObject element = elements.optJSONObject(ids.next());
-            JSONObject props = element == null || !element.optString("type").equals("AppHeader") ? null : element.optJSONObject("props");
-            if (props != null && props.has("icon") && !HEADER_LOGOS.contains(props.optString("icon"))) props.remove("icon");
-        }
-    }
-
-    /** Props that point at a remote resource are refused; a link the user taps is an action, not a prop. */
+    /** Params that point at a remote resource are refused; a link the user taps is an action, not a param. */
     private static void remote(String name, Object value, List<String> issues) {
         if (value instanceof JSONObject object) {
             for (Iterator<String> keys = object.keys(); keys.hasNext(); ) remote(name, object.opt(keys.next()), issues);
         } else if (value instanceof JSONArray array) {
             for (int index = 0; index < array.length(); index++) remote(name, array.opt(index), issues);
         } else if (value instanceof String text && text.matches("(?is)^\\s*(?:https?|ftp|wss?)://.*")) {
-            String issue = name + ": no remote addresses in the card body (use asset: icons, or an open-url action)";
+            String issue = name + NO_REMOTE;
             if (!issues.contains(issue)) issues.add(issue);
         }
-    }
-
-    private static boolean cyclic(JSONObject elements, String name, Set<String> path, Set<String> done) {
-        if (done.contains(name)) return false;
-        if (!path.add(name)) return true;
-        JSONObject element = elements.optJSONObject(name);
-        JSONArray children = element == null ? null : element.optJSONArray("children");
-        for (int index = 0; children != null && index < children.length(); index++)
-            if (cyclic(elements, children.optString(index), path, done)) return true;
-        path.remove(name);
-        done.add(name);
-        return false;
     }
 
     // ---------------------------------------------------------------- the Home Feed
@@ -653,15 +754,60 @@ final class ConnectorFeed {
             JSONObject card = new JSONObject(entry.getJSONObject("card").toString());
             // The task service's own fields stay here; the Home Feed takes its card format.
             for (String field : new String[] {"score", "showAt"}) card.remove(field);
-            feed.call("feed/publish", new JSONObject().put("card", card));
+            JSONObject replaced = entry.optJSONObject("replaces");
+            feed.call("feed/publish", new JSONObject().put("card", card)
+                    .put("unlessRemovedSince", (replaced == null ? entry : replaced).optLong("revision")));
             entry.put("shown", true).put("pending", "").remove("refused");
+            entry.remove("replaces");
         } catch (Refused refused) {
+            if (refused.code.equals("CARD_REMOVED")) {
+                removedOnFeed(entry);
+                return;
+            }
             entry.put("pending", "refused").put("refused", refused.code);
             System.err.println("Feed card refused: " + refused.code);
         } catch (Exception unavailable) {
             entry.put("pending", "publish");
             System.err.println("Feed card not published yet: " + unavailable.getMessage());
         }
+    }
+
+    /**
+     * The user removed the card after its actions were last read. The Feed's events say which
+     * publication and how; its refusal alone stands when they cannot be read.
+     */
+    private void removedOnFeed(JSONObject entry) throws Exception {
+        String cardId = entry.getString("cardId");
+        long now = clock.now();
+        readActions(state, now);
+        if (state.getJSONObject("cards").optJSONObject(cardId) != entry) return;
+        JSONObject replaced = entry.optJSONObject("replaces");
+        record(now, cardId, entry.optString("item"), entry.optString("app"), "removed");
+        takenDown(entry, (replaced == null ? entry : replaced).optString("state"), false, now);
+    }
+
+    /**
+     * The user took down the publication of {@code entry} that showed {@code state}: the card goes and
+     * does not come back in that state. A later state that had not reached the Feed goes with it,
+     * and its item comes back to be judged, since the user has not seen it.
+     */
+    private void takenDown(JSONObject entry, String shownState, boolean done, long now) throws Exception {
+        String cardId = entry.getString("cardId");
+        JSONObject item = state.getJSONObject("items").optJSONObject(entry.optString("item"));
+        if (item != null) {
+            keepRemoved(item, shownState);
+            if (!shownState.equals(entry.optString("state"))) item.put("disposition", "track").put("nextCheckAt", now);
+            else if (done) item.put("disposition", "ignore");
+            changed(item).remove("cardId");
+        }
+        state.getJSONObject("cards").remove(cardId);
+    }
+
+    private static void keepRemoved(JSONObject item, String shownState) throws Exception {
+        JSONArray removed = item.optJSONArray("removedStates") == null ? new JSONArray() : item.getJSONArray("removedStates");
+        if (!contains(removed, shownState)) removed.put(shownState);
+        while (removed.length() > 20) removed.remove(0);
+        item.put("removedStates", removed);
     }
 
     /** Takes a card down from the Feed and forgets it; one the Feed could not be reached for is retried (false). */
@@ -794,9 +940,7 @@ final class ConnectorFeed {
                     JSONArray covered = members.optJSONArray("items");
                     for (int index = 0; covered != null && index < covered.length(); index++) {
                         JSONObject item = items.optJSONObject(covered.optString(index));
-                        if (item == null || item.optString("app").equals(app)) continue;
-                        item.remove("digestCard");
-                        if (item.optString("disposition").equals("digest")) item.put("nextCheckAt", now);
+                        if (item != null && !item.optString("app").equals(app)) leaveDigest(item, now);
                     }
                     withdraw(id);
                 }
@@ -806,6 +950,38 @@ final class ConnectorFeed {
         } catch (Exception failure) {
             System.err.println("Feed cards not withdrawn: " + failure.getMessage());
         }
+    }
+
+    /** The digest that covered {@code item} went without the user: the item comes back to be judged for the next one. */
+    private static void leaveDigest(JSONObject item, long now) throws Exception {
+        item.remove("digestCard");
+        if (item.optString("disposition").equals("digest")) item.put("nextCheckAt", now);
+    }
+
+    /**
+     * Cards an earlier build saved in the retired {@code taku-feed-1} format. The Home Feed keeps the
+     * ones it already has, but refuses new ones: a card that had not reached it yet goes, and its
+     * items come back to be judged at once, so the Feed agent can publish them again. False when
+     * there was none.
+     */
+    private boolean retireUnpublished(long now) throws Exception {
+        boolean retired = false;
+        JSONObject cards = state.getJSONObject("cards"), items = state.getJSONObject("items");
+        for (String id : keys(cards)) {
+            JSONObject entry = cards.getJSONObject(id);
+            if (CATALOG.equals(body(entry).optString("catalog"))) continue;
+            if (entry.optBoolean("shown") && !entry.optString("pending").equals("publish")) continue;
+            JSONObject members = entry.optJSONObject("members"), item = items.optJSONObject(entry.optString("item"));
+            JSONArray covered = members == null ? new JSONArray() : members.getJSONArray("items");
+            if (item != null) item.put("nextCheckAt", now);
+            for (int index = 0; index < covered.length(); index++) {
+                JSONObject member = items.optJSONObject(covered.optString(index));
+                if (member != null) leaveDigest(member, now);
+            }
+            withdraw(id);
+            retired = true;
+        }
+        return retired;
     }
 
     /** Counts for the status read: tracked items, shown and waiting cards, and today's user actions by type (opened, done, ...). */
@@ -870,18 +1046,31 @@ final class ConnectorFeed {
         return "CATCHING_UP";
     }
 
+    /**
+     * {@link #readActions(JSONObject, long)} for a card of {@code apps} about to be published. The read
+     * crosses processes and can take many seconds, long enough to sign out, switch accounts or switch
+     * an app off, so what the guard allowed before it is asked again before anything is made of it.
+     */
+    private void readActions(JSONObject root, long now, Iterable<String> apps, Guard guard) {
+        readActions(root, now);
+        for (String app : apps) guard.check(app);
+    }
+
     private void applyActions(JSONObject root, JSONArray events, long now) {
-        JSONObject cards = root.optJSONObject("cards"), items = root.optJSONObject("items");
-        if (cards == null || items == null) return;
+        JSONObject cards = root.optJSONObject("cards");
+        if (cards == null) return;
         for (int index = 0; index < events.length(); index++) {
             JSONObject frame = events.optJSONObject(index);
             if (frame == null || !"gui".equals(frame.optString("origin"))) continue;
             String cardId = frame.optString("cardId"), op = frame.optString("op");
             JSONObject entry = cards.optJSONObject(cardId);
             if (entry == null) continue;
-            // The user acted on the card they saw: a frame of an earlier publication (the card was
-            // replaced before this read) neither records against nor removes the card shown now.
-            if (!(frame.opt("revision") instanceof Number seen) || seen.longValue() != entry.optLong("revision")) continue;
+            // The user acted on the card they saw: this publication, or the one it replaces while it has
+            // not reached the Feed. A frame of any earlier one neither records against nor removes it.
+            JSONObject replaced = entry.optJSONObject("replaces");
+            if (!(frame.opt("revision") instanceof Number seen)) continue;
+            JSONObject shown = seen.longValue() == entry.optLong("revision") ? entry : replaced != null && seen.longValue() == replaced.optLong("revision") ? replaced : null;
+            if (shown == null) continue;
             String action = switch (op) {
                 case "remove" -> "removed";
                 case "action" -> switch (frame.optString("intentType")) {
@@ -896,18 +1085,7 @@ final class ConnectorFeed {
             if (action.isEmpty() || !frame.optString("phase", "accepted").equals("accepted")) continue;
             try {
                 record(frame.optLong("at", now), cardId, entry.optString("item"), entry.optString("app"), action);
-                if (action.equals("removed") || action.equals("done")) {
-                    JSONObject item = items.optJSONObject(entry.optString("item"));
-                    if (item != null) {
-                        JSONArray removed = item.optJSONArray("removedStates") == null ? new JSONArray() : item.getJSONArray("removedStates");
-                        if (!contains(removed, entry.optString("state"))) removed.put(entry.optString("state"));
-                        while (removed.length() > 20) removed.remove(0);
-                        item.put("removedStates", removed);
-                        if (action.equals("done")) item.put("disposition", "ignore");
-                        item.remove("cardId");
-                    }
-                    cards.remove(cardId);
-                }
+                if (action.equals("removed") || action.equals("done")) takenDown(entry, shown.optString("state"), action.equals("done"), now);
             } catch (Exception malformed) {
                 // One frame that cannot be kept does not stop the rest.
             }
@@ -985,8 +1163,19 @@ final class ConnectorFeed {
 
     // ---------------------------------------------------------------- what is kept
 
+    /**
+     * The cards of the turn's account, for a write of the Feed agent. The guard goes first: opening
+     * them for an account that is no longer signed in would withdraw and forget what belongs to the
+     * one that is.
+     */
+    private JSONObject open(String account, Guard guard) throws Exception {
+        guard.check(null);
+        return load(account);
+    }
+
     private JSONObject load(String account) throws Exception {
-        if (state == null) {
+        boolean opened = state == null;
+        if (opened) {
             try {
                 File file = new File(directory, "feed.json");
                 if (file.isFile()) state = new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
@@ -1007,6 +1196,7 @@ final class ConnectorFeed {
                     .put("revision", state.optLong("revision"));
             save();
         }
+        if (opened && retireUnpublished(clock.now())) save();
         return state;
     }
 

@@ -50,8 +50,7 @@ def mapped_names():
             raise ValueError(f'Mapping does not uniquely identify {cls}.{signature}: {matches}')
         return matches.pop()
     return {
-        'pool': member('org.agentos.agent.home.HomeActivity', 'org.agentos.agent.home.ui.ReactCardPool pool'),
-        'host': member('org.agentos.agent.home.ui.ReactCardPool', 'com.facebook.react.ReactHost host'),
+        'host': member('org.agentos.agent.MainApplication', 'com.facebook.react.ReactHost getReactHost()'),
         'resume': member(host_type, 'void onHostResume(android.app.Activity,com.facebook.react.modules.core.DefaultHardwareBackBtnHandler)'),
         'pause': member(host_type, 'void onHostPause(android.app.Activity)'),
         'destroy': member(host_type, 'void onHostDestroy(android.app.Activity)'),

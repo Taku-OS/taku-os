@@ -18,5 +18,6 @@ public final class Os {
     public static native long lseek(FileDescriptor fd, long offset, int whence) throws ErrnoException;
     private static native long[] stat(FileDescriptor fd) throws ErrnoException;
     public static StructStat fstat(FileDescriptor fd) throws ErrnoException { long[] s = stat(fd); return new StructStat((int) s[0], s[1]); }
+    public static native String descriptorPath(int fd);
     public static native int number(FileDescriptor fd);
 }

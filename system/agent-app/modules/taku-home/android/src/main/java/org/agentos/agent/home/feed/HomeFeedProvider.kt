@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
+import android.os.Process
 import android.os.SystemClock
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -45,6 +46,7 @@ class HomeFeedProvider : ContentProvider() {
       if (invitation) repo.awaitInvitations()
       val result: Any = when (method) {
         "feed/list" -> { awaitFirstPage(repo); repo.snapshot() }
+        "feed/projects" -> { repo.awaitInvitations(); repo.projects() }
         "feed/connector-actions" -> connectorActions(repo, p)
         "feed/get" -> {
           if (!invitation) awaitFirstPage(repo)
@@ -62,12 +64,15 @@ class HomeFeedProvider : ContentProvider() {
           if (ids.any { it.startsWith(MemoryFeed.PREFIX) }) repo.awaitInvitations()
           repo.reorderPins(ids, ORIGIN)
         }
-        "feed/publish" -> repo.publishCard(p.optJSONObject("card") ?: throw FeedException("INVALID_ARGUMENT", "card is required"), ORIGIN)
+        "feed/publish" -> repo.publishCard(p.optJSONObject("card") ?: throw FeedException("INVALID_ARGUMENT", "card is required"), ORIGIN,
+          if (p.has("unlessRemovedSince")) p.getLong("unlessRemovedSince") else null, if (p.has("replaces")) p.getString("replaces") else null,
+          p.optBoolean("restores"))
         "feed/retract" -> repo.retract(id(p), ORIGIN)
         "feed/action" -> runBlocking {
           val values = if (!p.has("values")) JSONObject() else p.optJSONObject("values")
             ?: throw FeedException("INVALID_ARGUMENT", "values must be an object")
-          FeedActions.dispatch(ctx, id(p), p.optString("actionId").ifBlank { throw FeedException("INVALID_ARGUMENT", "actionId is required") }, values, ORIGIN)
+          FeedActions.dispatch(ctx, id(p), p.optString("actionId").ifBlank { throw FeedException("INVALID_ARGUMENT", "actionId is required") },
+            values, FeedOrigin.ofCaller(callerUid, Process.myUid()), SeenCard(if (p.has("publication")) p.getString("publication") else null, if (p.has("revision")) p.getLong("revision") else null))
         }
         "feed/ask-taku" -> runBlocking { FeedActions.askAbout(ctx, id(p), ORIGIN) }
         "feed/reset" -> repo.reset(ORIGIN)

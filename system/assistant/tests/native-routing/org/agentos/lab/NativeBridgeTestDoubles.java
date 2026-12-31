@@ -24,6 +24,39 @@ final class PhoneNativeTools {
     static void clearActionReceipts() {}
     static JSONObject rejected(JSONObject call,String reason) throws Exception {return failure(reason);}
     static Dispatch bindForDispatch(JSONObject call,boolean approved,JSONObject spotifyHandoff,JSONObject actionConfirmation) {
+        if (NativeBridge.matchesTool(call.optString("tool"), "backup")) {
+            String frozen = call.getJSONObject("arguments").toString();
+            return () -> {
+                if (!NativeBridge.phoneTurnActive(call)) throw new IOException("TURN_NOT_ACTIVE");
+                executions.incrementAndGet();
+                return text(BackupBridge.control(new JSONObject(frozen), actionConfirmation).toString());
+            };
+        }
+        if (NativeBridge.matchesTool(call.optString("tool"), "calculator")) {
+            String frozen = call.getJSONObject("arguments").toString();
+            return () -> {
+                if (!NativeBridge.phoneTurnActive(call)) throw new IOException("TURN_NOT_ACTIVE");
+                executions.incrementAndGet();
+                return text(CalculatorBridge.control(new JSONObject(frozen)).toString());
+            };
+        }
+        if (NativeBridge.matchesTool(call.optString("tool"), "updater")) {
+            String frozen = call.getJSONObject("arguments").toString();
+            return () -> {
+                if (!NativeBridge.phoneTurnActive(call)) throw new IOException("TURN_NOT_ACTIVE");
+                executions.incrementAndGet();
+                return text(UpdaterBridge.control(new JSONObject(frozen)).toString());
+            };
+        }
+        if (NativeBridge.matchesTool(call.optString("tool"), "files") || NativeBridge.matchesTool(call.optString("tool"), "photos")) {
+            boolean files = NativeBridge.matchesTool(call.optString("tool"), "files");
+            String frozen = call.getJSONObject("arguments").toString();
+            return () -> {
+                if (!NativeBridge.phoneTurnActive(call)) throw new IOException("TURN_NOT_ACTIVE");
+                executions.incrementAndGet();
+                return text((files ? FilesBridge.control(new JSONObject(frozen)) : PhotosBridge.control(new JSONObject(frozen))).toString());
+            };
+        }
         if (NativeBridge.matchesTool(call.optString("tool"), "weather")) {
             String frozen = call.getJSONObject("arguments").toString();
             return () -> {
@@ -36,6 +69,14 @@ final class PhoneNativeTools {
             return () -> {
                 executions.incrementAndGet();
                 return text(RecorderBridge.control(new JSONObject(frozen), actionConfirmation).toString());
+            };
+        }
+        if (NativeBridge.matchesTool(call.optString("tool"), "apps")) {
+            String frozen = call.getJSONObject("arguments").toString();
+            return () -> {
+                if (!NativeBridge.phoneTurnActive(call)) throw new IOException("TURN_NOT_ACTIVE");
+                executions.incrementAndGet();
+                return text(AppsBridge.control(new JSONObject(frozen), actionConfirmation).toString());
             };
         }
         if (NativeBridge.matchesTool(call.optString("tool"), "camera")) {
@@ -59,6 +100,11 @@ final class PhoneNativeTools {
                 return text(NotificationsBridge.control(new JSONObject(frozen), actionConfirmation).toString());
             };
         }
+        if (NativeBridge.matchesTool(call.optString("tool"), "calls") && CallsBridge.requiresVoucher(call.optJSONObject("arguments"))) return () -> {
+            if (!NativeBridge.phoneTurnActive(call)) throw new IOException("TURN_NOT_ACTIVE");
+            executions.incrementAndGet();
+            return text(CallsBridge.control(call.getJSONObject("arguments"), actionConfirmation).toString());
+        };
         if (NativeBridge.matchesTool(call.optString("tool"), "sms")) return () -> {
             executions.incrementAndGet();
             return text(SmsBridge.control(call.getJSONObject("arguments"), actionConfirmation).toString());
@@ -104,7 +150,7 @@ final class PhoneNativeTools {
 }
 final class WorkspacePolicy {
     static void requireAppAllowed(String pkg) {
-        throw new AssertionError("Workspace app policy is outside this routing test");
+        if (!pkg.equals("com.example.app")) throw new AssertionError("Workspace app policy is outside this routing test");
     }
 }
 final class PhoneSurf {
@@ -192,7 +238,6 @@ final class WorkspaceExecutionRuntime {static void initialize() {}}
 final class MagpieDecisions { JSONObject control(JSONObject input) { return new JSONObject(); } }
 final class HarnessCatalog {
     static File apk() { return new File("unused-host-test.apk"); }
-    static JSONObject replyContract() { return new JSONObject(); }
 }
 final class ModelConnection {
     static JSONArray catalog() { throw new AssertionError("Model catalog is outside this routing test"); }
@@ -210,12 +255,22 @@ final class ModelConnection {
 final class TakuChatMemory { static String typed(JSONArray input) {return null;} static void request(String method,JSONObject params,boolean userWords,java.util.concurrent.CompletableFuture<JSONObject> result) {} static void taskTurn(JSONObject task,JSONObject params) {} static void event(JSONObject event) {} static void switched(boolean on) {} }
 final class MemoryBridge {
     static volatile java.util.concurrent.CountDownLatch previewStarted, previewRelease;
+
     static JSONObject provider(String method, JSONObject params) { throw new AssertionError(method); }
     static JSONObject lastRecorderRequest;
     static String lastRecorderMethod;
     static int recorderWrites;
     static JSONObject lastCameraRequest;
     static String lastCameraMethod;
+    static int backupWrites;
+    static JSONObject lastBackupRequest;
+    static String backupTransport = "com.stevesoltys.seedvault/.transport.ConfigurableBackupTransport";
+    static int appsWrites;
+    static JSONObject lastAppsRequest;
+    static String lastAppsMethod;
+    static JSONObject lastCallsRequest;
+    static int callsPlaced;
+    static int mmsSent;
     static int cameraWrites;
     static JSONObject lastMediaRequest;
     static String lastMediaMethod;
@@ -240,6 +295,18 @@ final class MemoryBridge {
             lastWeatherRequest = new JSONObject(args[9]); lastWeatherMethod = args[7]; weatherWrites++;
             return new JSONObject().put("ok", true).put("result", new JSONObject().put("command", args[7])).toString();
         }
+        if (args.length == 10 && args[5].equals("content://org.agentos.assistant.apps")) {
+            JSONObject input = new JSONObject(args[9]);
+            if (args[7].equals("resolve_action")) return new JSONObject().put("ok",true).put("result",new JSONObject()
+                    .put("packageName",input.getString("packageName")).put("appName","Example App").put("appIdentity","a".repeat(64))
+                    .put("launchActivity","com.example.app/.Main")).toString();
+            lastAppsRequest=input; lastAppsMethod=args[7];
+            if (java.util.Set.of("set_permission","revoke_permission").contains(args[7])
+                    && !"real-ui-voucher".equals(input.optJSONObject("confirmation")==null ? "" : input.getJSONObject("confirmation").optString("voucher")))
+                return new JSONObject().put("ok",false).put("code","APPS_CONFIRMATION_REQUIRED").toString();
+            if (java.util.Set.of("launch","set_permission","revoke_permission").contains(args[7])) appsWrites++;
+            return new JSONObject().put("ok",true).put("result",new JSONObject().put("command",args[7])).toString();
+        }
         if (args.length == 10 && args[5].equals("content://org.agentos.assistant.camera")) {
             if (args[7].equals("status")) return new JSONObject().put("ok",true).put("result",new JSONObject()
                     .put("cameraPermissionGranted",true).put("cameras",new JSONArray()
@@ -247,13 +314,15 @@ final class MemoryBridge {
                             .put(new JSONObject().put("cameraId","1").put("facing","front").put("flashAvailable",false)))).toString();
             JSONObject input = new JSONObject(args[9]);
             lastCameraRequest=input;lastCameraMethod=args[7];
-            if (args[7].equals("capture_photo") && !"real-ui-voucher".equals(input.optJSONObject("confirmation") == null ? "" : input.getJSONObject("confirmation").optString("voucher")))
+            if (java.util.Set.of("capture_photo","record_video").contains(args[7]) && !"real-ui-voucher".equals(input.optJSONObject("confirmation") == null ? "" : input.getJSONObject("confirmation").optString("voucher")))
                 return new JSONObject().put("ok", false).put("code", "CAMERA_CONFIRMATION_REQUIRED").toString();
             cameraWrites++;
             return new JSONObject().put("ok",true).put("result",new JSONObject().put("command",args[7])).toString();
         }
         if (args.length == 10 && args[5].equals("content://org.agentos.assistant.recorder")) {
             JSONObject input = new JSONObject(args[9]);
+            if (args[7].equals("playback_status")) return new JSONObject().put("ok",true).put("result",new JSONObject()
+                    .put("state","playing").put("recordingId",42).put("title","Voice memo").put("positionMs",100).put("durationMs",1234)).toString();
             if (args[7].equals("resolve_item")) return new JSONObject().put("ok",true).put("result",new JSONObject()
                     .put("id",input.getLong("recordingId")).put("title","Voice memo").put("displayName","Voice memo.m4a")
                     .put("relativePath","Recordings/Sound records/").put("durationMs",1234).put("sizeBytes",5678)).toString();
@@ -263,7 +332,7 @@ final class MemoryBridge {
             lastRecorderRequest=input;lastRecorderMethod=args[7];
             if (args[7].equals("start") && !"real-ui-voucher".equals(input.optJSONObject("confirmation") == null ? "" : input.getJSONObject("confirmation").optString("voucher")))
                 return new JSONObject().put("ok", false).put("code", "RECORDER_CONFIRMATION_REQUIRED").toString();
-            if (java.util.Set.of("start","stop","trash","restore").contains(args[7])) recorderWrites++;
+            if (java.util.Set.of("start","stop","trash","restore","play","pause","stop_playback").contains(args[7])) recorderWrites++;
             return new JSONObject().put("ok",true).put("result",new JSONObject().put("command",args[7])).toString();
         }
         if (args.length == 10 && args[5].equals("content://org.agentos.assistant.media")) {
@@ -298,25 +367,52 @@ final class MemoryBridge {
             JSONObject input = new JSONObject(args[9]);
             if (args[7].equals("resolve_recipient")) return new JSONObject().put("ok", true).put("result", new JSONObject()
                     .put("contactName", "Alice").put("address", "+12025550123").put("addressSuffix", "0123").put("body", input.getString("body"))).toString();
+            if (args[7].equals("resolve_mms")) return new JSONObject().put("ok",true).put("result",new JSONObject()
+                    .put("contactName","Alice").put("address","+12025550123").put("addressMasked","****0123").put("addressSuffix","0123")
+                    .put("body",input.getString("body")).put("mediaId",input.getLong("mediaId")).put("attachmentSha256","a".repeat(64))
+                    .put("displayName","approved.png").put("mimeType","image/png").put("sizeBytes",123).put("width",8).put("height",8)).toString();
             lastSmsRequest = input;
-            if (args[7].equals("send") && !"real-ui-voucher".equals(input.getJSONObject("confirmation").optString("voucher")))
+            if (java.util.Set.of("send","send_mms").contains(args[7]) && !"real-ui-voucher".equals(input.getJSONObject("confirmation").optString("voucher")))
                 return new JSONObject().put("ok", false).put("code", "SMS_CONFIRMATION_REQUIRED").toString();
-            return new JSONObject().put("ok", true).put("result", new JSONObject().put("sent", args[7].equals("send"))).toString();
+            if (args[7].equals("send_mms")) mmsSent++;
+            return new JSONObject().put("ok", true).put("result", new JSONObject().put("sent", java.util.Set.of("send","send_mms").contains(args[7]))).toString();
         }
-        if (args.length == 10 && args[5].equals("content://org.agentos.assistant.photos") && args[7].equals("media/get")) {
-            return new JSONObject().put("ok", true).put("result", new JSONObject().put("mediaId", 42).put("mediaType", "image")
-                    .put("displayName", "Trip.jpg").put("album", "Camera").put("relativePath", "DCIM/Camera/")
-                    .put("sizeBytes", 12345).put("mimeType", "image/jpeg")).toString();
+        if (args.length == 10 && (args[5].equals("content://org.agentos.assistant.photos") || args[5].equals("content://org.agentos.assistant.files"))) {
+            if (NativeBridge.lockHeld()) throw new AssertionError("Files/Photos IPC must run outside stateLock");
+            boolean files = args[5].endsWith(".files");
+            JSONObject current = files ? new JSONObject().put("fileId", 42).put("revision", "file-version").put("displayName", "Invoice.pdf")
+                    .put("relativePath", "Download/Receipts/").put("mimeType", "application/pdf").put("sizeBytes", 12345)
+                    : new JSONObject().put("mediaId", 42).put("mediaType", "image").put("displayName", "Trip.jpg").put("revision", "exact-media-revision")
+                    .put("album", "Camera").put("relativePath", "DCIM/Camera/").put("sizeBytes", 12345).put("mimeType", "image/jpeg");
+            JSONObject input = new JSONObject(args[9]);
+            if (files && args[7].equals("prepare")) current = new JSONObject().put("source", current).put("targetPath", "Documents/Work/")
+                    .put("newName", "Updated.pdf").put("state", "exact-file-snapshot").put("collisions", new JSONArray().put(new JSONObject()
+                            .put("fileId", 99).put("displayName", "UPDATED.PDF").put("relativePath", "Documents/Work/").put("sizeBytes", 67890).put("mimeType", "application/pdf")));
+            return new JSONObject().put("ok", true).put("result", current).toString();
         }
-        if (args.length == 10 && args[5].equals("content://org.agentos.assistant.files") && args[7].equals("get")) {
-            return new JSONObject().put("ok", true).put("result", new JSONObject().put("fileId", 42).put("revision", "file-version").put("displayName", "Invoice.pdf")
-                    .put("relativePath", "Download/Receipts/").put("mimeType", "application/pdf").put("sizeBytes", 12345)).toString();
+        if (args.length == 10 && (args[5].equals("content://org.agentos.assistant.calculator") || args[5].equals("content://org.agentos.assistant.updater"))) {
+            return new JSONObject().put("ok",true).put("result",new JSONObject().put("marker","authoritative P3 result")).toString();
+        }
+        if (args.length == 10 && args[5].equals("content://org.agentos.assistant.backup")) {
+            JSONObject input = new JSONObject(args[9]); lastBackupRequest = input;
+            if (args[7].equals("resolve_action")) return new JSONObject().put("ok",true).put("result",new JSONObject()
+                    .put("scope",input.optString("scope","all")).put("activeTransport",backupTransport)).toString();
+            if (args[7].equals("trigger_backup")) {
+                JSONObject confirmation = input.optJSONObject("confirmation");
+                if (confirmation == null || !confirmation.optString("voucher").equals("real-ui-voucher"))
+                    return new JSONObject().put("ok",false).put("code","BACKUP_CONFIRMATION_REQUIRED").toString();
+                if (!input.optString("activeTransport").equals(backupTransport))
+                    return new JSONObject().put("ok",false).put("code","BACKUP_STATE_CHANGED").toString();
+                backupWrites++;
+            }
+            return new JSONObject().put("ok",true).put("result",new JSONObject().put("backupEnabled",true).put("requested",args[7].equals("trigger_backup"))).toString();
         }
         if (args.length == 10 && args[5].equals("content://org.agentos.assistant.device-settings") && args[7].equals("status")) {
             String section = new JSONObject(args[9]).getString("section");
             JSONObject current = switch (section) {
                 case "display" -> new JSONObject().put("brightness", 123).put("brightnessMode", "auto").put("autoRotate", true).put("screenTimeoutMs", 60000);
                 case "volume" -> new JSONObject().put("alarm", new JSONObject().put("level", 5).put("min", 0).put("max", 10));
+                case "sound" -> new JSONObject().put("ringerMode", "normal").put("ringerModeCode", 2);
                 case "dnd" -> new JSONObject().put("mode", "off").put("zenMode", 0);
                 case "connectivity" -> new JSONObject().put("wifi", true).put("wifiState", "on").put("bluetooth", "on").put("airplaneMode", false);
                 default -> throw new AssertionError("Unexpected settings section " + section);
@@ -339,6 +435,17 @@ final class MemoryBridge {
             }
             return new JSONObject().put("ok", true).put("result", new JSONObject().put("contactId", 42).put("revision", "contact-version")
                     .put("displayName", "Alice").put("phones", new JSONArray().put(new JSONObject().put("suffix", "0123")))).toString();
+        }
+        if (args.length == 10 && args[5].equals("content://org.agentos.assistant.calls") && args[7].equals("resolve_call")) {
+            return new JSONObject().put("ok",true).put("result",new JSONObject().put("number","+12025550123")
+                    .put("contactName","Alice").put("numberMasked","****0123").put("numberSuffix","0123")).toString();
+        }
+        if (args.length == 10 && args[5].equals("content://org.agentos.assistant.calls") && args[7].equals("place_call")) {
+            lastCallsRequest = new JSONObject(args[9]);
+            if (!"real-ui-voucher".equals(lastCallsRequest.getJSONObject("confirmation").optString("voucher")))
+                return new JSONObject().put("ok",false).put("code","CALLS_CONFIRMATION_REQUIRED").toString();
+            callsPlaced++;
+            return new JSONObject().put("ok",true).put("result",new JSONObject().put("placed",true)).toString();
         }
         if (args.length == 10 && args[5].equals("content://org.agentos.assistant.calls") && args[7].equals("get")) {
             return new JSONObject().put("ok", true).put("result", new JSONObject()
@@ -393,6 +500,7 @@ final class SystemAi {
     static void settingsChanged() {}
     static JSONObject control(JSONObject input) { return new JSONObject(); }
     static JSONObject ui(JSONObject input) { throw new AssertionError("UI generation is outside this routing test"); }
+    static final class NotSent extends java.io.IOException {}
 }
 final class PhoneExecutionScreens {
     static final class Admission {final long revision;Admission(long revision){this.revision=revision;}}
@@ -503,6 +611,7 @@ final class PhoneAppCatalog {
     static volatile int user;
     static int currentUser() { return user; }
     static JSONObject requireLaunchable(String pkg){return new JSONObject();}
+    static JSONObject query(JSONObject input) { return new JSONObject(input.toString()).put("legacyCatalog",true); }
 }
 final class PluginCreator {static JSONObject catalogAdd(java.nio.file.Path path){return new JSONObject();}}
 final class SkillCredentials {static JSONObject control(JSONObject input){return new JSONObject();}}
@@ -541,6 +650,7 @@ final class HarnessContext {
     static JSONObject seed() {return new JSONObject().put("text","");}
     static void started(String thread,JSONObject seed) {}
     static void turnStarted(String thread,String turn,String task) {}
+    static void turnEnded(String thread,String turn) {}
     static JSONObject read(String thread) {return new JSONObject();}
 }
 final class AgentSkills {

@@ -74,6 +74,26 @@ public final class UiConfirmationVouchers {
         JSONObject args = params.optJSONObject("arguments");
         if (args == null) return null;
         String action = args.optString("action");
+        if (matchesTool(tool, "calls") && action.equals("place_call")) {
+            if (args.has("callId") || !(args.opt("number") instanceof String number)
+                    || !(args.opt("contactName") instanceof String name)) throw new IllegalArgumentException("CALLS_CONFIRMATION_REQUIRED");
+            return SensitiveActionConfirmation.callPlaceDecision(number, name);
+        }
+        if (matchesTool(tool, "sms") && action.equals("send_mms")) {
+            if (args.has("contactId") || args.has("threadId") || !(args.opt("address") instanceof String address)
+                    || !(args.opt("body") instanceof String body) || !(args.opt("attachmentSha256") instanceof String digest)
+                    || !(args.opt("mediaId") instanceof Integer || args.opt("mediaId") instanceof Long))
+                throw new IllegalArgumentException("SMS_CONFIRMATION_REQUIRED");
+            return SensitiveActionConfirmation.smsMmsDecision(address, body, ((Number) args.opt("mediaId")).longValue(), digest);
+        }
+        if (matchesTool(tool, "camera") && action.equals("record_video")) {
+            Object duration = args.opt("durationSeconds");
+            if (!(args.opt("lens") instanceof String lens) || !(args.opt("saveTo") instanceof String saveTo)
+                    || !(args.opt("withAudio") instanceof Boolean withAudio) || !(duration instanceof Integer || duration instanceof Long)
+                    || ((Number) duration).longValue() < 1 || ((Number) duration).longValue() > 60)
+                throw new IllegalArgumentException("CAMERA_CONFIRMATION_REQUIRED");
+            return SensitiveActionConfirmation.cameraRecordVideoDecision(lens, ((Number) duration).intValue(), withAudio, saveTo);
+        }
         if (matchesTool(tool, "recorder") && "start".equals(action)) {
             if (!(args.opt("title") instanceof String title)) throw new IllegalArgumentException("RECORDER_CONFIRMATION_REQUIRED");
             Object duration = args.opt("maxDurationSeconds");
@@ -88,6 +108,16 @@ public final class UiConfirmationVouchers {
                 throw new IllegalArgumentException("CAMERA_CONFIRMATION_REQUIRED");
             }
             return SensitiveActionConfirmation.cameraCaptureDecision(lens, flashMode, saveTo);
+        }
+        if (matchesTool(tool, "backup") && action.equals("trigger_backup")) {
+            if (!(args.opt("scope") instanceof String scope) || !(args.opt("activeTransport") instanceof String transport))
+                throw new IllegalArgumentException("BACKUP_CONFIRMATION_REQUIRED");
+            return SensitiveActionConfirmation.backupTriggerDecision(scope, transport);
+        }
+        if (matchesTool(tool, "apps") && (action.equals("set_permission") || action.equals("revoke_permission"))) {
+            String target = args.optString("target");
+            return SensitiveActionConfirmation.appsPermissionDecision(action, args.optString("packageName"), target,
+                    args.optString(target.equals("taku") ? "scope" : "permission"), args.optString("state"), args.optString("appIdentity"));
         }
         if (matchesTool(tool, "notifications")) {
             if ("dismiss".equals(action)) {

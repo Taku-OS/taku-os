@@ -64,6 +64,10 @@ def suite_files(script):
     while todo:
         text = (ROOT / todo.pop()).read_text(encoding='utf-8', errors='replace')
         for found in SOURCE.findall(text):
+            # A local Android build can leave a generated reply contract here.
+            # check_structure.py forbids tracked files under any out/ directory.
+            if 'out' in Path(found).parts:
+                continue
             if (ROOT / found).is_file() and found not in files:
                 files.add(found)
                 if found.endswith(('.py', '.sh')):

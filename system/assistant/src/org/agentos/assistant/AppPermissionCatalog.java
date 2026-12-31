@@ -156,7 +156,7 @@ final class AppPermissionCatalog {
         }
     }
 
-    private static JSONObject toAppDescriptor(PackageManager pm, PackageInfo info) throws Exception {
+    static JSONObject toAppDescriptor(PackageManager pm, PackageInfo info) throws Exception {
         ApplicationInfo ai = info.applicationInfo;
         if (ai == null) return null;
         String pkg = info.packageName;

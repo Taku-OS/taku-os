@@ -5,15 +5,11 @@
 import React from 'react';
 import {ActivityIndicator, Pressable, StyleSheet, Text, View, type StyleProp, type TextStyle, type ViewStyle} from 'react-native';
 import {Icon, type IconName} from './icons';
+import {ink, stewardStyles} from './palette.ts';
 import {statusColor} from './presentation.ts';
 import type {SessionStatus} from './contract.ts';
 
-export const ink = {
-  primary: '#1B1B1B', secondary: 'rgba(0,0,0,0.64)', tertiary: 'rgba(0,0,0,0.48)', hairline: 'rgba(0,0,0,0.07)',
-  orange: '#FF5A1F', orangeInk: '#B8400F', askFill: '#F7EEE8', run: '#4F86B0', ok: '#2F9B4E', okInk: '#237A3C', del: '#C2412D',
-  intro: '#3F4A5D', sectionInk: '#1F2A38', sectionCount: '#465265', card: 'rgba(255,255,255,0.92)', list: 'rgba(255,255,255,0.8)',
-  soft: 'rgba(0,0,0,0.07)', chip: 'rgba(0,0,0,0.06)', muted: '#5E666A', sheet: '#F2F4F7', okFill: '#E2F0E6',
-} as const;
+export {ink};
 
 type Weight = 'regular' | 'medium' | 'semibold' | 'display' | 'mono';
 const FAMILY: Record<Weight, string> = {regular: 'TakuBody', medium: 'TakuBodyMedium', semibold: 'TakuBodySemiBold', display: 'TakuDisplay', mono: 'TakuCode'};
@@ -23,8 +19,11 @@ export function type(size: number, weight: Weight = 'regular', color: string = i
     letterSpacing: weight === 'mono' ? 0 : weight === 'display' ? -size * 0.012 : -size * 0.01, includeFontPadding: false};
 }
 
+/** The dot of a session's status; an idle one is as quiet as the ground lets it be. */
+export const statusDot = (status: SessionStatus): string => status === 'idle' ? ink.faint : statusColor(status);
+
 export function Dot({status, color, size = 7}: {status?: SessionStatus; color?: string; size?: number}) {
-  return <View style={{width: size, height: size, borderRadius: size / 2, backgroundColor: color ?? (status ? statusColor(status) : ink.tertiary)}}/>;
+  return <View style={{width: size, height: size, borderRadius: size / 2, backgroundColor: color ?? (status ? statusDot(status) : ink.tertiary)}}/>;
 }
 
 /**
@@ -36,7 +35,7 @@ export function PillButton({label, onPress, variant = 'primary', size = 'md', bu
   busy?: boolean; disabled?: boolean; icon?: IconName; trailing?: IconName; minWidth?: number; style?: StyleProp<ViewStyle>; accessibilityLabel?: string;
 }) {
   const filled = variant === 'primary' || variant === 'danger';
-  const color = filled ? '#FFFFFF' : ink.primary;
+  const color = variant === 'danger' ? '#FFFFFF' : filled ? ink.onInverse : ink.primary;
   const height = size === 'lg' ? 48 : size === 'sm' ? 36 : 44;
   const inset = size === 'sm' ? 14 : 18;
   return <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? label} accessibilityState={{busy: !!busy, disabled: !!(disabled || busy)}}
@@ -82,23 +81,23 @@ export function SectionLabel({title, count}: {title: string; count?: number}) {
 export function Notice({text, tone = 'info', action, onAction}: {text: string; tone?: 'info' | 'error'; action?: string; onAction?: () => void}) {
   return <View style={[ui.notice, tone === 'error' && ui.noticeError]}>
     <Icon name={tone === 'error' ? 'alert' : 'refresh'} size={16} color={tone === 'error' ? ink.del : ink.secondary}/>
-    <Text style={[type(13.5, 'regular', tone === 'error' ? '#8A2A1B' : ink.secondary, 1.35), {flex: 1}]}>{text}</Text>
+    <Text style={[type(13.5, 'regular', tone === 'error' ? ink.errorText : ink.secondary, 1.35), {flex: 1}]}>{text}</Text>
     {action && onAction ? <Pressable onPress={onAction} hitSlop={8}><Text style={type(13.5, 'medium', ink.primary, 1.35)}>{action}</Text></Pressable> : null}
   </View>;
 }
 
-export const ui = StyleSheet.create({
+export const ui = stewardStyles(() => StyleSheet.create({
   pill: {flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, borderRadius: 999},
-  primary: {backgroundColor: '#1B1B1B'},
+  primary: {backgroundColor: ink.inverse},
   secondary: {backgroundColor: ink.soft},
-  outline: {backgroundColor: 'rgba(255,255,255,0.9)', borderWidth: 1, borderColor: 'rgba(0,0,0,0.1)'},
-  danger: {backgroundColor: ink.del},
-  switch: {width: 40, height: 24, borderRadius: 12, backgroundColor: '#1B1B1B'},
-  switchOff: {backgroundColor: 'rgba(0,0,0,0.18)'},
-  knob: {position: 'absolute', top: 3, width: 18, height: 18, borderRadius: 9, backgroundColor: '#FFFFFF'},
+  outline: {backgroundColor: ink.dock, borderWidth: 1, borderColor: ink.line},
+  danger: {backgroundColor: ink.danger},
+  switch: {width: 40, height: 24, borderRadius: 12, backgroundColor: ink.inverse},
+  switchOff: {backgroundColor: ink.switchOff},
+  knob: {position: 'absolute', top: 3, width: 18, height: 18, borderRadius: 9, backgroundColor: ink.onInverse},
   section: {flexDirection: 'row', alignItems: 'baseline', gap: 8, marginTop: 22, marginBottom: 10, marginHorizontal: 4},
   card: {padding: 16, borderRadius: 24, backgroundColor: ink.card},
-  notice: {flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 16, backgroundColor: 'rgba(255,255,255,0.66)'},
-  noticeError: {backgroundColor: '#FBEAE7'},
+  notice: {flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 16, backgroundColor: ink.glassNotice},
+  noticeError: {backgroundColor: ink.errorFill},
   row: {flexDirection: 'row', alignItems: 'center'},
-});
+}));

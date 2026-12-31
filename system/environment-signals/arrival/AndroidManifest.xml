@@ -12,7 +12,16 @@
         <provider android:authorities="org.agentos.assistant.event-sources"/>
         <intent><action android:name="org.agentos.environment.arrival.AVAILABLE"/></intent>
     </queries>
-    <application android:label="Taku Location Arrival" android:allowBackup="false">
+    <application android:label="@string/title" android:icon="@drawable/visits" android:allowBackup="false">
+        <activity android:name=".VisitActivity" android:exported="false"
+            android:theme="@android:style/Theme.DeviceDefault.DayNight"/>
+        <activity-alias android:name=".VisitLauncher" android:targetActivity=".VisitActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
         <provider android:name=".ArrivalProvider" android:authorities="org.agentos.environment.arrival"
             android:exported="true"/>
         <receiver android:name=".ArrivalReceiver" android:exported="false">
@@ -20,6 +29,9 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED"/>
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
                 <action android:name="android.intent.action.TIME_SET"/>
+                <action android:name="android.intent.action.USER_FOREGROUND"/>
+                <action android:name="android.intent.action.USER_BACKGROUND"/>
+                <action android:name="android.location.MODE_CHANGED"/>
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.PACKAGE_FULLY_REMOVED"/>

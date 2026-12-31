@@ -259,6 +259,8 @@ final class MemoryStore extends SQLiteOpenHelper {
   if(cardChange && personal.managed())throw new IllegalStateException("USE_DECISION_POLICY");
   if(cardChange)e.putLong("personalRevision",personal.revision()+1).putBoolean("invitationCards",input.getBoolean("invitationCards"))
       .putLong("invitationCardGeneration",prefs.getLong("invitationCardGeneration",0)+1);
+  boolean designChange=input.has("feedDescribe") && input.getBoolean("feedDescribe")!=prefs.getBoolean("feedDescribe",false);
+  if(designChange)e.putLong("feedDescribeGeneration",prefs.getLong("feedDescribeGeneration",0)+1);
   if(input.has("model")){String m=input.getString("model");if(m.length()>512)throw new IllegalArgumentException(context.getString(R.string.error_model_id_too_long));e.putString("model",m);if(!input.has("followSystem"))e.putBoolean("followSystem",m.isEmpty());}
   if(input.has("followSystem"))e.putBoolean("followSystem",input.getBoolean("followSystem"));
   if(input.has("sources")){JSONArray a=input.getJSONArray("sources");if(a.length()>200)throw new IllegalArgumentException(context.getString(R.string.error_too_many_sources));Set<String> p=new HashSet<>();for(int i=0;i<a.length();i++){String s=a.getString(i);if(!s.matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+"))throw new IllegalArgumentException(context.getString(R.string.error_invalid_source));p.add(s);}e.putStringSet("sources",p);}
@@ -282,7 +284,8 @@ final class MemoryStore extends SQLiteOpenHelper {
    invitations.invalidateComparison();
    decisions.signal();
   }
-  if(cardChange || decisionModelChange)conflictCards.changed();
+  if(cardChange || decisionModelChange || designChange)conflictCards.changed();
+  if(designChange && !input.getBoolean("feedDescribe"))ProactiveNotice.undesignLater(context,this);
   if(!Proactive.enabled(this))reminderGrants.clear();
   else reminderGrants.keySet().removeIf(source->!observing(source));
   if(revoke)getWritableDatabase().execSQL("UPDATE analysis_queue SET lease='',lease_until=0");cleanQueue();changed();ObservationService.policyChanged();requestAnalysis();

@@ -6,14 +6,56 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 import org.json.JSONObject;
 
 /** Read real APK entries through the broker, including every file nested in a skill bundle. */
 public final class HarnessCatalogAssetTest {
-    private static final String CONTRACT = "assets/native/reply-contract.json";
     private static final int SKILL_LIMIT = 256 * 1024;
+
+    /** Every prompt that asks for a card takes the rules from {@link GenUiGuide}; the skill's reader gets the same text. */
+    private static void genUiGuide(Path skills) throws IOException {
+        List<String> layout = GenUiGuide.LAYOUT.lines().toList(), rules = Stream.concat(GenUiGuide.SYNTAX.lines(), layout.stream()).toList();
+        if (layout.isEmpty() || layout.size() > 10) throw new AssertionError("The layout rules are at most ten lines, not " + layout.size());
+        Path skill = skills.resolve("taku-open-access/references/genui.md");
+        String text = Files.readString(skill);
+        if (!text.contains("\n### Syntax\n\n" + GenUiGuide.SYNTAX) || !text.endsWith("\n### Layout\n\n" + GenUiGuide.LAYOUT))
+            throw new AssertionError(skill + " differs from GenUiGuide: copy SYNTAX and LAYOUT into it");
+
+        stateRule(GenUiGuide.SYNTAX);
+
+        Path broker = Path.of("system/assistant/broker/org/agentos/lab");
+        for (String prompt : List.of("HarnessContext.java", "PhoneGenUi.java", "FeedAgent.java", "SystemAi.kt"))
+            if (!Files.readString(broker.resolve(prompt)).contains("GenUiGuide.RULES")) throw new AssertionError(prompt + " does not give the model GenUiGuide.RULES");
+        List<Path> sources;
+        try (var paths = Files.walk(broker)) {
+            sources = Stream.concat(paths.filter(path -> path.toString().matches(".*\\.(java|kt)") && !path.endsWith("GenUiGuide.java")),
+                    Stream.of(Path.of("system/agent-app/src/feed/feedGeneration.ts"))).toList();
+        }
+        Pattern hook = Pattern.compile("\\buseState\\b");
+        for (Path source : sources) {
+            String code = Files.readString(source);
+            for (String rule : rules) if (code.contains(rule.substring(2))) throw new AssertionError(source + " copies a rule of GenUiGuide: " + rule);
+            if (hook.matcher(code).find() || code.contains("nsh/base/plot")) throw new AssertionError(source + " writes NSH syntax rules of its own; use GenUiGuide");
+        }
+        System.out.println("PASS: one source for the " + rules.size() + " card rules, " + layout.size() + " of them layout");
+    }
+
+    /** A card may promise only what CardStates keeps: on a Panel or an ordinary Feed card, and nowhere else. */
+    private static void stateRule(String syntax) {
+        List<String> rules = syntax.lines().filter(line -> line.contains("taku.state")).toList();
+        if (rules.size() != 1) throw new AssertionError("One rule says what becomes of a card's state, not " + rules.size());
+        String rule = rules.get(0);
+        for (String said : List.of("back only on a Panel or an ordinary Feed card", "the same presentationRef shows the same projectId", "a params.state that is not empty comes before it",
+                "In Chat and on feed:rec.connector.*, feed:memory.* and feed:dining.calendar.* cards the state is temporary",
+                "must be written to the authoritative store", "saved only once that store has confirmed it"))
+            if (!rule.contains(said)) throw new AssertionError("The state rule does not say: " + said);
+        for (String promise : List.of("must survive leaving the page", "The host gives the last state back."))
+            if (syntax.contains(promise)) throw new AssertionError("Not every card's state is kept: " + promise);
+    }
 
     public static void main(String[] args) throws Exception {
         Path skills = Path.of(args[0]);
@@ -24,6 +66,8 @@ public final class HarnessCatalogAssetTest {
         if (!files.contains(skills.resolve("taku-open-access/SKILL.md")))
             throw new AssertionError("Missing open-access skill in " + skills);
 
+        genUiGuide(skills);
+
         Path apk = Files.createTempFile("harness-catalog-", ".apk");
         try {
             TaskBroker.apk = apk.toString();
@@ -33,7 +77,6 @@ public final class HarnessCatalogAssetTest {
                 entry(out, "assets/skills/oversized/SKILL.md", new byte[SKILL_LIMIT + 1]);
                 entry(out, "assets/skills/oversized/references/example.md", new byte[SKILL_LIMIT + 1]);
                 entry(out, "res/raw/oversized.json", new byte[128 * 1024 + 1]);
-                entry(out, CONTRACT, new byte[SKILL_LIMIT + 1]);
             }
             for (Path file : files) {
                 String path = assetPath(skills, file);
@@ -45,8 +88,7 @@ public final class HarnessCatalogAssetTest {
             reject("assets/skills/oversized/SKILL.md");
             reject("assets/skills/oversized/references/example.md");
             reject("res/raw/oversized.json");
-            reject(CONTRACT);
-            System.out.println("PASS: " + files.size() + " real skill files, 256 KiB skill boundary, ordinary asset and contract caps");
+            System.out.println("PASS: " + files.size() + " real skill files, 256 KiB skill boundary, ordinary asset cap");
 
             String cabinet = "assets/skills/taku-sticker-claw/scripts/game/shell.html";
             try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(apk))) {
@@ -55,17 +97,6 @@ public final class HarnessCatalogAssetTest {
             }
             reject(cabinet);
             reject("assets/skills/other/scripts/game/shell.html");
-
-            // The main reply suite also supplies its generated contract. The skill gate needs only a JDK.
-            if (args.length == 2) {
-                byte[] contract = Files.readAllBytes(Path.of(args[1]));
-                try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(apk))) {
-                    entry(out, CONTRACT, contract);
-                }
-                if (!HarnessCatalog.asset(CONTRACT).equals(new String(contract, StandardCharsets.UTF_8)))
-                    throw new AssertionError("Packaged contract was truncated");
-                System.out.println("PASS: actual reply contract (" + contract.length + " bytes)");
-            }
         } finally {
             Files.deleteIfExists(apk);
         }
@@ -92,5 +123,4 @@ public final class HarnessCatalogAssetTest {
 }
 
 final class TaskBroker {static String apk;static String command(String... args){return "package:"+apk;}}
-final class MainReplyStream {static String manifestHash(JSONObject value){throw new UnsupportedOperationException();}}
 final class HarnessStore {static String hash(String value){throw new UnsupportedOperationException();}static String canonical(JSONObject value){throw new UnsupportedOperationException();}}

@@ -817,6 +817,10 @@
             "variable": "Labels/On Attention (--labels-on-attention)"
           }
         }
+      },
+      "on-ink": {
+        "$value": "{palette.neutral.0}",
+        "$description": "On an ink button that stands on the brand color, which is ink in both appearances (Figma Panel Components, Highlight Alert)."
       }
     },
     "icons": {
@@ -926,6 +930,15 @@
           }
         }
       },
+      "panel-canvas": {
+        "$description": "Behind a card that Home or a Panel shows. In dark it is the ground of the cards themselves, so an edge between the two never shows.",
+        "$value": "{palette.neutral.100}",
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": "{palette.neutral.900}"
+          }
+        }
+      },
       "primary": {
         "$value": "{palette.neutral.0}",
         "$extensions": {
@@ -1004,6 +1017,15 @@
           },
           "ai.taku.figma": {
             "variable": "Separators/Default"
+          }
+        }
+      },
+      "card-edge": {
+        "$value": "{palette.neutral.0}",
+        "$description": "The lit edge of a plain card: it shows in the dark, where the card has almost the color of its ground.",
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": "{palette.white.a15}"
           }
         }
       }
@@ -1507,6 +1529,556 @@
           "ai.taku.figma": {
             "variable": "Dynamic Island/Camera"
           }
+        }
+      }
+    },
+    "storage": {
+      "$description": "Parts of a whole after the brand color (Figma Panel Components, Segmented Bar).",
+      "backups": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.3216,
+            0.3216,
+            0.3216
+          ],
+          "hex": "#525252"
+        },
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": {
+              "colorSpace": "srgb",
+              "components": [
+                0.8314,
+                0.8314,
+                0.8314
+              ],
+              "hex": "#D4D4D4"
+            }
+          },
+          "ai.taku.figma": {
+            "variable": "Storage/Backups",
+            "file": "MdImIDNqePpNZ62C0GLArW"
+          }
+        }
+      },
+      "mail": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.6706,
+            0.6706,
+            0.6706
+          ],
+          "hex": "#ABABAB"
+        },
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": {
+              "colorSpace": "srgb",
+              "components": [
+                0.4667,
+                0.4667,
+                0.4667
+              ],
+              "hex": "#777777"
+            }
+          },
+          "ai.taku.figma": {
+            "variable": "Storage/Mail",
+            "file": "MdImIDNqePpNZ62C0GLArW"
+          }
+        }
+      },
+      "vacant": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.7843,
+            0.7843,
+            0.7843
+          ],
+          "hex": "#C8C8C8"
+        },
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": {
+              "colorSpace": "srgb",
+              "components": [
+                0.3765,
+                0.3765,
+                0.3765
+              ],
+              "hex": "#606060"
+            }
+          },
+          "ai.taku.figma": {
+            "variable": "Storage/Vacant",
+            "file": "MdImIDNqePpNZ62C0GLArW"
+          }
+        },
+        "$description": "The hatch of what is left. Dark measured from the Figma render."
+      }
+    },
+    "scene": {
+      "$description": "What a scene card shows behind its glass, from its top edge down. The sky is Figma's; the other scenes have no frame there and follow its values: pale enough for dark labels by day, deep enough for light ones by night.",
+      "glass": {
+        "$description": "A frosted frame over a picture (Figma Panel Components, Journey Summary). Behind it, blur.lg.",
+        "fill": {
+          "$value": "{palette.white.a08}",
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": "{palette.black.a08}"
+            },
+            "ai.taku.figma": {
+              "variable": "Reference/Surface/Opacity 08",
+              "file": "MdImIDNqePpNZ62C0GLArW"
+            }
+          }
+        },
+        "rim": {
+          "$value": "{palette.neutral.0}",
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": "{palette.white.a36}"
+            },
+            "ai.taku.figma": {
+              "variable": "Labels/Placeholder (dark)",
+              "file": "MdImIDNqePpNZ62C0GLArW"
+            }
+          }
+        },
+        "inner": {
+          "$value": "{palette.white.a64}",
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": "{palette.black.a64}"
+            },
+            "ai.taku.figma": {
+              "variable": "Backgrounds/Translucent/Tertiary",
+              "file": "MdImIDNqePpNZ62C0GLArW"
+            }
+          }
+        }
+      },
+      "sheen": {
+        "$value": "{palette.white.a16}",
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": "{palette.black.a16}"
+          }
+        }
+      },
+      "sky": {
+        "high": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.3569,
+              0.6078,
+              0.9176
+            ],
+            "hex": "#5B9BEA"
+          },
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": {
+                "colorSpace": "srgb",
+                "components": [
+                  0.0392,
+                  0.0784,
+                  0.1569
+                ],
+                "hex": "#0A1428"
+              }
+            }
+          }
+        },
+        "middle": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.749,
+              0.851,
+              0.9725
+            ],
+            "hex": "#BFD9F8"
+          },
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": {
+                "colorSpace": "srgb",
+                "components": [
+                  0.149,
+                  0.2706,
+                  0.4314
+                ],
+                "hex": "#26456E"
+              }
+            }
+          }
+        },
+        "low": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9294,
+              0.9529,
+              0.9882
+            ],
+            "hex": "#EDF3FC"
+          },
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": {
+                "colorSpace": "srgb",
+                "components": [
+                  0.2275,
+                  0.3843,
+                  0.6039
+                ],
+                "hex": "#3A629A"
+              }
+            }
+          }
+        }
+      },
+      "sunset": {
+        "high": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              1.0,
+              0.6118,
+              0.4784
+            ],
+            "hex": "#FF9C7A"
+          },
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": {
+                "colorSpace": "srgb",
+                "components": [
+                  0.0941,
+                  0.0392,
+                  0.1098
+                ],
+                "hex": "#180A1C"
+              }
+            }
+          }
+        },
+        "middle": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              1.0,
+              0.7804,
+              0.6314
+            ],
+            "hex": "#FFC7A1"
+          },
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": {
+                "colorSpace": "srgb",
+                "components": [
+                  0.2902,
+                  0.1137,
+                  0.1804
+                ],
+                "hex": "#4A1D2E"
+              }
+            }
+          }
+        },
+        "low": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              1.0,
+              0.9373,
+              0.8588
+            ],
+            "hex": "#FFEFDB"
+          },
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": {
+                "colorSpace": "srgb",
+                "components": [
+                  0.6039,
+                  0.2745,
+                  0.1882
+                ],
+                "hex": "#9A4630"
+              }
+            }
+          }
+        }
+      },
+      "emerald": {
+        "high": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.4196,
+              0.7804,
+              0.6196
+            ],
+            "hex": "#6BC79E"
+          },
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": {
+                "colorSpace": "srgb",
+                "components": [
+                  0.0157,
+                  0.0745,
+                  0.0549
+                ],
+                "hex": "#04130E"
+              }
+            }
+          }
+        },
+        "middle": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.698,
+              0.898,
+              0.7843
+            ],
+            "hex": "#B2E5C8"
+          },
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": {
+                "colorSpace": "srgb",
+                "components": [
+                  0.0431,
+                  0.2275,
+                  0.1686
+                ],
+                "hex": "#0B3A2B"
+              }
+            }
+          }
+        },
+        "low": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9333,
+              0.9765,
+              0.9333
+            ],
+            "hex": "#EEF9EE"
+          },
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": {
+                "colorSpace": "srgb",
+                "components": [
+                  0.1216,
+                  0.4314,
+                  0.3137
+                ],
+                "hex": "#1F6E50"
+              }
+            }
+          }
+        }
+      },
+      "aurora": {
+        "high": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.4902,
+              0.698,
+              0.9255
+            ],
+            "hex": "#7DB2EC"
+          },
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": {
+                "colorSpace": "srgb",
+                "components": [
+                  0.0196,
+                  0.0431,
+                  0.1176
+                ],
+                "hex": "#050B1E"
+              }
+            }
+          }
+        },
+        "middle": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.6588,
+              0.8706,
+              0.8392
+            ],
+            "hex": "#A8DED6"
+          },
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": {
+                "colorSpace": "srgb",
+                "components": [
+                  0.0588,
+                  0.2235,
+                  0.2824
+                ],
+                "hex": "#0F3948"
+              }
+            }
+          }
+        },
+        "low": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9176,
+              0.9686,
+              0.898
+            ],
+            "hex": "#EAF7E5"
+          },
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": {
+                "colorSpace": "srgb",
+                "components": [
+                  0.1294,
+                  0.4784,
+                  0.4
+                ],
+                "hex": "#217A66"
+              }
+            }
+          }
+        }
+      }
+    },
+    "glow": {
+      "$description": "The light behind a flag, from its left edge to its right: why something is shown (Figma Panel Components, Message Card, 2646:25326). The same in both appearances, with labels.on-attention on it.",
+      "1": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.8157,
+            0.8706,
+            0.949
+          ],
+          "hex": "#D0DEF2"
+        }
+      },
+      "2": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.9059,
+            0.8667,
+            0.9137
+          ],
+          "hex": "#E7DDE9"
+        }
+      },
+      "3": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.9961,
+            0.8667,
+            0.8431
+          ],
+          "hex": "#FEDDD7"
+        }
+      },
+      "4": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.9882,
+            0.9451,
+            0.8941
+          ],
+          "hex": "#FCF1E4"
+        }
+      }
+    },
+    "range": {
+      "$description": "A scale from bad to good, by where on it a stroke stands: 0, 0.29, 0.57, 0.77 and 1 of its length; `marker` is the stroke of a good value (Figma Panel Components, Air Quality Card, 2646:13575). The same in both appearances.",
+      "1": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.949,
+            0.302,
+            0.2706
+          ],
+          "hex": "#F24D45"
+        }
+      },
+      "2": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.9804,
+            0.651,
+            0.2706
+          ],
+          "hex": "#FAA645"
+        }
+      },
+      "3": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.8392,
+            0.8784,
+            0.6078
+          ],
+          "hex": "#D6E09B"
+        }
+      },
+      "4": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.4627,
+            0.8078,
+            0.549
+          ],
+          "hex": "#76CE8C"
+        }
+      },
+      "5": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.2,
+            0.7608,
+            0.5098
+          ],
+          "hex": "#33C282"
+        }
+      },
+      "marker": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.0392,
+            0.6392,
+            0.3686
+          ],
+          "hex": "#0AA35E"
         }
       }
     }

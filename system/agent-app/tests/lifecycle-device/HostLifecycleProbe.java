@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Intent;
 import android.os.Bundle;
-import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -34,12 +33,7 @@ public final class HostLifecycleProbe extends Instrumentation {
     try {
       home = open("org.agentos.agent.home.HomeActivity");
       chat = open("org.agentos.agent.MainActivity");
-      Field poolField = home.getClass().getDeclaredField(args.getString("pool"));
-      poolField.setAccessible(true);
-      Object pool = poolField.get(home);
-      Field hostField = pool.getClass().getDeclaredField(args.getString("host"));
-      hostField.setAccessible(true);
-      host = hostField.get(pool);
+      host = home.getApplication().getClass().getMethod(args.getString("host")).invoke(home.getApplication());
       resume = method(args.getString("resume"), 2);
       pause = method(args.getString("pause"), 1);
       destroy = method(args.getString("destroy"), 1);
@@ -74,6 +68,14 @@ public final class HostLifecycleProbe extends Instrumentation {
           check("last-destroy", "BEFORE_CREATE", null);
           call(resume, chat, chat);
           check("resume-after-destroy", "RESUMED", chat);
+          // As when the process starts anew under the open, translucent chat: Home resumes behind it, after it.
+          callActivityOnResume(home);
+          check("home-resumed-behind-chat", "RESUMED", chat);
+          home.onTopResumedActivityChanged(true);
+          check("home-on-top", "RESUMED", home);
+          home.onTopResumedActivityChanged(false);
+          callActivityOnPause(home);
+          check("back-to-chat", "RESUMED", chat);
         } catch (Throwable error) {
           failure[0] = unwrap(error);
         } finally {

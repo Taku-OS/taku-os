@@ -5,13 +5,13 @@ NEVER open Messaging to screenshot or scroll its message history. `draft_prepare
 may open a prefilled composition screen after native approval; it never sends.
 
 Data comes directly from Android `Telephony.Sms`, the same authoritative database
-shown by Messaging. This interface does not provide MMS, RCS, attachments, remote
-sync-only data or delivery receipts. Permission failures are errors, not empty results.
+shown by Messaging. History does not include MMS/RCS or remote sync-only data. Image MMS sending is
+available through `send_mms`; delivery receipts are unavailable. Permission failures are errors, not empty results.
 
 ## Native tool
 
-`taku_phone.sms` accepts `action: threads | list | search | get | draft_prepare | send`.
-The first four are local observations. Both writes ALWAYS show native approval,
+`taku_phone.sms` accepts `action: threads | list | search | get | draft_prepare | send | send_mms`.
+The first four are local observations. All writes ALWAYS show native approval,
 even in `full` mode, and are blocked in read-only conversations. Do not invoke
 `confirm_action` separately. The card shows the resolved contact and address suffix,
 the FULL message body, and whether it opens a draft or sends a real SMS. An oversized
@@ -135,3 +135,70 @@ Errors include `INVALID_JSON`, `REQUEST_TOO_LARGE`, `INVALID_ARGUMENT`,
 `SMS_ACTION_UNSUPPORTED`, and `SMS_PROVIDER_ERROR`. Narrow large reads; never infer
 “no messages” from an error. Internal diagnostics log only the method and exception
 class, never recipient or message contents.
+
+## Image MMS
+
+`send_mms` takes exactly ONE recipient selector (`address`, `contactId`, `threadId`),
+required positive integer `mediaId`, and optional `body` (default empty caption,
+maximum 1000 UTF-16 characters). Nonempty captions use SMS validation and trimming;
+all control and Unicode format characters, including tabs/newlines, are rejected.
+Recipient resolution has the same ambiguity rules as SMS.
+
+The media ID must name one published, non-trashed image in MediaStore Images:
+JPEG, PNG, GIF or WebP with size 1..1,048,576 bytes (1 MiB). Its actual bytes must
+have decodable positive image bounds and the declared MIME. There is no arbitrary
+path/URI, URL download, video, resizing, recompression or multiple-attachment input.
+
+```json
+{"action":"send_mms","contactId":42,"mediaId":7,"body":"Here is the photo"}
+```
+
+Read-only preflight `resolve_mms` returns canonical `address`, current `contactName`,
+`addressMasked`, `addressSuffix`, canonical `body`, `bodyLength`, `mediaId`,
+`attachmentSha256`, `displayName`, `mimeType`, `sizeBytes`, `width`, and `height`.
+It reads bounded image bytes and computes SHA-256 without sending or granting access.
+The card shows the recipient, full caption, outgoing filename/type/size/dimensions and digest.
+The outgoing `displayName` is derived from the verified image type (`image.jpg`,
+`image.png`, `image.gif` or `image.webp`). Both the MMS part name and Content-Location
+use that filename even if the local image is renamed during approval.
+
+```sh
+content call --uri content://org.agentos.assistant.sms --method resolve_mms \
+  --arg '{"contactId":42,"mediaId":7,"body":"Here is the photo"}'
+# Raw send deliberately fails SMS_CONFIRMATION_REQUIRED; a digest is not approval.
+content call --uri content://org.agentos.assistant.sms --method send_mms \
+  --arg '{"address":"+12025550123","body":"","mediaId":7,"attachmentSha256":"<resolved-digest>"}'
+```
+
+Native approval is mandatory even in `full` and blocked in `readOnly`. The frozen
+execution arguments are ONLY `address`, `body`, `mediaId`, `attachmentSha256`.
+Mutable `contactId`/`threadId` are rejected. A live UI issues the same 60-second,
+card/thread/turn-bound, single-use voucher used for other sensitive operations,
+bound to all four frozen values. The provider atomically consumes it BEFORE any
+attachment read, contact lookup or sending. It rereads the image and verifies the
+digest (`MEDIA_CHANGED` on changed content); the verified bytes are exactly those
+encoded. Missing/forged/replayed/changed-argument approvals fail
+`SMS_CONFIRMATION_REQUIRED`, including trusted raw CLI callers. No CLI minting exists.
+
+The pure Java encoder produces OMA/WAP `m-send-req` with a WSP multipart/mixed body:
+UTF-8 caption when nonempty plus the original image. `SmsManager.sendMultimediaMessage`
+uses the default valid SMS subscription. A private UUID-scoped cache PDU is exposed
+only through non-exported `org.agentos.assistant.mms-pdu` with a read grant to
+`com.android.mms.service`; public SmsProvider URI grants remain disabled. Failure
+before queueing revokes/deletes the stage immediately; accepted stages and grants
+expire after ten minutes because the service reads asynchronously. Orphan stages
+are removed when the provider process restarts. This private URI is never returned
+to the model or used as a general attachment export endpoint.
+
+Result: `{queued:true,state:"submitted",type:"mms",addressSuffix,addressMasked,contactName,
+mediaId,displayName,mimeType,sizeBytes,attachmentSha256,bodyLength,width,height}`.
+Queued means accepted by SmsManager, NOT carrier delivery or successful billing.
+Carrier size/type support may be stricter than the local cap. Security and invalid
+subscription/manager arguments fail honestly; asynchronous delivery status is not
+available. NEVER retry automatically after an error or lost response.
+
+Additional errors: `INVALID_MEDIA_ID`, `MEDIA_NOT_FOUND` (missing/pending/trashed),
+`INVALID_MEDIA` (bad filename, bounds or MIME mismatch), `MMS_MEDIA_UNSUPPORTED`,
+`MMS_MEDIA_TOO_LARGE`, `MEDIA_CHANGED`, `INVALID_MMS_PDU`, `MMS_STAGE_FAILED`.
+Existing `SMS_SUBSCRIPTION_UNAVAILABLE`, `SMS_SERVICE_UNAVAILABLE`,
+`SMS_PERMISSION_DENIED`, validation and provider errors also apply.

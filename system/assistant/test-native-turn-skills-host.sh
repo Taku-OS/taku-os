@@ -22,6 +22,7 @@ mkdir -p "$task_out/classes"
  system/assistant/broker/org/agentos/lab/GeneratedFiles.java \
  system/assistant/broker/org/agentos/lab/LiveTaskProgress.java \
  system/assistant/broker/org/agentos/lab/HarnessContext.java \
+ system/assistant/broker/org/agentos/lab/GenUiGuide.java \
  system/memory/src/org/agentos/memory/RecallRequest.java \
  system/assistant/broker/org/agentos/lab/ProactiveCron.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventBus.java \

@@ -292,7 +292,71 @@ public final class ActivityHistoryStoreTest {
         }
     }
 
+    private static void taskMarkers() throws Exception {
+        var root = java.nio.file.Files.createTempDirectory("timeline-tasks");
+        try {
+            for (String id : List.of("1","2","3","4","5","x")) {
+                var d = java.nio.file.Files.createDirectory(root.resolve(id));
+                if (id.equals("3")) java.nio.file.Files.createSymbolicLink(d.resolve("done"),root.resolve("1/done"));
+                else java.nio.file.Files.writeString(d.resolve("done"),id.equals("2") ? "failed" : "completed");
+            }
+            var rows = new ArrayList<JSONObject>();
+            var seen = new java.util.HashSet<>(Set.of("5"));
+            HistoryRecords.taskMarkers(root.toFile(),1,Long.MAX_VALUE,rows,seen);
+            HistoryRecords.taskMarkers(root.toFile(),1,Long.MAX_VALUE,rows,seen);
+            check(rows.size()==2, "Only distinct completed task markers are visible");
+            for (var row : rows) check(row.length()==2 && Set.of("1","4").contains(row.getString("id")),
+                    "Task ID and timestamp only");
+        } finally {
+            try (var paths = java.nio.file.Files.walk(root)) {
+                for (var path : paths.sorted(java.util.Comparator.reverseOrder()).toList())
+                    java.nio.file.Files.delete(path);
+            }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        taskMarkers();
+        String privateUrl = "https://example.org/private?token=hidden";
+        var bookmark = new JSONObject().put("bookmarkId","1").put("url",privateUrl).put("title",privateUrl);
+        JSONObject projected = HistoryRecords.browserEntry(bookmark,false,1234);
+        check(projected.getString("domain").equals("example.org") && projected.getString("title").isEmpty()
+                && !projected.toString().contains("hidden"), "Surf fallback URL is private");
+        Fixture events = new Fixture();
+        events.add("visits", new JSONObject().put("id","v").put("timeMs",1000).put("placeId","p")
+                .put("startMs",300).put("lastMs",3000).put("endMs",JSONObject.NULL).put("state","incomplete")
+                .put("durationMs",2000).put("label","Library").put("labelSource","user").put("lat","private"));
+        events.add("notebook", new JSONObject().put("id","n").put("kind","knowledge").put("title","Check")
+                .put("timeMs",1500).put("summary","private"));
+        events.add("bookmarks", new JSONObject().put("id","b").put("timeMs",1700).put("title","Guide")
+                .put("domain","example.com").put("url","private"));
+        events.add("tasks", new JSONObject().put("id","42").put("timeMs",1600).put("prompt","private"));
+        JSONObject merged = events.query(request("visit","note_saved","bookmark_added","task_completed"));
+        JSONArray rows = merged.getJSONArray("items");
+        check(!merged.getBoolean("partial") && rows.length()==4, "Explicit cross-source query");
+        check(!merged.toString().contains("private"),"No precise location, note text, URL or task prompt");
+        check(rows.getJSONObject(0).getString("domain").equals("example.com"),"Bookmark first");
+        check(rows.getJSONObject(3).isNull("endMs"),"Unknown departure stays unknown");
+        JSONObject coarse = ActivityHistoryStore.query(request("visit"),
+                (name,from,to,limit,offset,pkg) -> {
+                    JSONObject page = events.page(name,from,to,limit,offset,pkg);
+                    JSONObject visit = new JSONObject(page.getJSONArray("items").getJSONObject(0).toString());
+                    return page.put("items",new JSONArray().put(visit.put("approximate",true))).put("partial",true);
+                });
+        check(coarse.getBoolean("partial") && coarse.getJSONArray("items").getJSONObject(0).getBoolean("approximate"),
+                "Preserve coarse visit qualifier in timeline");
+        JSONObject noFix = ActivityHistoryStore.query(request("visit"),
+                (name,from,to,limit,offset,pkg) -> new JSONObject().put("items",new JSONArray())
+                        .put("nextOffset",JSONObject.NULL).put("partial",true));
+        check(noFix.getBoolean("partial") && noFix.getJSONArray("items").length()==0
+                && noFix.getJSONObject("sources").getJSONObject("visits").getString("status").equals("partial"),
+                "No reliable fix is not a complete empty history");
+        JSONObject subset = ActivityHistoryStore.query(request("task_completed"),
+                (name,from,to,limit,offset,pkg) -> events.page(name,from,to,limit,offset,pkg).put("partial",true));
+        check(subset.getBoolean("partial") && subset.getJSONArray("items").length()==1
+                && subset.isNull("nextOffset"),"Keep visible tasks when only one task store is readable");
+        check(events.query(request("visit").put("query","LIBRA")).getJSONArray("items").length()==1,"Place filter");
+        check(events.query(request()).getJSONArray("items").length()==0,"Explicit sources stay private by default");
         recordings();
         sessionIntegration();
         validation();

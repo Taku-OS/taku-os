@@ -59,9 +59,10 @@ fun LauncherGlass(scene: GraphicsLayer, modifier: Modifier = Modifier, content: 
     Canvas(Modifier.matchParentSize()) {
       val dimensions = IntSize(size.width.roundToInt(), size.height.roundToInt())
       if (Build.VERSION.SDK_INT >= 33 && dimensions.width > 0 && dimensions.height > 0) {
-        if (effectKey[0] != (dimensions to density)) {
-          region.renderEffect = Shaders.menuGlass(size.width, size.height, density).asComposeRenderEffect()
-          effectKey[0] = dimensions to density
+        val key = Triple(dimensions, density, colors)
+        if (effectKey[0] != key) {
+          region.renderEffect = Shaders.menuGlass(size.width, size.height, density, colors.surfaceMenu, colors.isDark).asComposeRenderEffect()
+          effectKey[0] = key
         }
         region.clip = true
         region.record(dimensions) { translate(-origin.x, -origin.y) { drawLayer(scene) } }

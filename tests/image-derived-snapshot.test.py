@@ -183,13 +183,15 @@ class Derived(unittest.TestCase):
         manifest=parent/'input-manifest.json'
         manifest.write_text(json.dumps({'digest':key,'files':records,'integrationProfile':'taku-branding-v1',
                                         'runtimeIntegration':{'readyForBuild':True,'sourceCommit':'approved runtime'}}))
-        for name in IMAGE.MEMORY_PERMISSION_OVERLAYS:
+        for name in (*IMAGE.MEMORY_PERMISSION_OVERLAYS, 'image/legacy/taku-memory-privapp-v1.xml'):
             p=self.work/name;p.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(ROOT/name,p)
         before={p.relative_to(parent):p.read_bytes() for p in parent.rglob('*') if p.is_file()}
         with mock.patch.object(IMAGE,'MEMORY_PERMISSION_PARENT',key), mock.patch.object(IMAGE,'MEMORY_PERMISSION_MANIFEST',IMAGE.digest(manifest)):
             target, _=IMAGE.integration_snapshot(key,'taku-memory-privapp-v1')
             derived=json.loads((target/'input-manifest.json').read_text())
             self.assertEqual(derived['overlayPaths'],sorted(IMAGE.MEMORY_PERMISSION_OVERLAYS))
+            self.assertEqual((target/'system/memory/org.agentos.memory.xml').read_bytes(),
+                             (ROOT/'image/legacy/taku-memory-privapp-v1.xml').read_bytes())
             self.assertEqual(derived['runtimeIntegration']['sourceCommit'],'approved runtime')
             self.assertEqual((target/'system/assistant/Main.java').read_bytes(),files['system/assistant/Main.java'])
             self.assertEqual((target/'image/taku.mk').read_bytes(),files['image/taku.mk'])

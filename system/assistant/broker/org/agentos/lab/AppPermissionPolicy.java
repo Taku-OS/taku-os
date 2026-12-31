@@ -202,6 +202,12 @@ public final class AppPermissionPolicy {
                 }
                 JSONObject scopes = g.optJSONObject("scopes");
                 if (scopes == null) throw new IOException("INVALID_GRANT_SCOPES");
+                JSONArray defaults = g.optJSONArray("defaultScopes");
+                if (g.has("defaultScopes") && defaults == null) throw new IOException("INVALID_GRANT_SCOPES");
+                if (defaults != null) for (int i = 0; i < defaults.length(); i++) {
+                    if (!(defaults.get(i) instanceof String scope) || !SCOPES.contains(scope) || SCOPE_TAKU_ROOT.equals(scope))
+                        throw new IOException("INVALID_GRANT_SCOPE_VALUE");
+                }
                 for (String scope : SCOPES) {
                     if (!scopes.has(scope) && LATER_SCOPES.contains(scope)) continue;
                     if (!(scopes.opt(scope) instanceof Boolean)) throw new IOException("INVALID_GRANT_SCOPE_VALUE");
@@ -251,13 +257,24 @@ public final class AppPermissionPolicy {
         /** Whether the user decided [scope] in this manual grant (an explicit true or false). */
         static boolean decided(JSONObject grant, String scope) {
             JSONObject scopes = grant == null ? null : grant.optJSONObject("scopes");
-            return scopes != null && scopes.has(scope);
+            return scopes != null && scopes.has(scope) && !defaultsScope(grant, scope);
+        }
+
+        static boolean defaultsScope(JSONObject grant, String scope) {
+            JSONArray defaults = grant == null ? null : grant.optJSONArray("defaultScopes");
+            if (defaults != null) for (int i = 0; i < defaults.length(); i++) if (scope.equals(defaults.optString(i))) return true;
+            return false;
         }
 
         public static JSONObject effectiveScopes(String mode, boolean allowRootInYolo, JSONObject grant)
                 throws Exception {
             JSONObject manual = grant != null && "manual".equals(grant.optString("source"))
                     ? grant.getJSONObject("scopes") : null;
+            if (manual != null && grant.optJSONArray("defaultScopes") != null) {
+                manual = new JSONObject(manual.toString());
+                JSONObject fallback = effectiveScopes(mode, allowRootInYolo, null);
+                for (String scope : SCOPES) if (defaultsScope(grant, scope)) manual.put(scope, fallback.optBoolean(scope, false));
+            }
             switch (mode) {
                 case MODE_DENY: {
                     JSONObject blocked = emptyScopes();
@@ -313,6 +330,9 @@ public final class AppPermissionPolicy {
                     ? grant.getString("autoReason").trim() : JSONObject.NULL;
             Object updatedAt = grant != null && grant.has("updatedAt") && grant.optLong("updatedAt", 0L) > 0L
                     ? grant.getLong("updatedAt") : JSONObject.NULL;
+            JSONObject overrides = new JSONObject();
+            for (String scope : SCOPES) overrides.put(scope, "manual".equals(grantSource) && decided(grant, scope)
+                    ? (scopes.optBoolean(scope) ? "allow" : "deny") : "default");
             return new JSONObject()
                     .put("packageName", app.getString("packageName"))
                     .put("label", label)
@@ -321,6 +341,7 @@ public final class AppPermissionPolicy {
                     .put("enabled", app.optBoolean("enabled", true))
                     .put("certSha256", app.optString("certSha256", ""))
                     .put("grantSource", grantSource)
+                    .put("scopeOverrides", overrides)
                     .put("scopes", scopes)
                     .put("effectiveScopes", effective)
                     .put("autoReason", autoReason)
@@ -441,17 +462,24 @@ public final class AppPermissionPolicy {
         public JSONObject setScope(
                 String packageName, String scope, boolean allowed, String origin, JSONArray installedApps)
                 throws Exception {
+            return setScopeState(packageName, scope, allowed, origin, installedApps);
+        }
+
+        /** Null removes only this scope's override; never resets unrelated permissions. */
+        public JSONObject setScopeState(String packageName, String scope, Boolean allowed, String origin, JSONArray installedApps)
+                throws Exception {
             requirePackageName(packageName);
             requireScope(scope);
+            if (allowed == null && SCOPE_TAKU_ROOT.equals(scope)) throw new IOException("PERMISSION_DENIED");
             boolean ui = "ui".equals(origin);
             try (CleanupWork.Held ignored = CleanupWork.lock(lock)) {
                 JSONObject state = readLocked();
                 String mode = state.getString("mode");
                 if (!ui) {
                     if (MODE_MANUAL.equals(mode)) throw new IOException("MANUAL_MODE_LOCKED");
-                    if (SCOPE_TAKU_ROOT.equals(scope) && allowed) throw new IOException("PERMISSION_DENIED");
+                    if (SCOPE_TAKU_ROOT.equals(scope) && Boolean.TRUE.equals(allowed)) throw new IOException("PERMISSION_DENIED");
                     // Block mode's only per-app exception is the user's own decision.
-                    if (MODE_DENY.equals(mode) && BLOCK_EXCEPTION_SCOPES.contains(scope) && allowed) {
+                    if (MODE_DENY.equals(mode) && BLOCK_EXCEPTION_SCOPES.contains(scope) && Boolean.TRUE.equals(allowed)) {
                         throw new IOException("DENY_MODE_LOCKED");
                     }
                 }
@@ -462,6 +490,11 @@ public final class AppPermissionPolicy {
                 JSONObject existing = grants.optJSONObject(packageName);
                 if (!isGrantValidForApp(existing, targetApp)) existing = null;
 
+                if (allowed == null && (existing == null || !"manual".equals(existing.optString("source"))))
+                    return buildSnapshot(state, installedApps, "");
+                JSONArray defaults = new JSONArray();
+                for (String candidate : SCOPES) if (!candidate.equals(scope) && defaultsScope(existing, candidate)) defaults.put(candidate);
+                if (allowed == null) defaults.put(scope);
                 JSONObject base;
                 if (existing != null && "manual".equals(existing.optString("source"))) {
                     base = new JSONObject(existing.getJSONObject("scopes").toString());
@@ -474,10 +507,11 @@ public final class AppPermissionPolicy {
                         if (!later.equals(scope) && !base.optBoolean(later, false)) base.remove(later);
                     }
                 }
-                base.put(scope, allowed);
+                base.put(scope, allowed == null ? false : allowed);
                 long now = System.currentTimeMillis();
                 grants.put(packageName, new JSONObject()
                         .put("source", "manual")
+                        .put("defaultScopes", defaults)
                         .put("certSha256", targetApp.optString("certSha256", ""))
                         .put("apkFingerprint", targetApp.optString("apkFingerprint", ""))
                         .put("scopes", base)
@@ -675,6 +709,7 @@ public final class AppPermissionPolicy {
             if (SCOPE_TAKU_ROOT.equals(scope) && MODE_YOLO.equals(mode) && allowRootInYolo) {
                 return "yolo:root";
             }
+            if (defaultsScope(grant, scope)) return "mode:" + mode + ":default";
             if (grant != null && "manual".equals(grant.optString("source"))
                     && (!MODE_DENY.equals(mode) || BLOCK_EXCEPTION_SCOPES.contains(scope))) {
                 if (allowed) return "manual:grant";
@@ -712,10 +747,12 @@ public final class AppPermissionPolicy {
                 return store.setMode(input.getString("mode"), rootFlag, origin, installedApps);
             }
             case "setScope":
-                return store.setScope(
+                if (input.has("state") && (!"default".equals(input.opt("state")) || input.has("allowed")))
+                    throw new IOException("INVALID_ARGUMENT");
+                return store.setScopeState(
                         input.getString("packageName"),
                         input.getString("scope"),
-                        input.getBoolean("allowed"),
+                        input.has("state") ? null : input.getBoolean("allowed"),
                         origin,
                         installedApps);
             case "reset":

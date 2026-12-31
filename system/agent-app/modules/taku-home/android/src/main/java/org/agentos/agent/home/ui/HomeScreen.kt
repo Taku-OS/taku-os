@@ -3,8 +3,6 @@ package org.agentos.agent.home.ui
 import org.agentos.agent.home.design.*
 import android.os.Build
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
@@ -24,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -83,8 +82,7 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
   val topInset = max(statusInset, 52.dp) + 13.dp
   val bottomInset = 150.dp + navInset
   val scene = rememberGraphicsLayer()
-  val menuOpen = controller.menu != null
-  val scrim by animateFloatAsState(if (menuOpen) 1f else 0f, tween(220), label = "scrim")
+  val scrim by menuScrim(controller)
 
   LaunchedEffect(pager) {
     snapshotFlow { pager.currentPage == PAGE_FEED && !pager.isScrollInProgress }.collect { controller.feedOnScreen = it }
@@ -217,29 +215,32 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
               key = { controller.pageKey(it) },
               modifier = Modifier.fillMaxSize().nestedScroll(gestureBoundary),
             ) { page ->
-              // Each page is clipped to its own bounds: feed cards (React surfaces, glows) must not
+              // Each page is clipped to its own bounds: feed cards (embedded surfaces, glows) must not
               // leave a sliver on the neighbouring page once the pager settles (#30 N4).
-              Box(Modifier.fillMaxSize().clipToBounds()) {
-                val panelId = controller.panelAt(page)
-                when {
-                  page == PAGE_FEED -> FeedPage(state, controller, backdrop, feedList, topInset, bottomInset)
-                  page == PAGE_HOME -> HomePage(controller, 0, state, backdrop, homeScroll, topInset - 1.dp + if (controller.editingHome) 48.dp else 0.dp, bottomInset)
-                  page == controller.myProjectsPage -> org.agentos.agent.home.steward.MyProjectsPage(
-                    pool = controller.pool,
-                    mounted = kotlin.math.abs(page - pager.currentPage) <= 1,
-                    top = topInset,
-                    bottom = bottomInset,
-                  )
-                  panelId != null -> PanelPage(
-                    panelId = panelId,
-                    title = controller.panelTitle(panelId),
-                    pool = controller.pool,
-                    mounted = kotlin.math.abs(page - pager.currentPage) <= 1,
-                    top = topInset,
-                    bottom = bottomInset,
-                  )
-                  page == controller.updateRequiredPage -> PanelsUpdateRequiredPage(topInset, bottomInset)
-                  else -> HomePage(controller, controller.homePageAt(page) ?: 0, state, backdrop, rememberScrollState(), topInset - 1.dp + if (controller.editingHome) 48.dp else 0.dp, bottomInset)
+              CompositionLocalProvider(LocalPageOnScreen provides (page == pager.currentPage)) {
+                Box(Modifier.fillMaxSize().clipToBounds()) {
+                  val panelId = controller.panelAt(page)
+                  when {
+                    page == PAGE_FEED -> FeedPage(state, controller, backdrop, feedList, topInset, bottomInset)
+                    page == PAGE_HOME -> HomePage(controller, 0, state, backdrop, homeScroll, topInset - 1.dp + if (controller.editingHome) 48.dp else 0.dp, bottomInset)
+                    page == controller.myProjectsPage -> org.agentos.agent.home.steward.MyProjectsPage(
+                      pool = controller.pool,
+                      mounted = kotlin.math.abs(page - pager.currentPage) <= 1,
+                      top = topInset,
+                      bottom = bottomInset,
+                    )
+                    panelId != null -> PanelPage(
+                      panelId = panelId,
+                      title = controller.panelTitle(panelId),
+                      mounted = kotlin.math.abs(page - pager.currentPage) <= 1,
+                      selected = controller.selectedPanelId == panelId,
+                      backdrop = backdrop,
+                      top = topInset,
+                      bottom = bottomInset,
+                    )
+                    page == controller.updateRequiredPage -> PanelsUpdateRequiredPage(topInset, bottomInset)
+                    else -> HomePage(controller, controller.homePageAt(page) ?: 0, state, backdrop, rememberScrollState(), topInset - 1.dp + if (controller.editingHome) 48.dp else 0.dp, bottomInset)
+                  }
                 }
               }
             }
@@ -269,9 +270,7 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
         LauncherRemoval(controller, backdrop)
         LauncherWorkspaceFailure(controller, backdrop)
         LauncherWorkspaceTakeover(controller, backdrop)
-        controller.menu?.let { target ->
-          CardMenu(target, controller, scrim, controller.screenHeight, with(density) { topInset.toPx() })
-        }
+        CardMenu(controller, backdrop, scrim, with(density) { topInset.toPx() })
         // A power-key overlay above Home presents the same session; one composer at a time (BUG-0047).
         val overlayHosts by controller.assistant.overlayHosts.collectAsStateWithLifecycle()
         if (overlayHosts == 0) AssistantLayer(scene, controller)

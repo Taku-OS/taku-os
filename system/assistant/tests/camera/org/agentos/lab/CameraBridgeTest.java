@@ -28,7 +28,7 @@ public final class CameraBridgeTest {
         for (String alias : new String[]{"camera", "taku_phone.camera", "taku_phone/camera", "taku_phone__camera"}) check(OffDevicePolicy.contained(alias), "Contained " + alias);
         check(!OffDevicePolicy.contained("camera_fake"), "No prefix trust");
         JSONObject schema = CameraBridge.definition().getJSONObject("inputSchema"), fields = schema.getJSONObject("properties");
-        check(!schema.getBoolean("additionalProperties") && fields.getJSONObject("action").getJSONArray("enum").length() == 3, "Exact public schema");
+        check(!schema.getBoolean("additionalProperties") && fields.getJSONObject("action").getJSONArray("enum").length() == 4, "Exact public schema");
         check(fields.getJSONObject("lens").getString("default").equals("back") && fields.getJSONObject("flashMode").getString("default").equals("auto")
                 && fields.getJSONObject("saveTo").getString("default").equals("camera"), "Public defaults");
         JSONArray cameras = new JSONArray().put(camera("1", "front", false)).put(camera("usb", "external", true)).put(camera("0", "back", true));
@@ -62,6 +62,24 @@ public final class CameraBridgeTest {
         approval = CameraBridge.prepareApproval(input);
         check(approval.details().toString().contains("Lens: front") && approval.details().toString().contains("Flash mode: off")
                 && approval.details().toString().contains("Pictures/Taku"), "Exact alternate capture");
+        JSONObject videoInput=args("record_video");
+        var video=CameraBridge.prepareApproval(videoInput);
+        check(video.arguments().getInt("durationSeconds")==5 && video.arguments().getBoolean("withAudio") && CameraBridge.requiresVoucher(videoInput),"Default video binds audio and duration with voucher");
+        video=CameraBridge.prepareApproval(args("record_video").put("withAudio",false).put("lens","front").put("saveTo","taku").put("durationSeconds",60));
+        check(video.details().toString().contains("silent video") && video.details().toString().contains("Movies/Taku/") && video.details().toString().contains("60 seconds"),"Silent/video destination clearly approved");
+        JSONObject frozenVideo=video.arguments();
+        fails("CAMERA_CONFIRMATION_REQUIRED",()->CameraBridge.control(frozenVideo));
+        CameraBridge.control(frozenVideo,confirm);
+        check(MemoryBridge.command[7].equals("record_video") && !new JSONObject(MemoryBridge.command[9]).getBoolean("withAudio"),"Silent flag reaches provider intact");
+        check(NativeProviderCall.timeoutSeconds("record_video",frozenVideo)==95,"60-second video gets recording plus startup/publication budget");
+        check(!video.details().toString().contains(CameraBridge.approvalReason(frozenVideo)), "Video prompt shown only once");
+        response(new JSONObject().put("pending",true).put("operationId","video-1"));
+        int submissions=MemoryBridge.submitted;
+        check(CameraBridge.control(frozenVideo,confirm).getLong("mediaId")==42 && MemoryBridge.submitted==submissions+1
+                && MemoryBridge.command[7].equals("operation/status") && !MemoryBridge.command[9].contains("voucher"), "Video polls a single submission");
+        response(status(cameras));
+        for(Object duration:new Object[]{0,61,1.5,Long.MAX_VALUE,"5"}) fails("INVALID_VIDEO_DURATION",()->CameraBridge.prepareApproval(args("record_video").put("durationSeconds",duration)));
+        fails("INVALID_ARGUMENT",()->CameraBridge.prepareApproval(args("record_video").put("withAudio","false")));
         fails("FLASH_UNAVAILABLE", () -> CameraBridge.prepareApproval(args("capture_photo").put("lens", "front").put("flashMode", "on")));
         for (boolean enabled : new boolean[]{true, false}) {
             input = args("torch").put("enabled", enabled);
@@ -103,11 +121,12 @@ public final class CameraBridgeTest {
     }
 }
 final class MemoryBridge {
+
     static String[] command; static JSONObject result;
     static int submitted;
     static String command(String... args) {
         command = args;
-        if (args[7].equals("capture_photo")) submitted++;
+        if (args[7].equals("capture_photo") || args[7].equals("record_video")) submitted++;
         if (args[7].equals("operation/status"))
             result = new JSONObject().put("ok", true).put("result", new JSONObject().put("mediaId", 42));
         return "reply";

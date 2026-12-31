@@ -24,7 +24,7 @@ public final class CameraProvider extends ContentProvider {
             try { answer = NativeAppAccess.ok(CameraStore.call(getContext(), uid, method, input)); }
             finally { Binder.restoreCallingIdentity(identity); }
         } catch (Exception failure) {
-            String code = failure instanceof SecurityException ? "CAMERA_PERMISSION_DENIED" : failure.getMessage();
+            String code = failure instanceof SecurityException && !"MICROPHONE_PERMISSION_DENIED".equals(failure.getMessage()) ? "CAMERA_PERMISSION_DENIED" : failure.getMessage();
             if (code == null || !CameraLogic.ERRORS.contains(code)) code = "CAMERA_PROVIDER_ERROR";
             answer = NativeAppAccess.error(code, code);
         }

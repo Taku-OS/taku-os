@@ -700,8 +700,9 @@ public final class MemoryActivity extends Activity {
   toggle(org,s(R.string.agent_board),s(R.string.agent_board_summary),"agentBoard",cfg.getBoolean("agentBoard"));rule(org);
   toggle(org,s(R.string.agent_card),s(R.string.agent_card_summary),"agentProfile",cfg.getBoolean("agentProfile"));rule(org);
   toggle(org,s(R.string.nudges),s(R.string.nudges_summary),"nudges",cfg.optBoolean("nudges"));rule(org);
-  if(cfg.optBoolean("nudges")&&FeedCards.available(this)){toggle(org,s(R.string.feed_cards),s(R.string.feed_cards_summary),"feedCards",cfg.optBoolean("feedCards"));rule(org);
-   if(cfg.optBoolean("feedCards")){toggle(org,s(R.string.feed_describe),s(R.string.feed_describe_summary),"feedDescribe",cfg.optBoolean("feedDescribe"));rule(org);}}
+  if(cfg.optBoolean("nudges")&&FeedCards.available(this)){toggle(org,s(R.string.feed_cards),s(R.string.feed_cards_summary),"feedCards",cfg.optBoolean("feedCards"));rule(org);}
+  // One switch for every card Memory puts on Home, reminders and invitations alike.
+  if(FeedCards.available(this)&&(cfg.optBoolean("nudges")&&cfg.optBoolean("feedCards")||cfg.optBoolean("invitationCards"))){toggle(org,s(R.string.feed_describe),s(R.string.feed_describe_summary),"feedDescribe",cfg.optBoolean("feedDescribe"));rule(org);}
   settingRow(org,s(R.string.your_name),store.userName().equals("我")?s(R.string.your_name_default):store.userName(),this::rename);rule(org);
   settingRow(org,s(R.string.organize_model),organizeModelLabel(cfg.optString("organizeModel")),this::organizeModels);rule(org);
   String state=Organizer.state==null?s(R.string.not_organized):Organizer.state;

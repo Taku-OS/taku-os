@@ -77,3 +77,8 @@ b3177b6e6a08bbd101a213f573f68d208e7944e3:image/credential-setup/manifest.json:ge
 ffc3f7339224eb3d490d795c8de09a71ef248cc4:system/assistant/tests/notifications/org/agentos/assistant/NotificationsLogicTest.java:generic-api-key:20
 ffc3f7339224eb3d490d795c8de09a71ef248cc4:system/assistant/tests/notifications/org/agentos/lab/NotificationsBridgeTest.java:generic-api-key:18
 ffc3f7339224eb3d490d795c8de09a71ef248cc4:system/assistant/tests/notifications/org/agentos/lab/NotificationsBridgeTest.java:generic-api-key:32
+# Verified SHA-256 digest of generated TakuTokens.kt in seedvault-setup manifest at ce229de1e.
+ce229de1e27650ee1c93400abe1de3498722e0b6:image/seedvault-setup/manifest.json:generic-api-key:32
+# Verified SHA-256 digests of generated TakuTokens.kt in seedvault-setup manifest at d7026ba01 and 2fecea76a.
+d7026ba010fe0c8ac55d8c1f223705024babf743:image/seedvault-setup/manifest.json:generic-api-key:32
+2fecea76aef53dbda6dbd0e2973feb28d6932b74:image/seedvault-setup/manifest.json:generic-api-key:32

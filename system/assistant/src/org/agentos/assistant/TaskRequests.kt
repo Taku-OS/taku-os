@@ -178,13 +178,16 @@ internal object TaskRequests {
         if (options.has("panelUpdate")) {
             val target = options.getJSONObject("panelUpdate")
             PanelProtocol.exact(target, panelUpdateFields)
-            PanelProtocol.uuid(target, "panelId")
+            val panelId = PanelProtocol.uuid(target, "panelId")
             val origin = PanelProtocol.uuid(target, "originThreadId")
             PanelProtocol.uuid(target, "requestId")
             val matterId = target.getString("matterId")
-            AgentGatewayProtocol.matterIdentity(matterId)
+            val isNshPanel = matterId == "nsh:$panelId"
+            if (!isNshPanel) {
+                AgentGatewayProtocol.matterIdentity(matterId)
+            }
             PanelProtocol.number(target, "sourceVersion")
-            if (conversation != origin || !matterId.startsWith("$conversation/")) throw IOException("INVALID_ARGUMENT")
+            if (conversation != origin || (!isNshPanel && !matterId.startsWith("$conversation/"))) throw IOException("INVALID_ARGUMENT")
             request.put("panelUpdate", JSONObject(target.toString()))
         }
         ComposerInput.copyPanelContext(options, request)

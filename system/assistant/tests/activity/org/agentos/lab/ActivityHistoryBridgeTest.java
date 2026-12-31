@@ -30,6 +30,15 @@ public final class ActivityHistoryBridgeTest {
         check(MemoryBridge.methods.remove().equals("sessions"));
         check(MemoryBridge.methods.remove().equals("operation/status"));
 
+        check(ActivityHistoryBridge.visitDefinition().getString("name").equals("location_history"));
+        check(OffDevicePolicy.contained("taku_phone.location_history"));
+        JSONObject delete = new JSONObject().put("action","delete").put("confirm",true).put("all",true);
+        try { ActivityHistoryBridge.visits(delete,false); throw new AssertionError(); }
+        catch (IOException denied) { check(denied.getMessage().equals("CONFIRMATION_REQUIRED")); }
+        check(MemoryBridge.methods.isEmpty());
+        MemoryBridge.reply(new JSONObject().put("enabled",false));
+        check(!ActivityHistoryBridge.visits(new JSONObject().put("action","status"),false).getBoolean("enabled"));
+        check(MemoryBridge.methods.remove().equals("visits/status") && MemoryBridge.inputs.remove().length()==0);
         JSONObject history = ActivityHistoryBridge.definition();
         check(history.getString("name").equals("activity_history"));
         check(history.getJSONObject("inputSchema").getJSONArray("required").length() == 0);
@@ -58,7 +67,7 @@ final class MemoryBridge {
     static final ArrayDeque<JSONObject> inputs = new ArrayDeque<>(), results = new ArrayDeque<>();
     static boolean changeUser;
     static String command(String... args) {
-        if (!args[3].equals("10") || !args[5].equals("content://org.agentos.assistant.activity-history"))
+        if (!args[3].equals("10") || !args[5].equals(args[7].startsWith("visits/") ? "content://org.agentos.environment.arrival" : "content://org.agentos.assistant.activity-history"))
             throw new AssertionError(Arrays.toString(args));
         methods.add(args[7]);
         inputs.add(new JSONObject(args[9]));

@@ -4,6 +4,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import org.agentos.agent.shared.panels.PanelTarget
 
 /** What the Panel record answered for one conversation route. */
 internal sealed interface LaunchAnswer {

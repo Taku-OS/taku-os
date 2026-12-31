@@ -1,4 +1,5 @@
 <resources>
+    <string name="song_save_match">识别成功后，将歌名和歌手保存到笔记</string>
     <string name="song_title">听歌识曲</string>
     <string name="song_ambient">听取周围 %1$d 秒的声音来识别歌曲？</string>
     <string name="song_file_prompt">请选择本机上的音频文件。</string>

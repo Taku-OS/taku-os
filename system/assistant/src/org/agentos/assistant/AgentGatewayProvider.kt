@@ -1,8 +1,11 @@
 package org.agentos.assistant
 
+import android.content.BroadcastReceiver
 import android.content.ContentProvider
-import android.content.Intent
 import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.database.Cursor
@@ -13,6 +16,7 @@ import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
+import android.os.PatternMatcher
 import android.os.SystemClock
 import android.system.ErrnoException
 import android.system.Os
@@ -39,6 +43,7 @@ import org.json.JSONObject
 /** Signed ordinary-UID UI to system-owned runtime boundary. */
 class AgentGatewayProvider : ContentProvider() {
     private val admission = GatewayAdmission()
+    private val cardImages = CardImages(File(TaskRuntime.ROOT, "card-media"), CardImageOwnership { GenUiCoordinator.signedInAccount(context!!) })
     private val streams = LinkedHashMap<String, SessionStream>()
     private val streamExpiry = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, "agent-stream-expiry").apply { isDaemon = true }
@@ -91,8 +96,29 @@ class AgentGatewayProvider : ContentProvider() {
         // run on their own thread: a stalled stream must not hold Jev or an Agent's reactions/set.
         MessageReactions.listener = { thread, turn, item, emoji -> reactionPushes.execute { pushReaction(thread, turn, item, emoji) } }
         LiveCallStore.listener = { thread, call -> reactionPushes.execute { pushLiveCall(thread, call) } }
+        // An update may bring another NSH or taku-ui: with the image, after which this process starts, or
+        // with the render host alone, while it runs.
+        recompileCards()
+        GenUiCoordinator.tidyDaily(context!!.applicationContext ?: context!!)
+        val renderHostReplaced = IntentFilter(Intent.ACTION_PACKAGE_REPLACED).apply {
+            addDataScheme("package")
+            addDataSchemeSpecificPart(GenUiCoordinator.RENDER_HOST_PACKAGE, PatternMatcher.PATTERN_LITERAL)
+        }
+        // Package broadcasts come from the system, which reaches non-exported receivers.
+        context!!.registerReceiver(object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) = recompileCards()
+        }, renderHostReplaced, Context.RECEIVER_NOT_EXPORTED)
         return true
     }
+
+    /** Off the main thread, since the coordinator reads its stores first. Cards must not take this process down. */
+    private fun recompileCards() = Thread({
+        try {
+            GenUiCoordinator.get(context!!).recompileInBackground()
+        } catch (failure: Throwable) {
+            android.util.Log.w("AgentGateway", "cards are not compiled again", failure)
+        }
+    }, "taku-genui-recompile-start").start()
 
     /**
      * `session/reaction` on every open stream of [thread]: out of band, it repeats the stream's
@@ -148,7 +174,7 @@ class AgentGatewayProvider : ContentProvider() {
             throw SecurityException("System budget broker only")
         if (legacyBudget || method.startsWith("composer/") || method.startsWith("workspaces/") || method.startsWith("capture/") ||
             method.startsWith("accounts/") || method.startsWith("requests/") || method.startsWith("live/") ||
-            method.startsWith("runtime/") ||
+            method.startsWith("runtime/") || method.startsWith("genui/") ||
             // A figurine app installs for the owner, as the local app installer accepts.
             method.startsWith("figurine/") ||
             // Event bindings can start an agent turn and their log holds other apps' content: owner only, as on open access.
@@ -187,12 +213,16 @@ class AgentGatewayProvider : ContentProvider() {
                     if (bytes.size.toLong() != size) throw IOException("INVALID_CALL_FILE")
                     AgentGatewayProtocol.request(method, String(bytes, StandardCharsets.UTF_8))
                 }
+            } else if (method.startsWith("genui/")) {
+                if (arg != null && arg.length > MAX_RESULT_BYTES) throw IOException("REQUEST_TOO_LARGE")
+                request = if (arg.isNullOrBlank()) JSONObject() else JSONObject(arg)
             } else request = AgentGatewayProtocol.request(method, arg)
             val result = when {
                 method == AgentGatewayProtocol.COMPOSER_ATTACH -> ComposerAttachments.attach(context!!, request, extras, callerUid, callerPid)
                 method == AgentGatewayProtocol.LIVE_SEND_MESSAGE -> liveSend(request, extras)
                 method.startsWith("accounts/") -> AssistantAccounts.command(context!!, method, request, extras, challenge = true)
                 method.startsWith("runtime/") -> RuntimeUiBridge.execute(method, request, extras)
+                method.startsWith("genui/") -> GenUiCoordinator.get(context!!).call(method, request, GenUiCoordinator.Caller.owner(callerUid))
                 method == "manageAssistant" -> AssistantManagement.execute(context!!, request, extras)
                 method == "relayControl" -> TakuRelayControl.gateway(context!!, request)
                 method in TakuAccountUi.ACTIONS -> TakuAccountUi.execute(context!!, method, request, extras)
@@ -209,6 +239,8 @@ class AgentGatewayProvider : ContentProvider() {
             }
         } catch (conflict: ComposerState.RevisionConflict) {
             error(output, "DRAFT_REVISION_CONFLICT", conflict.revision)
+        } catch (unpublished: GenUiUnpublished) {
+            output.putString("result", JSONObject().put("ok", false).put("code", unpublished.code).put("message", unpublished.code).put("details", unpublished.details).toString())
         } catch (failure: Exception) {
             val code = failure.message
             val normalized = if (code != null && java.util.regex.Pattern.matches("[A-Z][A-Z_]{2,80}", code)) code else "RUNTIME_UNAVAILABLE"
@@ -495,7 +527,8 @@ class AgentGatewayProvider : ContentProvider() {
                 return AgentGatewayProtocol.clean(JevApiClient().decide(model, input.getJSONObject("state"), input.getJSONObject("questions"), true), 0) as JSONObject
             }
             "generateUi" -> return AgentGatewayProtocol.clean(NativeClient.exchange(JSONObject().put("op", "ui")
-                .put("instructions", input.getString("instructions")).put("prompt", input.getString("prompt"))), 0) as JSONObject
+                .put("instructions", input.getString("instructions")).put("prompt", input.getString("prompt"))
+                .put("catalogVersion", input.getString("catalogVersion"))), 0) as JSONObject
             "memoryCitation" -> return NativeClient.exchange(JSONObject(input.toString()).put("op", "memoryCitation"))
             "mainReply" -> {
                 val params = JSONObject(input.toString())
@@ -825,10 +858,7 @@ class AgentGatewayProvider : ContentProvider() {
                 // An installed app's own icon as a card's brand or app logo; not installed fails like any missing image.
                 bytes = appIcon(parts[1])
             } else if (parts.size == 3 && parts[0] == "media" && (parts[1] == "crop" || parts[1] == "cache") && Regex("[a-f0-9]{64}").matches(parts[2])) {
-                // A card image the agent cropped or fetched (broker CardMedia), as a re-encoded JPEG.
-                val file = java.io.File(java.io.File(java.io.File(TaskRuntime.ROOT, "card-media"), parts[1]), parts[2] + ".jpg")
-                if (!file.isFile || file.length() > 4_000_000) throw IOException("MEDIA_UNAVAILABLE")
-                bytes = file.readBytes()
+                bytes = cardImages.read(parts[1], parts[2])
             } else throw IOException("UNKNOWN_RESOURCE")
             return openPipeHelper(uri, getType(uri), null, bytes) { output, _, _, _, data ->
                 try {
@@ -1025,7 +1055,8 @@ class AgentGatewayProvider : ContentProvider() {
 
     override fun getType(uri: Uri): String {
         val path = uri.path!!
-        return if (path.startsWith("/preview/") || path.startsWith("/attachment/") || path.startsWith("/sent/") || path.startsWith("/media/")) "image/jpeg"
+        return if (path.startsWith("/preview/") || path.startsWith("/attachment/") || path.startsWith("/sent/")) "image/jpeg"
+            else if (path.startsWith("/media/")) "image/*"
             else if (path.startsWith("/app-icon/")) "image/png"
             else if (path.startsWith("/audio/")) "audio/mp4"
             else if (path.startsWith("/events/") || path.startsWith("/matter-events/") || path.startsWith("/audio-transcript/")) "application/x-ndjson"

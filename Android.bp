@@ -73,6 +73,7 @@ android_app {
     srcs: [
         "system/assistant/src/**/*.java",
         "system/assistant/src/**/*.kt",
+        ":taku-genui-contract-sources",
     ],
     // The broker supplies the shared claw planner and owner lookup to the APK.
     exclude_srcs: [
@@ -83,10 +84,7 @@ android_app {
     static_libs: ["taku-surfaces-client", "agentos-task-broker", "taku-audio-client", "taku-design-system"],
     static_kotlin_stdlib: true,
     resource_dirs: ["system/assistant/res"],
-    asset_dirs: [
-        "system/assistant/assets",
-        "system/assistant/out/reply-assets",
-    ],
+    asset_dirs: ["system/assistant/assets"],
     platform_apis: true,
     certificate: "platform",
     privileged: true,

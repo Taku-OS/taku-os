@@ -9,11 +9,9 @@ import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.PorterDuff
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Drawable
 import android.net.Uri
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
@@ -40,7 +38,7 @@ data class LaunchableApp(
   val key: String,
   val packageName: String,
   val label: String,
-  /** Drawn as a dark glyph on the glass backplate, from a local asset or a package monochrome layer. */
+  /** Its icon is a glyph from [iconAsset], which is a shape without a color: whoever draws it gives it the ink of its ground. */
   val monochrome: Boolean,
   val system: Boolean,
   val category: Int,
@@ -106,10 +104,10 @@ class AppCatalog private constructor(private val context: Context) {
 
   fun app(key: String): LaunchableApp? = _apps.value.firstOrNull { it.key == key }
 
-  /** Icon at [sizePx]: the monochrome glyph for core apps, else the full icon. Off the main thread. */
+  /** Icon at [sizePx]: the glyph for core apps, see [LaunchableApp.monochrome], else the full icon. Off the main thread. */
   fun icon(key: String, sizePx: Int): ImageBitmap? {
     val app = app(key)
-    val cacheKey = "$key@$sizePx@${app?.iconAsset}@${app?.monochrome}"
+    val cacheKey = "$key@$sizePx@${app?.iconAsset}"
     icons.get(cacheKey)?.let { return it }
     val info = synchronized(infos) { infos[key] } ?: return null
     return try {
@@ -117,9 +115,7 @@ class AppCatalog private constructor(private val context: Context) {
         return renderAsset(app.iconAsset, sizePx).asImageBitmap().also { icons.put(cacheKey, it) }
       }
       val drawable = info.getIcon(context.resources.displayMetrics.densityDpi)
-      val glyph = if (app?.monochrome == true && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) (drawable as? AdaptiveIconDrawable)?.monochrome else null
-      val bitmap = if (glyph != null) render(glyph, sizePx, adaptive = true, tint = 0xFF1B1B1B.toInt()) else render(drawable, sizePx, adaptive = drawable is AdaptiveIconDrawable, tint = null)
-      bitmap.asImageBitmap().also { icons.put(cacheKey, it) }
+      render(drawable, sizePx).asImageBitmap().also { icons.put(cacheKey, it) }
     } catch (e: Exception) {
       Log.w(TAG, "icon failed for $key", e); null
     }
@@ -139,16 +135,14 @@ class AppCatalog private constructor(private val context: Context) {
     canvas.translate(inset, inset)
     svg.renderToCanvas(canvas)
     canvas.restore()
-    canvas.drawColor(0xFF1B1B1B.toInt(), PorterDuff.Mode.SRC_IN)
     return bitmap
   }
 
   /** Keep the platform's adaptive-layer scale, replacing only its mask with Home's rounded square. */
-  private fun render(drawable: Drawable, size: Int, adaptive: Boolean, tint: Int?): Bitmap {
+  private fun render(drawable: Drawable, size: Int): Bitmap {
     val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
     val d = drawable.mutate()
-    if (tint != null) d.setTint(tint)
     if (d is AdaptiveIconDrawable) {
       // setBounds already applies Android's adaptive inset to each layer. Enlarging the
       // whole drawable again zooms the artwork twice and cuts off brand details. Draw the
@@ -157,12 +151,6 @@ class AppCatalog private constructor(private val context: Context) {
       d.setBounds(0, 0, size, size)
       d.background?.draw(canvas)
       d.foreground?.draw(canvas)
-    } else if (adaptive) {
-      // A standalone monochrome layer does not have an AdaptiveIconDrawable to apply
-      // the 108 dp layer / 72 dp viewport inset for it.
-      val inset = size * (108f / 72f - 1f) / 2f
-      d.setBounds((-inset).toInt(), (-inset).toInt(), (size + inset).toInt(), (size + inset).toInt())
-      d.draw(canvas)
     } else {
       // Legacy icons may not be square. Fit them uniformly instead of stretching them.
       val width = d.intrinsicWidth.takeIf { it > 0 } ?: size

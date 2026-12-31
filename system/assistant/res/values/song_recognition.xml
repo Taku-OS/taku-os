@@ -1,4 +1,5 @@
 <resources>
+    <string name="song_save_match">Save the song title and artist to Notebook on a match</string>
     <string name="song_title">Identify a song</string>
     <string name="song_ambient">Listen to %1$d seconds of nearby audio?</string>
     <string name="song_file_prompt">Choose an audio file on this device.</string>

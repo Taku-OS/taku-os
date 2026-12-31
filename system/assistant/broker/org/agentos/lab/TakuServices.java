@@ -116,6 +116,8 @@ final class TakuServices {
     private static final int READ_TIMEOUT_MS = 150_000;
     private static final int DOCS_TIMEOUT_MS = 30_000;
     private static final int DOWNLOAD_TIMEOUT_MS = 120_000;
+    private static final int PUBLIC_CONNECT_TIMEOUT_MS = 2_000;
+    private static final int PUBLIC_READ_TIMEOUT_MS = 3_000;
     private static final int MAX_JSON_RESPONSE_BYTES = 256 * 1024;
     private static final int MAX_DOCS_BYTES = 64 * 1024;
     static final long MAX_UPLOAD_BYTES = 24L * 1024 * 1024;
@@ -1466,6 +1468,16 @@ final class TakuServices {
     // Internal checks only. Never put the account subject in tool output or on a card.
     String clawOwnerHash() throws Exception {
         return sha256String(resolveLocalAccountSubject());
+    }
+
+    /** Whose pictures a card may show, as {@code GenUiImages} names the account; empty when nobody is signed in. */
+    String cardImageOwner() throws Exception {
+        try {
+            return clawOwnerHash();
+        } catch (Failure unknown) {
+            if ("SIGN_IN_REQUIRED".equals(unknown.code)) return "";
+            throw new IOException("IMAGE_OWNER_UNAVAILABLE");
+        }
     }
 
     // After native approval only. Same read-only endpoint and available-credit field as
@@ -2976,7 +2988,7 @@ final class TakuServices {
                 models.add(spec);
             } else if (preview(name) || preview(path)) {
                 try (DownloadLease lease = new DownloadLease(deadline, cancelled)) {
-                    resolveDownloadTarget(artifactUri(spec.url), lease, deadline);
+                    resolveDownloadTarget(artifactUri(spec.url), ARTIFACT, lease, deadline);
                 }
             } else {
                 // Opaque links and labels are only candidates. The staged bytes must pass
@@ -3106,23 +3118,68 @@ final class TakuServices {
     private StagedCopy downloadExternalUrlToFile(
             String initialUrl, File destFile, long deadlineNanos, BooleanSupplier cancelled,
             String clawSubject) throws Exception {
+        return download(initialUrl, ARTIFACT, deadlineNanos, cancelled, clawSubject, (body, type, expectedBytes) ->
+                stageStreamToFile(body, destFile, expectedBytes, deadlineNanos, cancelled));
+    }
+
+    /** {@link CardMediaPolicy.Download}: a small public file kept in memory. Refusals are codes that name no address. */
+    CardMediaPolicy.Fetched downloadPublic(
+            String url, Set<String> types, int maxBytes, long deadlineNanos, BooleanSupplier cancelled) throws Exception {
+        DownloadRules rules = new DownloadRules(
+                PUBLIC_CONNECT_TIMEOUT_MS, PUBLIC_READ_TIMEOUT_MS, maxBytes, "TakuOS-CardImage/1.0", types);
+        try {
+            return download(url, rules, deadlineNanos, cancelled, null, (body, type, expectedBytes) -> {
+                byte[] bytes = body.readNBytes(maxBytes + 1);
+                if (bytes.length > maxBytes) throw new Failure("FILE_TOO_LARGE", "Downloaded file exceeds its limit");
+                if (expectedBytes >= 0 && bytes.length != expectedBytes) throw new Failure("DOWNLOAD_FAILED", "Downloaded file was truncated");
+                return new CardMediaPolicy.Fetched(type, bytes);
+            });
+        } catch (Failure refused) {
+            throw new IOException(switch (refused.code) {
+                case "TURN_NOT_ACTIVE" -> refused.code;
+                case "TIMEOUT" -> "IMAGE_FETCH_TIMEOUT";
+                case "FILE_TOO_LARGE" -> "IMAGE_SOURCE_TOO_LARGE";
+                case "UNEXPECTED_TYPE" -> "IMAGE_SOURCE_TYPE";
+                case "DOWNLOAD_BLOCKED" -> "IMAGE_HOST_REFUSED";
+                default -> refused.status > 0 ? "IMAGE_SOURCE_HTTP_" + refused.status : "IMAGE_HOST_UNAVAILABLE";
+            });
+        }
+    }
+
+    /** What one kind of download may take. With {@code types}, only a public page or picture of these types is accepted. */
+    private record DownloadRules(int connectMs, int readMs, long maxBytes, String userAgent, Set<String> types) {}
+
+    private static final DownloadRules ARTIFACT = new DownloadRules(
+            CONNECT_TIMEOUT_MS, DOWNLOAD_TIMEOUT_MS, MAX_DOWNLOAD_FILE_BYTES, "taku-os-service/1", null);
+
+    private interface DownloadSink<T> {
+        T take(InputStream body, String type, long expectedBytes) throws Exception;
+    }
+
+    /** The one way a file is downloaded from outside: every hop is checked, resolved and pinned anew. */
+    private <T> T download(
+            String initialUrl, DownloadRules rules, long deadlineNanos, BooleanSupplier cancelled,
+            String clawSubject, DownloadSink<T> sink) throws Exception {
         URI current = artifactUri(initialUrl);
         try (DownloadLease lease = new DownloadLease(deadlineNanos, cancelled)) {
             for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
                 checkDeadlineAndCancelled(deadlineNanos, cancelled, "Artifact download timed out");
+                if (rules.types() != null) requirePublicUrl(current);
                 HttpURLConnection conn = null;
                 try {
                     InputStream body;
+                    String type;
                     long expectedBytes;
                     try {
-                        conn = openDownloadConnection(current, lease, deadlineNanos);
+                        conn = openDownloadConnection(current, rules, lease, deadlineNanos);
                         checkDownloadOwner(clawSubject, deadlineNanos, cancelled);
                         int remainingMs = requireRemainingMs(deadlineNanos, "Artifact download timed out");
-                        conn.setConnectTimeout(Math.min(CONNECT_TIMEOUT_MS, remainingMs));
-                        conn.setReadTimeout(Math.min(DOWNLOAD_TIMEOUT_MS, remainingMs));
+                        conn.setConnectTimeout(Math.min(rules.connectMs(), remainingMs));
+                        conn.setReadTimeout(Math.min(rules.readMs(), remainingMs));
                         conn.setInstanceFollowRedirects(false);
                         conn.setRequestMethod("GET");
-                        conn.setRequestProperty("User-Agent", "taku-os-service/1");
+                        conn.setRequestProperty("User-Agent", rules.userAgent());
+                        if (rules.types() != null) conn.setRequestProperty("Accept", String.join(", ", new TreeSet<>(rules.types())));
                         int status = conn.getResponseCode();
                         checkDownloadOwner(clawSubject, deadlineNanos, cancelled);
                         if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
@@ -3138,25 +3195,38 @@ final class TakuServices {
                                     status == 206 || conn.getHeaderField("Content-Range") != null
                                             ? "Unexpected partial content response (HTTP " + status + ") downloading artifact"
                                             : "Artifact download returned HTTP " + status);
-                            if (clawSubject != null) failure.status = status;
+                            if (clawSubject != null || rules.types() != null) failure.status = status;
                             throw failure;
                         }
+                        type = CardMediaPolicy.mediaType(conn.getHeaderField("Content-Type"));
+                        if (rules.types() != null && !rules.types().contains(type)) {
+                            throw new Failure("UNEXPECTED_TYPE", "Downloaded file is of another type");
+                        }
                         expectedBytes = expectedIdentityLength(conn);
-                        if (expectedBytes > MAX_DOWNLOAD_FILE_BYTES) {
-                            throw new Failure("FILE_TOO_LARGE", "Downloaded file exceeds 128 MiB limit");
+                        if (expectedBytes > rules.maxBytes()) {
+                            throw new Failure("FILE_TOO_LARGE", "Downloaded file exceeds "
+                                    + (rules.maxBytes() >> 20) + " MiB limit");
                         }
                         body = lease.network(conn.getInputStream());
                     } catch (IOException network) {
                         throw lease.classify(network, "Artifact download failed");
                     }
                     // Outside the network classification: staging errors keep their storage meaning.
-                    return stageStreamToFile(body, destFile, expectedBytes, deadlineNanos, cancelled);
+                    return sink.take(body, type, expectedBytes);
                 } finally {
                     if (conn != null) conn.disconnect();
                 }
             }
         }
         throw new Failure("DOWNLOAD_FAILED", "Too many redirects downloading artifact");
+    }
+
+    private static void requirePublicUrl(URI uri) throws Failure {
+        try {
+            CardMediaPolicy.publicHttps(uri.toString());
+        } catch (IOException refused) {
+            throw new Failure("DOWNLOAD_BLOCKED", "Refusing a non-public address");
+        }
     }
 
     private static URI artifactUri(String rawUrl) throws Failure {
@@ -3174,15 +3244,15 @@ final class TakuServices {
     private record DownloadTarget(List<InetAddress> addresses, LeasedSockets sockets) {}
 
     private HttpURLConnection openDownloadConnection(
-            URI uri, DownloadLease lease, long deadlineNanos) throws Exception {
-        DownloadTarget target = resolveDownloadTarget(uri, lease, deadlineNanos);
+            URI uri, DownloadRules rules, DownloadLease lease, long deadlineNanos) throws Exception {
+        DownloadTarget target = resolveDownloadTarget(uri, rules, lease, deadlineNanos);
         HttpURLConnection conn = downloadConnector.open(uri, target.addresses(), target.sockets());
         lease.register(conn::disconnect, 0);
         return conn;
     }
 
     private DownloadTarget resolveDownloadTarget(
-            URI uri, DownloadLease lease, long deadlineNanos) throws Exception {
+            URI uri, DownloadRules rules, DownloadLease lease, long deadlineNanos) throws Exception {
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
         String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
         if (host.isEmpty()) throw new Failure("DOWNLOAD_BLOCKED", "Missing artifact host");
@@ -3199,7 +3269,7 @@ final class TakuServices {
         }
         Proxy proxy;
         try {
-            proxy = loopbackTest ? null : network.proxy();
+            proxy = loopbackTest ? null : lease.route(network);
         } catch (IOException invalid) {
             throw new Failure("DOWNLOAD_BLOCKED", safeMessage(invalid));
         }
@@ -3209,7 +3279,7 @@ final class TakuServices {
         // resolves through the proxy itself and asks the proxy to tunnel to the address it validated.
         InetAddress[] resolved = proxy == null
                 ? lookupSystemDns(host, deadlineNanos)
-                : lookupThroughProxy(host, sockets, lease, deadlineNanos);
+                : lookupThroughProxy(host, rules, sockets, lease, deadlineNanos);
         if (resolved == null || resolved.length == 0) {
             throw new Failure("DOWNLOAD_BLOCKED", "Unresolvable artifact host");
         }
@@ -3231,16 +3301,18 @@ final class TakuServices {
      * leased sockets, so the lookup shares its lease and deadline.
      */
     private InetAddress[] lookupThroughProxy(
-            String host, LeasedSockets sockets, DownloadLease lease, long deadlineNanos) throws Exception {
+            String host, DownloadRules rules, LeasedSockets sockets, DownloadLease lease, long deadlineNanos) throws Exception {
         URI query = URI.create(DOH_RESOLVER + "?type=A&name=" + URLEncoder.encode(host, "UTF-8"));
         HttpURLConnection conn = downloadConnector.open(
                 query, List.of(InetAddress.getByAddress("1.1.1.1", DOH_RESOLVER_ADDRESS)), sockets);
         try {
             lease.register(conn::disconnect, 0);
             int remainingMs = requireRemainingMs(deadlineNanos, "Artifact DNS lookup timed out");
-            conn.setConnectTimeout(remainingMs);
-            conn.setReadTimeout(remainingMs);
+            conn.setConnectTimeout(Math.min(rules.connectMs(), remainingMs));
+            conn.setReadTimeout(Math.min(rules.readMs(), remainingMs));
             conn.setInstanceFollowRedirects(false);
+            // Left out, Android names the phone's model and build to the resolver.
+            conn.setRequestProperty("User-Agent", rules.userAgent());
             conn.setRequestProperty("Accept", "application/dns-json");
             int status = conn.getResponseCode();
             if (status != 200) throw new Failure("DOWNLOAD_FAILED", "DNS-over-HTTPS lookup returned HTTP " + status);
@@ -5192,6 +5264,8 @@ final class TakuServices {
         private final ScheduledFuture<?> deadlineAbort;
         private final ScheduledFuture<?> cancelWatch;
         private Failure abortedWith;
+        private boolean routed;
+        private Proxy proxy;
 
         DownloadLease(long deadlineNanos, BooleanSupplier cancelled) {
             this.deadlineNanos = deadlineNanos;
@@ -5203,6 +5277,15 @@ final class TakuServices {
             cancelWatch = cancelled == null ? null : LEASE_WATCHER.scheduleWithFixedDelay(() -> {
                 if (cancelled.getAsBoolean()) abort(stopped());
             }, LEASE_WATCH_MS, LEASE_WATCH_MS, TimeUnit.MILLISECONDS);
+        }
+
+        /** The proxy in effect at the first hop, for every hop: one that stops meanwhile fails the download instead of leaving the rest to go direct. */
+        Proxy route(PhoneNetwork network) throws IOException {
+            if (!routed) {
+                proxy = network.proxy();
+                routed = true;
+            }
+            return proxy;
         }
 
         /**

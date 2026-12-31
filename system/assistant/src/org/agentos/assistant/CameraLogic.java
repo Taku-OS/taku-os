@@ -7,7 +7,7 @@ import java.util.Set;
 public final class CameraLogic {
     public static final int MAX_DIMENSION = 4096;
     public static final int MAX_JPEG_BYTES = 32 * 1024 * 1024;
-    public static final Set<String> ERRORS = Set.of("CAMERA_PERMISSION_DENIED", "CAMERA_PROVIDER_ERROR",
+    public static final Set<String> ERRORS = Set.of("CAMERA_PERMISSION_DENIED", "MICROPHONE_PERMISSION_DENIED", "INVALID_VIDEO_DURATION", "CAMERA_PROVIDER_ERROR",
             "CAMERA_ACTION_UNSUPPORTED", "CAMERA_CONFIRMATION_REQUIRED", "CAMERA_SOURCE_UNAVAILABLE", "CAMERA_SERVICE_UNAVAILABLE",
             "CAMERA_NOT_FOUND", "CAMERA_BUSY", "CAMERA_IN_USE", "CAMERA_DISABLED", "CAMERA_DISCONNECTED",
             "CAMERA_CAPTURE_FAILED", "CAMERA_CAPTURE_TIMEOUT", "CAMERA_OUTPUT_UNSUPPORTED",
@@ -23,6 +23,19 @@ public final class CameraLogic {
     public static String flashMode(Object value) { return option(value, "auto", Set.of("auto", "on", "off"), "INVALID_FLASH_MODE"); }
     public static String saveTo(Object value) { return option(value, "camera", Set.of("camera", "taku"), "INVALID_SAVE_DESTINATION"); }
     public static String relativePath(String saveTo) { return saveTo(saveTo).equals("camera") ? "DCIM/Camera" : "Pictures/Taku"; }
+    public static int durationSeconds(Object value) {
+        if (value == null) return 5;
+        if (!(value instanceof Integer || value instanceof Long) || ((Number) value).longValue() < 1 || ((Number) value).longValue() > 60)
+            throw new IllegalArgumentException("INVALID_VIDEO_DURATION");
+        return ((Number) value).intValue();
+    }
+    public static String videoPath(String saveTo) { return saveTo(saveTo).equals("camera") ? "DCIM/Camera" : "Movies/Taku"; }
+    public static int[] chooseVideoSize(List<int[]> sizes) {
+        return sizes.stream().filter(s -> s != null && s.length == 2 && s[0] > 0 && s[1] > 0
+                && Math.max(s[0], s[1]) <= 1920 && Math.min(s[0], s[1]) <= 1080)
+                .max(java.util.Comparator.comparingLong(CameraLogic::pixels)).map(int[]::clone)
+                .orElseThrow(() -> new IllegalArgumentException("CAMERA_OUTPUT_UNSUPPORTED"));
+    }
     public static boolean enabled(Object value) {
         if (!(value instanceof Boolean flag)) throw new IllegalArgumentException("INVALID_ARGUMENT");
         return flag;

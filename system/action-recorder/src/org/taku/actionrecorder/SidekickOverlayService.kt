@@ -249,6 +249,7 @@ class SidekickOverlayService : Service() {
             y = dp(SidekickIsland.TOP)
         }
         runCatching {
+            listOf(backdrop, railView, islandView).forEach { it.excludeSidekickFromCapture() }
             wm.addView(backdrop, glowLp)
             wm.addView(railView, railLp)
             wm.addView(islandView, islandLp)

@@ -22,7 +22,8 @@ public final class AgentOpenAccessPolicy {
             "composer/read", "composer/receipt", "composer/options/read",
             "skills/read", "skills/community/catalog", "skills/community/detail",
             "skills/community/check-update", "skills/credentials/status",
-            "runtime/list", "runtime/read", "runtime/account/read");
+            "runtime/list", "runtime/read", "runtime/account/read",
+            "genui/capabilities");
 
     /**
      * Methods that hand out or replace a credential, or spend the owner's data or account: trusted
@@ -59,6 +60,14 @@ public final class AgentOpenAccessPolicy {
 
     private AgentOpenAccessPolicy() {}
 
+    /**
+     * Cards, their source, what they were given and what they did belong to the phone's owner and are shared by
+     * every trusted caller, without a record of which app made them. A method that is added here is one of them.
+     */
+    public static boolean isSharedGenUi(String method) {
+        return method.startsWith("genui/") && !method.equals("genui/capabilities");
+    }
+
     public static String requiredScope(String method) {
         // Draft/option writes can alter a later GUI submission; protect those as well as submit.
         boolean sensitiveFamily = method.startsWith("requests/") || method.startsWith("accounts/")
@@ -72,7 +81,7 @@ public final class AgentOpenAccessPolicy {
                 || method.startsWith("shortcuts/") || method.startsWith("recordings/")
                 // Event bindings can let an event start an agent turn, and buffers hold outside content.
                 || method.startsWith("decisions/") || method.startsWith("events/")
-                || method.startsWith("runtime/");
+                || method.startsWith("runtime/") || method.startsWith("genui/");
         return ROOT_METHODS.contains(method) || sensitiveFamily && !CONTROL_READS.contains(method)
                 ? "taku.root" : "taku.control";
     }
@@ -100,6 +109,7 @@ public final class AgentOpenAccessPolicy {
         if (method.startsWith("connectors/")) return trusted ? null : "PERMISSION_DENIED";
         // Recognition can spend the owner’s quota and access a conversation attachment.
         if (method.startsWith("song/") && !CONTROL_READS.contains(method)) return trusted ? null : "PERMISSION_DENIED";
+        if (isSharedGenUi(method)) return trusted ? null : "PERMISSION_DENIED";
         // Taku Proxy services spend the phone owner's Taku credits and read/write workspace files.
         if (method.startsWith("taku_service/")) return trusted ? null : "PERMISSION_DENIED";
         // A reply or composer change represents the user, even when an app has a root scope.

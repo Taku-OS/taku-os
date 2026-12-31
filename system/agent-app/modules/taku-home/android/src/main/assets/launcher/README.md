@@ -14,5 +14,6 @@ in a 32 px viewport to match the visual weight of the Figma icons.
 Source names: calendar_today, access_time, contacts, folder, photo, settings,
 search, sim_card, calculate, android, chat, view_quilt, memory, flash_on,
 keyboard, apps. The app catalog renders these local vectors off the main
-thread and caches the resulting bitmaps, using the design's #1B1B1B ink.
+thread and caches the resulting bitmaps; `AppIcons.kt` gives them their ink, #1B1B1B in light
+and #E3E3E3 in dark (`TakuColors.icon`).
 Third-party app icons remain supplied by their installed packages.

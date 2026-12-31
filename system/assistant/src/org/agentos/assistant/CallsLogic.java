@@ -102,5 +102,14 @@ final class CallsLogic {
         return number;
     }
 
+    /** Conservative prefixes also block emergency routing with appended digits. */
+    static boolean emergencyPrefix(String number) {
+        String digits = number.startsWith("+") ? number.substring(1) : number;
+        // A longer +country-code number is international, not a local emergency prefix (e.g. +1 202...).
+        if (number.startsWith("+") && digits.length() > 3) return false;
+        return java.util.stream.Stream.of("911", "112", "999", "110", "119", "120", "122", "000", "118")
+                .anyMatch(digits::startsWith);
+    }
+
     private CallsLogic() {}
 }

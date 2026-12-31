@@ -2193,8 +2193,8 @@ def cert_der_sha256(cert_path: Path) -> str:
     return sha256_bytes(ssl.PEM_cert_to_DER_cert(cert_path.read_text(encoding="ascii")))
 
 
-def seal_tokay_extra_inputs(repo: Path, snapshot_dir: Path) -> str:
-    """Seal gitignored audio makefiles/blueprints and memory assets into a tokay snapshot."""
+def tokay_extra_inputs(repo: Path) -> list[str]:
+    """Ignored build inputs needed by both standalone and nightly tokay snapshots."""
     extra_rels: list[str] = [
         "system/audio-engine/models/rom-files.mk",
         "system/audio-engine/prebuilt/Android.bp",
@@ -2210,7 +2210,15 @@ def seal_tokay_extra_inputs(repo: Path, snapshot_dir: Path) -> str:
         for p in sorted(mem_assets_dir.rglob("*")):
             if p.is_file() and not p.is_symlink():
                 extra_rels.append(p.relative_to(repo).as_posix())
+    paths = sorted(set(extra_rels))
+    for rel in paths:
+        src = repo / rel
+        require(src.is_file() and not src.is_symlink(), f"Missing required tokay extra input: {src}")
+    return paths
 
+
+def seal_tokay_extra_inputs(repo: Path, snapshot_dir: Path) -> str:
+    """Seal gitignored audio makefiles/blueprints and memory assets into a tokay snapshot."""
     manifest_path = snapshot_dir / "input-manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     by_path: dict[str, dict[str, str]] = {
@@ -2218,9 +2226,8 @@ def seal_tokay_extra_inputs(repo: Path, snapshot_dir: Path) -> str:
         for item in manifest.get("files", [])
     }
 
-    for rel in sorted(set(extra_rels)):
+    for rel in tokay_extra_inputs(repo):
         src = repo / rel
-        require(src.is_file() and not src.is_symlink(), f"Missing required tokay extra input: {src}")
         dest = snapshot_dir / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dest)

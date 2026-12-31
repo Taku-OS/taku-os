@@ -47,7 +47,7 @@ These are the engineering docs for this repository. For user-facing installation
 - [Assistant composer](assistant-composer.md) & [entry voice spec](assistant-entry-voice-spec.md): voice bar, side-button entry, and composer interaction
 - [Assistant recovery](assistant-recovery.md) & [session removals](session-removals.md): failure recovery, reconnect, and session lifecycle
 - [Panel rebuild spec](panel-rebuild-spec.md): implemented Panel contract, cutover requirements, and acceptance evidence
-- [Generative UI composition state spec](generative-ui-composition-state-spec.md): compositional state machine for generated UI surfaces
+- [Generative UI composition state spec](generative-ui-composition-state-spec.md): the retired component-catalog design of generated UI, kept for its state and data rules
 - [Audio engine spec](audio-engine-spec.md) & [progress](audio-engine-progress.md): on-device speech, TTS, and `audio.*` sessions
 - [Audio Live promotion security](audio-live-promotion-security.md): security review of the Live foreground-service entry point
 - [Dynamic Island architecture](dynamic-island-architecture.md), [developer guide](dynamic-island-developer.md) ([中文](dynamic-island-developer.zh-CN.md)), [v2 spec](dynamic-island-v2-spec.md), [handoff](dynamic-island-handoff.md), [chat handoff spec](dynamic-island-chat-handoff-spec.md), [lock screen spec](dynamic-island-lock-screen-spec.md), and [progress](dynamic-island-progress.md)

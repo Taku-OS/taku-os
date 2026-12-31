@@ -42,18 +42,50 @@ class GenerateTest(unittest.TestCase):
         code, output = quiet(generate.main, ['--check'])
         self.assertEqual(code, 0, output)
 
+    def run_generator(self, *args):
+        """The generator writing below the test's directory instead of the tree."""
+        return quiet(generate.main, [*args, '--out', str(self.work / 'generated'), '--system', str(self.work / 'system')])
+
     def test_check_fails_on_a_hand_edit_and_a_stale_file(self):
         out = self.work / 'generated'
-        self.assertEqual(quiet(generate.main, ['--out', str(out)])[0], 0)
-        self.assertEqual(quiet(generate.main, ['--check', '--out', str(out)])[0], 0)
+        self.assertEqual(self.run_generator()[0], 0)
+        self.assertEqual(self.run_generator('--check')[0], 0)
         target = out / 'tokens.ts'
         target.write_text(target.read_text() + '// edited\n')
-        code, output = quiet(generate.main, ['--check', '--out', str(out)])
+        code, output = self.run_generator('--check')
         self.assertEqual(code, 1)
         self.assertIn('tokens.ts', output)
-        quiet(generate.main, ['--out', str(out)])
+        self.run_generator()
         (out / 'android/res/values/extra.xml').write_text('<resources/>')
-        self.assertEqual(quiet(generate.main, ['--check', '--out', str(out)])[0], 1)
+        self.assertEqual(self.run_generator('--check')[0], 1)
+
+    def test_check_fails_on_a_hand_edit_of_the_nsh_theme(self):
+        self.run_generator()
+        theme = self.work / 'system' / generate.NSH_THEME
+        theme.write_text(theme.read_text().replace('#FF5A1F', '#123456'))
+        (theme.parent / 'index.tsx').write_text('// the component keeps its own files\n')
+        code, output = self.run_generator('--check')
+        self.assertEqual(code, 1)
+        self.assertIn(generate.NSH_THEME, output)
+        self.assertNotIn('index.tsx', output)
+        self.run_generator()
+        self.assertEqual(self.run_generator('--check')[0], 0)
+        self.assertTrue((theme.parent / 'index.tsx').is_file())
+
+    def test_a_token_change_reaches_nsh_cards_in_both_appearances(self):
+        document = copy.deepcopy(self.document)
+        document['palette']['accent']['brand']['$value'] = {'colorSpace': 'srgb', 'components': [0, 0.4, 1], 'hex': '#0066FF'}
+        document['space']['standard']['$value']['value'] = 18
+        theme = json.loads(generate.component_outputs(document)[generate.NSH_THEME])['cssVars']
+        self.assertEqual({theme[mode][name] for mode in generate.MODES for name in ('ring', 'chart-1', 'accents-brand')}, {'#0066FF'})
+        self.assertEqual(theme['theme']['space-standard'], '18px')
+        tokens = generate.Tokens(self.document)
+        theme = json.loads(generate.nsh_theme(tokens))['cssVars']
+        self.assertEqual(set(theme['light']), set(theme['dark']))
+        for mode in generate.MODES:
+            for role, name in generate.NSH_ROLES.items():
+                self.assertEqual(theme[mode][role], generate.css_color(tokens.get(name, mode)), role)
+        self.assertNotEqual(theme['light']['card'], theme['dark']['card'])
 
     def test_a_token_change_reaches_every_platform(self):
         document = copy.deepcopy(self.document)

@@ -6,42 +6,6 @@ import java.util.zip.*;
 
 /** The installed assistant APK is the single distribution source for context and builtin skills. */
 final class HarnessCatalog {
-    private static JSONObject replyContract;
-    static synchronized JSONObject replyContract() throws Exception {
-        if(replyContract==null) {
-            JSONObject manifest=new JSONObject(asset("assets/native/reply-contract.json"));
-            if(!"taku.reply-contract/1".equals(manifest.optString("schema"))||!"taku.reply/1".equals(manifest.optString("protocol")))
-                throw new IOException("Unsupported reply contract");
-            JSONObject hashed=new JSONObject(manifest.toString());hashed.remove("contractHash");hashed.remove("prompt");hashed.remove("layoutGuide");
-            if(!MainReplyStream.manifestHash(hashed).equals(manifest.getString("contractHash")))throw new IOException("Reply contract integrity failure");
-            JSONObject components=manifest.getJSONObject("components");
-            for(java.util.Iterator<String> names=components.keys();names.hasNext();) {
-                JSONObject component=components.getJSONObject(names.next());
-                schema(component.getJSONObject("props"),false);
-                component.getJSONArray("events");component.getJSONArray("contentProps");component.getBoolean("children");
-            }
-            JSONObject actions=manifest.getJSONObject("actions");
-            for(java.util.Iterator<String> names=actions.keys();names.hasNext();) {
-                String name=names.next();schema(actions.getJSONObject(name).getJSONObject("params"),name.equals("setState"));
-            }
-            manifest.getString("prompt");manifest.getString("layoutGuide");replyContract=manifest;
-        }
-        return replyContract;
-    }
-    private static void schema(JSONObject rule,boolean stateValue) throws Exception {
-        java.util.Set<String> supported=java.util.Set.of("$schema","type","properties","required","additionalProperties","anyOf","const","enum","items","maxItems","minItems","maxLength","minLength","maximum","minimum","exclusiveMinimum","pattern");
-        if(rule.length()==0)throw new IOException("Undeclared unconstrained reply schema");
-        for(java.util.Iterator<String> keys=rule.keys();keys.hasNext();)if(!supported.contains(keys.next()))throw new IOException("Unsupported reply schema keyword");
-        JSONObject properties=rule.optJSONObject("properties");
-        if(properties!=null)for(java.util.Iterator<String> keys=properties.keys();keys.hasNext();) {
-            String key=keys.next();JSONObject child=properties.getJSONObject(key);
-            if(stateValue&&key.equals("value")&&child.length()==0)continue;
-            schema(child,false);
-        }
-        JSONArray alternatives=rule.optJSONArray("anyOf");
-        if(alternatives!=null)for(int i=0;i<alternatives.length();i++)schema(alternatives.getJSONObject(i),false);
-        if(rule.has("items"))schema(rule.getJSONObject("items"),false);
-    }
     static String apk() throws Exception {
         String result=TaskBroker.command("/system/bin/pm","path","org.agentos.assistant").trim();
         for(String line:result.split("\n"))if(line.startsWith("package:")&&line.endsWith(".apk"))return line.substring(8);
@@ -52,7 +16,7 @@ final class HarnessCatalog {
     }
     // Read every member of a skill from the same APK snapshot, with the same per-file cap.
     static String asset(ZipFile apk,String path) throws Exception {
-        int limit = path.equals("assets/native/reply-contract.json") || path.startsWith("assets/skills/")
+        int limit = path.startsWith("assets/skills/")
                 ? 256 * 1024 : 128 * 1024;
         // The offline cabinet includes its own Three.js runtime. Keep other skill files bounded.
         if (path.equals("assets/skills/taku-sticker-claw/scripts/game/shell.html")) limit = 768 * 1024;

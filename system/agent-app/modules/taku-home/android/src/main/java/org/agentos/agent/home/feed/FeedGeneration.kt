@@ -318,7 +318,9 @@ object FeedGeneration {
     }
     val card = request.opt("card") as? JSONObject
       ?: throw FeedException("INVALID_ARGUMENT", "card must be a full JSON object")
-    try { FeedCard.parseGenerated(card) } catch (_: Exception) {
+    try { FeedCard.parseGenerated(card) } catch (refused: FeedException) {
+      throw refused
+    } catch (_: Exception) {
       throw FeedException("INVALID_CARD", "The supplied card envelope is invalid")
     }
     return Input.Card(card)

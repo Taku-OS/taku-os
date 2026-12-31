@@ -9,6 +9,7 @@ import android.os.Build
 import androidx.annotation.RequiresApi
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.views.ExpoView
+import kotlin.math.roundToInt
 
 /**
  * Progressive edge blur over its own children (the chat list, Figma 2-1): content scrolling up
@@ -47,6 +48,10 @@ class EdgeBlurView(context: Context, appContext: AppContext) : ExpoView(context,
   var glass: List<Float>? = null
   /** The Home pinned row's edge lens on both sides. */
   var refraction = false
+
+  /** The rows between the two edge zones, in pixels: neither the blur nor the fade reaches a child that is a layer of its own. */
+  val sharpFrom get() = if (topSharp < 0f) 0 else (topSharp * resources.displayMetrics.density).roundToInt()
+  val sharpTo get() = if (bottomSharp < 0f) height else (bottomSharp * resources.displayMetrics.density).roundToInt()
 
   private var applied: List<Float>? = null
   private var built: RenderEffect? = null

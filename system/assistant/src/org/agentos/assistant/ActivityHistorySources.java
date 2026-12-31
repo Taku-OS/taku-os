@@ -18,9 +18,11 @@ final class ActivityHistorySources implements ActivityHistoryStore.Source {
     private final ContentResolver resolver;
     private final Runnable checkProfile;
     private AppUsageSessions.Snapshot sessions;
+    String visitRevision;
     private List<FilesLogic.FileItem> files;
     private PhotosStore.Additions photos;
     private List<JSONObject> calls, sms, recordings;
+    private final java.util.Map<String,HistoryRecords.Snapshot> snapshots = new java.util.HashMap<>();
 
     ActivityHistorySources(Context context) {
         this(context, context.getContentResolver(), () -> ActivityHistoryProvider.checkProfile(context));
@@ -55,6 +57,22 @@ final class ActivityHistorySources implements ActivityHistoryStore.Source {
                 int end = Math.min(files.size(), start + limit);
                 for (int i = start; i < end; i++) items.put(FilesStore.item(files.get(i)));
                 yield new JSONObject().put("items", items).put("nextOffset", end < files.size() ? end : JSONObject.NULL);
+            }
+            case "visits", "notebook", "surf", "bookmarks", "tasks" -> {
+                var snapshot = snapshots.get(source);
+                if (snapshot == null) {
+                    snapshot = HistoryRecords.read(context,source,from,to);
+                    if (source.equals("visits")) {
+                        for (var row : snapshot.rows()) {
+                            String token = row.getString("revision");
+                            if (visitRevision != null && !visitRevision.equals(token))
+                                throw new SecurityException("ACTIVITY_PERMISSION_DENIED");
+                            visitRevision = token;
+                        }
+                    }
+                    snapshots.put(source, snapshot);
+                }
+                yield slice(snapshot.rows(),limit,offset).put("partial",snapshot.partial());
             }
             case "recorder" -> {
                 if (recordings == null) recordings = RecordingAdditions.read(this::recordingPage, from, to);

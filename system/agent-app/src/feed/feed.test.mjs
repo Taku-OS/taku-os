@@ -2,8 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {existsSync, readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
-import {ICONS, dispatchedActionIds, feedCatalog, validateFeedSpec} from './feedCatalog.ts';
-import {levelAt, splitValue} from './value.ts';
+import {IMAGE_REFERENCE} from './imageReference.ts';
 
 const assetRoot = fileURLToPath(new URL('../../modules/taku-home/android/src/main/assets/feed/', import.meta.url));
 const sample = JSON.parse(readFileSync(`${assetRoot}sample-feed.json`, 'utf8'));
@@ -18,14 +17,9 @@ function strings(node, found = []) {
   return found;
 }
 
-test('image source validation admits network images and rejects unrelated URI schemes', () => {
-  const spec = {root: 'image', elements: {image: {type: 'Image', props: {src: {$state: '/image'}}, children: []}}};
-  for (const image of ['https://example.com/diagram.svg?revision=2#view', 'https://example.com/photo.webp', 'asset:feed/icons/heart.svg']) {
-    assert.deepEqual(validateFeedSpec(spec, {image}), [], image);
-  }
-  for (const image of ['http://example.com/photo.png', 'http://192.168.1.20:8080/photo.png', 'http://printer.local/diagram.svg', 'data:image/png;base64,AAAA', 'file:///tmp/photo.png', 'javascript:alert(1)', 'asset:feed/../photo.png']) {
-    assert.ok(validateFeedSpec(spec, {image}).some(issue => issue.element === 'image'), image);
-  }
+test('image references are network images or bundled assets, never another URI scheme', () => {
+  for (const image of ['https://example.com/diagram.svg?revision=2#view', 'https://example.com/photo.webp', 'asset:feed/icons/heart.svg']) assert.match(image, IMAGE_REFERENCE);
+  for (const image of ['http://example.com/photo.png', 'http://192.168.1.20:8080/photo.png', 'http://printer.local/diagram.svg', 'data:image/png;base64,AAAA', 'file:///tmp/photo.png', 'javascript:alert(1)', 'asset:feed/../photo.png']) assert.doesNotMatch(image, IMAGE_REFERENCE);
 });
 
 for (const card of sample.cards) {
@@ -54,16 +48,14 @@ for (const card of sample.cards) {
       for (const field of fields) assert.ok(action.intent[field], `${id}: intent.${field}`);
       if (action.intent.type === 'open-url') assert.match(action.intent.url, /^https:\/\//);
     }
-    assert.equal(card.ui.catalog, 'taku-feed-1');
+    assert.equal(card.ui.catalog, 'taku-nsh-1');
   });
 
-  test(`${card.id} body validates against taku-feed-1`, () => {
-    assert.equal(feedCatalog.validate(card.ui.spec).success, true);
-    assert.deepEqual(validateFeedSpec(card.ui.spec, card.ui.state, new Set(Object.keys(card.actions))), []);
-    const dispatched = Object.values(card.ui.spec.elements).flatMap(element => Object.values(element.on ?? {}).flatMap(binding => dispatchedActionIds(binding.params)));
-    for (const id of dispatched) assert.ok(card.actions[id], `dispatch ${id} exists in actions`);
-    const buttons = Object.values(card.ui.spec.elements).filter(element => ['Button', 'IconButton', 'SlideToAct'].includes(element.type));
-    for (const button of buttons) assert.ok(button.on, `${button.type} ${button.props.label} dispatches an action`);
+  test(`${card.id} says what its body is for and names no compiled project`, () => {
+    const {brief, params, project} = card.ui;
+    assert.ok(brief.trim() && brief.length <= 1000, 'ui.brief');
+    assert.ok(params && typeof params === 'object', 'ui.params');
+    assert.equal(project, undefined, 'a project exists only on the device that compiled it');
   });
 
   test(`${card.id} asset references exist`, () => {
@@ -73,131 +65,3 @@ for (const card of sample.cards) {
     }
   });
 }
-
-test('named feed icons are bundled', () => {
-  for (const path of Object.values(ICONS)) assert.ok(existsSync(assetRoot + path), path);
-});
-
-test('the validator rejects bad props, unknown actions and bad events', () => {
-  const spec = {root: 'a', elements: {a: {type: 'Column', props: {}, children: ['b', 'c']},
-    b: {type: 'Text', props: {text: 5}, children: []},
-    c: {type: 'Button', props: {label: 'Go'}, children: [], on: {press: {action: 'dispatch', params: {actionId: 'missing'}}, swipe: {action: 'dispatch', params: {actionId: 'x'}}}}}};
-  const issues = validateFeedSpec(spec, {}, new Set(['x']));
-  assert.ok(issues.some(issue => issue.element === 'b'), 'Text.text must be a string');
-  assert.ok(issues.some(issue => issue.message.includes('unknown action missing')));
-  assert.ok(issues.some(issue => issue.message.includes('no swipe event')));
-  assert.deepEqual(validateFeedSpec({root: 'a', elements: {a: {type: 'Nope', props: {}, children: []}}}).length > 0, true);
-});
-
-test('values split digits into display type and letters into units', () => {
-  const show = text => splitValue(text).map(part => `${part.kind[0]}:${part.text}`).join(' ');
-  assert.equal(show('23°'), 'n:23°');
-  assert.equal(show('8h21m'), 'n:8 u:h n:21 u:m');
-  assert.equal(show('31%'), 'n:31 u:%');
-  assert.equal(show('$5.5'), 'n:$5.5');
-  assert.equal(show('4 min'), 'n:4 u: min');
-  assert.equal(show('-3.5°C'), 'n:-3.5° u:C');
-  assert.equal(show(''), '');
-});
-
-test('cyclic or disconnected card bodies cannot be accepted', () => {
-  const cycle = {root: 'root', elements: {root: {type: 'Column', props: {}, children: ['root']}}};
-  assert.ok(validateFeedSpec(cycle).some(issue => issue.message.includes('cycle')));
-  const disconnected = {root: 'root', elements: {root: {type: 'Column', props: {}, children: []}, orphan: {type: 'Text', props: {text: 'Hidden'}, children: []}}};
-  assert.ok(validateFeedSpec(disconnected).some(issue => issue.element === 'orphan'));
-});
-
-test('invalid prop and action branches are rejected whichever branch is initially selected', () => {
-  for (const enabled of [true, false]) {
-    const state = {ui: {enabled}};
-    const text = {root: 'text', elements: {text: {type: 'Text', props: {text: {$cond: {$state: '/ui/enabled'}, $then: 42, $else: 'Ready'}}, children: []}}};
-    assert.ok(validateFeedSpec(text, state).some(issue => issue.element === 'text'));
-    const button = {root: 'button', elements: {button: {type: 'Button', props: {label: 'Go'}, children: [], on: {press: {action: 'dispatch', params: {
-      actionId: {$cond: {$state: '/ui/enabled'}, $then: 'missing', $else: 'dismiss'},
-    }}}}}};
-    assert.ok(validateFeedSpec(button, state, new Set(['dismiss'])).some(issue => issue.message.includes('unknown action missing')));
-  }
-});
-
-test('repeat children use actual item state and reject invalid item values', () => {
-  const spec = {root: 'list', elements: {
-    list: {type: 'Column', props: {}, repeat: {statePath: '/items'}, children: ['text']},
-    text: {type: 'Text', props: {text: {$item: 'label'}}, children: []},
-  }};
-  assert.deepEqual(validateFeedSpec(spec, {items: [{label: 'A'}, {label: 'B'}]}), []);
-  assert.ok(validateFeedSpec(spec, {items: [{label: 'A'}, {label: 7}]}).some(issue => issue.element === 'text'));
-  assert.ok(validateFeedSpec(spec, {items: {label: 'A'}}).some(issue => issue.message.includes('array')));
-});
-
-test('repeat action parameters use action paths while conditional item expressions use item values', () => {
-  const state = {items: [{actionId: 'review'}]};
-  const params = {actionId: {$item: 'actionId'}};
-  const spec = {root: 'list', elements: {
-    list: {type: 'Column', props: {}, repeat: {statePath: '/items'}, children: ['button']},
-    button: {type: 'Button', props: {label: 'Review'}, children: [], on: {press: {action: 'dispatch', params}}},
-  }};
-  assert.ok(validateFeedSpec(spec, state, new Set(['review'])).some(issue => issue.message.includes('unknown action /items/0/actionId')));
-  params.actionId = {$cond: true, $then: {$item: 'actionId'}, $else: 'review'};
-  assert.deepEqual(validateFeedSpec(spec, state, new Set(['review'])), []);
-});
-
-test('empty and nested empty repeats validate templates without inventing an item', () => {
-  const spec = {root: 'list', elements: {
-    list: {type: 'Column', props: {}, repeat: {statePath: '/items'}, children: ['nested']},
-    nested: {type: 'Column', props: {}, repeat: {statePath: {$item: 'children'}}, children: ['text']},
-    text: {type: 'Text', props: {text: {$item: 'label'}}, children: []},
-  }};
-  assert.deepEqual(validateFeedSpec(spec, {items: []}), []);
-  assert.deepEqual(validateFeedSpec(spec, {items: [{children: []}]}), []);
-  spec.elements.text.props.text = {$else: 7, $cond: true, $then: {$item: 'label'}};
-  assert.ok(validateFeedSpec(spec, {items: []}).some(issue => issue.element === 'text'));
-});
-
-test('shared empty templates validate once per scope without expanding an acyclic graph', () => {
-  const elements = {list: {type: 'Column', props: {}, repeat: {statePath: '/items'}, children: ['left-0', 'right-0']}};
-  for (let level = 0; level < 30; level++) {
-    const children = level === 29 ? [] : [`left-${level + 1}`, `right-${level + 1}`];
-    for (const side of ['left', 'right']) elements[`${side}-${level}`] = {type: 'Column', props: {}, children};
-  }
-  assert.deepEqual(validateFeedSpec({root: 'list', elements}, {items: []}), []);
-});
-
-test('unknown literal action branches fail even when sibling parameters need an empty repeat item', () => {
-  for (const actionId of ['missing', {$cond: true, $then: 'review', $else: 'missing'}]) {
-    const spec = {root: 'list', elements: {
-      list: {type: 'Column', props: {}, repeat: {statePath: '/items'}, children: ['button']},
-      button: {type: 'Button', props: {label: 'Review'}, children: [], on: {press: {action: 'dispatch', params: {actionId, select: [{$item: ''}]}}}},
-    }};
-    assert.ok(validateFeedSpec(spec, {items: []}, new Set(['review'])).some(issue => issue.message.includes('unknown action missing')));
-  }
-});
-
-test('LevelTrack maps a touch to a whole value, top = max', () => {
-  assert.equal(levelAt(0, 100, 10, 25), 25);
-  assert.equal(levelAt(100, 100, 10, 25), 10);
-  assert.equal(levelAt(50, 100, 10, 25), 18);
-  assert.equal(levelAt(-20, 100, 10, 25), 25);
-  assert.equal(levelAt(10, 0, 10, 25), 10);
-});
-
-test('elements use only supported fields and buttons need their press binding (BUG-0065)', () => {
-  const spec = button => ({root: 'root', elements: {
-    root: {type: 'Column', props: {gap: 12}, children: ['open']},
-    open: {type: 'Button', props: {label: 'Open'}, children: [], ...button},
-  }});
-  const actions = new Set(['open']);
-  const dispatch = {action: 'dispatch', params: {actionId: 'open'}};
-  assert.deepEqual(validateFeedSpec(spec({on: {press: dispatch}}), {}, actions), []);
-  const misspelt = validateFeedSpec(spec({events: {press: {type: 'dispatch', actionId: 'open'}}}), {}, actions);
-  assert.ok(misspelt.some(issue => /unsupported field events; bind it as on:\{press/.test(issue.message)), JSON.stringify(misspelt));
-  assert.ok(misspelt.some(issue => /Button needs on\.press/.test(issue.message)), JSON.stringify(misspelt));
-  assert.ok(validateFeedSpec(spec({}), {}, actions).some(issue => /Button needs on\.press/.test(issue.message)));
-  // Bindings that run nothing leave the button dead as well.
-  for (const press of [[], {}, [{}], {action: ''}, [dispatch, {}]]) {
-    assert.ok(validateFeedSpec(spec({on: {press}}), {}, actions).some(issue => /Button needs on\.press/.test(issue.message)), JSON.stringify(press));
-  }
-  assert.deepEqual(validateFeedSpec(spec({on: {press: [dispatch]}}), {}, actions), [], 'a non-empty action list is a binding');
-  for (const field of ['watch', 'slots']) {
-    assert.ok(validateFeedSpec(spec({on: {press: dispatch}, [field]: {}}), {}, actions).some(issue => issue.message === `unsupported field ${field}`), field);
-  }
-});

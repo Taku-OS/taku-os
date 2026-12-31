@@ -12,8 +12,10 @@ import {TILE} from './presentation.ts';
 import type {PromptPart, Tone} from './relayFlow.ts';
 import {v4} from './SessionCards';
 import {Dot, IconButton, ink, type, ui} from './ui';
+import {stewardStyles} from './palette.ts';
 
-export const kitInk = {drawer: '#5B677A', prompt: '#EEF1F5', field: '#F1F3F6', promptText: '#2C3440', excerpt: '#4A5260', avatar: '#3F4A5D'} as const;
+/** The initial's disc, which its white letter needs dark in both appearances. */
+const AVATAR = '#3F4A5D';
 
 export const toneColor = (tone: Tone): string => tone === 'ok' ? ink.ok : tone === 'wait' ? ink.orange : ink.tertiary;
 
@@ -33,7 +35,7 @@ export function PageMenu({items, onClose}: {items: PageMenuItem[]; onClose: () =
     <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Close menu"/>
     <View accessibilityRole="menu" style={kit.menu}>
       {items.map(item => <Pressable key={item.label} accessibilityRole="menuitem" onPress={() => { onClose(); item.run(); }}
-        style={({pressed}) => [kit.menuItem, pressed && {backgroundColor: 'rgba(0,0,0,0.05)'}]}>
+        style={({pressed}) => [kit.menuItem, pressed && {backgroundColor: ink.wash}]}>
         <Icon name={item.icon} size={18} color={ink.secondary}/>
         <Text style={type(15, 'regular')}>{item.label}</Text>
       </Pressable>)}
@@ -101,9 +103,9 @@ export function GlassDrawer({icon, title, open, onPress, children, style}: {
   return <View style={[kit.drawer, style]}>
     <Pressable accessibilityRole="button" accessibilityState={drawer ? {expanded: open} : undefined} accessibilityLabel={title}
       onPress={onPress} style={({pressed}) => [kit.bar, pressed && {opacity: 0.75}]}>
-      <Icon name={icon} size={17} color={kitInk.drawer} strokeWidth={1.9}/>
+      <Icon name={icon} size={17} color={ink.drawer} strokeWidth={1.9}/>
       <Text style={[type(14, 'semibold', ink.sectionInk, 1.3), {flex: 1}]}>{title}</Text>
-      {drawer ? <Chevron open={!!open} color={kitInk.drawer}/> : <Icon name="chevronRight" size={16} color={kitInk.drawer} strokeWidth={2}/>}
+      {drawer ? <Chevron open={!!open} color={ink.drawer}/> : <Icon name="chevronRight" size={16} color={ink.drawer} strokeWidth={2}/>}
     </Pressable>
     {drawer ? <Opening open={!!open}><View style={kit.drawerBody}>{children}</View></Opening> : null}
   </View>;
@@ -124,7 +126,7 @@ export function Hairline({style}: {style?: StyleProp<ViewStyle>}) {
 /** A shell command in an 8 dp box with its copy button. */
 export function CommandBox({command, copied, onCopy, style}: {command: string; copied: boolean; onCopy: () => void; style?: StyleProp<ViewStyle>}) {
   return <View style={[kit.cmd, style]}>
-    <Text selectable style={[type(13, 'mono', kitInk.promptText, 1.3), {flex: 1}]}>{command}</Text>
+    <Text selectable style={[type(13, 'mono', ink.codeText, 1.3), {flex: 1}]}>{command}</Text>
     <IconButton icon={copied ? 'check' : 'copy'} size={36} color={copied ? ink.okInk : ink.primary} label={copied ? 'Copied' : 'Copy command'} onPress={onCopy}/>
   </View>;
 }
@@ -134,7 +136,7 @@ export function Excerpt({parts, open, onToggle}: {parts: PromptPart[]; open: boo
   return <AutoHeight changeKey={open}>
     <Pressable accessibilityRole="button" accessibilityState={{expanded: open}} accessibilityLabel={open ? 'Show less of the prompt' : 'Show the whole prompt'}
       onPress={onToggle} style={kit.excerpt}>
-      <Text numberOfLines={open ? undefined : 2} style={type(12, 'mono', kitInk.excerpt, 1.5)}>
+      <Text numberOfLines={open ? undefined : 2} style={type(12, 'mono', ink.excerpt, 1.5)}>
         {parts.map((part, index) => part.strong ? <Text key={index} style={kit.strong}>{part.text}</Text> : part.text)}
       </Text>
     </Pressable>
@@ -157,7 +159,7 @@ export function RunTag({label}: {label: string}) {
 export function MinorActions({actions}: {actions: {label: string; onPress: () => void}[]}) {
   return <View style={kit.minor}>
     {actions.map(action => <Pressable key={action.label} accessibilityRole="button" onPress={action.onPress}
-      style={({pressed}) => [kit.minorButton, pressed && {backgroundColor: 'rgba(0,0,0,0.05)', transform: [{scale: 0.97}]}]}>
+      style={({pressed}) => [kit.minorButton, pressed && {backgroundColor: ink.wash, transform: [{scale: 0.97}]}]}>
       <Text style={type(13.5, 'medium', ink.secondary, 1.3)}>{action.label}</Text>
     </Pressable>)}
   </View>;
@@ -168,7 +170,7 @@ export function ActionRow({icon, title, detail, value, danger, chevron, onPress,
   icon: IconName; title: string; detail?: string; value?: string; danger?: boolean; chevron?: boolean; onPress: () => void; disabled?: boolean;
 }) {
   return <Pressable accessibilityRole="button" accessibilityLabel={title} onPress={onPress} disabled={disabled}
-    style={({pressed}) => [kit.act, pressed && {backgroundColor: 'rgba(0,0,0,0.04)'}, disabled && {opacity: 0.45}]}>
+    style={({pressed}) => [kit.act, pressed && {backgroundColor: ink.washLight}, disabled && {opacity: 0.45}]}>
     <View style={{width: 24, alignItems: 'center'}}><Icon name={icon} size={20} color={danger ? ink.del : ink.secondary}/></View>
     <View style={{flex: 1, minWidth: 0}}>
       <Text style={type(15, 'medium', danger ? ink.del : ink.primary, 1.4)}>{title}</Text>
@@ -197,39 +199,39 @@ export function revealField(scroll: ScrollHandle, field: React.ComponentRef<type
   }, 250);
 }
 
-export const kit = StyleSheet.create({
+export const kit = stewardStyles(() => StyleSheet.create({
   head: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 52, paddingTop: 6, paddingLeft: 18, paddingRight: 12},
-  menu: {position: 'absolute', top: 52, right: 12, minWidth: 228, padding: 6, borderRadius: 20, backgroundColor: 'rgba(255,255,255,0.98)',
+  menu: {position: 'absolute', top: 52, right: 12, minWidth: 228, padding: 6, borderRadius: 20, backgroundColor: ink.popover,
     shadowColor: '#14202D', shadowOpacity: 0.28, shadowRadius: 24, shadowOffset: {width: 0, height: 14}, elevation: 12},
   menuItem: {flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 46, paddingHorizontal: 12, borderRadius: 14},
   tray: {padding: TILE.inset, gap: TILE.gap, borderRadius: TILE.trayRadius, backgroundColor: v4.tray, borderWidth: 1, borderColor: v4.trayEdge},
-  tile: {padding: 8, borderRadius: TILE.radius, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: v4.tileEdge,
+  tile: {padding: 8, borderRadius: TILE.radius, backgroundColor: ink.tile, borderWidth: 1, borderColor: v4.tileEdge,
     shadowColor: '#283E60', shadowOpacity: 0.08, shadowRadius: 6, shadowOffset: {width: 0, height: 2}, elevation: 1},
   sec: {flexDirection: 'row', alignItems: 'baseline', gap: 8, marginTop: 18, marginBottom: 8, marginHorizontal: 4},
   tabular: {fontVariant: ['tabular-nums']},
   chip: {flexDirection: 'row', alignItems: 'center', gap: 8, alignSelf: 'flex-start', maxWidth: '100%', height: 36, marginTop: 6, paddingLeft: 7, paddingRight: 14,
-    borderRadius: 18, backgroundColor: 'rgba(255,255,255,0.62)'},
-  avatar: {width: 22, height: 22, borderRadius: 11, backgroundColor: kitInk.avatar, alignItems: 'center', justifyContent: 'center'},
-  laptop: {backgroundColor: kitInk.prompt, alignItems: 'center', justifyContent: 'center'},
+    borderRadius: 18, backgroundColor: ink.glassChip},
+  avatar: {width: 22, height: 22, borderRadius: 11, backgroundColor: AVATAR, alignItems: 'center', justifyContent: 'center'},
+  laptop: {backgroundColor: ink.code, alignItems: 'center', justifyContent: 'center'},
   line: {flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 48, paddingTop: 2, paddingBottom: 2, paddingLeft: 2, paddingRight: 4},
-  drawer: {borderRadius: 22, backgroundColor: 'rgba(255,255,255,0.52)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.55)', overflow: 'hidden'},
+  drawer: {borderRadius: 22, backgroundColor: ink.glassDrawer, borderWidth: 1, borderColor: ink.glassSoft, overflow: 'hidden'},
   bar: {flexDirection: 'row', alignItems: 'center', gap: 8, height: 44, paddingLeft: 15, paddingRight: 13},
   drawerBody: {paddingHorizontal: TILE.inset - 1, paddingBottom: TILE.inset - 1, gap: TILE.gap},
   hair: {height: 1, backgroundColor: ink.hairline},
-  cmd: {flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 44, paddingLeft: 14, paddingRight: 4, borderRadius: 8, backgroundColor: kitInk.prompt},
-  excerpt: {marginTop: 8, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 8, backgroundColor: kitInk.prompt},
+  cmd: {flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 44, paddingLeft: 14, paddingRight: 4, borderRadius: 8, backgroundColor: ink.code},
+  excerpt: {marginTop: 8, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 8, backgroundColor: ink.code},
   strong: {fontFamily: 'TakuCode', color: ink.primary, fontWeight: '700'},
   codeBar: {flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', paddingHorizontal: 14, paddingVertical: 12, borderRadius: 8,
-    backgroundColor: kitInk.field},
-  badge: {width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: kitInk.field},
+    backgroundColor: ink.field},
+  badge: {width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: ink.field},
   tag: {height: 22, paddingHorizontal: 8, borderRadius: 11, justifyContent: 'center', backgroundColor: v4.runFill},
   minor: {flexDirection: 'row', justifyContent: 'center', gap: 4, marginTop: 4},
   minorButton: {minHeight: 40, paddingHorizontal: 12, borderRadius: 20, justifyContent: 'center'},
   act: {flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 48, paddingVertical: 8, paddingHorizontal: 6, borderRadius: 8},
   // Inputs inside a tile or card: the 8 dp inner radius, concentric with the 16 dp tile.
-  field: {minHeight: 48, paddingHorizontal: 14, borderRadius: 8, backgroundColor: kitInk.field, ...type(15, 'regular')},
+  field: {minHeight: 48, paddingHorizontal: 14, borderRadius: 8, backgroundColor: ink.field, ...type(15, 'regular')},
   sixDigits: {...type(20, 'mono', ink.primary, 1.2), letterSpacing: 3.6, textAlign: 'center'},
   deviceCode: {...type(17, 'mono', ink.primary, 1.2), letterSpacing: 1.4},
-  fingerprint: {marginTop: 8, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 8, backgroundColor: kitInk.prompt},
+  fingerprint: {marginTop: 8, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 8, backgroundColor: ink.code},
   px: {paddingHorizontal: 6},
-});
+}));

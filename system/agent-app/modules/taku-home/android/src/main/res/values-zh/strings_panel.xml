@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="panel_untitled">面板</string>
+  <string name="panel_loading">加载中…</string>
+  <string name="panel_missing">该面板已不存在。</string>
+  <string name="panel_unavailable">面板暂时无法加载，请重试。</string>
+  <string name="panel_update_required">请更新 Assistant 后使用面板。</string>
+  <string name="panel_retry">重试</string>
+  <string name="panel_continue">继续修改</string>
+  <string name="panel_continue_failed">暂时无法打开原对话，请重试。</string>
+  <string name="panel_thread_unavailable">原对话不可用，暂时无法继续修改。</string>
+  <string name="panel_offline">来源已离线，显示上次保存的内容。</string>
+  <string name="panel_no_source">来源不可用。</string>
+  <string name="panel_updated">内容已更新 %1$s</string>
+  <string name="panel_update_failed">上次更新未生效。</string>
+  <string name="panel_update_ambiguous">上次更新存在多个候选，保留了之前的内容。</string>
+  <string name="panel_reply_updating">回复正在到达…</string>
+  <string name="panel_reply_failed">回复更新已停止，已收到的信息仍可查看。</string>
+  <string name="panel_reply_interrupted">回复已中断，已收到的信息仍可查看。</string>
+  <string name="panel_source_city_needed">告诉 Taku 要查哪个城市。</string>
+  <string name="panel_source_location_denied">允许位置权限，或告诉 Taku 要查哪个城市。</string>
+  <string name="panel_source_no_network">请检查网络，恢复后会自动更新。</string>
+  <string name="panel_source_denied">需要授权后才能更新这部分。</string>
+  <string name="panel_source_stopped">暂时无法更新，显示的是上次的结果。</string>
+  <string name="panel_source_stale">这是之前的结果，可能已过时。</string>
+  <string name="panel_source_limited">这个来源只提供有限的更新时段。</string>
+  <string name="panel_source_name_memory">记忆来源</string>
+  <string name="panel_source_name_other">数据来源</string>
+  <string name="panel_source_read_at">读取于 %1$s</string>
+  <string name="panel_details">详情</string>
+  <string name="panel_details_hide">收起详情</string>
+</resources>

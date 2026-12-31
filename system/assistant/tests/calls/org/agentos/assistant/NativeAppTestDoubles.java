@@ -9,5 +9,7 @@ final class AppPermissionCatalog {
 }
 
 final class DeviceEventSources {
-    static String contactName(Context context, String number) { throw new AssertionError("Unexpected Android contact lookup"); }
+    static boolean allowContacts;
+    static String currentName="Alice";
+    static String contactName(Context context, String number) { if (allowContacts) return currentName; throw new AssertionError("Unexpected Android contact lookup"); }
 }

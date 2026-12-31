@@ -182,8 +182,8 @@ final class RestaurantMetadataResolver {
                 .put("card", card(out));
         String cardPhoto = cardPhotoUrl(out);
         if (!out.optBoolean("needsBranchSelection") && !cardPhoto.isEmpty() && cardPhoto.length() <= 500) {
-            out.put("replyBlock", replyBlock(out)).put("replyElement", replyElement());
-            out.put("renderInstruction", "Use replyBlock with the next n in a composed card. Automatic layout binds the image and url without replyElement. Only for custom layout, read card_layout_guide and declare the parent Card before emitting replyElement. A text link alone does not display the image. photoVerified=false does not suppress source-declared HTTPS images.");
+            out.put("replyBlock", replyBlock(out));
+            out.put("renderInstruction", "In an answer of data records, send replyBlock with the next n. photoVerified=false does not suppress source-declared HTTPS images.");
         }
         return out;
     }
@@ -377,13 +377,6 @@ final class RestaurantMetadataResolver {
         if ("taku_proxy_yelp_business".equals(metadata.optString("photoSource")))
             return YelpBusinessResults.publicYelpUrl(raw, true);
         return photoUrl(raw, "");
-    }
-    static JSONObject replyElement() throws Exception {
-        JSONObject props = new JSONObject();
-        for (String field : new String[]{"title", "text", "image", "url", "config"})
-            props.put(field, new JSONObject().put("$state", "/data/blocksById/dining-photo/" + field));
-        return new JSONObject().put("type", "element").put("id", "dining-photo-view").put("parent", "root")
-                .put("component", "MediaSurface").put("props", props);
     }
     private static void commonsPhoto(JSONObject out, String file, String source) throws Exception {
         if (file.length() > 500 || !file.toLowerCase(Locale.ROOT).matches(".+\\.(jpg|jpeg|png|webp)")
