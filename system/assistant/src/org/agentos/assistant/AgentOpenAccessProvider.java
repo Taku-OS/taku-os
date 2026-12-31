@@ -71,8 +71,8 @@ public final class AgentOpenAccessProvider extends ContentProvider {
         if (AppBudgetAccess.OWNER_QUERY.equals(method))
             return AppBudgetAccess.ownerPolicy(caller, getCallingPackage());
         if ("live/cleanupDeletedThread".equals(method)) {
-            // Private acknowledgement to the root Broker's durable removal worker.
-            if (caller != 0) {
+            // The ROM's removal worker runs as system. The development broker runs as root.
+            if (caller != 0 && caller != android.os.Process.SYSTEM_UID) {
                 out.putString("result", error("PERMISSION_DENIED").toString());
                 return out;
             }

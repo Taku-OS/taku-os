@@ -8,8 +8,8 @@ import type {Json} from '../model/session.ts';
 import {applyTaskState, emptyTaskBoard, markAnswered, pollDelay, retainTasks, roundTasks, taskState, type TaskBoard, type TaskState} from '../model/taskStatus.ts';
 
 export interface TaskFollowerHost {
-  /** The gateway's status-only read of one thread (`readSession {threadId, statusOnly:true}`). */
-  read: (threadId: string) => Promise<unknown>;
+  /** The gateway's status-only read of one thread (`readSession {threadId, statusOnly:true}`); [awaited] when the user waits for it. */
+  read: (threadId: string, awaited: boolean) => Promise<unknown>;
   /** The gateway's `answer` for one pending request of that thread. */
   answer: (threadId: string, key: string, response: Json) => Promise<unknown>;
   /** Called with every board that differs from the last one. */
@@ -24,8 +24,10 @@ export interface TaskFollower {
   follow(ids: readonly string[]): void;
   /** Stops reading. What is known is kept until the next [follow] reads it again. */
   stop(): void;
+  /** What one Task is doing right now, followed or not, read past the board; null when the runtime cannot say. */
+  check(id: string): Promise<TaskState | null>;
   /** The open conversation's own state, which the chat already follows live. */
-  observe(id: string, state: TaskState | null): void;
+  observe(id: string, state: TaskState): void;
   /**
    * Sends the user's choice to the Task's pending request. Resolves true once the gateway
    * accepted it; the Task is read again either way, so the board shows what is actually true.
@@ -50,22 +52,22 @@ export function createTaskFollower(host: TaskFollowerHost): TaskFollower {
     return ticket;
   };
 
-  const read = async (id: string): Promise<void> => {
+  const read = async (id: string, awaited = false): Promise<TaskState | null> => {
     const ticket = ticketFor(id);
     let state: TaskState | null;
     try {
-      state = taskState(await host.read(id), id);
+      state = taskState(await host.read(id, awaited), id);
       missed.delete(id);
     } catch {
       // One missed read keeps what was known; a second in a row means it no longer is.
       const count = (missed.get(id) ?? 0) + 1;
       missed.set(id, count);
-      if (count < 2) return;
+      if (count < 2) return null;
       state = null;
     }
     // A slower, older read never overwrites what a newer one or the open session reported.
-    if (tickets.get(id) !== ticket || !ids.includes(id)) return;
-    publish(applyTaskState(board, id, state));
+    if (tickets.get(id) === ticket && ids.includes(id)) publish(applyTaskState(board, id, state));
+    return state;
   };
 
   const cycle = async (run: number, round: number): Promise<void> => {
@@ -96,6 +98,7 @@ export function createTaskFollower(host: TaskFollowerHost): TaskFollower {
       void cycle(generation, 0);
     },
     stop: halt,
+    check: id => read(id, true),
     observe(id, state) {
       if (!ids.includes(id)) return;
       ticketFor(id);
@@ -110,7 +113,7 @@ export function createTaskFollower(host: TaskFollowerHost): TaskFollower {
         const remaining = (board.states[id]?.questions ?? []).filter(question => question.key !== key);
         ticketFor(id);
         publish(applyTaskState(markAnswered(board, id, label), id,
-          {status: remaining.length ? 'needsYou' : 'inProgress', questions: remaining}));
+          {status: remaining.length ? 'needsYou' : 'inProgress', atWork: true, questions: remaining}));
       }
       await read(id);
       return accepted;

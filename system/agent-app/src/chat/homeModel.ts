@@ -1,11 +1,12 @@
 /** Taku Home (2-5) list rules, kept free of React for tests. */
+import type {TaskWork} from '../model/taskStatus';
 
 /**
  * One conversation in the Taku Home list; updatedAt may be seconds or milliseconds. The sidebar's
- * Task rows also read the user's latest message, the last activity (ms) and the unread mark.
+ * Task rows also read the user's latest message, the last activity (ms), the unread mark and the pin.
  */
 export type TakuHomeThread = {id: string; title: string; preview: string; updatedAt: number;
-  lastUserText?: string; lastReplyText?: string; activityAt?: number; unread?: boolean; working?: boolean};
+  lastUserText?: string; lastReplyText?: string; activityAt?: number; unread?: boolean; working?: boolean; pinnedToTop?: boolean};
 
 /** Figma 2-5 dates: "1 Nov" (day month), "11月1日" in Chinese; thread times may be seconds or ms. */
 export function shortDate(value: number, language: 'en' | 'zh'): string {
@@ -52,8 +53,18 @@ export function latestRequest(thread: TakuHomeThread): string {
   return thread.lastUserText || thread.preview;
 }
 
+/** The sidebar's order: the pinned Tasks first, the latest active on top, then the rest as the broker lists them (newest first). */
+export function taskOrder<T extends Pick<TakuHomeThread, 'activityAt' | 'pinnedToTop'>>(tasks: readonly T[]): T[] {
+  return [...tasks.filter(task => task.pinnedToTop).sort((a, b) => (b.activityAt ?? 0) - (a.activityAt ?? 0)), ...tasks.filter(task => !task.pinnedToTop)];
+}
+
+/** Whether Taku is working in a Task: what is known of its work, or else the list's own, older word. */
+export function taskAtWork(thread: TakuHomeThread, work: TaskWork): boolean {
+  return work === 'unknown' ? !!thread.working : work === 'busy';
+}
+
 /** Search matches a chat's title, first or latest message, case-insensitively. */
-export function matchingChats(threads: readonly TakuHomeThread[], query: string): TakuHomeThread[] {
+export function matchingChats<T extends TakuHomeThread>(threads: readonly T[], query: string): T[] {
   const q = query.trim().toLowerCase();
   return q ? threads.filter(t => [t.title, t.preview, t.lastUserText ?? ''].some(text => text.toLowerCase().includes(q))) : [...threads];
 }

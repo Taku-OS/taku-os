@@ -39,8 +39,10 @@ import {QuoteChip, SentQuote} from '../chat/QuoteViews';
 import {EdgeBlur} from '../native/EdgeBlur';
 import {ChatIcon} from '../chat/ChatIcon';
 import {chatBlur, chatColors, getChatAppearance, homeColors, chatMetrics, chatTitle, chatType, themedStyles} from '../chat/chatTheme';
-import {chatText} from '../chat/chatText';
+import {chatText, type ChatTextKey} from '../chat/chatText';
 import {FloatingControlGlass, TakuThemeProvider} from '../design-system';
+import {taskOrder} from '../chat/homeModel';
+import type {ArchiveRefusal} from '../hooks/taskEditor';
 import {RoundButton} from '../chat/ChatOverlays';
 import {LocalAppCard} from '../chat/LocalAppCard';
 import {WebAppCard} from '../chat/WebAppCard';
@@ -53,7 +55,7 @@ import {stopReplySpeech} from '../native/voice';
 import {openAiSetup} from '../native/aiSetup';
 import {allowMicrophone} from '../native/deviceSettings';
 import {DictationBar} from './DictationBar';
-import {ChatSidebar} from '../chat/ChatSidebar';
+import {ChatSidebar, type ChatSidebarActions} from '../chat/ChatSidebar';
 import {TakuBotAvatar, type TakuBotState} from '../chat/TakuBotAvatar';
 import {takuBotState} from '../chat/takuBotState';
 import {PanelContextChip, PanelEditPrompt, usePanelTitle} from '../chat/PanelEditing';
@@ -86,6 +88,8 @@ import type {ComposerPickerKind} from '../native/composerPicker';
 export interface AgentChatScreenProps {
   session: SessionView | null;
   threads: ThreadSummary[] | null;
+  /** The Tasks put away, the latest used first. */
+  archivedThreads: ThreadSummary[];
   workspaces: WorkspaceView[];
   /** The conversation's history is still loading. */
   loading: boolean;
@@ -152,6 +156,16 @@ export interface AgentChatScreenProps {
   onStartMainAfresh?: (carry?: string, taskId?: string) => void;
   /** Opens the New task page at once; its thread is created with its first message. */
   onNewTask: () => void;
+  /** The Task whose archive can still be undone; '' for none. */
+  undoableArchive?: string;
+  /** Why an archive that waited did not happen, each time one did not. */
+  archiveRefusal?: {reason: ArchiveRefusal} | null;
+  onArchiveTask: ChatSidebarActions['archiveTask'];
+  onUndoArchive: ChatSidebarActions['undoArchive'];
+  onSettleArchive: ChatSidebarActions['settleArchive'];
+  onRestoreTask: ChatSidebarActions['restoreTask'];
+  onDeleteTask: ChatSidebarActions['deleteTask'];
+  onPinTaskToTop: ChatSidebarActions['pinTaskToTop'];
   /** Follow a newly bound call only while the chat still owns the route. */
   onLiveThread: (id: string, isLatestCall: () => boolean) => void;
   /** Awaited before a Live call starts on the New task page, whose thread the call creates; told how the start ended. */
@@ -161,7 +175,7 @@ export interface AgentChatScreenProps {
   onAnswer: (key: string, response: Json) => Promise<boolean>;
   onOpenWorkspace: (workspace: WorkspaceView) => void;
   onClose: () => void;
-  /** Reads the Task list again. Stable across renders. */
+  /** Reads the Task list and the archived Tasks again. Stable across renders. */
   onOpenHistory?: () => void;
   /** The conversation is on screen (the app is in front and its Activity started). */
   visible?: boolean;
@@ -297,6 +311,7 @@ function ChatTurnNshSurface({threadId, turnId, status, active}: {threadId: strin
 const blockKey = (block: ChatMessageBlock) => block.id;
 
 const HEADER_CONTROL_SIZE = 40;
+const ARCHIVE_REFUSED: Record<ArchiveRefusal, ChatTextKey> = {atWork: 'archiveAtWork', unconfirmed: 'archiveUnconfirmed', failed: 'taskActionFailed'};
 
 const MessageBody = memo(function MessageBody({block, language, maxBubbleWidth, renderMarkdown, renderCard, demand}: {block: ChatMessageBlock; language: Language; maxBubbleWidth: number; renderMarkdown?: AgentChatScreenProps['renderMarkdown']; renderCard?: AgentChatScreenProps['renderCard']; demand: CardDemand}) {
   return <View style={styles.messageParts}>
@@ -576,25 +591,26 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const {mainThread, taskThreads} = useMemo(() => partitionThreads(props.threads ?? [], resolvedPrimaryId), [props.threads, resolvedPrimaryId]);
   const sidebarOpen = layer?.kind === 'sidebar';
   // TAKU follows the newest Tasks' status while it is on screen; the open sidebar follows its longer
-  // list, on a Task's page too, and there also TAKU itself, whose Taku Bot it shows (R02: a TAKU turn
+  // list, on a Task's page too, and also TAKU itself, whose Taku Bot it shows (R02: a TAKU turn
   // that ended under the open sidebar kept the working badge until the sidebar was opened again).
-  const mainId = sidebarOpen && !isMainChat ? mainThread?.id ?? '' : '';
-  const followMain = !!mainId;
+  // On TAKU's own page too: leaving it or coming back, its status is known before a session says it.
+  const mainId = sidebarOpen ? mainThread?.id ?? '' : '';
   const followedTasks = useMemo(() => [...(mainId ? [mainId] : []),
-    ...taskThreads.slice(0, sidebarOpen ? DRAWER_TASKS : STRIP_TASKS).map(thread => thread.id)], [taskThreads, sidebarOpen, mainId]);
+    // The sidebar shows pinned Tasks first however old they are, so it follows those first too.
+    ...(sidebarOpen ? taskOrder(taskThreads).slice(0, DRAWER_TASKS) : taskThreads.slice(0, STRIP_TASKS)).map(thread => thread.id)], [taskThreads, sidebarOpen, mainId]);
   const visible = props.visible ?? true;
   // Following starts once the open conversation has loaded, never during its restore.
   const tasks = useTaskStatuses(followedTasks, visible && (isMainChat || sidebarOpen) && !props.loading, props.session);
   // Taku Bot in the sidebar: the main conversation working, or holding a reply the user has not read.
   // Its live status, when followed, is newer than the list's: the badge leaves "working" as the turn
   // ends, and the list read that follows (below) brings its unread reply.
-  const mainBotState: TakuBotState = takuBotState({isMainChat, running: !!props.session?.running, listed: mainThread,
-    live: followMain ? tasks.board.states[mainId]?.status : undefined});
+  const mainBotState: TakuBotState = takuBotState({isMainChat, running: isMainChat && props.session?.ready ? props.session.running : undefined,
+    listed: mainThread, live: tasks.board.states[mainId]?.status});
   const pinned = useMemo(() => pinnedTasks(taskThreads, tasks.board), [taskThreads, tasks.board]);
   // A followed Task that stops working may have left an unread reply: its card needs the list's word.
   // So does TAKU followed from a Task's page, once the turn the list saw working has ended.
   const finishedTasks = followedTasks.filter(id => ['done', 'failed'].includes(tasks.board.states[id]?.status ?? '')
-    && (id !== mainThread?.id || !!mainThread.working)).join(',');
+    && (id !== mainThread?.id || !isMainChat && !!mainThread.working)).join(',');
   // What the event bus proposes: read while a conversation is on screen, like the Task statuses.
   const proactive = useProactiveProposals(visible && !props.loading);
   const {onOpenHistory, onStartMainAfresh} = props;
@@ -937,6 +953,11 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     if (speech?.threadId === props.draftSessionId && speech.phase === 'failed' && Platform.OS === 'android')
       ToastAndroid.show(chatText(language)('replySpeechUnavailable'), ToastAndroid.SHORT);
   }, [speech, props.draftSessionId, language]);
+  const {archiveRefusal} = props;
+  useEffect(() => {
+    if (archiveRefusal && Platform.OS === 'android')
+      ToastAndroid.show(chatText(language)(ARCHIVE_REFUSED[archiveRefusal.reason]), ToastAndroid.SHORT);
+  }, [archiveRefusal, language]);
   const stopReading = () => { if (speaking) void stopReplySpeech(speaking.threadId, speaking.replyId).catch(() => {}); };
   const voice = live.open ? live.state : null;
   const [manualToast, setManualToast] = useState<LiveToastPayload | null>(null);
@@ -1456,8 +1477,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     <LiveCallDetailSheet record={selectedCall} language={language} insetBottom={insets.bottom} onClose={() => setSelectedCall(null)}/>
     {layer?.kind === 'sidebar' && <Animated.View pointerEvents={layer.closing ? 'none' : 'auto'}
       style={[StyleSheet.absoluteFill, {transform: [{translateX: drawer.interpolate({inputRange: [0, 1], outputRange: [-dimensions.width, 0]})}]}]}>
-      <ChatSidebar language={language} threads={props.threads} threadId={sessionId} primaryThreadId={resolvedPrimaryId} isMainChat={isMainChat}
-        mainState={mainBotState} taskStates={tasks.board.states} historyError={props.historyError} insets={insets}
+      <ChatSidebar language={language} threads={props.threads} archived={props.archivedThreads} threadId={sessionId} primaryThreadId={resolvedPrimaryId} isMainChat={isMainChat}
+        mainState={mainBotState} taskStates={tasks.board.states} undoableArchive={props.undoableArchive} historyError={props.historyError} insets={insets}
         imeBottom={keyboardVisible ? space.bottom : insets.bottom}
         actions={{
           openThread: openSidebarTask,
@@ -1466,6 +1487,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
           newChat: () => { setOpenedFromTaku(null); props.onNewTask(); closeSidebar(); },
           openSettings: () => { setLayer(null); router.push('/system-ai'); },
           openPanels, openPlugins, openConnectors,
+          archiveTask: props.onArchiveTask, undoArchive: props.onUndoArchive, settleArchive: props.onSettleArchive,
+          restoreTask: props.onRestoreTask, deleteTask: props.onDeleteTask, pinTaskToTop: props.onPinTaskToTop, checkTask: tasks.check,
           close: closeSidebar,
         }}/>
     </Animated.View>}
