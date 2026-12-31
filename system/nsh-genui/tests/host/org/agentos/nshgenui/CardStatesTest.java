@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /** What the user set in a card is still there when its surface comes back to it. */
@@ -132,20 +133,53 @@ public final class CardStatesTest {
         check(states.restore(REF, "proj-1", empty) != null && empty.getJSONObject("state").getInt("bits") == 5 && empty.getString("city").equals("Tokyo"), "an empty one is none");
     }
 
-    private static void onlyPanelsAndOrdinaryFeedCardsAreKept(File directory) throws InterruptedException {
+    /** A card is published with the state it starts from, and shown with it each time: the user's own choice is not undone by that. */
+    private static void aCardShownAgainIsAsTheUserLeftIt(File directory) {
         CardStates states = new CardStates(directory, NEVER);
-        List<String> refused = List.of(CardStates.REMINDER_CARDS + "gmail.x", "feed:memory.invite.d-1.3", "feed:memory.brief.7", "feed:dining.calendar.1", "chat:t:1", "elsewhere");
+        JSONObject published = new JSONObject().put("state", new JSONObject().put("bits", 1).put("plan", new JSONObject().put("b", 2).put("a", new JSONArray().put(1).put("x"))));
+        String shownWith = CardStates.stateOf(published);
+        check(shownWith.length() == 64 && CardStates.stateOf(new JSONObject()).isEmpty() && CardStates.stateOf(null).isEmpty(), "a state has a name, and none has none");
+        states.save(REF, "proj-1", 1L, 1L, ticks(5), shownWith);
+
+        JSONObject again = new JSONObject().put("state", new JSONObject().put("plan", new JSONObject().put("a", new JSONArray().put(1).put("x")).put("b", 2)).put("bits", 1));
+        check(states.restore(REF, "proj-1", again) != null && again.getJSONObject("state").getInt("bits") == 5, "shown again with what it was published with, in whatever order");
+        JSONObject other = new JSONObject().put("state", new JSONObject().put("bits", 2));
+        check(states.restore(REF, "proj-1", other) == null && other.getJSONObject("state").getInt("bits") == 2, "published again with other data, it starts from that");
+        check(states.restore(REF, "proj-1", new JSONObject()) != null, "and without any, from what the user set");
+    }
+
+    private static void onlyTheUsersOwnCardsAreKept(File directory) throws InterruptedException {
+        CardStates states = new CardStates(directory, NEVER);
+        List<String> refused = List.of(CardStates.REMINDER_CARDS + "gmail.x", "feed:memory.invite.d-1.3", "feed:memory.brief.7", "feed:dining.calendar.1", "elsewhere");
         for (String ref : refused) {
             states.save(ref, "proj-1", 1L, 1L, new JSONObject().put("bits", 1).put("shown", "PRIVATE-INVITATION"));
             states.flush(ref);
             check(restored(states, ref, "proj-1") == -1, ref + " is not even remembered");
         }
-        for (String ref : List.of(REF, "feed:memory-game")) {
+        List<String> kept = List.of(REF, "feed:memory-game", "chat:thread-1:turn-4");
+        for (String ref : kept) {
             states.save(ref, "proj-1", 1L, 1L, ticks(5));
             states.flush(ref);
         }
-        eventually(() -> written(directory) == 2, "the user's own cards are kept");
-        check(directory.list().length == 2, "and nothing else is written");
+        eventually(() -> written(directory) == kept.size(), "the user's own cards are kept");
+        check(directory.list().length == kept.size(), "and nothing else is written");
+        check(restored(new CardStates(directory, NEVER), "chat:thread-1:turn-4", "proj-1") == 5, "a card in a conversation is as the user left it");
+    }
+
+    private static void onlyTheLatestAreKept(File directory) throws Exception {
+        CardStates states = new CardStates(directory, NEVER, 3);
+        for (int card = 1; card <= 5; card++) {
+            states.save("chat:t:" + card, "proj-1", 1L, 1L, ticks(card));
+            flushed(states, "chat:t:" + card);
+            // File times are too coarse to tell two writes in a row apart.
+            check(fileOf(directory, "chat:t:" + card).toFile().setLastModified(1_000_000L * card), "its time is set");
+        }
+        states.save("chat:t:1", "proj-1", 1L, 2L, ticks(11));
+        flushed(states, "chat:t:1");
+        check(written(directory) == 3, "the oldest make way: " + written(directory));
+        CardStates next = new CardStates(directory, NEVER, 3);
+        check(restored(next, "chat:t:2", "proj-1") == -1 && restored(next, "chat:t:5", "proj-1") == 5, "the latest are still there");
+        check(restored(next, "chat:t:1", "proj-1") == 11, "and a card that reports again is one of them");
     }
 
     private static void aPrivateCardIsNotReadFromAFile(File directory) throws Exception {
@@ -172,7 +206,9 @@ public final class CardStatesTest {
             aLaterReportIsWrittenToo(root.resolve("3").toFile());
             aStateStaysWithItsProjectAndPresentation(root.resolve("4").toFile());
             whatTheCallerGivesComesFirst(root.resolve("5").toFile());
-            onlyPanelsAndOrdinaryFeedCardsAreKept(root.resolve("6").toFile());
+            aCardShownAgainIsAsTheUserLeftIt(root.resolve("13").toFile());
+            onlyTheUsersOwnCardsAreKept(root.resolve("6").toFile());
+            onlyTheLatestAreKept(root.resolve("12").toFile());
             aPrivateCardIsNotReadFromAFile(root.resolve("7").toFile());
             aBrokenFileIsNoState(root.resolve("8").toFile());
             presentationsWithSimilarNamesKeepTheirOwn(root.resolve("9").toFile());

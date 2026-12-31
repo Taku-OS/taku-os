@@ -44,13 +44,14 @@ public final class HarnessCatalogAssetTest {
         System.out.println("PASS: one source for the " + rules.size() + " card rules, " + layout.size() + " of them layout");
     }
 
-    /** A card may promise only what CardStates keeps: on a Panel or an ordinary Feed card, and nowhere else. */
+    /** A card may promise only what CardStates keeps: in Chat, on a Panel or an ordinary Feed card, and nowhere else. */
     private static void stateRule(String syntax) {
         List<String> rules = syntax.lines().filter(line -> line.contains("taku.state")).toList();
         if (rules.size() != 1) throw new AssertionError("One rule says what becomes of a card's state, not " + rules.size());
         String rule = rules.get(0);
-        for (String said : List.of("back only on a Panel or an ordinary Feed card", "the same presentationRef shows the same projectId", "a params.state that is not empty comes before it",
-                "In Chat and on feed:rec.connector.*, feed:memory.* and feed:dining.calendar.* cards the state is temporary",
+        for (String said : List.of("back wherever the same presentationRef shows the same projectId again", "until you publish it with another params.state",
+                "in Chat, on a Panel and on an ordinary Feed card",
+                "On feed:rec.connector.*, feed:memory.* and feed:dining.calendar.* cards the state is temporary",
                 "must be written to the authoritative store", "saved only once that store has confirmed it"))
             if (!rule.contains(said)) throw new AssertionError("The state rule does not say: " + said);
         for (String promise : List.of("must survive leaving the page", "The host gives the last state back."))

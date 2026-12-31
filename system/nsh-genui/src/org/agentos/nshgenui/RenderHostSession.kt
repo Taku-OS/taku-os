@@ -57,6 +57,8 @@ internal class RenderHostSession(
     @Volatile var lastError: String? = null
         private set
     @Volatile var stateRevision: Long = 0L
+    /** The state the card was shown with, before what the user had set was put in its place; see [CardStates.restore]. */
+    @Volatile private var publishedState = ""
         private set
     private val readableState = AtomicReference<JSONObject>(JSONObject())
     private val states = CardStates.get(context.filesDir)
@@ -139,6 +141,7 @@ internal class RenderHostSession(
         params.put("surface", surface)
         params.put("entered", RenderSessionRegistry.hasShown(this))
         params.put("onScreen", onScreen)
+        publishedState = CardStates.stateOf(params)
         states.restore(presentationRef, projectId, params)?.let { saved ->
             readableState.set(saved.state)
             stateRevision = saved.revision
@@ -164,7 +167,7 @@ internal class RenderHostSession(
             val obj = toJsonObject(data)
             val state = obj.optJSONObject("state") ?: obj
             onStateReported(state, obj)
-            states.save(presentationRef, projectId, projectRevision, stateRevision, state)
+            states.save(presentationRef, projectId, projectRevision, stateRevision, state, publishedState)
             obj.optJSONArray("operations")?.let { operations.set(it) }
             reply.resolve(mapOf("ok" to true, "stateRevision" to stateRevision))
         }

@@ -49,7 +49,7 @@ export type TakuPressSize = "card" | "tile" | "control";
 export type TakuTone = "primary" | "brand" | "positive" | "warning" | "destructive";
 export interface TakuSurfaceProps {
     children?: JSX.Element;
-    /** Around the content. By default none in the Feed, whose card already has it, and in a Panel, whose cards stand on its page. */
+    /** Around the content. By default none in the Feed and in Chat, whose card already has it, and in a Panel, whose cards stand on its page. */
     padding?: number;
     gap?: number;
     class?: string;
@@ -95,7 +95,7 @@ export interface TakuCardProps {
     gap?: number;
     class?: string;
 }
-/** One card. In the Feed, and inside another card, one without a tone keeps its content and draws no second frame. */
+/** One card. In the Feed, in Chat and inside another card, one without a tone keeps its content and draws no second frame. */
 export declare function TakuCard(props: TakuCardProps): JSX.Element;
 /** The sky is a photograph by day and by night; the others are light alone. All of them follow the appearance. */
 export type TakuScene = "sky" | "sunset" | "emerald" | "aurora";

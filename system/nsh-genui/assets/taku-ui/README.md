@@ -6,7 +6,7 @@ device's fixed dependency set. `index.d.ts` has every component's props, `tokens
 | Component | Use it for |
 |---|---|
 | `TakuSurface` | The root. Its inset and background fit the surface that shows the project, and text inside takes its color. |
-| `TakuCard` | The plain card. `title`, `icon` and `trailing` are one small quiet row; the content is the headline. `title` and `icon` can name the source the data is from; `icon` takes a picture you import, too. In the Feed the host draws the frame, and inside another card there is none, so cards are never nested. `tone="accent"` fills it with the brand color for the one thing that cannot wait. |
+| `TakuCard` | The plain card. `title`, `icon` and `trailing` are one small quiet row; the content is the headline. `title` and `icon` can name the source the data is from; `icon` takes a picture you import, too. In the Feed and in Chat the host draws the frame, and inside another card there is none, so cards are never nested. `tone="accent"` fills it with the brand color for the one thing that cannot wait. |
 | `TakuSceneCard` | A card that shows a place: `scene="sky"` (a photograph, day in light and a starry night in dark), `"sunset"`, `"emerald"`, `"aurora"`. Its `title`, `icon` and `trailing` stand on the scene. |
 | `TakuGlassFrame` | The frosted frame in a scene card, for its facts. `footer` is the brighter band along the bottom: a price or gate and one `secondary` button. |
 | `TakuRoute` | A flight, train or ride: `from` and `to` with `code`, `label` (or `city`, `name`), `time`, `date`; `carrier`, whose mark leads the title row, or a `logo` of your own; `number`, `duration`, `booked` (what is settled in words, or `true`), `status`, `meta` for a seat or a booking, and `progress` once it is under way. Leave out a time that is not known: the code is the large line then. `variant="card"` is the whole scene card with `fact` and `action`, or `times` to choose a departure in it, `"tile"` a square for half the width, `"pill"` one line, led by a plane or your `leading`; without one, only the two ends and the arc. |
@@ -81,7 +81,8 @@ seen before. `host.params.onScreen` is false while the card is only prepared, on
 ## What the user sets has to last
 
 A card is mounted again whenever its surface comes back to it. The host keeps the last `state` a project reported and gives it
-back as `host.params.state`: read it once at the start, and report after every change.
+back as `host.params.state`: read it once at the start, and report after every change. That holds in Chat, on a Panel and on
+an ordinary Feed card, until the card is published with another `params.state`.
 
 ## Example
 
