@@ -91,7 +91,7 @@ internal fun NshProjectBody(
       key(project.presentationRef, surface) {
         val place = remember { CardPlace(window) }
         AndroidView(
-          factory = { context -> NshGenUiHostView(context).also { place.host = it } },
+          factory = { context -> NshGenUiHostView(context).also { place.host = it; keepReadable(it) } },
           update = { host ->
             host.listener = listener
             host.actions = actions
