@@ -60,12 +60,12 @@
     "system/audio-engine/res/xml/network_security_config.xml": "2ce0e6048aa47e9378b6ccf1dee573388aa0b4e1d384954785d10cdd3db665c5",
     "system/audio-engine/src/org/agentos/audio/AudioBridgeReceiver.kt": "9d0284d8543d05e43b990a7ce41531789d0093b28cb960a04b58c8cc4f6d7975",
     "system/audio-engine/src/org/agentos/audio/AudioCapabilities.kt": "ab3f7093dbc8a7cd108223e2639d6c7ea6cface45299885900b84cf1483880c7",
-    "system/audio-engine/src/org/agentos/audio/AudioEngineService.kt": "f8dc8f7cec7e759ce2cbf0fb1c47f02aafbfde6c37ebc42a298e84c4f9dafe5d",
+    "system/audio-engine/src/org/agentos/audio/AudioEngineService.kt": "41cd578ad63147835a8c7930aa4e5a5eb082884bb38c45eb76beff34061fd384",
     "system/audio-engine/src/org/agentos/audio/AudioHostActivity.kt": "66a0055b78c0186f739e290473b2032d281fdee0ba6cccb1df0f045fe33b2c93",
     "system/audio-engine/src/org/agentos/audio/AudioJson.kt": "8431ab945cde39c75eb0ccc2a953baebe7c287188609f54b96b67bfa7795fee6",
     "system/audio-engine/src/org/agentos/audio/AudioOpenAccessProvider.kt": "462b337981df2f173b1a270cea82f5236799d2b0d4936fac8e5e083f639a2966",
     "system/audio-engine/src/org/agentos/audio/AudioParameters.kt": "146e75e8225b361d3a65ae794facab0d55dcc9de9369cb7f834da445fddd2f5e",
-    "system/audio-engine/src/org/agentos/audio/AudioSettings.kt": "625583c5e70ae5800557411f78e0204246d25b534e59100b7472ca30269cd654",
+    "system/audio-engine/src/org/agentos/audio/AudioSettings.kt": "9aab3fc74c33264845d6adc8856315aa70992ef3efce5f6ca194ff7c6e226f7c",
     "system/audio-engine/src/org/agentos/audio/AudioSocket.kt": "083c061b76ff36e2c0638ba3b5697a8b2958947831a0e4cfbe5c8890bf139d57",
     "system/audio-engine/src/org/agentos/audio/BargeInCapture.kt": "06e501593186883f00c32296a384e53cf0d6f49156b459b85f2bbac4bc35efc0",
     "system/audio-engine/src/org/agentos/audio/CallTranslationDriver.kt": "6246fcd773f00dd78275397ef17cba21241799e125d7c3fa36f30f2994b288e6",
@@ -161,7 +161,7 @@
   "assets": [
     {
       "path": "system/audio-engine/prebuilt/TakuAudioEngine.apk",
-      "sha256": "9260708697ac1e7aeed46e0e6f8c9433c4067ca7426b8c8b13133664cfbdd648",
+      "sha256": "9a0c0c6958a2b5cb01da7cd283c2dbe7488c3d406e7eb407a0a4e6201f33f068",
       "bytes": 47647126
     },
     {
@@ -2158,7 +2158,7 @@
     "assets/licenses/silero-vad-LICENSE": "2e63e9a38b6e8fc0c7bc37ce174caca1862870856c6daf5697cfb785e925520b",
     "assets/licenses/webrtc/webrtc-NOTICES.md": "d1f9382c6878ac024155fd6d44a5977329108bb8b0a01cea40e4a2f1d7de252e",
     "assets/licenses/webrtc/webrtc-sdk-LICENSE.txt": "e6b282fe6c0fb353928923470457f31b44cbab203effd60c0cde4a5bb96c8aec",
-    "classes.dex": "e1351c163e42f6bca8a742a431a928c84ccb5da2cf2407bb38e513d214074f2d",
+    "classes.dex": "75d4e8d2bee38fbc1b3e09ec00f5067c6d3ea73a7645f5904505011681e5ab53",
     "lib/arm64-v8a/libonnxruntime.so": "33847ad43bffe204699fd4a27f7f3603452a8cdaf2f9a44983a0bc31ffcf2da1",
     "lib/arm64-v8a/libsherpa-onnx-c-api.so": "c85e2382e2ca12b0513826be926eaccfea896b4cbf568182e287671ba526f80d",
     "lib/arm64-v8a/libsherpa-onnx-cxx-api.so": "5eabb2bcf5a8af66aeab37431c09fab4a9c65cdebf02bd7e50f8c589044bd70e",
