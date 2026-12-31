@@ -1,7 +1,7 @@
 import type {Language} from '../i18n';
 import {hasSettingsText, settingsTextFor} from '../i18n/settings';
 import {chatText, type ChatTextKey} from './chatText';
-import type {LiveRemediation, LiveTalkState, LiveTranscriptEntry} from './useLiveTalk';
+import type {LiveConfirmation, LiveRemediation, LiveTalkState, LiveTranscriptEntry} from './useLiveTalk';
 
 export type LiveVideoSource = 'none' | 'screen';
 
@@ -96,8 +96,17 @@ export function liveVideoErrorToast(state: LiveTalkState | null | undefined): Li
   return {key, remediation: state?.remediation ?? null};
 }
 
-/** The button of a Live toast: the Settings page it opens, or Android's microphone prompt without one. */
-export function liveFix({key, remediation}: LiveToastInfo): {label: ChatTextKey; page: string | null} | null {
+/** What an open call asks of the user on its own surfaces; a failed share that is fixed elsewhere stays a toast. */
+export function liveCallPrompt(state: LiveTalkState):
+  {kind: 'confirm'; confirmation: LiveConfirmation} | {kind: 'retry'; message: ChatTextKey} | null {
+  if (state.lifecycle === 'closed') return null;
+  if (state.pendingConfirmation) return {kind: 'confirm', confirmation: state.pendingConfirmation};
+  const failed = state.remediation?.kind === 'retry' && state.remediation.target === 'screen' ? liveVideoErrorToast(state) : null;
+  return failed && {kind: 'retry', message: failed.key};
+}
+
+/** The button of a Live toast: call again, the Settings page it opens, or Android's microphone prompt without one. */
+export function liveFix({key, remediation}: LiveToastInfo): {label: ChatTextKey; page: string | null; retry?: 'call'} | null {
   switch (remediation?.kind) {
     case 'account': return {label: 'liveSignIn', page: `/system-ai?section=${remediation.target}`};
     case 'voice-key': return {label: key === 'liveErrNotConfigured' ? 'liveAddKey' : 'liveManageKey',
@@ -106,6 +115,7 @@ export function liveFix({key, remediation}: LiveToastInfo): {label: ChatTextKey;
     case 'provider': return {label: 'liveOpenAudioSettings', page: '/system-ai?section=live-provider'};
     case 'permission': return {label: 'allowMicrophone', page: null};
     case 'screen-consent': return {label: 'liveOpenScreenshotSettings', page: '/system-ai'};
+    case 'retry': return remediation.target === 'call' ? {label: 'retry', page: null, retry: 'call'} : null;
     default: return null;
   }
 }

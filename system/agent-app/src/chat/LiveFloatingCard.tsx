@@ -4,6 +4,7 @@ import {GlassRim} from './ChatSurfaces';
 import {ChromeIcon} from './ChromeIcon';
 import {chatMetrics, useChatAppearance} from './chatTheme';
 import {LiveCallButton, SELECTED_INK} from './LiveCallButton';
+import {LiveCallPrompt, type LivePromptActions} from './LiveCallPrompt';
 import {VoiceEffect} from '../native/VoiceEffect';
 import {chatText} from './chatText';
 import {liveVideoLabel, liveVideoSupported, nextVideoSource} from './liveVideo';
@@ -11,7 +12,7 @@ import {LiveHangupIcon, LiveMicOffIcon} from './LiveCallIcons';
 import {TakuBotAvatar} from './TakuBotAvatar';
 import type {LiveTalkState} from './useLiveTalk';
 
-interface LiveFloatingCardProps {
+interface LiveFloatingCardProps extends LivePromptActions {
   voice: LiveTalkState;
   language: 'en' | 'zh';
   top: number;
@@ -36,6 +37,8 @@ export function LiveFloatingCard({
   onToggleVideo,
   onToggleMic,
   onHangup,
+  onConfirm,
+  onRetryVideo,
 }: LiveFloatingCardProps) {
   const ct = chatText(language);
   const light = useChatAppearance() === 'light';
@@ -100,6 +103,7 @@ export function LiveFloatingCard({
         {/* The grabber sits on the card's lower edge, outside the row, so the row stays centred. */}
         <View pointerEvents="none" style={styles.grabber} />
       </Pressable>
+      <LiveCallPrompt voice={voice} language={language} onConfirm={onConfirm} onRetryVideo={onRetryVideo} />
     </View>
   );
 }
@@ -125,6 +129,7 @@ const styles = StyleSheet.create({
     left: chatMetrics.side,
     right: chatMetrics.side,
     zIndex: 30,
+    gap: 8,
   },
   // Let the blurred conversation show through while keeping white controls legible.
   card: {

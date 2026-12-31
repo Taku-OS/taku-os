@@ -16,6 +16,7 @@ import {liveLightStyle} from './liveGlow';
 import {followsBottom, formatCallDuration, liveTranscriptView, liveVideoLabel, liveVideoSupported, nextVideoSource} from './liveVideo';
 import {LiveHangupIcon, LiveMicOffIcon} from './LiveCallIcons';
 import {LiveCallButton, SELECTED_INK} from './LiveCallButton';
+import {LiveCallPrompt, type LivePromptActions} from './LiveCallPrompt';
 import {GlassRim} from './ChatSurfaces';
 import {ChromeIcon} from './ChromeIcon';
 import {chatBlur, chatMetrics, chatType} from './chatTheme';
@@ -23,7 +24,7 @@ import {containsChinese} from '../theme';
 import type {LiveTalkState, LiveTranscriptEntry} from './useLiveTalk';
 
 
-interface LiveCallScreenProps {
+interface LiveCallScreenProps extends LivePromptActions {
   voice: LiveTalkState;
   language: 'en' | 'zh';
   insetTop: number;
@@ -48,6 +49,8 @@ export function LiveCallScreen({
   onToggleVideo,
   onToggleMic,
   onHangup,
+  onConfirm,
+  onRetryVideo,
 }: LiveCallScreenProps) {
   const ct = chatText(language);
   const [now, setNow] = useState(() => Date.now());
@@ -189,6 +192,7 @@ export function LiveCallScreen({
       </EdgeBlur>
 
       <View style={styles.capture}>
+        <LiveCallPrompt voice={voice} language={language} onConfirm={onConfirm} onRetryVideo={onRetryVideo} />
         <VoiceEffect kind="wave" target="live" level={liveLevel} flat={muted} style={styles.wave} />
         {partial && <Text numberOfLines={3} style={[chatType.bodyMd(containsChinese(partial.text)), styles.caption]}>
           “{partial.text}”

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   followsBottom,
   formatCallDuration,
+  liveCallPrompt,
   liveFix,
   liveProviderName,
   liveToastForError,
@@ -93,7 +94,8 @@ test('each failure of a call opens the page that the call names, in a link Setti
     const query = new URLSearchParams(button.page.split('?')[1]);
     assert.deepEqual(settingsStack(query.get('section') ?? undefined, query.get('from') ?? undefined).at(-1), page);
   }
-  for (const code of ['PROVIDER_RATE_LIMITED', 'CONNECT_TIMEOUT']) assert.equal(liveFix(liveToastForError(code, fix('retry', 'call'))), null);
+  for (const code of ['PROVIDER_RATE_LIMITED', 'CONNECT_TIMEOUT'])
+    assert.deepEqual(liveFix(liveToastForError(code, fix('retry', 'call'))), {label: 'retry', page: null, retry: 'call'});
 });
 
 test('a problem with the provider names the one that failed', () => {
@@ -113,6 +115,18 @@ test('a failed screen share is surfaced with its own fix, a protected or shared 
   assert.deepEqual(failed('SCREENSHOTS_OFF', fix('screen-consent', 'assist-screenshot')),
     {key: 'liveScreenShareDisabled', remediation: fix('screen-consent', 'assist-screenshot')});
   assert.equal(failed('CAPTURE_FAILED', fix('retry', 'screen')).key, 'liveVideoFailed');
+});
+
+test('an open call asks for an approval first, then offers to retry its screen share', () => {
+  const failed = {source: 'none', active: false, masked: false, reason: 'CAPTURE_FAILED', phase: 'error'};
+  const confirmation = {id: 'c1', action: 'submit', text: 'Book a table', taskId: null};
+  const call = {lifecycle: 'active', video: failed, remediation: fix('retry', 'screen')};
+  assert.deepEqual(liveCallPrompt(call), {kind: 'retry', message: 'liveVideoFailed'});
+  assert.deepEqual(liveCallPrompt({...call, pendingConfirmation: confirmation}), {kind: 'confirm', confirmation});
+  assert.equal(liveCallPrompt({...call, lifecycle: 'closed', pendingConfirmation: confirmation}), null);
+  assert.equal(liveCallPrompt({...call, remediation: fix('screen-consent', 'assist-screenshot')}), null);
+  // Snapshots of a phone that knows neither field ask nothing.
+  assert.equal(liveCallPrompt({lifecycle: 'active', video: sharing}), null);
 });
 
 /** One render of useLiveTalk's handoff rules: the next handoff, and whether the call is fullscreen. */
