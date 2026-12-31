@@ -25,7 +25,7 @@ public final class SkydiveHandshakeTest {
   static void check(boolean value, String label) { if (!value) throw new AssertionError(label); }
 
   static String token(String name, long minutesLeft) {
-    String payload = new JSONObject().put("exp", NOW / 1000 + minutesLeft * 60).put("sub", name).toString();
+    String payload = new JSONObject().put("exp", NOW / 1000 + minutesLeft * 60).put("sub", "user-1").put("jti", name).toString();
     return "e30." + Base64.getUrlEncoder().withoutPadding().encodeToString(payload.getBytes(StandardCharsets.UTF_8)) + ".fixture-signature";
   }
   static void signIn(String mode, String token, String accountId) throws Exception {
@@ -42,10 +42,13 @@ public final class SkydiveHandshakeTest {
     final List<String> bodies = Collections.synchronizedList(new ArrayList<>());
     final Deque<SkydiveHandshake.Reply> replies = new ArrayDeque<>();
     boolean unreachable;
+    /** What happens on the phone while the service is still answering. */
+    Callable<?> meanwhile = () -> null;
     Service(SkydiveHandshake.Reply... replies) { this.replies.addAll(List.of(replies)); }
     @Override public synchronized SkydiveHandshake.Reply post(Map<String, String> sent, byte[] body, long deadlineMs) throws IOException {
       headers.add(sent); bodies.add(new String(body, StandardCharsets.UTF_8));
       if (unreachable) throw new IOException("upstream detail that must not be reported");
+      try { meanwhile.call(); } catch (Exception broken) { throw new AssertionError(broken); }
       return replies.size() > 1 ? replies.poll() : replies.peek();
     }
   }
@@ -58,8 +61,13 @@ public final class SkydiveHandshakeTest {
   }
   static JSONObject request() { return new JSONObject().put("op", "exchangeSkydiveOffer").put("offerSdp", OFFER).put("goal", "").put("effort", "medium")
     .put("display", new JSONObject()).put("abilities", new JSONObject().put("speech", true)).put("replies", "none"); }
+  /** As a call that opens now would ask. */
+  static JSONObject exchange(SkydiveHandshake handshake, JSONObject request) throws Exception {
+    if (!request.has("authorization")) request.put("authorization", Objects.requireNonNullElse(handshake.authorization(), "none"));
+    return handshake.exchange(request);
+  }
   static String code(SkydiveHandshake handshake, JSONObject request) throws Exception {
-    try { handshake.exchange(request); } catch (AudioConfigFailure failure) {
+    try { exchange(handshake, request); } catch (AudioConfigFailure failure) {
       check(!failure.getMessage().contains("upstream detail"), "upstream text is never reported");
       return failure.code;
     }
@@ -82,7 +90,7 @@ public final class SkydiveHandshakeTest {
     codexUnused();
     signIn("chatgpt", token("a", 60), "account-1");
     Service service = new Service(ok());
-    check(handshake(service).exchange(request().put("goal", "Say hello")).getString("answerSdp").equals(ANSWER), "the answer is returned");
+    check(exchange(handshake(service), request().put("goal", "Say hello")).getString("answerSdp").equals(ANSWER), "the answer is returned");
     Map<String, String> headers = service.headers.get(0);
     check(headers.keySet().equals(Set.of("Authorization", "originator", "chatgpt-account-id", "User-Agent", "OAI-Client-Version", "Content-Type")), "headers: " + headers.keySet());
     check(headers.get("Authorization").equals("Bearer " + token("a", 60)) && headers.get("chatgpt-account-id").equals("account-1"), "the system account is used");
@@ -94,11 +102,11 @@ public final class SkydiveHandshakeTest {
     check(session.getJSONArray("input").getJSONObject(0).getJSONArray("content").getJSONObject(0).getString("text").equals("Say hello"), "the goal is a user turn");
     check(!session.getJSONObject("computer").has("drawing") && session.getString("context").contains("not shared"), "no screen, no drawing");
     signIn("chatgpt", token("a", 60), null);
-    check(handshake(service).exchange(request()).has("answerSdp") && !service.headers.get(1).containsKey("chatgpt-account-id"), "an account without an id sends none");
-    handshake(service).exchange(request().put("display", new JSONObject().put("width", 336).put("height", 720)).put("replies", "overlay")
+    check(exchange(handshake(service), request()).has("answerSdp") && !service.headers.get(1).containsKey("chatgpt-account-id"), "an account without an id sends none");
+    exchange(handshake(service), request().put("display", new JSONObject().put("width", 336).put("height", 720)).put("replies", "overlay")
       .put("abilities", new JSONObject().put("act", true).put("annotate", true).put("delegate", true).put("speech", true)));
     String context = new JSONObject(service.bodies.get(2)).getJSONObject("session").getString("context");
-    check(context.contains("336 by 720") && context.contains("@taku task") && context.contains("computer.ink"), "granted abilities are described");
+    check(context.contains("336 by 720") && context.contains("@taku task") && context.contains("@taku look") && context.contains("computer.ink"), "granted abilities are described");
   }
 
   static void refusedInput() throws Exception {
@@ -167,7 +175,7 @@ public final class SkydiveHandshakeTest {
     NativeBridge.codex = (method, params) -> { throw new IOException("runtime detail"); };
     check(code(handshake(service), request()).equals("REFRESH_FAILED"), "a failed refresh");
     codexRotates(token("other", 60), "account-2");
-    check(code(handshake(service), request()).equals("LOGIN_REQUIRED") && service.headers.size() == 3, "another account is not used in this session");
+    check(code(handshake(service), request()).equals("ACCOUNT_CHANGED") && service.headers.size() == 3, "another account is not used in this session");
 
     // A token that does not say when it ends goes by the last refresh.
     signIn("chatgpt", "opaque-token", "account-1");
@@ -208,6 +216,40 @@ public final class SkydiveHandshakeTest {
     check(code(handshake(offline), request()).equals("NETWORK_ERROR") && offline.headers.size() == 1, "no network is not retried");
   }
 
+  /** A call belongs to the sign-in it was opened with, reconnects included, until that changes. */
+  static void oneSignInPerCall() throws Exception {
+    codexUnused();
+    signIn("chatgpt", token("a", 60), "account-1");
+    Service service = new Service(ok());
+    SkydiveHandshake skydive = handshake(service);
+    String call = skydive.authorization();
+    check(call != null && !call.contains("account-1") && !call.contains("user-1") && call.equals(skydive.authorization()), "names the sign-in, not the person: " + call);
+    check(!call.equals(handshake(service).authorization()), "good for this broker only");
+    JSONObject bound = request().put("authorization", call);
+    check(code(skydive, bound).equals("ok") && code(skydive, bound).equals("ok"), "connects and reconnects");
+    signIn("chatgpt", token("rotated", 60), "account-1");
+    check(call.equals(skydive.authorization()) && code(skydive, bound).equals("ok"), "rotated tokens are the same sign-in");
+    check(code(skydive, request().put("authorization", 7)).equals("INVALID_ARGUMENT"), "a call without one");
+    int sent = service.headers.size();
+
+    String other = new JSONObject().put("exp", NOW / 1000 + 3600).put("sub", "user-2").toString();
+    signIn("chatgpt", "e30." + Base64.getUrlEncoder().withoutPadding().encodeToString(other.getBytes(StandardCharsets.UTF_8)) + ".s", "account-1");
+    check(code(skydive, bound).equals("ACCOUNT_CHANGED"), "another person in the same workspace");
+    signIn("chatgpt", token("b", 60), "account-2");
+    check(code(skydive, bound).equals("ACCOUNT_CHANGED"), "another account");
+    signIn("chatgpt", token("a", 60), "account-1");
+    check(code(skydive, bound).equals("ACCOUNT_CHANGED") && service.headers.size() == sent, "nor does the first one come back, and nothing was sent");
+
+    // Changes while the service is still answering.
+    for (Callable<?> change : List.<Callable<?>>of(() -> { signIn("chatgpt", token("b", 60), "account-2"); return null; }, () -> Files.deleteIfExists(account),
+        () -> { Files.delete(account); check(skydive.authorization() == null, "signed out"); signIn("chatgpt", token("a", 60), "account-1"); return null; })) {
+      signIn("chatgpt", token("a", 60), "account-1");
+      service.meanwhile = change;
+      check(code(skydive, request().put("authorization", skydive.authorization())).equals("ACCOUNT_CHANGED"), "the answer belongs to a sign-in that is gone");
+      service.meanwhile = () -> null;
+    }
+  }
+
   /** The bridge in front: who may ask, when, and that the assistant's own route plays no part. */
   static void bridge() throws Exception {
     codexUnused();
@@ -218,25 +260,39 @@ public final class SkydiveHandshakeTest {
     Path connection = SystemAi.ROOT.toPath().resolve("connection.json");
     Files.writeString(connection, "{\"provider\":\"magpie\",\"requires_openai_auth\":false}");
     String route = Files.readString(connection), signIn = Files.readString(account);
-    check(new JSONObject(AudioConfigBridge.handshake(AUDIO_UID, "org.agentos.audio", request(), skydive)).getString("code").equals("FORBIDDEN"), "Skydive is not selected yet");
+    check(new JSONObject(AudioConfigBridge.handshake("org.agentos.audio", request().put("authorization", skydive.authorization()), skydive)).getString("code").equals("FORBIDDEN"), "Skydive is not selected yet");
     AudioConfigBridge.settings(new JSONObject().put("op", "settings").put("action", "selectLiveProvider").put("profileId", "skydive"));
-    JSONObject connected = new JSONObject(AudioConfigBridge.handshake(AUDIO_UID, "org.agentos.audio", request(), skydive));
+    JSONObject connected = new JSONObject(AudioConfigBridge.handshake("org.agentos.audio", request().put("authorization", skydive.authorization()), skydive));
     check(connected.getBoolean("ok") && connected.getJSONObject("result").getString("answerSdp").equals(ANSWER) && connected.getJSONObject("result").length() == 1, "the engine connects");
     check(Files.readString(connection).equals(route) && Files.readString(account).equals(signIn), "the Magpie route and the account stay as they were");
     int sent = service.headers.size();
-    Object[][] callers = {{AUDIO_UID, AudioConfigBridge.AGENT_UI_PACKAGE}, {AUDIO_UID, null}, {AUDIO_UID, "com.example.app"}, {110123, "org.agentos.audio"}, {-1, "org.agentos.audio"}};
-    for (Object[] caller : callers)
-      check(new JSONObject(AudioConfigBridge.handshake((Integer) caller[0], (String) caller[1], request(), skydive)).getString("code").equals("FORBIDDEN"), "caller " + Arrays.toString(caller));
+    for (String caller : new String[] {AudioConfigBridge.AGENT_UI_PACKAGE, null, "com.example.app"})
+      check(new JSONObject(AudioConfigBridge.handshake(caller, request().put("authorization", skydive.authorization()), skydive)).getString("code").equals("FORBIDDEN"), "caller " + caller);
     check(AudioConfigBridge.verifiedClient(AUDIO_UID, new String[] {"org.agentos.audio"}, false) == null, "a package of that name without the platform signature");
     check(AudioConfigBridge.verifiedClient(AUDIO_UID, new String[] {"org.agentos.audio", "other"}, true) == null, "a shared uid");
     SystemAi.audioEnabled = false;
-    check(new JSONObject(AudioConfigBridge.handshake(AUDIO_UID, "org.agentos.audio", request(), skydive)).getString("code").equals("FORBIDDEN"), "voice is paused");
+    check(new JSONObject(AudioConfigBridge.handshake("org.agentos.audio", request().put("authorization", skydive.authorization()), skydive)).getString("code").equals("FORBIDDEN"), "voice is paused");
     SystemAi.audioEnabled = true;
     check(service.headers.size() == sent, "no refused caller reaches the service");
+
+    // The user pauses voice while ChatGPT is answering: the answer is thrown away.
+    service.meanwhile = () -> { SystemAi.audioEnabled = false; return null; };
+    check(new JSONObject(AudioConfigBridge.handshake("org.agentos.audio", request().put("authorization", skydive.authorization()), skydive)).getString("code").equals("FORBIDDEN"), "paused meanwhile");
+    SystemAi.audioEnabled = true;
+    // The account changes meanwhile: the engine is told at once, so that it ends the calls of the old one.
+    BlockingQueue<String> engine = new LinkedBlockingQueue<>();
+    Closeable socket = () -> { };
+    AudioConfigBridge.attach(socket, engine);
+    check(new JSONObject(engine.poll()).getJSONObject("live").isNull("skydiveAuthorization"), "the engine learns the sign-in a call is bound to, absent on this host");
+    service.meanwhile = () -> { signIn("chatgpt", token("b", 60), "account-2"); return null; };
+    JSONObject refused = new JSONObject(AudioConfigBridge.handshake("org.agentos.audio", request().put("authorization", skydive.authorization()), skydive));
+    check(refused.getString("code").equals("ACCOUNT_CHANGED") && !refused.has("result") && engine.size() == 1, "refused and reported: " + refused);
+    service.meanwhile = () -> null;
     try { AudioConfigBridge.settings(new JSONObject().put("op", "settings").put("action", "exchangeSkydiveOffer")); throw new AssertionError("settings must not exchange"); }
-    catch (AudioConfigFailure refused) { check(refused.code.equals("UNSUPPORTED_OPERATION"), "the settings API has no handshake"); }
+    catch (AudioConfigFailure unsupported) { check(unsupported.code.equals("UNSUPPORTED_OPERATION"), "the settings API has no handshake"); }
     JSONObject live = AudioConfigBridge.settings(new JSONObject().put("op", "settings").put("action", "read")).getJSONObject("live");
     check(live.get("chatgptLiveSignedIn").equals(false) && live.get("configured").equals(false), "settings report the system account, absent on this host");
+    check(!live.has("skydiveAuthorization"), "only the engine is told which sign-in it is");
   }
 
   public static void main(String[] args) throws Exception {
@@ -246,9 +302,9 @@ public final class SkydiveHandshakeTest {
     PrintStream out = System.out, err = System.err;
     ByteArrayOutputStream logged = new ByteArrayOutputStream();
     System.setOut(new PrintStream(logged, true)); System.setErr(new PrintStream(logged, true));
-    try { requestShape(); refusedInput(); accountFile(); refresh(); concurrentRefresh(); upstream(); bridge(); }
+    try { requestShape(); refusedInput(); accountFile(); refresh(); concurrentRefresh(); upstream(); oneSignInPerCall(); bridge(); }
     finally { System.setOut(out); System.setErr(err); Files.deleteIfExists(account); Files.deleteIfExists(directory); }
     check(logged.size() == 0, "the handshake logs nothing");
-    out.println("PASS SkydiveHandshakeTest: fixed request, account file checks, one shared Codex refresh, single 401 retry, engine-only access, Magpie untouched, nothing logged");
+    out.println("PASS SkydiveHandshakeTest: fixed request, account file checks, one shared Codex refresh, single 401 retry, one sign-in per call, engine-only access, Magpie untouched, nothing logged");
   }
 }

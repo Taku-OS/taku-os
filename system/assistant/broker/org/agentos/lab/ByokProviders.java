@@ -167,27 +167,41 @@ final class ByokProviders {
         return value.matches("[a-z0-9][a-z0-9-]{1,61}[a-z0-9]") && !value.startsWith("sk-");
     }
 
-    private String qwenWorkspace() {
-        try {
-            String value = new JSONObject(new String(Files.readAllBytes(new File(directory, QWEN_FILE).toPath()), StandardCharsets.UTF_8)).optString("workspace");
-            return isWorkspace(value) ? value : null;
-        } catch (Exception unavailable) { return null; }
+    private static Object workspace(JSONObject saved) {
+        String value = saved == null ? "" : saved.optString("workspace");
+        return isWorkspace(value) ? value : JSONObject.NULL;
     }
 
-    private String savedKey(String name) throws Exception {
-        File file = new File(directory, name);
-        if (!file.exists()) return null;
-        Object value = new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8)).get("key");
-        if (!(value instanceof String)) throw new IOException("Invalid API key format");
-        return validate((String)value);
+    /** One read of one file, which is only ever replaced whole; null when there is none. */
+    private JSONObject saved(String name) throws Exception {
+        try { return new JSONObject(new String(Files.readAllBytes(new File(directory, name).toPath()), StandardCharsets.UTF_8)); }
+        catch (NoSuchFileException none) { return null; }
     }
+
+    private static String key(JSONObject saved) throws Exception {
+        if (saved == null) return null;
+        if (!(saved.get("key") instanceof String value)) throw new IOException("Invalid API key format");
+        return validate(value);
+    }
+
+    private String savedKey(String name) throws Exception { return key(saved(name)); }
 
     private String savedGeminiKey() throws Exception { return savedKey(GEMINI_FILE); }
 
     private JSONObject keySettings(String name) throws JSONException {
+        return keySettings(readable(name));
+    }
+
+    /** A file that cannot be read shows like one without a key: something is there, but not usable. */
+    private JSONObject readable(String name) {
+        try { return saved(name); }
+        catch (Exception unreadable) { return new JSONObject(); }
+    }
+
+    private static JSONObject keySettings(JSONObject saved) throws JSONException {
         String key = null;
         boolean unreadable = false;
-        try { key = savedKey(name); }
+        try { key = key(saved); }
         catch (Exception error) { unreadable = true; }
         return new JSONObject().put("configured", key != null)
                 .put("masked", key == null ? JSONObject.NULL : masked(key))
@@ -199,8 +213,8 @@ final class ByokProviders {
     JSONObject mossSettings() throws JSONException { return keySettings(MOSS_FILE); }
 
     JSONObject qwenSettings() throws JSONException {
-        String workspace = qwenWorkspace();
-        return keySettings(QWEN_FILE).put("workspace", workspace == null ? JSONObject.NULL : workspace);
+        JSONObject saved = readable(QWEN_FILE);
+        return keySettings(saved).put("workspace", workspace(saved));
     }
 
     /** Only for the verified Settings view. Never include the result in a settings snapshot. */
@@ -320,12 +334,13 @@ final class ByokProviders {
     /** Used by the signed Audio Engine for Qwen Omni sessions. */
     JSONObject qwenCredential() throws Exception {
         requireVoiceEnabled();
+        // The key is only good for the workspace it was saved with, and for no other host.
+        JSONObject saved = null;
         String key;
-        try { key = savedKey(QWEN_FILE); }
+        try { saved = saved(QWEN_FILE); key = key(saved); }
         catch (Exception unreadable) { key = null; }
         if (key == null) throw new AudioConfigFailure("PROVIDER_NOT_CONFIGURED", "Add or save your Qwen API key again in Taku Audio");
-        String workspace = qwenWorkspace();
-        return new JSONObject().put("key", key).put("workspace", workspace == null ? JSONObject.NULL : workspace);
+        return new JSONObject().put("key", key).put("workspace", workspace(saved));
     }
 
     private static void requireVoiceEnabled() throws Exception {

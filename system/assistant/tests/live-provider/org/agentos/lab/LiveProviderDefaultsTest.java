@@ -67,6 +67,9 @@ public final class LiveProviderDefaultsTest {
     check(AudioConfigBridge.verifiedClient(110187, new String[]{ui}, true) == null, "secondary user");
     check(AudioConfigBridge.verifiedClient(10187, new String[]{ui, "other"}, true) == null, "shared UID");
     check(AudioConfigBridge.verifiedClient(10187, new String[]{"other"}, true) == null, "other signed app");
+    String engine = "org.agentos.audio";
+    check(engine.equals(AudioConfigBridge.verifiedClient(10123, new String[]{engine}, true)), "the owner's engine");
+    for (int uid : new int[]{110123, 1000, 0, -1, 9999}) check(AudioConfigBridge.verifiedClient(uid, new String[]{engine}, true) == null, "engine of uid " + uid);
     check(byok.geminiSettings().getBoolean("configured"), "Gemini key independent of MOSS");
 
     // Qwen: the key is masked, its workspace is shown, and neither the default nor other providers follow it.
@@ -81,6 +84,26 @@ public final class LiveProviderDefaultsTest {
       try { byok.qwenControl(new JSONObject().put("action", "saveQwenKey").put("key", "qwen-fixture-key-wxyz").put("workspace", workspace)); throw new AssertionError("workspace " + workspace); }
       catch (AudioConfigFailure refused) { check(refused.code.equals("INVALID_ARGUMENT"), "workspace " + workspace); }
     }
+    // A key is only ever read together with the workspace it was saved with, also while the user replaces both.
+    java.nio.file.Path account = new File(dir, "qwen.json").toPath(), next = new File(dir, "qwen.next").toPath();
+    java.util.concurrent.atomic.AtomicBoolean done = new java.util.concurrent.atomic.AtomicBoolean();
+    Thread user = new Thread(() -> {
+      try {
+        for (int i = 0; !done.get(); i++) {
+          java.nio.file.Files.writeString(next, "{\"key\":\"qwen-key-" + i % 2 + "\",\"workspace\":\"ws-number-" + i % 2 + "\"}");
+          java.nio.file.Files.move(next, account, java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }
+      } catch (java.io.IOException broken) { throw new AssertionError(broken); }
+    });
+    write(dir, "qwen.json", "{\"key\":\"qwen-key-0\",\"workspace\":\"ws-number-0\"}");
+    user.start();
+    try {
+      for (int i = 0; i < 2000; i++) {
+        JSONObject pair = byok.qwenCredential();
+        String key = pair.getString("key"), workspace = pair.getString("workspace");
+        check(key.substring(key.length() - 1).equals(workspace.substring(workspace.length() - 1)), "one user's key at another's host: " + workspace);
+      }
+    } finally { done.set(true); user.join(); }
     byok.qwenControl(new JSONObject().put("action", "removeQwenKey"));
     check(!byok.qwenSettings().getBoolean("configured"), "removed Qwen key");
     check(AudioConfigBridge.defaultLiveProfile(byok).equals("moss-live"), "Qwen never changes the default");
@@ -95,6 +118,6 @@ public final class LiveProviderDefaultsTest {
     write(dir, "fal.json", "not json");
     check(AudioConfigBridge.defaultLiveProfile(byok).equals("fal-grok"), "an unreadable fal key still counts as a fal key");
     clear(dir); dir.delete();
-    System.out.println("PASS LiveProviderDefaultsTest: default provider for every key combination, explicit choice wins, MOSS key masking and unreadable keys");
+    System.out.println("PASS LiveProviderDefaultsTest: default provider for every key combination, explicit choice wins, MOSS key masking and unreadable keys, owner profile only, Qwen key and workspace read together");
   }
 }

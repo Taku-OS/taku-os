@@ -19,6 +19,11 @@ import org.json.*;
  * is signed in with. The account file is only read here: Codex alone rotates its tokens, and which
  * model route the assistant uses is neither consulted nor changed. Nothing here is logged, and no
  * token, SDP or upstream error text leaves in a failure.
+ *
+ * A call belongs to one sign-in. The engine learns its {@link #authorization} when the call opens and
+ * presents it with every offer, reconnects included; it stops being valid when the account changes or is
+ * signed out, also if that happens while the service is still answering. Whether the phone is locked plays
+ * no part in it.
  */
 final class SkydiveHandshake {
     /** Asks the owner of the account file to rotate its tokens. Success alone does not prove it did. */
@@ -32,7 +37,7 @@ final class SkydiveHandshake {
     private static final int MAX_AUTH_BYTES = 64 * 1024, MAX_REPLY_BYTES = 256 * 1024, MAX_GOAL_CHARS = 4000;
     private static final long REFRESH_BEFORE_MS = TimeUnit.MINUTES.toMillis(5), STALE_REFRESH_MS = TimeUnit.DAYS.toMillis(8);
     private static final long DEADLINE_MS = 28_000;
-    private static final Set<String> FIELDS = Set.of("op", "offerSdp", "goal", "effort", "display", "abilities", "replies");
+    private static final Set<String> FIELDS = Set.of("op", "authorization", "offerSdp", "goal", "effort", "display", "abilities", "replies");
     private static final Set<String> EFFORTS = Set.of("low", "medium", "high");
 
     /** Codex runs as system and keeps this file private to itself. */
@@ -45,13 +50,19 @@ final class SkydiveHandshake {
     private final Service service;
     private final LongSupplier clock;
     private final Map<String, CompletableFuture<Void>> refreshes = new ConcurrentHashMap<>();
+    /** No authorization outlives this process, which sees every change of the account. */
+    private final String issuer = UUID.randomUUID().toString();
+    private String signedIn;
+    private long signIns;
 
     SkydiveHandshake(Path account, int owner, Refresher refresher, Service service, LongSupplier clock) {
         this.account = account; this.owner = owner; this.refresher = refresher; this.service = service; this.clock = clock;
     }
 
-    private record Credentials(String token, String accountId, long expiresAt, long refreshedAt) {
-        boolean sameAccount(Credentials other) { return accountId.equals(other.accountId); }
+    private record Credentials(String token, String accountId, String user, long expiresAt, long refreshedAt) {
+        /** Rotated tokens name the same person and workspace; anything else is another sign-in. */
+        String identity() { return new JSONArray().put(accountId).put(user).toString(); }
+        boolean sameAccount(Credentials other) { return identity().equals(other.identity()); }
         boolean due(long now) {
             return expiresAt > 0 ? expiresAt - now < REFRESH_BEFORE_MS : now - refreshedAt > STALE_REFRESH_MS;
         }
@@ -62,14 +73,30 @@ final class SkydiveHandshake {
         try { credentials(); return true; } catch (Exception unavailable) { return false; }
     }
 
+    /** Names the current sign-in without saying whose it is, or null while there is none. Signing in again gives a new one. */
+    synchronized String authorization() {
+        String now = null;
+        try { now = credentials().identity(); } catch (AudioConfigFailure signedOut) { /* Nobody. */ }
+        if (!Objects.equals(now, signedIn)) { signedIn = now; signIns++; }
+        return now == null ? null : issuer + ":" + signIns;
+    }
+
+    private void confirm(String authorization) throws AudioConfigFailure {
+        if (!authorization.equals(authorization())) throw failure("ACCOUNT_CHANGED");
+    }
+
     JSONObject exchange(JSONObject request) throws Exception {
         String offer = offer(request);
+        if (!(request.opt("authorization") instanceof String authorization)) throw failure("INVALID_ARGUMENT");
         byte[] body = payload(request, offer).toString().getBytes(StandardCharsets.UTF_8);
         long deadline = clock.getAsLong() + DEADLINE_MS;
         Credentials credentials = credentials();
+        // After the read: these are the credentials of the sign-in that is confirmed here, or of none.
+        confirm(authorization);
         if (credentials.due(clock.getAsLong())) credentials = refreshed(credentials);
         Reply reply = post(credentials, body, deadline);
         if (reply.status() == 401) reply = post(refreshed(credentials), body, deadline);
+        confirm(authorization);
         return new JSONObject().put("answerSdp", answer(reply));
     }
 
@@ -119,7 +146,7 @@ final class SkydiveHandshake {
     /** The credentials now saved for the same account, or null while they are still [stale]. */
     private Credentials rotated(Credentials stale) throws AudioConfigFailure {
         Credentials next = credentials();
-        if (!next.sameAccount(stale)) throw failure("LOGIN_REQUIRED");
+        if (!next.sameAccount(stale)) throw failure("ACCOUNT_CHANGED");
         return next.token().equals(stale.token()) ? null : next;
     }
 
@@ -130,7 +157,8 @@ final class SkydiveHandshake {
             JSONObject tokens = auth.getJSONObject("tokens");
             String token = header(tokens.get("access_token"));
             String accountId = tokens.isNull("account_id") ? "" : header(tokens.get("account_id"));
-            return new Credentials(token, accountId, expiry(token), refreshedAt(auth.opt("last_refresh")));
+            JSONObject claims = claims(token);
+            return new Credentials(token, accountId, claims.optString("sub"), claims.optLong("exp") * 1000, refreshedAt(auth.opt("last_refresh")));
         } catch (Exception unusable) { throw failure("LOGIN_REQUIRED"); }
     }
 
@@ -155,12 +183,11 @@ final class SkydiveHandshake {
         return text;
     }
 
-    /** When the token itself says it ends, or 0 when it does not say. */
-    private static long expiry(String token) {
+    /** What the token says about itself: whose it is and when it ends. Empty for one that says nothing. */
+    private static JSONObject claims(String token) {
         String[] parts = token.split("\\.");
-        if (parts.length != 3) return 0;
-        try { return new JSONObject(new String(Base64.getUrlDecoder().decode(parts[1]), StandardCharsets.UTF_8)).getLong("exp") * 1000; }
-        catch (IllegalArgumentException | JSONException opaque) { return 0; }
+        try { return parts.length == 3 ? new JSONObject(new String(Base64.getUrlDecoder().decode(parts[1]), StandardCharsets.UTF_8)) : new JSONObject(); }
+        catch (IllegalArgumentException | JSONException opaque) { return new JSONObject(); }
     }
 
     private static long refreshedAt(Object value) {

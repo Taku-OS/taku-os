@@ -13,6 +13,8 @@ import org.json.*;
  */
 final class LocalLiveEndpoint {
     static final String KEY = "liveLocal";
+    /** The only hosts that may be asked in plain HTTP: the phone itself. */
+    private static final List<String> ON_THIS_PHONE = List.of("localhost", "127.0.0.1");
     private static final List<String> NEAR = List.of(".local", ".lan", ".home", ".home.arpa", ".internal", ".ts.net");
 
     private LocalLiveEndpoint() { }
@@ -22,12 +24,14 @@ final class LocalLiveEndpoint {
         try {
             URI uri = new URI(address);
             String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
-            if (address.length() <= 256 && List.of("http", "https", "wss").contains(scheme) && uri.getHost() != null && uri.getRawUserInfo() == null
-                    && uri.getRawQuery() == null && uri.getRawFragment() == null && near(uri.getHost().toLowerCase(Locale.ROOT))
+            String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+            if (address.length() <= 256 && (List.of("https", "wss").contains(scheme) || scheme.equals("http") && ON_THIS_PHONE.contains(host))
+                    && !host.isEmpty() && uri.getRawUserInfo() == null
+                    && uri.getRawQuery() == null && uri.getRawFragment() == null && near(host)
                     && name.matches("[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}") && !name.startsWith("sk-") && !address.contains("sk-"))
                 return new JSONObject().put("endpoint", address).put("model", name);
         } catch (java.net.URISyntaxException | JSONException invalid) { /* Refused below. */ }
-        throw new AudioConfigFailure("INVALID_ARGUMENT", "Enter the address of a model server in your own network and its model name");
+        throw new AudioConfigFailure("INVALID_ARGUMENT", "Enter the https or wss address of a model server in your own network and its model name");
     }
 
     /** What a snapshot shows; a damaged entry reads as not configured. */
@@ -42,7 +46,7 @@ final class LocalLiveEndpoint {
     private static boolean near(String host) {
         if (host.startsWith("[")) {
             String address = host.substring(1, host.length() - 1);
-            return address.equals("::1") || address.matches("f[cd][0-9a-f]{2}:.*") || address.matches("fe[89ab][0-9a-f]:.*");
+            return address.equals("::1") || address.matches("f[cd][0-9a-f]{2}:.*");
         }
         if (host.matches("[0-9.]+")) {
             if (!host.matches("([0-9]{1,3}\\.){3}[0-9]{1,3}")) return false;
@@ -50,7 +54,7 @@ final class LocalLiveEndpoint {
             int first = Integer.parseInt(parts[0]), second = Integer.parseInt(parts[1]);
             for (String part : parts) if (Integer.parseInt(part) > 255) return false;
             return first == 10 || first == 127 || first == 172 && second >= 16 && second <= 31 || first == 192 && second == 168
-                    || first == 169 && second == 254 || first == 100 && second >= 64 && second <= 127;
+                    || first == 100 && second >= 64 && second <= 127;
         }
         return !host.contains(".") || NEAR.stream().anyMatch(host::endsWith);
     }

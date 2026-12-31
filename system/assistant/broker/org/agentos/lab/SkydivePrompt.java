@@ -38,6 +38,9 @@ final class SkydivePrompt {
         "draw and leave the app alone. ";
     private static final String LOCAL =
         "Requests that start with @taku are carried out by the phone, whatever has focus. Send the whole phrase in one computer.text action.\n";
+    private static final String LOOK =
+        "@taku look x,y = for some seconds you see the area around that image point enlarged in a framed box, for small text. The box is only " +
+        "in your video: never tap inside it, use the coordinates of the real screen\n";
     private static final String OPEN =
         "@taku open APP = open an installed app by its name\n" +
         "@taku zoom in x,y and @taku zoom out x,y = pinch around that image point\n";
@@ -69,7 +72,7 @@ final class SkydivePrompt {
         StringBuilder text = new StringBuilder(BASE).append(screen(request.has("display") ? request.getJSONObject("display") : new JSONObject()));
         text.append(abilities.contains("act") ? ACT : WATCH).append(abilities.contains("speech") ? SPEECH : MUTE);
         if (draws(request)) text.append(DRAW);
-        if (abilities.contains("act") || abilities.contains("delegate")) text.append(LOCAL);
+        if (abilities.contains("act") || abilities.contains("delegate")) text.append(LOCAL).append(LOOK);
         if (abilities.contains("act")) text.append(OPEN);
         if (abilities.contains("delegate")) text.append(TASK);
         return text.toString().trim();

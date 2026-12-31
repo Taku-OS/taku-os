@@ -50,9 +50,9 @@ final class AudioConfigBridge {
  private static final int MAX_REQUEST_BYTES=16384;
  static String verifiedClient(int uid,String[] packages,boolean signed) {
   if(!signed||packages==null||packages.length!=1)return null;
-  if("org.agentos.audio".equals(packages[0]))return packages[0];
-  // Credentials belong to the owner profile. Never forward them to a secondary user's UI.
-  return uid>=10000&&uid<100000&&AGENT_UI_PACKAGE.equals(packages[0])?packages[0]:null;
+  // Settings, keys and the sign-in belong to the owner. Nothing here is for another user's copy of an app.
+  if(uid<10000||uid>=100000)return null;
+  return AUDIO_PACKAGE.equals(packages[0])||AGENT_UI_PACKAGE.equals(packages[0])?packages[0]:null;
  }
  private static String clientPackage(int uid)throws Exception {
   Object pm=Class.forName("android.app.ActivityThread").getDeclaredMethod("getPackageManager").invoke(null);
@@ -147,16 +147,26 @@ final class AudioConfigBridge {
  /** The effective provider: the user's explicit choice when one is saved, else [defaultLiveProfile]. */
  static Object liveProfileId(JSONObject audio,ByokProviders byok){return audio.has("liveProfileId")?audio.opt("liveProfileId"):defaultLiveProfile(byok);}
  /** Skydive takes the signed-in account of the owner's phone, and only while the user has it selected. */
- static void authorizeHandshake(int uid,String client)throws Exception {
+ private static void authorizeHandshake(String client)throws Exception {
   JSONObject config=SystemAi.config();
-  if(uid<0||uid>=100000||!"org.agentos.audio".equals(client)||!config.optBoolean("enabled")||!config.optBoolean("audioEnabled",true)
+  if(!AUDIO_PACKAGE.equals(client)||!config.optBoolean("enabled")||!config.optBoolean("audioEnabled",true)
     ||!SKYDIVE_LIVE_PROFILE.equals(audioSettings().opt("liveProfileId")))
    throw new AudioConfigFailure("FORBIDDEN","Skydive is not selected or voice is paused");
  }
  /** The one JSON line answering a handshake; failures carry their code and a fixed message only. */
- static String handshake(int uid,String client,JSONObject request,SkydiveHandshake skydive)throws JSONException {
-  try{authorizeHandshake(uid,client);return answer(skydive.exchange(request));}
-  catch(Exception error){return refusal("exchangeSkydiveOffer",error);}
+ static String handshake(String client,JSONObject request,SkydiveHandshake skydive)throws JSONException {
+  try{
+   authorizeHandshake(client);
+   JSONObject answer=skydive.exchange(request);
+   // Waiting for ChatGPT takes seconds, in which the user may have paused voice or chosen another model.
+   authorizeHandshake(client);
+   return answer(answer);
+  }catch(Exception error){
+   String refusal=refusal("exchangeSkydiveOffer",error);
+   // The engine still holds an earlier sign-in: tell it, so that its other connections end too.
+   if("ACCOUNT_CHANGED".equals(failureCode("exchangeSkydiveOffer",error)))changed();
+   return refusal;
+  }
  }
  private static String answer(JSONObject result)throws JSONException{return new JSONObject().put("ok",true).put("result",result)+"\n";}
  private static String refusal(String operation,Exception error)throws JSONException {
@@ -164,20 +174,23 @@ final class AudioConfigBridge {
   return new JSONObject().put("ok",false).put("code",code).put("message",failureMessage(operation,code))+"\n";
  }
  private static JSONObject liveSettings(JSONObject audio,JSONObject fal)throws Exception {
-  Object profileId=liveProfileId(audio,NativeBridge.byok);
-  if(!(profileId instanceof String)||!LIVE_PROFILES.contains(profileId))
-   throw new AudioConfigFailure("SETTINGS_UNREADABLE","Select the Live Talk provider again");
+  // A choice this build does not know is reported as it is saved, and never replaced: every model sends the
+  // user's voice somewhere else. Only Live Talk is unavailable then, not the rest of the voice features.
+  Object saved=liveProfileId(audio,NativeBridge.byok);
+  String profileId=saved instanceof String?(String)saved:"";
   JSONObject gemini=NativeBridge.byok.geminiSettings(),moss=NativeBridge.byok.mossSettings(),qwen=NativeBridge.byok.qwenSettings(),local=LocalLiveEndpoint.settings(audio);
   boolean signedIn=SkydiveHandshake.SYSTEM.signedIn();
-  boolean configured=switch((String)profileId){
+  boolean configured=switch(profileId){
    case GEMINI_LIVE_PROFILE->gemini.getBoolean("configured");
    case MOSS_LIVE_PROFILE->moss.getBoolean("configured");
    case QWEN_LIVE_PROFILE->qwen.getBoolean("configured");
    case LOCAL_LIVE_PROFILE->local.getBoolean("configured");
    case SKYDIVE_LIVE_PROFILE->signedIn;
-   default->fal.getBoolean("configured");
+   case DEFAULT_LIVE_PROFILE->fal.getBoolean("configured");
+   default->false;
   };
-  return new JSONObject().put("profileId",profileId).put("configured",configured).put("gemini",gemini).put("moss",moss)
+  return new JSONObject().put("profileId",profileId).put("configured",configured)
+   .put("error",LIVE_PROFILES.contains(profileId)?JSONObject.NULL:"UNSUPPORTED_PROFILE").put("gemini",gemini).put("moss",moss)
    .put("qwen",qwen).put("local",local).put("chatgptLiveSignedIn",signedIn)
    .put("allowLockedReads",allowLockedReads(audio));
  }
@@ -253,12 +266,15 @@ final class AudioConfigBridge {
   current.put("revision",current.getLong("revision")+1);
   SystemAi.save(new File(SystemAi.ROOT,"audio-settings.json"),current);changed();
  }
+ /** What the engine subscribes to. Unlike [settingsSnapshot] it names the sign-in a Skydive call is bound to. */
  private static JSONObject snapshot()throws Exception {
   JSONObject c=SystemAi.config(),reading=audioSettings();
   JSONObject fal=NativeBridge.byok.falSettings();
+  String authorization=SkydiveHandshake.SYSTEM.authorization();
+  JSONObject live=liveSettings(reading,fal).put("skydiveAuthorization",authorization==null?JSONObject.NULL:authorization);
   return new JSONObject().put("enabled",c.optBoolean("enabled")).put("audioEnabled",c.optBoolean("audioEnabled",true))
    .put("textTranslationConfigured",!MagpieSettings.binding("org.agentos.audio","text").isBlank()).put("systemRevision",c.optLong("revision")).put("audioRevision",reading.getLong("revision")).put("reading",reading.getJSONObject("profiles")).put("dictation",dictation(reading)).put("apps",consumers(c.getJSONObject("apps")))
-   .put("fal",fal).put("live",liveSettings(reading,fal)).put("wake",wakeSettings(reading));
+   .put("fal",fal).put("live",live).put("wake",wakeSettings(reading));
  }
  private static JSONObject settingsSnapshot(JSONObject fal)throws Exception {
   JSONObject config=SystemAi.config(),audio=audioSettings();
@@ -342,6 +358,7 @@ final class AudioConfigBridge {
   * chat and home voice input there use the engine under that one switch.
   */
  static final String AGENT_UI_PACKAGE="org.agentos.agent";
+ static final String AUDIO_PACKAGE="org.agentos.audio";
  static JSONObject consumers(JSONObject apps)throws Exception {
   return new JSONObject(apps.toString()).put(AGENT_UI_PACKAGE,apps.optBoolean("agent-ui",true));
  }
@@ -387,6 +404,7 @@ final class AudioConfigBridge {
     :operation.equals("qwenCredential")?"Add or save your Qwen API key again in Taku Audio":"Add or save your fal Key again in Taku Audio";
    case "LOGIN_REQUIRED"->"Sign in to ChatGPT in Settings";
    case "REFRESH_FAILED"->"The ChatGPT sign-in could not be renewed";
+   case "ACCOUNT_CHANGED"->"The ChatGPT sign-in changed during the call";
    case "FORBIDDEN"->"This Skydive session is not allowed";
    case "RATE_LIMITED"->"ChatGPT is limiting this account. Try again later";
    case "BUSY"->"Another Skydive session is being connected";
@@ -419,7 +437,7 @@ final class AudioConfigBridge {
     return;
    }
    if(operation.equals("exchangeSkydiveOffer")){
-    try{HANDSHAKES.execute(()->{try(socket){socket.getOutputStream().write(handshake(uid,client,message,SkydiveHandshake.SYSTEM).getBytes(StandardCharsets.UTF_8));}catch(Exception ignored){}});handedOff=true;}
+    try{HANDSHAKES.execute(()->{try(socket){socket.getOutputStream().write(handshake(client,message,SkydiveHandshake.SYSTEM).getBytes(StandardCharsets.UTF_8));}catch(Exception ignored){}});handedOff=true;}
     catch(RejectedExecutionException busy){s.getOutputStream().write(refusal(operation,new AudioConfigFailure("BUSY","busy")).getBytes(StandardCharsets.UTF_8));}
     return;
    }

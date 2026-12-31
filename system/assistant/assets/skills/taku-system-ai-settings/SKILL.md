@@ -512,7 +512,7 @@ restarts the observer, within about a minute, or when another voice client conne
 
 Failures contain `{ok:false,code,message}`. Codes include `INVALID_ARGUMENT`,
 `UNSUPPORTED_OPERATION`, `PERMISSION_DENIED` (an ungranted app, a credential change,
-or turning on, allowing while locked or resuming "Hey Taku" from an app), `PROVIDER_NOT_CONFIGURED`, `SETTINGS_UNREADABLE`,
+choosing the Live model or its local server, or turning on, allowing while locked or resuming "Hey Taku" from an app), `PROVIDER_NOT_CONFIGURED`, `SETTINGS_UNREADABLE`,
 `SETTINGS_NOT_SAVED`, and `CONFIG_UNAVAILABLE`. A failed or interrupted save can have an unknown outcome.
 Read the current state before trying a mutation again. Report the failure and
 keep the last observed state separate from a confirmed save.
