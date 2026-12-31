@@ -895,7 +895,7 @@ class TakuAgentModule : Module() {
     }
 
     View(NshGenUiSurfaceView::class) {
-      Events("onMountStatus", "onContentSize")
+      Events("onMountStatus", "onContentSize", "onCardLongPress")
       Prop("presentationRef") { view: NshGenUiSurfaceView, value: String -> view.presentationRef = value }
       Prop("artifactKey") { view: NshGenUiSurfaceView, value: String -> view.artifactKey = value }
       Prop("projectId") { view: NshGenUiSurfaceView, value: String -> view.projectId = value }
@@ -905,6 +905,10 @@ class TakuAgentModule : Module() {
       Prop("paramsJson") { view: NshGenUiSurfaceView, value: String -> view.paramsJson = value }
       Prop("grantsJson") { view: NshGenUiSurfaceView, value: String -> view.grantsJson = value }
       Prop("chatDark") { view: NshGenUiSurfaceView, value: Boolean -> view.chatDark = value }
+      Prop("frameColor") { view: NshGenUiSurfaceView, value: Double -> view.frameColor = value.toInt() }
+      Prop("concealed") { view: NshGenUiSurfaceView, value: Boolean -> view.concealed = value }
+      Prop("still") { view: NshGenUiSurfaceView, value: Boolean -> view.still = value }
+      Prop("reportsLongPress") { view: NshGenUiSurfaceView, value: Boolean -> view.reportsLongPress = value }
       OnViewDidUpdateProps { view: NshGenUiSurfaceView -> view.update() }
     }
 

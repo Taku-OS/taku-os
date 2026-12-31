@@ -110,6 +110,7 @@ function LiveCard({threadId, presentation, language, active = true, preload = fa
           <NshGenUiSurface
             project={resolvedProject}
             surface={surface === 'panel' ? 'panels' : 'chat'}
+            still={surface === 'panel'}
             fallbackText={readableFallback}
             compileState={busy ? 'compiling' : presentationFailed ? 'failed' : 'compiled'}
           />

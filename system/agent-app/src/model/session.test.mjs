@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {projectSession, projectThreads, projectWorkspaces, failedTaskDraft, itemStatus, continuedSessionRoot, dismissedSessionRoot, sentImageId} from './session.ts';
+import {readFileSync} from 'node:fs';
+import {projectSession, projectThreads, projectWorkspaces, failedTaskDraft, itemStatus, continuedSessionRoot, dismissedSessionRoot, sentImageId, PANEL_NOTE} from './session.ts';
 import {retainSessionBlocks} from './sessionStream.ts';
 import {block, mainReply, replyItems, request} from './mainReplyFixtures.mjs';
 
@@ -118,6 +119,31 @@ test('the panel-update note carries the card for the model and stays out of the 
   ]}]}});
   assert.equal(result.blocks[0].text, `Make it compact\n${typed}`);
   assert.deepEqual(result.blocks[0].attachments, []);
+});
+
+test('the note of an NSH panel update, its source included, stays out of the bubble too', () => {
+  // TAKU-618: the panel of an NSH project is the matter `nsh:<panelId>`, and its note carries the project's files.
+  const note = 'The user is editing the pinned panel "QA618 Home" (panelId: 0f8fad5b-d9cb-469f-a165-70867728950e, matterId: nsh:0f8fad5b-d9cb-469f-a165-70867728950e, sourceVersion: 2). Update this panel in your reply. Its current content:\n'
+    + JSON.stringify({nshPanel: {title: 'QA618 Home', entry: 'App.tsx', files: {'App.tsx': 'function App(){return <TakuSurface><Text class="text-lg">音箱</Text>\n</TakuSurface>;}\nmount(App);'}, purpose: 'QA618 Home'}});
+  const result = projectSession({thread: {id: 't', turns: [{id: '1', status: 'completed', items: [
+    {id: 'u', type: 'userMessage', content: [{type: 'text', text: 'Rename the room to Studio.'}, {type: 'text', text: note}]},
+  ]}]}});
+  assert.equal(result.blocks[0].text, 'Rename the room to Studio.');
+  // A turn that carries nothing else of the user's has no bubble at all.
+  const alone = projectSession({thread: {id: 't', turns: [{id: '1', status: 'completed', items: [
+    {id: 'u', type: 'userMessage', content: [{type: 'text', text: note}]},
+  ]}]}});
+  assert.deepEqual(alone.blocks.filter(block => block.role === 'user'), []);
+});
+
+test('the chat hides exactly the panel note the Assistant writes', () => {
+  // ComposerInput.PANEL_NOTE is what the Assistant validates the note against; a matter form it gains is hidden here as well.
+  const java = readFileSync(new URL('../../../assistant/broker/org/agentos/lab/ComposerInput.java', import.meta.url), 'utf8');
+  const declared = /PANEL_NOTE = Pattern\.compile\(\s*((?:"(?:[^"\\]|\\.)*"\s*\+?\s*)+)\)/.exec(java);
+  assert.ok(declared, 'ComposerInput.PANEL_NOTE is declared as string literals');
+  const pattern = [...declared[1].matchAll(/"((?:[^"\\]|\\.)*)"/g)].map(literal => JSON.parse(`"${literal[1]}"`)).join('');
+  assert.ok(pattern.endsWith('\n(?s:.*)'), 'the note is its first line and anything after it');
+  assert.equal(PANEL_NOTE.source.replaceAll('\\/', '/'), '^' + pattern.slice(0, -'\n(?s:.*)'.length) + '\\n');
 });
 
 test('a turn the event bus started shows what woke it, not the task service’s wake text as the user’s words', () => {

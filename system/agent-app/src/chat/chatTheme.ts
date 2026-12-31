@@ -138,6 +138,20 @@ export function live<T extends object>(pick: () => T): T {
   });
 }
 
+/**
+ * [color], written as this file writes them (`rgba(r,g,b,a)`, `#RRGGBB`), as the #AARRGGBB number a native view takes;
+ * 0, no color, for anything else.
+ */
+export function colorArgb(color: string): number {
+  const parts = /^rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)$/.exec(color);
+  if (parts) {
+    const [red, green, blue] = [parts[1], parts[2], parts[3]].map(Number);
+    return (Math.round(Math.min(1, Number(parts[4])) * 255) << 24 | red << 16 | green << 8 | blue) | 0;
+  }
+  const hex = /^#([0-9a-f]{6})$/i.exec(color);
+  return hex ? (0xFF000000 | parseInt(hex[1], 16)) | 0 : 0;
+}
+
 /** The active appearance's palette. */
 export const chatColors: ChatColors = live(() => palettes[active]);
 

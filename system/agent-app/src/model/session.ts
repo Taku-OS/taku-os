@@ -91,6 +91,11 @@ export interface MessageQuote {
 }
 
 /**
+ * The runtime's note for a Panel update (ComposerInput.PANEL_NOTE, the same pattern): the edited panel's card or NSH
+ * source, for the model only. A matter is `<thread>/<key>`, the panel of an NSH project `nsh:<panel>`.
+ */
+export const PANEL_NOTE = /^The user is editing the pinned panel ".*" \(panelId: [0-9a-f-]{36}, matterId: (?:[0-9a-f-]{36}\/[a-z0-9-]{1,64}|nsh:[0-9a-f-]{36}), sourceVersion: [0-9]{1,16}\)\. Update this panel in your reply\. Its current content:\n/;
+/**
  * The runtime's note for a quoting message (ComposerInput.appendQuote): what it replies to, the
  * quoted item's kind and id, then the quoted text.
  */
@@ -281,8 +286,7 @@ function userContent(item: Json): {text: string; attachments: string[]; quote?: 
         || /^用户选择的附件：(.+)\n本机路径：(?:\/data\/local\/agentos\/runtime|\/data\/user\/0\/org\.agentos\.assistant\/files)\/composer-attachments\//.exec(value);
       // The runtime's note for a plugin picked with `@` (ComposerInput.appendPlugins) shows as `@Name`, not typed text.
       const plugin = /^The user attached the plugin "(.*)" \(id: [A-Za-z0-9_.@:-]{1,128}\) to this message\.( Prefer this plugin's tools for this request: .*\.)?$/s.exec(value);
-      // The runtime's note for a Panel update (ComposerInput.panelContext) carries the panel's card for the model only.
-      const panelNote = /^The user is editing the pinned panel ".*" \(panelId: [0-9a-f-]{36}, matterId: [0-9a-f-]{36}\/[a-z0-9-]{1,64}, sourceVersion: \d{1,16}\)\. Update this panel in your reply\. Its current content:\n/.test(value);
+      const panelNote = PANEL_NOTE.test(value);
       const quoted = parseQuoteNote(value);
       if (attachment) attachments.push(attachment[1]);
       else if (plugin) attachments.push(`@${plugin[1]}`);

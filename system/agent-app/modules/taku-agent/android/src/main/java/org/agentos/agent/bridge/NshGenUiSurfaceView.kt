@@ -18,6 +18,7 @@ import org.agentos.agent.shared.nsh.groundInChat
 class NshGenUiSurfaceView(context: Context, appContext: AppContext) : ExpoView(context, appContext), NshGenUiHostView.Listener {
   val onMountStatus by EventDispatcher()
   val onContentSize by EventDispatcher()
+  val onCardLongPress by EventDispatcher()
 
   var presentationRef = ""
   var artifactKey = ""
@@ -29,8 +30,23 @@ class NshGenUiSurfaceView(context: Context, appContext: AppContext) : ExpoView(c
   var grantsJson = ""
   /** Chat's own appearance setting. */
   var chatDark = false
+  /** The color of the frame the conversation draws around a card of its own, which the card stands on; 0 for none. */
+  var frameColor = 0
+  /** Something over the conversation has it in the background, where the window blurs it: the card is its picture there. */
+  var concealed = false
+  /** The card is shown as a picture alone, see [NshGenUiHostView.still]. */
+  var still = false
+  /**
+   * Whether a long press on the card is the conversation's, which opens its menu on the reply. The card's own window has
+   * the whole touch, so it tells of that, and nothing in the card is pressed any more.
+   */
+  var reportsLongPress = false
 
   private val host = NshGenUiHostView(context)
+  private val touches = object : NshGenUiHostView.Touches {
+    override fun onTap() = Unit
+    override fun onLongPress() = onCardLongPress(mapOf("presentationRef" to presentationRef))
+  }
   private val onWindowPainted: () -> Unit = ::update
   private val surface get() = NshSurface.of(surfaceKind)
   private var edges: EdgeBlurView? = null
@@ -71,6 +87,10 @@ class NshGenUiSurfaceView(context: Context, appContext: AppContext) : ExpoView(c
     if (presentationRef.isEmpty() || artifactKey.isEmpty()) return host.clear()
     host.listener = this
     host.actions = FeedCardActions.forPresentation(context, presentationRef)
+    // Before the card is mounted, which is when its window learns whom to tell.
+    host.touches = touches.takeIf { reportsLongPress }
+    host.concealed = concealed
+    host.still = still
     if (surface != NshSurface.CHAT) host.visiblePart = null
     host.show(
       NshProject(
@@ -82,7 +102,7 @@ class NshGenUiSurfaceView(context: Context, appContext: AppContext) : ExpoView(c
         buildId = buildId,
       ),
       surface,
-      surface.groundInChat(chatDark, systemDark = context.applicationContext.resources.configuration.isNightModeActive),
+      surface.groundInChat(chatDark, systemDark = context.applicationContext.resources.configuration.isNightModeActive, frame = frameColor),
       grantsJson,
     )
   }

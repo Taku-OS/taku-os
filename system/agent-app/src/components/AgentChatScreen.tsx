@@ -44,7 +44,8 @@ import {FloatingControlGlass, TakuThemeProvider} from '../design-system';
 import {RoundButton} from '../chat/ChatOverlays';
 import {LocalAppCard} from '../chat/LocalAppCard';
 import {WebAppCard} from '../chat/WebAppCard';
-import {NshGenUiSurface} from './NshGenUiSurface';
+import {TurnPanelLinks} from '../chat/PanelLinkCard';
+import {ChatCardLongPress, ChatCardsConcealed, NshGenUiSurface} from './NshGenUiSurface';
 import {genuiGetView, type NshProjectRef} from '../model/nshGenUi';
 import {useDictation, type DictationFailure} from '../chat/useDictation';
 import {dictationFailureText, dictationSetupText, failureOf, insertDictation, type DictationSetup, type DraftSelection} from '../chat/dictationText';
@@ -322,8 +323,11 @@ function WorkStatus({text}: {text: string}) {
   </View>;
 }
 
-const Message = memo(function Message({block, sessionId, language, maxBubbleWidth, fontScale, renderMarkdown, renderCard, demand, onLongPressReply, onOpenLiveCall}: {block: ChatMessageBlock; sessionId: string; language: Language; maxBubbleWidth: number; fontScale: number; renderMarkdown?: AgentChatScreenProps['renderMarkdown']; renderCard?: AgentChatScreenProps['renderCard']; demand: CardDemand; onLongPressReply?: (block: ChatMessageBlock, body: ViewHandle) => void; onOpenLiveCall?: (record: LiveCallRecord) => void}) {
+const Message = memo(function Message({block, sessionId, language, maxBubbleWidth, fontScale, renderMarkdown, renderCard, demand, onLongPressReply, onOpenLiveCall}: {block: ChatMessageBlock; sessionId: string; language: Language; maxBubbleWidth: number; fontScale: number; renderMarkdown?: AgentChatScreenProps['renderMarkdown']; renderCard?: AgentChatScreenProps['renderCard']; demand: CardDemand; onLongPressReply?: (block: ChatMessageBlock, body: ViewHandle, cardText?: string) => void; onOpenLiveCall?: (record: LiveCallRecord) => void}) {
   const mine = useRef<ViewHandle>(null);
+  // A generated card is a window of its own, which no Pressable around it hears: it tells of a long press itself, and
+  // the menu opens on the card, with what it says in words.
+  const cardLongPress = useMemo(() => onLongPressReply ? (frame: ViewHandle, text: string) => onLongPressReply(block, frame, text) : null, [block, onLongPressReply]);
   const t = textFor(language);
   const body = useRef<ViewHandle>(null);
   const hasText = Boolean(block.text.trim());
@@ -386,7 +390,7 @@ const Message = memo(function Message({block, sessionId, language, maxBubbleWidt
   const showState = !responseError && (block.status === 'failed' || block.status === 'stopped');
   // While the turn runs, one line says what Taku is doing; finished tool calls are not listed.
   const step = responseError ? null : workStep(block) ?? (pending && !hasBody(block) ? {kind: 'working' as const} : null);
-  return <View style={styles.assistant}>
+  return <ChatCardLongPress.Provider value={cardLongPress}><View style={styles.assistant}>
     {(hasBody(block) || !!responseError) && <Pressable ref={body} testID={`reply-body-${block.id}`} style={{minHeight: 26 * fontScale}}
       disabled={!canCopy || !onLongPressReply} onLongPress={() => { if (body.current) onLongPressReply?.(block, body.current); }}
       accessibilityActions={canCopy ? [{name: 'longpress', label: t('copy')}] : undefined}
@@ -397,9 +401,10 @@ const Message = memo(function Message({block, sessionId, language, maxBubbleWidt
     {!!sessionId && !!block.turnId && (
       <ChatTurnNshSurface threadId={sessionId} turnId={block.turnId} status={block.status} active={Boolean(block.active)}/>
     )}
+    {!!sessionId && !!block.turnId && <TurnPanelLinks threadId={sessionId} turnId={block.turnId} language={language}/>}
     {step && <WorkStatus text={workStatusText(step, key => t(key as TextKey))}/>}
     {showState && <View style={styles.stateRow}><Label role="meta" style={{color: block.status === 'failed' ? colors.error : colors.secondary}}>{t(block.status === 'stopped' ? (hasText || block.activity.length ? 'responseStopped' : 'requestStopped') : statusKey[block.status])}</Label></View>}
-  </View>;
+  </View></ChatCardLongPress.Provider>;
 });
 
 function WorkspacePreview({uri, language, style}: {uri: string; language: Language; style?: StyleProp<ViewStyle>}) {
@@ -1071,14 +1076,17 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     const threadId = draftNow.current.threadId;
     view.measureInWindow((x, y, width, height) => setReplyMenu({...item, threadId, x, y, width, height}));
   }, []);
-  const openReplyMenu = useCallback((block: ChatMessageBlock, view: ViewHandle) => {
+  const openReplyMenu = useCallback((block: ChatMessageBlock, view: ViewHandle, cardText?: string) => {
     if (block.role === 'user') { openItemMenu({id: block.id, text: block.text, kind: 'message'}, view); return; }
+    // On a generated card itself: the menu stands at the card and quotes, copies and selects what it says in words.
+    const text = cardText || block.text;
+    if (!text) return;
     const card = block.parts.find(part => part.card && !part.superseded)?.card;
     // Pin to Panels: a panel reply's card that is not pinned yet (cardPanelActions), offered only here.
     const currentSessionId = sessionIdRef.current;
     const id = card && currentSessionId ? cardId(currentSessionId, presentationRequest(card).key) : '';
     const pinnable = id ? cardPanelActions(id)?.pinned === false : false;
-    openItemMenu({id: block.id, text: block.text, kind: card ? 'card' : 'reply', ...(pinnable ? {pinCardId: id} : {})}, view);
+    openItemMenu({id: block.id, text, kind: card || cardText !== undefined ? 'card' : 'reply', ...(pinnable ? {pinCardId: id} : {})}, view);
   }, [openItemMenu]);
   const pinToPanels = (id: string) => {
     void pinCardToPanels(id).then(() => { if (Platform.OS === 'android') ToastAndroid.show(ct('pinned'), ToastAndroid.SHORT); },
@@ -1216,6 +1224,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         the Task row it is gone by the capsules' lower edge, so a message never shows through them.
         Both backgrounds use the same bands: the light one's (full only at the screen's very top,
         σ 12) left text legible under the title (it read as no blur at all). */}
+    {/* A card is a layer below this window, which no blur here reaches: under a menu it shows its picture instead. */}
+    <ChatCardsConcealed.Provider value={!!(live.fullscreen || replyMenu || expanded)}>
     <EdgeBlur style={StyleSheet.absoluteFill} topSharp={contentTop + (stripShown ? 12 : 0)} topFull={stripShown ? contentTop - 8 : insets.top}
       bottomSharp={composerTop} bottomFull={hostHeight - space.bottom}
       sigma={chatBlur.chromeSigma} fade uniformSigma={live.fullscreen || replyMenu || expanded ? chatBlur.menuSigma : 0}
@@ -1321,6 +1331,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       {pinnedSpacer > 0 && <View testID="pinned-turn-spacer" style={{height: pinnedSpacer}}/>}
       </View>}/>
     </EdgeBlur>
+    </ChatCardsConcealed.Provider>
     {/* 1-1 Settings/Scrim (Content/600 over the list's light blur) behind an opened pinned Task; a tap closes it. */}
     {expanded && <Pressable testID="task-expanded-scrim" accessibilityRole="button" accessibilityLabel={t('close')}
       onPress={() => setExpandedTask(null)} style={[StyleSheet.absoluteFill, styles.taskScrim]}/>}
