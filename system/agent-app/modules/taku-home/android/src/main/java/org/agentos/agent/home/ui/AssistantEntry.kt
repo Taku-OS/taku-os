@@ -27,7 +27,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -68,7 +71,10 @@ import androidx.compose.foundation.background
  * ry 78.5, rx 240 → 206 (scaled by width / 412).
  */
 @Composable
-internal fun BoxScope.AssistantEntry(scene: GraphicsLayer, controller: HomeController, pageCount: Int, page: Int, navInset: Dp, gestures: HomeGesturePolicy) {
+internal fun BoxScope.AssistantEntry(
+  scene: GraphicsLayer, controller: HomeController, pageCount: Int, page: Int, navInset: Dp, gestures: HomeGesturePolicy,
+  onGlass: (Dp) -> Unit = {},
+) {
   val density = LocalDensity.current
   val haptics = LocalHapticFeedback.current
   val entryState by controller.assistant.state.collectAsStateWithLifecycle()
@@ -79,6 +85,10 @@ internal fun BoxScope.AssistantEntry(scene: GraphicsLayer, controller: HomeContr
   val windowFocused = LocalWindowInfo.current.isWindowFocused
   LaunchedEffect(windowFocused) { if (!windowFocused) controller.abortVoiceHold() }
   val visible = lerp(118.dp, 158.dp, e)
+  // How much of the page this draws again from the scene, for what is not in the scene: a card's own layer.
+  val reportGlass by rememberUpdatedState(onGlass)
+  SideEffect { reportGlass(visible) }
+  DisposableEffect(Unit) { onDispose { reportGlass(0.dp) } }
   val region = rememberGraphicsLayer()
   val fade = TakuTheme.colors.edgeFade
   val dark = TakuTheme.colors.isDark

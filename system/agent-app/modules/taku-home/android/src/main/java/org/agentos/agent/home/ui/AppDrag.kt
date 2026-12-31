@@ -200,7 +200,8 @@ class AppDragState {
 /**
  * Long press on this element that no child takes: [onLongPress] with the local position. It
  * consumes nothing, so the pager and the icons keep their gestures; a move past the touch slop
- * or a child consuming the pointer cancels it.
+ * or a child consuming the pointer cancels it. So does a child that took the finger as it went down,
+ * as a button or an embedded view does, also when it only says so after this has seen the touch.
  */
 fun Modifier.passiveLongPress(key: Any, onLongPress: (Offset) -> Unit): Modifier = pointerInput(key) {
   awaitEachGesture {
@@ -213,7 +214,7 @@ fun Modifier.passiveLongPress(key: Any, onLongPress: (Offset) -> Unit): Modifier
       }
       @Suppress("UNREACHABLE_CODE") true
     }
-    if (ended == null) onLongPress(down.position)
+    if (ended == null && !down.isConsumed) onLongPress(down.position)
   }
 }
 

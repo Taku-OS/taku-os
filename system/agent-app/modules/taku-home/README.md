@@ -210,6 +210,7 @@ content call --uri $U --method feed/reset --arg '{}'
 Errors (`ok:false`, `code`): `NOT_FOUND` (card not loaded – call `feed/list` or
 `feed/load-more`), `INVALID_ARGUMENT`, `INVALID_CARD` (message names the field),
 `CARD_TOO_LARGE` (256 KiB), `CARD_REMOVED` (restore before pinning; or the user removed the card at or after `unlessRemovedSince`, or since the publication it `replaces`),
+`CARD_EXPIRED` (`feed/pin`, `feed/action` or `feed/ask-taku` on a card past its `expiresAt`; a Memory invitation answers `NOT_FOUND`),
 `INVALID_ORDER`, `ID_CONFLICT` (id belongs to another source), `NOT_AGENT_CARD`,
 `UNKNOWN_ACTION`, `APP_NOT_INSTALLED`, `NO_ACTIVITY`, `STATE_READ_FAILED`,
 `STATE_WRITE_FAILED`, `EVENT_TOO_LARGE`, `TIMEOUT`, `UNKNOWN_METHOD`.

@@ -14,10 +14,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.toRect
@@ -47,6 +49,21 @@ internal val LocalPageOnScreen = compositionLocalOf { true }
 
 /** Whether what is around the card keeps it out of sight, see [NshGenUiHostView.concealed]. */
 internal val LocalCardConcealed = compositionLocalOf { false }
+
+/**
+ * The rows of the window between which Home leaves a page as it is. Above them and below, it draws the page again from
+ * what the window has of it, blurred and faded: under the status bar and behind the entry at the bottom. A card's own
+ * layer is not in the window, so the card ends at these rows and its picture goes on, which is blurred with its frame.
+ */
+internal class SharpRows {
+  /** From the top of the window, in pixels. */
+  var top by mutableFloatStateOf(0f)
+  /** From its bottom. */
+  var bottom by mutableFloatStateOf(0f)
+}
+
+/** Null where nothing is drawn over the cards: in a menu that lifts one out of its page. */
+internal val LocalSharpRows = staticCompositionLocalOf<SharpRows?> { null }
 
 /**
  * An NSH project in a [modifier] frame, with [standIn] over it until it has drawn, so the space
@@ -84,6 +101,8 @@ internal fun NshProjectBody(
   if (state == NshBodyState.FAILED) return standIn(NshBodyState.FAILED)
   val pageOnScreen = LocalPageOnScreen.current
   val concealed = LocalCardConcealed.current
+  val rows = LocalSharpRows.current
+  val (above, below) = (rows?.top ?: 0f) to (rows?.bottom ?: 0f)
   val window = LocalView.current
   val ground = CardGround(TakuTheme.colors.isDark, if (wallpaper == null) behind.toArgb() else 0)
   Column(if (height == null) modifier else modifier.shell(height)) {
@@ -99,6 +118,7 @@ internal fun NshProjectBody(
             host.pageOnScreen = pageOnScreen
             host.concealed = concealed
             place.wallpaper = wallpaper
+            place.leave(above, below)
             host.show(project, surface, ground)
           },
           onRelease = NshGenUiHostView::clear,
@@ -120,6 +140,17 @@ private fun FadingStandIn(shown: Boolean, content: @Composable () -> Unit) =
 private class CardPlace(private val window: View) {
   lateinit var host: NshGenUiHostView
   private var origin = Offset.Zero
+  private var card: LayoutCoordinates? = null
+  /** How far from the top and the bottom of the window the card's own layer is seen, see [SharpRows]. */
+  private var above = 0f
+  private var below = 0f
+
+  fun leave(above: Float, below: Float) {
+    if (above == this.above && below == this.below) return
+    this.above = above
+    this.below = below
+    card?.takeIf { it.isAttached }?.let(::follow)
+  }
 
   /** What the window shows around the card, if it is to stand on that. */
   var wallpaper: Backdrop? = null
@@ -134,6 +165,7 @@ private class CardPlace(private val window: View) {
     }
 
   fun follow(card: LayoutCoordinates) {
+    this.card = card
     val part = visiblePart(card, card.findRootCoordinates())
     if (part != host.visiblePart) {
       host.visiblePart = part
@@ -152,13 +184,22 @@ private class CardPlace(private val window: View) {
     val whole = root.localBoundingBoxOf(card, clipBounds = false)
     val seen = root.localBoundingBoxOf(card)
     if (seen.isEmpty) return if (whole.overlaps(root.size.toSize().toRect())) Rect() else null
-    val from = card.localPositionOf(root, Offset(if (seen.left <= 0f) whole.left else seen.left, if (seen.top <= 0f) whole.top else seen.top))
-    val to = card.localPositionOf(root, Offset(
-      if (seen.right >= root.size.width) whole.right else seen.right, if (seen.bottom >= root.size.height) whole.bottom else seen.bottom,
-    ))
+    val rows = sharpRows(
+      top = if (seen.top <= 0f) whole.top else seen.top, bottom = if (seen.bottom >= root.size.height) whole.bottom else seen.bottom,
+      above = if (above > 0f) above else Float.NEGATIVE_INFINITY, below = if (below > 0f) root.size.height - below else Float.POSITIVE_INFINITY,
+    ) ?: return Rect()
+    val from = card.localPositionOf(root, Offset(if (seen.left <= 0f) whole.left else seen.left, rows.first))
+    val to = card.localPositionOf(root, Offset(if (seen.right >= root.size.width) whole.right else seen.right, rows.second))
     return Rect(from.x.roundToInt(), from.y.roundToInt(), to.x.roundToInt(), to.y.roundToInt())
       .takeIf { it.width() < card.size.width || it.height() < card.size.height }
   }
+}
+
+/** What is left of the rows from [top] to [bottom] between [above] and [below], all down the window; null for nothing. */
+internal fun sharpRows(top: Float, bottom: Float, above: Float, below: Float): Pair<Float, Float>? {
+  val from = maxOf(top, above)
+  val to = minOf(bottom, below)
+  return if (to > from) from to to else null
 }
 
 /** The height a surface gives its project: what the project measures, within the surface's limits. */

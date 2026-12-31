@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import org.agentos.agent.home.assistant.EntryMode
 import org.agentos.agent.home.ui.assistant.AssistantLayer
 import org.agentos.agent.home.panels.PanelNavigation
 import org.agentos.agent.home.panels.PanelPage
@@ -23,6 +24,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -44,7 +46,10 @@ import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
@@ -83,6 +88,15 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
   val bottomInset = 150.dp + navInset
   val scene = rememberGraphicsLayer()
   val scrim by menuScrim(controller)
+  // Under the status bar and behind the entry the page is drawn again from the scene, which has no card's layer in it.
+  val sharp = remember { SharpRows() }
+  val topBlur = statusInset + 28.dp
+  val editingHome = controller.editingHome
+  SideEffect {
+    sharp.top = with(density) { topBlur.toPx() }
+    if (editingHome) sharp.bottom = 0f
+  }
+  val entry = controller.assistant.state.collectAsStateWithLifecycle()
 
   LaunchedEffect(pager) {
     snapshotFlow { pager.currentPage == PAGE_FEED && !pager.isScrollInProgress }.collect { controller.feedOnScreen = it }
@@ -202,6 +216,14 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
               },
           ) {
             val canvas = TakuTheme.colors.canvas
+            // A menu's glass, the blurred workspace and the assistant's entry are drawn from the scene too, over all of it:
+            // every card is its picture meanwhile, which is in the scene where the card's own layer is not.
+            val sceneDrawnOver by remember(workspaceSidebar) {
+              derivedStateOf {
+                controller.homeMenu != null || controller.drag.menu != null || workspaceSidebar.currentState || workspaceSidebar.targetState ||
+                  entry.value.entry != EntryMode.None || entry.value.liveTransition
+              }
+            }
             // One screen-fixed wallpaper behind every page; only pager content moves horizontally.
             Box(Modifier.fillMaxSize().drawBehind {
               if (backdrop != null) drawImage(backdrop.sharp, dstSize = IntSize(size.width.toInt(), size.height.toInt())) else drawRect(canvas)
@@ -217,7 +239,11 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
             ) { page ->
               // Each page is clipped to its own bounds: feed cards (embedded surfaces, glows) must not
               // leave a sliver on the neighbouring page once the pager settles (#30 N4).
-              CompositionLocalProvider(LocalPageOnScreen provides (page == pager.currentPage)) {
+              CompositionLocalProvider(
+                LocalPageOnScreen provides (page == pager.currentPage),
+                LocalSharpRows provides sharp,
+                LocalCardConcealed provides sceneDrawnOver,
+              ) {
                 Box(Modifier.fillMaxSize().clipToBounds()) {
                   val panelId = controller.panelAt(page)
                   when {
@@ -229,15 +255,23 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
                       top = topInset,
                       bottom = bottomInset,
                     )
-                    panelId != null -> PanelPage(
-                      panelId = panelId,
-                      title = controller.panelTitle(panelId),
-                      mounted = kotlin.math.abs(page - pager.currentPage) <= 1,
-                      selected = controller.selectedPanelId == panelId,
-                      backdrop = backdrop,
-                      top = topInset,
-                      bottom = bottomInset,
-                    )
+                    panelId != null -> {
+                      var origin by remember { mutableStateOf(Offset.Zero) }
+                      PanelPage(
+                        panelId = panelId,
+                        title = controller.panelTitle(panelId),
+                        mounted = kotlin.math.abs(page - pager.currentPage) <= 1,
+                        selected = controller.selectedPanelId == panelId,
+                        backdrop = backdrop,
+                        top = topInset,
+                        bottom = bottomInset,
+                        // Empty space here opens Home's menu as it does between the apps; the panel's own body and
+                        // buttons keep their touches.
+                        modifier = Modifier
+                          .onGloballyPositioned { origin = it.positionInRoot() }
+                          .passiveLongPress(panelId) { controller.openHomeMenu(origin + it) },
+                      )
+                    }
                     page == controller.updateRequiredPage -> PanelsUpdateRequiredPage(topInset, bottomInset)
                     else -> HomePage(controller, controller.homePageAt(page) ?: 0, state, backdrop, rememberScrollState(), topInset - 1.dp + if (controller.editingHome) 48.dp else 0.dp, bottomInset)
                   }
@@ -253,10 +287,10 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
             LaunchedEffect(navigation) { PanelNavigation.publish(navigation) }
             DustOverlay(controller)
           }
-          TopEdgeBlur(scene, statusInset + 28.dp)
+          TopEdgeBlur(scene, topBlur)
           if (controller.editingHome) {
             PageDots(pager.pageCount, pager.currentPage, Modifier.align(Alignment.BottomCenter).padding(bottom = navInset + TakuSpacing.sm))
-          } else AssistantEntry(scene, controller, pager.pageCount, pager.currentPage, navInset, gestures)
+          } else AssistantEntry(scene, controller, pager.pageCount, pager.currentPage, navInset, gestures) { sharp.bottom = with(density) { it.toPx() } }
           if (controller.editingHome) HomeEditingToolbar(controller, scene, statusInset)
         }
         // Onboarding's takeover owns Home: no workspace bookmark or previews over its card.

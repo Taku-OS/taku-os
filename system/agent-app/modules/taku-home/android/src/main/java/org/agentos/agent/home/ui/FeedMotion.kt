@@ -132,7 +132,7 @@ internal fun DropIn(cardId: String, arrivals: FeedArrivals, room: Animatable<Flo
   val onScreen = LocalPageOnScreen.current
   LaunchedEffect(landed, onScreen) { if (onScreen) landed.animateTo(1f, TakuMotion.arrive()) }
   val arriving by remember(landed, room) { derivedStateOf { landed.value < 1f || room.value < 1f } }
-  CompositionLocalProvider(LocalCardConcealed provides arriving) {
+  CompositionLocalProvider(LocalCardConcealed provides (arriving || LocalCardConcealed.current)) {
     card(Modifier.graphicsLayer {
       translationY = -DROP.toPx() * (1f - landed.value)
       alpha = landed.value

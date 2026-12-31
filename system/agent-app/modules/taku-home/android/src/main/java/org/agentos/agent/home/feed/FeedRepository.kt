@@ -2,6 +2,7 @@ package org.agentos.agent.home.feed
 
 import android.content.Context
 import android.os.CancellationSignal
+import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
@@ -60,6 +61,8 @@ class FeedRepository internal constructor(
   context: Context,
   private val sources: List<FeedSource>,
   composeBody: (JSONObject) -> JSONObject = { AgentGateway(context.applicationContext.contentResolver).call("genui/cards/compose", it) },
+  /** The time cards end by, in epoch milliseconds. */
+  private val clock: () -> Long = System::currentTimeMillis,
   readInvitations: (suspend () -> JSONObject)? = null,
 ) {
   private val lock = Object()
@@ -84,6 +87,10 @@ class FeedRepository internal constructor(
   private var generation = 0L
   private var error: String? = null
   private var revision = 0L
+  private val main = Handler(Looper.getMainLooper())
+  /** The end [ended] waits for, the earliest of the cards held; null while none of them ends. */
+  private var nextEnd: Long? = null
+  private val ended = Runnable(::dropEnded)
 
   private val _state = MutableStateFlow(FeedState())
   val state: StateFlow<FeedState> = _state.asStateFlow()
@@ -130,6 +137,8 @@ class FeedRepository internal constructor(
   }
 
   fun onHomeResume() {
+    // The timer stood still while the phone slept.
+    dropEnded()
     memory.invalidate()
     composer.retryNow()
     receipts.flush()
@@ -138,7 +147,7 @@ class FeedRepository internal constructor(
   // ---- Bodies the Agent designs -------------------------------------------------------
 
   private fun withoutBody(): List<FeedCard> = synchronized(lock) {
-    val now = System.currentTimeMillis()
+    val now = clock()
     (published.values + loaded.values).filter { it.body == null && it.id !in preferences.removed && !it.expired(now) && FeedDesign.of(it) != null }
       .sortedByDescending { it.rank }
   }
@@ -248,7 +257,7 @@ class FeedRepository internal constructor(
       // Withdrawal must complete even when persisting a placement choice fails.
       if (retained != null) cleanInvitationPreferences(request, retained, 1_000)
       revision++
-      _state.value = computeState()
+      show()
       if (!pending) lock.notifyAll()
     }
     composer.wake()
@@ -290,7 +299,7 @@ class FeedRepository internal constructor(
           cleanInvitationPreferences(request, retained, (backoff * 2).coerceAtMost(30_000))
           if (before != preferences) {
             revision++
-            _state.value = computeState()
+            show()
           }
         }
       }
@@ -311,7 +320,7 @@ class FeedRepository internal constructor(
   }
 
   fun card(id: String): FeedCard? = synchronized(lock) {
-    (published[id] ?: loaded[id])?.takeUnless { id.startsWith(MemoryFeed.PREFIX) && it.expired(System.currentTimeMillis()) }
+    (published[id] ?: loaded[id])?.takeUnless { id.startsWith(MemoryFeed.PREFIX) && it.expired(clock()) }
   }
 
   fun isRemoved(id: String): Boolean = synchronized(lock) { id in preferences.removed }
@@ -495,8 +504,9 @@ class FeedRepository internal constructor(
   fun pin(id: String, origin: FeedOrigin, index: Int? = null): JSONObject {
     val at: Int
     synchronized(lock) {
-      if (published[id] == null && loaded[id] == null) notFound(id)
+      val card = published[id] ?: loaded[id] ?: notFound(id)
       if (id in preferences.removed) throw FeedException("CARD_REMOVED", "restore $id before pinning it")
+      requireCurrent(card)
       val shown = shownPins()
       if (id in preferences.pins && index == null) return JSONObject().put("id", id).put("pinned", true).put("changed", false).put("index", shown.indexOf(id))
       val others = shown - id
@@ -586,7 +596,7 @@ class FeedRepository internal constructor(
     synchronized(lock) {
       if (loading || !preferences.defaultsApplied || error != null) throw FeedException("FEED_UNAVAILABLE", "Feed sources are not ready")
       if (id in loaded || id in published || id in preferences.removed) throw FeedException("ID_CONFLICT", "Generated card identity is already in use")
-      val now = System.currentTimeMillis()
+      val now = clock()
       if (candidate.expired(now)) throw FeedException("INVALID_CARD", "Card has already expired")
       val maximum = (published.values.asSequence() + loaded.values.asSequence()).map { it.rank }.filter { it.isFinite() }.maxOrNull()
       val rank = maximum?.let(Math::nextUp) ?: 0.0
@@ -666,7 +676,8 @@ class FeedRepository internal constructor(
     val card = published[request.cardId] ?: loaded[request.cardId] ?: notFound(request.cardId)
     if (expected != null && !memory.matches(expected, card)) throw FeedException("CARD_CHANGED", "The invitation changed")
     if (request.cardId.startsWith(MemoryFeed.PREFIX) &&
-      (request.cardId in preferences.removed || card.expired(System.currentTimeMillis()))) notFound(request.cardId)
+      (request.cardId in preferences.removed || card.expired(clock()))) notFound(request.cardId)
+    requireCurrent(card)
     val action: CardAction
     val values: FeedSelectionValues
     when (request) {
@@ -690,6 +701,11 @@ class FeedRepository internal constructor(
     AcceptedFeedAction(card, action, values, cursor)
   }
 
+  /** Nothing is done with a card past its end, also in the moment before the screen has dropped it. */
+  private fun requireCurrent(card: FeedCard) {
+    if (card.expired(clock())) throw FeedException("CARD_EXPIRED", "${card.id} has ended")
+  }
+
   /** What the user chose on one publication of a card must not happen to the one that replaced it. */
   private fun requireSeen(card: FeedCard?, seen: SeenCard) {
     if (!seen.isStill(card)) throw FeedException("CARD_CHANGED", "The card was published again")
@@ -698,7 +714,7 @@ class FeedRepository internal constructor(
   private fun requireDiningShare(card: FeedCard): Intent.ShareText {
     val share = card.actions["share"]?.intent as? Intent.ShareText
     if (card.actions[Intent.ConfirmDiningShare.ID]?.intent != Intent.ConfirmDiningShare || share == null ||
-      card.id in preferences.removed || card.expired(System.currentTimeMillis())) {
+      card.id in preferences.removed || card.expired(clock())) {
       throw FeedException("CARD_CHANGED", "The reservation card has changed")
     }
     return share
@@ -722,7 +738,7 @@ class FeedRepository internal constructor(
 
   private fun commit(event: FeedEvent, preferences: FeedPreferences? = null, cards: FeedCardWrite? = null): FeedCursor {
     val requested = preferences ?: this.preferences
-    val now = System.currentTimeMillis()
+    val now = clock()
     val next = requested.copy(pins = requested.pins.filterNot { id ->
       val card = if (cards is FeedCardWrite.Put && cards.card.id == id) cards.card else published[id] ?: loaded[id]
       !id.startsWith(MemoryFeed.PREFIX) && card?.expired(now) == true
@@ -817,8 +833,7 @@ class FeedRepository internal constructor(
 
   private fun notFound(id: String): Nothing = throw FeedException("NOT_FOUND", "no loaded card $id; use feed/list or feed/load-more")
 
-  private fun computeState(): FeedState {
-    val now = System.currentTimeMillis()
+  private fun computeState(now: Long = clock()): FeedState {
     // One card per id: an Agent card shadows a source card with the same id that a later page
     // brought in (publishing only rejects ids already loaded). Rows are keyed by id.
     val all = (published.values + loaded.values.filter { it.id !in published }).filterNot { it.expired(now) }
@@ -829,8 +844,32 @@ class FeedRepository internal constructor(
   }
 
   private fun publish() {
-    synchronized(lock) { _state.value = computeState() }
+    synchronized(lock) { show() }
     composer.wake()
+  }
+
+  /**
+   * Under lock: tells the shell what there is to show now, and waits for the next card among it to end. `feed/list`
+   * leaves a card out from the moment it ends; without the wait the screen would keep it until something else changes.
+   */
+  private fun show() {
+    val now = clock()
+    _state.value = computeState(now)
+    val next = (published.values.asSequence() + loaded.values.asSequence()).mapNotNull { it.expiresAt }.filter { it > now }.minOrNull()
+    if (next == nextEnd) return
+    main.removeCallbacks(ended)
+    nextEnd = next
+    if (next != null) main.postDelayed(ended, next - now)
+  }
+
+  /** Takes the cards that have ended off the screen. One that has not yet, by a clock that was set back, is waited for again. */
+  private fun dropEnded() {
+    synchronized(lock) {
+      nextEnd = null
+      val now = clock()
+      if (_state.value.run { cards + pins }.any { it.expired(now) }) revision++
+    }
+    publish()
   }
 
   companion object {

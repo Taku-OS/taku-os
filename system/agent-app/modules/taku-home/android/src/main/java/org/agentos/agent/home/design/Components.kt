@@ -288,6 +288,7 @@ data class MenuAction(val label: String, val onClick: () -> Unit, val style: But
 /**
  * Row of pill actions below [anchor] (root coordinates), whose owner leaves room for them.
  * [leading] actions sit at the anchor's left edge and [actions] at its right (the 0-3 layout); with no leading actions the row is centred on the anchor.
+ * An anchor that is narrower than its buttons, as a half card is, does not cut them off: see [menuSpan].
  */
 @Composable
 fun AnchoredMenu(
@@ -299,20 +300,38 @@ fun AnchoredMenu(
   spanAnchor: Boolean = leading.isNotEmpty(),
 ) {
   Layout(modifier = modifier.fillMaxSize(), content = {
-    Row(horizontalArrangement = Arrangement.spacedBy(TakuSpacing.sm), verticalAlignment = Alignment.CenterVertically,
-      modifier = if (spanAnchor) Modifier.width(with(androidx.compose.ui.platform.LocalDensity.current) { anchor.width.toDp() }) else Modifier) {
+    Row(horizontalArrangement = Arrangement.spacedBy(TakuSpacing.sm), verticalAlignment = Alignment.CenterVertically) {
       leading.forEachIndexed { i, a -> TakuButton(a.label, a.onClick, Modifier.staggeredAppear(appear, i), a.style, icon = a.icon) }
       if (spanAnchor) Spacer(Modifier.weight(1f))
       actions.forEachIndexed { i, a -> TakuButton(a.label, a.onClick, Modifier.staggeredAppear(appear, leading.size + i), a.style, icon = a.icon) }
     }
   }) { measurables, constraints ->
-    val row = measurables.first().measure(Constraints())
     val gap = TakuSpacing.sm.roundToPx()
     val margin = TakuSpacing.gutter.roundToPx()
-    val x = if (spanAnchor) anchor.left.roundToInt()
-    else (anchor.center.x - row.width / 2f).roundToInt().coerceIn(margin, (constraints.maxWidth - margin - row.width).coerceAtLeast(margin))
+    val buttons = measurables.first()
+    val (x, row) = if (spanAnchor) {
+      val span = menuSpan(anchor.left.roundToInt(), anchor.right.roundToInt(), buttons.maxIntrinsicWidth(Constraints.Infinity), constraints.maxWidth, margin)
+      span.first to buttons.measure(Constraints.fixedWidth(span.last - span.first))
+    } else {
+      val row = buttons.measure(Constraints())
+      (anchor.center.x - row.width / 2f).roundToInt().coerceIn(margin, (constraints.maxWidth - margin - row.width).coerceAtLeast(margin)) to row
+    }
     layout(constraints.maxWidth, constraints.maxHeight) { row.place(x, anchor.bottom.roundToInt() + gap) }
   }
+}
+
+/**
+ * From where to where a row of buttons goes that spans an anchor from [left] to [right] on a screen [screen] wide. That
+ * is the anchor itself while the buttons, [needed] wide, have room under it. Under a narrower one the row is as wide as
+ * they need, at most the screen without a [margin] at each side, and stays as near to the anchor as that leaves it: under
+ * a card of the left column it keeps the card's left edge, under one of the right column its right edge.
+ */
+internal fun menuSpan(left: Int, right: Int, needed: Int, screen: Int, margin: Int): IntRange {
+  val usable = screen - 2 * margin
+  if (needed <= right - left || right - left >= usable) return left..right
+  val width = needed.coerceAtMost(usable)
+  val from = left.coerceIn(margin, screen - margin - width)
+  return from..from + width
 }
 
 // ---- Dialog ---------------------------------------------------------------------------
