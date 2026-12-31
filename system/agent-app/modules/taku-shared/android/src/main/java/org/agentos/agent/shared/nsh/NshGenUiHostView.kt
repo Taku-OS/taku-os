@@ -51,6 +51,9 @@ import org.agentos.genui.InlineRenderContract.MSG_ON_SCREEN
 import org.agentos.genui.InlineRenderContract.MSG_PUSH_DATA
 import org.agentos.genui.InlineRenderContract.MSG_RELAYOUT
 import org.agentos.genui.InlineRenderContract.MSG_RELEASE
+import org.agentos.genui.CardControl
+import org.agentos.genui.InlineRenderContract.MSG_CONTROLS
+import org.agentos.genui.InlineRenderContract.MSG_CLICK_CONTROL
 import org.agentos.genui.InlineRenderContract.MSG_TAP
 import org.agentos.genui.MountIdentity
 import org.agentos.genui.UserActivation
@@ -218,6 +221,9 @@ class NshGenUiHostView(context: Context) : FrameLayout(context) {
   private var surfaceReady = false
   /** What the window has a hole for and the card's layer is cut off at. */
   private var opening = NOTHING
+  private val semantics = CardAccessibility(context) { id ->
+    if (seen && letOut) sendToSession(MSG_CLICK_CONTROL) { putInt("control", id) }
+  }.apply { visibility = INVISIBLE }
   private var serviceMessenger: Messenger? = null
   private var connection: Connection? = null
   private var mount: Mount? = null
@@ -274,6 +280,7 @@ class NshGenUiHostView(context: Context) : FrameLayout(context) {
   /** Both in the frame that is about to be drawn, so there is never a hole without the card, or a card beyond its hole. */
   private val openBeforeDraw = ViewTreeObserver.OnPreDrawListener {
     val next = if (letOut) visiblePart ?: Rect(0, 0, width, height) else NOTHING
+    semantics.show(if (seen) next else NOTHING)
     if (next != opening) {
       opening = next
       surfaceView?.clipBounds = next
@@ -283,6 +290,7 @@ class NshGenUiHostView(context: Context) : FrameLayout(context) {
   }
 
   init {
+    addView(semantics, LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
     addView(veil)
   }
 
@@ -403,6 +411,11 @@ class NshGenUiHostView(context: Context) : FrameLayout(context) {
       MSG_HOST_ACTION -> runCardAction(current, data)
       // A card that is hidden by now was touched before that.
       MSG_LONG_PRESS -> if (letOut) touches?.onLongPress()
+      MSG_CONTROLS -> {
+        val controls = data.getParcelableArrayList("controls", Bundle::class.java).orEmpty().map(CardControl::decode)
+        semantics.update(controls)
+        surfaceView?.importantForAccessibility = if (controls.isEmpty()) IMPORTANT_FOR_ACCESSIBILITY_AUTO else IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+      }
       MSG_TAP -> if (letOut) touches?.onTap()
       MSG_CONTENT_SIZE -> {
         val density = resources.displayMetrics.density.coerceAtLeast(1f)
@@ -935,6 +948,8 @@ class NshGenUiHostView(context: Context) : FrameLayout(context) {
     mainHandler.removeCallbacks(firstFrameDeadline)
     shown?.let { ledger.released(it.project, current.identity.key) }
     mount = null
+    semantics.update(emptyList())
+    surfaceView?.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_AUTO
     conceal()
   }
 

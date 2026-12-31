@@ -29,6 +29,9 @@ object InlineRenderContract {
   const val MSG_LONG_PRESS = 13
   /** The user tapped the mounted card, which has the tap too. */
   const val MSG_TAP = 14
+  /** Optional [CardControl] snapshots and clicks, scoped to the same mount as the surface. */
+  const val MSG_CONTROLS = 15
+  const val MSG_CLICK_CONTROL = 16
 
   const val LONG_PRESS_MS = 500L
 

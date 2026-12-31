@@ -38,6 +38,8 @@ import org.agentos.genui.InlineRenderContract.MSG_ON_SCREEN
 import org.agentos.genui.InlineRenderContract.MSG_PUSH_DATA
 import org.agentos.genui.InlineRenderContract.MSG_RELAYOUT
 import org.agentos.genui.InlineRenderContract.MSG_RELEASE
+import org.agentos.genui.InlineRenderContract.MSG_CONTROLS
+import org.agentos.genui.InlineRenderContract.MSG_CLICK_CONTROL
 import org.agentos.genui.InlineRenderContract.MSG_TAP
 import org.agentos.genui.MountIdentity
 import org.agentos.genui.RenderTarget
@@ -57,6 +59,7 @@ class InlineRenderService : Service() {
     private data class EmbeddedHost(
         val mount: MountIdentity,
         val host: SurfaceControlViewHost,
+        val root: UserActivationRoot,
         val session: RenderHostSession,
     )
 
@@ -82,6 +85,7 @@ class InlineRenderService : Service() {
                 MSG_PUSH_DATA -> handlePushData(mount, data, msg.replyTo)
                 MSG_GROUND -> handleGround(mount, data, msg.replyTo)
                 MSG_ON_SCREEN -> handleOnScreen(mount, msg.replyTo)
+                MSG_CLICK_CONTROL -> mountedOrReply(msg.what, mount, msg.replyTo)?.root?.controls?.click(data.getInt("control"))
                 MSG_RELEASE -> handleRelease(mount, msg.replyTo)
                 else -> replyError(msg.replyTo, msg.what, mount, "UNKNOWN_MESSAGE", "Unknown message ${msg.what}")
             }
@@ -208,10 +212,15 @@ class InlineRenderService : Service() {
             root.onLongPress = { sendReply(replyTo, MSG_LONG_PRESS, mount, Bundle()) }
             root.onTap = { sendReply(replyTo, MSG_TAP, mount, Bundle()) }
         }
+        root.onControls = { controls ->
+            sendReply(replyTo, MSG_CONTROLS, mount, Bundle().apply {
+                putParcelableArrayList("controls", ArrayList(controls.map { it.encode() }))
+            })
+        }
         root.addView(session.view, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         scvh.setView(root, width, height)
         RenderSessionRegistry.register(session)
-        val entry = EmbeddedHost(mount, scvh, session)
+        val entry = EmbeddedHost(mount, scvh, root, session)
         embedded[presentationRef] = entry
 
         val mounted = session.mount(artifactDir, paramsJson, grantsJson)

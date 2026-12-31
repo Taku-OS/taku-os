@@ -21,12 +21,14 @@ import android.os.Message
 import android.os.Messenger
 import android.os.SystemClock
 import android.view.MotionEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.SurfaceControl
 import android.view.SurfaceControlViewHost.SurfacePackage
 import android.view.SurfaceView
 import android.view.View
 import android.widget.FrameLayout
 import android.window.InputTransferToken
+import org.agentos.genui.CardControl
 import org.agentos.genui.CardGround
 import org.agentos.genui.InlineRenderContract
 import org.agentos.genui.MountIdentity
@@ -320,6 +322,35 @@ class NshGenUiHostViewTest {
     settle()
     assertEquals(asked + 1, mounts.size)
     assertTrue(mounts.last().data.getBoolean(InlineRenderContract.KEY_ON_SCREEN))
+  }
+
+  @Test fun virtualClickOnlyTargetsAnExposedControlOfTheCurrentMount() {
+    val original = mounts.last()
+    val button = CardControl(12, "Confirm", "android.widget.Button", Rect(10, 40, 110, 80),
+      clickable = true, enabled = true, selected = false, checkable = false, checked = false)
+    fun announce() = reply(InlineRenderContract.MSG_CONTROLS, original) {
+      putParcelableArrayList("controls", arrayListOf(button.encode()))
+    }
+    announce()
+    pass(1)
+    host.viewTreeObserver.dispatchOnPreDraw()
+    val view = host.getChildAt(1) as CardAccessibility
+    val provider = view.accessibilityNodeProvider!!
+    fun click() = provider.performAction(button.id, AccessibilityNodeInfo.ACTION_CLICK, null)
+    assertEquals("Confirm", provider.createAccessibilityNodeInfo(button.id)!!.contentDescription)
+    assertTrue(click())
+    settle()
+    val request = sent.single { it.what == InlineRenderContract.MSG_CLICK_CONTROL }
+    assertEquals(MountIdentity.from(original.data), MountIdentity.from(request.data))
+    assertEquals(button.id, request.data.getInt("control"))
+    host.visiblePart = Rect(0, 100, 400, 300)
+    host.viewTreeObserver.dispatchOnPreDraw()
+    assertFalse(click())
+    showNext()
+    attach()
+    announce()
+    assertEquals(View.INVISIBLE, view.visibility)
+    assertFalse(click())
   }
 
   @Test fun aScriptActingWithoutATouchIsRefused() {
@@ -990,7 +1021,8 @@ class NshGenUiHostViewTest {
     val second = cardSurface as SurfaceView
     assertFalse(first === second)
     assertNull("the one before has left the window", first.parent)
-    assertEquals("only a surface and its veil", 2, host.childCount)
+    assertEquals("one surface, accessibility view and veil", 3, host.childCount)
+    assertTrue(host.getChildAt(1) is CardAccessibility)
     assertEquals("laid out without the parent's help", listOf(host.width, host.height), listOf(second.width, second.height))
     attach()
     assertEquals(listOf("mounted feed:b"), events)
@@ -1002,7 +1034,10 @@ class NshGenUiHostViewTest {
     assertUnveiled("which stays")
 
     host.clear()
-    assertEquals("nothing to show, and no hole in the window", listOf(veil), listOf(host.getChildAt(0)))
+    assertEquals(2, host.childCount)
+    assertTrue(host.getChildAt(0) is CardAccessibility)
+    assertEquals(View.INVISIBLE, host.getChildAt(0).visibility)
+    assertEquals("nothing to show, and no hole in the window", veil, host.getChildAt(1))
     listen()
     showNext()
     assertFalse("nor is it taken up again after a pause", cardSurface === second)
