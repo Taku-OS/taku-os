@@ -9,7 +9,7 @@ import org.json.JSONObject
 import java.util.concurrent.CopyOnWriteArrayList
 
 /** One synthetic peer: records what the driver sends and lets a test play the service. */
-private class Peer(val log: MutableList<String>) : WebRtcPeerTransport {
+private class Peer(val log: MutableList<String>, val awaitWorker: () -> Unit) : WebRtcPeerTransport {
     lateinit var spec: PeerSpec
     lateinit var events: PeerEvents
     val sent = CopyOnWriteArrayList<JSONObject>()
@@ -19,6 +19,8 @@ private class Peer(val log: MutableList<String>) : WebRtcPeerTransport {
     val closed = CopyOnWriteArrayList<CloseReason>()
     @Volatile var permitted = 0L
     @Volatile var permits = 0
+    /** Runs while a frame is on its way, before the driver learns whether it was accepted. */
+    @Volatile var whilePublishing: () -> Unit = {}
     @Volatile var active = false
     @Volatile var heard = 0
     @Volatile var remote: String? = null
@@ -32,7 +34,7 @@ private class Peer(val log: MutableList<String>) : WebRtcPeerTransport {
         override fun publish(frame: FrameHandle): SendResult {
             // As the real gate: refused after a withdrawal. Any other epoch is a mistake of the driver.
             if(permitted == 0L) { frame.release(); return SendResult.STALE }
-            check(frame.epoch == permitted) { "a frame without permission" }; frames += frame; frame.release(); return SendResult.ACCEPTED
+            check(frame.epoch == permitted) { "a frame without permission" }; frames += frame; whilePublishing(); frame.release(); return SendResult.ACCEPTED
         }
         override fun revoke(epoch: Long) { if(permitted <= epoch) permitted = 0 }
     }
@@ -50,15 +52,17 @@ private class Peer(val log: MutableList<String>) : WebRtcPeerTransport {
     fun open() { events.onIceState(IceState.CHECKING); events.onIceState(IceState.CONNECTED); events.onChannelOpen() }
     fun texts() = sent.filter { it.getString("type") == "input.text.append" }.map { it.getString("text") }
     fun receipts() = sent.filter { it.getString("type") == "computer.command.results" }.flatMap { event -> event.getJSONArray("results").let { list -> List(list.length(), list::getJSONObject) } }
+    /** When the last picture was sent, once the driver knows that it was: no service answers one before that. */
+    private fun lastPicture() = frames.lastOrNull()?.sentAt?.also { awaitWorker() } ?: 0
     /** The service names the picture a command was decided on by the time it was sent, 0 when there was none. */
-    fun command(id: String, command: JSONObject, sentAt: Long = frames.lastOrNull()?.sentAt ?: 0) = say(JSONObject().put("type", "computer.commands").put("updates",
+    fun command(id: String, command: JSONObject, sentAt: Long = lastPicture()) = say(JSONObject().put("type", "computer.commands").put("updates",
         JSONArray().put(update(id, command, sentAt))).toString())
     fun update(id: String, command: JSONObject, sentAt: Long): JSONObject = JSONObject().put("op", "ready").put("command_id", id).put("command", command)
         .put("input_video_capture_ntp_ms", if(sentAt == 0L) 0 else WALL_MS + sentAt + 2_208_988_800_000L)
     fun type(id: String, text: String) = command(id, JSONObject().put("type", "computer.text").put("text", text))
 }
 
-/** The phone's clocks, all driven by [SystemClock.now]. */
+/** The phone's clocks, all driven by [SystemClock.now]. The one pictures are named by stands still while the phone sleeps. */
 private const val WALL_MS = 1_700_000_000_000L
 private val FrameHandle.sentAt get() = capturedAtNs / 1_000_000
 
@@ -70,12 +74,15 @@ private class Call(profile: AudioRequest = Harness.request("skydive"), val outco
     val pixels = CopyOnWriteArrayList<ByteArray>()
     @Volatile var released = 0
     @Volatile var whilePreparing: () -> Unit = {}
-    val driver = SkydiveDriver(Harness.context(), profile, harness.phone, "sign-in-1", { Peer(log).also { peers += it } }, { bytes -> pixels += bytes; whilePreparing(); SharedPixels(bytes) { released++ } },
-        { offer -> offers += offer; object : SkydiveExchange { override fun answer() = outcome(); override fun close() {} } }, { it() }, { WALL_MS + SystemClock.now }, { SystemClock.now * 1_000_000 })
+    /** How long the phone has slept since the call began. */
+    @Volatile var slept = 0L
+    val driver = SkydiveDriver(Harness.context(), profile, harness.phone, "sign-in-1", { Peer(log) { harness.onWorker {} }.also { peers += it } }, { bytes -> pixels += bytes; whilePreparing(); SharedPixels(bytes) { released++ } },
+        { offer -> offers += offer; object : SkydiveExchange { override fun answer() = outcome(); override fun close() {} } }, { it() }, { WALL_MS + SystemClock.now }, { (SystemClock.now - slept) * 1_000_000 })
     val peer get() = peers.last()
     init { harness.driver = driver; start(driver, harness) }
     fun answered() = apply { harness.until("the answer") { peers.isNotEmpty() && peer.remote == "answer-sdp" } }
-    fun ready() = answered().apply { peer.open(); peer.say("""{"type":"session.created"}"""); harness.until("ready") { harness.all<LiveAudioEvent.Connection>().last().phase == "connected" } }
+    /** Returns once a first picture is sent too, so that a test does not move the clock in the middle of it. */
+    fun ready() = answered().apply { peer.open(); peer.say("""{"type":"session.created"}"""); harness.until("ready") { harness.all<LiveAudioEvent.Connection>().last().phase == "connected" }; harness.settle() }
     fun end() { driver.close(); harness.until("release") { harness.released } }
 }
 
@@ -724,6 +731,33 @@ private fun aTimeNamesOnePictureOrNone() {
         SystemClock.now = 10_600; call.harness.until("the later picture") { call.peer.frames.size == 2 }
         SystemClock.now = 10_800; call.harness.until("a refusal") { status("early") == "failed" }
         check(steps().isEmpty()) { "the model cannot have gone by it" }
+    }
+    // Arrived while the next picture was still being sent: only the one before it can be meant.
+    from10000 { call, click, status, steps ->
+        call.peer.whilePublishing = { call.peer.whilePublishing = {}; click("close", 10_590); click("exact", 10_600); click("before", 10_000) }
+        SystemClock.now = 10_600; call.harness.until("the step") { steps().size == 1 }
+        check(status("close") == "failed" && status("exact") == "failed") { "the model cannot have gone by a picture it was not sent yet" }
+        check(steps().single().let { it.callId == "before" && it.seenAt == 10_000L }) { "${steps()}" }
+        call.driver.live(LiveAudioCommand.ToolResult("before", """{"state":"failed","message":"no"}""")); call.harness.until("the receipt") { status("before") != null }
+        click("after", 10_600); call.harness.until("the step") { steps().size == 2 }
+        check(steps().last().seenAt == 10_600L) { "accepted by now" }
+    }
+    // Two pictures of the very same time, under two permissions: the phone slept in between, and the clock that names pictures stood still.
+    from10000 { call, click, status, steps ->
+        KeyguardManager.locked = true; SystemClock.now = 10_200; call.harness.until("the withdrawal") { call.peer.permitted == 0L }; call.harness.settle()
+        call.slept = 600; KeyguardManager.locked = false; SystemClock.now = 10_600
+        call.harness.until("the new picture") { call.peer.frames.size == 2 }; call.harness.settle()
+        val (old, renewed) = call.peer.frames; check(old.sentAt == 10_000L && renewed.sentAt == 10_000L && renewed.epoch > old.epoch)
+        click("same", 10_000); call.harness.until("a refusal") { status("same") == "failed" }
+        check(steps().isEmpty()) { "the old permission's picture may be the one that was meant" }
+        SystemClock.now = 11_200; call.harness.until("another picture") { call.peer.frames.size == 3 }; call.harness.settle()
+        click("next", 10_600); call.harness.until("the step") { steps().size == 1 }
+    }
+    // Nor does it name one of two under the same permission.
+    from10000 { call, click, status, steps ->
+        call.pictureAt(10_000)
+        click("same", 10_000); call.harness.until("a refusal") { status("same") == "failed" }
+        check(steps().isEmpty()) { "it fits both" }
     }
     // The same picture sent again and again is as old as it is.
     Harness.reset()

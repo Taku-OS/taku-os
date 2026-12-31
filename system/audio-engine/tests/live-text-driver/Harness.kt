@@ -57,8 +57,8 @@ internal class Harness : AudioDriver.Sink {
         check(done.await(5, java.util.concurrent.TimeUnit.SECONDS)) { "the worker is stuck; $failures" }
     }
     fun speak() = onWorker { listener.localSpeechStarted() }
-    /** The user is done speaking, which has taken a moment. */
-    fun quiet() { SystemClock.now += 1_000; onWorker { io.setSpeech(false) }; settle() }
+    /** The user is done speaking, which has taken a moment: not one in the middle of a picture, which would then share its time with the next. */
+    fun quiet() { onWorker { SystemClock.now += 1_000 }; onWorker { io.setSpeech(false) }; settle() }
     fun until(what: String, condition: () -> Boolean) {
         // A condition on an event that has not arrived yet does not hold yet.
         repeat(500) { if(try { condition() } catch(_: NoSuchElementException) { false }) return; Thread.sleep(10) }

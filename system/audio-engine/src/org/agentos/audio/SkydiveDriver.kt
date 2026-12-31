@@ -142,7 +142,10 @@ internal class SkydiveDriver(
     private var epochAt = 0L
     /** The permission [epoch] stands for. */
     private var grant = 0L
-    /** The last picture handed to the service. Also read as a message arrives, before its turn on the worker. */
+    /**
+     * The last picture the transport has accepted; one still being sent does not count, for no command can be about it yet.
+     * Also read as a message arrives, before its turn on the worker.
+     */
     @Volatile private var frameId = 0L
     private var lastFrameAt = 0L
     private var lastCheckAt = 0L
@@ -462,14 +465,15 @@ internal class SkydiveDriver(
     /**
      * The picture the service names by the time it was [captured], or null when that is not certain. WebRTC's clock
      * stands still while the phone sleeps and ignores corrections, so the names are compared on that clock. Up to
-     * [newest] the service had been sent them; no later one can be meant. The very time names its picture; one a little
-     * off does so only if a single picture is that close and was in view by then. It is not replaced by a guess.
+     * [newest] the service had been sent them; no later one can be meant. The very time names its picture, unless several
+     * were sent with it, under whatever permission; one a little off does so only if a single picture is that close and
+     * was in view by then. It is not replaced by a guess.
      */
     private fun named(captured: Long, newest: Long): Sent? {
         val at = captured - clockApart
-        val known = sent.filter { it.id <= newest }
-        return known.findLast { it.capturedAt == at }
-            ?: known.singleOrNull { abs(it.capturedAt - at) <= CLOCK_SLACK_MS }?.takeIf { at >= it.epochAt }
+        val exact = sent.filter { it.capturedAt == at }
+        if(exact.isNotEmpty()) return exact.singleOrNull()?.takeIf { it.id <= newest }
+        return sent.singleOrNull { it.id <= newest && abs(it.capturedAt - at) <= CLOCK_SLACK_MS }?.takeIf { at >= it.epochAt }
     }
 
     private fun perform(id: String, command: SkydiveCommand, batch: Batch) {
@@ -547,11 +551,13 @@ internal class SkydiveDriver(
         // It can also lock while the picture is being prepared.
         val permitted = screen.send(picture) {
             val capturedNs = awakeNs()
-            val result = video.publish(FrameHandle(++frameId, epoch, picture.width, picture.height, 0, capturedNs, pixels.memory) { pixels.release() })
+            val id = frameId + 1
+            val result = video.publish(FrameHandle(id, epoch, picture.width, picture.height, 0, capturedNs, pixels.memory) { pixels.release() })
             if(result == SendResult.ACCEPTED) {
                 shown = epoch
-                sent.addLast(Sent(frameId, capturedNs / 1_000_000, now, picture.takenAt, epoch, epochAt))
+                sent.addLast(Sent(id, capturedNs / 1_000_000, now, picture.takenAt, epoch, epochAt))
                 if(sent.size > MAX_SENT) sent.removeFirst()
+                frameId = id
             }
         }
         if(!permitted) { pixels.release(); withdraw(video) }
