@@ -132,11 +132,18 @@ fun main() {
     check(can("moss-live") == setOf("screenShare", "snapshot", "delegate", "interrupt", "inputTranscript"))
     check(can("qwen-omni") == setOf("screenShare", "act", "annotate", "delegate", "interrupt", "inputTranscript"))
     for (id in listOf("gemini-live", "fal-grok", "local")) check(can(id) == setOf("delegate", "interrupt", "inputTranscript")) { id }
-    check(!AudioSettingsCommand.SaveQwenKey("secret", null).toString().contains("secret"))
+    check(profiles.mapValues { it.value.getString("account") } == mapOf("skydive" to "chatgpt", "qwen-omni" to "qwen", "moss-live" to "moss",
+        "gemini-live" to "gemini", "fal-grok" to "fal", "local" to "local")) { "what a settings page offers for a model that is not ready" }
+    fun localKey(answer: JSONObject) = answer.getJSONObject("result").getJSONObject("live").getJSONObject("local").getJSONObject("key").getBoolean("configured")
+    val savedLocalKey = call(2000, action("saveLocalKey", "key" to "fixture"))
+    check(localKey(savedLocalKey) && !savedLocalKey.toString().contains("fixture") && EngineConfig.requests.last().keySet() == setOf("op", "action", "key"))
+    check(!localKey(call(2000, action("removeLocalKey"))))
+    check(!AudioSettingsCommand.SaveQwenKey("secret", null).toString().contains("secret") && !AudioSettingsCommand.SaveLocalKey("secret").toString().contains("secret"))
     for (arg in listOf(action("saveQwenKey"), action("saveQwenKey", "key" to "k", "extra" to 1), action("saveLocalEndpoint", "endpoint" to "https://10.0.0.1"),
-        action("removeQwenKey", "key" to "k"))) check(call(2000, arg).getString("code") == "INVALID_ARGUMENT") { arg }
+        action("removeQwenKey", "key" to "k"), action("saveLocalKey", "key" to "k", "endpoint" to "https://10.0.0.1"))) check(call(2000, arg).getString("code") == "INVALID_ARGUMENT") { arg }
     val writesBefore = EngineConfig.requests.size
-    for (arg in listOf(action("saveQwenKey", "key" to "k"), action("removeQwenKey"), action("saveLocalEndpoint", "endpoint" to "https://10.0.0.1", "model" to "m"), action("removeLocalEndpoint")))
+    for (arg in listOf(action("saveQwenKey", "key" to "k"), action("removeQwenKey"), action("saveLocalEndpoint", "endpoint" to "https://10.0.0.1", "model" to "m"), action("removeLocalEndpoint"),
+        action("saveLocalKey", "key" to "k"), action("removeLocalKey")))
         check(call(thirdParty, arg).getString("code") == "PERMISSION_DENIED") { "a granted app changed where the user is heard: $arg" }
     check(EngineConfig.requests.size == writesBefore)
     check(live.isNull("error") && !live.has("skydiveAuthorization") && AudioSettings.skydiveAuthorization(JSONObject().put("live", JSONObject().put("skydiveAuthorization", "a:1"))) == "a:1" &&

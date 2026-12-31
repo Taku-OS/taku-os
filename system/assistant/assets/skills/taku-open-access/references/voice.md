@@ -21,13 +21,14 @@ taku_call "$V" settings '{"action":"saveMossKey","key":"MOSS_API_KEY"}'
 taku_call "$V" settings '{"action":"selectLiveProvider","profileId":"skydive"}'
 taku_call "$V" settings '{"action":"saveQwenKey","key":"QWEN_API_KEY","workspace":"WORKSPACE_ID"}'
 taku_call "$V" settings '{"action":"saveLocalEndpoint","endpoint":"https://model-server.lan/v1","model":"MODEL_NAME"}'
+taku_call "$V" settings '{"action":"saveLocalKey","key":"MODEL_SERVER_KEY"}'
 taku_call "$V" settings '{"action":"removeMossKey"}'
 taku_call "$V" settings '{"action":"removeFalKey"}'
 ```
 
 Use `$V`, method `settings`, JSON `action`. Supply only the fields listed for each action.
 Third-party apps need `taku.control` for these actions, and `saveFalKey`, `removeFalKey`,
-`saveLiveKey`, `removeLiveKey`, `saveMossKey`, `removeMossKey`, `saveQwenKey` and `removeQwenKey` are for trusted callers only (root, system, shell,
+`saveLiveKey`, `removeLiveKey`, `saveMossKey`, `removeMossKey`, `saveQwenKey`, `removeQwenKey`, `saveLocalKey` and `removeLocalKey` are for trusted callers only (root, system, shell,
 platform-signed): an app gets `PERMISSION_DENIED` for them whatever it is granted. The same holds for
 `selectLiveProvider`, `saveLocalEndpoint` and `removeLocalEndpoint`, which decide who hears the user.
 
@@ -36,7 +37,8 @@ platform-signed): an app gets `PERMISSION_DENIED` for them whatever it is grante
 | `read`, `removeFalKey`, `removeLiveKey`, `removeMossKey` | none |
 | `saveFalKey`, `saveLiveKey`, `saveMossKey` | `key` (trimmed 1–4096 characters, no internal whitespace, control characters or commas) |
 | `saveQwenKey` | `key` as above, optional `workspace` (the Model Studio workspace ID the key belongs to) |
-| `removeQwenKey`, `removeLocalEndpoint` | None |
+| `saveLocalKey` | `key` as above, printable ASCII only: the bearer token of a model server that asks for one. It belongs to the saved address, so save the address first; it is deleted when the address changes or is removed |
+| `removeQwenKey`, `removeLocalEndpoint`, `removeLocalKey` | None |
 | `saveLocalEndpoint` | `endpoint` (`https` or `wss` address in the user's own network, without login or query; `http` only for `localhost` and `127.0.0.1`) and `model`. Link-local, multicast and unspecified addresses are refused |
 | `selectLiveProvider` | `profileId` (`skydive`, `qwen-omni`, `moss-live`, `gemini-live`, `fal-grok` or `local`), effective on next open |
 | `selectFalModel` | `model` from `fal.models`; needs a readable key |
@@ -48,7 +50,7 @@ Live Talk's locked-reads switch (`configureLiveTalk`, reported as `live.allowLoc
 
 Dictation defaults to `zipformer`, null fallback, and `system` language, with or without a fal key; cloud dictation is always a saved choice. The other profile is `fal-whisper`. After a fal key is saved while this scope has no saved choice, Settings asks whether to send recordings to fal Whisper and saves `configureDictation` with `primaryProfileId:"fal-whisper"` only on confirmation; an Agent does the same with that command once the user has agreed. A fallback must differ from the primary, and any cloud route needs a readable key. `language` accepts `system/zh-CN/en-US`; unsupported system language returns `UNSUPPORTED_LANGUAGE`. Existing sessions retain their settings. Full chat dictation uses the same saved settings as the home entry (primary, fallback and language), so choosing `fal-whisper` applies there too.
 
-`live.profiles` lists every Live model with `profileId`, `modelId`, `endpointRef`, `processing`, `capabilities` and `configured`. `capabilities` says what the model supports (`screenShare`, `snapshot`, `observeNodes`, `act`, `annotate`, `delegate`, `interrupt`, `inputTranscript`), not what the current call may do. `live.qwen` and `live.local` report their setup, without the key. `live.chatgptLiveSignedIn` says whether the phone holds a ChatGPT login for `skydive`; it is separate from the main assistant's route, and choosing `skydive` does not change that route. `local` sends the conversation to the address the user saved: a chat server gets text only, and no provider login goes there. A saved model this build does not know is never replaced by another one: the read keeps its `live.profileId` and reports `live.error:"UNSUPPORTED_PROFILE"` (otherwise null), and opening a call fails with that code until a model is selected. Other voice features are not affected.
+`live.profiles` lists every Live model with `profileId`, `modelId`, `endpointRef`, `account`, `processing`, `capabilities` and `configured`. `account` is what the model needs: `chatgpt` (the phone's ChatGPT login), `local` (the user's own server) or the key called `qwen`, `moss`, `gemini` or `fal`. `capabilities` says what the model supports (`screenShare`, `snapshot`, `observeNodes`, `act`, `annotate`, `delegate`, `interrupt`, `inputTranscript`), not what the current call may do; for that read `liveTalk.capabilities`. `live.qwen` and `live.local` report their setup, without the key; `live.local.key` has `configured`, `masked` and `error` like the other keys. `live.chatgptLiveSignedIn` says whether the phone holds a ChatGPT login for `skydive`; it is separate from the main assistant's route, and choosing `skydive` does not change that route. `local` sends the conversation to the address the user saved: a chat server gets text only. No provider login goes there, only the key saved with `saveLocalKey` for that address. `skydive` relies on an unofficial ChatGPT realtime interface that can stop working. A saved model this build does not know is never replaced by another one: the read keeps its `live.profileId` and reports `live.error:"UNSUPPORTED_PROFILE"` (otherwise null), and opening a call fails with that code until a model is selected. Other voice features are not affected.
 
 Read returns `enabled,audioEnabled,systemRevision,audioRevision,reading,dictation,fal,live`. `enabled` (global AI) is read-only here. Dictation backend rows expose availability reasons, processing location, languages and capture/drain limits. `fal` returns `configured,masked,model,models,realtimeAvailable:false,error`; configured means readable, not remotely validated. `KEY_UNREADABLE/MODEL_UNREADABLE` indicate saved-state problems. Replacing/removing keys retains model preference. This API starts no inference/capture and cannot return plaintext keys. Keep real keys out of conversations, task files, logs, Intents and shell history. Enter real credentials in Settings › Account › Voice (Taku Agent). Errors include `INVALID_ARGUMENT`, `UNSUPPORTED_OPERATION`, `PROVIDER_NOT_CONFIGURED`, `SETTINGS_UNREADABLE`, `SETTINGS_NOT_SAVED`, `CONFIG_UNAVAILABLE`.
 
@@ -140,11 +142,11 @@ taku_call "$A" assistant/voice-finish     # release: finalize and submit once
 taku_call "$A" assistant/voice-to-text    # finalize into the editable draft
 ```
 
-Patched Quickstep double-tap opens focused text over the current app; hold starts the selected Taku voice service. Recognition runs only while held; pauses never send. The microphone starts before the speech model or fal key is ready, retaining early audio. During `voice.phase:"Preparing"`, the island shows no listening text or animation; `Capturing` shows “Taku is listening...” and triggers the hold's only vibration, indicating it is time to speak. Releasing stops and finalizes capture, sending a successful nonempty transcript once and leaving the card open for progress and the reply. Releasing before capture starts or with an empty result sends nothing and closes the voice page; errors remain visible. A hold on an idle conversation starts from a clean card: the previous finished turn leaves the session (`assistant/get` `turn` becomes null) and never shows again, even if the hold is cancelled or empty, in which case the island closes. The thread continues, so the next message keeps its context; a running turn, a question or approval stays on the card. Tapping the expanded island card outside suggestion chips runs its primary action (open conversation or missing-fal-key setup); swiping up still collapses it. Cancel revokes undelivered capture. Keep talking enters the same conversation in Live Talk without dropping the active recording. Live utterances resume after the reply; microphone toggles pause/resume and close returns to chat. Hold-to-talk audio stops when leaving foreground or turning off the screen; a connected Live Talk session keeps listening with the screen off or locked (unless Keep listening when locked is off in Settings › Voice, which ends it with `DEVICE_LOCKED`) and continues in the island's Live capsule when its chat leaves the screen; rotation and Keep talking handoff retain capture. The Live Talk panel's video button turns screen sharing on and off; it is enabled only on an active, unmuted MOSS-Live connection. Outside text, Agent voice-start/open(voice) act as the press: recording continues through pauses until voice-finish releases and sends, or voice-cancel cancels. An unfinished hold is cancelled without sending at 120 s. voice-to-text appends into the draft. Failed/partial/cancelled speech never delivers. Overflow retains the full result for recovery.
+Patched Quickstep double-tap opens focused text over the current app; hold starts the selected Taku voice service. Recognition runs only while held; pauses never send. The microphone starts before the speech model or fal key is ready, retaining early audio. During `voice.phase:"Preparing"`, the island shows no listening text or animation; `Capturing` shows “Taku is listening...” and triggers the hold's only vibration, indicating it is time to speak. Releasing stops and finalizes capture, sending a successful nonempty transcript once and leaving the card open for progress and the reply. Releasing before capture starts or with an empty result sends nothing and closes the voice page; errors remain visible. A hold on an idle conversation starts from a clean card: the previous finished turn leaves the session (`assistant/get` `turn` becomes null) and never shows again, even if the hold is cancelled or empty, in which case the island closes. The thread continues, so the next message keeps its context; a running turn, a question or approval stays on the card. Tapping the expanded island card outside suggestion chips runs its primary action (open conversation or missing-fal-key setup); swiping up still collapses it. Cancel revokes undelivered capture. Keep talking enters the same conversation in Live Talk without dropping the active recording. Live utterances resume after the reply; microphone toggles pause/resume and close returns to chat. Hold-to-talk audio stops when leaving foreground or turning off the screen; a connected Live Talk session keeps listening with the screen off or locked (unless Keep listening when locked is off in Settings › Voice, which ends it with `DEVICE_LOCKED`) and continues in the island's Live capsule when its chat leaves the screen; rotation and Keep talking handoff retain capture. The Live Talk panel's video button turns screen sharing on and off; it is enabled only on an active connection whose `liveTalk.capabilities.screenShare` is true. Outside text, Agent voice-start/open(voice) act as the press: recording continues through pauses until voice-finish releases and sends, or voice-cancel cancels. An unfinished hold is cancelled without sending at 120 s. voice-to-text appends into the draft. Failed/partial/cancelled speech never delivers. Overflow retains the full result for recovery.
 
 `assistant/live-start` takes `threadId` (empty begins a new conversation on send); stop/toggle take optional threadId and leave other chats untouched. `voice-continue` requires active (held) recording; `THREAD_UNAVAILABLE` leaves listening open. `assistant/choose-prompt {"text":"PROMPT"}` cancels undelivered capture and opens an editable draft (1–16,000 characters). It does not send.
 
-Live Talk reports the active session provider. `PROVIDER_QUOTA_EXHAUSTED` means explicit insufficient quota, while `PROVIDER_BILLING` means a billing issue without a confirmed balance. Usage and invoices are only available from the provider. In Settings, `/system-ai?section=live-provider` opens the picker and `/system-ai?section=voice-keys&from=moss` opens voice credentials (use `fal` for Grok Voice, `gemini` for Gemini Live).
+Live Talk reports the active session provider. `PROVIDER_QUOTA_EXHAUSTED` means explicit insufficient quota, while `PROVIDER_BILLING` means a billing issue without a confirmed balance. Usage and invoices are only available from the provider. In Settings, `/system-ai?section=live-provider` opens the picker and `/system-ai?section=voice-keys&from=moss` opens voice credentials (use `fal` for Grok Voice, `gemini` for Gemini Live, `qwen` for Qwen Omni, `local` for the user's model server). `/system-ai?section=chatgpt` opens the ChatGPT account that Skydive uses.
 
 Recording uses Taku Audio's `assistant-entry` settings. With no saved choice it is `zipformer` (local), even when a fal key is configured. Explicit saved choices win. Resetting this scope restores local Zipformer. Local Zipformer stays on device; Whisper cloud or an explicitly configured fallback uploads audio to fal for transcription. Fallback applies before capture, not as runtime replay. Cloud bounds: 60 s capture and 100 s finalization. Local drain: 5 s. Transport grace: 3 s beyond the engine deadline. `voice.phase` exposes Preparing/Capturing/Finalizing/Closed and `outcome` exposes success/failure/cancel. `voice.ready` means actual capture and `voice.levels` has up to 48 measured PCM RMS samples. `voice.enginePrewarmed` is true while the home holds a handshaken Engine connection for the next hold (kept while the home is in front, renewed by touching the entry, released 60 s after the last renewal or when the home leaves); it never opens the microphone, and a hold without it is only slower to reach `ready`. Inspect `voice.error` for engine code, e.g. `MODEL_MISSING` or `PROVIDER_NOT_CONFIGURED`. `VOICE_DISABLED` means policy/consumer denial; `NETWORK_FAILED` maps to `VOICE_NETWORK_FAILED`, provider/processing timeouts to `VOICE_TIMEOUT`, invalid credentials to `VOICE_AUTH_FAILED`, and provider/rate failures to `VOICE_PROVIDER_UNAVAILABLE`. Voice commands return `DEVICE_LOCKED` until awake/unlocked.
 
@@ -181,7 +183,7 @@ Muting stops microphone upload while keeping playback and the connection active.
 `screen` requires an unlocked device. Screen sharing always starts off, for every provider and
 every connection: only the user turns it on (the session's video button or `live-set-video`).
 The model can turn sharing off, mute, or stop Live Talk directly via `taku_agent` (subject to
-the Keyguard Action Gate). Video works only with MOSS-Live (`VIDEO_UNSUPPORTED`
+the Keyguard Action Gate). Video works only with a model that has `screenShare` (`VIDEO_UNSUPPORTED`
 otherwise, or when that connection has no video stream). Read `result.liveTalk.video`
 (`source`, `active`, `masked`, `reason`, `phase`): `phase` is `off`, `switching`, `active`, `paused`,
 `masked` or `error`; `masked:true` with `DEVICE_LOCKED` or `FLAG_SECURE` means frames are withheld for
@@ -256,10 +258,21 @@ card and buttons are Simplified Chinese (for example `实时`; 打开对话, 暂
 the action keys stay the same. Agents use the
 same `live-set-mic` and `live-stop` methods. Automatic reconnect continues while the chat is off screen. The errors are `DEVICE_LOCKED`, `HOST_REQUIRED`, and `VOICE_UNAVAILABLE`
 when Taku Audio is absent. Audio Engine errors appear in `result.liveTalk.error`.
-`PROVIDER_NOT_CONFIGURED` means the selected provider's key is missing or
-unreadable. `PROVIDER_AUTH_FAILED` means the provider rejected the key. For
-either error, update that provider's key in Settings › Account › Voice before reconnecting.
-`PROVIDER_REMOVED` means the session's key was removed.
+`PROVIDER_NOT_CONFIGURED` means the selected provider's key, login or server address is missing or
+unreadable. `PROVIDER_AUTH_FAILED` means the provider rejected it. `PROVIDER_REMOVED` means it was removed
+during the session. `result.liveTalk.remediation` says where to fix a failure, for these and all other errors.
+It is null when there is nothing to fix, else `{kind, target}`:
+
+| `kind` | `target` | Fix |
+|---|---|---|
+| `account` | `chatgpt` | Sign in at `/system-ai?section=chatgpt` |
+| `voice-key` | `fal`, `gemini`, `moss` or `qwen` | Add or replace that key at `/system-ai?section=voice-keys&from=TARGET` |
+| `local-endpoint` | `local` | Check the model server and its key at `/system-ai?section=voice-keys&from=local` |
+| `provider` | null | Choose another model at `/system-ai?section=live-provider`, also when this build does not know the saved one |
+| `permission` | `microphone` | Allow the microphone |
+| `screen-consent` | `assist-screenshot` | Turn on assistant screenshots; the call goes on without the screen |
+| `retry` | `call` or `screen` | Start the call, or the screen share, again |
+
 `result.liveTalk.setup` is `fal` when the failure is a missing fal key for Grok
 Voice (`PROVIDER_NOT_CONFIGURED` or `PROVIDER_REMOVED`). It is null for every
 other failure, including a missing Gemini Live key. With `setup:"fal"` the chat
@@ -285,12 +298,17 @@ same notice.
 
 `assistant/get` and Live Talk actions return the same `result.liveTalk` shown by the GUI.
 It is null before the first session. Read `sessionId`, `threadId`, `sequence`, `generation`,
-`lifecycle`, `provider`, `connectedAt`, `capabilities` (`{screenShare}`), `endReason`, `muted`, `capturing`, `speech`, `playback`, `input`, `output`, `transcript` (`[{id,role,text,final,at}]`),
-`levels`, `task`, `error`, `setup`, `duplex`, and `degradedReason`. `provider` is the effective `moss-live`, `fal-grok` or
-`gemini-live` returned by the Audio Engine. It is null until the engine
-accepts the open request for that connection. `liveTalkDisclosure` names the
+`lifecycle`, `provider`, `connectedAt`, `capabilities`, `endReason`, `muted`, `capturing`, `speech`, `playback`, `input`, `output`, `transcript` (`[{id,role,text,final,at}]`),
+`levels`, `task`, `error`, `remediation`, `setup`, `duplex`, and `degradedReason`. `provider` is the effective
+`profileId` returned by the Audio Engine (`skydive`, `qwen-omni`, `moss-live`, `gemini-live`, `fal-grok` or `local`). It is null until the engine
+accepts the open request for that connection. `capabilities` has the booleans `screenShare`, `snapshot`, `observeNodes`,
+`act`, `annotate`, `delegate`, `interrupt` and `inputTranscript`: what this call can do right now, which is what the model supports
+less what the phone does not allow at the moment. While locked, `screenShare`, `snapshot` and `delegate` are false; in
+`turn-taking`, `interrupt` is false. `observeNodes`, `act` and `annotate` are always false for now, and so is
+`delegate` for a model without `inputTranscript`, because a task needs words the phone has seen. `screenShare` stays true while assistant
+screenshots are turned off: asking to share then fails with `SCREENSHOTS_OFF`. Decide by `capabilities`, not by the provider's name. `liveTalkDisclosure` names the
 provider while that connection is in use and explains the selection otherwise.
-Lifecycle values are `connecting`, `active`, and `closed` (all three providers reconnect inside the Audio Engine and run continuously in background and while locked; `connectedAt` is the wall-clock epoch ms when the call first connected and persists across reconnects). In-call mute (`live-set-mic`) stops user microphone upload only while keeping the call connection and AI speech playback alive. Calls auto-hangup after 10 minutes of inactivity (`endReason:"idle_timeout"`), or close with `endReason:"call_interrupted"` if the engine exhausts reconnect retries, or `endReason:"connect_failed"` if opening failed before connecting.
+Lifecycle values are `connecting`, `active`, and `closed` (every provider reconnects inside the Audio Engine and runs continuously in background and while locked; `connectedAt` is the wall-clock epoch ms when the call first connected and persists across reconnects). In-call mute (`live-set-mic`) stops user microphone upload only while keeping the call connection and AI speech playback alive. Calls auto-hangup after 10 minutes of inactivity (`endReason:"idle_timeout"`), or close with `endReason:"call_interrupted"` if the engine exhausts reconnect retries, or `endReason:"connect_failed"` if opening failed before connecting.
 
 Completed (connected) Live Talk calls are persisted as call records in the originating conversation and returned both inside `readSession` (as `liveCalls` and inline `liveCall` turns) and via open access:
 ```sh

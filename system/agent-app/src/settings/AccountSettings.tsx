@@ -1,11 +1,13 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {AppState, Linking, View} from 'react-native';
-import {ListGroup, ListRow, SkeletonRow, TextField, space} from '../design-system';
+import {Button, ListGroup, ListRow, SkeletonRow, TextField, space} from '../design-system';
 import {holdSecureScreen} from '../native/agent';
+import type {AudioKeyAction} from '../native/deviceSettings';
 import {agyView, type AgyStatus} from '../model/agyGemini';
 import {accountFailure} from './accountErrors';
 import {currentProblem, problemIn, signInLine, type AccountStatus, type SignInProblem} from './chatGptSignIn';
-import {DialogField, HIDDEN_KEY, InlineDialog, Note, SavedKeyDialog, SecretDialog, useOverlay, useSettings, type DialogFailure} from './kit';
+import {confirm, DialogField, failureText, HIDDEN_KEY, InlineDialog, Note, SavedKeyDialog, SecretDialog, useOverlay, useSettings, type DialogFailure} from './kit';
+import type {AudioKey, LiveSettings} from './liveProviders';
 import {officialPage, planName, preferredName, whisperDictationOffer} from './model';
 import {GoogleMark} from './SignInMarks';
 import {CodeTile, ErrorLine, SignInStep, StepButton, StepLink, StepLinks, useCopy} from './signIn';
@@ -326,13 +328,15 @@ export function AgyGeminiAccount({onChanged}: {onChanged?: () => void}) {
   </View>;
 }
 
-type AudioKeysSnapshot = {fal: {configured: boolean; masked: string | null; error: string | null};
-  live: {gemini: {configured: boolean; masked: string | null; error: string | null}; moss: {configured: boolean; masked: string | null; error: string | null}};
+type AudioKeysSnapshot = {fal: AudioKey; live: LiveSettings;
   dictation?: Record<string, {isDefault?: boolean; backends?: {profileId: string; available: boolean}[]}>};
 
+type VoiceKey = {id: 'fal' | 'gemini' | 'moss' | 'qwen' | 'local'; name: string; note: string; key: AudioKey; save: AudioKeyAction; remove: string};
+const isInvalid = (problem: unknown) => (problem as {code?: string} | null)?.code === 'INVALID_ARGUMENT';
+
 /**
- * Taku Audio's provider keys (fal, the Gemini API key for Gemini Live, MOSS), saved straight from
- * the native field to Taku Audio's settings owner. Only masked summaries are read back.
+ * Taku Audio's provider keys and the user's own model server. Keys are saved straight from the
+ * native field to Taku Audio's settings owner; only masked summaries are read back.
  */
 export function AudioKeys({preferred}: {preferred?: string}) {
   const {t, device, toast} = useSettings();
@@ -344,13 +348,16 @@ export function AudioKeys({preferred}: {preferred?: string}) {
     void device.audio<AudioKeysSnapshot>({action: 'read'}).then(next => { if (alive) setSnapshot(next); }, () => { if (alive) setUnavailable(true); });
     return () => { alive = false; };
   }, [device]);
-  const keys = snapshot ? [
+  const local = snapshot?.live.local;
+  const keys: VoiceKey[] = snapshot ? [
     {id: 'fal', name: t('falKey'), note: t('falKeyNote'), key: snapshot.fal, save: 'saveFalKey', remove: 'removeFalKey'},
     {id: 'gemini', name: t('geminiKey'), note: t('geminiKeyNote'), key: snapshot.live.gemini, save: 'saveLiveKey', remove: 'removeLiveKey'},
     {id: 'moss', name: t('mossKey'), note: t('mossKeyNote'), key: snapshot.live.moss, save: 'saveMossKey', remove: 'removeMossKey'},
-  ] as const : [];
+    {id: 'qwen', name: t('qwenKey'), note: ['Qwen Omni', snapshot.live.qwen.workspace].filter(Boolean).join(' · '), key: snapshot.live.qwen,
+      save: 'saveQwenKey', remove: 'removeQwenKey'},
+  ] : [];
   // A saved (or unreadable) key can only be deleted; an empty one opens the field to add it.
-  const remove = (entry: (typeof keys)[number]) => overlay.present(<SavedKeyDialog title={t('deleteNamedKeyTitle', {name: entry.name})}
+  const remove = (entry: VoiceKey) => overlay.present(<SavedKeyDialog title={t('deleteNamedKeyTitle', {name: entry.name})}
     message={t('deleteKeyBody', {name: entry.name})} source={{provider: entry.id, masked: entry.key.masked}} confirmLabel={t('deleteKey')}
     onDelete={() => void device.audio<AudioKeysSnapshot>({action: entry.remove}).then(next => { setSnapshot(next); toast(t('keyDeleted')); },
       () => toast(t('updateFailed'), 'error'))} />);
@@ -363,25 +370,76 @@ export function AudioKeys({preferred}: {preferred?: string}) {
       void device.audio<AudioKeysSnapshot>(command).then(next => { setSnapshot(next); toast(t('updated')); },
         () => toast(t('updateFailed'), 'error'));
     }} />);
-  const add = (entry: (typeof keys)[number]) => {
+  const add = (entry: VoiceKey) => {
     let offer: ReturnType<typeof whisperDictationOffer> = null;
-    overlay.present(<SecretDialog title={t('keyActions', {name: entry.name})}
-      placeholder={t('keyFieldPlaceholder')} confirmLabel={t('save')}
-      onSubmit={async (_field, fieldId) => {
-        const next = await device.audioKey<AudioKeysSnapshot>(fieldId, entry.save);
+    overlay.present(<VoiceKeyDialog entry={entry}
+      onSubmit={async (fieldId, workspace) => {
+        const next = await device.audioKey<AudioKeysSnapshot>(fieldId, entry.save, workspace);
         setSnapshot(next);
         offer = entry.id === 'fal' ? whisperDictationOffer(next) : null;
         toast(t('keySaved'));
       }}
       onSaved={() => { if (offer) offerWhisper(offer); }} />);
   };
-  const saved = (entry: (typeof keys)[number]) => entry.key.configured || !!entry.key.masked || !!entry.key.error;
+  const removeServer = () => confirm(overlay, t, {title: t('localServerDelete'), message: t('localServerDeleteBody'), confirmLabel: t('deleteKey'), destructive: true,
+    onConfirm: () => void device.audio<AudioKeysSnapshot>({action: 'removeLocalEndpoint'}).then(next => { setSnapshot(next); toast(t('updated')); },
+      () => toast(t('updateFailed'), 'error'))});
+  const editServer = () => overlay.present(<ModelServerDialog server={local} onDelete={removeServer} onSave={async server => {
+    setSnapshot(await device.audio<AudioKeysSnapshot>({action: 'saveLocalEndpoint', ...server}));
+    toast(t('updated'));
+  }} />);
+  const saved = (entry: VoiceKey) => entry.key.configured || !!entry.key.masked || !!entry.key.error;
+  const keyRow = (entry: VoiceKey) => ({id: entry.id, row: <ListRow key={`${entry.id}-key`} label={entry.name} note={entry.key.error ? t('keyUnreadable') : entry.note}
+    noteTone={entry.key.error ? 'destructive' : 'secondary'} value={saved(entry) ? HIDDEN_KEY : t('addKey')}
+    onPress={() => (saved(entry) ? remove : add)(entry)} />});
+  const rows = keys.map(keyRow);
+  if (local) rows.push({id: 'local', row: <ListRow key="local-server" label={t('localServer')} note={local.endpoint ?? t('localServerNote')}
+    value={local.model ?? t('addKey')} onPress={editServer} />});
+  // A key belongs to an address, so there is none to add before the server is saved.
+  if (local?.configured) rows.push(keyRow({id: 'local', name: t('localServerKey'), note: t('localServerKeyNote'), key: local.key, save: 'saveLocalKey', remove: 'removeLocalKey'}));
   return <ListGroup title={t('voice')}>
     {!snapshot ? (unavailable ? <ListRow type="info" label={t('featureUnavailable')} /> : <SkeletonRow />) : null}
-    {[...keys].sort((a, b) => Number(b.id === preferred) - Number(a.id === preferred)).map(entry => <ListRow key={entry.id} label={entry.name} note={entry.key.error ? t('keyUnreadable') : entry.note}
-      noteTone={entry.key.error ? 'destructive' : 'secondary'} value={saved(entry) ? HIDDEN_KEY : t('addKey')}
-      onPress={() => (saved(entry) ? remove : add)(entry)} />)}
+    {rows.sort((a, b) => Number(b.id === preferred) - Number(a.id === preferred)).map(({row}) => row)}
   </ListGroup>;
+}
+
+/** A new voice key; Qwen's may belong to a Model Studio workspace, whose ID goes with it. */
+function VoiceKeyDialog({entry, onSubmit, onSaved}: {entry: VoiceKey; onSubmit: (fieldId: string, workspace?: string) => Promise<void>; onSaved: () => void}) {
+  const {t} = useSettings();
+  const [workspace, setWorkspace] = useState('');
+  const qwen = entry.id === 'qwen';
+  return <SecretDialog title={t('keyActions', {name: entry.name})} placeholder={t('keyFieldPlaceholder')} confirmLabel={t('save')}
+    errorText={problem => isInvalid(problem) ? t(qwen ? 'qwenKeyInvalid' : 'voiceKeyInvalid') : null}
+    footer={qwen ? <DialogField><TextField label={t('qwenWorkspace')} value={workspace} onChangeText={setWorkspace} autoCapitalize="none" autoCorrect={false} /></DialogField> : null}
+    onSubmit={(_field, fieldId) => onSubmit(fieldId, workspace.trim() || undefined)} onSaved={onSaved} />;
+}
+
+/** The user's own model server: its address and the model it runs. Taku Audio decides which addresses are allowed. */
+function ModelServerDialog({server, onSave, onDelete}: {
+  server?: LiveSettings['local']; onSave: (server: {endpoint: string; model: string}) => Promise<void>; onDelete: () => void;
+}) {
+  const {t} = useSettings();
+  const overlay = useOverlay();
+  const [endpoint, setEndpoint] = useState(server?.endpoint ?? '');
+  const [model, setModel] = useState(server?.model ?? '');
+  const [failure, setFailure] = useState<DialogFailure | null>(null);
+  const [busy, setBusy] = useState(false);
+  const save = () => {
+    setBusy(true);
+    setFailure(null);
+    void onSave({endpoint: endpoint.trim(), model: model.trim()}).then(overlay.dismiss, problem => {
+      setBusy(false);
+      setFailure({message: isInvalid(problem) ? t('localServerInvalid') : failureText(problem, t)});
+    });
+  };
+  return <InlineDialog title={t('localServer')} message={t('localServerBody')} confirmLabel={t('save')} cancelLabel={t('cancel')} busy={busy}
+    onCancel={overlay.dismiss} onConfirm={save}>
+    <DialogField><TextField label={t('localServerAddress')} value={endpoint} onChangeText={setEndpoint} placeholder="https://studio.lan/v1"
+      autoFocus autoCapitalize="none" autoCorrect={false} keyboardType="url" /></DialogField>
+    <DialogField failure={failure}><TextField label={t('localServerModel')} value={model} onChangeText={setModel}
+      autoCapitalize="none" autoCorrect={false} returnKeyType="done" onSubmitEditing={save} error={failure?.message} /></DialogField>
+    {server?.configured ? <Button label={t('deleteKey')} hierarchy="secondary" disabled={busy} onPress={onDelete} /> : null}
+  </InlineDialog>;
 }
 
 /** What to call you: the name Memory and Taku Home use, read and saved through Memory itself. */

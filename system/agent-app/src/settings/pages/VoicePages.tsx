@@ -6,9 +6,9 @@ import {Note, NotedGroup, Page, SelectSheet, useOperation, useSettings, type Sel
 import {useGatewayRead} from '../hooks';
 import {createReadQueue, type ReadQueue} from '../readQueue';
 import {readingLanguages} from '../model';
+import {liveAccountPage, liveProblem, selectedLiveProfile, type AudioKey, type LiveSettings} from '../liveProviders';
 
 /** Taku Audio's settings snapshot (`settings {action:"read"}`), the fields Settings shows. */
-export type AudioKey = {configured: boolean; masked: string | null; error: string | null};
 export type DictationView = {
   primaryProfileId: string | null; fallbackProfileId: string | null; language: string | null; resolvedLanguage: string | null;
   isDefault: boolean; error: {code: string; message: string} | null;
@@ -20,7 +20,7 @@ export type AudioSnapshot = {
   reading: Record<string, {voiceId: string; speed: number}>;
   dictation: Record<string, DictationView>;
   fal: AudioKey & {model: string; models: {id: string; name: string}[]};
-  live: {configured: boolean; profileId: string; allowLockedReads: boolean; gemini: AudioKey; moss: AudioKey};
+  live: LiveSettings;
   wake: {enabled: boolean; allowWhenLocked: boolean; state: string; blockedReason: string | null};
   localVoices?: {id: string; language: string; label: string}[];
 };
@@ -28,7 +28,6 @@ export type AudioSnapshot = {
 const DICTATION_SCOPE = 'assistant-entry';
 /** Translation models that run on fal and need its key (Taku Audio's `AudioProfiles.fal`). */
 const falProfiles = new Set(['fal-kotoba', 'fal-grok', 'fal-whisper']);
-const liveProviders = ['fal-grok', 'gemini-live', 'moss-live'] as const;
 const speeds = [0.75, 1, 1.25, 1.5];
 
 /** A text key when it exists, else the raw value (ids this build does not name). */
@@ -83,9 +82,6 @@ export function audioFailure(problem: unknown, t: SettingsText): string {
 }
 
 const providerName = (t: SettingsText, id: string) => label(t, `live.${id}`, id);
-function liveKey(snapshot: AudioSnapshot, id: string): boolean {
-  return id === 'gemini-live' ? snapshot.live.gemini.configured : id === 'moss-live' ? snapshot.live.moss.configured : snapshot.fal.configured;
-}
 
 /**
  * Settings › Voice (what the Taku Audio app was): voice AI and the microphone, Live Talk, "Hey
@@ -115,10 +111,13 @@ export function VoicePage({params = {}}: {params?: Record<string, string>}) {
     // Settings is in front, so Android lets the engine start listening now.
     setTimeout(() => { void device.ensureWake().catch(() => undefined); setTimeout(read, 1500); }, 300);
   };
-  const liveOptions: SelectOption[] = liveProviders.map(id => ({
-    key: id, label: providerName(t, id), note: liveKey(snapshot, id) ? label(t, `live.${id}.note`, '') : t('liveKeyMissing'),
-    selected: snapshot.live.profileId === id, onSelect: () => apply({action: 'selectLiveProvider', profileId: id}),
-  }));
+  const {live} = snapshot;
+  const liveOptions: SelectOption[] = live.profiles.map(profile => {
+    const id = profile.profileId, problem = liveProblem(profile);
+    return {key: id, label: providerName(t, id), note: problem ? t(problem) : label(t, `live.${id}.note`, ''),
+      selected: live.profileId === id, onSelect: () => apply({action: 'selectLiveProvider', profileId: id})};
+  });
+  const profile = selectedLiveProfile(live), problem = liveProblem(profile);
   const falModel = snapshot.fal.models.find(model => model.id === snapshot.fal.model);
   return <Page title={t('voice')}>
     <NotedGroup title={t('groupVoiceAi')} note={!snapshot.enabled ? t('voicePausedBySystem') : undefined}>
@@ -129,17 +128,17 @@ export function VoicePage({params = {}}: {params?: Record<string, string>}) {
         : <ListRow type="action" label={t('microphoneAllow')} note={t('microphoneNote')}
           onPress={() => void device.requestPermissions(false).catch(() => void device.openPage('audioApp'))} />}
     </NotedGroup>
-    <ListGroup title={t('groupLiveTalk')}>
-      {/* A missing key goes on the second line, so the provider's name keeps the value slot. */}
-      <ListRow label={t('liveProvider')} value={providerName(t, snapshot.live.profileId)} disabled={busy || !on}
-        note={liveKey(snapshot, snapshot.live.profileId) ? t('liveProviderNote') : t('liveKeyMissing')}
-        noteTone={liveKey(snapshot, snapshot.live.profileId) ? 'secondary' : 'destructive'}
-        onPress={() => setSheet('live')} />
-      <ListRow label={t('manageVoiceKeys')} onPress={() => push({name: 'account', params: {from: 'voice',
-        key: snapshot.live.profileId === 'fal-grok' ? 'fal' : snapshot.live.profileId === 'moss-live' ? 'moss' : 'gemini'}})} />
-      <ListRow type="toggle" label={t('lockedReads')} note={t('lockedReadsNote')} selected={snapshot.live.allowLockedReads} disabled={busy || !on}
+    <NotedGroup title={t('groupLiveTalk')} note={profile ? label(t, `live.${profile.profileId}.notice`, '') || undefined : undefined}>
+      {/* What is missing goes on the second line, so the provider's name keeps the value slot. */}
+      <ListRow label={t('liveProvider')} value={providerName(t, live.profileId)} disabled={busy || !on}
+        note={t(problem ?? 'liveProviderNote')} noteTone={problem ? 'destructive' : 'secondary'} onPress={() => setSheet('live')} />
+      {profile?.account === 'chatgpt'
+        ? <ListRow label={t('liveChatGpt')} value={t(live.chatgptLiveSignedIn ? 'runtimeSignedIn' : 'liveSignedOut')} onPress={() => push(liveAccountPage(profile))} />
+        : <ListRow label={t(profile?.account === 'local' ? 'localServer' : 'manageVoiceKeys')}
+          onPress={() => push(profile ? liveAccountPage(profile) : {name: 'account', params: {from: 'voice', key: ''}})} />}
+      <ListRow type="toggle" label={t('lockedReads')} note={t('lockedReadsNote')} selected={live.allowLockedReads} disabled={busy || !on}
         onValueChange={allowLockedReads => apply({action: 'configureLiveTalk', allowLockedReads})} />
-    </ListGroup>
+    </NotedGroup>
     <NotedGroup title={t('groupWake')} note={snapshot.wake.enabled ? label(t, `wake.${wakeState}`, wakeState) : undefined}>
       <ListRow type="toggle" label={t('wakeEnabled')} note={t('wakeEnabledNote')} selected={snapshot.wake.enabled} disabled={busy || !on}
         onValueChange={enabled => { if (enabled) turnWakeOn(); else apply({action: 'configureWake', enabled: false}); }} />

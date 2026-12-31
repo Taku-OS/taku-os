@@ -26,7 +26,7 @@ internal object DeviceSettingsBridge {
   )
   private const val MEMORY = "content://org.agentos.memory.open-access"
   /** Audio actions whose `key` is a provider credential. */
-  val SECRET_ACTIONS = setOf("saveFalKey", "saveLiveKey", "saveMossKey")
+  val SECRET_ACTIONS = setOf("saveFalKey", "saveLiveKey", "saveMossKey", "saveQwenKey", "saveLocalKey")
 
   fun call(context: Context, target: String, arg: String): String {
     // The request must be one JSON object; the provider validates its fields.
@@ -50,12 +50,16 @@ internal object DeviceSettingsBridge {
     return response.getString("result") ?: throw IOException("CONFIG_UNAVAILABLE")
   }
 
-  /** `{action, key}` for Taku Audio with the key read from the field; the bytes are wiped afterwards. */
-  fun callWithKey(context: Context, action: String, key: ByteArray): String {
+  /**
+   * `{action, key}` for Taku Audio with the key read from the field; the bytes are wiped afterwards. [workspace]
+   * goes with a key that belongs to one; Taku Audio refuses it for any other action.
+   */
+  fun callWithKey(context: Context, action: String, key: ByteArray, workspace: String?): String {
     if (action !in SECRET_ACTIONS) throw IOException("INVALID_ARGUMENT")
     try {
       if (key.isEmpty()) throw IOException("SECRET_EMPTY")
       val request = JSONObject().put("action", action).put("key", String(key, Charsets.UTF_8))
+      if (workspace != null) request.put("workspace", workspace)
       val response = context.contentResolver.call(Uri.parse(providers.getValue("audio")), "settings", request.toString(), null)
         ?: throw IOException("FEATURE_UNAVAILABLE")
       return response.getString("result") ?: throw IOException("CONFIG_UNAVAILABLE")

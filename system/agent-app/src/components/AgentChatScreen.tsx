@@ -3,12 +3,12 @@ import {ActivityIndicator, Alert, Animated, AppState, BackHandler, FlatList, Ima
 import type {NativeScrollEvent, NativeSyntheticEvent, StyleProp, ViewStyle} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {useLocales} from 'expo-localization';
-import {useRouter} from 'expo-router';
+import {useRouter, type Href} from 'expo-router';
 import {StatusBar} from 'expo-status-bar';
 import Svg, {Defs, LinearGradient, Rect, Stop} from 'react-native-svg';
 import {AssistantBubble, ComposerGlassRim, QuickStarts} from '../chat/ChatSurfaces';
 import {useLiveTalk} from '../chat/useLiveTalk';
-import {liveProviderTarget, liveToastForError, liveVideoErrorToast, type LiveToastInfo} from '../chat/liveVideo';
+import {liveFix, liveToastForError, liveToastMessage, liveVideoErrorToast, type LiveToastInfo} from '../chat/liveVideo';
 import {LiveCallScreen} from '../chat/LiveCallScreen';
 import {FLOATING_CARD_HEIGHT, LiveFloatingCard, floatingCardGlass} from '../chat/LiveFloatingCard';
 import {LiveToast, type LiveToastPayload} from '../chat/LiveToast';
@@ -964,32 +964,14 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const [dismissedToastId, setDismissedToastId] = useState<string | null>(null);
   const [selectedCall, setSelectedCall] = useState<LiveCallRecord | null>(null);
   const toastSeq = useRef(0);
-  /** The tap-to-fix button of a Live toast: the fal key card, the microphone permission, Taku Audio, or the assistant screenshots switch. */
   const liveToastContent = (info: LiveToastInfo, provider?: string | null): Omit<LiveToastPayload, 'id'> => {
-    const target = liveProviderTarget(provider);
-    const related = ['audioSettings', 'manageKey', 'addKey', 'fal'].includes(info.action ?? '');
-    const prefix = target && related ? target.name + ' · ' : '';
-    return {message: prefix + chatText(language)(info.key), ...liveToastFix(info, target?.key)};
+    const fix = liveFix(info);
+    return {message: liveToastMessage(info, provider, language), ...fix && {actionLabel: chatText(language)(fix.label),
+      onAction: () => { if (fix.page) router.push(fix.page as Href); else void allowMicrophone(); }}};
   };
-  const liveToastFix = (info: LiveToastInfo, key?: string): Pick<LiveToastPayload, 'actionLabel' | 'onAction'> => {
-    const tChat = chatText(language);
-    switch (info.action) {
-      case 'fal': return {actionLabel: tChat('liveAddKey'),
-        onAction: () => router.push({pathname: '/system-ai', params: {section: 'voice-keys', from: 'fal'}})};
-      case 'microphone': return {actionLabel: tChat('allowMicrophone'), onAction: () => { void allowMicrophone(); }};
-      case 'manageKey':
-      case 'addKey': return {actionLabel: tChat(info.action === 'addKey' ? 'liveAddKey' : 'liveManageKey'),
-        onAction: () => router.push({pathname: '/system-ai', params: {section: 'voice-keys', from: key ?? ''}})};
-      case 'audioSettings': return {actionLabel: tChat('liveOpenAudioSettings'),
-        onAction: () => router.push('/system-ai?section=live-provider')};
-      case 'screenshotSettings': return {actionLabel: tChat('liveOpenScreenshotSettings'), onAction: () => router.push('/system-ai')};
-      default: return {};
-    }
-  };
-  const surfaceLiveError = (code: string | null | undefined, setup?: 'fal' | null) => {
-    const info = liveToastForError(code, setup);
-    if (!info) return;
-    setManualToast({id: ++toastSeq.current, ...liveToastContent(info, live.state?.provider)});
+  const surfaceLiveError = (code: string) => {
+    const info = liveToastForError(code);
+    if (info) setManualToast({id: ++toastSeq.current, ...liveToastContent(info, live.state?.provider)});
   };
   // A derived toast keeps one key, and one id, for as long as its cause lasts: later snapshots of the same
   // state neither restart its timer nor bring it back once dismissed.
@@ -998,8 +980,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     if (!s) return null;
     const derived = (key: string, info: LiveToastInfo) => dismissedToastId === key ? null
       : {key, payload: {id: toastIdOf(key), ...liveToastContent(info, s.provider)}};
-    if (s.lifecycle === 'closed' && (s.error || s.setup === 'fal')) {
-      const info = liveToastForError(s.error, s.setup);
+    if (s.lifecycle === 'closed' && s.error) {
+      const info = liveToastForError(s.error, s.remediation ?? null);
       return info ? derived(`close:${s.sessionId}`, info) : null;
     }
     const videoInfo = liveVideoErrorToast(s);

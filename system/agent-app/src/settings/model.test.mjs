@@ -264,10 +264,11 @@ test('a link to Settings opens its page over Home, Voice pages over Voice, and t
   assert.deepEqual(settingsStack('constructor', undefined), [{name: 'home'}]);
   assert.deepEqual(settingsStack('workspaces', undefined), [{name: 'home'}, {name: 'workspaces'}]);
   assert.deepEqual(settingsStack('live-provider'), [{name: 'home'}, {name: 'voice', params: {picker: 'live'}}]);
-  for (const key of ['moss', 'gemini', 'fal']) {
+  for (const key of ['moss', 'gemini', 'fal', 'qwen', 'local']) {
     assert.deepEqual(settingsStack('voice-keys', key), [{name: 'home'}, {name: 'account', params: {from: 'voice', key}}]);
   }
   assert.equal(settingsStack('voice-keys', 'unknown')[1].params.key, '');
+  assert.deepEqual(settingsStack('chatgpt', undefined), [{name: 'home'}, {name: 'runtime', params: {id: 'codex'}}]);
   assert.deepEqual(settingsStack('app-access', undefined), [{name: 'home'}, {name: 'appAccess'}]);
   assert.deepEqual(settingsStack('voice-input', undefined), [{name: 'home'}, {name: 'voice'}, {name: 'voiceInput'}]);
   assert.deepEqual(settingsStack('call-translation', undefined), [{name: 'home'}, {name: 'voice'}, {name: 'translation', params: {page: 'call'}}]);

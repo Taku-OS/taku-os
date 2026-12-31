@@ -42,17 +42,21 @@ await replaceModules(import.meta.url, [
     export const AppState = {currentState: 'active', addEventListener: () => ({remove: () => {}})};
     export const Linking = {openURL: url => runtime.opened(url)};
   `)],
-  ['../design-system', moduleUrl(`${names(['ListGroup', 'ListRow', 'SkeletonRow', 'TextField'])} export const space = {};`)],
+  ['../design-system', moduleUrl(`${names(['Button', 'ListGroup', 'ListRow', 'SkeletonRow', 'TextField'])} export const space = {};`)],
   ['../native/agent', moduleUrl('export const holdSecureScreen = () => () => {};')],
   ['./SignInMarks', moduleUrl(names(['GoogleMark']))],
   ['./signIn', moduleUrl(`${names(['CodeTile', 'ErrorLine', 'SignInStep', 'StepButton', 'StepLink', 'StepLinks'])} export const useCopy = () => () => {};`)],
   ['./kit', moduleUrl(`
     ${names(['DialogField', 'HIDDEN_KEY', 'InlineDialog', 'Note', 'SavedKeyDialog', 'SecretDialog'])}
-    const settings = {accountText: (...words) => runtime.t(...words), t: key => key, call: (...request) => runtime.call(...request)};
-    export const useSettings = () => settings, useOverlay = () => ({});
+    export const confirm = (_overlay, _t, options) => { runtime.dialog = {type: 'confirm', props: options}; };
+    export const failureText = () => 'updateFailed';
+    const settings = {accountText: (...words) => runtime.t(...words), t: key => key, call: (...request) => runtime.call(...request),
+      toast: () => {}, device: {audio: request => runtime.audio(request), audioKey: (...request) => runtime.audioKey(...request)}};
+    const overlay = {present: dialog => { runtime.dialog = dialog; }, dismiss: () => { runtime.dialog = null; }};
+    export const useSettings = () => settings, useOverlay = () => overlay;
   `)],
 ]);
-const {ChatGptAccount} = await import('./AccountSettings.tsx');
+const {AudioKeys, ChatGptAccount} = await import('./AccountSettings.tsx');
 
 const account = (phase, failure = '', more = {}) => ({connected: false, phase, kind: '', plan: '', failure, code: '', url: '', ...more});
 const nodes = node => Array.isArray(node) ? node.flatMap(nodes)
@@ -132,4 +136,87 @@ test('a problem met in one state is not kept beside the next one', async t => {
   await new Promise(resolve => setTimeout(resolve, 1100));
   await phone.settle();
   assert.deepEqual(phone.lines(), [runtime.t('phaseExpired')]);
+});
+
+/** Account › Voice over Taku Audio's settings, which answer every request with [live] merged over a phone without keys. */
+async function openKeys(t, preferred, live = {}) {
+  const none = {configured: false, masked: null, error: null};
+  const phone = {requests: [], refusal: null, live: {gemini: none, moss: none, qwen: {...none, workspace: null},
+    local: {configured: false, endpoint: null, model: null, key: none}, ...live}};
+  const answer = async request => {
+    phone.requests.push(request);
+    if (phone.refusal) throw Object.assign(new Error('refused'), {code: phone.refusal});
+    return {fal: none, live: phone.live};
+  };
+  Object.assign(runtime, {hooks: [], dirty: false, dialog: null, audio: answer,
+    audioKey: (fieldId, action, workspace) => answer({fieldId, action, workspace})});
+  /** Renders [component] with its own hooks, as far as it settles. */
+  const mount = (component, props) => {
+    const view = {hooks: [], tree: null};
+    view.settle = async () => {
+      do {
+        Object.assign(runtime, {hooks: view.hooks, dirty: false, index: 0, effects: []});
+        view.tree = component(props);
+        for (const effect of runtime.effects) effect();
+        await new Promise(resolve => setImmediate(resolve));
+      } while (runtime.dirty);
+      return view;
+    };
+    view.find = label => nodes(view.tree).find(node => node.props.label === label);
+    return view.settle();
+  };
+  const page = await mount(AudioKeys, {preferred});
+  phone.requests.length = 0;
+  phone.rows = () => nodes(page.tree).filter(node => node.type === 'ListRow').map(node => node.props.label);
+  phone.row = label => page.find(label).props;
+  phone.settle = page.settle;
+  phone.dialog = label => { page.find(label).props.onPress(); return mount(runtime.dialog.type, runtime.dialog.props); };
+  t.after(() => { for (const hook of page.hooks) hook.cleanup?.(); });
+  return phone;
+}
+
+test('the Qwen key goes with its workspace, and only when one was typed', async t => {
+  const phone = await openKeys(t, 'qwen');
+  assert.equal(phone.rows()[0], 'qwenKey');
+  const dialog = await phone.dialog('qwenKey');
+  await dialog.tree.props.onSubmit(null, 'field-1');
+  nodes(dialog.tree.props.footer).find(node => node.type === 'TextField').props.onChangeText(' ws-1 ');
+  await dialog.settle();
+  await dialog.tree.props.onSubmit(null, 'field-1');
+  assert.deepEqual(phone.requests, [{fieldId: 'field-1', action: 'saveQwenKey', workspace: undefined}, {fieldId: 'field-1', action: 'saveQwenKey', workspace: 'ws-1'}]);
+  assert.equal(dialog.tree.props.errorText(Object.assign(new Error(), {code: 'INVALID_ARGUMENT'})), 'qwenKeyInvalid');
+  const other = await phone.dialog('mossKey');
+  assert.equal(other.tree.props.footer, null);
+});
+
+test('a model server is saved, shown and deleted, and only a saved one takes a key', async t => {
+  const phone = await openKeys(t, 'local');
+  assert.equal(phone.rows()[0], 'localServer');
+  assert.equal(phone.rows().includes('localServerKey'), false);
+  const dialog = await phone.dialog('localServer');
+  assert.equal(dialog.find('deleteKey'), undefined);
+  dialog.find('localServerAddress').props.onChangeText(' https://studio.lan/v1 ');
+  dialog.find('localServerModel').props.onChangeText('m');
+  await dialog.settle();
+  phone.refusal = 'INVALID_ARGUMENT';
+  dialog.tree.props.onConfirm();
+  await dialog.settle(); await dialog.settle();
+  assert.equal(dialog.find('localServerModel').props.error, 'localServerInvalid');
+  phone.refusal = null;
+  phone.live = {...phone.live, local: {configured: true, endpoint: 'https://studio.lan/v1', model: 'm', key: {configured: true, masked: '•••• 1234', error: null}}};
+  dialog.tree.props.onConfirm();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(phone.requests.at(-1), {action: 'saveLocalEndpoint', endpoint: 'https://studio.lan/v1', model: 'm'});
+  assert.equal(runtime.dialog, null);
+  await phone.settle();
+  assert.deepEqual(phone.rows().slice(0, 2), ['localServer', 'localServerKey']);
+  assert.equal(phone.row('localServer').note, 'https://studio.lan/v1');
+  phone.row('localServerKey').onPress();
+  assert.deepEqual(runtime.dialog.props.source, {provider: 'local', masked: '•••• 1234'});
+  runtime.dialog.props.onDelete();
+  assert.deepEqual(phone.requests.at(-1), {action: 'removeLocalKey'});
+  const edit = await phone.dialog('localServer');
+  edit.find('deleteKey').props.onPress();
+  runtime.dialog.props.onConfirm();
+  assert.deepEqual(phone.requests.at(-1), {action: 'removeLocalEndpoint'});
 });

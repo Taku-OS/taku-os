@@ -389,7 +389,7 @@ export function confirm(overlay: Overlay, t: SettingsText, options: {title: stri
 /** How a saved key shows while hidden: dots only, never any of its characters. */
 export const HIDDEN_KEY = '••••••••';
 
-type SavedKeySource = {provider: 'fal' | 'gemini' | 'moss'; masked: string | null}
+type SavedKeySource = {provider: 'fal' | 'gemini' | 'moss' | 'qwen' | 'local'; masked: string | null}
   | {provider: 'openrouter'; id: string; ref: string; masked: string};
 
 /** Hiding the key unmounts the protected native view and clears its buffer. */

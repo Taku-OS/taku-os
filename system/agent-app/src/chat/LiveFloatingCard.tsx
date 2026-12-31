@@ -52,7 +52,7 @@ export function LiveFloatingCard({
   );
 
   const videoSource = voice.video?.source ?? 'none';
-  const videoSupported = liveVideoSupported(voice.provider, voice.lifecycle, voice.muted, videoSource, voice.capabilities);
+  const videoSupported = liveVideoSupported(voice);
   const videoActive = videoSource === 'screen' && (!!voice.video?.active || voice.video?.phase === 'switching');
   const muted = voice.muted;
   const speaking = voice.playback.state === 'speaking';
@@ -73,7 +73,7 @@ export function LiveFloatingCard({
         <View style={styles.actions}>
           <LiveCallButton
             testID="live-floating-video"
-            label={ct(liveVideoLabel(videoSource, videoSupported))}
+            label={liveVideoLabel(voice, language)}
             size={BUTTON}
             selected={videoActive}
             disabled={!videoSupported}

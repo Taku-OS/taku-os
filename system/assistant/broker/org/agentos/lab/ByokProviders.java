@@ -11,6 +11,7 @@ final class ByokProviders {
     static final String GEMINI_FILE = "gemini-live.json";
     static final String MOSS_FILE = "moss.json";
     static final String QWEN_FILE = "qwen.json";
+    static final String LOCAL_FILE = "local-live.json";
     private final File directory, magpie;
     private final String management;
     private final boolean notifyAudio;
@@ -162,6 +163,43 @@ final class ByokProviders {
         if (notifyAudio) AudioConfigBridge.credentialsChanged();
     }
 
+    /**
+     * Key of the user's own model server, for one that asks for it. It is saved with the address it is for
+     * ([endpoint], null while there is none) and is never sent to another.
+     */
+    synchronized void localControl(JSONObject request, String endpoint) throws Exception {
+        switch (request.getString("action")) {
+            case "saveLocalKey": {
+                if (endpoint == null) throw new AudioConfigFailure("INVALID_ARGUMENT", "Save the address of your model server first");
+                String key;
+                try { key = validate(request.getString("key")); }
+                catch (IOException invalid) { throw new AudioConfigFailure("INVALID_ARGUMENT", "Enter one complete API key"); }
+                // The server's own operator chose it, so unlike a provider's key it can be any text; a header cannot.
+                if (key.chars().anyMatch(c -> c > 0x7e)) throw new AudioConfigFailure("INVALID_ARGUMENT", "The API key has characters that cannot be sent");
+                store(LOCAL_FILE, new JSONObject().put("key", key).put("endpoint", endpoint));
+                break;
+            }
+            case "removeLocalKey":
+                if (!Files.deleteIfExists(new File(directory, LOCAL_FILE).toPath())) return;
+                break;
+            default: throw new AudioConfigFailure("UNSUPPORTED_OPERATION", "Unknown model server settings operation");
+        }
+        if (notifyAudio) AudioConfigBridge.credentialsChanged();
+    }
+
+    /** Deletes the model server's key once [endpoint] is not the address it was saved for. */
+    synchronized void localMoved(String endpoint) throws Exception {
+        JSONObject saved = readable(LOCAL_FILE);
+        if (saved != null && !saved.optString("endpoint").equals(endpoint)) Files.deleteIfExists(new File(directory, LOCAL_FILE).toPath());
+    }
+
+    /** What was saved for [endpoint]: null when that is nothing, and no key at all when nobody can tell whose it is. */
+    private static JSONObject forEndpoint(JSONObject saved, String endpoint) {
+        if (saved == null || endpoint == null) return null;
+        if (!(saved.opt("endpoint") instanceof String owner)) return new JSONObject();
+        return owner.equals(endpoint) ? saved : null;
+    }
+
     /** One host label. A key pasted here would travel in the clear as part of a host name. */
     private static boolean isWorkspace(String value) {
         return value.matches("[a-z0-9][a-z0-9-]{1,61}[a-z0-9]") && !value.startsWith("sk-");
@@ -217,6 +255,8 @@ final class ByokProviders {
         return keySettings(saved).put("workspace", workspace(saved));
     }
 
+    JSONObject localKeySettings(String endpoint) throws JSONException { return keySettings(forEndpoint(readable(LOCAL_FILE), endpoint)); }
+
     /** Only for the verified Settings view. Never include the result in a settings snapshot. */
     synchronized String displayKey(JSONObject request) throws Exception {
         String provider = request.getString("provider");
@@ -225,6 +265,7 @@ final class ByokProviders {
             case "gemini" -> savedGeminiKey();
             case "moss" -> savedKey(MOSS_FILE);
             case "qwen" -> savedKey(QWEN_FILE);
+            case "local" -> savedKey(LOCAL_FILE);
             case "openrouter" -> validate(findKey(request.getString("id"), request.getString("ref")));
             default -> null;
         };
@@ -341,6 +382,15 @@ final class ByokProviders {
         catch (Exception unreadable) { key = null; }
         if (key == null) throw new AudioConfigFailure("PROVIDER_NOT_CONFIGURED", "Add or save your Qwen API key again in Taku Audio");
         return new JSONObject().put("key", key).put("workspace", workspace(saved));
+    }
+
+    /** Used by the signed Audio Engine for the user's own model server; `key` is null when that address needs none. */
+    JSONObject localCredential(JSONObject request) throws Exception {
+        requireVoiceEnabled();
+        String key;
+        try { key = key(forEndpoint(saved(LOCAL_FILE), request.getString("endpoint"))); }
+        catch (Exception unreadable) { throw new AudioConfigFailure("PROVIDER_NOT_CONFIGURED", "Save the key of your model server again in Taku Audio"); }
+        return new JSONObject().put("key", key == null ? JSONObject.NULL : key);
     }
 
     private static void requireVoiceEnabled() throws Exception {

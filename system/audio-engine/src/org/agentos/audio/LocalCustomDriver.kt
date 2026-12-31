@@ -19,7 +19,8 @@ internal interface LiveEars : Closeable {
 
 /**
  * A model on the user's own computer that takes one text request at a time. The phone listens, writes down
- * and speaks; only text goes to that computer, and no login or key of any provider. It is turn by turn,
+ * and speaks; only text goes to that computer, with the key it asks for if the user saved one, and no login of
+ * any provider. It is turn by turn,
  * not duplex: speaking over an answer cancels its request.
  *
  * The server keeps nothing, so a request that a lost connection swallowed is made again, within the one

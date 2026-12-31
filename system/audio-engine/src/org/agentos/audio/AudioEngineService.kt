@@ -61,10 +61,16 @@ class AudioEngineService : Service(), LiveVideoHost {
     private fun localDriver(request: AudioRequest): AudioDriver {
         val saved=config?.optJSONObject("live")?.optJSONObject("local")
         val model=saved?.optString("model").orEmpty()
-        val server=LocalEndpoint(saved?.optString("endpoint").orEmpty(),model)
+        val address=saved?.optString("endpoint").orEmpty()
+        val server=LocalEndpoint(address,model,{ localKey(address) })
         if(server.isRealtime)return QwenOmniDriver(this,request,livePhone(),server.realtimeClient,MirroredScreen::jpeg,server.realtimeRequest())
         return LocalCustomDriver(this,request,livePhone(),model,server::model,{ words,failed -> ZipformerEars(ModelResources.root(this),request.language,words,failed) })
     }
+    /** The key saved for the user's own server at [address], if it needs one. */
+    private fun localKey(address: String): String? = try {
+        EngineConfig.control(JSONObject().put("op","localCredential").put("endpoint",address)).run { if(isNull("key")) null else getString("key") }
+    } catch(failure: AudioFailure) { throw failure }
+    catch(_: Exception) { throw AudioFailure("CONFIG_UNAVAILABLE","Voice configuration is temporarily unavailable") }
     /** The voice and speed the user reads with in [language]. */
     private fun readingVoice(language: String): Pair<LocalVoice,Float> {
         val chosen=config?.optJSONObject("reading")?.optJSONObject(language)

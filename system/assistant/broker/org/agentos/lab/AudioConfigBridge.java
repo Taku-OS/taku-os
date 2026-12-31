@@ -178,12 +178,18 @@ final class AudioConfigBridge {
   String code=failureCode(operation,error);
   return new JSONObject().put("ok",false).put("code",code).put("message",failureMessage(operation,code))+"\n";
  }
+ /** The saved address of the user's model server, or null. */
+ private static String localEndpoint(JSONObject audio)throws JSONException {
+  JSONObject local=LocalLiveEndpoint.settings(audio);
+  return local.getBoolean("configured")?local.getString("endpoint"):null;
+ }
  private static JSONObject liveSettings(JSONObject audio,JSONObject fal)throws Exception {
   // A choice this build does not know is reported as it is saved, and never replaced: every model sends the
   // user's voice somewhere else. Only Live Talk is unavailable then, not the rest of the voice features.
   Object saved=liveProfileId(audio,NativeBridge.byok);
   String profileId=saved instanceof String?(String)saved:"";
   JSONObject gemini=NativeBridge.byok.geminiSettings(),moss=NativeBridge.byok.mossSettings(),qwen=NativeBridge.byok.qwenSettings(),local=LocalLiveEndpoint.settings(audio);
+  local.put("key",NativeBridge.byok.localKeySettings(localEndpoint(audio)));
   boolean signedIn=SkydiveHandshake.SYSTEM.signedIn();
   boolean configured=switch(profileId){
    case GEMINI_LIVE_PROFILE->gemini.getBoolean("configured");
@@ -299,8 +305,12 @@ final class AudioConfigBridge {
     case "saveLiveKey","removeLiveKey":NativeBridge.byok.liveControl(request);break;
     case "saveMossKey","removeMossKey":NativeBridge.byok.mossControl(request);break;
     case "saveQwenKey","removeQwenKey":NativeBridge.byok.qwenControl(request);break;
-    case "saveLocalEndpoint":writeLocalEndpoint(LocalLiveEndpoint.checked(request.getString("endpoint"),request.getString("model")));break;
-    case "removeLocalEndpoint":writeLocalEndpoint(null);break;
+    case "saveLocalEndpoint":{
+     JSONObject endpoint=LocalLiveEndpoint.checked(request.getString("endpoint"),request.getString("model"));
+     writeLocalEndpoint(endpoint);NativeBridge.byok.localMoved(endpoint.getString("endpoint"));break;
+    }
+    case "removeLocalEndpoint":writeLocalEndpoint(null);NativeBridge.byok.localMoved(null);break;
+    case "saveLocalKey","removeLocalKey":NativeBridge.byok.localControl(request,localEndpoint(audioSettings()));break;
     case "selectLiveProvider":selectLiveProvider(request.getString("profileId"));break;
     case "configureLiveTalk":configureLiveTalk(request.getBoolean("allowLockedReads"));break;
     case "configureWake":configureWake(request);break;
@@ -322,8 +332,8 @@ final class AudioConfigBridge {
   if(!"settings".equals(request.opt("op"))||!(request.opt("action") instanceof String))throw new AudioConfigFailure("INVALID_ARGUMENT","Invalid voice settings parameters");
   String action=request.getString("action");
   Set<String> fields=switch(action){
-   case "read","removeFalKey","removeLiveKey","removeMossKey","removeQwenKey","removeLocalEndpoint"->Set.of("op","action");
-   case "saveFalKey","saveLiveKey","saveMossKey"->Set.of("op","action","key");
+   case "read","removeFalKey","removeLiveKey","removeMossKey","removeQwenKey","removeLocalEndpoint","removeLocalKey"->Set.of("op","action");
+   case "saveFalKey","saveLiveKey","saveMossKey","saveLocalKey"->Set.of("op","action","key");
    // The Model Studio workspace is part of the address, not a secret, and optional.
    case "saveQwenKey"->request.has("workspace")?Set.of("op","action","key","workspace"):Set.of("op","action","key");
    case "saveLocalEndpoint"->Set.of("op","action","endpoint","model");
@@ -395,7 +405,7 @@ final class AudioConfigBridge {
    case "settings"->"CONFIG_UNAVAILABLE";
    case "configureReading","resetReading"->"SETTINGS_NOT_SAVED";
    case "configureDictation","resetDictation"->"SETTINGS_NOT_SAVED";
-   case "falCredential","liveCredential","mossCredential","qwenCredential"->"PROVIDER_NOT_CONFIGURED";
+   case "falCredential","liveCredential","mossCredential","qwenCredential","localCredential"->"PROVIDER_NOT_CONFIGURED";
    case "exchangeSkydiveOffer"->"NETWORK_ERROR";
    case "prepareTranslation","translate"->"TEXT_TRANSLATION_FAILED";
    default->"UNSUPPORTED_OPERATION";
@@ -406,7 +416,8 @@ final class AudioConfigBridge {
    case "POLICY_REVOKED"->"Voice AI is paused";
    case "PROVIDER_NOT_CONFIGURED"->operation.equals("liveCredential")?"Add or save your Gemini API key again in Taku Audio"
     :operation.equals("mossCredential")?"Add or save your MOSS API key again in Taku Audio"
-    :operation.equals("qwenCredential")?"Add or save your Qwen API key again in Taku Audio":"Add or save your fal Key again in Taku Audio";
+    :operation.equals("qwenCredential")?"Add or save your Qwen API key again in Taku Audio"
+    :operation.equals("localCredential")?"Save the key of your model server again in Taku Audio":"Add or save your fal Key again in Taku Audio";
    case "LOGIN_REQUIRED"->"Sign in to ChatGPT in Settings";
    case "REFRESH_FAILED"->"The ChatGPT sign-in could not be renewed";
    case "ACCOUNT_CHANGED"->"The ChatGPT sign-in changed during the call";
@@ -457,6 +468,7 @@ final class AudioConfigBridge {
       case "liveCredential"->NativeBridge.byok.liveCredential();
       case "mossCredential"->NativeBridge.byok.mossCredential();
       case "qwenCredential"->NativeBridge.byok.qwenCredential();
+      case "localCredential"->NativeBridge.byok.localCredential(message);
       case "prepareTranslation"->AudioTextTranslation.prepare();
       case "translate"->AudioTextTranslation.translate(message);
       case "configureReading","resetReading"->configureReading(message);

@@ -108,6 +108,31 @@ public final class LiveProviderDefaultsTest {
     check(!byok.qwenSettings().getBoolean("configured"), "removed Qwen key");
     check(AudioConfigBridge.defaultLiveProfile(byok).equals("moss-live"), "Qwen never changes the default");
 
+    // The key of the user's own server is only ever used with the address it was saved for.
+    String home = "https://192.168.1.20/v1", other = "https://192.168.1.21/v1";
+    JSONObject saveLocal = new JSONObject().put("action", "saveLocalKey");
+    for (String[] wrong : new String[][] {{"server-key", null}, {"", home}, {"two words", home}, {"schl\u00fcssel", home}, {"\u5bc6\u94a5", home}}) {
+      try { byok.localControl(saveLocal.put("key", wrong[0]), wrong[1]); throw new AssertionError("accepted a key that cannot be used"); }
+      catch (AudioConfigFailure refused) { check(refused.code.equals("INVALID_ARGUMENT"), "local key: " + refused.code); }
+    }
+    write(dir, "local-live.json", new JSONObject().put("key", "local-fixture-key-9876").put("endpoint", home).toString());
+    JSONObject localKey = byok.localKeySettings(home);
+    check(localKey.getBoolean("configured") && localKey.getString("masked").equals("•••• 9876") && !localKey.toString().contains("local-fixture"), "masked server key: " + localKey);
+    check("local-fixture-key-9876".equals(byok.displayKey(new JSONObject().put("provider", "local").put("masked", "•••• 9876"))), "native display of the server key");
+    check(byok.localCredential(new JSONObject().put("endpoint", home)).getString("key").equals("local-fixture-key-9876"), "the key for its own address");
+    check(byok.localCredential(new JSONObject().put("endpoint", other)).isNull("key") && !byok.localKeySettings(other).getBoolean("configured")
+      && !byok.localKeySettings(null).getBoolean("configured"), "no key for another address");
+    byok.localMoved(home);
+    check(byok.localKeySettings(home).getBoolean("configured"), "the same address keeps it");
+    byok.localMoved(other);
+    check(!new File(dir, "local-live.json").exists(), "a moved server leaves no key behind");
+    write(dir, "local-live.json", "{\"key\":\"nobody-knows-whose\"}");
+    check(byok.localKeySettings(home).getString("error").equals("KEY_UNREADABLE"), "a key without an address is not used");
+    try { byok.localCredential(new JSONObject().put("endpoint", home)); throw new AssertionError("used a key without an address"); }
+    catch (AudioConfigFailure refused) { check(refused.code.equals("PROVIDER_NOT_CONFIGURED"), "unreadable server key"); }
+    byok.localControl(new JSONObject().put("action", "removeLocalKey"), home);
+    check(!byok.localKeySettings(home).getBoolean("configured") && byok.localKeySettings(home).isNull("error"), "removed server key");
+
     write(dir, "moss.json", "{\"key\":42}");
     JSONObject unreadable = byok.mossSettings();
     check(!unreadable.getBoolean("configured") && unreadable.getString("error").equals("KEY_UNREADABLE"), "unreadable MOSS key degrades");
@@ -118,6 +143,6 @@ public final class LiveProviderDefaultsTest {
     write(dir, "fal.json", "not json");
     check(AudioConfigBridge.defaultLiveProfile(byok).equals("fal-grok"), "an unreadable fal key still counts as a fal key");
     clear(dir); dir.delete();
-    System.out.println("PASS LiveProviderDefaultsTest: default provider for every key combination, explicit choice wins, MOSS key masking and unreadable keys, owner profile only, Qwen key and workspace read together");
+    System.out.println("PASS LiveProviderDefaultsTest: default provider for every key combination, explicit choice wins, MOSS key masking and unreadable keys, owner profile only, Qwen key and workspace read together, a server key bound to its address");
   }
 }

@@ -44,6 +44,20 @@ public final class LiveModelSettingsTest {
     settings(server(" https://192.168.1.20:18082/v1 ", "qwen3-vl-2b"));
     JSONObject local = live().getJSONObject("local");
     check(live().getBoolean("configured") && local.getString("endpoint").equals("https://192.168.1.20:18082/v1") && local.getString("model").equals("qwen3-vl-2b"), "saved: " + local);
+    // An optional key belongs to the address it was saved for, and goes when the address does.
+    JSONObject saveKey = new JSONObject().put("action", "saveLocalKey").put("key", "server-key");
+    check(!local.getJSONObject("key").getBoolean("configured"), "a server needs no key");
+    settings(saveKey);
+    check("https://192.168.1.20:18082/v1".equals(NativeBridge.byok.localKeyFor) && live().getJSONObject("local").getJSONObject("key").getBoolean("configured"), "key of this server");
+    settings(server("https://192.168.1.20:18082/v1", "another-model"));
+    check(live().getJSONObject("local").getJSONObject("key").getBoolean("configured"), "another model on the same server keeps the key");
+    settings(server("https://192.168.1.21:18082/v1", "another-model"));
+    check(NativeBridge.byok.localKeyFor == null && !live().getJSONObject("local").getJSONObject("key").getBoolean("configured"), "another server gets no key");
+    settings(saveKey);
+    settings(new JSONObject().put("action", "removeLocalKey"));
+    check(live().getJSONObject("local").getBoolean("configured") && NativeBridge.byok.localKeyFor == null, "the key goes alone");
+    check(refused(new JSONObject(saveKey.toString()).put("endpoint", "https://192.168.1.99")).equals("INVALID_ARGUMENT"), "a key names no address");
+    settings(server("https://192.168.1.20:18082/v1", "qwen3-vl-2b"));
     long revision = saved().getLong("revision");
     settings(server("https://192.168.1.20:18082/v1", "qwen3-vl-2b"));
     check(saved().getLong("revision") == revision, "the same server again is no change");
@@ -63,7 +77,9 @@ public final class LiveModelSettingsTest {
     check(refused(server("https://192.168.1.20/v1", "m").put("key", "secret")).equals("INVALID_ARGUMENT"), "no key travels with an address");
     Files.writeString(new File(SystemAi.ROOT, "audio-settings.json").toPath(), saved().put("liveLocal", new JSONObject().put("endpoint", "http://192.168.1.20/v1").put("model", "m")).toString());
     check(!live().getBoolean("configured"), "an address that may not be used, from a damaged file or an earlier version, reads as not configured");
+    settings(server("https://192.168.1.20/v1", "m")); settings(saveKey);
     settings(new JSONObject().put("action", "removeLocalEndpoint"));
+    check(NativeBridge.byok.localKeyFor == null, "removing the server removes its key");
     check(!saved().has("liveLocal") && live().getString("profileId").equals("local"), "removing the server keeps the choice, unconfigured");
 
     settings(select("qwen-omni"));

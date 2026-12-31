@@ -50,6 +50,13 @@ fun main() {
       check(code { LocalEndpoint(server.address, "m").model().check() } == "PROVIDER_REJECTED" && target.heads.isEmpty()) { "a redirect is refused, not followed" }
     }
   }
+  ChatServer { if("GET /v1/models " in it) models else http(200, "data: [DONE]\n\n") }.use { server ->
+    var reads = 0
+    val model = LocalEndpoint(server.address, "m", { reads++; "server-key" }).model()
+    model.check(); model.ask(QUESTION).use { it.read { } }
+    check(server.heads.size == 2 && server.heads.all { Regex("(?im)^authorization: Bearer server-key$").containsMatchIn(it) } && reads == 1) { "the saved key, read once for the connection" }
+    check(code { LocalEndpoint(server.address, "m", { throw AudioFailure("PROVIDER_NOT_CONFIGURED", "unreadable") }).model().check() } == "PROVIDER_NOT_CONFIGURED")
+  }
   for((status, expected) in listOf(401 to "PROVIDER_AUTH_FAILED", 429 to "PROVIDER_RATE_LIMITED", 404 to "PROVIDER_REJECTED", 503 to "IO"))
     ChatServer { http(status, "no") }.use { check(code { read(it) } == expected) { "$status" } }
   ChatServer { http(500, """{"error":{"message":"tools param requires --jinja flag"}}""") }.use { server ->
@@ -74,7 +81,8 @@ fun main() {
     val request = endpoint.realtimeRequest().request()
     check(endpoint.isRealtime && request.url.isHttps && request.url.queryParameter("model") == "my model" && request.headers.size == 0) { "TLS, the model and nothing else" }
   }
+  check(LocalEndpoint("wss://box.lan/v1/realtime", "m", { "server-key" }).realtimeRequest().request().header("Authorization") == "Bearer server-key")
   check(!LocalEndpoint("https://10.0.0.1/v1", "m").isRealtime && !LocalEndpoint("http://localhost/v1", "m").isRealtime)
-  println("PASS LocalEndpointTest: own-network addresses only and no cloud metadata, over TLS unless on the phone itself, checked again when resolved, no redirect, no credential, bounded answers, error classes")
+  println("PASS LocalEndpointTest: own-network addresses only and no cloud metadata, over TLS unless on the phone itself, checked again when resolved, no redirect, a key only when one is saved, bounded answers, error classes")
   kotlin.system.exitProcess(0)
 }

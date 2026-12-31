@@ -23,10 +23,14 @@ import java.util.concurrent.TimeUnit
 /**
  * The address of a model server in the user's own network. The broker checked its form when it was saved;
  * here every address a name resolves to is checked again, on each connection, because a name can start to
- * lead elsewhere. There is no proxy, no redirect and no credential. The way there is TLS; plain HTTP is
- * only for a server on the phone itself, as res/xml/network_security_config.xml also has it.
+ * lead elsewhere. There is no proxy and no redirect, so a key goes nowhere else either. The way there is TLS;
+ * plain HTTP is only for a server on the phone itself, as res/xml/network_security_config.xml also has it.
+ *
+ * [credential] reads the key the user saved for this address, null for a server that needs none. It is asked
+ * once for each connection, never on the main thread.
  */
-internal class LocalEndpoint(address: String, private val modelName: String, lookup: (String) -> List<InetAddress> = Dns.SYSTEM::lookup) {
+internal class LocalEndpoint(address: String, private val modelName: String, private val credential: () -> String? = { null },
+    lookup: (String) -> List<InetAddress> = Dns.SYSTEM::lookup) {
     private val realtime = address.trim().startsWith("wss://", ignoreCase = true)
     private val base: HttpUrl = address.trim().let { if(realtime) "https" + it.drop(3) else it }.toHttpUrlOrNull()
         ?.takeIf { it.username.isEmpty() && it.password.isEmpty() && it.query == null && modelName.isNotBlank() && (it.isHttps || it.host in ON_THIS_PHONE) && !farLiteral(it.host) }
@@ -45,11 +49,12 @@ internal class LocalEndpoint(address: String, private val modelName: String, loo
     val realtimeClient get() = client
 
     fun realtimeRequest(): OmniEndpoint = object : OmniEndpoint {
-        override fun request() = Request.Builder().url(base.newBuilder().setQueryParameter("model", modelName).build()).build()
+        override fun request() = Request.Builder().url(base.newBuilder().setQueryParameter("model", modelName).build()).authorized(credential()).build()
         override fun cancel() = Unit
     }
 
     fun model(): LocalModel = object : LocalModel {
+        private val key by lazy(credential)
         private val calls = java.util.Collections.synchronizedSet(HashSet<Call>())
 
         private fun call(path: String, body: JSONObject?): Call {
@@ -57,7 +62,7 @@ internal class LocalEndpoint(address: String, private val modelName: String, loo
                 if(base.encodedPath == "/") encodedPath("/v1")
                 addPathSegments(path)
             }.build()
-            return client.newCall(Request.Builder().url(chat).apply { body?.let { post(it.toString().toRequestBody("application/json".toMediaType())) } }.build())
+            return client.newCall(Request.Builder().url(chat).apply { body?.let { post(it.toString().toRequestBody("application/json".toMediaType())) } }.authorized(key).build())
                 .also { calls += it }
         }
 
@@ -99,9 +104,11 @@ internal class LocalEndpoint(address: String, private val modelName: String, loo
         }
     }
 
+    private fun Request.Builder.authorized(key: String?) = apply { if(key != null) header("Authorization", "Bearer $key") }
+
     private fun Response.checked(): Response = when(code) {
         in 200..299 -> this
-        401, 403 -> throw AudioFailure("PROVIDER_AUTH_FAILED", "The model server wants a login; none is sent")
+        401, 403 -> throw AudioFailure("PROVIDER_AUTH_FAILED", "The model server refused the key, or wants one")
         429 -> throw AudioFailure("PROVIDER_RATE_LIMITED", "The model server is busy")
         // It is loading the model, or something in between cannot reach it.
         in 500..599 -> throw IOException("HTTP $code")

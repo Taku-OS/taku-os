@@ -114,7 +114,7 @@ export function LiveCallScreen({
 
   const liveLevel = !voice.muted || voice.playback.state === 'speaking' ? (voice.levels.at(-1) ?? 0) : 0;
   const videoSource = voice.video?.source ?? 'none';
-  const videoSupported = liveVideoSupported(voice.provider, voice.lifecycle, voice.muted, videoSource, voice.capabilities);
+  const videoSupported = liveVideoSupported(voice);
   const videoActive = videoSource === 'screen' && (!!voice.video?.active || voice.video?.phase === 'switching');
   const muted = voice.muted;
 
@@ -198,7 +198,7 @@ export function LiveCallScreen({
         <View style={styles.leftGroup}>
           <LiveCallButton
             testID="live-talk-video"
-            label={ct(liveVideoLabel(videoSource, videoSupported))}
+            label={liveVideoLabel(voice, language)}
             size={BUTTON}
             selected={videoActive}
             disabled={!videoSupported}

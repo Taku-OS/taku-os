@@ -211,6 +211,8 @@ class LiveProfile(
     /** The phone writes down the user's words itself, so the recognition model must be installed. */
     val hearsOnPhone: Boolean = false,
     val processing: String = "CLOUD_AUDIO",
+    /** Says when it received the answer to a tool call ([LiveAudioEvent.ToolDelivered]). */
+    val confirmsResults: Boolean = false,
 )
 
 /** Implemented cloud profiles and the voices exposed by this build. */
@@ -228,7 +230,7 @@ object AudioProfiles {
         // Skydive never says what it heard.
         LiveProfile(LIVE_SKYDIVE, "skydive", "chatgpt-realtime", "chatgpt", screen + LiveCapability.DELEGATE + LiveCapability.INTERRUPT, speaksOnPhone = true),
         LiveProfile(LIVE_QWEN, "qwen3.8-omni-flash-realtime", "dashscope-realtime", "qwen", conversation + screen, speaksOnPhone = true),
-        LiveProfile(LIVE_MOSS, "moss-live-1.0", "mosi-realtime", "moss", conversation + LiveCapability.SCREEN_SHARE + LiveCapability.SNAPSHOT),
+        LiveProfile(LIVE_MOSS, "moss-live-1.0", "mosi-realtime", "moss", conversation + LiveCapability.SCREEN_SHARE + LiveCapability.SNAPSHOT, confirmsResults = true),
         LiveProfile(LIVE_GEMINI, "gemini-3.8-live", "google-live", "gemini", conversation),
         LiveProfile(LIVE_GROK, "grok-voice", "fal-realtime", "fal", conversation),
         LiveProfile(LIVE_LOCAL, "", "own-network", "local", conversation, speaksOnPhone = true, hearsOnPhone = true, processing = "OWN_NETWORK"),

@@ -13,6 +13,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.agentos.audio.AudioClient
+import org.agentos.audio.AudioProfiles
+import org.agentos.audio.LiveCapability
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -59,11 +61,40 @@ internal data class LiveConnectionView(
     .put("timings", timings?.let { JSONObject(it.toString()) } ?: JSONObject.NULL)
 }
 
-/** Provider capability declaration (Spec B 2.1): replaces duplicate provider string sets. */
-internal data class LiveCapabilities(val screenShare: Boolean = false) {
-  fun json() = JSONObject().put("screenShare", screenShare)
+/**
+ * What this call can do right now: what its model can ([AudioProfiles]), less what the phone does not allow at
+ * the moment or does not carry out. GUI and Agent decide by these, never by the provider's name.
+ */
+internal data class LiveCapabilities(
+  val screenShare: Boolean = false,
+  val snapshot: Boolean = false,
+  val observeNodes: Boolean = false,
+  val act: Boolean = false,
+  val annotate: Boolean = false,
+  val delegate: Boolean = false,
+  val interrupt: Boolean = false,
+  val inputTranscript: Boolean = false,
+) {
+  fun json() = JSONObject().put("screenShare", screenShare).put("snapshot", snapshot).put("observeNodes", observeNodes)
+    .put("act", act).put("annotate", annotate).put("delegate", delegate).put("interrupt", interrupt)
+    .put("inputTranscript", inputTranscript)
+
   companion object {
-    fun forProvider(provider: String?) = LiveCapabilities(screenShare = provider == "moss-live")
+    fun of(provider: String?, locked: Boolean, duplex: String): LiveCapabilities {
+      val model = AudioProfiles.live(provider)?.capabilities ?: return LiveCapabilities()
+      val transcript = LiveCapability.INPUT_TRANSCRIPT in model
+      return LiveCapabilities(
+        screenShare = !locked && LiveCapability.SCREEN_SHARE in model,
+        snapshot = !locked && LiveCapability.SNAPSHOT in model,
+        // A task is only accepted for words the phone has seen (see [LiveTalk.tool]).
+        delegate = !locked && transcript && LiveCapability.DELEGATE in model,
+        interrupt = duplex == FULL_DUPLEX && LiveCapability.INTERRUPT in model,
+        inputTranscript = transcript,
+        // observeNodes, act and annotate stay off: calls are opened without [AudioRequest.screenActions],
+        // so no model is offered them.
+      )
+    }
+    const val FULL_DUPLEX = "full-duplex"
   }
 }
 
@@ -87,7 +118,6 @@ internal data class LiveTalkSnapshot(
   val lifecycle: String = "connecting",
   /** Wall-clock epoch ms when this call first connected (persists across reconnects; 0 before first connect). */
   val connectedAt: Long = 0L,
-  val capabilities: LiveCapabilities = LiveCapabilities.forProvider(provider),
   val muted: Boolean = false,
   val capturing: Boolean = false,
   val speech: Boolean = false,
@@ -113,17 +143,17 @@ internal data class LiveTalkSnapshot(
   /** The phone is locked: phone actions and private details wait until it is unlocked. */
   val lockScreenMode: Boolean = false,
   /** `full-duplex`, or `turn-taking` when the device has no working echo cancellation. */
-  val duplex: String = "full-duplex",
+  val duplex: String = LiveCapabilities.FULL_DUPLEX,
   /** Why the session is in turn-taking (`AEC_UNAVAILABLE`, `AEC_ENABLE_FAILED`, `AEC_STOPPED`), else null. */
   val degradedReason: String? = null,
 ) {
   val open get() = lifecycle != "closed"
-  val disclosure get() = when (provider.takeIf { lifecycle == "connecting" || lifecycle == "active" }) {
-    "fal-grok" -> "Live Talk sends microphone audio, conversation context, and task details for spoken replies to Grok Voice via fal."
-    "gemini-live" -> "Live Talk sends microphone audio, conversation context, and task details for spoken replies to Google Gemini Live."
-    "moss-live" -> "Live Talk sends microphone audio, conversation context, task details for spoken replies and, while you share it, your screen to MOSS-Live by MOSI."
-    else -> LiveTalk.DISCLOSURE
-  }
+  val capabilities get() = LiveCapabilities.of(provider, lockScreenMode, duplex)
+  /** What the user can do about [error], or about a screen share that failed; null when there is nothing to fix. */
+  val remediation get() = error?.let { LiveTalkSetup.remediation(it, provider) }
+    ?: video.reason?.takeIf { video.phase == "error" }?.let(LiveTalkSetup::videoRemediation)
+  val disclosure get() = provider.takeIf { lifecycle == "connecting" || lifecycle == "active" }?.let(LiveTalk.DISCLOSURES::get)
+    ?: LiveTalk.DISCLOSURE
 
   fun json() = JSONObject().put("sessionId", sessionId).put("threadId", threadId ?: JSONObject.NULL)
     .put("sequence", sequence).put("generation", generation).put("lifecycle", lifecycle)
@@ -138,6 +168,7 @@ internal data class LiveTalkSnapshot(
     .put("setup", setup ?: JSONObject.NULL).put("video", video.json()).put("connection", connection.json())
     .put("tasks", JSONArray(tasks.map(LiveTaskView::json))).put("lockScreenMode", lockScreenMode)
     .put("duplex", duplex).put("degradedReason", degradedReason ?: JSONObject.NULL)
+    .put("remediation", remediation?.json() ?: JSONObject.NULL)
 }
 
 internal class LiveTalk(
@@ -883,7 +914,7 @@ internal class LiveTalk(
           s.timing.engineOpen = result.optJSONObject("connectTiming")
           val provider = (result.opt("profileId") as? String)?.takeIf(String::isNotBlank)
             ?: return disconnect(s, "PROVIDER_PROTOCOL_ERROR")
-          update(s) { it.copy(provider = provider, capabilities = LiveCapabilities.forProvider(provider)) }
+          update(s) { it.copy(provider = provider) }
           syncInitialMute(s, engine)
         }
         s.muteId -> if (!ok) disconnect(s, code)
@@ -1571,13 +1602,16 @@ internal class LiveTalk(
     return file
   }
 
+  /** Whether the model can be shown the screen at all; [LiveTalkSnapshot.capabilities] says whether it may be now. */
+  private fun seesScreen(s: Session) = AudioProfiles.live(s.view.provider)?.capabilities.orEmpty().contains(LiveCapability.SCREEN_SHARE)
+
   /** Video sharing: `screen` or `none`. The engine reports the actual state as a Video event. */
   fun setVideo(source: String) {
     require(source in VIDEO_SOURCES)
     val s = session ?: return
     val engine = s.engineId ?: throw AssistantException("LIVE_CONNECTING", "Wait for Live Talk to connect")
     if (source != "none" && !s.connected) throw AssistantException("LIVE_CONNECTING", "Wait for Live Talk to connect before sharing video")
-    if (!s.view.capabilities.screenShare) throw AssistantException("VIDEO_UNSUPPORTED", "The selected Live Talk provider does not support video")
+    if (!seesScreen(s)) throw AssistantException("VIDEO_UNSUPPORTED", "The selected Live Talk provider does not support video")
     if (source != "none" && !assistScreenshotsEnabled()) {
       throw AssistantException("SCREENSHOTS_OFF", "System screenshots are disabled in Settings")
     }
@@ -1629,10 +1663,10 @@ internal class LiveTalk(
     toolReply(s, callId, "applied", "Video sharing is now off.")
   }
 
-  /** Keeps MOSS-Live silently informed about actual screen visibility without prompting speech. */
+  /** Keeps a model that sees the screen silently informed about actual screen visibility without prompting speech. */
   private fun noteVideo(s: Session, video: LiveVideoView) {
     val engine = s.engineId ?: return
-    if (!s.connected || !s.view.capabilities.screenShare) return
+    if (!s.connected || !seesScreen(s)) return
     if (video.phase == "switching" || video.reason == "RECONNECTING") return
     val key = "${video.source}:${video.active}:${video.masked}:${video.phase}:${video.reason.orEmpty()}"
     if (s.lastNotedVideo == key) return
@@ -1651,11 +1685,11 @@ internal class LiveTalk(
   /**
    * Background task progress (both state transitions and live execution steps) reaches the model
    * as silent context that never prompts it to speak, so a running task stays current without
-   * interrupting the conversation. Only MOSS-Live supports it.
+   * interrupting the conversation. Only the models that see the screen get it.
    */
   private fun noteProgress(s: Session, task: Task) {
     val engine = s.engineId ?: return
-    if (!s.connected || !s.view.capabilities.screenShare) return
+    if (!s.connected || !seesScreen(s)) return
     // The engine is reconnecting by itself: nothing reaches the model now. The next poll after it is
     // connected again sends what changed meanwhile.
     if (s.view.connection.phase in ENGINE_RECONNECT_PHASES) return
@@ -1920,7 +1954,7 @@ internal class LiveTalk(
   }
 
   /**
-   * Sends a `status` reply. With MOSS-Live, finished results it carries are held from announcements
+   * Sends a `status` reply. With a model that confirms replies, finished results it carries are held from announcements
    * until the provider confirms the reply (see [StatusOffer]); other providers send no confirmation, so
    * their results are still announced afterwards.
    */
@@ -1932,7 +1966,7 @@ internal class LiveTalk(
     // Only results the reply carries whole count as reported once confirmed; a shortened one is still announced.
     val delivered = summary.complete.filter { it.terminal && !it.result.isNullOrBlank() && it.unreported }.map { it to it.outcomeKey }
     val id = toolReply(s, callId, "status", summary.text) ?: return
-    if (delivered.isEmpty() || !s.view.capabilities.screenShare) return
+    if (delivered.isEmpty() || AudioProfiles.live(s.view.provider)?.confirmsResults != true) return
     holdOffer(s, id, StatusOffer(callId, delivered))
   }
 
@@ -2252,7 +2286,16 @@ internal class LiveTalk(
     /** Idle auto-hangup timeout (Spec B 2.1: 10 minutes without speech or active delegated tasks). */
     const val IDLE_HANGUP_MS = 10 * 60 * 1_000L
     private const val MAX_TRANSCRIPT_ENTRIES = 400
-    const val DISCLOSURE = "Live Talk sends microphone audio, conversation context, and task details for spoken replies to the provider selected in Taku Audio (MOSS-Live, Grok Voice via fal, or Google Gemini Live). With MOSS-Live it also sends your screen while you share it."
+    const val DISCLOSURE = "Live Talk sends microphone audio, conversation context, task details for spoken replies and, while you share it, your screen to the provider selected in Taku Audio."
+    /** What the user is told a call with each Live model sends, and to whom. */
+    val DISCLOSURES = mapOf(
+      AudioProfiles.LIVE_SKYDIVE to "Live Talk sends microphone audio, conversation context, task details for spoken replies and, while you share it, your screen to ChatGPT, using this phone's ChatGPT account. It relies on an unofficial ChatGPT realtime interface that can stop working at any time.",
+      AudioProfiles.LIVE_QWEN to "Live Talk sends microphone audio, conversation context, task details for spoken replies and, while you share it, your screen to Qwen Omni by Alibaba Cloud.",
+      AudioProfiles.LIVE_MOSS to "Live Talk sends microphone audio, conversation context, task details for spoken replies and, while you share it, your screen to MOSS-Live by MOSI.",
+      AudioProfiles.LIVE_GEMINI to "Live Talk sends microphone audio, conversation context, and task details for spoken replies to Google Gemini Live.",
+      AudioProfiles.LIVE_GROK to "Live Talk sends microphone audio, conversation context, and task details for spoken replies to Grok Voice via fal.",
+      AudioProfiles.LIVE_LOCAL to "Live Talk sends what you say, conversation context, and task details for spoken replies to the model server you saved: as text to a chat server, as microphone audio to a realtime server.",
+    )
     private const val RESPONSE_GRACE_MS = 8_000L
     /** A polite stop lets its receipt reach the model before Live Talk closes; never longer. */
     private const val STOP_GRACE_MS = 300L
