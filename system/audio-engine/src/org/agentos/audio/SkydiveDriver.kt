@@ -49,6 +49,8 @@ internal class SkydiveDriver(
      * the user spoke, [revision], the last correction the service knew of, and [view], what the model saw.
      */
     private class Batch(val updates: ArrayDeque<JSONObject>, val turn: Turn?, val revision: Long, val view: Long, val arrivedAt: Long) {
+        /** Wall time of the picture that the command being carried out was decided on. */
+        var decidedAt = arrivedAt
         val receipts = JSONArray()
         /** Commands whose outcome is not known yet. */
         val waiting = HashSet<String>()
@@ -238,6 +240,9 @@ internal class SkydiveDriver(
         earlier(MAX_EARLIER)?.let { sendText("Earlier in this conversation, for your information only. Do not answer this:\n" + MossWireProtocol.untrusted("context", it), from = null) }
     }
 
+    /** The words after "Hey Taku" ask for something like any others, also when the user says nothing more. */
+    override fun openingWords() { spokenBefore(); askedAt = SystemClock.elapsedRealtime() }
+
     override fun sendNotes() { takeNotes()?.let { sendText("Task progress, for your information only. Do not answer this:\n$it", from = null) } }
 
     override fun listening(active: Boolean) { transport?.audio?.setActive(active) }
@@ -323,7 +328,7 @@ internal class SkydiveDriver(
                 carryOut()
             }
             "input.accepted" -> unaccepted.remove(event.optString("client_event_id"))
-            "annotations.clear" -> if(request.screenActions && view() != 0L) callScreen("clear-${UUID.randomUUID()}", commands.clearMarks(), input, grant)
+            "annotations.clear" -> if(request.screenActions && view() != 0L) callScreen("clear-${UUID.randomUUID()}", commands.clearMarks(), input, grant, SystemClock.elapsedRealtime())
             "computer.label.updated" -> (SkydiveCommands.displayText(event) ?: event.optJSONObject("label")?.let(SkydiveCommands::displayText))?.let(::show)
         }
     }
@@ -340,12 +345,13 @@ internal class SkydiveDriver(
 
     /** Words for the screen reach the user even when nothing can be drawn on it. */
     private fun show(text: String) {
-        if(request.screenActions && view() != 0L) callScreen("label-${UUID.randomUUID()}", commands.label(text), input, grant) else say(text.take(SkydiveCommands.MAX_SPOKEN), input)
+        if(request.screenActions && view() != 0L) callScreen("label-${UUID.randomUUID()}", commands.label(text), input, grant, SystemClock.elapsedRealtime()) else say(text.take(SkydiveCommands.MAX_SPOKEN), input)
     }
 
     override fun tick(now: Long) {
         if(unaccepted.values.firstOrNull()?.let { now - it.sentAt >= ACCEPT_MS } == true) throw AudioFailure("NETWORK_FAILED", "Live provider did not take the input")
-        if(io.speaking) askedAt = now
+        // The model hears what was said before the connection only after the user has said it.
+        if(io.speaking || io.catchingUp) askedAt = now
         // An answer is over at some point. What the model does long after it, the user did not ask for.
         if(input != null && !io.speaking && batches.isEmpty() && now - maxOf(askedAt, lastAnswerAt) >= ANSWER_WITHIN_MS) releaseInput()
         publish(now)
@@ -415,6 +421,7 @@ internal class SkydiveDriver(
         if(checking) return "the service was still checking"
         val taken = update.optLong("input_video_capture_ntp_ms")
         val decidedAt = if(taken > 0) phoneTime(taken - NTP_EPOCH_MS) else batch.arrivedAt - USUAL_DELAY_MS
+        batch.decidedAt = decidedAt
         if(batch.revision != revision || decidedAt < correctedAt) return OVERTAKEN
         if(commands.independent(command)) return null
         if(batch.broken) return "an earlier command did not work"
@@ -451,7 +458,7 @@ internal class SkydiveDriver(
             is SkydiveCommand.Step -> {
                 unseen(batch)?.let { throw SkydiveRejected(it) }
                 acting = id; batch.acted = true
-                callScreen(id, command.step, batch.turn, grant)
+                callScreen(id, command.step, batch.turn, grant, SystemClock.elapsedRealtime() - (wallMs() - batch.decidedAt).coerceAtLeast(0))
             }
             is SkydiveCommand.Say -> { say(command.text, batch.turn); conclude(id) }
             is SkydiveCommand.Task -> {

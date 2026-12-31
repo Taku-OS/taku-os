@@ -2,6 +2,7 @@
 package org.agentos.audio
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
 import okhttp3.OkHttpClient
@@ -79,6 +80,8 @@ internal class QwenOmniDriver(
     private var pictured = false
     /** The permission the newest picture the model has was sent under. */
     private var seen = 0L
+    /** When that picture was taken. */
+    private var seenAt = 0L
     private var askedAt = 0L
     private var asked = false
     private var begun = false
@@ -109,7 +112,7 @@ internal class QwenOmniDriver(
     override fun connect() {
         accepted = false
         messages.clear(); exchanges.clear(); committed.clear(); unheard.clear(); calls.clear(); turns.reset()
-        speaking = null; question = null; answers = null; again = false; pictured = false; seen = 0; asked = false; begun = false; overtaken = false; failures = 0; settledAt = 0
+        speaking = null; question = null; answers = null; again = false; pictured = false; seen = 0; seenAt = 0; asked = false; begun = false; overtaken = false; failures = 0; settledAt = 0
         // A new connection knows nothing of the call so far.
         forgotten = true
         val owner = connection
@@ -168,12 +171,13 @@ internal class QwenOmniDriver(
 
     /** The service takes a picture only together with sound. */
     private fun attachPicture() {
+        val takenAt = SystemClock.elapsedRealtime()
         val picture = screen.picture() ?: return
         val image = jpeg(picture)
         val fields = JSONObject().put("image", Base64.encodeToString(image, 0, image.size, Base64.NO_WRAP))
         // The screen may have been locked while the picture was encoded.
         if(!screen.send(picture) { send("input_image_buffer.append", fields) }) return
-        pictured = true; seen = screen.grant
+        pictured = true; seen = screen.grant; seenAt = takenAt
     }
 
     override fun tick(now: Long) {
@@ -265,7 +269,7 @@ internal class QwenOmniDriver(
         val wanted = asked && !overtaken
         val completed = response?.optString("status") == "completed"
         // Still [asked] meanwhile, so nothing is sent in between.
-        if(wanted && completed) carryOut(answers, seen)
+        if(wanted && completed) carryOut(answers, seen, seenAt)
         asked = false; begun = false; overtaken = false
         if(!wanted || completed) return proceed()
         retry(response?.optJSONObject("status_details")?.optJSONObject("error")?.optString("message").orEmpty())
@@ -275,7 +279,7 @@ internal class QwenOmniDriver(
      * Does everything one answer asks for, for whom it was given and by the picture it was given on. What comes of
      * the calls goes back together after the last one: a new question would come with a new picture and another asker.
      */
-    private fun carryOut(asker: Turn?, picture: Long) {
+    private fun carryOut(asker: Turn?, picture: Long, takenAt: Long) {
         failures = 0
         if(words.isNotBlank()) say(words.trim(), asker)
         for(call in calls) {
@@ -283,7 +287,7 @@ internal class QwenOmniDriver(
             when {
                 args == null -> sendResult(call.id, "", MossWireProtocol.toolError("Invalid Live tool arguments."))
                 call.name == LiveTextModel.AGENT -> callAgent(call.id, args, asker)
-                call.name == LiveTextModel.SCREEN && offersScreen -> try { callScreen(call.id, LiveTextModel.step(args), asker, picture) }
+                call.name == LiveTextModel.SCREEN && offersScreen -> try { callScreen(call.id, LiveTextModel.step(args), asker, picture, takenAt) }
                     catch(error: IllegalArgumentException) { sendResult(call.id, "", MossWireProtocol.toolError(error.message ?: "Invalid step.")) }
                 else -> sendResult(call.id, "", MossWireProtocol.toolError("Unsupported Live tool."))
             }

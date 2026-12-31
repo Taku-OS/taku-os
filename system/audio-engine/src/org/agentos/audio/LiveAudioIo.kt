@@ -146,6 +146,9 @@ internal class LiveAudioIo(
     private var behindSince = 0L
     private var pauseBytes = 0
 
+    /** Words the user has already said are still on their way to the model. */
+    val catchingUp get() = held.isNotEmpty()
+
     private class HeldBlock(val bytes: ByteArray, val voice: Boolean)
 
     private class PcmChunk(val turn: LiveOutputTurn, val bytes: ByteArray, val ack: PlaybackChunkAck?, var offset: Int = 0)

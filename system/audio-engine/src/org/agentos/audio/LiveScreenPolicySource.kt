@@ -24,8 +24,8 @@ internal object LiveScreenPolicySource {
     }
 
     private fun readBlocked(context: Context): Set<String>? {
-        val bundle = context.contentResolver.call(Uri.parse("content://org.agentos.assistant.open-access"),
-            "workspaces/livePolicy", "{}", null) ?: return null
+        val bundle = context.contentResolver.call(Uri.parse("content://${LiveScreenPolicy.POLICY_AUTHORITY}"),
+            LiveScreenPolicy.POLICY_METHOD, "{}", null) ?: return null
         val envelope = JSONObject(bundle.getString("result") ?: return null)
         if (!envelope.optBoolean("ok")) return null
         val list = envelope.getJSONObject("result").getJSONArray("blockedPackages")

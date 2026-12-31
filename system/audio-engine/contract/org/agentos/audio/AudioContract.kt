@@ -65,8 +65,10 @@ sealed interface LiveAudioEvent {
      * out and answers with [LiveAudioCommand.ToolResult] (`state` `done` or `failed`, and `message`).
      * [itemId] is the user input this step answers directly. It is empty for a step the model takes on its
      * own, after seeing what an earlier one did or because of anything else than the user's words.
+     * [seenAt] is when the newest picture the model can have gone by was taken (`elapsedRealtime`
+     * milliseconds), 0 when that is not known. What moved on the screen since, the model has not seen.
      */
-    data class ScreenAction(val callId: String, val action: String, val args: String, val itemId: String = "") : LiveAudioEvent
+    data class ScreenAction(val callId: String, val action: String, val args: String, val itemId: String = "", val seenAt: Long = 0) : LiveAudioEvent
     data class Mic(val muted: Boolean) : LiveAudioEvent
     data class Speech(val active: Boolean) : LiveAudioEvent
     data class TaskResult(val offerId: String, val sent: Boolean) : LiveAudioEvent

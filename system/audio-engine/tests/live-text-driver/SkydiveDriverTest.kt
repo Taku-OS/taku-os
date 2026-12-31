@@ -73,7 +73,7 @@ private class Call(profile: AudioRequest = Harness.request("skydive"), val outco
 }
 
 fun main() {
-    runTests(::readyNeedsMediaChannelAndSession, ::firstWordsFollowTheConnection, ::aCallWithoutAnyPicture, ::commandsHappenOnce, ::screenStepsGoToTheCaller, ::speakingOverStopsEverything, ::tasksNeedTheUser, ::aTaskIsReportedOnlyOnceItIsTakenOn, ::whatTheUserAskedIsUsedUp, ::anAnswerAfterTheDeadlineIsRefused, ::theUsersChoiceDecidesTheSharing, ::hangingUpLetsGoOfTheScreen, ::noStepFollowsAWithdrawal, ::choicesAndStepsNeverWaitForEachOther, ::aFalteringConnectionWithdrawsTheScreen, ::nothingIsPermittedOnceTheConnectionFaltered, ::noStepFollowsAFalteringConnection, ::notesNeverRideOnTheUsersWords, ::nothingHappensOnAnUnseenScreen, ::correctionsVoidWhatWasPlannedBefore, ::aCloserLookIsOnlyInTheVideo, ::mutedCallsHearTheUserAfterwards, ::oldPicturesAreNeverSent, ::theScreenIsWithheldWhenLocked, ::noEncoderStillMeansAVoiceCall, ::failuresAreNotRepeatedBlindly, ::oneBudgetForReconnects, ::commandsAreReadStrictly)
+    runTests(::readyNeedsMediaChannelAndSession, ::firstWordsFollowTheConnection, ::theWordsAfterHeyTakuCanAskForATask, ::aCallWithoutAnyPicture, ::commandsHappenOnce, ::screenStepsGoToTheCaller, ::speakingOverStopsEverything, ::tasksNeedTheUser, ::aTaskIsReportedOnlyOnceItIsTakenOn, ::whatTheUserAskedIsUsedUp, ::anAnswerAfterTheDeadlineIsRefused, ::theUsersChoiceDecidesTheSharing, ::hangingUpLetsGoOfTheScreen, ::noStepFollowsAWithdrawal, ::choicesAndStepsNeverWaitForEachOther, ::aFalteringConnectionWithdrawsTheScreen, ::nothingIsPermittedOnceTheConnectionFaltered, ::noStepFollowsAFalteringConnection, ::notesNeverRideOnTheUsersWords, ::nothingHappensOnAnUnseenScreen, ::correctionsVoidWhatWasPlannedBefore, ::aCloserLookIsOnlyInTheVideo, ::mutedCallsHearTheUserAfterwards, ::oldPicturesAreNeverSent, ::theScreenIsWithheldWhenLocked, ::noEncoderStillMeansAVoiceCall, ::failuresAreNotRepeatedBlindly, ::oneBudgetForReconnects, ::commandsAreReadStrictly)
     println("PASS SkydiveDriverTest: ready gate, first words after connect, voice without a picture, one receipt per command, caller-run steps, interruption, ownership, tasks reported when taken on, corrections, a closer look, late microphone, lock, the newest choice to share, nothing done on a screen not seen again yet, late answers refused, no step after a withdrawal, nothing shown while the connection falters nor permitted before the worker hears of it, notes apart from the user's words, no codec, error classes, reconnect budget")
 }
 
@@ -114,6 +114,44 @@ private fun firstWordsFollowTheConnection() {
     check(call.peer.texts().isEmpty()) { "no greeting over the user's words" }
     call.end()
     LiveAudioIo.captureUpload = false
+}
+
+private fun theWordsAfterHeyTakuCanAskForATask() {
+    Harness.reset()
+    fun wake(speech: Boolean) = Call(Harness.request("skydive", wake = "w").also {
+        WakeCaptures.offer(WakeCapture("w", SystemClock.now).apply { repeat(40) { append(ByteArray(1280) { 7 }, 1280, speech, 40) } })
+    }).ready()
+    val call = wake(speech = true); val harness = call.harness
+    fun tools() = harness.all<LiveAudioEvent.Tool>()
+    // Said in one breath and drained at the speed of speech: the model hears the end of it long after the call opened.
+    harness.onWorker { harness.io.catchingUp = true }
+    repeat(3) { SystemClock.now += 6_000; harness.settle() }
+    harness.onWorker { harness.io.catchingUp = false }
+    call.peer.type("t1", "@taku task Order a pizza"); harness.until("the task") { tools().size == 1 }
+    tools().single().let { check(it.itemId.isNotEmpty() && it.evidence == LiveAudioEvent.Tool.SPEECH && it.text == "Order a pizza") { "$it" } }
+    check(harness.all<LiveAudioEvent.Input>().isEmpty() && harness.all<LiveAudioEvent.Speech>().isEmpty()) { "no words and no voice are made up for it" }
+    harness.driver.live(LiveAudioCommand.ToolResult(tools().single().callId, """{"state":"accepted"}"""))
+    harness.until("the receipt") { call.peer.receipts().size == 1 }
+    call.peer.type("t2", "@taku task Order another"); harness.until("a refusal") { call.peer.receipts().size == 2 }
+    check(tools().size == 1) { "the first words are used up by the first answer" }
+    harness.speak(); harness.quiet()
+    call.peer.type("t3", "@taku task Order a drink"); harness.until("the next task") { tools().size == 2 }
+    check(tools()[0].itemId != tools()[1].itemId) { "what the user says later is something new" }
+    call.end()
+
+    Harness.reset()
+    val late = wake(speech = true)
+    SystemClock.now += 10_001; late.harness.settle()
+    late.peer.type("t", "@taku task Order a pizza"); late.harness.until("a refusal") { late.peer.receipts().size == 1 }
+    check(late.harness.all<LiveAudioEvent.Tool>().isEmpty()) { "an answer that never came is over" }
+    late.end()
+
+    Harness.reset()
+    val silent = wake(speech = false)
+    silent.harness.until("the greeting") { silent.peer.texts().size == 1 }
+    silent.peer.type("t", "@taku task Order a pizza"); silent.harness.until("a refusal") { silent.peer.receipts().size == 1 }
+    check(silent.harness.all<LiveAudioEvent.Tool>().isEmpty()) { "only the keyword asks for nothing" }
+    silent.end()
 }
 
 private fun aCallWithoutAnyPicture() {
@@ -162,6 +200,7 @@ private fun screenStepsGoToTheCaller() {
     harness.until("the step") { harness.all<LiveAudioEvent.ScreenAction>().size == 1 }
     val step = harness.all<LiveAudioEvent.ScreenAction>().single()
     JSONObject(step.args).let { check(step.action == "tap" && it.getInt("x") == 4 && it.getInt("y") == 8 && it.getInt("width") == 16 && it.getInt("height") == 32) }
+    check(step.seenAt in SystemClock.now - 1_500..SystemClock.now) { "when the model last saw the screen: ${step.seenAt} at ${SystemClock.now}" }
     harness.settle(); check(call.peer.receipts().isEmpty()) { "no receipt before the phone has done it" }
     harness.driver.live(LiveAudioCommand.ToolResult("tap", """{"state":"done"}"""))
     harness.until("the receipt") { call.peer.receipts().size == 1 }

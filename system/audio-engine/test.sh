@@ -123,7 +123,7 @@ part_policies() {
   "$KOTLINC" system/audio-engine/src/org/agentos/audio/LiveConnectCuePolicy.kt system/audio-engine/tests/LiveConnectCuePolicyTest.kt \
     system/audio-engine/contract/org/agentos/audio/AudioContract.kt system/audio-engine/src/org/agentos/audio/LiveCaptureClock.kt system/audio-engine/tests/LiveCaptureClockTest.kt \
     system/audio-engine/src/org/agentos/audio/LiveSecureMask.kt system/audio-engine/tests/LiveSecureMaskTest.kt \
-    system/audio-engine/src/org/agentos/audio/LiveScreenPolicy.kt system/audio-engine/tests/LiveScreenPolicyTest.kt \
+    system/audio-engine/contract/org/agentos/audio/LiveScreenPolicy.kt system/audio-engine/tests/LiveScreenPolicyTest.kt \
     system/audio-engine/src/org/agentos/audio/LivePromotions.kt system/audio-engine/tests/LivePromotionsTest.kt \
     system/audio-engine/src/org/agentos/audio/LiveLink.kt system/audio-engine/tests/LiveLinkTest.kt \
     -include-runtime -jvm-target 17 -nowarn -d $TESTS/policies.jar

@@ -39,6 +39,8 @@ internal class LiveAudioIo(context: Context, failure: AtomicReference<String?>, 
   fun discardBuffered(): Int { discards++; return buffered.also { buffered = 0 } }
   @Volatile var uploads = 0
   var heldDrops = 0
+  /** The opening words still wait for a connection that takes them as slowly as they were spoken. */
+  @Volatile var catchingUp = false
   fun dropHeld() { heldDrops++ }
   fun resumeClock() {}; fun stopNow() {}; fun capture() { if(captureUpload && capturing && allowed()) { uploads++; listener.upload(byteArrayOf(1, 2), 2) } }; fun play() {}
   fun release(): Boolean { active = false; prepared = false; capturing = false; released++; return true }; fun clear() { outputs.clear() }

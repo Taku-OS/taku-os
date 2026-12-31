@@ -387,6 +387,12 @@ internal abstract class LiveConversationDriver(
         return turn
     }
 
+    /**
+     * The user spoke before this connection could listen, so the phone's voice detector never hears it. The words
+     * are the user's all the same; what they say from now on is something new.
+     */
+    protected fun spokenBefore() { newInput().ended = true }
+
     private fun interrupt() { silence(); answerInterrupted() }
 
     private fun silence() {
@@ -527,9 +533,10 @@ internal abstract class LiveConversationDriver(
 
     /**
      * The model takes [step] on the screen, going by a picture it was sent under [LiveScreenShare.grant] [seen];
-     * [from] as in [callAgent]. Whoever opened the call decides, and answers in time or not at all.
+     * [from] as in [callAgent] and [seenAt] as in [LiveAudioEvent.ScreenAction]. Whoever opened the call decides,
+     * and answers in time or not at all.
      */
-    protected fun callScreen(id: String, step: LiveScreenStep, from: Turn?, seen: Long) {
+    protected fun callScreen(id: String, step: LiveScreenStep, from: Turn?, seen: Long, seenAt: Long) {
         if(!acceptCall(id)) return
         val refusal = when {
             !request.screenActions -> "This phone cannot be operated or drawn on in this call."
@@ -538,7 +545,7 @@ internal abstract class LiveConversationDriver(
             else -> null
         }
         if(refusal != null) return sendResult(id, step.action, MossWireProtocol.toolError(refusal))
-        val event = LiveAudioEvent.ScreenAction(id, step.action, step.args.toString(), from?.id.orEmpty())
+        val event = LiveAudioEvent.ScreenAction(id, step.action, step.args.toString(), from?.id.orEmpty(), seenAt)
         calls[id] = Call(from, step.action, event, SystemClock.elapsedRealtime() + SCREEN_ACTION_MS).also { it.delivered = true }
         // The user can withdraw the screen from another thread since the questions above.
         if(stopped.get() || sink.liveIf(event) { screen.holds(seen) }) return
