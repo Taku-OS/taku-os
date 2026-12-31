@@ -3,12 +3,12 @@
     "name": "Taku Agent",
     "slug": "taku-agent",
     "scheme": "taku-agent",
-    "version": "0.5.107",
+    "version": "0.5.108",
     "orientation": "default",
     "userInterfaceStyle": "automatic",
     "android": {
       "package": "org.agentos.agent",
-      "versionCode": 120,
+      "versionCode": 121,
       "permissions": [
         "org.agentos.permission.AGENT_CLIENT"
       ],
