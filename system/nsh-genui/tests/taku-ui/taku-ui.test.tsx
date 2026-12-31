@@ -1,5 +1,6 @@
 import { pixelRatio } from "nsh";
 import { describe, expect, open, test } from "nsh/test";
+import { percent } from "./.taku-deps/taku-ui/amounts";
 import { dotSign, DOT_SIGN_NAMES, type DotSignName } from "./.taku-deps/taku-ui/dots";
 import glyphs from "./.taku-deps/taku-ui/icons.json";
 import lines from "./.taku-deps/taku-ui/lines.json";
@@ -1181,6 +1182,29 @@ describe("what a model hands over that a card cannot use", () => {
     await app.press("label:Bo", { position: { x: width * 0.93, y: height / 2 } });
     expect(app.viewStyle("id:photo-1")?.backgroundColor).toBe(color("card"));
     expect(app.texts()).toContain("all of it stands");
+  });
+
+  test("how far something is counts to 100, or to the most it is given", () => {
+    for (const [value, share] of [[0, 0], [0.5, 0.5], [1, 1], [29, 29], [40, 40], [57.5, 57.5], [100, 100], ["40", 40]] as const) expect(percent(value)).toBe(share);
+    expect(percent(1, 3).toFixed(2)).toBe("33.33");
+    for (const [value, max, share] of [[0, 3, 0], [3, 3, 100], [0.25, 1, 25], ["1", "4", 25], [5, 3, 100], [-1, 3, 0]] as const) expect(percent(value, max)).toBe(share);
+    expect(Math.abs(percent(1e307, 1e308) - 10)).toBeLessThan(1e-9);
+    expect(percent(1e308, 1e-5)).toBe(100);
+  });
+
+  test("how far something is stays from 0 to 100 where its numbers are none", () => {
+    for (const value of [undefined, null, "", "none", {}, NaN, Infinity, -Infinity]) for (const max of [undefined, 3]) expect(percent(value, max)).toBe(0);
+    for (const max of [undefined, null, "", "all", {}, 0, -3, NaN, Infinity]) expect(percent(40, max)).toBe(40);
+  });
+
+  // How much of each bar is drawn and what screen readers are told is in no step here: check-tsx.py reads both from the trace, at each line this logs.
+  test("a bar is shown whatever it is given, and goes along with its list", async () => {
+    const app = await given("bars");
+    for (let ticks = 0; ticks <= 4; ticks++) {
+      for (const name of ["Ticked", "One of 100", "Words", "Nothing", "No tasks"]) expect(app.accessibility(`label:${name}`)?.role).toBe("progressbar");
+      console.log(`bars at ${ticks}`);
+      await app.press("label:Tick one");
+    }
   });
 
   test("long texts at the ends of a line are cut there, and leave room for what is beside them", async () => {

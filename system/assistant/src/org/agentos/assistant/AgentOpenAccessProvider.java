@@ -26,6 +26,7 @@ import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
 import org.json.JSONObject;
 
 /** Ordinary device UIDs use the same native commands as the GUI. */
@@ -106,8 +107,15 @@ public final class AgentOpenAccessProvider extends ContentProvider {
         if ("shortcuts/sidekick/capture".equals(method)) {
             trusted = ShortcutCommands.canCall(ctx, caller, method);
         }
-        String denied = AgentOpenAccessPolicy.denial(method, trusted,
-                scope -> AppPermissionProvider.isAllowedLocal(ctx, caller, scope));
+        JSONObject management = null;
+        if (method.equals("manageAssistant")) {
+            // Who may call depends on the operation, so it is read first; what cannot be read is refused below.
+            try { management = AssistantManagement.parse(arg); } catch (Exception unreadable) { }
+        }
+        Predicate<String> granted = scope -> AppPermissionProvider.isAllowedLocal(ctx, caller, scope);
+        String denied = method.equals("manageAssistant")
+                ? AgentOpenAccessPolicy.managementDenial(management == null ? "" : management.optString("operation"), trusted, granted)
+                : AgentOpenAccessPolicy.denial(method, trusted, granted);
         if (denied != null) {
             out.putString("result", error(denied).toString());
             return out;
@@ -155,20 +163,9 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 return out;
             }
         }
-        JSONObject management = null;
-        if (method.equals("manageAssistant")) {
-            try {
-                management = AssistantManagement.parse(arg);
-            } catch (Exception invalid) {
-                out.putString("result", error("INVALID_ARGUMENT").toString());
-                return out;
-            }
-            String managementDenied = AgentOpenAccessPolicy.managementDenial(management.optString("operation"),
-                    AppPermissionCatalog.isTrustedSubject(ctx, caller, AppPermissionCatalog.SCOPE_TAKU_CONTROL));
-            if (managementDenied != null) {
-                out.putString("result", error(managementDenied).toString());
-                return out;
-            }
+        if (method.equals("manageAssistant") && management == null) {
+            out.putString("result", error("INVALID_ARGUMENT").toString());
+            return out;
         }
         long identity = Binder.clearCallingIdentity();
         JSONObject envelope;

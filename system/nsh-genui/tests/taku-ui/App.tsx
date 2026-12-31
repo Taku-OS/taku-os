@@ -382,6 +382,22 @@ function LooseCallbacks() {
   );
 }
 
+/** Bars of a list that is ticked off, and ones a model gave what is no number. */
+function Bars() {
+  const ticked = signal(0);
+  const loose = (attributes: object) => attributes;
+  return (
+    <TakuSurface>
+      <TakuProgress value={ticked()} max={3} accessibilityLabel="Ticked" />
+      <TakuButton label="Tick one" onPress={() => ticked.update((count) => count + 1)} />
+      <TakuProgress value={1} accessibilityLabel="One of 100" />
+      <TakuProgress {...loose({ value: "none", max: "all" })} accessibilityLabel="Words" />
+      <TakuProgress {...loose({ value: null, max: null })} accessibilityLabel="Nothing" />
+      <TakuProgress value={NaN} max={0} accessibilityLabel="No tasks" />
+    </TakuSurface>
+  );
+}
+
 const LONG = "这是一段在窄卡片里放不下的很长的中文说明文字";
 /** Long texts at the ends of a line, in a card of half the width. */
 function Narrow() {
@@ -425,4 +441,4 @@ function Signs() {
   );
 }
 
-mount(host.params.rows === "loose" ? LooseRows : host.params.rows === "urgent" ? UrgentSteps : host.params.rows === "charts" ? Charts : host.params.rows === "loose charts" ? LooseCharts : host.params.rows === "loose sizes" ? LooseSizes : host.params.rows === "loose callbacks" ? LooseCallbacks : host.params.rows === "narrow" ? Narrow : host.params.rows ? Rows : host.params.signs ? Signs : host.params.carrier ? Carried : host.params.priced ? Priced : host.params.handed ? Handed : host.params.interrupted ? Interrupted : host.params.moving ? Moving : host.params.following ? Following : host.params.changing ? Changing : App);
+mount(host.params.rows === "loose" ? LooseRows : host.params.rows === "urgent" ? UrgentSteps : host.params.rows === "charts" ? Charts : host.params.rows === "loose charts" ? LooseCharts : host.params.rows === "loose sizes" ? LooseSizes : host.params.rows === "loose callbacks" ? LooseCallbacks : host.params.rows === "narrow" ? Narrow : host.params.rows === "bars" ? Bars : host.params.rows ? Rows : host.params.signs ? Signs : host.params.carrier ? Carried : host.params.priced ? Priced : host.params.handed ? Handed : host.params.interrupted ? Interrupted : host.params.moving ? Moving : host.params.following ? Following : host.params.changing ? Changing : App);

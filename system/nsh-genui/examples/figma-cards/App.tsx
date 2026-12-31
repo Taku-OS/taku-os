@@ -74,7 +74,7 @@ function App() {
         {TASKS.map((task) => (
           <TakuCheckRow label={task} checked={done().includes(task)} onChange={({ checked }) => { done.update((all) => (checked ? [...all, task] : all.filter((other) => other !== task))); keep(); }} />
         ))}
-        <TakuProgress value={(done().length * 100) / TASKS.length} height={8} tone="positive" accessibilityLabel="Done" />
+        <TakuProgress value={done().length} max={TASKS.length} height={8} tone="positive" accessibilityLabel="Done" />
       </TakuCard>
       <TakuCard title="Halifax" icon={<TakuIcon name="locate" />} trailing="10 min ago">
         <Text class="font-display text-5xl tracking-tighter">

@@ -26,7 +26,6 @@ public final class AppPermissionPolicyTest {
                 "taku_account/refresh", "taku_account/logout", "taku_account/futureMutation",
                 "capture/read", "capture/request", "capture/accept", "capture/dismiss",
                 "capture/openConversation", "capture/futureOperation",
-                "sessions/removals",
                 "accounts/futureMutation"}) {
             check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, scope -> {
                 try { return store.check(app, scope).getBoolean("allowed"); }
@@ -75,7 +74,7 @@ public final class AppPermissionPolicyTest {
                 "panels/future", "card-view/future", "matter/future", "workspaces/frame",
                 "interrupt", "cancelQueued", "readTaskDetail", "nativeFigurineDelivery", "nativeFigurineReady",
                 "figurine/read", "figurine/view", "figurine/island",
-                "genui/projects/get", "genui/builds/submit", "genui/views/dispatch", "genui/future"}) {
+                "genui/projects/get", "genui/builds/submit", "genui/views/dispatch", "genui/future", "sessions/removals"}) {
             String denied = method.equals("workspaces/frame") ? "WORKSPACE_PERMISSION_DENIED" : "PERMISSION_DENIED";
             check(denied.equals(AgentOpenAccessPolicy.denial(method, scope -> true)),
                     "all scope grants must not expose the owner's cards, screens or tasks: " + method);
@@ -211,12 +210,15 @@ public final class AppPermissionPolicyTest {
             check(AgentOpenAccessPolicy.denial(method, true, scope -> false) == null,
                     "trusted caller may reach event validation: " + method);
         }
-        check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.managementDenial("mcpServer/tool/call", false)),
+        check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.managementDenial("mcpServer/tool/call", false, scope -> true)),
                 "an app's root scope cannot use the owner's MCP credentials");
-        check(AgentOpenAccessPolicy.managementDenial("mcpServer/tool/call", true) == null,
+        check(AgentOpenAccessPolicy.managementDenial("mcpServer/tool/call", true, "taku.root"::equals) == null,
                 "trusted callers can reach MCP tool authorization");
-        check(AgentOpenAccessPolicy.managementDenial("plugin/list", false) == null,
-                "ordinary management operations still use their existing scope");
+        for (boolean trusted : new boolean[]{false, true}) {
+            check(AgentOpenAccessPolicy.managementDenial("plugin/list", trusted, "taku.root"::equals) == null
+                            && "PERMISSION_DENIED".equals(AgentOpenAccessPolicy.managementDenial("plugin/list", trusted, "taku.control"::equals)),
+                    "ordinary management operations still use their existing scope");
+        }
         store.setScope("com.user.habit", "taku.root", false, "ui", catalog);
 
         // 3. Certificate rotation invalidates manual grant (anti-package-hijack).

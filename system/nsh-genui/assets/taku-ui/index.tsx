@@ -11,6 +11,7 @@ import { Canvas, cleanup, colorScheme, context, createAnimatedValue, createMotio
 import type { AnimatedNode, AnimatedValue, CanvasRenderingContext2D, Easing, ImageAsset, JSX, MotionOptions, Signal, Tokens } from "nsh";
 import { Button, Checkbox, Dialog, Input, Progress, Slider, Switch, Tab, Tabs } from "nsh/base";
 import type { ProgressProps, SliderProps, SwitchProps } from "nsh/base";
+import { amount, percent, sized } from "./amounts";
 import brands from "./brands.json";
 import { dotSign } from "./dots";
 import type { Dot, DotSign } from "./dots";
@@ -137,8 +138,6 @@ function inks() {
 /** An opaque [paint] at [alpha]. */
 const faded = (paint: string, alpha: number) => paint.slice(0, 7) + Math.round(alpha * 255).toString(16).padStart(2, "0");
 
-const percent = (value: number | undefined) => Math.min(100, Math.max(0, value ?? 0));
-
 /** Extends a control lower than the touch target to it, and one that is [round] to its sides too, without changing its look. */
 const touchSlop = (height: number, round = false) => {
   const slop = Math.max(0, (token("size-touch-target") - height) / 2);
@@ -247,16 +246,6 @@ interface Brand {
 const wording = (value: unknown): string => (typeof value === "string" ? value : typeof value === "number" ? String(value) : "");
 /** What a card is handed is often an empty string where nothing is known, which takes no room here. */
 const given = (value: unknown) => wording(value).trim() || undefined;
-/** What a card is handed as a number: one, or a text that is one. */
-const amount = (value: unknown): number | undefined => {
-  const number = typeof value === "string" && value.trim() ? Number(value) : value;
-  return typeof number === "number" && Number.isFinite(number) ? number : undefined;
-};
-/** How large a card asks for something to be, or [usual] where that is no length: "sm", 0, less than nothing, without end. */
-const sized = (asked: unknown, usual: number): number => {
-  const size = amount(asked);
-  return size !== undefined && size > 0 ? size : usual;
-};
 /** What a card is handed to call: nothing, where it is no function. */
 const handler = <T extends (event: never) => void>(value: T | undefined): T | undefined => (typeof value === "function" ? value : undefined);
 
@@ -1059,24 +1048,29 @@ export function TakuSlider(props: TakuSliderProps): JSX.Element {
   );
 }
 
-export interface TakuProgressProps extends Pick<ProgressProps, "value" | "accessibilityLabel"> {
+export interface TakuProgressProps extends Pick<ProgressProps, "accessibilityLabel"> {
+  /** From 0 to 100, or to `max`. */
+  value?: number;
+  /** What `value` is when all is done, such as the number of tasks; 100 by default. */
+  max?: number;
   tone?: TakuTone;
   /** In points; by default a thin line. */
   height?: number;
 }
 
-/** How far something is, from 0 to 100. */
+/** How far something is: `value={40}` of 100, `value={1} max={3}` of three. */
 export function TakuProgress(props: TakuProgressProps): JSX.Element {
   const { fill } = inks();
+  const done = () => percent(props.value, props.max);
   return (
     <Progress
-      value={props.value}
+      value={done()}
       accessibilityLabel={props.accessibilityLabel}
       trackClass="overflow-hidden rounded-full bg-secondary"
       trackStyle={{ height: props.height ?? token("space-tight") }}
       // Full width and clipped to the value: a change moves the clip and lays nothing out.
       indicatorClass={`h-full w-full ${TRANSITION}`}
-      indicatorStyle={{ backgroundColor: fill(props.tone ?? "primary"), clipPath: `inset(0% ${100 - percent(props.value)}% 0% 0% round ${token("radius-full")}px)` }}
+      indicatorStyle={{ backgroundColor: fill(props.tone ?? "primary"), clipPath: `inset(0% ${100 - done()}% 0% 0% round ${token("radius-full")}px)` }}
     />
   );
 }
@@ -3008,7 +3002,7 @@ const [RING_START, RING_END] = [-Math.PI / 2, Math.PI];
 export function TakuRings(props: TakuRingsProps): JSX.Element {
   const { onAccent, fill } = inks();
   const rings = () => listed(props.rings).slice(0, MOST_RINGS);
-  const share = (index: number) => percent(amount(rings()[index]?.value));
+  const share = (index: number) => percent(rings()[index]?.value);
   const sweeps = Array.from({ length: MOST_RINGS }, (_, index) => createSweep(() => share(index)).swept);
   const size = () => sized(props.size, token("space-extra-large") * 3);
   const paint = (index: number) => (index === 0 ? fill("brand") : index === 1 ? fill("primary") : onAccent() ? faded(fill("primary"), 0.64) : token("muted-foreground"));

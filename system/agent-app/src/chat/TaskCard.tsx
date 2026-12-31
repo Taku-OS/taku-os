@@ -6,7 +6,7 @@
  * task" remains. The card never invents a question, an option or a result.
  */
 import React, {useEffect, useRef, useState} from 'react';
-import {Animated, Platform, Pressable, StyleSheet, Text, View} from 'react-native';
+import {Animated, Platform, Pressable, StyleSheet, Text, View, type GestureResponderEvent} from 'react-native';
 import * as Haptics from 'expo-haptics';
 import {chatColors, chatMotion, chatType, themedStyles} from './chatTheme';
 import {chatText} from './chatText';
@@ -34,9 +34,47 @@ export interface TaskCardProps {
   onLongPress?: (card: React.ComponentRef<typeof View>) => void;
 }
 
+/** How long a finger rests on a card until its menu opens. */
+const LONG_PRESS_MS = 500;
+/** How far that finger may stray (pt) before React Native's Pressability gives up on the long press. */
+const LONG_PRESS_SLOP = 10;
+
+/** The finger Pressability follows. */
+const fingerOf = ({nativeEvent}: GestureResponderEvent) => nativeEvent.touches?.[0] ?? nativeEvent;
+
+/** A card's touches: held, it opens the menu over itself; tapped, it does `onTap`. */
+function useCardPress(onLongPress?: (card: React.ComponentRef<typeof View>) => void, onTap?: () => void) {
+  const card = useRef<React.ComponentRef<typeof View>>(null);
+  const touch = useRef({at: 0, x: 0, y: 0, movedAt: 0, strayed: false});
+  const openMenu = () => { if (card.current) onLongPress?.(card.current); };
+  return {card, openMenu, touches: {
+    delayLongPress: LONG_PRESS_MS,
+    onLongPress: openMenu,
+    onPressIn: (event: GestureResponderEvent) => {
+      const {timestamp} = event.nativeEvent;
+      // A finger that left the card and came back presses in again, on the very move that brought it back.
+      if (timestamp === touch.current.movedAt) return;
+      const {pageX, pageY} = fingerOf(event);
+      touch.current = {at: timestamp, x: pageX, y: pageY, movedAt: 0, strayed: false};
+    },
+    onPressMove: (event: GestureResponderEvent) => {
+      const {pageX, pageY} = fingerOf(event), {x, y} = touch.current;
+      touch.current.movedAt = event.nativeEvent.timestamp;
+      if (Math.hypot(pageX - x, pageY - y) > LONG_PRESS_SLOP) touch.current.strayed = true;
+    },
+    // React Native counts a long press from when JavaScript hears of the touch: while that is late, the release of one
+    // arrives as a tap. A finger that strayed gave up its long press, so its release is a tap however long it was down.
+    // TalkBack's click has no timestamp and stays one.
+    onPress: ({nativeEvent}: GestureResponderEvent) => {
+      const {at, strayed} = touch.current;
+      if (!strayed && nativeEvent.timestamp - at >= LONG_PRESS_MS) openMenu(); else onTap?.();
+    },
+  }};
+}
+
 export function TaskCard({language, threadId, title, status, askedKey, prompt, options, answer, onChoose, onView, onLongPress}: TaskCardProps) {
   const t = chatText(language);
-  const self = useRef<React.ComponentRef<typeof View>>(null);
+  const {card, openMenu, touches} = useCardPress(onLongPress);
   const label = taskStatusLabel(status, language);
   // The choice being delivered (its position), and the request whose last delivery was refused:
   // the note belongs to that request and leaves with it.
@@ -57,11 +95,10 @@ export function TaskCard({language, threadId, title, status, askedKey, prompt, o
     void onChoose(option).then(accepted => { if (!accepted) setRefused(askedKey); }, () => setRefused(askedKey)).finally(() => setSending(null));
   };
   const body = status === 'inProgress' ? t('taskAnswered').replace('{choice}', answer) : prompt || t('taskWaiting');
-  const openMenu = () => { if (self.current) onLongPress?.(self.current); };
   // Not one accessibility element: TalkBack must still reach each choice and View task inside. The
-  // long-press menu is offered as an action on the card's title instead.
-  return <Pressable ref={self} testID={`task-card-${threadId}`} style={styles.card} disabled={!onLongPress}
-    accessible={false} onLongPress={openMenu}>
+  // long-press menu is offered as an action on the card's title instead. A tap does nothing, so it makes no sound.
+  return <Pressable ref={card} testID={`task-card-${threadId}`} style={styles.card} disabled={!onLongPress}
+    accessible={false} android_disableSound {...touches}>
     <Animated.View style={[styles.text, {opacity: settle}]}>
       <Text accessibilityLiveRegion="polite" style={[chatType.bodyMd(language === 'zh'), styles.status, {color: label.color}]}>{label.text}</Text>
       <Text accessibilityRole="header" numberOfLines={2} style={[chatType.bodyXlMedium(containsChinese(title)), styles.title]}
@@ -100,9 +137,9 @@ export function TaskDoneCard({language, threadId, title, summary, onView, onLong
   onLongPress?: (card: React.ComponentRef<typeof View>) => void;
 }) {
   const t = chatText(language);
-  const self = useRef<React.ComponentRef<typeof View>>(null);
-  return <Pressable ref={self} testID={`task-done-${threadId}`} onLongPress={() => { if (self.current) onLongPress?.(self.current); }} accessibilityRole="button" accessibilityLabel={`${t('viewTask')}: ${title}${summary ? `. ${summary}` : ''}`}
-    onPress={onView} style={({pressed}) => [styles.done, pressed && styles.pressed]}>
+  const {card, touches} = useCardPress(onLongPress, onView);
+  return <Pressable ref={card} testID={`task-done-${threadId}`} accessibilityRole="button" accessibilityLabel={`${t('viewTask')}: ${title}${summary ? `. ${summary}` : ''}`}
+    {...touches} style={({pressed}) => [styles.done, pressed && styles.pressed]}>
     <Text numberOfLines={1} style={[chatType.bodyLgMedium(containsChinese(title)), styles.title]}>{title}</Text>
     {!!summary && <Text numberOfLines={2} style={[chatType.bodyMd(containsChinese(summary)), styles.body]}>{summary}</Text>}
   </Pressable>;

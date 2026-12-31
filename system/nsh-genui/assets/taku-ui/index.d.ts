@@ -257,12 +257,16 @@ export interface TakuSliderProps extends Pick<SliderProps, "min" | "max" | "disa
  * nearest one when it is let go; the numbers of the card say each value on the way and turn to the last.
  */
 export declare function TakuSlider(props: TakuSliderProps): JSX.Element;
-export interface TakuProgressProps extends Pick<ProgressProps, "value" | "accessibilityLabel"> {
+export interface TakuProgressProps extends Pick<ProgressProps, "accessibilityLabel"> {
+    /** From 0 to 100, or to `max`. */
+    value?: number;
+    /** What `value` is when all is done, such as the number of tasks; 100 by default. */
+    max?: number;
     tone?: TakuTone;
     /** In points; by default a thin line. */
     height?: number;
 }
-/** How far something is, from 0 to 100. */
+/** How far something is: `value={40}` of 100, `value={1} max={3}` of three. */
 export declare function TakuProgress(props: TakuProgressProps): JSX.Element;
 export interface TakuRollingNumberProps {
     /** With what belongs to it: 72, "¥18,000", "23°". */
