@@ -83,6 +83,14 @@ private fun aStuckWorkerIsKilledAfterItsOwnDeadline() {
     answered.run(6_000); check("kill" !in answered.worker.calls)
 }
 
+private fun aCallHungUpDuringItsSetupStartsNothing() {
+    val rig = Rig()
+    rig.transport.close(CloseReason.REQUESTED)
+    rig.transport.prepare(SPEC, rig.heard); rig.transport.createOffer(5_000); rig.transport.setAnswer("a")
+    rig.run(10_000)
+    check(rig.worker.calls == listOf("release") && rig.heard.events == listOf("closed:REQUESTED")) { "${rig.worker.calls} ${rig.heard.events}" }
+}
+
 private fun channelMessagesAreBounded() {
     val rig = Rig().connected()
     val block = DataFrame(ByteArray(DataFrame.MAX_BYTES), binary = true)
@@ -121,8 +129,9 @@ fun main() {
     aPeerIsNegotiatedOnce()
     workerDeathEndsTheSessionOnceAndReleasesEverything()
     aStuckWorkerIsKilledAfterItsOwnDeadline()
+    aCallHungUpDuringItsSetupStartsNothing()
     channelMessagesAreBounded()
     framesNeedTheCurrentPermission()
     theSpecSurvivesTheProcessBoundary()
-    println("IsolatedPeerTransportTest: 6 passed")
+    println("IsolatedPeerTransportTest: 7 passed")
 }

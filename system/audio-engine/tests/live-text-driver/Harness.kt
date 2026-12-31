@@ -16,8 +16,10 @@ internal class Harness : AudioDriver.Sink {
     @Volatile var readies = 0
     @Volatile var released = false
     @Volatile var blocked: String? = null
+    @Volatile var lockedReads = true
     @Volatile var picture: ScreenPicture? = ScreenPicture(16, 32, ByteArray(16 * 32 * 4) { 90 }, 0)
     @Volatile var screens = 0
+    @Volatile var opens = 0
     @Volatile var cancels = 0
     val speech = object : LiveSpeech {
         private val blocks = LinkedBlockingQueue<LiveSpeech.Block>()
@@ -26,10 +28,10 @@ internal class Harness : AudioDriver.Sink {
         override fun cancel() { cancels++; blocks.clear() }
         override fun close() {}
     }
-    val phone = LivePhone({ speech }, { screens++; object : LiveScreenSource {
+    val phone = LivePhone({ speech }, { screens++; opens++; object : LiveScreenSource {
         override fun latest() = picture
         override fun close() { screens-- }
-    } }, { blocked }, { true }, null)
+    } }, { blocked }, { lockedReads }, null)
     lateinit var driver: LiveConversationDriver
     val io: LiveAudioIo get() = LiveConversationDriver::class.java.getDeclaredField("io").apply { isAccessible = true }.get(driver) as LiveAudioIo
     val listener: LiveAudioIo.Listener get() = LiveAudioIo::class.java.getDeclaredField("listener").apply { isAccessible = true }.get(io) as LiveAudioIo.Listener

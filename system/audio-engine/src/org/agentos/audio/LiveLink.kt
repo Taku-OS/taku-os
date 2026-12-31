@@ -11,6 +11,9 @@ package org.agentos.audio
  * `goAway`) opens the replacement at the next quiet moment; a lost socket is retried inside the
  * driver with backoff for [RETRY_BUDGET_MS] while the audio route and the foreground service stay
  * up. When the budget runs out the call ends with [NETWORK_FAILED].
+ *
+ * Reaching the server again does not end an outage while the request it interrupted is still unanswered
+ * ([State.Unsettled]): a server that accepts connections and fails every request gets one budget, not many.
  */
 internal object LiveLink {
     sealed interface State {
@@ -23,16 +26,21 @@ internal object LiveLink {
         data class Retrying(val attempt: Int, val retryAt: Long, val budgetEnd: Long) : State
         /** Replacement connection [attempt] in flight (0 is a provider rotation). */
         data class Reconnecting(val attempt: Int, val budgetEnd: Long) : State
+        /** Connected again after [attempt] tries, but the interrupted request must still be answered by [budgetEnd]. */
+        data class Unsettled(val attempt: Int, val budgetEnd: Long) : State
         data class Ended(val code: String) : State
     }
 
     sealed interface Input {
-        data class Ready(val now: Long) : Input
+        /** [unanswered]: the user still waits for the answer to a request made before the connection was lost. */
+        data class Ready(val now: Long, val unanswered: Boolean = false) : Input
+        /** A request was answered completely. */
+        data object Answered : Input
         data class ProviderClosing(val reconnect: Boolean, val now: Long, val deadline: Long? = null) : Input
         /** The socket closed or failed, a send was refused, or a connect timed out. */
         data class Lost(val code: String, val now: Long) : Input
-        /** Worker heartbeat; [quiet] means nobody is speaking and nothing is pending. */
-        data class Tick(val now: Long, val quiet: Boolean) : Input
+        /** Worker heartbeat; [quiet] means nobody is speaking and nothing is pending. [unanswered] as in [Ready]. */
+        data class Tick(val now: Long, val quiet: Boolean, val unanswered: Boolean = false) : Input
     }
 
     sealed interface Effect {
@@ -78,9 +86,11 @@ internal object LiveLink {
             is Input.Ready -> when(state) {
                 is State.Connecting -> State.Connected to emptyList()
                 // A replacement that became ready only after its outage's budget ran out is not accepted.
-                is State.Reconnecting -> if(input.now < state.budgetEnd) State.Connected to emptyList() else same(state)
+                is State.Reconnecting -> if(input.now >= state.budgetEnd) same(state)
+                    else (if(input.unanswered) State.Unsettled(state.attempt, state.budgetEnd) else State.Connected) to emptyList()
                 else -> same(state)
             }
+            is Input.Answered -> if(state is State.Unsettled) State.Connected to emptyList() else same(state)
             is Input.ProviderClosing -> when(state) {
                 is State.Connected -> if(input.reconnect) State.Rotating(input.deadline ?: (input.now + ROTATE_GRACE_MS)) to emptyList() else same(state)
                 else -> same(state)
@@ -89,6 +99,8 @@ internal object LiveLink {
                 is State.Rotating -> if(input.quiet || input.now >= state.deadline) rotate(input.now) else same(state)
                 is State.Retrying -> if(input.now >= state.retryAt)
                     State.Reconnecting(state.attempt, state.budgetEnd) to listOf(Effect.Reconnect(state.attempt)) else same(state)
+                // The deadline is for the interrupted request. Once the user has given it up, the outage is simply over.
+                is State.Unsettled -> if(input.now < state.budgetEnd) same(state) else if(input.unanswered) end(NETWORK_FAILED) else State.Connected to emptyList()
                 else -> same(state)
             }
             is Input.Lost -> lost(state, input)
@@ -103,6 +115,7 @@ internal object LiveLink {
             // The provider announced this close: replace it now, no backoff.
             is State.Rotating -> if(transient) rotate(input.now) else end(input.code)
             is State.Reconnecting -> if(transient) retry(state.attempt + 1, state.budgetEnd, input.now) else end(input.code)
+            is State.Unsettled -> if(transient) retry(state.attempt + 1, state.budgetEnd, input.now) else end(input.code)
             // Nothing is connected; a late report from a socket already dropped changes nothing.
             is State.Retrying, is State.Ended -> same(state)
         }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.agentos.audio.realtime
 
-/** What the engine asks of the process that hosts the native peer. */
+/** What the engine asks of the process that hosts the native peer. Nothing asked after [release] has any effect. */
 interface PeerWorker {
     fun prepare(spec: PeerSpec, media: SharedMedia)
     fun createOffer(deadlineMs: Long)
@@ -43,6 +43,7 @@ class IsolatedPeerTransport(
 
     private val lock = Any()
     private var state = State.NEW
+    private var closedBy = CloseReason.REQUESTED
     private var channelOpen = false
     private var unsentBytes = 0
     private lateinit var events: PeerEvents
@@ -54,12 +55,13 @@ class IsolatedPeerTransport(
 
     override fun prepare(spec: PeerSpec, events: PeerEvents) {
         require(spec.audio.sampleRate == media.sampleRate) { "The peer and its audio must share one sample rate" }
-        synchronized(lock) {
-            check(state == State.NEW) { "A peer transport serves one connection" }
-            state = State.PREPARED
+        val closed = synchronized(lock) {
+            check(!::events.isInitialized) { "A peer transport serves one connection" }
             this.events = events
+            (state == State.CLOSED).also { if(!it) state = State.PREPARED }
         }
-        worker.prepare(spec, media)
+        // The call was hung up while it was being set up. The owner still hears about its end once.
+        if(closed) post(0) { events.onClosed(closedBy, null) } else worker.prepare(spec, media)
     }
 
     override fun createOffer(deadlineMs: Long) {
@@ -99,6 +101,7 @@ class IsolatedPeerTransport(
             if(state == State.CLOSED) return
             val prepared = state != State.NEW
             state = State.CLOSED
+            closedBy = reason
             channelOpen = false
             prepared
         }

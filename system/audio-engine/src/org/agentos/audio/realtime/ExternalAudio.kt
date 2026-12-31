@@ -13,8 +13,9 @@ interface ExternalAudioSink {
     fun backlogBytes(): Long
     /**
      * Whether PCM is expected. Inactive (muted, not started) sends silence and discards what is queued;
-     * active without PCM is reported. Activate only after [IceState.CONNECTED]: the peer consumes audio
-     * before that and has nowhere to send it, so the first words would be lost.
+     * active without PCM is reported. What was queued before an activation is never sent after it.
+     * Activate only after [IceState.CONNECTED]: the peer consumes audio before that and has nowhere to
+     * send it, so the first words would be lost.
      */
     fun setActive(active: Boolean)
 }
@@ -29,7 +30,7 @@ interface ExternalAudioFeed {
 
 /**
  * Memory shared by the engine and the peer's process: a single-writer, single-reader PCM ring, plus
- * the two permissions that must take effect at once rather than after queued messages: whether
+ * the two permissions that must take effect at once rather than after queued messages: since which byte
  * capture is active, and which video epoch may still be sent.
  */
 class SharedMedia(memory: ByteBuffer, val sampleRate: Int) : ExternalAudioSink, ExternalAudioFeed {
@@ -62,30 +63,43 @@ class SharedMedia(memory: ByteBuffer, val sampleRate: Int) : ExternalAudioSink, 
         return true
     }
 
-    override fun backlogBytes(): Long = read(WRITTEN) - read(CONSUMED)
+    override fun backlogBytes(): Long = read(WRITTEN) - maxOf(read(CONSUMED), read(ACTIVE) - 1)
 
-    override fun setActive(active: Boolean) = store(ACTIVE, if(active) 1L else 0L)
+    /**
+     * An activation names the position it starts at. The reader may not have run at all since the mute, and
+     * must still skip what was queued before it.
+     */
+    override fun setActive(active: Boolean) {
+        if(active != (read(ACTIVE) != INACTIVE)) store(ACTIVE, if(active) read(WRITTEN) + 1 else INACTIVE)
+    }
 
     override fun fill(target: ByteBuffer): ExternalAudioFeed.Fill {
         target.clear()
-        val active = read(ACTIVE) == 1L
-        val consumed = read(CONSUMED)
-        val available = read(WRITTEN) - consumed
-        if(!active) {
+        // Read before the permission: what is written after an activation is not mistaken for older PCM.
+        val written = read(WRITTEN)
+        val activation = read(ACTIVE)
+        val start = if(activation == INACTIVE) written else activation - 1
+        var consumed = read(CONSUMED)
+        if(start > consumed) {
             // PCM queued before a mute must not be heard after it.
-            store(CONSUMED, consumed + available)
+            consumed = start
+            store(CONSUMED, consumed)
+            primed = false
+        }
+        if(activation == INACTIVE) {
             primed = false
             silence(target)
             return ExternalAudioFeed.Fill.INACTIVE
         }
+        val available = written - consumed
         primed = available >= if(primed) target.capacity() else maxOf(cushion, target.capacity())
         if(!primed) {
             silence(target)
             return ExternalAudioFeed.Fill.STARVED
         }
-        val start = (consumed % capacity).toInt()
-        val first = minOf(target.capacity(), capacity - start)
-        copy(start, first, target)
+        val at = (consumed % capacity).toInt()
+        val first = minOf(target.capacity(), capacity - at)
+        copy(at, first, target)
         copy(0, target.capacity() - first, target)
         store(CONSUMED, consumed + target.capacity())
         return ExternalAudioFeed.Fill.PCM
@@ -107,7 +121,9 @@ class SharedMedia(memory: ByteBuffer, val sampleRate: Int) : ExternalAudioSink, 
     companion object {
         private const val WRITTEN = 0
         private const val CONSUMED = 8
+        /** [INACTIVE], or one more than the position in the stream from which PCM may be sent. */
         private const val ACTIVE = 16
+        private const val INACTIVE = 0L
         private const val EPOCH = 24
         private const val HEADER = 32
         private const val CUSHION_MS = 60

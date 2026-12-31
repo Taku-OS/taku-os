@@ -41,9 +41,13 @@ internal abstract class LiveConversationDriver(
     private val connectTimeoutMs: Long,
 ) : AudioDriver {
     private class Work(val generation: Long, val bytes: Int, val run: () -> Unit)
-    /** Something the user said or typed. [final] once its words are known, if the model ever tells them. */
-    protected class Turn(val id: String) { var final = false; var ended = false }
-    private class Call(val itemId: String, val action: String, val event: LiveAudioEvent, val deadline: Long) {
+    /**
+     * Something the user said or typed, and the only thing that lets a model act for the user: whatever answers
+     * it directly carries it along, and an answer to anything else carries none. [final] once its words are
+     * known, if the model ever tells them; [said] are those words, null when it was only a noise.
+     */
+    protected class Turn(val id: String) { var final = false; var ended = false; var said: LiveHistoryTurn? = null }
+    private class Call(val turn: Turn?, val action: String, val event: LiveAudioEvent, val deadline: Long) {
         val result = AtomicReference<String?>()
         var delivered = false
         val pending get() = result.get() == null
@@ -69,6 +73,8 @@ internal abstract class LiveConversationDriver(
     private var opened = false
     private var counter = 0L
     private var heldBlock: LiveSpeech.Block? = null
+    /** The microphone is being read. The worker's own view, so nothing said during a mute is read after it. */
+    private var hearing = false
     private val notes = ArrayDeque<String>()
     private val history = ArrayDeque<LiveHistoryTurn>(request.history)
     private var historyChars = request.history.sumOf { it.text.length }
@@ -79,7 +85,7 @@ internal abstract class LiveConversationDriver(
         private set
     @Volatile protected var connection = 0L
         private set
-    /** The user's latest words; tool calls that act for the user belong to it. Null once something else was sent. */
+    /** The user's latest words, until something else is sent to a model that does not tell what it answers. */
     protected var input: Turn? = null
         private set
     protected val screen = LiveScreenShare(phone.screen, { if(privacy.deviceLocked()) "DEVICE_LOCKED" else phone.screenBlocked() }, ::emit)
@@ -93,7 +99,7 @@ internal abstract class LiveConversationDriver(
         override fun localSpeechStarted() = voiceDetected()
         override fun localSpeechMayEnd() = voiceMayEnd()
         override fun speechChanged(active: Boolean) { if(!active) { input?.ended = true; deliverCalls() } }
-        override fun remember(turn: LiveOutputTurn) = this@LiveConversationDriver.remember("model", turn.text.toString())
+        override fun remember(turn: LiveOutputTurn) { this@LiveConversationDriver.remember("model", turn.text.toString()) }
     }, playbackAllowed = ::playbackAllowed)
 
     /** Opens connection [connection]; ends in [ready], [lost] or a thrown [AudioFailure]. Must not block for long. */
@@ -109,12 +115,14 @@ internal abstract class LiveConversationDriver(
     protected open fun introduce() {}
     /** The words after "Hey Taku" follow as the first audio. */
     protected open fun openingWords() {}
-    /** Sends [text]; the model answers it. [byUser] is false for what the phone itself has to say. */
-    protected abstract fun sendText(text: String, byUser: Boolean)
+    /** Sends [text]; the model answers it. [from] is null for what the phone itself has to say: that answer acts for nobody. */
+    protected abstract fun sendText(text: String, from: Turn?)
     /** The result of a call the model made. */
     protected abstract fun sendResult(callId: String, action: String, result: JSONObject)
     /** The model is still answering; nothing else may be asked meanwhile. */
     protected abstract val answering: Boolean
+    /** The user still waits for the answer to a request that a lost connection interrupted, and it will be made again. */
+    protected open val owesAnswer: Boolean get() = false
     /** The user spoke or typed over the answer. */
     protected open fun answerInterrupted() {}
     /** Regular work while connected, about every 10 ms. */
@@ -216,7 +224,10 @@ internal abstract class LiveConversationDriver(
         silence()
         for((id, call) in calls) if(call.delivered && call.pending) emit(LiveAudioEvent.ToolCancelled(id, "retired"))
         calls.clear(); answered.clear()
-        if(input?.final == false) input = null
+        // The next connection is told what was said before. What it makes of that is nobody's request.
+        input = null
+        hearing = false
+        io.dropHeld()
         io.setSpeech(false)
         generation.incrementAndGet()
         disconnect()
@@ -275,13 +286,16 @@ internal abstract class LiveConversationDriver(
             cue(cuePolicy.tick(now) { !opening.waitingForWake && phone.cue?.audible() == true })
             if(LiveLink.expired(connectDeadline, now)) throw AudioFailure("CONNECT_TIMEOUT", "Live Talk did not become ready")
         } else {
-            if(!muted.get()) io.capture()
+            if(hearing) io.capture()
             tick(now)
-            for((id, call) in calls) if(call.pending && call.deadline in 1..now && call.result.compareAndSet(null, TIMED_OUT.toString())) finishCall(id, call, TIMED_OUT)
+            for((id, call) in calls) if(call.pending && call.deadline in 1..now && call.result.compareAndSet(null, TIMED_OUT.toString())) {
+                if(call.delivered && call.event is LiveAudioEvent.Tool) emit(LiveAudioEvent.ToolCancelled(id, "timeout"))
+                finishCall(id, call, TIMED_OUT)
+            }
         }
         playSpeech()
         if(connected) io.play()
-        if(link is LiveLink.State.Rotating || link is LiveLink.State.Retrying) advance(LiveLink.Input.Tick(now, quiet()))
+        if(link is LiveLink.State.Rotating || link is LiveLink.State.Retrying || link is LiveLink.State.Unsettled) advance(LiveLink.Input.Tick(now, quiet(), owesAnswer))
     }
 
     /** Nobody is talking and nothing is on its way. */
@@ -294,12 +308,12 @@ internal abstract class LiveConversationDriver(
         if(LiveLink.expired(connectDeadline, now)) throw AudioFailure("CONNECT_TIMEOUT", "Live Talk did not become ready")
         cue(cuePolicy.beforeCapture(now))
         opening.endCapture()
-        if(!io.active) io.start() else io.discardBuffered()
+        openMicrophone()
         if(!current()) return
         val readyAt = SystemClock.elapsedRealtime()
         if(LiveLink.expired(connectDeadline, readyAt)) throw AudioFailure("CONNECT_TIMEOUT", "Live Talk did not become ready")
         connected = true; connectDeadline = 0
-        advance(LiveLink.Input.Ready(readyAt))
+        advance(LiveLink.Input.Ready(readyAt, owesAnswer))
         io.resumeClock()
         listening(!muted.get())
         if(!opened) { sink.ready(); emit(LiveAudioEvent.Mic(muted.get())); emit(io.duplex.event()) }
@@ -310,15 +324,30 @@ internal abstract class LiveConversationDriver(
         opened = true
         if(request.video == "screen" && LiveCapability.SCREEN_SHARE in capabilities) screen.set(true)
         val first = opening.take()
-        if(first !is LiveOpening.Action.Preroll) return sendText(LiveGreeting.instructions(), byUser = false)
+        if(first !is LiveOpening.Action.Preroll) return sendText(LiveGreeting.instructions(), from = null)
         if(!captureAllowed()) return
         openingWords()
         io.preroll(first.pcm)
     }
 
+    /**
+     * The only way to the microphone, at every ready and whenever a mute ends. A call that connected muted
+     * has a route and a player but never recorded; whether it does is asked of the recorder alone.
+     */
+    private fun openMicrophone() {
+        if(io.capturing) io.discardBuffered() else io.start()
+        io.resumeClock()
+        hearing = io.capturing && !muted.get()
+    }
+
+    /** The interrupted request was answered to its end. */
+    protected fun answeredFully() = advance(LiveLink.Input.Answered)
+
     private fun muteChanged() {
         val silent = muted.get()
-        if(silent) { io.resetVoice(); io.setSpeech(false) } else if(connected) io.discardBuffered()
+        hearing = false
+        io.dropHeld()
+        if(silent) { io.resetVoice(); io.setSpeech(false) } else if(connected) openMicrophone()
         if(connected) listening(!silent)
         emit(LiveAudioEvent.Mic(silent))
     }
@@ -345,19 +374,22 @@ internal abstract class LiveConversationDriver(
         if(turn.final) return
         turn.final = true
         if(words.isBlank()) {
-            calls.values.removeAll { it.itemId == turn.id && !it.delivered }
+            calls.values.removeAll { it.turn === turn && !it.delivered }
             if(input === turn) input = null
             return
         }
         lastConfirmedInput = turn.id
-        remember("user", words)
+        turn.said = remember("user", words)
         emit(LiveAudioEvent.Input(turn.id, words.take(MAX_TEXT), true))
         deliverCalls()
     }
 
     protected fun partly(turn: Turn, words: String) { if(!turn.final && words.isNotBlank()) emit(LiveAudioEvent.Input(turn.id, words.take(MAX_TEXT), false)) }
 
-    protected fun newReply() = LiveOutputTurn("g$connection-response-${++counter}", input?.id).also { io.outputs.addLast(it) }
+    /** The answer to [turn] is over, or something else was sent since: what the model does from now on is not for the user. */
+    protected fun releaseInput() { input = null }
+
+    protected fun newReply(from: Turn?) = LiveOutputTurn("g$connection-response-${++counter}", from?.id).also { io.outputs.addLast(it) }
 
     /** Adds [text] to [reply] and says it. After [last] the reply is complete once it has been played. */
     protected fun say(reply: LiveOutputTurn, text: String, last: Boolean) {
@@ -369,7 +401,7 @@ internal abstract class LiveConversationDriver(
         speech.say(reply.id, text, last)
     }
 
-    protected fun say(text: String) = say(newReply(), text, last = true)
+    protected fun say(text: String, from: Turn?) = say(newReply(from), text, last = true)
 
     /** Feeds playback a little ahead of the ear, so an interruption has little to take back. */
     private fun playSpeech() {
@@ -388,16 +420,15 @@ internal abstract class LiveConversationDriver(
         when(command) {
             is LiveAudioCommand.Text -> {
                 interrupt()
-                heard(newInput(), command.text)
-                sendText(withNotes(command.text), byUser = true)
+                val turn = newInput()
+                heard(turn, command.text)
+                sendText(withNotes(command.text), turn)
             }
             is LiveAudioCommand.Result -> {
                 val sent = quiet() && command.afterInput == lastConfirmedInput
                 if(sent) {
-                    // Answers what the task found out, not the user: nothing it leads to counts as asked for.
-                    input = null
                     sendText(withNotes("Taku Agent task update. Tell the user briefly, without starting another task:\n" +
-                        MossWireProtocol.untrusted("task_result", command.text)), byUser = false)
+                        MossWireProtocol.untrusted("task_result", command.text)), from = null)
                 }
                 emit(LiveAudioEvent.TaskResult(command.offerId, sent))
             }
@@ -427,27 +458,41 @@ internal abstract class LiveConversationDriver(
         }.takeLast(limit)
     }
 
-    protected fun turns(): List<LiveHistoryTurn> = if(privacy.privateReadsBlocked()) emptyList() else history.toList()
+    /** The phone is locked and the user does not want to hear anything from before on the lock screen. */
+    protected val lockedAway get() = privacy.privateReadsBlocked()
 
-    private fun remember(role: String, text: String) {
-        if(text.isBlank()) return
-        history.addLast(LiveHistoryTurn(role, text)); historyChars += text.length
+    protected fun turns(): List<LiveHistoryTurn> = if(lockedAway) emptyList() else history.toList()
+
+    private fun remember(role: String, text: String): LiveHistoryTurn? {
+        if(text.isBlank()) return null
+        val turn = LiveHistoryTurn(role, text)
+        history.addLast(turn); historyChars += text.length
         while(history.size > 24 || historyChars > MAX_TEXT) historyChars -= history.removeFirst().text.length
+        return turn
     }
 
-    /** The model asks Taku Agent for something. A bad call is answered with an error; the call goes on. */
-    protected fun callAgent(id: String, args: JSONObject) {
+    /**
+     * The model asks Taku Agent for something while it answers [from], or null when it answers no words of the
+     * user. A bad call is answered with an error; the call goes on. After [withinMs] nobody waits for the
+     * outcome any more; 0 waits as long as the connection lasts.
+     */
+    protected fun callAgent(id: String, args: JSONObject, from: Turn?, withinMs: Long = 0) {
         if(!acceptCall(id)) return
         val call = MossWireProtocol.basicToolCall(args, textRequired = true) ?: return sendResult(id, "", MossWireProtocol.toolError("Invalid Live tool arguments."))
-        val owner = input
+        val owner = from?.takeUnless { it.final && it.said == null }
         if(owner == null && call.action in MossWireProtocol.USER_ONLY_ACTIONS)
             return sendResult(id, call.action, JSONObject().put("state", "notSent").put("message", "This does not answer a request from the user. Ask the user before acting."))
-        calls[id] = Call(owner?.id.orEmpty(), call.action, LiveAudioEvent.Tool(id, owner?.id.orEmpty(), call.action, call.text, call.args), deadline = 0)
+        val evidence = when { owner == null -> LiveAudioEvent.Tool.NONE; transcribes || owner.said != null -> LiveAudioEvent.Tool.TRANSCRIPT; else -> LiveAudioEvent.Tool.SPEECH }
+        calls[id] = Call(owner, call.action, LiveAudioEvent.Tool(id, owner?.id.orEmpty(), call.action, call.text, call.args, evidence),
+            if(withinMs == 0L) 0 else SystemClock.elapsedRealtime() + withinMs)
         deliverCalls()
     }
 
-    /** The model takes [step] on the screen. Whoever opened the call decides, and answers in time or not at all. */
-    protected fun callScreen(id: String, step: LiveScreenStep) {
+    /** Takes back a call nobody has been told about yet; false when it is too late for that. */
+    protected fun withdrawCall(id: String): Boolean = calls[id]?.takeUnless { it.delivered }?.let { calls.remove(id) } != null
+
+    /** The model takes [step] on the screen; [from] as in [callAgent]. Whoever opened the call decides, and answers in time or not at all. */
+    protected fun callScreen(id: String, step: LiveScreenStep, from: Turn?) {
         if(!acceptCall(id)) return
         val refusal = when {
             !request.screenActions -> "This phone cannot be operated or drawn on in this call."
@@ -455,8 +500,8 @@ internal abstract class LiveConversationDriver(
             else -> null
         }
         if(refusal != null) return sendResult(id, step.action, MossWireProtocol.toolError(refusal))
-        val event = LiveAudioEvent.ScreenAction(id, step.action, step.args.toString())
-        calls[id] = Call("", step.action, event, SystemClock.elapsedRealtime() + SCREEN_ACTION_MS).also { it.delivered = true }
+        val event = LiveAudioEvent.ScreenAction(id, step.action, step.args.toString(), from?.id.orEmpty())
+        calls[id] = Call(from, step.action, event, SystemClock.elapsedRealtime() + SCREEN_ACTION_MS).also { it.delivered = true }
         emit(event)
     }
 
@@ -471,11 +516,10 @@ internal abstract class LiveConversationDriver(
 
     private fun deliverCalls() {
         for(call in calls.values) {
-            if(call.delivered) continue
-            val turn = input?.takeIf { it.id == call.itemId }
+            if(call.delivered || !call.pending) continue
             // A request waits for its words; a wish for silence does not wait for the user to finish.
-            if(call.itemId.isNotEmpty() && transcribes && turn?.final == false) continue
-            if(turn != null && io.speaking && !MossWireProtocol.silentStop(call.action, (call.event as LiveAudioEvent.Tool).args)) continue
+            if(transcribes && call.turn?.final == false) continue
+            if(call.turn != null && call.turn === input && io.speaking && !MossWireProtocol.silentStop(call.action, (call.event as LiveAudioEvent.Tool).args)) continue
             call.delivered = true
             emit(call.event)
         }

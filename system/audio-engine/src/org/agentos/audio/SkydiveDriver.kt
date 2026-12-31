@@ -2,6 +2,7 @@
 package org.agentos.audio
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import org.agentos.audio.realtime.CloseReason
 import org.agentos.audio.realtime.DataFrame
@@ -33,6 +34,8 @@ internal class SkydiveDriver(
     context: Context,
     request: AudioRequest,
     phone: LivePhone,
+    /** The sign-in this call was opened with. Every connection presents it; the broker refuses it once the account has changed. */
+    private val authorization: String,
     private val peer: () -> WebRtcPeerTransport,
     private val shareMemory: (ByteArray) -> SharedPixels,
     private val exchange: (JSONObject) -> SkydiveExchange = ::BrokerSkydiveExchange,
@@ -40,8 +43,27 @@ internal class SkydiveDriver(
     private val wallMs: () -> Long = System::currentTimeMillis,
     private val awakeNs: () -> Long = System::nanoTime,
 ) : LiveConversationDriver(context, request, "skydive", phone, CONNECT_TIMEOUT_MS) {
-    /** One delivery of commands. Its receipts go back together, once every command has an outcome. */
-    private class Batch(val updates: ArrayDeque<JSONObject>) { val receipts = JSONArray(); var broken = false; var overtaken = false }
+    /**
+     * One delivery of commands. Its receipts go back together, once every command has an outcome. The service
+     * does not say what it answers, so that is settled on arrival: [turn], unless something else was sent since
+     * the user spoke, and [revision], the last correction the service knew of.
+     */
+    private class Batch(val updates: ArrayDeque<JSONObject>, val turn: Turn?, val revision: Long, val arrivedAt: Long) {
+        val receipts = JSONArray()
+        /** Commands whose outcome is not known yet. */
+        val waiting = HashSet<String>()
+        var broken = false
+        /** Something here was done on the phone or handed on, so the receipts tell the model something new. */
+        var acted = false
+
+        fun take(receipt: JSONObject) {
+            receipts.put(receipt)
+            if(receipt.optString("status") != "succeeded") broken = true
+        }
+    }
+    /** Text the service has not accepted yet. [revision] is the correction it carries, or null for the phone's own. */
+    private class Unaccepted(val sentAt: Long, val revision: Long?)
+    private class Look(val x: Int, val y: Int, val until: Long)
 
     @Volatile private var transport: WebRtcPeerTransport? = null
     @Volatile private var pending: SkydiveExchange? = null
@@ -56,34 +78,52 @@ internal class SkydiveDriver(
     private val receipts = object : LinkedHashMap<String, JSONObject>() {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, JSONObject>) = size > MAX_RECEIPTS
     }
-    /** The command the phone is carrying out, by its id. */
+    /** Commands under way, by id, with every batch that wants the receipt. */
+    private val underWay = HashMap<String, MutableList<Batch>>()
+    /** The command that occupies the screen, by its id. */
     private var acting: String? = null
     private var waitUntil = 0L
     private var checking = false
+    private val unaccepted = LinkedHashMap<String, Unaccepted>()
+    /** Counts what the user said over or after a plan. Commands from before the latest one are void. */
+    private var revision = 0L
+    /** Wall time from which a decision can have taken the latest correction into account. */
+    private var correctedAt = 0L
+    /** What the phone has to say, held back while the user waits for an answer of their own. */
+    private val reports = ArrayDeque<String>()
+    private var answeredTurn: Turn? = null
+    private var askedAt = 0L
+    private var lastAnswerAt = 0L
     /** Wall time of the last thing that changed the screen, or of the moment it came into view. */
     private var screenChangedAt = 0L
+    /** Wall time since which the model sees this screen: shared without a break and of this size. */
+    private var inViewSince = 0L
     /** WebRTC reads the clock once when it starts and counts on from there; this is that reading. */
     private var clockApart = 0L
     private val startedUs = awakeNs() / 1000
     private var firstFrameAt = 0L
 
     private var epoch = 0L
+    private var grant = 0L
     private var frameId = 0L
     private var lastFrameAt = 0L
     private var lastCheckAt = 0L
     /** What the model sees; null while it sees nothing. */
     private var lastPicture: ScreenPicture? = null
     private var lastPixels = ByteArray(0)
+    private var look: Look? = null
+    private var lastLook: Look? = null
     /** The size the model was told, or null while it was told that it sees nothing. */
     private var shownSize: Pair<Int, Int>? = null
 
     override val transcribes = false
-    override val answering get() = batches.isNotEmpty()
+    override val answering get() = batches.isNotEmpty() || reports.isNotEmpty()
 
     override fun connect() {
         iceConnected = false; channelOpen = false; created = false
-        batches.clear(); receipts.clear(); acting = null; waitUntil = 0; checking = false
-        epoch = 0; lastPicture = null
+        batches.clear(); receipts.clear(); underWay.clear(); acting = null; waitUntil = 0; checking = false
+        unaccepted.clear(); reports.clear(); answeredTurn = null; correctedAt = 0
+        epoch = 0; lastPicture = null; look = null; inViewSince = 0
         val picture = if(videoPossible) screen.picture() else null
         shownSize = picture?.let { it.width to it.height }
         commands = SkydiveCommands(picture?.width ?: 1, picture?.height ?: 1)
@@ -111,7 +151,7 @@ internal class SkydiveDriver(
     }
 
     private fun offer(owner: Long, from: WebRtcPeerTransport, sdp: String) {
-        val operation = exchange(JSONObject().put("offerSdp", sdp)
+        val operation = exchange(JSONObject().put("authorization", authorization).put("offerSdp", sdp)
             .put("display", shownSize?.let { (width, height) -> JSONObject().put("width", width).put("height", height) } ?: JSONObject())
             .put("abilities", JSONObject().put("speech", true).put("delegate", true).put("act", request.screenActions).put("annotate", request.screenActions))
             .put("replies", if(request.screenActions) "overlay" else "none"))
@@ -157,25 +197,56 @@ internal class SkydiveDriver(
 
     override fun introduce() {
         if(shownSize != null && !screen.visible()) tell(null)
-        earlier(MAX_EARLIER)?.let { sendText("$PHONE Earlier in this conversation, for your information only. Do not answer this:\n" +
-            MossWireProtocol.untrusted("context", it), byUser = false) }
+        earlier(MAX_EARLIER)?.let { inform("Earlier in this conversation, for your information only. Do not answer this:\n" + MossWireProtocol.untrusted("context", it)) }
     }
 
     override fun listening(active: Boolean) { transport?.audio?.setActive(active) }
     override fun sendAudio(bytes: ByteArray, count: Int) = transport?.audio?.write(bytes, count) == true
     override fun audioBacklog() = transport?.audio?.backlogBytes() ?: 0L
 
-    private fun send(type: String, fields: JSONObject) {
-        val event = DataFrame.text(fields.put("event_id", "evt_" + UUID.randomUUID().toString().replace("-", "")).put("type", type).toString())
+    /** Returns the id under which the service refers to this event. */
+    private fun send(type: String, fields: JSONObject): String {
+        val id = "evt_" + UUID.randomUUID().toString().replace("-", "")
+        val event = DataFrame.text(fields.put("event_id", id).put("type", type).toString())
         when(transport?.send(event)) {
             SendResult.ACCEPTED -> Unit
             SendResult.TOO_LARGE -> throw AudioFailure("PROVIDER_PROTOCOL_ERROR", "A live message is too long")
             else -> throw AudioFailure("NETWORK_FAILED", "Live Talk could not send input")
         }
+        return id
     }
 
-    override fun sendText(text: String, byUser: Boolean) = send("input.text.append", JSONObject()
-        .put("text", if(byUser || text.startsWith(PHONE)) text else "$PHONE $text").put("source", "typed").put("submission_id", UUID.randomUUID().toString()))
+    private fun append(text: String, correction: Long?) {
+        val id = send("input.text.append", JSONObject().put("text", text).put("source", "typed").put("submission_id", UUID.randomUUID().toString()))
+        unaccepted[id] = Unaccepted(SystemClock.elapsedRealtime(), correction)
+    }
+
+    override fun sendText(text: String, from: Turn?) {
+        if(from == null) { reports.addLast(text); return report(SystemClock.elapsedRealtime()) }
+        append(text, revision)
+        askedAt = SystemClock.elapsedRealtime()
+        // The picture an answer refers to can be the last one from before the text.
+        correctedAt = wallMs() - FRAME_MS
+    }
+
+    /** Something the model has to know at once and need not answer. */
+    private fun inform(text: String) {
+        append("$PHONE $text", null)
+        if(!userWaits(SystemClock.elapsedRealtime())) releaseInput()
+    }
+
+    /** The user is speaking, or has asked something that nothing answered yet. */
+    private fun userWaits(now: Long) = io.speaking || input != null && input !== answeredTurn && now - askedAt < ANSWER_WITHIN_MS
+
+    /**
+     * Sends what the phone has to say when no answer to the user is on its way. From then on commands may answer
+     * the phone, and the service would not say so: none of them counts as asked for by the user any more.
+     */
+    private fun report(now: Long) {
+        if(reports.isEmpty() || userWaits(now) || input != null && now - lastAnswerAt < ANSWER_PAUSE_MS) return
+        releaseInput()
+        while(reports.isNotEmpty()) append("$PHONE ${reports.removeFirst()}", null)
+    }
 
     private fun receive(message: String) {
         val event = runCatching { JSONObject(message) }.getOrElse { throw AudioFailure("PROVIDER_PROTOCOL_ERROR", "Live provider sent an unreadable event") }
@@ -200,10 +271,14 @@ internal class SkydiveDriver(
                 for(i in 0 until updates.length()) updates.optJSONObject(i)?.takeIf { it.optString("op") == "ready" }?.let(batch::addLast)
                 if(batch.isEmpty()) return
                 if(batches.size >= MAX_BATCHES) throw AudioFailure("PROVIDER_PROTOCOL_ERROR", "Live provider sent too many commands")
-                batches.addLast(Batch(batch))
+                // What arrives before a correction was accepted was decided without it.
+                val known = unaccepted.values.firstNotNullOfOrNull { it.revision }?.minus(1) ?: revision
+                if(known == revision) { answeredTurn = input; lastAnswerAt = SystemClock.elapsedRealtime() }
+                batches.addLast(Batch(batch, input, known, wallMs()))
                 carryOut()
             }
-            "annotations.clear" -> if(request.screenActions && screen.visible()) callScreen("clear-${UUID.randomUUID()}", commands.clearMarks())
+            "input.accepted" -> unaccepted.remove(event.optString("client_event_id"))
+            "annotations.clear" -> if(request.screenActions && screen.visible()) callScreen("clear-${UUID.randomUUID()}", commands.clearMarks(), input)
             "computer.label.updated" -> (SkydiveCommands.displayText(event) ?: event.optJSONObject("label")?.let(SkydiveCommands::displayText))?.let(::show)
         }
     }
@@ -220,58 +295,89 @@ internal class SkydiveDriver(
 
     /** Words for the screen reach the user even when nothing can be drawn on it. */
     private fun show(text: String) {
-        if(request.screenActions && screen.visible()) callScreen("label-${UUID.randomUUID()}", commands.label(text)) else say(text.take(SkydiveCommands.MAX_SPOKEN))
+        if(request.screenActions && screen.visible()) callScreen("label-${UUID.randomUUID()}", commands.label(text), input) else say(text.take(SkydiveCommands.MAX_SPOKEN), input)
     }
 
     override fun tick(now: Long) {
+        if(unaccepted.values.firstOrNull()?.let { now - it.sentAt >= ACCEPT_MS } == true) throw AudioFailure("NETWORK_FAILED", "Live provider did not take the input")
+        if(io.speaking) askedAt = now
+        // An answer is over at some point. What the model does long after it, the user did not ask for.
+        if(input != null && !io.speaking && batches.isEmpty() && now - maxOf(askedAt, lastAnswerAt) >= ANSWER_WITHIN_MS) releaseInput()
         publish(now)
         carryOut()
+        report(now)
     }
 
     /** Takes commands one after another; stops while the phone is busy with one. */
     private fun carryOut() {
-        while(acting == null && wallMs() >= waitUntil) {
-            val batch = batches.peekFirst() ?: return
-            val update = batch.updates.pollFirst()
-            if(update == null) {
-                batches.removeFirst()
-                if(batch.receipts.length() > 0) send("computer.command.results",
-                    JSONObject().put("results", batch.receipts).put("held_modifiers", JSONArray(commands.heldModifiers)))
-                continue
-            }
+        while(true) {
+            sendReceipts()
+            if(acting != null || wallMs() < waitUntil) return
+            val batch = next() ?: return
+            val update = batch.updates.removeFirst()
             val id = update.optString("command_id")
             val command = update.optJSONObject("command")
-            if(id.isBlank() || id.length > MossWireProtocol.CALL_ID_CHARS || command == null) throw AudioFailure("PROVIDER_PROTOCOL_ERROR", "Live provider sent an incomplete command")
+            if(id.isBlank() || id.length > MossWireProtocol.CALL_ID_CHARS - TASK_CALL.length || command == null) throw AudioFailure("PROVIDER_PROTOCOL_ERROR", "Live provider sent an incomplete command")
             // The service repeats what it has no receipt for. Nothing may happen twice.
             val known = receipts[id]
-            if(known != null) { batch.receipts.put(known); batch.broken = batch.broken || known.optString("status") != "succeeded"; continue }
+            if(known != null) { batch.take(known); continue }
+            batch.waiting += id
+            underWay[id]?.let { it += batch; continue }
+            underWay[id] = mutableListOf(batch)
             val refusal = refusal(update, command, batch)
             if(refusal != null) { conclude(id, refusal); continue }
-            try { perform(id, commands.parse(command)) } catch(error: IllegalArgumentException) {
+            try { perform(id, commands.parse(command), batch) } catch(error: IllegalArgumentException) {
                 commands.discardDrag()
                 conclude(id, (error as? SkydiveRejected)?.message ?: "an unsupported or incomplete command")
             }
         }
     }
 
-    /** Whatever the model planned before the user said something else is void. The step under way ends by itself. */
+    private fun sendReceipts() {
+        for(batch in batches.filter { it.updates.isEmpty() && it.waiting.isEmpty() }) {
+            batches.remove(batch)
+            send("computer.command.results", JSONObject().put("results", batch.receipts).put("held_modifiers", JSONArray(commands.heldModifiers)))
+            // The model goes on from what came of its commands, no longer from the user's words alone.
+            if(batch.acted && input === batch.turn) releaseInput()
+        }
+    }
+
+    /** Commands keep their order. Only what depends on nothing before it passes one whose outcome is still open. */
+    private fun next(): Batch? {
+        var held = false
+        for(batch in batches) {
+            val command = batch.updates.peekFirst() ?: continue
+            if(command.optJSONObject("command")?.let(commands::independent) == true) return batch
+            if(!held && batch.waiting.isEmpty()) return batch
+            held = true
+        }
+        return null
+    }
+
+    /**
+     * Whatever the model planned before the user said something else is void. The step under way ends by itself,
+     * and so does a task Taku Agent already knows of; one it has not been told about never happens.
+     */
     override fun answerInterrupted() {
-        batches.forEach { it.overtaken = true }
+        revision++
+        correctedAt = wallMs()
         waitUntil = 0
+        for(id in underWay.keys.toList()) if(withdrawCall(TASK_CALL + id)) conclude(id, OVERTAKEN)
     }
 
     /** Why [command] must not happen now, or null. */
     private fun refusal(update: JSONObject, command: JSONObject, batch: Batch): String? {
         if(checking) return "the service was still checking"
-        if(batch.overtaken) return "the user said something else"
+        val taken = update.optLong("input_video_capture_ntp_ms")
+        val decidedAt = if(taken > 0) phoneTime(taken - NTP_EPOCH_MS) else batch.arrivedAt - USUAL_DELAY_MS
+        if(batch.revision != revision || decidedAt < correctedAt) return OVERTAKEN
         if(commands.independent(command)) return null
         if(batch.broken) return "an earlier command did not work"
+        if(taken > 0 && decidedAt < inViewSince) return SCREEN_CHANGED
         if(!commands.aimed(command)) return null
-        if(!screen.visible()) return "the screen is not shared right now"
-        val taken = update.optLong("input_video_capture_ntp_ms")
+        if(!screen.visible()) return NOT_SHARED
         if(taken <= 0) return "it came without the time of the picture"
-        val capturedAt = phoneTime(taken - NTP_EPOCH_MS)
-        return if(capturedAt < screenChangedAt || capturedAt < wallMs() - AIMED_WITHIN_MS) "the screen has changed since that picture" else null
+        return if(decidedAt < screenChangedAt || decidedAt < wallMs() - AIMED_WITHIN_MS) SCREEN_CHANGED else null
     }
 
     /**
@@ -285,19 +391,23 @@ internal class SkydiveDriver(
         return listOf(captured + (now - awakeNs() / 1_000_000 - clockApart), captured).firstOrNull { it in possible } ?: (now - USUAL_DELAY_MS)
     }
 
-    private fun perform(id: String, command: SkydiveCommand) {
+    private fun perform(id: String, command: SkydiveCommand, batch: Batch) {
         when(command) {
-            is SkydiveCommand.Step -> { acting = id; callScreen(id, command.step) }
-            is SkydiveCommand.Say -> { say(command.text); conclude(id) }
+            is SkydiveCommand.Step -> { acting = id; batch.acted = true; callScreen(id, command.step, batch.turn) }
+            is SkydiveCommand.Say -> { say(command.text, batch.turn); conclude(id) }
             is SkydiveCommand.Task -> {
-                val asked = input != null
-                // The service allows a receipt no words; what became of the task follows as text.
-                callAgent(TASK_CALL + id, JSONObject().put("action", "submit").put("text", command.prompt))
-                conclude(id, if(asked) null else "the user did not ask for it")
+                // Nothing is done yet: the receipt waits for what Taku Agent, or the user it asks, decides.
+                batch.acted = true
+                callAgent(TASK_CALL + id, JSONObject().put("action", "submit").put("text", command.prompt), batch.turn, MossWireProtocol.ASYNC_TOOL_MS)
+            }
+            is SkydiveCommand.Look -> if(!screen.visible()) conclude(id, NOT_SHARED) else {
+                look = Look(command.x, command.y, SystemClock.elapsedRealtime() + LOOK_MS)
+                lastFrameAt = 0
+                conclude(id)
             }
             is SkydiveCommand.Wait -> { waitUntil = wallMs() + command.millis; conclude(id) }
             SkydiveCommand.Nothing -> conclude(id)
-            SkydiveCommand.Hangup -> { callAgent(TASK_CALL + id, JSONObject().put("action", "stop")); conclude(id) }
+            SkydiveCommand.Hangup -> { callAgent(TASK_CALL + id, JSONObject().put("action", "stop"), batch.turn); conclude(id) }
         }
     }
 
@@ -310,7 +420,7 @@ internal class SkydiveDriver(
             Log.i("AudioLive", "provider=skydive command refused: $problem")
         }
         receipts[id] = receipt
-        batches.peekFirst()?.let { batch -> batch.receipts.put(receipt); if(problem != null) batch.broken = true }
+        for(batch in underWay.remove(id).orEmpty()) { batch.waiting -= id; batch.take(receipt) }
     }
 
     override fun sendResult(callId: String, action: String, result: JSONObject) {
@@ -321,8 +431,10 @@ internal class SkydiveDriver(
             if(!done) commands.discardDrag()
             return conclude(callId, if(done) null else result.optString("message").ifBlank { "the phone did not do it" })
         }
-        if(callId.startsWith(TASK_CALL) && action != "stop")
-            sendText("$PHONE Answer of the background agent to your last request:\n" + MossWireProtocol.untrusted("task_result", result.toString()), byUser = false)
+        if(!callId.startsWith(TASK_CALL) || action == "stop") return
+        // The service allows a receipt no words, so what became of the task follows as text.
+        conclude(callId.removePrefix(TASK_CALL), if(result.optString("state") in TAKEN_ON) null else "Taku Agent did not take the task on")
+        sendText("Answer of the background agent to your last request:\n" + MossWireProtocol.untrusted("task_result", result.toString()), from = null)
     }
 
     /** Sends the screen while it may be seen, and tells the model when that changes. */
@@ -331,28 +443,37 @@ internal class SkydiveDriver(
         if(!videoPossible) return screen.stop("VIDEO_UNSUPPORTED")
         if(lastPicture != null && (!screen.shared || now - lastCheckAt >= CHECK_MS)) {
             lastCheckAt = now
-            if(!screen.visible()) return withdraw(video)
+            if(!stillInView()) return withdraw(video)
         }
         if(now - lastFrameAt < FRAME_MS) return
         lastFrameAt = now
         // The screen can lock while its picture is being taken.
-        val picture = screen.picture() ?: return if(lastPicture != null && !screen.visible()) withdraw(video) else Unit
-        if(lastPicture == null) {
-            video.permit(++epoch)
-            screenChangedAt = wallMs()
-            if(epoch == 1L) firstFrameAt = screenChangedAt
-        }
-        if(picture !== lastPicture) lastPixels = picture.i420()
-        lastPicture = picture
+        val picture = screen.picture() ?: return if(lastPicture != null && !stillInView()) withdraw(video) else Unit
+        if(lastPicture?.let { it.width == picture.width && it.height == picture.height } != true || screen.grant != grant) comeIntoView(video)
+        val looking = look?.takeIf { now < it.until }
+        if(picture !== lastPicture || looking !== lastLook) lastPixels = (looking?.let { SkydiveLens.over(picture, it.x, it.y) } ?: picture).i420()
+        lastPicture = picture; lastLook = looking
         tell(picture.width to picture.height)
         // Also when nothing moved: the service judges commands by the time of the newest picture.
         val pixels = shareMemory(lastPixels)
+        // It can also lock while the picture is being prepared.
+        if(!screen.maySend(picture)) { pixels.release(); return withdraw(video) }
         video.publish(FrameHandle(++frameId, epoch, picture.width, picture.height, 0, awakeNs(), pixels.memory) { pixels.release() })
+    }
+
+    private fun stillInView() = screen.visible() && screen.grant == grant
+
+    private fun comeIntoView(video: VideoTrackPublisher) {
+        video.permit(++epoch)
+        grant = screen.grant
+        look = null
+        inViewSince = wallMs(); screenChangedAt = inViewSince
+        if(epoch == 1L) firstFrameAt = inViewSince
     }
 
     private fun withdraw(video: VideoTrackPublisher) {
         video.revoke(epoch)
-        lastPicture = null; lastPixels = ByteArray(0)
+        lastPicture = null; lastPixels = ByteArray(0); look = null
         tell(null)
     }
 
@@ -360,8 +481,8 @@ internal class SkydiveDriver(
         if(size == shownSize) return
         shownSize = size
         if(size != null) commands = SkydiveCommands(size.first, size.second)
-        sendText("$PHONE " + (if(size == null) "The screen is not shared any more. You cannot see it now."
-            else "You see the screen now, ${size.first} by ${size.second} image pixels.") + " Do not answer this.", byUser = false)
+        inform((if(size == null) "The screen is not shared any more. You cannot see it now."
+            else "You see the screen now, ${size.first} by ${size.second} image pixels.") + " Do not answer this.")
     }
 
     private companion object {
@@ -379,6 +500,18 @@ internal class SkydiveDriver(
         const val MAX_RECEIPTS = 512
         const val MAX_BATCHES = 32
         const val MAX_EARLIER = 6_000
+        /** Input the service has not accepted by then is lost, and the connection with it. */
+        const val ACCEPT_MS = 10_000L
+        /** An answer that has not begun by then, or has paused for so long, is not coming. */
+        const val ANSWER_WITHIN_MS = 10_000L
+        /** Commands of one answer follow each other faster than this. */
+        const val ANSWER_PAUSE_MS = 1_000L
+        const val LOOK_MS = 8_000L
+        /** What Taku Agent answers when it has a task; anything else means that nothing has begun. */
+        val TAKEN_ON = setOf("accepted", "queued")
+        const val OVERTAKEN = "the user said something else"
+        const val NOT_SHARED = "the screen is not shared right now"
+        const val SCREEN_CHANGED = "the screen has changed since that picture"
         const val TASK_CALL = "skydive-"
         /** Starts what the phone itself reports; the instructions the broker sends say so. */
         const val PHONE = "[Taku]"

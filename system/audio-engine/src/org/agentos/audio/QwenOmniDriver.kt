@@ -58,17 +58,24 @@ internal class QwenOmniDriver(
     /** One question and its answer, as items the service holds. */
     private class Exchange { val items = ArrayList<String>(); var record: String? = null; var recordDue = false }
     private class ToolCall(val id: String, val name: String, val arguments: String)
+    /** Text to be answered; [from] is null when the phone itself has something to say. */
+    private class Message(val text: String, val from: Turn?)
 
     @Volatile private var socket: WebSocket? = null
     private var accepted = false
-    private val messages = ArrayDeque<String>()
+    private val messages = ArrayDeque<Message>()
     private val exchanges = ArrayDeque<Exchange>()
     private var forgotten = false
     /** Whose words the service writes down next, in order; null for a silence that only carries a picture. */
     private val committed = kotlin.collections.ArrayDeque<Turn?>()
     private val unheard = HashMap<String, Turn?>()
     private var speaking: Turn? = null
-    private var question = false
+    /** The newest thing the user said or typed that no answer was asked for yet. */
+    private var question: Turn? = null
+    /** Whom the answer under way is for. What the model does in it counts as asked for by nobody else. */
+    private var answers: Turn? = null
+    /** The answer failed and is asked for again, with nothing added. */
+    private var again = false
     private var pictured = false
     private var askedAt = 0L
     private var asked = false
@@ -76,6 +83,7 @@ internal class QwenOmniDriver(
     private var overtaken = false
     private var failures = 0
     private var settledAt = 0L
+    private var lastCheckAt = 0L
     private val calls = ArrayList<ToolCall>()
     private var words = ""
     private val offersScreen get() = request.screenActions && LiveCapability.ACT in capabilities
@@ -86,20 +94,20 @@ internal class QwenOmniDriver(
         override fun ended() {
             attachPicture()
             send("input_audio_buffer.commit")
-            committed.addLast(speaking); speaking = null
-            question = true
+            committed.addLast(speaking)
+            question = speaking; speaking = null
             io.setSpeech(false)
             proceed()
         }
     })
 
     override val transcribes = true
-    override val answering get() = asked || question || messages.isNotEmpty()
+    override val answering get() = asked || again || question != null || messages.isNotEmpty()
 
     override fun connect() {
         accepted = false
         messages.clear(); exchanges.clear(); committed.clear(); unheard.clear(); calls.clear(); turns.reset()
-        speaking = null; question = false; pictured = false; asked = false; begun = false; overtaken = false; failures = 0; settledAt = 0
+        speaking = null; question = null; answers = null; again = false; pictured = false; asked = false; begun = false; overtaken = false; failures = 0; settledAt = 0
         // A new connection knows nothing of the call so far.
         forgotten = true
         val owner = connection
@@ -150,8 +158,9 @@ internal class QwenOmniDriver(
         turns.reset(); speaking = null
     }
 
-    override fun sendText(text: String, byUser: Boolean) {
-        messages.addLast(if(byUser) text else "$PHONE $text")
+    override fun sendText(text: String, from: Turn?) {
+        messages.addLast(Message(if(from != null) text else "$PHONE $text", from))
+        if(from != null) question = from
         proceed()
     }
 
@@ -159,19 +168,29 @@ internal class QwenOmniDriver(
     private fun attachPicture() {
         val picture = screen.picture() ?: return
         val image = jpeg(picture)
+        // The screen may have been locked while the picture was encoded.
+        if(!screen.maySend(picture)) return
         send("input_image_buffer.append", JSONObject().put("image", Base64.encodeToString(image, 0, image.size, Base64.NO_WRAP)))
         pictured = true
     }
 
     override fun tick(now: Long) {
+        // A picture is only taken with a question. A lock in between must not go unnoticed until then.
+        if(screen.shared && now - lastCheckAt >= CHECK_MS) { lastCheckAt = now; screen.visible() }
         if(asked && now - askedAt > LONGEST_ANSWER_MS) throw AudioFailure("NETWORK_FAILED", "Live provider did not answer")
         if(!asked) proceed()
     }
 
-    /** Asks for an answer once everything it depends on is there. */
+    /**
+     * Asks for an answer once everything it depends on is there. The user comes first; what the phone has to
+     * say gets an answer of its own, so that nothing in it can pass for the user's wish.
+     */
     private fun proceed() {
         val now = android.os.SystemClock.elapsedRealtime()
-        if(!connected || asked || turns.talking || now < settledAt || !question && messages.isEmpty()) return
+        if(!connected || asked || turns.talking || now < settledAt || question == null && !again && messages.isEmpty()) return
+        val asker = question
+        val sent = if(asker == null && again) emptyList() else messages.filter { (it.from != null) == (asker != null) }
+        if(asker != null || !again) answers = asker
         exchanges.addLast(Exchange())
         while(exchanges.size > KEPT) { exchanges.removeFirst().also { old -> (old.items + listOfNotNull(old.record)).forEach(::delete) }; forgotten = true }
         if(forgotten) earlier(MAX_RECORD)?.let { record ->
@@ -186,8 +205,9 @@ internal class QwenOmniDriver(
             send("input_audio_buffer.commit")
             committed.addLast(null)
         }
-        while(messages.isNotEmpty()) message(messages.removeFirst())
-        question = false; pictured = false
+        messages.removeAll(sent)
+        for(message in sent) message(message.text)
+        question = null; again = false; pictured = false
         asked = true; begun = false; overtaken = false; askedAt = now
         send("response.create")
     }
@@ -248,13 +268,13 @@ internal class QwenOmniDriver(
             return retry(message)
         }
         failures = 0
-        if(words.isNotBlank()) say(words.trim())
+        if(words.isNotBlank()) say(words.trim(), answers)
         for(call in calls.toList()) {
             val args = runCatching { JSONObject(call.arguments.ifBlank { "{}" }) }.getOrNull()
             when {
                 args == null -> sendResult(call.id, "", MossWireProtocol.toolError("Invalid Live tool arguments."))
-                call.name == LiveTextModel.AGENT -> callAgent(call.id, args)
-                call.name == LiveTextModel.SCREEN && offersScreen -> try { callScreen(call.id, LiveTextModel.step(args)) }
+                call.name == LiveTextModel.AGENT -> callAgent(call.id, args, answers)
+                call.name == LiveTextModel.SCREEN && offersScreen -> try { callScreen(call.id, LiveTextModel.step(args), answers) }
                     catch(error: IllegalArgumentException) { sendResult(call.id, "", MossWireProtocol.toolError(error.message ?: "Invalid step.")) }
                 else -> sendResult(call.id, "", MossWireProtocol.toolError("Unsupported Live tool."))
             }
@@ -273,7 +293,7 @@ internal class QwenOmniDriver(
     private fun retry(message: String) {
         if(refused(message)) throw AudioFailure("PROVIDER_BILLING", "Live provider refused to answer")
         if(++failures >= MOST_FAILURES) throw AudioFailure("PROVIDER_REJECTED", "Live provider does not answer")
-        question = true
+        again = true
         proceed()
     }
 
@@ -288,7 +308,7 @@ internal class QwenOmniDriver(
         // What a tap did is only on the screen once it has stopped moving.
         if(result.optString("state") == "done") settledAt = android.os.SystemClock.elapsedRealtime() + SETTLE_MS
         sendText("Result of your call ${action.ifBlank { callId }}. Go on with the user's request, or tell the user what came of it:\n" +
-            MossWireProtocol.untrusted("task_result", result.toString()), byUser = false)
+            MossWireProtocol.untrusted("task_result", result.toString()), from = null)
     }
 
     private companion object {
@@ -299,6 +319,7 @@ internal class QwenOmniDriver(
         const val MAX_RECORD = 4_000
         const val LONGEST_ANSWER_MS = 25_000L
         const val SETTLE_MS = 600L
+        const val CHECK_MS = 200L
         const val MOST_FAILURES = 3
         /** Room for one picture; more than that waiting means the connection is not moving. */
         const val MAX_QUEUED_BYTES = 600_000L

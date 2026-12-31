@@ -30,27 +30,18 @@ internal class LiveRtcBinding private constructor(
 ) : PeerWorker {
     private val main = Handler(Looper.getMainLooper())
     private val replies = Messenger(Handler(Looper.getMainLooper()) { receive(it); true })
-    private val lock = Any()
-    private var service: Messenger? = null
-    private var pid = 0
-    private var released = false
-    /** Requests made before the process answered, in order. */
-    private val waiting = mutableListOf<Message>()
+    @Volatile private var pid = 0
     private val death = IBinder.DeathRecipient { main.post { events.onFailed(CloseReason.WORKER_DIED, null) } }
+    private val service = BoundService(object : BoundService.Platform<IBinder> {
+        override fun bind() = context.bindService(Intent(context, LiveRtcService::class.java), connection, Context.BIND_AUTO_CREATE)
+        override fun unbind() { runCatching { context.unbindService(connection) } }
+        override fun watch(service: IBinder) = service.linkToDeath(death, 0)
+        override fun unwatch(service: IBinder) { service.unlinkToDeath(death, 0) }
+    })
 
-    private val connection = object : ServiceConnection {
+    private val connection: ServiceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-            try {
-                binder.linkToDeath(death, 0)
-                synchronized(lock) {
-                    if(released) return
-                    service = Messenger(binder)
-                    waiting.forEach(::deliver)
-                    waiting.clear()
-                }
-            } catch (_: RemoteException) {
-                events.onFailed(CloseReason.WORKER_DIED, "died while connecting")
-            }
+            try { service.connected(binder) } catch(_: RemoteException) { events.onFailed(CloseReason.WORKER_DIED, "died while connecting") }
         }
         // linkToDeath reports the same death; whichever arrives first ends the peer.
         override fun onServiceDisconnected(name: ComponentName) = events.onFailed(CloseReason.WORKER_DIED, null)
@@ -63,7 +54,7 @@ internal class LiveRtcBinding private constructor(
             putString(LiveRtcProtocol.SPEC, spec.toJson())
             putParcelable(LiveRtcProtocol.MEMORY, memory)
         })
-        val bound = runCatching { context.bindService(Intent(context, LiveRtcService::class.java), connection, Context.BIND_AUTO_CREATE) }
+        val bound = runCatching { service.open() }
         if(bound.getOrNull() != true) main.post { events.onFailed(CloseReason.WORKER_UNAVAILABLE, bound.exceptionOrNull()?.javaClass?.simpleName) }
     }
 
@@ -79,43 +70,28 @@ internal class LiveRtcBinding private constructor(
     })
 
     override fun release() {
-        synchronized(lock) {
-            released = true
-            waiting.clear()
-            service?.let {
-                deliver(message(LiveRtcProtocol.CLOSE))
-                it.binder.unlinkToDeath(death, 0)
-            }
-            service = null
-        }
-        // Not bound when the bind itself was refused. The mapping stays valid until it is collected.
-        runCatching { context.unbindService(connection) }
+        service.close { deliver(it, message(LiveRtcProtocol.CLOSE)) }
+        // The mapping stays valid until it is collected.
         memory.close()
     }
 
     override fun kill() {
-        val target = synchronized(lock) { pid }
+        val target = pid
         if(target > 0 && target != Process.myPid()) Process.killProcess(target)
     }
 
-    private fun request(message: Message) = synchronized(lock) {
-        when {
-            released -> Unit
-            service == null -> waiting += message
-            else -> deliver(message)
-        }
-    }
+    private fun request(message: Message) = service.request { deliver(it, message) }
 
     /** A dead process is reported by [death]; a message lost with it needs no second report. */
-    private fun deliver(message: Message) {
+    private fun deliver(to: IBinder, message: Message) {
         message.replyTo = replies
-        try { service?.send(message) } catch (error: RemoteException) { Log.w("LiveRtc", "worker gone ${error.javaClass.simpleName}") }
+        try { Messenger(to).send(message) } catch (error: RemoteException) { Log.w("LiveRtc", "worker gone ${error.javaClass.simpleName}") }
     }
 
     private fun receive(message: Message) {
         val body = message.data.apply { classLoader = LiveRtcBinding::class.java.classLoader }
         when(message.what) {
-            LiveRtcProtocol.PID -> synchronized(lock) { pid = message.arg1 }
+            LiveRtcProtocol.PID -> pid = message.arg1
             LiveRtcProtocol.LOCAL_OFFER -> events.onLocalOffer(body.getString(LiveRtcProtocol.SDP)!!)
             LiveRtcProtocol.ICE_STATE -> events.onIceState(IceState.valueOf(body.getString(LiveRtcProtocol.STATE)!!))
             LiveRtcProtocol.CHANNEL_OPEN -> events.onChannelOpen()

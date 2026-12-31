@@ -26,10 +26,14 @@ internal data class AudioGeminiSettings(val configured: Boolean, val masked: Str
  * aloud. The Broker stores it (`liveTalk.allowLockedReads` in `audio-settings.json`, on when unset) and always
  * publishes a boolean; a snapshot without one reads as not allowed (see [AudioSettings.allowLockedReads]).
  */
-internal data class AudioLiveSettings(val profile: LiveProfile, val configured: Boolean, val gemini: AudioGeminiSettings,
+internal data class AudioLiveSettings(
+    /** As it was saved, also when this build does not know it; [profile] is null then. */
+    val profileId: String, val configured: Boolean, val gemini: AudioGeminiSettings,
     val moss: AudioGeminiSettings, val qwen: AudioGeminiSettings, val qwenWorkspace: String?, val local: AudioLocalModelSettings,
     /** Whether this phone holds a ChatGPT login that Skydive can use, whatever the main assistant runs on. */
-    val chatgptLiveSignedIn: Boolean, val configuredProfiles: Set<String>, val allowLockedReads: Boolean)
+    val chatgptLiveSignedIn: Boolean, val configuredProfiles: Set<String>, val allowLockedReads: Boolean) {
+    val profile: LiveProfile? get() = AudioProfiles.live(profileId)
+}
 /**
  * "Hey Taku": the saved setting (`wake` in `audio-settings.json`) and the engine's live runtime [state]
  * (`off`, `listening`, `paused`, `stopped`, `blocked`) with [blockedReason] when blocked.
@@ -58,7 +62,8 @@ internal data class AudioSettingsSnapshot(
             .put("fal", JSONObject().put("configured", fal.configured).put("masked", fal.masked ?: JSONObject.NULL)
                 .put("model", fal.model).put("models", models).put("realtimeAvailable", false)
                 .put("error", fal.error?.name ?: JSONObject.NULL))
-            .put("live", JSONObject().put("configured", live.configured).put("profileId", live.profile.id)
+            .put("live", JSONObject().put("configured", live.configured).put("profileId", live.profileId)
+                .put("error", if (live.profile == null) "UNSUPPORTED_PROFILE" else JSONObject.NULL)
                 .put("allowLockedReads", live.allowLockedReads)
                 .put("gemini", key(live.gemini)).put("moss", key(live.moss))
                 .put("qwen", key(live.qwen).put("workspace", live.qwenWorkspace ?: JSONObject.NULL))
@@ -89,7 +94,7 @@ internal sealed class AudioSettingsCommand {
     open val isCredential: Boolean get() = false
     /**
      * Loosens a user privacy choice: picking the Live provider (which cloud hears the user's audio and can see
-     * a shared screen), turning locked reads on, or turning "Hey Taku" listening on, allowing it while locked
+     * a shared screen), changing or removing the address of the user's own model server, turning locked reads on, or turning "Hey Taku" listening on, allowing it while locked
      * or resuming it. Trusted callers and the Taku Audio page only; an app with a `taku.control` grant may only
      * tighten these (turn locked reads or listening off, pause or stop listening).
      */
@@ -124,7 +129,7 @@ internal sealed class AudioSettingsCommand {
     data class SaveLocalEndpoint(val endpoint: String, val model: String) : AudioSettingsCommand() {
         override val isUserPrivacy get() = true
     }
-    object RemoveLocalEndpoint : AudioSettingsCommand()
+    object RemoveLocalEndpoint : AudioSettingsCommand() { override val isUserPrivacy get() = true }
     data class SelectLiveProvider(val profile: LiveProfile) : AudioSettingsCommand() {
         override val isUserPrivacy get() = true
     }
@@ -244,6 +249,7 @@ internal object AudioSettings {
         "INVALID_ARGUMENT" -> AudioSettingsFailure(code, "Invalid settings parameters. Check and retry")
         "UNSUPPORTED_OPERATION" -> AudioSettingsFailure(code, "This audio settings operation is not supported")
         "PROVIDER_NOT_CONFIGURED" -> AudioSettingsFailure(code, "First add or save your fal Key again in Taku Audio")
+        "UNSUPPORTED_PROFILE" -> AudioSettingsFailure(code, "This version does not know the selected Live Talk model. Select one again in Taku Audio")
         "SETTINGS_UNREADABLE" -> AudioSettingsFailure(code, "Saved audio settings cannot be read. Select them again in Taku Audio")
         "UNSUPPORTED_LANGUAGE" -> AudioSettingsFailure(code, "The recognition language is not supported. Select Chinese or English")
         "SETTINGS_NOT_SAVED" -> AudioSettingsFailure(code, "Could not confirm settings were saved. Refresh to check the current state")
@@ -310,7 +316,6 @@ internal object AudioSettings {
         val masked = if (fal.isNull("masked")) null else text(fal, "masked")
         val falError = if (fal.isNull("error")) null else AudioFalError.valueOf(text(fal, "error"))
         val live = value.getJSONObject("live")
-        val profile = AudioProfiles.live(text(live, "profileId")) ?: error("Invalid Live Talk provider")
         fun optional(objectValue: JSONObject, key: String) = if (objectValue.isNull(key)) null else text(objectValue, key)
         fun key(name: String): AudioGeminiSettings {
             val entry = live.optJSONObject(name) ?: return AudioGeminiSettings(false, null, null)
@@ -328,7 +333,7 @@ internal object AudioSettings {
         return AudioSettingsSnapshot(boolean(value, "enabled"), boolean(value, "audioEnabled"),
             revision("systemRevision"), revision("audioRevision"), Collections.unmodifiableMap(reading),
             AudioFalSettings(boolean(fal, "configured"), masked, text(fal, "model"), Collections.unmodifiableList(models), falError),
-            AudioLiveSettings(profile, boolean(live, "configured"), key("gemini"), key("moss"), key("qwen"),
+            AudioLiveSettings(text(live, "profileId"), boolean(live, "configured"), key("gemini"), key("moss"), key("qwen"),
                 live.optJSONObject("qwen")?.let { optional(it, "workspace") }, local, live.opt("chatgptLiveSignedIn") == true,
                 AudioProfiles.liveProfiles.filter { liveConfigured(value, it) }.mapTo(HashSet()) { it.id }, allowLockedReads),
             DictationResolver(context).inspect(value),
@@ -347,6 +352,9 @@ internal object AudioSettings {
     /** The Live model the user selected; null without a snapshot or when it names one this build does not know. */
     fun liveProfile(snapshot: JSONObject?): LiveProfile? = AudioProfiles.live(snapshot?.optJSONObject("live")?.opt("profileId") as? String)
 
+    /** The ChatGPT sign-in a Skydive call is bound to, as the Broker names it; null while there is none. */
+    fun skydiveAuthorization(snapshot: JSONObject?): String? = snapshot?.optJSONObject("live")?.opt("skydiveAuthorization") as? String
+
     /** Whether the key, login or address [profile] needs is there. */
     fun liveConfigured(snapshot: JSONObject?, profile: LiveProfile): Boolean {
         val live = snapshot?.optJSONObject("live")
@@ -356,6 +364,15 @@ internal object AudioSettings {
             else -> live?.optJSONObject(profile.account)?.opt("configured") == true
         }
     }
+
+    /**
+     * The Live models whose calls cannot go on once [current] has become [next]: the key, login or address is
+     * gone, or Skydive's sign-in is another one. A call never changes accounts, however good the new one is.
+     */
+    fun endedLive(current: JSONObject?, next: JSONObject): Set<String> =
+        AudioProfiles.liveProfiles.filterNot { liveConfigured(next, it) }.mapTo(HashSet()) { it.id }.apply {
+            if (current != null && skydiveAuthorization(current) != skydiveAuthorization(next)) add(AudioProfiles.LIVE_SKYDIVE)
+        }
 
     private val WAKE_FIELDS = setOf("enabled", "allowWhenLocked")
     private val WAKE_MODES = setOf("pause", "resume", "stop")

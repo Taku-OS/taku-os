@@ -39,7 +39,9 @@ class AudioEngineService : Service(), LiveVideoHost {
                     screenshotsAllowed = { screenshotsAllowed() },
                     // Read now, off this thread, so a share's first frame already knows the protected apps.
                     screenMask = LiveScreenPolicySource.of(this).let { policy -> policy.prefetch(); { policy.reason() } })
-                AudioProfiles.LIVE_SKYDIVE -> SkydiveDriver(this, request, livePhone(), { org.agentos.audio.realtime.LiveRtcBinding.transport(this) }, ::sharedPixels)
+                AudioProfiles.LIVE_SKYDIVE -> SkydiveDriver(this, request, livePhone(),
+                    AudioSettings.skydiveAuthorization(config) ?: throw AudioFailure("PROVIDER_NOT_CONFIGURED", "Sign in to ChatGPT in Settings"),
+                    { org.agentos.audio.realtime.LiveRtcBinding.transport(this) }, ::sharedPixels)
                 AudioProfiles.LIVE_QWEN -> QwenOmniDriver(this, request, livePhone(), liveHttp, MirroredScreen::jpeg)
                 AudioProfiles.LIVE_LOCAL -> localDriver(request)
                 else -> throw AudioFailure("UNSUPPORTED_PROFILE", "Choose a Live Talk provider")
@@ -53,7 +55,7 @@ class AudioEngineService : Service(), LiveVideoHost {
     private fun livePhone()=LivePhone(
         speech={KokoroLiveSpeech(ModelResources.root(this),::readingVoice)},
         screen={MirroredScreen(this)},
-        screenBlocked=LiveScreenPolicySource.of(this).let{policy->policy.prefetch();{if(screenshotsAllowed())policy.reason()else "SCREENSHOTS_OFF"}},
+        screenBlocked=LiveScreenPolicySource.of(this,foregroundMs=0).let{policy->policy.prefetch();{if(screenshotsAllowed())policy.reason()else "SCREENSHOTS_OFF"}},
         allowLockedRead={AudioSettings.allowLockedReads(config)},cue=LiveConnectCue(this))
     /** The user's own model server: a realtime one over TLS, or a chat server that the phone listens and speaks for. */
     private fun localDriver(request: AudioRequest): AudioDriver {
@@ -120,7 +122,7 @@ class AudioEngineService : Service(), LiveVideoHost {
         }
         if(!next.optBoolean("enabled") || !next.optBoolean("audioEnabled"))runtime.revoke("POLICY_REVOKED")
         if(next.optJSONObject("fal")?.optBoolean("configured")!=true)runtime.revokeProfiles(AudioProfiles.fal,"PROVIDER_REMOVED")
-        runtime.revokeProfiles(AudioProfiles.liveProfiles.filterNot{AudioSettings.liveConfigured(next,it)}.mapTo(HashSet()){it.id},"PROVIDER_REMOVED")
+        runtime.revokeProfiles(AudioSettings.endedLive(current,next),"PROVIDER_REMOVED")
         for((binder,value) in clients.toMap()) {
             val uid=value.first.substringBefore(':').toInt()
             if(!allowedConfig(uid)) {
@@ -694,7 +696,7 @@ class AudioEngineService : Service(), LiveVideoHost {
                         profile=="local-hybrid" -> textConfigured
                         else -> true
                     }
-                    if(dictationStatus==null && !configured && (purpose=="LIVE_TALK" || profile in AudioProfiles.fal))reasons.add("PROVIDER_NOT_CONFIGURED")
+                    if(dictationStatus==null && !configured && (live!=null || profile in AudioProfiles.fal))reasons.add("PROVIDER_NOT_CONFIGURED")
                     if(media && profile in listOf("local-hybrid","fal-whisper") && !textConfigured)reasons.add("TEXT_MODEL_NOT_CONFIGURED")
                     val row=JSONObject().put("purpose",purpose).put("profileId",profile).put("language",language).put("output",output)
                         .put("registered",purpose!="LIVE_TALK" || live!=null).put("configured",configured).put("modelResourcesReady",modelReady)

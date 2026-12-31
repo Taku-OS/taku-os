@@ -46,15 +46,27 @@ sealed interface LiveAudioEvent {
      * Agent must refuse `submit`, `steer` and `correct` for it. Drivers already answer such calls for
      * `submit`, `steer`, `correct`, `cancel` and `confirm` with `notSent` themselves, so only
      * `status`, `history`, `video` (`videoSource:"none"` only), `mute` and `stop` arrive unowned.
+     *
+     * [evidence] says how the phone knows what the user asked for: [TRANSCRIPT] when an [Input] with this
+     * [itemId] carries the words, [SPEECH] when the phone only heard the user speak and the model never tells
+     * the words (there will be no [Input]; [text] is what the model made of them), [NONE] without [itemId].
+     * [SPEECH] does not prove a request. Whoever carries it out may refuse it (`notSent` with
+     * `USER_REQUEST_REQUIRED`) or ask the user first, and answers the call only once that is settled: the
+     * model is told nothing until then, and a [ToolCancelled] ends the wait.
      */
-    data class Tool(val callId: String, val itemId: String, val action: String, val text: String, val args: String = "{}") : LiveAudioEvent
+    data class Tool(val callId: String, val itemId: String, val action: String, val text: String, val args: String = "{}",
+        val evidence: String = if(itemId.isBlank()) NONE else TRANSCRIPT) : LiveAudioEvent {
+        companion object { const val TRANSCRIPT = "transcript"; const val SPEECH = "speech"; const val NONE = "none" }
+    }
     /**
      * One step the model takes on the screen, for a caller that opened with [AudioRequest.screenActions].
      * [args] is a JSON object; points count from the top left in a grid of `width` x `height` that spans
      * the whole screen, whatever its real size. The caller decides whether the step is allowed, carries it
      * out and answers with [LiveAudioCommand.ToolResult] (`state` `done` or `failed`, and `message`).
+     * [itemId] is the user input this step answers directly. It is empty for a step the model takes on its
+     * own, after seeing what an earlier one did or because of anything else than the user's words.
      */
-    data class ScreenAction(val callId: String, val action: String, val args: String) : LiveAudioEvent
+    data class ScreenAction(val callId: String, val action: String, val args: String, val itemId: String = "") : LiveAudioEvent
     data class Mic(val muted: Boolean) : LiveAudioEvent
     data class Speech(val active: Boolean) : LiveAudioEvent
     data class TaskResult(val offerId: String, val sent: Boolean) : LiveAudioEvent

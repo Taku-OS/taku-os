@@ -17,8 +17,10 @@ private val SILENCE = ByteArray(LiveSpeechTurns.BLOCK_BYTES)
 private class Omni(request: AudioRequest = Harness.request("qwen-omni")) {
     val client = OkHttpClient.Builder().build()
     val harness = Harness()
-    val driver = QwenOmniDriver(Harness.context(), request, harness.phone, client, { byteArrayOf(1, 2, 3) })
+    @Volatile var encoding: () -> Unit = {}
+    val driver = QwenOmniDriver(Harness.context(), request, harness.phone, client, { encoding(); byteArrayOf(1, 2, 3) })
     private var items = 0
+    private var committed = 0
     init { EngineConfig.credential = "test-fixture"; harness.driver = driver; driver.start(harness) }
     val socket get() = client.sockets.last().first
     fun hear(event: String) = client.sockets.last().second.onMessage(socket, event)
@@ -33,7 +35,12 @@ private class Omni(request: AudioRequest = Harness.request("qwen-omni")) {
         hear("""{"type":"session.updated"}"""); harness.until("ready") { harness.all<LiveAudioEvent.Connection>().count { it.phase == "connected" } > before }
     }
     fun greeted() = ready().apply { harness.until("the greeting") { count("response.create") == 1 }; answer("Hi.") }
+    /** The service names every piece of sound it was given, the silence that carries a picture included. Returns the newest name. */
+    fun commits(): String { while(committed < count("input_audio_buffer.commit")) hear("""{"type":"input_audio_buffer.committed","item_id":"item${committed++}"}"""); return "item${committed - 1}" }
+    fun transcribe(item: String, words: String) =
+        hear(JSONObject().put("type", "conversation.item.input_audio_transcription.completed").put("item_id", item).put("transcript", words).toString())
     fun answer(words: String = "", vararg calls: Pair<String, JSONObject>) {
+        commits()
         hear("""{"type":"response.created"}""")
         for((index, call) in calls.withIndex()) hear(JSONObject().put("type", "response.function_call_arguments.done").put("call_id", "c${items++}-$index")
             .put("name", call.first).put("arguments", call.second.toString()).toString())
@@ -46,9 +53,8 @@ private class Omni(request: AudioRequest = Harness.request("qwen-omni")) {
         val asked = count("response.create")
         feed(VOICE, 10); feed(SILENCE, 16)
         harness.until("the question") { count("response.create") == asked + 1 }
-        val item = "item${items++}"
-        hear("""{"type":"input_audio_buffer.committed","item_id":"$item"}""")
-        if(words != null) hear(JSONObject().put("type", "conversation.item.input_audio_transcription.completed").put("item_id", item).put("transcript", words).toString())
+        val item = commits()
+        if(words != null) transcribe(item, words)
     }
     fun end() { driver.close(); harness.until("release") { harness.released } }
 }
@@ -81,12 +87,13 @@ private class Model : LocalModel {
     fun done() { lines += "done" }
 }
 
-private class Local(val model: Model = Model()) {
+private class Local(val model: Model = Model(), request: AudioRequest = Harness.request("local")) {
     val harness = Harness()
     lateinit var words: (String, Boolean) -> Unit
     @Volatile var ears = 0
-    val driver = LocalCustomDriver(Harness.context(), Harness.request("local"), harness.phone, "my-model", { model },
-        { heard, _ -> words = heard; ears++; object : LiveEars { override fun hear(pcm: ByteArray, count: Int) {}; override fun close() { ears-- } } })
+    @Volatile var heard = 0
+    val driver = LocalCustomDriver(Harness.context(), request, harness.phone, "my-model", { model },
+        { told, _ -> words = told; ears++; object : LiveEars { override fun hear(pcm: ByteArray, count: Int) { heard += count }; override fun close() { ears-- } } })
     init { harness.driver = driver; driver.start(harness) }
     fun greeted() = apply { harness.until("the greeting") { model.asked.size == 1 }; model.words("Hi."); model.done(); harness.until("speech") { harness.said.isNotEmpty() }
         harness.until("the end of the reply") { harness.all<LiveAudioEvent.Output>().any { it.final } } }
@@ -96,10 +103,10 @@ private class Local(val model: Model = Model()) {
 
 fun main() {
     runTests(::qwenIsReadyOnlyWhenConfigured, ::qwenAnswersSentencesOfTheUser, ::qwenKeepsTheFirstWords, ::qwenStopsWhenSpokenOver, ::qwenToolsWaitForTheWords,
-        ::qwenSeesTheScreenOnDemand, ::qwenErrorsAreToldApart, ::qwenHostsAreFixed, ::manyRoundsKeepTheConversationSmall,
-        ::localAnswersTurnByTurn, ::localStopsWhenSpokenOver, ::localToolsAndTheirRefusal, ::localErrorsAreToldApart, ::stepsAreReadStrictly, ::sentencesAreFound,
+        ::qwenActsOnlyInAnswerToTheUser, ::qwenSeesTheScreenOnDemand, ::qwenNeverSendsAPictureFromBeforeALock, ::mutedCallsHearTheUserAfterwards, ::qwenErrorsAreToldApart, ::qwenHostsAreFixed, ::manyRoundsKeepTheConversationSmall,
+        ::localAnswersTurnByTurn, ::localStopsWhenSpokenOver, ::localToolsAndTheirRefusal, ::localActsOnlyInAnswerToTheUser, ::localAnswersOnTheLockScreen, ::localAsksAgainWithinOneBudget, ::localNeverSaysTheSameTwice, ::localErrorsAreToldApart, ::stepsAreReadStrictly, ::sentencesAreFound,
         ::noOtherServiceIsInvolved)
-    println("PASS TextModelDriverTest: Qwen setup gate, sentences, first words, interruption, transcripts before tools, pictures on demand, error classes, bounded context; local turns, cancel, tools, errors")
+    println("PASS TextModelDriverTest: Qwen setup gate, sentences, first words, interruption, transcripts before tools, tools only for the user, pictures on demand and never old, late microphone, error classes, bounded context; local turns, cancel, tools, lock screen, one budget for errors")
 }
 
 private fun qwenIsReadyOnlyWhenConfigured() {
@@ -210,6 +217,76 @@ private fun qwenSeesTheScreenOnDemand() {
     call.end()
 }
 
+private fun qwenActsOnlyInAnswerToTheUser() {
+    Harness.reset()
+    val call = Omni(Harness.request("qwen-omni", screenActions = true, video = "screen")).greeted(); val harness = call.harness
+    fun tools() = harness.all<LiveAudioEvent.Tool>()
+    fun submit(text: String) = LiveTextModel.AGENT to JSONObject().put("action", "submit").put("text", text)
+    val tap = LiveTextModel.SCREEN to JSONObject("""{"action":"tap","point":[1,1]}""")
+    call.sentence("Book a table"); call.answer("", submit("Book a table"), tap)
+    harness.until("the task") { tools().size == 1 && harness.all<LiveAudioEvent.ScreenAction>().size == 1 }
+    val asked = tools().single().itemId
+    check(asked.isNotEmpty() && tools().single().evidence == LiveAudioEvent.Tool.TRANSCRIPT && harness.all<LiveAudioEvent.ScreenAction>().single().itemId == asked)
+
+    // The result leads to something else: that is the model's idea.
+    harness.driver.live(LiveAudioCommand.ToolResult(tools().single().callId, """{"state":"accepted"}"""))
+    harness.until("the news") { call.texts().last().contains("accepted") }
+    call.answer("", submit("Order flowers"), tap)
+    harness.until("a refusal") { call.texts().any { "notSent" in it } }
+    check(tools().size == 1) { "a result cannot ask for another task" }
+    harness.until("the step") { harness.all<LiveAudioEvent.ScreenAction>().size == 2 }
+    check(harness.all<LiveAudioEvent.ScreenAction>().last().itemId.isEmpty())
+    // Nor when the answer to it has to be asked for again.
+    call.hear("""{"type":"response.done","response":{"status":"failed"}}"""); harness.settle()
+    call.answer("", submit("Order flowers")); harness.settle()
+    check(tools().size == 1) { "a second try has no more right than the first" }
+
+    // Both are waiting: the user is answered first and alone, and keeps the right to ask.
+    val steps = harness.all<LiveAudioEvent.ScreenAction>()
+    call.feed(VOICE, 10)
+    harness.driver.live(LiveAudioCommand.ToolResult(steps.last().callId, """{"state":"failed","message":"no such button"}""")); harness.settle()
+    call.feed(SILENCE, 16); harness.settle()
+    call.hear("""{"type":"response.done","response":{"status":"cancelled"}}"""); harness.settle()
+    check(call.texts().none { "no such button" in it }) { "${call.texts()}" }
+    val spoken = call.commits(); call.answer("", submit("Water the plants")); call.transcribe(spoken, "Water the plants")
+    harness.until("the task") { tools().size == 2 }
+    harness.until("the news") { call.texts().last().contains("no such button") }
+    call.end()
+}
+
+private fun qwenNeverSendsAPictureFromBeforeALock() {
+    Harness.reset()
+    val call = Omni(Harness.request("qwen-omni", video = "screen")).greeted(); val harness = call.harness
+    val before = call.count("input_image_buffer.append")
+    call.encoding = { harness.blocked = "DEVICE_LOCKED"; call.encoding = {} }
+    call.sentence("What is this?"); harness.settle()
+    check(call.count("input_image_buffer.append") == before) { "locked while the picture was encoded" }
+    call.answer("I cannot see it."); harness.settle()
+    harness.blocked = null; SystemClock.now += 300; harness.until("the screen again") { harness.all<LiveAudioEvent.Video>().last().active }
+    val opened = harness.opens
+    // Locked and unlocked while nobody was asking anything.
+    harness.blocked = "DEVICE_LOCKED"; SystemClock.now += 300
+    harness.until("the mask") { harness.all<LiveAudioEvent.Video>().last().masked && harness.screens == 0 }
+    harness.blocked = null; SystemClock.now += 300; harness.until("the screen again") { harness.opens == opened + 1 }
+    call.sentence("And now?"); check(call.count("input_image_buffer.append") == before + 1)
+    call.end()
+}
+
+private fun mutedCallsHearTheUserAfterwards() {
+    fun opens(harness: Harness, heard: () -> Boolean) {
+        harness.settle(); check(harness.io.prepared && !harness.io.capturing && !heard()) { "a muted call can speak, but does not record" }
+        harness.driver.live(LiveAudioCommand.Mute(false))
+        harness.until("the microphone") { harness.io.capturing && heard() }
+        LiveAudioIo.captureUpload = false
+    }
+    Harness.reset(); LiveAudioIo.captureUpload = true
+    val qwen = Omni(Harness.request("qwen-omni", muted = true)).greeted()
+    opens(qwen.harness) { qwen.harness.io.uploads > 0 }; qwen.end()
+    Harness.reset(); LiveAudioIo.captureUpload = true
+    val local = Local(request = Harness.request("local", muted = true)).greeted()
+    opens(local.harness) { local.heard > 0 }; local.end()
+}
+
 private fun qwenErrorsAreToldApart() {
     for((http, code) in listOf(401 to "PROVIDER_AUTH_FAILED", 429 to "PROVIDER_RATE_LIMITED", 404 to "PROVIDER_REJECTED", 503 to "NETWORK_FAILED")) {
         Harness.reset()
@@ -307,6 +384,96 @@ private fun localToolsAndTheirRefusal() {
     plain.harness.until("a second try") { plain.model.asked.size == 2 }
     check(!plain.model.asked.last().has("tools") && plain.harness.failures.isEmpty())
     plain.end()
+}
+
+private fun toolCall(action: String, text: String) = JSONObject().put("tool_calls", org.json.JSONArray().put(JSONObject().put("index", 0).put("function",
+    JSONObject().put("name", LiveTextModel.AGENT).put("arguments", JSONObject().put("action", action).put("text", text).toString()))))
+
+private fun localActsOnlyInAnswerToTheUser() {
+    Harness.reset()
+    val call = Local().greeted(); val harness = call.harness
+    fun tools() = harness.all<LiveAudioEvent.Tool>()
+    call.words("Order a pizza", true); harness.until("the question") { call.model.asked.size == 2 }
+    call.model.lines += toolCall("submit", "Order a pizza"); call.model.done(); harness.until("the task") { tools().size == 1 }
+    harness.driver.live(LiveAudioCommand.ToolResult(tools().single().callId, """{"state":"accepted"}""")); harness.until("the news") { call.model.asked.size == 3 }
+    call.model.lines += toolCall("submit", "Order flowers"); call.model.done()
+    harness.until("a refusal") { call.model.asked.size == 4 && "notSent" in call.messages().last().getString("content") }
+    check(tools().size == 1) { "a result cannot ask for another task" }
+    call.end()
+}
+
+private fun localAnswersOnTheLockScreen() {
+    Harness.reset()
+    val call = Local().greeted(); val harness = call.harness
+    call.words("My name is Mo", true); harness.until("the question") { call.model.asked.size == 2 }; call.model.words("Hello Mo."); call.model.done()
+    harness.until("the answer") { harness.said.last() == "Hello Mo." }
+    harness.lockedReads = false; android.app.KeyguardManager.locked = true
+    call.words("What is two and two?", true); harness.until("the question") { call.model.asked.size == 3 }
+    check(call.messages().map { it.getString("role") } == listOf("system", "user") && call.messages().last().getString("content") == "What is two and two?") { "the question, and nothing from before: ${call.messages()}" }
+    call.model.words("Four."); call.model.done(); harness.until("the answer") { harness.said.last() == "Four." }
+    harness.driver.live(LiveAudioCommand.Text("And three?")); harness.until("the typed question") { call.model.asked.size == 4 }
+    check(call.messages().size == 2 && call.messages().last().getString("content") == "And three?")
+    android.app.KeyguardManager.locked = false; call.model.done(); harness.settle()
+
+    // Learned while unlocked, but not told before the phone was locked.
+    call.words("Is it done?", true); harness.until("the question") { call.model.asked.size == 5 }
+    check(call.messages().any { "My name is Mo" in it.getString("content") } && call.messages().count { it.getString("content") == "Is it done?" } == 1)
+    call.model.lines += toolCall("submit", "Check it"); call.model.done(); harness.until("the task") { harness.all<LiveAudioEvent.Tool>().size == 1 }
+    call.words("One moment", true); harness.until("the question") { call.model.asked.size == 6 }
+    harness.driver.live(LiveAudioCommand.ToolResult(harness.all<LiveAudioEvent.Tool>().single().callId, """{"state":"accepted","message":"a secret"}""")); harness.settle()
+    android.app.KeyguardManager.locked = true; call.model.done()
+    harness.until("the news") { call.model.asked.size == 7 }
+    check("unlock" in call.messages().last().getString("content") && call.messages().none { "a secret" in it.getString("content") })
+    call.end()
+}
+
+private fun localAsksAgainWithinOneBudget() {
+    Harness.reset()
+    val call = Local().greeted(); val harness = call.harness
+    call.words("Are you there?", true); harness.until("the question") { call.model.asked.size == 2 }
+    val began = SystemClock.now
+    // The server is there and has the model each time, and fails each question.
+    var tries = 0
+    while(!harness.released) {
+        val asked = call.model.asked.size
+        call.model.lines += IOException("HTTP 503"); tries++
+        harness.until("another try or the end") { SystemClock.now += 100; harness.released || call.model.asked.size == asked + 1 }
+        check(tries < 20) { "asked forever" }
+    }
+    check(harness.failures == listOf("NETWORK_FAILED") && tries == 6 && SystemClock.now - began <= LiveLink.RETRY_BUDGET_MS) { "${harness.failures} after $tries tries, ${SystemClock.now - began} ms" }
+
+    // A server that takes the question and says nothing is not waited for beyond the same moment.
+    Harness.reset()
+    val silent = Local().greeted()
+    silent.words("Are you there?", true); silent.harness.until("the question") { silent.model.asked.size == 2 }
+    silent.model.lines += IOException("HTTP 503"); silent.harness.until("another try") { SystemClock.now += 100; silent.model.asked.size == 3 }
+    SystemClock.now += LiveLink.RETRY_BUDGET_MS; silent.harness.until("the end") { silent.harness.failures == listOf("NETWORK_FAILED") }
+
+    // An answer restores the budget.
+    Harness.reset()
+    val shaky = Local().greeted()
+    repeat(3) { round ->
+        shaky.words("Question $round", true); val asked = 2 + round * 5
+        shaky.harness.until("the question") { shaky.model.asked.size == asked }
+        repeat(4) { retry -> shaky.model.lines += IOException("HTTP 503"); shaky.harness.until("try $retry of $round") { SystemClock.now += 100; shaky.model.asked.size == asked + retry + 1 } }
+        shaky.model.words("Answer $round."); shaky.model.done(); shaky.harness.until("answer $round") { shaky.harness.said.last() == "Answer $round." }
+        shaky.harness.settle()
+    }
+    check(shaky.harness.failures.isEmpty()); shaky.end()
+}
+
+private fun localNeverSaysTheSameTwice() {
+    Harness.reset()
+    val call = Local().greeted(); val harness = call.harness
+    call.words("Tell me a story", true); harness.until("the question") { call.model.asked.size == 2 }
+    call.model.words("Once upon a time. There"); harness.until("the beginning") { harness.said.last() == "Once upon a time." }
+    call.model.lines += IOException("broken off")
+    harness.until("reconnecting") { harness.all<LiveAudioEvent.Connection>().last().phase == "reconnecting" }
+    harness.until("the connection") { SystemClock.now += 100; harness.all<LiveAudioEvent.Connection>().last().phase == "connected" }
+    SystemClock.now += 2 * LiveLink.RETRY_BUDGET_MS; harness.settle()
+    check(call.model.asked.size == 2 && harness.failures.isEmpty()) { "part of the answer was spoken: it is not asked for again" }
+    call.words("Go on", true); harness.until("the next question") { call.model.asked.size == 3 }
+    call.end()
 }
 
 private fun localErrorsAreToldApart() {

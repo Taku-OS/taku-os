@@ -86,9 +86,25 @@ fun main() {
     check(state == State.Ended("NETWORK_FAILED") && outcome == listOf(Effect.End("NETWORK_FAILED")) && attempts == 5 && now - 100_000L <= budget) { "$state $attempts ${now - 100_000L}" }
     println("PASS LiveLink outage: $attempts attempts in ${now - 100_000L} ms, then the call ends with NETWORK_FAILED")
 
+    // Connected again is not recovered while the interrupted request is unanswered: same budget, same deadline.
+    val again = State.Unsettled(1, 70_000)
+    step(State.Reconnecting(1, 70_000), Input.Ready(12_000, unanswered = true), again)
+    step(State.Reconnecting(1, 70_000), Input.Ready(70_000, unanswered = true), State.Reconnecting(1, 70_000))
+    step(State.Connecting(false), Input.Ready(0, unanswered = true), State.Connected)
+    step(again, Input.Lost("NETWORK_FAILED", 12_500), State.Retrying(2, 14_500, 70_000), Effect.Reconnecting(2))
+    step(State.Unsettled(5, 70_000), Input.Lost("NETWORK_FAILED", 40_000), State.Ended("NETWORK_FAILED"), Effect.End("NETWORK_FAILED"))
+    step(again, Input.Lost("PROVIDER_REJECTED", 12_500), State.Ended("PROVIDER_REJECTED"), Effect.End("PROVIDER_REJECTED"))
+    step(again, Input.Answered, State.Connected)
+    step(again, Input.Tick(69_999, quiet = false, unanswered = true), again)
+    step(again, Input.Tick(70_000, quiet = false, unanswered = true), State.Ended("NETWORK_FAILED"), Effect.End("NETWORK_FAILED"))
+    step(again, Input.Tick(70_000, quiet = true), State.Connected)
+    step(again, Input.ProviderClosing(true, 0), again)
+    step(State.Connected, Input.Answered, State.Connected)
+    println("PASS LiveLink unsettled: a request that keeps failing shares one budget, which only its answer restores")
+
     // Ended absorbs everything.
     val ended = State.Ended("X")
-    listOf(Input.Ready(0), Input.ProviderClosing(true, 0), Input.Lost("NETWORK_FAILED", 0), Input.Tick(0, true))
+    listOf(Input.Ready(0), Input.ProviderClosing(true, 0), Input.Lost("NETWORK_FAILED", 0), Input.Tick(0, true), Input.Answered)
         .forEach { step(ended, it, ended) }
     // Inputs a state does not use leave it unchanged.
     step(State.Connected, Input.Tick(0, true), State.Connected)

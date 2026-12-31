@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Manifest authorization regression tests; Android enforcement still needs a device."""
 from pathlib import Path
+import re
 import unittest
 import xml.etree.ElementTree as ET
 
@@ -130,6 +131,26 @@ class EntryPointSecurityTest(unittest.TestCase):
 
     def test_capture_bridges_are_not_an_unprotected_promotion_entry(self):
         self.assertEqual(self.component('activity', '.LiveProjectionActivity').get(ANDROID + 'exported'), 'false')
+
+    def test_plain_http_never_leaves_the_phone(self):
+        application = self.engine.find('application')
+        self.assertIsNone(application.get(ANDROID + 'usesCleartextTraffic'))
+        self.assertEqual(application.get(ANDROID + 'networkSecurityConfig'), '@xml/network_security_config')
+        config = manifest('system/audio-engine/res/xml/network_security_config.xml')
+        self.assertEqual(config.find('base-config').get('cleartextTrafficPermitted'), 'false')
+        hosts = [domain for rule in config.findall('domain-config') if rule.get('cleartextTrafficPermitted') != 'false' for domain in rule.iter('domain')]
+        self.assertEqual({host.text for host in hosts}, {'localhost', '127.0.0.1'})
+        self.assertEqual({host.get('includeSubdomains') for host in hosts}, {'false'})
+
+    def test_no_client_follows_a_redirect(self):
+        built = 0
+        for path in (ROOT / 'system/audio-engine/src').rglob('*.kt'):
+            for client in re.findall(r'OkHttpClient\.Builder\(\).*?\.build\(\)', path.read_text(), re.DOTALL):
+                built += 1
+                with self.subTest(path=path.name):
+                    self.assertIn('followRedirects(false)', client)
+                    self.assertIn('followSslRedirects(false)', client)
+        self.assertGreaterEqual(built, 6)
 
 
 if __name__ == '__main__':

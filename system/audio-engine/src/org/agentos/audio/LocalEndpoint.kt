@@ -23,12 +23,13 @@ import java.util.concurrent.TimeUnit
 /**
  * The address of a model server in the user's own network. The broker checked its form when it was saved;
  * here every address a name resolves to is checked again, on each connection, because a name can start to
- * lead elsewhere. There is no proxy, no redirect and no credential.
+ * lead elsewhere. There is no proxy, no redirect and no credential. The way there is TLS; plain HTTP is
+ * only for a server on the phone itself, as res/xml/network_security_config.xml also has it.
  */
 internal class LocalEndpoint(address: String, private val modelName: String, lookup: (String) -> List<InetAddress> = Dns.SYSTEM::lookup) {
     private val realtime = address.trim().startsWith("wss://", ignoreCase = true)
     private val base: HttpUrl = address.trim().let { if(realtime) "https" + it.drop(3) else it }.toHttpUrlOrNull()
-        ?.takeIf { it.username.isEmpty() && it.password.isEmpty() && it.query == null && modelName.isNotBlank() }
+        ?.takeIf { it.username.isEmpty() && it.password.isEmpty() && it.query == null && modelName.isNotBlank() && (it.isHttps || it.host in ON_THIS_PHONE) }
         ?.let { url -> url.newBuilder().encodedPath(url.encodedPath.removeSuffix("/chat/completions").ifEmpty { "/" }).build() }
         ?: throw AudioFailure("PROVIDER_NOT_CONFIGURED", "Enter the address of your model server again in Taku Audio")
     /** Speaks the realtime protocol over TLS; any other address is a chat server asked turn by turn. */
@@ -36,7 +37,7 @@ internal class LocalEndpoint(address: String, private val modelName: String, loo
 
     private val client = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
         .dns(object : Dns {
-            override fun lookup(hostname: String) = lookup(hostname).filter(::near).ifEmpty { throw UnknownHostException("not in a private network") }
+            override fun lookup(hostname: String) = lookup(hostname).filter { if(base.isHttps) near(it) else it.isLoopbackAddress }.ifEmpty { throw UnknownHostException("not in a private network") }
         })
         .connectTimeout(4, TimeUnit.SECONDS).pingInterval(20, TimeUnit.SECONDS)
         .readTimeout(if(realtime) 0 else 30, TimeUnit.SECONDS).build()
@@ -119,10 +120,13 @@ internal class LocalEndpoint(address: String, private val modelName: String, loo
         private const val MAX_ANSWER_BYTES = 1024 * 1024L
         private const val MAX_ERROR_BYTES = 4096L
         private val REFUSES_TOOLS = setOf(400, 422, 500, 501)
+        private val ON_THIS_PHONE = setOf("localhost", "127.0.0.1")
 
         fun near(address: InetAddress): Boolean {
+            // Link-local addresses belong to devices that were given none, and to the metadata services of clouds.
+            if(address.isLinkLocalAddress || address.isMulticastAddress || address.isAnyLocalAddress) return false
             val bytes = address.address.map { it.toInt() and 255 }
-            return address.isLoopbackAddress || address.isSiteLocalAddress || address.isLinkLocalAddress ||
+            return address.isLoopbackAddress || address.isSiteLocalAddress ||
                 // Unique local IPv6 addresses, and the range Tailscale and similar networks use.
                 (if(address is Inet6Address) bytes[0] and 0xfe == 0xfc else bytes[0] == 100 && bytes[1] in 64..127)
         }

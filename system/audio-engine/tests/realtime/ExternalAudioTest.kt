@@ -72,6 +72,23 @@ private fun mutingDropsWhatWasQueued() {
     check(media.backlogBytes() == 0L)
 }
 
+private fun aMuteTheReaderNeverSawStillDrops() {
+    val shared = memory()
+    val media = SharedMedia(shared, RATE).apply { setActive(true) }
+    val peer = SharedMedia(shared.duplicate(), RATE)
+    media.write(pcm(1, 3200), 6400)
+    // Muted and unmuted between two frames of the reader.
+    media.setActive(false); media.write(pcm(5001, 640), 1280); media.setActive(true)
+    check(media.backlogBytes() == 0L) { "what is dropped is not waited for" }
+    media.write(pcm(9001, 960), 1920); media.setActive(true)
+    val target = frame()
+    check(peer.fill(target) == ExternalAudioFeed.Fill.PCM && target.samples().first() == 9001) { "${target.samples().first()}" }
+    // Nothing is replayed when it is only muted for a while without any new sound.
+    repeat(5) { peer.fill(target) }
+    media.setActive(false); peer.fill(target); media.setActive(true)
+    check(peer.fill(target) == ExternalAudioFeed.Fill.STARVED)
+}
+
 private fun writerAndReaderShareTheRingWithoutLocks() {
     val media = SharedMedia(memory(), RATE).apply { setActive(true) }
     val total = 400_000
@@ -103,7 +120,8 @@ fun main() {
     missingPcmIsReportedAndNeverPassedOffAsAudio()
     playoutWaitsForACushion()
     mutingDropsWhatWasQueued()
+    aMuteTheReaderNeverSawStillDrops()
     writerAndReaderShareTheRingWithoutLocks()
     captureIsPacedAndDoesNotBurstAfterAStall()
-    println("ExternalAudioTest: 7 passed")
+    println("ExternalAudioTest: 8 passed")
 }

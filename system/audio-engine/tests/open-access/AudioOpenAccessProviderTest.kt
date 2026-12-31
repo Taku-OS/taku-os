@@ -119,7 +119,7 @@ fun main() {
     println("PASS AudioOpenAccessProviderTest: configureLiveTalk stores allowLockedReads (default on) and is a taku.control setting an app may only turn off")
 
     // The Live models: every registered one can be selected and is described; a saved one this build does not know is
-    // reported as unreadable, and a session finds no model to open rather than another one.
+    // reported by its name and as unsupported, and a session finds no model to open rather than another one.
     fun action(name: String, vararg fields: Pair<String, Any?>) = JSONObject().put("action", name).apply { fields.forEach { (k, v) -> put(k, v) } }.toString()
     for (id in AudioProfiles.live) check(call(2000, select(id)).getJSONObject("result").getJSONObject("live").getString("profileId") == id) { id }
     val live = call(2000, action("saveQwenKey", "key" to "fixture", "workspace" to "ws-1")).getJSONObject("result").getJSONObject("live")
@@ -133,14 +133,24 @@ fun main() {
     check(can("qwen-omni") == setOf("screenShare", "act", "annotate", "delegate", "interrupt", "inputTranscript"))
     for (id in listOf("gemini-live", "fal-grok", "local")) check(can(id) == setOf("delegate", "interrupt", "inputTranscript")) { id }
     check(!AudioSettingsCommand.SaveQwenKey("secret", null).toString().contains("secret"))
-    for (arg in listOf(action("saveQwenKey"), action("saveQwenKey", "key" to "k", "extra" to 1), action("saveLocalEndpoint", "endpoint" to "http://10.0.0.1"),
+    for (arg in listOf(action("saveQwenKey"), action("saveQwenKey", "key" to "k", "extra" to 1), action("saveLocalEndpoint", "endpoint" to "https://10.0.0.1"),
         action("removeQwenKey", "key" to "k"))) check(call(2000, arg).getString("code") == "INVALID_ARGUMENT") { arg }
     val writesBefore = EngineConfig.requests.size
-    for (arg in listOf(action("saveQwenKey", "key" to "k"), action("removeQwenKey"), action("saveLocalEndpoint", "endpoint" to "http://10.0.0.1", "model" to "m")))
+    for (arg in listOf(action("saveQwenKey", "key" to "k"), action("removeQwenKey"), action("saveLocalEndpoint", "endpoint" to "https://10.0.0.1", "model" to "m"), action("removeLocalEndpoint")))
         check(call(thirdParty, arg).getString("code") == "PERMISSION_DENIED") { "a granted app changed where the user is heard: $arg" }
     check(EngineConfig.requests.size == writesBefore)
+    check(live.isNull("error") && !live.has("skydiveAuthorization") && AudioSettings.skydiveAuthorization(JSONObject().put("live", JSONObject().put("skydiveAuthorization", "a:1"))) == "a:1" &&
+        AudioSettings.skydiveAuthorization(JSONObject().put("live", JSONObject().put("skydiveAuthorization", JSONObject.NULL))) == null) { "which sign-in it is stays between broker and engine" }
+    // Which calls end when the settings change.
+    fun state(authorization: Any, signedIn: Boolean = true) = EngineConfig.control(JSONObject()).apply {
+        getJSONObject("live").put("skydiveAuthorization", authorization).put("chatgptLiveSignedIn", signedIn) }
+    val unconfigured = setOf("fal-grok", "gemini-live", "moss-live", "local")
+    check(AudioSettings.endedLive(state("a:1"), state("a:1")) == unconfigured && AudioSettings.endedLive(null, state("a:1")) == unconfigured)
+    check(AudioSettings.endedLive(state("a:1"), state("a:2")) == unconfigured + "skydive") { "another sign-in ends the call, though it is as good" }
+    check(AudioSettings.endedLive(state("a:1"), state(JSONObject.NULL, signedIn = false)) == unconfigured + "skydive")
     EngineConfig.provider = "future-live"
-    check(call(2000, action("read")).getString("code") == "CONFIG_UNAVAILABLE")
+    call(2000, action("read")).getJSONObject("result").getJSONObject("live").let { check(it.getString("profileId") == "future-live" && it.getString("error") == "UNSUPPORTED_PROFILE") { "$it" } }
+    check(AudioSettings.failure("UNSUPPORTED_PROFILE").code == "UNSUPPORTED_PROFILE")
     check(AudioSettings.liveProfile(EngineConfig.control(JSONObject())) == null && AudioSettings.liveProfile(null) == null) { "an unknown model is no model" }
     EngineConfig.provider = AudioProfiles.LIVE_MOSS
     println("PASS AudioOpenAccessProviderTest: six Live models with their own capabilities and accounts; an unknown one is refused")

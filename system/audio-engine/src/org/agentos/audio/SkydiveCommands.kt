@@ -16,6 +16,8 @@ internal sealed interface SkydiveCommand {
     /** Work for Taku Agent. */
     data class Task(val prompt: String) : SkydiveCommand
     data class Wait(val millis: Long) : SkydiveCommand
+    /** Wants to see the area around a point of the picture enlarged. */
+    data class Look(val x: Int, val y: Int) : SkydiveCommand
     /** Changes nothing on the phone: a pointer moved, a modifier held, a request finished. */
     data object Nothing : SkydiveCommand
     data object Hangup : SkydiveCommand
@@ -167,9 +169,17 @@ internal class SkydiveCommands(val width: Int, val height: Int) {
             "say" -> SkydiveCommand.Say(argument(MAX_SPOKEN))
             "task" -> SkydiveCommand.Task(argument(MossWireProtocol.TOOL_TEXT_CHARS))
             "open" -> step(LiveScreenStep.openApp(argument(LiveScreenStep.MAX_APP_NAME)))
+            "look" -> look(rest)
             "zoom", "zoom-in", "zoom-out" -> step(zoom(request.lowercase().replaceFirst("zoom-", "zoom ")))
             else -> throw SkydiveRejected("unknown @taku command")
         }
+    }
+
+    private fun look(rest: String): SkydiveCommand {
+        val point = rest.trim('(', ')').split(',', ' ').filter(String::isNotBlank)
+        if(point.isEmpty()) return SkydiveCommand.Look(cursor.x, cursor.y)
+        if(point.size != 2) throw SkydiveRejected("@taku look needs one x,y point")
+        return SkydiveCommand.Look(axis(point[0], 0, width), axis(point[1], 0, height))
     }
 
     private fun zoom(request: String): LiveScreenStep {

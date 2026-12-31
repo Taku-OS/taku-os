@@ -9,7 +9,8 @@ import org.json.JSONObject
 
 /** The Android side of [LiveScreenPolicy]: the top task on the default display, and the assistant's policy read. */
 internal object LiveScreenPolicySource {
-    fun of(context: Context) = LiveScreenPolicy({ topPackage(context) }, { readBlocked(context) }, { SystemClock.elapsedRealtime() })
+    fun of(context: Context, foregroundMs: Long = LiveScreenPolicy.FOREGROUND_MS) =
+        LiveScreenPolicy({ topPackage(context) }, { readBlocked(context) }, { SystemClock.elapsedRealtime() }, foregroundMs = foregroundMs)
 
     /** The package of the top task on the default display; null when it cannot be known. */
     private fun topPackage(context: Context): String? {

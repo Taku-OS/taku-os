@@ -30,7 +30,7 @@ class EngineConfig {
                 .put("reading", JSONObject()).put("dictation", JSONObject())
                 .put("fal", JSONObject().put("configured", false).put("masked", JSONObject.NULL).put("model", "m")
                     .put("models", JSONArray()).put("realtimeAvailable", false).put("error", JSONObject.NULL))
-                .put("live", JSONObject().put("profileId", provider).put("configured", true)
+                .put("live", JSONObject().put("skydiveAuthorization", "broker:1").put("profileId", provider).put("configured", true)
                     .put("gemini", JSONObject().put("configured", false).put("masked", JSONObject.NULL).put("error", JSONObject.NULL))
                     .put("qwen", JSONObject().put("configured", qwen).put("masked", JSONObject.NULL).put("error", JSONObject.NULL).put("workspace", JSONObject.NULL))
                     .put("chatgptLiveSignedIn", true)

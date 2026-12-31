@@ -17,6 +17,10 @@ internal interface LiveEars : Closeable {
  * A model on the user's own computer that takes one text request at a time. The phone listens, writes down
  * and speaks; only text goes to that computer, and no login or key of any provider. It is turn by turn,
  * not duplex: speaking over an answer cancels its request.
+ *
+ * The server keeps nothing, so a request that a lost connection swallowed is made again, within the one
+ * budget of that outage ([owesAnswer]). Once any of its answer was spoken it is not: the user would hear
+ * the beginning twice, and can ask again themselves.
  */
 internal class LocalCustomDriver(
     context: Context,
@@ -29,6 +33,8 @@ internal class LocalCustomDriver(
 ) : LiveConversationDriver(context, request, "local", phone, CONNECT_TIMEOUT_MS) {
     private class Asked { @Volatile var answer: LocalModel.Answer? = null; @Volatile var cancelled = false
         fun cancel() { cancelled = true; answer?.close() } }
+    /** Something to be answered: what the user said, or, with [from] null, what the phone has to say. */
+    private class Prompt(val text: String, val from: Turn?, val fromUnlocked: Boolean = false)
     private class ToolCall { var name = ""; val arguments = StringBuilder() }
 
     @Volatile private var server: LocalModel? = null
@@ -38,21 +44,26 @@ internal class LocalCustomDriver(
     private var reply: LiveOutputTurn? = null
     private val sentence = StringBuilder()
     private val tools = sortedMapOf<Int, ToolCall>()
+    /** The user's words that no answer was asked for yet. Kept apart from the conversation so far, which a lock can withhold. */
+    private var question: Prompt? = null
     /** What the phone has to say and the model has not been told. */
-    private val told = ArrayDeque<String>()
-    private var question = false
-    private var unanswered = false
+    private val told = ArrayDeque<Prompt>()
+    /** What the request under way asks, until some of its answer was spoken. */
+    private var unanswered = emptyList<Prompt>()
+    /** Whom the request under way is for. What the model does in it counts as asked for by nobody else. */
+    private var answers: Turn? = null
     /** Turned off for the rest of the call by a server that does not know functions: it can still talk. */
     private var offersTools = true
 
     override val transcribes = true
-    override val answering get() = asked != null || question || told.isNotEmpty()
+    override val answering get() = asked != null || question != null || told.isNotEmpty()
+    override val owesAnswer get() = question != null || told.isNotEmpty() || unanswered.isNotEmpty()
 
     override fun connect() {
         val owner = connection
-        told.clear(); reply = null; sentence.setLength(0); tools.clear()
-        // The server keeps nothing, so a question the connection swallowed can simply be asked again.
-        question = unanswered
+        reply = null; sentence.setLength(0); tools.clear()
+        for(prompt in unanswered.asReversed()) if(prompt.from != null) question = prompt else told.addFirst(prompt)
+        unanswered = emptyList()
         if(hearing == null) hearing = ears({ text, final -> post(ANY) { heardWords(text, final) } }, { code -> post(ANY) { throw AudioFailure(code, "The phone cannot listen") } })
         val opened = model().also { server = it }
         background {
@@ -82,35 +93,37 @@ internal class LocalCustomDriver(
         // The recognizer waited for the pause that ends a sentence.
         io.setSpeech(false)
         heard(turn, text)
-        question = true; unanswered = true
-        proceed()
+        sendText(text, turn)
     }
 
-    /** What the user types is part of the conversation the request carries, like what the user says. */
-    override fun sendText(text: String, byUser: Boolean) {
-        if(byUser) { question = true; unanswered = true } else told.addLast("${LiveTextModel.PHONE} $text")
+    override fun sendText(text: String, from: Turn?) {
+        // Task progress is part of the conversation the request carries anyway.
+        if(from != null) question = from.said?.let { Prompt(it.text, from) } else told.addLast(Prompt("${LiveTextModel.PHONE} $text", null, !lockedAway))
         proceed()
     }
 
     override fun answerInterrupted() {
         asked.also { asked = null }?.cancel()
-        reply = null; sentence.setLength(0); tools.clear(); unanswered = false
+        reply = null; sentence.setLength(0); tools.clear(); unanswered = emptyList(); question = null
     }
 
     override fun tick(now: Long) = proceed()
 
+    /** The user comes first; what the phone has to say gets an answer of its own, so that nothing in it can pass for the user's wish. */
     private fun proceed() {
-        if(!connected || asked != null || !question && told.isEmpty()) return
+        if(!connected || asked != null || question == null && told.isEmpty()) return
+        val prompts = question?.let(::listOf) ?: told.toList().also { told.clear() }
+        question = null
+        unanswered = prompts; answers = prompts.first().from
         val current = Asked().also { asked = it }
         asks++
         val messages = JSONArray().put(message("system", LiveTextModel.instructions(screen = false)))
-        for(turn in turns()) messages.put(when(turn.role) {
+        for(turn in turns()) if(turn !== answers?.said) messages.put(when(turn.role) {
             "model" -> message("assistant", turn.text)
             "user" -> message("user", turn.text)
             else -> message("user", "${LiveTextModel.PHONE} " + MossWireProtocol.untrusted("task_progress", turn.text))
         })
-        while(told.isNotEmpty()) messages.put(message("user", told.removeFirst()))
-        question = false
+        for(prompt in prompts) messages.put(message("user", if(prompt.fromUnlocked && lockedAway) WITHHELD else prompt.text))
         ask(current, JSONObject().put("model", modelName).put("stream", true).put("messages", messages))
     }
 
@@ -157,13 +170,15 @@ internal class LocalCustomDriver(
         val whole = sentence.substring(0, end + 1)
         if(whole.isBlank()) return
         sentence.delete(0, end + 1)
-        say(reply ?: newReply().also { reply = it }, whole, last = false)
+        unanswered = emptyList()
+        say(reply ?: newReply(answers).also { reply = it }, whole, last = false)
     }
 
     private fun complete() {
-        asked = null; unanswered = false
+        asked = null; unanswered = emptyList()
+        answeredFully()
         val rest = sentence.toString()
-        if(reply != null || rest.isNotBlank()) say(reply ?: newReply(), rest, last = true)
+        if(reply != null || rest.isNotBlank()) say(reply ?: newReply(answers), rest, last = true)
         reply = null; sentence.setLength(0)
         val calls = tools.toMap(); tools.clear()
         for((index, call) in calls) {
@@ -171,7 +186,7 @@ internal class LocalCustomDriver(
             val id = "local-$asks-$index"
             val args = runCatching { JSONObject(call.arguments.toString().ifBlank { "{}" }) }.getOrNull()
             if(call.name != LiveTextModel.AGENT || args == null) sendResult(id, "", MossWireProtocol.toolError("Unsupported Live tool or arguments."))
-            else callAgent(id, args)
+            else callAgent(id, args, answers)
         }
         proceed()
     }
@@ -179,11 +194,13 @@ internal class LocalCustomDriver(
     override fun sendResult(callId: String, action: String, result: JSONObject) {
         if(action == "stop") return
         sendText("Result of your call ${action.ifBlank { callId }}. Tell the user what came of it:\n" +
-            MossWireProtocol.untrusted("task_result", result.toString()), byUser = false)
+            MossWireProtocol.untrusted("task_result", result.toString()), from = null)
     }
 
     companion object {
         private const val CONNECT_TIMEOUT_MS = 15_000L
+        private const val WITHHELD = "${LiveTextModel.PHONE} There is news about a task, but the phone was locked before you could be told. " +
+            "Ask the user to unlock it, without guessing what the news is."
         private const val SENTENCE_ENDS = "。！？!?\n"
     }
 }

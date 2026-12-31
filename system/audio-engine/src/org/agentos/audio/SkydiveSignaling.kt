@@ -25,7 +25,7 @@ internal class BrokerSkydiveExchange(offer: JSONObject) : SkydiveExchange {
         /** The broker's answer in the words every Live provider ends a call with. Only an unreachable service is worth another try. */
         fun callCode(code: String): String = when(code) {
             "LOGIN_REQUIRED" -> "PROVIDER_NOT_CONFIGURED"
-            "REFRESH_FAILED", "FORBIDDEN" -> "PROVIDER_AUTH_FAILED"
+            "REFRESH_FAILED", "FORBIDDEN", "ACCOUNT_CHANGED" -> "PROVIDER_AUTH_FAILED"
             "RATE_LIMITED" -> "PROVIDER_RATE_LIMITED"
             "BUSY" -> "RESOURCE_BUSY"
             "NETWORK_ERROR" -> "NETWORK_FAILED"

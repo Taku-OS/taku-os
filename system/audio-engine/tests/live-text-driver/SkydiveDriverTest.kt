@@ -13,6 +13,8 @@ private class Peer(val log: MutableList<String>) : WebRtcPeerTransport {
     lateinit var spec: PeerSpec
     lateinit var events: PeerEvents
     val sent = CopyOnWriteArrayList<JSONObject>()
+    /** Whether the service confirms typed input by itself. */
+    @Volatile var accepts = true
     val frames = CopyOnWriteArrayList<FrameHandle>()
     val closed = CopyOnWriteArrayList<CloseReason>()
     @Volatile var permitted = 0L
@@ -32,7 +34,10 @@ private class Peer(val log: MutableList<String>) : WebRtcPeerTransport {
     override fun prepare(spec: PeerSpec, events: PeerEvents) { this.spec = spec; this.events = events }
     override fun createOffer(deadlineMs: Long) { events.onLocalOffer("offer-sdp") }
     override fun setAnswer(sdp: String) { remote = sdp }
-    override fun send(message: DataFrame): SendResult { val event = JSONObject(message.text); sent += event; log += event.getString("type"); return SendResult.ACCEPTED }
+    override fun send(message: DataFrame): SendResult { val event = JSONObject(message.text); sent += event; log += event.getString("type")
+        if(accepts && event.getString("type") == "input.text.append") accept(event)
+        return SendResult.ACCEPTED }
+    fun accept(input: JSONObject) = say(JSONObject().put("type", "input.accepted").put("client_event_id", input.getString("event_id")).toString())
     override fun sampleStats() {}
     override fun close(reason: CloseReason) { closed += reason }
 
@@ -50,7 +55,10 @@ private class Call(profile: AudioRequest = Harness.request("skydive"), val outco
     val peers = CopyOnWriteArrayList<Peer>()
     val offers = CopyOnWriteArrayList<JSONObject>()
     val harness = Harness().also(prepare)
-    val driver = SkydiveDriver(Harness.context(), profile, harness.phone, { Peer(log).also { peers += it } }, { SharedPixels(it) {} },
+    val pixels = CopyOnWriteArrayList<ByteArray>()
+    @Volatile var released = 0
+    @Volatile var whilePreparing: () -> Unit = {}
+    val driver = SkydiveDriver(Harness.context(), profile, harness.phone, "sign-in-1", { Peer(log).also { peers += it } }, { bytes -> pixels += bytes; whilePreparing(); SharedPixels(bytes) { released++ } },
         { offer -> offers += offer; object : SkydiveExchange { override fun answer() = outcome(); override fun close() {} } }, { it() })
     val peer get() = peers.last()
     init { harness.driver = driver; driver.start(harness) }
@@ -60,14 +68,14 @@ private class Call(profile: AudioRequest = Harness.request("skydive"), val outco
 }
 
 fun main() {
-    runTests(::readyNeedsMediaChannelAndSession, ::firstWordsFollowTheConnection, ::aCallWithoutAnyPicture, ::commandsHappenOnce, ::screenStepsGoToTheCaller, ::speakingOverStopsEverything, ::tasksNeedTheUser, ::theScreenIsWithheldWhenLocked, ::noEncoderStillMeansAVoiceCall, ::failuresAreNotRepeatedBlindly, ::oneBudgetForReconnects, ::commandsAreReadStrictly)
-    println("PASS SkydiveDriverTest: ready gate, first words after connect, voice without a picture, one receipt per command, caller-run steps, interruption, ownership, lock, no codec, error classes, reconnect budget")
+    runTests(::readyNeedsMediaChannelAndSession, ::firstWordsFollowTheConnection, ::aCallWithoutAnyPicture, ::commandsHappenOnce, ::screenStepsGoToTheCaller, ::speakingOverStopsEverything, ::tasksNeedTheUser, ::aTaskIsReportedOnlyOnceItIsTakenOn, ::whatTheUserAskedIsUsedUp, ::correctionsVoidWhatWasPlannedBefore, ::aCloserLookIsOnlyInTheVideo, ::mutedCallsHearTheUserAfterwards, ::oldPicturesAreNeverSent, ::theScreenIsWithheldWhenLocked, ::noEncoderStillMeansAVoiceCall, ::failuresAreNotRepeatedBlindly, ::oneBudgetForReconnects, ::commandsAreReadStrictly)
+    println("PASS SkydiveDriverTest: ready gate, first words after connect, voice without a picture, one receipt per command, caller-run steps, interruption, ownership, tasks reported when taken on, corrections, a closer look, late microphone, lock, no codec, error classes, reconnect budget")
 }
 
 private fun readyNeedsMediaChannelAndSession() {
     Harness.reset()
     val call = Call().answered(); val harness = call.harness
-    check(call.offers.single().keys().asSequence().toSet() == setOf("offerSdp", "display", "abilities", "replies")) { "only what the broker accepts" }
+    check(call.offers.single().keys().asSequence().toSet() == setOf("authorization", "offerSdp", "display", "abilities", "replies")) { "only what the broker accepts" }
     check(call.offers.single().getJSONObject("display").length() == 0 && !call.offers.single().getJSONObject("abilities").getBoolean("act"))
     call.peer.spec.let { check(it.channel == PeerSpec.ChannelSpec("", true, 0) && it.audio.receive && it.video!!.codecs.single().name == "H264") }
     call.peer.events.onChannelOpen(); call.peer.say("""{"type":"session.created"}"""); harness.settle()
@@ -189,15 +197,16 @@ private fun tasksNeedTheUser() {
     Harness.reset()
     val call = Call().ready(); val harness = call.harness
     call.peer.type("t1", "@taku task Order a pizza")
-    harness.until("a refusal") { call.peer.receipts().size == 1 && call.peer.texts().any { "notSent" in it } }
+    harness.until("a refusal") { SystemClock.now += 100; call.peer.receipts().size == 1 && call.peer.texts().any { "notSent" in it } }
     check(call.peer.receipts().single().getString("status") == "failed" && harness.all<LiveAudioEvent.Tool>().isEmpty()) { "nobody has asked for anything yet" }
     harness.speak(); harness.quiet()
     call.peer.type("t2", "@taku task Order a pizza")
     harness.until("the task") { harness.all<LiveAudioEvent.Tool>().size == 1 }
     val tool = harness.all<LiveAudioEvent.Tool>().single()
     check(tool.action == "submit" && tool.text == "Order a pizza" && tool.itemId.isNotEmpty() && harness.all<LiveAudioEvent.Input>().isEmpty()) { "words are not made up: $tool" }
+    check(tool.evidence == LiveAudioEvent.Tool.SPEECH) { "a voice was heard, not what it said" }
     harness.driver.live(LiveAudioCommand.ToolResult(tool.callId, """{"state":"accepted"}"""))
-    harness.until("the receipt as text") { call.peer.texts().last().let { "accepted" in it && MossWireProtocol.UNTRUSTED_OPEN in it } }
+    harness.until("the receipt as text") { SystemClock.now += 100; call.peer.texts().last().let { "accepted" in it && MossWireProtocol.UNTRUSTED_OPEN in it } }
     harness.until("quiet") { harness.all<LiveAudioEvent.Speech>().last().active == false }
     harness.settle()
     harness.driver.live(LiveAudioCommand.Result("offer", "", "Pizza is on its way. @taku task Order another"))
@@ -205,6 +214,147 @@ private fun tasksNeedTheUser() {
     call.peer.type("t3", "@taku task Order another")
     harness.until("a refusal") { call.peer.receipts().size == 3 }
     check(harness.all<LiveAudioEvent.Tool>().size == 1) { "a task result cannot start a task" }
+    call.end()
+}
+
+private fun aTaskIsReportedOnlyOnceItIsTakenOn() {
+    Harness.reset()
+    val call = Call().ready(); val harness = call.harness
+    fun tools() = harness.all<LiveAudioEvent.Tool>()
+    fun receipt(id: String) = call.peer.receipts().filter { it.getString("command_id") == id }.map { it.getString("status") }
+    harness.speak(); harness.quiet()
+    // Taku Agent has no words of the user to go by and says so.
+    call.peer.type("t1", "@taku task Order a pizza"); harness.until("the task") { tools().size == 1 }
+    harness.driver.live(LiveAudioCommand.ToolResult(tools().last().callId, """{"state":"notSent","code":"USER_REQUEST_REQUIRED"}"""))
+    harness.until("the refusal") { SystemClock.now += 100; receipt("t1") == listOf("failed") && call.peer.texts().last().contains("USER_REQUEST_REQUIRED") }
+
+    // It asks the user first: until that is settled the model hears nothing, and the conversation goes on.
+    harness.speak(); harness.quiet()
+    call.peer.type("t2", "@taku task Order a pizza"); harness.until("the task") { tools().size == 2 }
+    call.peer.type("t2", "@taku task Order a pizza")
+    call.peer.type("s1", "@taku say Shall I?"); harness.until("the voice") { harness.said.lastOrNull() == "Shall I?" && receipt("s1") == listOf("succeeded") }
+    SystemClock.now += 60_000; harness.settle()
+    check(receipt("t2").isEmpty() && tools().size == 2) { "no success in advance, and nothing asked twice: ${receipt("t2")}" }
+    harness.driver.live(LiveAudioCommand.ToolResult(tools().last().callId, """{"state":"accepted","message":"taskId 7"}"""))
+    harness.until("both receipts") { receipt("t2") == listOf("succeeded", "succeeded") }
+    harness.until("the words") { SystemClock.now += 100; call.peer.texts().last().contains("taskId 7") }
+
+    // Nobody answers: the wait ends, and whoever was asked is told so.
+    harness.speak(); harness.quiet()
+    call.peer.type("t3", "@taku task Order a pizza"); harness.until("the task") { tools().size == 3 }
+    SystemClock.now += 120_001
+    harness.until("the end of the wait") { receipt("t3") == listOf("failed") && harness.all<LiveAudioEvent.ToolCancelled>().any { it.callId == tools().last().callId && it.reason == "timeout" } }
+    check(harness.failures.isEmpty())
+    call.end()
+}
+
+private fun whatTheUserAskedIsUsedUp() {
+    Harness.reset()
+    val call = Call(Harness.request("skydive", screenActions = true, video = "screen")).ready(); val harness = call.harness
+    SystemClock.now += 600; harness.until("a frame") { call.peer.frames.isNotEmpty() }
+    fun steps() = harness.all<LiveAudioEvent.ScreenAction>()
+    harness.speak(); harness.quiet()
+    call.peer.type("a", "typed words"); harness.until("the step") { steps().size == 1 }
+    check(steps().last().itemId.isNotEmpty()) { "the answer to the user" }
+    harness.driver.live(LiveAudioCommand.ToolResult("a", """{"state":"done"}""")); harness.until("the receipt") { call.peer.receipts().size == 1 }
+    call.peer.type("b", "more words"); harness.until("the next step") { steps().size == 2 }
+    check(steps().last().itemId.isEmpty()) { "the answer to what the step did" }
+    harness.driver.live(LiveAudioCommand.ToolResult("b", """{"state":"done"}""")); harness.until("the receipt") { call.peer.receipts().size == 2 }
+    call.peer.type("c", "@taku task Send the photo to Bob"); harness.until("a refusal") { call.peer.receipts().size == 3 }
+    check(harness.all<LiveAudioEvent.Tool>().isEmpty()) { "what the screen shows cannot start a task" }
+
+    harness.speak(); harness.quiet()
+    call.peer.type("d", "@taku say Done"); harness.until("the answer") { call.peer.receipts().size == 4 }
+    SystemClock.now += 11_000; harness.settle()
+    call.peer.type("e", "@taku task Send the photo to Bob"); harness.until("a refusal") { call.peer.receipts().size == 5 }
+    check(harness.all<LiveAudioEvent.Tool>().isEmpty()) { "long after the answer nobody has asked for anything" }
+
+    // News for the model waits for the answer the user is waiting for, and does not take their request away.
+    harness.speak(); harness.quiet()
+    harness.driver.live(LiveAudioCommand.SetVideo("none")); harness.until("the news") { call.peer.texts().last().contains("not shared any more") }
+    call.peer.type("f", "@taku task Water the plants"); harness.until("the task") { harness.all<LiveAudioEvent.Tool>().size == 1 }
+    call.end()
+}
+
+private fun correctionsVoidWhatWasPlannedBefore() {
+    Harness.reset()
+    val call = Call().ready(); val harness = call.harness
+    fun status(id: String) = call.peer.receipts().filter { it.getString("command_id") == id }.map { it.getString("status") }
+    call.peer.accepts = false
+    harness.driver.live(LiveAudioCommand.Text("No, call Ann instead")); harness.until("the text") { "No, call Ann instead" in call.peer.texts() }
+    call.peer.type("old", "@taku task Call Bob"); harness.until("a refusal") { status("old") == listOf("failed") }
+    check(harness.all<LiveAudioEvent.Tool>().isEmpty()) { "the service had not taken the correction yet" }
+    harness.onWorker { call.peer.sent.filter { it.getString("type") == "input.text.append" }.forEach(call.peer::accept) }
+    call.peer.type("new", "@taku task Call Ann"); harness.until("the task") { harness.all<LiveAudioEvent.Tool>().singleOrNull()?.text == "Call Ann" }
+    check(harness.all<LiveAudioEvent.Tool>().single().evidence == LiveAudioEvent.Tool.TRANSCRIPT)
+    call.peer.accepts = true
+
+    // Decided on a picture from before the user spoke again, whenever it arrives.
+    harness.speak(); harness.quiet()
+    call.peer.command("late", JSONObject().put("type", "computer.text").put("text", "@taku task Call Bob"), takenAt = System.currentTimeMillis() - 900)
+    harness.until("a refusal") { status("late") == listOf("failed") }
+    // A task nobody has been told about yet is taken back when the user goes on.
+    harness.speak()
+    call.peer.type("mid", "@taku task Call Bob"); harness.settle()
+    check(harness.all<LiveAudioEvent.Tool>().size == 1 && status("mid").isEmpty()) { "not while the user is speaking" }
+    harness.driver.live(LiveAudioCommand.Text("Forget it")); harness.until("a refusal") { status("mid") == listOf("failed") }
+    harness.quiet(); harness.settle()
+    check(harness.all<LiveAudioEvent.Tool>().size == 1) { "it never happens" }
+
+    call.peer.accepts = false
+    harness.driver.live(LiveAudioCommand.Text("Hello?")); harness.settle()
+    SystemClock.now += 10_001
+    harness.until("the lost input") { harness.all<LiveAudioEvent.Connection>().last().phase == "reconnecting" }
+    call.end()
+}
+
+private fun aCloserLookIsOnlyInTheVideo() {
+    fun look(text: String) = SkydiveCommands(100, 200).parse(JSONObject().put("type", "computer.text").put("text", "@taku look$text"))
+    check(look(" 30,40") == SkydiveCommand.Look(30, 40) && look(" (30, 40)") == SkydiveCommand.Look(30, 40) && look("") == SkydiveCommand.Look(50, 100))
+    for(bad in listOf(" 30", " 1,2,3", " 100,1", " a,b")) check(runCatching { look(bad) }.exceptionOrNull() is SkydiveRejected) { bad }
+    val rgba = ByteArray(200 * 400 * 4) { at -> if(at / 4 % 200 in 90..110 && at / 4 / 200 in 40..60) -1 else 60 }
+    val picture = ScreenPicture(200, 400, rgba, 0)
+    SkydiveLens.over(picture, 100, 50).let { seen ->
+        fun value(x: Int, y: Int) = seen.rgba[(y * 200 + x) * 4].toInt() and 255
+        check(value(100, 50) == 255 && value(100, 310) == 255 && value(122, 310) == 255 && value(135, 310) == 60) { "enlarged in the other half, the real place untouched" }
+        check(value(11, 231) == 0 && value(5, 310) == 60) { "in a frame" }
+    }
+
+    Harness.reset()
+    val call = Call(Harness.request("skydive", video = "screen")) { it.picture = picture }.ready(); val harness = call.harness
+    SystemClock.now += 600; harness.until("a frame") { call.peer.frames.isNotEmpty() }
+    fun shown(at: Int) = (call.pixels.last()[at].toInt() and 255)
+    val enlarged = 310 * 200 + 122; val plain = shown(enlarged)
+    call.peer.type("l", "@taku look 100,50"); harness.until("the closer look") { shown(enlarged) != plain }
+    check(call.peer.receipts().single().getString("status") == "succeeded" && harness.all<LiveAudioEvent.ScreenAction>().isEmpty()) { "nothing happens on the phone" }
+    SystemClock.now += 8_600; harness.until("the plain picture again") { shown(enlarged) == plain }
+    KeyguardManager.locked = true; SystemClock.now += 150; harness.until("the withdrawal") { call.peer.permitted == 0L }
+    call.peer.type("m", "@taku look 100,50"); harness.until("a refusal") { call.peer.receipts().size == 2 }
+    check(call.peer.receipts().last().getString("status") == "failed") { "no look behind the lock screen" }
+    call.end()
+}
+
+private fun mutedCallsHearTheUserAfterwards() {
+    Harness.reset(); LiveAudioIo.captureUpload = true
+    val call = Call(Harness.request("skydive", muted = true)).ready(); val harness = call.harness
+    harness.settle(); check(harness.io.prepared && !harness.io.capturing && call.peer.heard == 0) { "a muted call can speak, but does not record" }
+    harness.driver.live(LiveAudioCommand.Mute(false))
+    harness.until("the microphone") { harness.io.capturing && call.peer.heard > 0 }
+    LiveAudioIo.captureUpload = false; call.end()
+}
+
+private fun oldPicturesAreNeverSent() {
+    Harness.reset()
+    val call = Call(Harness.request("skydive", screenActions = true, video = "screen")).ready(); val harness = call.harness
+    SystemClock.now += 600; harness.until("a frame") { call.peer.frames.isNotEmpty() }
+    val before = call.peer.frames.size; val epoch = call.peer.permitted; val opened = harness.opens
+    // Locked and unlocked again while the picture was being prepared.
+    call.whilePreparing = { KeyguardManager.locked = true; call.whilePreparing = {} }
+    SystemClock.now += 600; harness.until("the withdrawal") { call.peer.permitted == 0L }
+    check(call.peer.frames.size == before && call.released == call.pixels.size) { "the picture is let go, not sent" }
+    KeyguardManager.locked = false; SystemClock.now += 600
+    harness.until("a new permission") { call.peer.frames.size > before }
+    check(call.peer.frames.last().epoch > epoch && harness.opens == opened + 1) { "with a new source" }
     call.end()
 }
 
@@ -245,7 +395,8 @@ private fun noEncoderStillMeansAVoiceCall() {
 
 private fun failuresAreNotRepeatedBlindly() {
     val codes = mapOf("LOGIN_REQUIRED" to "PROVIDER_NOT_CONFIGURED", "REFRESH_FAILED" to "PROVIDER_AUTH_FAILED", "FORBIDDEN" to "PROVIDER_AUTH_FAILED",
-        "RATE_LIMITED" to "PROVIDER_RATE_LIMITED", "NETWORK_ERROR" to "NETWORK_FAILED", "INVALID_SDP" to "PROVIDER_PROTOCOL_ERROR", "BUSY" to "RESOURCE_BUSY")
+        "RATE_LIMITED" to "PROVIDER_RATE_LIMITED", "NETWORK_ERROR" to "NETWORK_FAILED", "INVALID_SDP" to "PROVIDER_PROTOCOL_ERROR", "BUSY" to "RESOURCE_BUSY",
+        "ACCOUNT_CHANGED" to "PROVIDER_AUTH_FAILED")
     for((broker, code) in codes) {
         Harness.reset()
         check(BrokerSkydiveExchange.callCode(broker) == code)
@@ -285,6 +436,12 @@ private fun oneBudgetForReconnects() {
     check(harness.readies == 1 && harness.io.prepares == 1 && harness.failures.isEmpty()) { "same call, same recorder" }
     harness.until("the story so far") { call.peer.texts().any { "My name is Mo" in it && MossWireProtocol.UNTRUSTED_OPEN in it } }
     check(call.peer.texts().size == 1) { "no second greeting" }
+    check(call.offers.size == 2 && call.offers.all { it.getString("authorization") == "sign-in-1" }) { "every connection presents the sign-in the call began with" }
+    // The lock screen is no reason to end a call, nor to refuse its next connection.
+    KeyguardManager.locked = true
+    call.peer.events.onClosed(CloseReason.CONNECTION_LOST, null)
+    harness.until("a third peer") { SystemClock.now += 100; call.peers.size == 3 && call.peer.remote != null }
+    call.ready(); check(harness.failures.isEmpty() && call.offers.last().getString("authorization") == "sign-in-1")
     call.peer.events.onClosed(CloseReason.CONNECTION_LOST, null)
     harness.until("reconnecting") { harness.all<LiveAudioEvent.Connection>().last().phase == "reconnecting" }
     repeat(8) { if(!harness.released) { SystemClock.now += 33_000; harness.settleOrEnd() } }

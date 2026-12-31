@@ -11,7 +11,7 @@ internal open class LiveOutputTurn(val id: String, val inputId: String?) {
   var pendingBytes = 0; var startFrame = -1L
 }
 internal class LiveAudioIo(context: Context, failure: AtomicReference<String?>, stopped: AtomicBoolean,
-  allowed: () -> Boolean, private val listener: Listener, rate: Int = 24000,
+  private val allowed: () -> Boolean, private val listener: Listener, rate: Int = 24000,
   playbackAllowed: () -> Boolean = allowed) {
   interface Listener {
     fun emit(event: LiveAudioEvent); fun level(level: Float, frames: Int); fun upload(bytes: ByteArray, count: Int): Boolean
@@ -29,14 +29,18 @@ internal class LiveAudioIo(context: Context, failure: AtomicReference<String?>, 
   val outputs = ArrayDeque<LiveOutputTurn>()
   val capturedFrames = 0L; val uploadedFrames = 0L; val playbackFrames = 0L
   fun prepare() { check(!prepared) { "prepared twice" }; prepared = true; active = true; prepares++; routeMs = 5; recordAecMs = 7; trackMs = 3; android.os.SystemClock.now += prepareMs }
-  fun startCapture() { if(!prepared) prepare(); capturing = true }
+  /** Like the real one, a recorder that may not be heard now is prepared but not started, without an error. */
+  fun startCapture() { if(!prepared) prepare(); if(allowed()) capturing = true }
   fun reconfigureOutputRate(rate: Int) { if(rate != outputRate) { check(!capturing) { "rate change after capture" }; outputRate = rate; reconfigures++ } }
   fun start() { if(!prepared) prepare(); startCapture() }
   /** With [captureUpload] capture hands a frame to the driver's upload, as the real recorder loop does. */
   /** Bytes the next [discardBuffered] reports; counts calls so tests see the reconnect drain. */
   var buffered = 0; var discards = 0
   fun discardBuffered(): Int { discards++; return buffered.also { buffered = 0 } }
-  fun resumeClock() {}; fun stopNow() {}; fun capture() { if(captureUpload) listener.upload(byteArrayOf(1, 2), 2) }; fun play() {}
+  @Volatile var uploads = 0
+  var heldDrops = 0
+  fun dropHeld() { heldDrops++ }
+  fun resumeClock() {}; fun stopNow() {}; fun capture() { if(captureUpload && capturing && allowed()) { uploads++; listener.upload(byteArrayOf(1, 2), 2) } }; fun play() {}
   fun release(): Boolean { active = false; prepared = false; capturing = false; released++; return true }; fun clear() { outputs.clear() }
   /** As the real one: a change is emitted as a Speech event before the driver's callback runs. */
   fun setSpeech(value: Boolean) {

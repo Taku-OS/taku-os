@@ -9,7 +9,7 @@ package org.agentos.audio
  * front or the policy cannot be known, the share is masked with [SENSITIVE_APP].
  *
  * [reason] is cheap enough to call for every frame: the app in front is looked up at most every
- * [FOREGROUND_MS], and the policy is read off the caller's thread, again every [POLICY_MS]. Pure; the
+ * [foregroundMs], and the policy is read off the caller's thread, again every [POLICY_MS]. Pure; the
  * Android sources are in [LiveScreenPolicySource].
  */
 internal class LiveScreenPolicy(
@@ -17,6 +17,8 @@ internal class LiveScreenPolicy(
     private val readPolicy: () -> Set<String>?,
     private val clock: () -> Long,
     private val refresh: (Runnable) -> Unit = { Thread(it, "live-screen-policy").start() },
+    /** 0 for a caller that asks only right before a picture may leave, and must not hear an earlier answer. */
+    private val foregroundMs: Long = FOREGROUND_MS,
 ) {
     @Volatile private var blocked: Set<String>? = null
     @Volatile private var policyAt = NEVER
@@ -29,7 +31,7 @@ internal class LiveScreenPolicy(
     fun reason(): String? {
         val now = clock()
         if ((now - policyAt >= POLICY_MS || blocked == null) && now - attemptAt >= RETRY_MS) read(now)
-        if (now - topAt >= FOREGROUND_MS) { top = runCatching(foreground).getOrNull(); topAt = now }
+        if (now - topAt >= foregroundMs) { top = runCatching(foreground).getOrNull(); topAt = now }
         val policy = blocked ?: return SENSITIVE_APP
         val app = top?.takeIf(String::isNotBlank) ?: return SENSITIVE_APP
         return if (app in policy) SENSITIVE_APP else null

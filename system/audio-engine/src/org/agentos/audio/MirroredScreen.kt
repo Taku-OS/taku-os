@@ -40,7 +40,7 @@ internal class MirroredScreen(private val context: Context) : LiveScreenSource {
 
     override fun latest(): ScreenPicture? {
         val size = LiveVideoIo.screenMetrics(context)
-        if(size != metrics) { newest = null; mirror(size) }
+        if(size != metrics) mirror(size)
         reader?.acquireLatestImage()?.use { image ->
             val plane = image.planes[0]
             val row = image.width * 4
@@ -54,6 +54,7 @@ internal class MirroredScreen(private val context: Context) : LiveScreenSource {
     override fun close() {
         display?.release(); display = null
         reader?.close(); reader = null
+        newest = null
     }
 
     companion object {
