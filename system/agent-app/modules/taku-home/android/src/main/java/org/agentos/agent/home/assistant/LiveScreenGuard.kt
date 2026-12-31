@@ -37,7 +37,7 @@ internal class LiveScreenGuard(
     var end = Long.MAX_VALUE
     /** The one window or page it opened. */
     var opened: Int? = null
-    /** The field that was typed into since. */
+    /** The one field it is for. Once there is one, the input moving on to another is somebody else's doing. */
     var field: Int? = null
   }
 
@@ -97,18 +97,25 @@ internal class LiveScreenGuard(
 
   fun touched(at: Long) { handAt = at; lead = null }
 
-  /** Another field of [pkg] takes the input since [at]. */
-  fun fieldStarted(pkg: String?, at: Long) { field = Field(++fields, pkg.orEmpty(), at) }
+  /** Another field of [pkg] takes the input since [at]. The first one in the app the model just touched is what that led to. */
+  fun fieldStarted(pkg: String?, at: Long) {
+    val started = Field(++fields, pkg.orEmpty(), at)
+    field = started
+    lead?.run { if (field == null && started.pkg == owner && at >= from) field = started.id }
+  }
   fun fieldEnded() { field = null }
 
-  /** The model touches the screen at [place], or presses the key that goes on to the next field when that is null. */
-  fun leads(place: Pair<Int, Int>?, at: Long) { lead = Lead(at, focused, owner, windowAt, place) }
+  /**
+   * The model touches the screen at [place], or presses the key that goes on to the next field when that is null. A
+   * touch within [area], where the field with the input lies, is for that one: it starts no other.
+   */
+  fun leads(place: Pair<Int, Int>?, at: Long, area: ScreenArea? = null) {
+    lead = Lead(at, focused, owner, windowAt, place).also { if (place != null && area?.contains(place.first, place.second) == true) it.field = field?.id }
+  }
   /** That step was over at [at]. */
   fun led(at: Long) { lead?.end = at }
   /** A step of the model that neither opens a field nor types into one: nothing typed later belongs to an earlier tap. */
   fun leadsNowhere() { lead = null }
-  /** Something was just typed: what follows belongs to the same field. */
-  fun typed() { lead?.run { field = field ?: this@LiveScreenGuard.field?.id } }
 
   /** Something scrolled at [at]. The returned function takes its area once the app has said where that is. */
   fun scrolled(at: Long): (ScreenArea?) -> Unit {
@@ -165,19 +172,13 @@ internal class LiveScreenGuard(
   } == true
 
   /**
-   * Why nothing may be typed into the field that has the input now and lies in [area], or null; asked together with
-   * [stale]. It is the field the model saw with the input, or the one its own later tap led to, and it belongs to the
-   * app in front.
+   * Why nothing may be typed into the field that has the input now, or null; asked together with [stale]. It is the
+   * field the model saw with the input, or the one its own later tap led to, and it belongs to the app in front.
    */
-  fun typing(aim: LiveScreenAim, seenAt: Long, area: ScreenArea?): String? {
+  fun typing(aim: LiveScreenAim, seenAt: Long): String? {
     val now = field ?: return NO_FIELD
     val tap = blindLead(seenAt)
-    val meant = when {
-      tap == null -> now.id == aim.field && !since(now.since, seenAt)
-      tap.field != null -> now.id == tap.field
-      // A tap into the field that already had the input starts none. One beside it was meant for something else.
-      else -> now.since >= tap.from || !since(windowAt, seenAt) && tap.at?.let { (x, y) -> area?.contains(x, y) } == true
-    }
+    val meant = if (tap == null) now.id == aim.field && !since(now.since, seenAt) else now.id == tap.field
     return if (meant && now.pkg == owner) null else LiveScreenActions.SCREEN_CHANGED
   }
 

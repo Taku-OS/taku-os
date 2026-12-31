@@ -80,8 +80,8 @@ private class Call(profile: AudioRequest = Harness.request("skydive"), val outco
 }
 
 fun main() {
-    runTests(::readyNeedsMediaChannelAndSession, ::firstWordsFollowTheConnection, ::theWordsAfterHeyTakuCanAskForATask, ::aCallWithoutAnyPicture, ::commandsHappenOnce, ::screenStepsGoToTheCaller, ::speakingOverStopsEverything, ::tasksNeedTheUser, ::aTaskIsReportedOnlyOnceItIsTakenOn, ::whatTheUserAskedIsUsedUp, ::anAnswerAfterTheDeadlineIsRefused, ::theUsersChoiceDecidesTheSharing, ::hangingUpLetsGoOfTheScreen, ::noStepFollowsAWithdrawal, ::choicesAndStepsNeverWaitForEachOther, ::aFalteringConnectionWithdrawsTheScreen, ::nothingIsPermittedOnceTheConnectionFaltered, ::noStepFollowsAFalteringConnection, ::notesNeverRideOnTheUsersWords, ::nothingHappensOnAnUnseenScreen, ::correctionsVoidWhatWasPlannedBefore, ::aPictureKeepsItsAge, ::aCloserLookIsOnlyInTheVideo, ::mutedCallsHearTheUserAfterwards, ::oldPicturesAreNeverSent, ::theScreenIsWithheldWhenLocked, ::noEncoderStillMeansAVoiceCall, ::failuresAreNotRepeatedBlindly, ::oneBudgetForReconnects, ::commandsAreReadStrictly)
-    println("PASS SkydiveDriverTest: ready gate, first words after connect, voice without a picture, one receipt per command, caller-run steps, interruption, ownership, tasks reported when taken on, corrections, a picture sent again keeps its age, a closer look, late microphone, lock, the newest choice to share, nothing done on a screen not seen again yet, late answers refused, no step after a withdrawal, nothing shown while the connection falters nor permitted before the worker hears of it, notes apart from the user's words, no codec, error classes, reconnect budget")
+    runTests(::readyNeedsMediaChannelAndSession, ::firstWordsFollowTheConnection, ::theWordsAfterHeyTakuCanAskForATask, ::aCallWithoutAnyPicture, ::commandsHappenOnce, ::screenStepsGoToTheCaller, ::speakingOverStopsEverything, ::tasksNeedTheUser, ::aTaskIsReportedOnlyOnceItIsTakenOn, ::whatTheUserAskedIsUsedUp, ::anAnswerAfterTheDeadlineIsRefused, ::theUsersChoiceDecidesTheSharing, ::hangingUpLetsGoOfTheScreen, ::noStepFollowsAWithdrawal, ::choicesAndStepsNeverWaitForEachOther, ::aFalteringConnectionWithdrawsTheScreen, ::nothingIsPermittedOnceTheConnectionFaltered, ::noStepFollowsAFalteringConnection, ::notesNeverRideOnTheUsersWords, ::nothingHappensOnAnUnseenScreen, ::correctionsVoidWhatWasPlannedBefore, ::aPictureKeepsItsAge, ::aTimeNamesOnePictureOrNone, ::aCloserLookIsOnlyInTheVideo, ::mutedCallsHearTheUserAfterwards, ::oldPicturesAreNeverSent, ::theScreenIsWithheldWhenLocked, ::noEncoderStillMeansAVoiceCall, ::failuresAreNotRepeatedBlindly, ::oneBudgetForReconnects, ::commandsAreReadStrictly)
+    println("PASS SkydiveDriverTest: ready gate, first words after connect, voice without a picture, one receipt per command, caller-run steps, interruption, ownership, tasks reported when taken on, corrections, a picture sent again keeps its age, a time names one picture or none, a closer look, late microphone, lock, the newest choice to share, nothing done on a screen not seen again yet, late answers refused, no step after a withdrawal, nothing shown while the connection falters nor permitted before the worker hears of it, notes apart from the user's words, no codec, error classes, reconnect budget")
 }
 
 private fun readyNeedsMediaChannelAndSession() {
@@ -669,6 +669,75 @@ private fun aPictureKeepsItsAge() {
     call.peer.say("""{"type":"computer.label.updated","text":"Look here"}"""); harness.until("the label") { steps().size == 3 }
     harness.driver.live(LiveAudioCommand.ToolResult(steps().last().callId, """{"state":"failed","message":"screen changed"}"""))
     harness.until("the words") { harness.said.last() == "Look here" }
+    call.end()
+}
+
+private fun aTimeNamesOnePictureOrNone() {
+    /** A call whose first picture was sent, and taken, at 10 000 on the phone's clock. */
+    fun from10000(test: (Call, click: (String, Long) -> Unit, status: (String) -> String?, steps: () -> List<LiveAudioEvent.ScreenAction>) -> Unit) {
+        Harness.reset(); SystemClock.now = 9_000
+        val call = Call(Harness.request("skydive", screenActions = true, video = "screen"), prepare = { it.picture = null }).ready(); val harness = call.harness
+        harness.settle(); harness.picture = ScreenPicture(16, 32, ByteArray(16 * 32 * 4) { 90 }, 0)
+        SystemClock.now = 10_000; harness.until("the first picture") { call.peer.frames.isNotEmpty() }; harness.settle()
+        check(call.peer.frames.single().sentAt == 10_000L)
+        fun status(id: String) = call.peer.receipts().singleOrNull { it.getString("command_id") == id }?.getString("status")
+        test(call, { id, at -> call.peer.command(id, JSONObject().put("type", "computer.click").put("x", 4).put("y", 8), at) }, ::status, { harness.all<LiveAudioEvent.ScreenAction>() })
+        call.end()
+    }
+    /** A closer look sends the next picture at once instead of half a second later. */
+    fun Call.pictureAt(at: Long) {
+        val before = peer.frames.size
+        SystemClock.now = at; peer.type("look$at", "@taku look 1,1")
+        harness.until("the picture of $at") { peer.frames.size == before + 1 }; harness.settle()
+        check(peer.frames.last().sentAt == at)
+    }
+
+    from10000 { call, click, status, steps ->
+        call.pictureAt(10_060)
+        click("exact", 10_000); call.harness.until("the step") { steps().size == 1 }
+        check(steps().single().seenAt == 10_000L) { "the very picture, not the newest close to it: ${steps()}" }
+        call.driver.live(LiveAudioCommand.ToolResult("exact", """{"state":"failed","message":"no"}""")); call.harness.until("the receipt") { status("exact") != null }
+        click("between", 10_030); call.harness.until("a refusal") { status("between") == "failed" }
+        check(steps().size == 1) { "it fits both" }
+    }
+    from10000 { call, click, status, steps ->
+        click("far", 10_499); call.harness.until("a refusal") { status("far") == "failed" }
+        check(steps().isEmpty()) { "10499 is not 10000" }
+        click("close", 10_040); call.harness.until("the step") { steps().size == 1 }
+        check(steps().single().seenAt == 10_000L)
+    }
+    // Under a new permission. A time from before it names no picture of it, nor does the old one's count any more.
+    from10000 { call, click, status, steps ->
+        KeyguardManager.locked = true; SystemClock.now = 10_200; call.harness.until("the withdrawal") { call.peer.permitted == 0L }
+        KeyguardManager.locked = false; SystemClock.now = 10_600; call.harness.until("the new picture") { call.peer.frames.size == 2 }; call.harness.settle()
+        val renewed = call.peer.frames.last(); check(renewed.sentAt == 10_600L && renewed.epoch > call.peer.frames.first().epoch)
+        for((number, at) in listOf(10_000L, 10_040L, 10_540L).withIndex()) { click("old$number", at); call.harness.until("a refusal of $at") { status("old$number") == "failed" } }
+        check(steps().isEmpty()) { "${steps()}" }
+        click("new", 10_600); call.harness.until("the step") { steps().size == 1 }
+    }
+    // Sent only after the command had arrived, while that waited for its turn.
+    from10000 { call, _, status, steps ->
+        fun click(id: String, at: Long) = call.peer.update(id, JSONObject().put("type", "computer.click").put("x", 4).put("y", 8), at)
+        call.peer.say(JSONObject().put("type", "computer.commands").put("updates", JSONArray().put(call.peer.update("wait", JSONObject().put("type", "computer.wait").put("ms", 700), 10_000))
+            .put(click("early", 10_590))).toString())
+        call.harness.until("the wait") { status("early") == null }; call.harness.settle()
+        SystemClock.now = 10_600; call.harness.until("the later picture") { call.peer.frames.size == 2 }
+        SystemClock.now = 10_800; call.harness.until("a refusal") { status("early") == "failed" }
+        check(steps().isEmpty()) { "the model cannot have gone by it" }
+    }
+    // The same picture sent again and again is as old as it is.
+    Harness.reset()
+    val call = Call(Harness.request("skydive", screenActions = true, video = "screen")).ready(); val harness = call.harness
+    val taken = SystemClock.now; harness.takenAt = { taken }
+    fun steps() = harness.all<LiveAudioEvent.ScreenAction>().size
+    fun clickAfter(id: String, age: Long) {
+        while(SystemClock.now < taken + age) { SystemClock.now = minOf(SystemClock.now + 600, taken + age); harness.settle() }
+        SystemClock.now = taken + age; call.peer.command(id, JSONObject().put("type", "computer.click").put("x", 4).put("y", 8))
+    }
+    clickAfter("a", 7_900); harness.until("the step") { steps() == 1 }
+    harness.driver.live(LiveAudioCommand.ToolResult("a", """{"state":"failed","message":"no"}""")); harness.until("the receipt") { call.peer.receipts().size == 1 }
+    clickAfter("b", 8_500); harness.until("a refusal") { call.peer.receipts().size == 2 }
+    check(steps() == 1 && call.peer.frames.last().sentAt > taken + 7_900) { "sent a moment ago, but taken 8.5 s ago" }
     call.end()
 }
 

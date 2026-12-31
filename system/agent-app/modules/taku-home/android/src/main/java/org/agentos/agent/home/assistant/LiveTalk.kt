@@ -1437,11 +1437,13 @@ internal class LiveTalk(
 
   /** Takes the pending confirmation off the screen and answers its call. */
   private fun settleConfirmation(s: Session, state: String, message: String, code: String? = null) {
-    val asked = s.asking ?: return
-    s.asking = null
+    val asked = takeConfirmation(s) ?: return
     update(s) { it }
     toolReply(s, asked.callId, state, message, code, link = asked.link)
   }
+
+  /** The pending confirmation, which nobody can answer any more; the next [update] shows that. */
+  private fun takeConfirmation(s: Session): Asking? = s.asking.also { s.asking = null }
 
   private fun ensureWork(s: Session, immediate: Boolean = false) {
     if (s.work?.isActive == true) {
@@ -1717,6 +1719,7 @@ internal class LiveTalk(
     override fun switched() { steps?.switched() }
     override fun moved() { steps?.moved() }
     override fun takenOver() { steps?.revoke(LiveScreenActions.TAKEN_OVER) }
+    override fun screenshotsSwitched() { steps?.revoke(LiveScreenGuard.SCREENSHOTS_OFF); changed() }
     override fun changed() {
       refreshLock()
       val s = session ?: return
@@ -1726,14 +1729,15 @@ internal class LiveTalk(
     }
   }
 
-  /** Attends to the screen exactly while it is shared, and takes back what the model began on it when that ends. */
+  /** Attends to the screen exactly while it is shared, and takes back what the model began on it once it may not operate it. */
   private fun followScreen(s: Session) {
     val port = screen ?: return
     if (session !== s) return
     val shared = shared(s)
     port.watch(watcher.takeIf { shared })
-    if (!shared) s.steps?.revoke()
-    s.screenOperable = operating(s) && port.blocked() == null
+    val operating = operating(s)
+    if (!operating) s.steps?.revoke(if (!shared) LiveScreenActions.NOT_SHARED else if (locked()) LiveScreenGuard.LOCKED else LiveScreenGuard.SCREENSHOTS_OFF)
+    s.screenOperable = operating && port.blocked() == null
   }
 
   /** One step the model takes on the shared screen. It is no task: its answer only says whether it was done. */
@@ -1908,16 +1912,18 @@ internal class LiveTalk(
   /**
    * Whether the phone is locked, and the only writer of [LiveTalkSnapshot.lockScreenMode]: whoever notices a change
    * first, all of it happens here. What the model began on the screen, its marks and a task waiting for approval are
-   * gone before anybody sees the call as locked, so that nothing is left to land or to approve after an unlock. The
-   * model learns the restricted mode as silent context; after unlocking, results held back are announced.
+   * gone in the one snapshot that shows the call as locked, so that nothing is left to land or to approve after an
+   * unlock, and nobody sees the task gone from a call that still looks unlocked. The model learns the restricted mode
+   * as silent context; after unlocking, results held back are announced.
    */
   private fun followLock(s: Session): Boolean {
     val locked = locked()
     if (session !== s || !s.view.open || s.view.lockScreenMode == locked) return locked
     if (locked) s.steps?.revoke(LiveScreenGuard.LOCKED)
     followScreen(s)
-    if (locked) settleConfirmation(s, "blocked", UNLOCK_MESSAGE, "UNLOCK_REQUIRED")
+    val asked = if (locked) takeConfirmation(s) else null
     update(s) { it.copy(lockScreenMode = locked) }
+    if (asked != null) toolReply(s, asked.callId, "blocked", UNLOCK_MESSAGE, "UNLOCK_REQUIRED", link = asked.link)
     noteLock(s)
     if (!locked) {
       preload(s)

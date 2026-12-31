@@ -1,5 +1,9 @@
 package org.agentos.agent.home
 
+import android.accessibilityservice.AccessibilityService
+import android.os.SystemClock
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.runBlocking
 import org.agentos.agent.home.assistant.LiveAppName
 import org.agentos.agent.home.assistant.LiveInkBoard
 import org.agentos.agent.home.assistant.LiveInkMark
@@ -7,9 +11,12 @@ import org.agentos.agent.home.assistant.LiveScreenActions
 import org.agentos.agent.home.assistant.LiveScreenAim
 import org.agentos.agent.home.assistant.LiveScreenGuard
 import org.agentos.agent.home.assistant.LiveScreenMove
+import org.agentos.agent.home.assistant.LiveScreenPort
+import org.agentos.agent.home.assistant.LiveScreenRequest
 import org.agentos.agent.home.assistant.ScreenArea
 import org.agentos.agent.home.assistant.ScreenKeyboard
 import org.agentos.agent.home.assistant.ScreenStroke
+import org.agentos.agent.home.assistant.TakuLiveScreenService
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -54,9 +61,10 @@ class LiveScreenRulesTest {
   private fun stale(seenAt: Long, at: List<Pair<Int, Int>>?, aim: LiveScreenAim = guard.aim) = guard.stale(aim, seenAt, at)
 
   /** Why [aim]'s text may not be typed now. */
-  private fun typing(seenAt: Long, aim: LiveScreenAim, area: ScreenArea? = null) = guard.stale(aim, seenAt, typed = true) ?: guard.typing(aim, seenAt, area)
+  private fun typing(seenAt: Long, aim: LiveScreenAim) = guard.stale(aim, seenAt, typed = true) ?: guard.typing(aim, seenAt)
 
-  private fun tap(at: Long, place: Pair<Int, Int> = 100 to 100) { guard.leads(place, at); guard.led(at + 50) }
+  /** The model taps; [area] is where the field that has the input lies. */
+  private fun tap(at: Long, area: ScreenArea? = null) { guard.leads(100 to 100, at, area); guard.led(at + 50) }
 
   @Test fun aStepNeedsThePictureItWasDecidedOn() {
     inFront(1, "com.example.shop", 1_000)
@@ -102,9 +110,7 @@ class LiveScreenRulesTest {
     assertEquals("its field has no input yet", LiveScreenGuard.NO_FIELD, typing(2_000, aim))
     guard.fieldStarted("com.example.shop", 3_200)
     assertFalse(guard.fieldComing(2_000, 3_210))
-    assertNull("tap a search box, then type", typing(2_000, aim))
-    guard.typed()
-    assertNull("then press Enter", typing(2_000, aim))
+    assertNull("tap a search box, type, then press Enter", typing(2_000, aim))
     for (at in listOf(place, null)) assertEquals("everything else belongs to the old page", LiveScreenActions.SCREEN_CHANGED, stale(2_000, at, aim))
     guard.fieldStarted("com.example.shop", 3_400)
     assertEquals("the app went on to another field", LiveScreenActions.SCREEN_CHANGED, typing(2_000, aim))
@@ -145,22 +151,99 @@ class LiveScreenRulesTest {
     assertNull(typing(3_000, guard.aim))
 
     // A tap without a new field: into the one that has the input, or beside it.
-    tap(4_000)
+    tap(4_000, ScreenArea(0, 0, 500, 200))
     assertTrue(guard.fieldComing(3_000, 4_200))
     assertFalse(guard.fieldComing(3_000, 4_500))
-    assertNull(typing(3_000, guard.aim, ScreenArea(0, 0, 500, 200)))
-    assertEquals(LiveScreenActions.SCREEN_CHANGED, typing(3_000, guard.aim, ScreenArea(0, 300, 500, 500)))
-    assertEquals(LiveScreenActions.SCREEN_CHANGED, typing(3_000, guard.aim, null))
+    assertNull(typing(3_000, guard.aim))
+    for (area in listOf(ScreenArea(0, 300, 500, 500), null)) {
+      tap(4_000, area)
+      assertEquals(LiveScreenActions.SCREEN_CHANGED, typing(3_000, guard.aim))
+    }
     guard.fieldStarted("com.example.chat", 4_600)
     assertNull(typing(3_000, guard.aim))
-    guard.typed()
     // Tab goes on to the next field, and only then.
     guard.leads(null, 5_000); guard.led(5_000)
-    assertEquals(LiveScreenActions.SCREEN_CHANGED, typing(3_000, guard.aim, ScreenArea(0, 0, 500, 200)))
+    assertEquals(LiveScreenActions.SCREEN_CHANGED, typing(3_000, guard.aim))
     guard.fieldStarted("com.example.chat", 5_050)
     assertNull(typing(3_000, guard.aim))
     guard.redrawn(5_100)
     assertEquals("a key opens no page for what follows", LiveScreenActions.SCREEN_CHANGED, typing(3_000, guard.aim))
+  }
+
+  @Test fun theFirstFieldAfterATapIsTheOnlyOneItIsFor() {
+    val own = "com.example.chat"
+    inFront(1, own, 1_000)
+    // The app moves the input from A to B after the tap, before anything was typed.
+    tap(3_000)
+    guard.fieldStarted(own, 3_100)
+    val aim = guard.aim
+    assertNull("A", typing(2_000, aim))
+    guard.fieldStarted(own, 3_200)
+    for (meant in listOf(aim, guard.aim)) assertEquals("B, though it is newer than the tap", LiveScreenActions.SCREEN_CHANGED, typing(2_000, meant))
+    guard.fieldEnded()
+    assertEquals(LiveScreenGuard.NO_FIELD, typing(2_000, aim))
+    guard.fieldStarted(own, 3_300)
+    assertEquals("what was withdrawn does not come back", LiveScreenActions.SCREEN_CHANGED, typing(2_000, aim))
+    assertNull("until the model has seen where the input is", typing(4_000, guard.aim))
+
+    // The tap was into A, which had the input already.
+    tap(5_000, ScreenArea(0, 0, 500, 200))
+    assertNull(typing(4_500, guard.aim))
+    guard.fieldStarted(own, 5_100)
+    assertEquals(LiveScreenActions.SCREEN_CHANGED, typing(4_500, guard.aim))
+
+    // Another app's field is not what the tap led to, and does not take its place.
+    tap(7_000)
+    guard.fieldStarted("com.example.bank", 7_100)
+    assertEquals(LiveScreenActions.SCREEN_CHANGED, typing(6_000, guard.aim))
+    guard.fieldStarted(own, 7_200)
+    assertNull(typing(6_000, guard.aim))
+  }
+
+  /** The steps of a call whose screen types [text] one character at a time; [during] happens after each of them. */
+  private fun typed(text: String, deadline: Long, permitted: () -> Boolean = { true }, during: (String, LiveScreenActions) -> Unit): Pair<String, String?> = runBlocking {
+    val field = StringBuilder()
+    var outcome: String? = null
+    lateinit var steps: LiveScreenActions
+    val screen = object : LiveScreenPort {
+      override val available = true
+      override fun blocked(): String? = null
+      override fun watch(watcher: LiveScreenPort.Watcher?) = Unit
+      override fun aim() = LiveScreenAim(1, "com.example.shell", 1)
+      override fun follows(request: LiveScreenRequest, aim: LiveScreenAim) = false
+      override suspend fun perform(request: LiveScreenRequest, aim: LiveScreenAim, barred: () -> String?) =
+        ScreenKeyboard.typeEach(request.args.getString("text"), barred) { field.append(it); during(field.toString(), steps) }
+      override fun clearMarks() = Unit
+    }
+    coroutineScope {
+      steps = LiveScreenActions(this, screen, permitted) { _, problem -> outcome = problem }
+      steps.offer(LiveScreenRequest("t", "text", JSONObject().put("text", text), 1, deadline))
+    }
+    field.toString() to outcome
+  }
+
+  @Test fun aTextOfManyStepsEndsWhereItIsOverdueOrWithdrawn() {
+    val now = SystemClock.elapsedRealtime()
+    assertEquals("ab\uD83D\uDE00" to null, typed("ab\uD83D\uDE00", now + 1_000) { _, _ -> })
+    assertEquals("abc" to LiveScreenActions.EXPIRED, typed("abcdef", now + 1_000) { done, _ -> if (done == "abc") SystemClock.setCurrentTimeMillis(now + 1_000) })
+    val later = SystemClock.elapsedRealtime() + 1_000
+    var allowed = true
+    assertEquals("ab" to LiveScreenActions.NOT_SHARED, typed("abcdef", later, { allowed }) { done, _ -> if (done == "ab") allowed = false })
+    assertEquals("the permission is another one by the next character", "ab" to LiveScreenActions.TAKEN_OVER,
+      typed("abcdef", later) { done, steps -> if (done == "ab") steps.revoke(LiveScreenActions.TAKEN_OVER) })
+  }
+
+  @Test fun aWindowIsAskedAboutAgainOnlyWhileTheStepStillStands() = runBlocking {
+    val tooSoon = AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT
+    suspend fun secured(vararg answers: Int?, refusal: () -> String? = { null }): Pair<String?, Int> {
+      var asked = 0
+      return TakuLiveScreenService.secured(refusal) { answers[asked++] } to asked
+    }
+    assertEquals(null to 1, secured(0))
+    assertEquals(LiveScreenGuard.SECURE_WINDOW to 2, secured(tooSoon, AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW))
+    assertEquals(null to 2, secured(tooSoon, 0))
+    assertTrue(secured(tooSoon, tooSoon).first != null && secured(null).first != null)
+    for (reason in listOf(LiveScreenActions.EXPIRED, LiveScreenActions.NOT_SHARED)) assertEquals(reason to 1, secured(tooSoon, 0) { reason })
   }
 
   private fun args(vararg fields: Pair<String, Any>) = JSONObject(mapOf("width" to 540, "height" to 1200, *fields))

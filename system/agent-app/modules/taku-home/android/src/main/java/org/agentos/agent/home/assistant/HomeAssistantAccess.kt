@@ -43,24 +43,28 @@ internal object HomeAssistantAccess {
   }
 
   /** Who called, as Binder named it before the provider took its own identity. [trusted]: see `TakuCallerAccess.isTrusted`. */
-  class Caller(val uid: Int, val trusted: Boolean) { val userId get() = uid / PER_USER }
-  /** Whose the current Live call is: the app of [uid], in its Android user. */
-  class LiveOwner(val uid: Int, val sessionId: String) { val userId get() = uid / PER_USER }
+  class Caller(val uid: Int, val trusted: Boolean)
+  /**
+   * Whose the current Live call is: it runs in this app, in the Android user of [hostUid], and [startedBy] asked for
+   * it. The two can be of different users, because root and system start calls in any of them.
+   */
+  class LiveOwner(val hostUid: Int, val startedBy: Int, val sessionId: String)
 
   /** `UserHandle.PER_USER_RANGE`. */
   private const val PER_USER = 100_000
   /** Root and system act for every Android user; they have their UIDs in the first one only. */
   private val EVERY_USER = setOf(0, 1000)
+  private fun userOf(uid: Int) = uid / PER_USER
 
   /**
    * Whether [caller] may read or operate the Live call of [owner], or with no call start one. Trusted callers may, in
-   * the call's own Android user, which without a call is that of this app ([ownUid]); any other app only a call that
-   * was started for itself. No Permission Center grant changes any of this.
+   * the Android user the call runs in, which without a call is that of this app ([ownUid]); any other app only a call
+   * that was started for itself. No Permission Center grant changes any of this.
    */
   fun ownsLive(caller: Caller, owner: LiveOwner?, ownUid: Int): Boolean = when {
     caller.uid in EVERY_USER -> true
-    caller.userId != (owner?.userId ?: (ownUid / PER_USER)) -> false
-    else -> caller.trusted || caller.uid == owner?.uid
+    userOf(caller.uid) != userOf(owner?.hostUid ?: ownUid) -> false
+    else -> caller.trusted || caller.uid == owner?.startedBy
   }
 
   /**

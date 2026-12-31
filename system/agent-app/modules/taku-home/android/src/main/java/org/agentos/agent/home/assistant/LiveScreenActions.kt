@@ -45,6 +45,8 @@ internal interface LiveScreenPort {
     fun moved()
     /** The user touched the screen. */
     fun takenOver()
+    /** The user switched assistant screenshots, and with them the permission of this call, whichever way they are now. */
+    fun screenshotsSwitched()
     /** [blocked] or [available] may answer differently now. */
     fun changed()
   }
@@ -61,15 +63,17 @@ internal class LiveScreenActions(
   private val permitted: () -> Boolean,
   private val reply: (callId: String, problem: String?) -> Unit,
 ) {
-  /** [aim] is bound when the step arrives. [valid] ends for good once the screen it was permitted on is withdrawn or changed. */
-  private class Step(val request: LiveScreenRequest, val aim: LiveScreenAim) { @Volatile var valid = true }
+  /** [aim] and [grant] are bound when the step arrives. [valid] ends for good once this very step is taken back. */
+  private class Step(val request: LiveScreenRequest, val aim: LiveScreenAim, val grant: Long) { @Volatile var valid = true }
 
+  /** Numbers the permissions to operate the screen. A withdrawn one never comes back: what is permitted later is another. */
+  private var grant = 0L
   private val waiting = ArrayDeque<Step>()
   private var running: Step? = null
   private var job: Job? = null
 
   fun offer(request: LiveScreenRequest) {
-    val step = Step(request, port.aim())
+    val step = Step(request, port.aim(), grant)
     barred(step)?.let { return reply(request.callId, it) }
     if (waiting.size >= MAX_WAITING) return reply(request.callId, "too many steps are waiting")
     waiting.addLast(step)
@@ -77,10 +81,13 @@ internal class LiveScreenActions(
   }
 
   /** The call's own reason against [step] at this moment. */
-  private fun barred(step: Step): String? = when {
-    !step.valid || !permitted() -> NOT_SHARED
-    SystemClock.elapsedRealtime() >= step.request.deadline -> EXPIRED
-    else -> null
+  private fun barred(step: Step): String? {
+    if (!permitted()) grant++
+    return when {
+      !step.valid || step.grant != grant -> NOT_SHARED
+      SystemClock.elapsedRealtime() >= step.request.deadline -> EXPIRED
+      else -> null
+    }
   }
 
   private suspend fun work() {
@@ -117,6 +124,7 @@ internal class LiveScreenActions(
 
   /** The screen is withdrawn or the user took over: nothing begun before this moment lands after it. */
   fun revoke(reason: String = NOT_SHARED) {
+    grant++
     val stopped = stopRunning()
     drop(reason)
     stopped?.let { reply(it.request.callId, reason) }

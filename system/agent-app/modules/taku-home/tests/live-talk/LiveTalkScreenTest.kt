@@ -162,8 +162,10 @@ fun main() = runBlocking {
       val marks = screen.cleared; val from = call.published.size
       ScreenState.isUsable = false
       notice()
-      val locked = call.published.drop(from).filter { it.lockScreenMode }
-      check(locked.isNotEmpty() && locked.all { it.pendingConfirmation == null && !it.screenOperable }) { "$name: published as locked before everything was withdrawn" }
+      // The end of an answer is shown before anybody asks for the lock; from then on there is one step, to the whole of it.
+      val shown = call.published.drop(from).drop(if (name == "announce") 1 else 0)
+      check(shown.size == 1 && shown.single().run { lockScreenMode && pendingConfirmation == null && !screenOperable }) {
+        "$name: shown on the way to the lock: ${shown.map { Triple(it.lockScreenMode, it.pendingConfirmation != null, it.screenOperable) }}" }
       check(screen.cleared > marks && replies("lock-$name").single().getString("message") == LiveScreenGuard.LOCKED) { "$name: ${replies("lock-$name")}" }
       check(replies("ask-$name").single().getString("code") == "UNLOCK_REQUIRED") { "$name: ${replies("ask-$name")}" }
       ScreenState.isUsable = true; call.talk.refreshLock()
@@ -176,6 +178,24 @@ fun main() = runBlocking {
     call.screenshots = false; step("s1")
     check(replies("s1").single().getString("state") == "failed") { "assistant screenshots were turned off meanwhile" }
     call.screenshots = true
+    // Off and on again: what was begun before stays withdrawn, whether the phone tells of it, a step asks or nobody noticed in time.
+    val switched = listOf<Pair<String, () -> Unit>>(
+      "told" to { call.screenshots = false; screen.watcher!!.changed(); check(!call.can.act) },
+      "asked" to { call.screenshots = false; step("asked-3") },
+      "late" to { screen.watcher!!.screenshotsSwitched() },
+    )
+    for ((name, notice) in switched) {
+      val hold = CompletableDeferred<Unit>(); screen.gate = hold
+      step("$name-1"); step("$name-2")
+      notice()
+      call.screenshots = true; screen.watcher!!.changed()
+      check(call.can.act) { "$name: a new permission" }
+      hold.complete(Unit); screen.gate = null
+      check(screen.landed.none { it.startsWith(name) }) { "$name: ${screen.landed}" }
+      for (id in listOf("$name-1", "$name-2")) check(replies(id).single().getString("state") == "failed") { "$id ${replies(id)}" }
+      step("$name-4"); check(replies("$name-4").single().getString("state") == "done") { "$name: what comes under the new permission lands" }
+    }
+    println("PASS screen: a withdrawn permission never comes back for what was begun under it")
     val marks = screen.cleared
     call.talk.close()
     check(screen.watcher == null && screen.cleared > marks && !call.can.act)

@@ -247,8 +247,8 @@ class AssistantSession private constructor(private val context: Context, private
   private var chatlessSessionId: String? = null
   /** The side key's Live session until it has connected once. */
   private var sideKeySessionId: String? = null
-  /** The UID the open Live call was started for; see [HomeAssistantAccess.liveRefusal]. */
-  private var liveOwnerUid = android.os.Process.myUid()
+  /** Who asked for the open Live call; see [HomeAssistantAccess.LiveOwner]. */
+  private var liveStartedBy = android.os.Process.myUid()
   /** A wake session whose card folded: its glow stays off while the island hosts it. */
   private var wakeFolded: String? = null
   private val liveGlowFoldedFlow = MutableStateFlow(false)
@@ -764,7 +764,7 @@ class AssistantSession private constructor(private val context: Context, private
     // check must never cancel a retry that is still creating a thread.
     liveLaunchJob?.cancel()
     live.begin(flow.value.threadId, handoff = true, entry = "keep_talking")
-    liveOwnerUid = android.os.Process.myUid()
+    liveStartedBy = android.os.Process.myUid()
     val launchSession = live.snapshot?.sessionId ?: return
     fun ownsLaunch() = gesture.id == gestureId && live.snapshot?.let { it.open && it.sessionId == launchSession } == true
     // Bind and handshake the engine while the dictation lease is handed over and the chat opens.
@@ -807,7 +807,7 @@ class AssistantSession private constructor(private val context: Context, private
     }
   }
 
-  /** [callerUid] is who asked for the call, and so whose it is. */
+  /** [callerUid] is who asked for the call. */
   fun startLiveTalk(threadId: String, callerUid: Int = android.os.Process.myUid()) {
     val id = threadId.trim().ifEmpty { null }
     requireLiveHost(id)
@@ -821,7 +821,7 @@ class AssistantSession private constructor(private val context: Context, private
     if (voice !is EngineVoiceInput) voice.cancel()
     flow.update { it.copy(entry = EntryMode.None, island = IslandMode.Hidden) }
     live.begin(id)
-    liveOwnerUid = callerUid
+    liveStartedBy = callerUid
     connectLiveTalk()
   }
 
@@ -849,7 +849,7 @@ class AssistantSession private constructor(private val context: Context, private
     revokeVoice(cancelCapture = false)
     flow.update { it.copy(entry = EntryMode.None, island = IslandMode.Hidden) }
     val sessionId = begin() ?: throw AssistantException("VOICE_BUSY", "Live Talk is already active")
-    liveOwnerUid = android.os.Process.myUid()
+    liveStartedBy = android.os.Process.myUid()
     chatlessSessionId = sessionId
     wakeFolded = null
     liveWakeFlow.value = sessionId.takeIf { LiveWake.overApp(locked, !voiceDeviceUnavailable()) }
@@ -884,7 +884,7 @@ class AssistantSession private constructor(private val context: Context, private
     catch (failure: RuntimeException) { android.util.Log.w("LiveTalk", "Assistant UI unavailable", failure) }
   }
 
-  internal val liveOwner get() = live.snapshot?.let { HomeAssistantAccess.LiveOwner(liveOwnerUid, it.sessionId) }
+  internal val liveOwner get() = live.snapshot?.let { HomeAssistantAccess.LiveOwner(android.os.Process.myUid(), liveStartedBy, it.sessionId) }
 
   /** The user's answer on the screen to a task the model heard; see [LiveTalk.answerConfirmation]. */
   internal fun answerLiveConfirmation(sessionId: String, confirmationId: String, approved: Boolean) {

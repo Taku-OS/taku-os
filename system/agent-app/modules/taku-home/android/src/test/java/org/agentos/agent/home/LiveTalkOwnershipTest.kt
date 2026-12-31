@@ -29,6 +29,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowBinder
+import org.robolectric.shadows.ShadowProcess
 import org.robolectric.util.ReflectionHelpers
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -38,7 +39,7 @@ import java.util.concurrent.TimeUnit
 @Config(sdk = [35], manifest = Config.NONE)
 class LiveTalkOwnershipTest {
   private val own = 10_050
-  private val call = LiveOwner(own, "s1")
+  private val call = LiveOwner(own, own, "s1")
   private val taku = Caller(own, trusted = true)
   private val shell = Caller(2000, trusted = true)
   private val app = Caller(10_099, trusted = false)
@@ -59,7 +60,7 @@ class LiveTalkOwnershipTest {
   }
 
   @Test fun anAppReachesOnlyTheVeryCallThatIsItsOwn() {
-    val theirs = LiveOwner(app.uid, "s2")
+    val theirs = LiveOwner(own, app.uid, "s2")
     assertNull(refusal("assistant/live-stop", app, theirs, "s2"))
     assertEquals("a later call of the same app", "PERMISSION_DENIED", refusal("assistant/live-stop", app, theirs, "s1"))
     assertEquals("which call is not said", "PERMISSION_DENIED", refusal("assistant/live-stop", app, theirs, null))
@@ -68,8 +69,52 @@ class LiveTalkOwnershipTest {
 
   @Test fun anotherAndroidUserIsAnotherOwnerEvenWithOurSignature() {
     assertEquals("PERMISSION_DENIED", refusal("assistant/live-get", Caller(1_010_050, trusted = true)))
-    assertNull(refusal("assistant/live-get", Caller(1000, trusted = true), LiveOwner(1_010_050, "s1")))
-    assertNull(refusal("assistant/live-get", Caller(0, trusted = true), LiveOwner(1_010_050, "s1")))
+  }
+
+  /** Taku runs in user 10 there, whoever asked for the call. */
+  @Test fun aCallBelongsToTheUserItRunsInWhoeverStartedIt() {
+    val host = 1_010_050
+    for (starter in listOf(host, 0, 1000)) {
+      val call = LiveOwner(host, starter, "s1")
+      fun refusal(method: String, uid: Int, approved: Boolean? = null) = HomeAssistantAccess.liveRefusal(method,
+        JSONObject().put("sessionId", "s1").put("approved", approved), Caller(uid, trusted = true), call, host)
+      for (method in methods) {
+        for (uid in listOf(host, 1_002_000, 0, 1000)) assertNull("$method by $uid, started by $starter", refusal(method, uid))
+        for (uid in listOf(2000, own, 1_110_050)) assertEquals("$method by $uid, started by $starter", "PERMISSION_DENIED", refusal(method, uid))
+      }
+      assertNull("its own screen approves", refusal("assistant/live-confirm", host, approved = true))
+      val state = JSONObject().put("liveTalk", JSONObject().put("sessionId", "s1"))
+      assertTrue(HomeAssistantAccess.withoutForeignLive(JSONObject(state.toString()), Caller(2000, trusted = true), call, host).isNull("liveTalk"))
+      assertFalse(HomeAssistantAccess.withoutForeignLive(state, Caller(host, trusted = true), call, host).isNull("liveTalk"))
+    }
+  }
+
+  @Test fun theAppOfAnotherUserKeepsACallThatRootStartedThere() {
+    val app = RuntimeEnvironment.getApplication()
+    val host = 1_010_050
+    val before = android.os.Process.myUid()
+    ShadowProcess.setUid(host)
+    val provider = Robolectric.setupContentProvider(HomeAssistantProvider::class.java, "org.agentos.agent.home-assistant")
+    val session = AssistantSession.get(app)
+    try {
+      shadowOf(app.packageManager).apply {
+        getInternalMutablePackageInfo(app.packageName).signatures = arrayOf(android.content.pm.Signature("01"))
+        setPackagesForUid(host, app.packageName)
+      }
+      val live = ReflectionHelpers.getField<LiveTalk>(session, "live")
+      live.begin("chat")
+      ReflectionHelpers.setField(session, "liveStartedBy", 0)
+      fun get(uid: Int): JSONObject { ShadowBinder.setCallingUid(uid); return JSONObject(provider.call("assistant/live-get", null, null).getString("result")!!) }
+      for (uid in listOf(host, 0)) get(uid).let { assertTrue("$uid: $it", it.getBoolean("ok")) }
+      assertEquals("the shell of the first user", "PERMISSION_DENIED", get(2000).getString("code"))
+      live.close()
+    } finally {
+      ShadowBinder.reset(); ShadowProcess.setUid(before)
+      ReflectionHelpers.getField<CoroutineScope>(session, "scope").cancel()
+      ReflectionHelpers.setStaticField(AssistantSession::class.java, "instance", null)
+      // Whatever the session still has posted would be dropped with this test, and the next one's Compose waits for it.
+      shadowOf(Looper.getMainLooper()).idle()
+    }
   }
 
   @Test fun theFirstCallToo() {

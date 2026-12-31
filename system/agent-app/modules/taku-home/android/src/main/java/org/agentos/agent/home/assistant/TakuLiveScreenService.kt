@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.accessibilityservice.InputMethod
 import android.content.Intent
+import android.database.ContentObserver
 import android.graphics.Path
 import android.graphics.Point
 import android.graphics.Rect
@@ -71,6 +72,11 @@ internal class TakuLiveScreenService : AccessibilityService() {
     override fun onDisplayChanged(display: Int) { if (display == Display.DEFAULT_DISPLAY) measure() }
   }
 
+  /** Off and on again within a moment is a withdrawal too, though reading the setting would not show it. */
+  private val screenshots = object : ContentObserver(main) {
+    override fun onChange(selfChange: Boolean) { watcher?.screenshotsSwitched() }
+  }
+
   override fun onCreateInputMethod(): InputMethod =
     ScreenKeyboard(this, { pkg -> guard.fieldStarted(pkg, SystemClock.elapsedRealtime()) }, { guard.fieldEnded() })
 
@@ -97,8 +103,11 @@ internal class TakuLiveScreenService : AccessibilityService() {
 
   private fun attend(on: Boolean) {
     displays.unregisterDisplayListener(turned)
-    if (on) { measure(); displays.registerDisplayListener(turned, main); hand.start(); policy.prefetch() }
-    else { hand.stop(); clear() }
+    contentResolver.unregisterContentObserver(screenshots)
+    if (on) {
+      measure(); displays.registerDisplayListener(turned, main); hand.start(); policy.prefetch()
+      contentResolver.registerContentObserver(Settings.Secure.getUriFor(ASSIST_SCREENSHOTS), false, screenshots)
+    } else { hand.stop(); clear() }
     // Otherwise no app has to tell this service anything but which window opened.
     serviceInfo = (serviceInfo ?: return).apply {
       eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or AccessibilityEvent.TYPE_WINDOWS_CHANGED or
@@ -169,7 +178,7 @@ internal class TakuLiveScreenService : AccessibilityService() {
 
   private fun withheld(): String? = when {
     !ScreenState.usable(this) -> LiveScreenGuard.LOCKED
-    Settings.Secure.getInt(contentResolver, "assist_screenshot_enabled", 1) == 0 -> LiveScreenGuard.SCREENSHOTS_OFF
+    Settings.Secure.getInt(contentResolver, ASSIST_SCREENSHOTS, 1) == 0 -> LiveScreenGuard.SCREENSHOTS_OFF
     else -> guard.front() ?: LiveScreenGuard.SENSITIVE_APP.takeIf { policy.reason() != null }
   }
 
@@ -199,9 +208,13 @@ internal class TakuLiveScreenService : AccessibilityService() {
     if (move == LiveScreenMove.ClearMarks) return@withContext barred() ?: run { clear(); null }
     refusal()?.let { return@withContext it }
     if (move is LiveScreenMove.Keyboard) return@withContext type(move, aim, request.seenAt, ::refusal)
-    (unseen() ?: refusal())?.let { return@withContext it }
+    (unseen(::refusal) ?: refusal())?.let { return@withContext it }
     when (move) {
-      is LiveScreenMove.Touch -> gesture(move)
+      is LiveScreenMove.Touch -> {
+        val field = guard.aim.field
+        val area = if (move.tapped != null && field != null) inputArea() else null
+        refusal() ?: gesture(move, area.takeIf { guard.aim.field == field })
+      }
       is LiveScreenMove.Draw -> draw(move)
       else -> { guard.leadsNowhere(); go(move) }
     }
@@ -212,12 +225,11 @@ internal class TakuLiveScreenService : AccessibilityService() {
     val keyboard = inputMethod as? ScreenKeyboard ?: return "this phone cannot type"
     keyboard.awaitField { guard.fieldComing(seenAt, SystemClock.elapsedRealtime()) }
     refusal()?.let { return it }
-    val area = inputArea()
-    (unseen() ?: refusal() ?: guard.typing(aim, seenAt, area) ?: keyboard.perform(move))?.let { return it }
+    (unseen(refusal) ?: keyboard.perform(move) { refusal() ?: guard.typing(aim, seenAt) })?.let { return it }
     if (move is LiveScreenMove.Key && move.name == "tab") {
       val now = SystemClock.elapsedRealtime()
       guard.leads(null, now); guard.led(now)
-    } else guard.typed()
+    }
     return null
   }
 
@@ -228,16 +240,16 @@ internal class TakuLiveScreenService : AccessibilityService() {
     else -> null
   }
 
-  /** Why the window in front may not be read or operated for what is in it. Asks the window itself, so this waits. */
-  private suspend fun unseen(): String? {
+  /**
+   * Why the window in front may not be read or operated for what is in it. Asks the window itself, so this waits, and
+   * after each wait goes on only if there is no [refusal].
+   */
+  private suspend fun unseen(refusal: () -> String?): String? {
     val window = guard.focused ?: return LiveScreenGuard.UNKNOWN_WINDOW
     val drawn = window to guard.windowAt
     if (visible != drawn) {
-      when (secure(window)) {
-        true -> return LiveScreenGuard.SECURE_WINDOW
-        null -> return UNREADABLE
-        false -> visible = drawn
-      }
+      (secured(refusal) { picture(window) } ?: refusal())?.let { return it }
+      visible = drawn
     }
     // Asked each time: a page can show its password field without opening a window. An app that hangs answers the
     // question later than anybody waits for it.
@@ -259,26 +271,14 @@ internal class TakuLiveScreenService : AccessibilityService() {
     findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let { node -> Rect().also(node::getBoundsInScreen) }?.let { ScreenArea(it.left, it.top, it.right, it.bottom) }
   }
 
-  /** Whether [window] forbids pictures of itself; null when Android would not say. The picture itself is not looked at. */
-  private suspend fun secure(window: Int): Boolean? {
-    repeat(2) { attempt ->
-      if (attempt > 0) delay(SCREENSHOT_INTERVAL_MS)
-      val code = withTimeoutOrNull(READ_MS) {
-        suspendCancellableCoroutine { reply ->
-          takeScreenshotOfWindow(window, mainExecutor, object : TakeScreenshotCallback {
-            override fun onSuccess(result: ScreenshotResult) { result.hardwareBuffer.close(); if (reply.isActive) reply.resume(0) }
-            override fun onFailure(errorCode: Int) { if (reply.isActive) reply.resume(errorCode) }
-          })
-        }
-      }
-      when (code) {
-        0 -> return false
-        ERROR_TAKE_SCREENSHOT_SECURE_WINDOW -> return true
-        ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT -> Unit
-        else -> return null
-      }
+  /** Takes a picture of [window] for [secured] and does not look at it: 0, Android's error, or null without an answer. */
+  private suspend fun picture(window: Int): Int? = withTimeoutOrNull(READ_MS) {
+    suspendCancellableCoroutine { reply ->
+      takeScreenshotOfWindow(window, mainExecutor, object : TakeScreenshotCallback {
+        override fun onSuccess(result: ScreenshotResult) { result.hardwareBuffer.close(); if (reply.isActive) reply.resume(0) }
+        override fun onFailure(errorCode: Int) { if (reply.isActive) reply.resume(errorCode) }
+      })
     }
-    return null
   }
 
   /** Null when the page is too large to go through in time. */
@@ -321,7 +321,8 @@ internal class TakuLiveScreenService : AccessibilityService() {
 
   private fun global(action: Int): String? = if (performGlobalAction(action)) null else "the system refused this action"
 
-  private suspend fun gesture(touch: LiveScreenMove.Touch): String? {
+  /** [field] is where the field with the input lies, when there is one. */
+  private suspend fun gesture(touch: LiveScreenMove.Touch, field: ScreenArea?): String? {
     val builder = GestureDescription.Builder().setDisplayId(Display.DEFAULT_DISPLAY)
     for (stroke in touch.strokes) {
       val path = Path().apply {
@@ -330,7 +331,7 @@ internal class TakuLiveScreenService : AccessibilityService() {
       }
       builder.addStroke(GestureDescription.StrokeDescription(path, stroke.startMs, stroke.durationMs))
     }
-    touch.tapped?.let { guard.leads(it, SystemClock.elapsedRealtime()) } ?: guard.leadsNowhere()
+    touch.tapped?.let { guard.leads(it, SystemClock.elapsedRealtime(), field) } ?: guard.leadsNowhere()
     val landed = try { suspendCancellableCoroutine { reply ->
       val callback = object : GestureResultCallback() {
         override fun onCompleted(description: GestureDescription) { if (reply.isActive) reply.resume(true) }
@@ -357,6 +358,24 @@ internal class TakuLiveScreenService : AccessibilityService() {
     private const val MAX_NODES = 4_000
     /** Android takes no two pictures of a window closer together than this. */
     private const val SCREENSHOT_INTERVAL_MS = 350L
+    private const val ASSIST_SCREENSHOTS = "assist_screenshot_enabled"
+
+    /**
+     * Why a window whose [picture] can be asked for may not be seen, or null. Asks once more when Android was asked too
+     * soon, unless there is a [refusal] by then.
+     */
+    suspend fun secured(refusal: () -> String?, picture: suspend () -> Int?): String? {
+      repeat(2) { attempt ->
+        if (attempt > 0) { delay(SCREENSHOT_INTERVAL_MS); refusal()?.let { return it } }
+        when (picture()) {
+          0 -> return null
+          ERROR_TAKE_SCREENSHOT_SECURE_WINDOW -> return LiveScreenGuard.SECURE_WINDOW
+          ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT -> Unit
+          else -> return UNREADABLE
+        }
+      }
+      return UNREADABLE
+    }
 
     private var instance: TakuLiveScreenService? = null
     private var watcher: LiveScreenPort.Watcher? = null

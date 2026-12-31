@@ -9,6 +9,7 @@ import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
 import androidx.annotation.RequiresApi
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.yield
 
 /**
  * Types into the focused field through the accessibility input connection, next to the user's own keyboard. Nothing
@@ -22,6 +23,8 @@ internal class ScreenKeyboard(service: AccessibilityService, private val started
 
   override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
     super.onStartInput(attribute, restarting)
+    // Android also says that input starts where nothing takes any: no field to type into, nor the one a tap is for.
+    if (currentInputConnection == null) return
     val field = listOf(attribute.packageName, attribute.fieldId, attribute.inputType)
     if (restarting && field == known) return
     known = field
@@ -40,15 +43,19 @@ internal class ScreenKeyboard(service: AccessibilityService, private val started
     while ((coming() || !currentInputStarted || currentInputConnection == null) && SystemClock.elapsedRealtime() - from <= FOCUS_MS) delay(50)
   }
 
-  /** Returns why nothing was typed, or null. Whether it may be is settled before, without a wait in between. */
-  fun perform(move: LiveScreenMove.Keyboard): String? {
+  /**
+   * Returns why [move] was not done, or not to its end, or null. [barred] is asked again right before anything reaches
+   * the field: a long text goes to some fields in many steps.
+   */
+  suspend fun perform(move: LiveScreenMove.Keyboard, barred: () -> String?): String? {
+    barred()?.let { return it }
     val field = currentInputEditorInfo?.takeIf { currentInputStarted } ?: return LiveScreenGuard.NO_FIELD
     val connection = currentInputConnection ?: return LiveScreenGuard.NO_FIELD
     if (isPassword(field.inputType)) return LiveScreenGuard.CREDENTIALS
     when (move) {
       is LiveScreenMove.Type ->
         // Terminals and games only understand keys, and Android turns no more than one character at a time into them.
-        if (field.inputType == InputType.TYPE_NULL) move.text.codePoints().forEach { connection.commitText(String(Character.toChars(it)), 1, null) }
+        if (field.inputType == InputType.TYPE_NULL) return typeEach(move.text, barred) { currentInputConnection?.commitText(it, 1, null) }
         else connection.commitText(move.text, 1, null)
       is LiveScreenMove.Edit -> when (move.name) {
         "select_all" -> connection.performContextMenuAction(android.R.id.selectAll)
@@ -91,6 +98,19 @@ internal class ScreenKeyboard(service: AccessibilityService, private val started
     /** [name] is one [LiveScreenMove.parse] accepts: a named key, or a letter or digit. */
     fun keyCode(name: String): Int = NAMED_KEYS[name]
       ?: if (name[0].isDigit()) KeyEvent.KEYCODE_0 + (name[0] - '0') else KeyEvent.KEYCODE_A + (name[0] - 'a')
+
+    /**
+     * Commits [text] one character at a time, each only while nothing is [barred]. In between it lets the thread go, so
+     * that the user's hand, another field or a withdrawal is heard of in the middle of the text.
+     */
+    suspend fun typeEach(text: String, barred: () -> String?, commit: (String) -> Unit): String? {
+      for (character in text.codePoints().toArray()) {
+        yield()
+        barred()?.let { return it }
+        commit(String(Character.toChars(character)))
+      }
+      return null
+    }
 
     fun isPassword(inputType: Int): Boolean {
       val variation = inputType and InputType.TYPE_MASK_VARIATION
