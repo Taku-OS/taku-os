@@ -1,0 +1,312 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.agentos.audio
+
+import android.content.Context
+import android.util.Base64
+import android.util.Log
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.ArrayDeque
+
+/** Alibaba Cloud Model Studio in Beijing, with the user's own key. */
+internal class QwenEndpoint : OmniEndpoint {
+    @Volatile private var operation: EngineConfig.Control? = null
+
+    override fun request(): Request {
+        val credential = EngineConfig.Control(JSONObject().put("op", "qwenCredential")).also { operation = it }.use { it.execute() }
+        return Request.Builder().url(url(credential.optString("workspace").takeUnless { credential.isNull("workspace") }))
+            .header("Authorization", "Bearer " + credential.getString("key")).build()
+    }
+
+    override fun cancel() { operation?.close() }
+
+    companion object {
+        private val WORKSPACE = Regex("[a-z0-9][a-z0-9-]{1,61}[a-z0-9]")
+
+        /** A key that belongs to a workspace is served by that workspace's own host. */
+        fun url(workspace: String?): String {
+            // It becomes part of a host name, which travels in the clear: nothing that looks like a key may.
+            if(!workspace.isNullOrEmpty() && (!WORKSPACE.matches(workspace) || workspace.startsWith("sk-")))
+                throw AudioFailure("PROVIDER_NOT_CONFIGURED", "The Qwen workspace is not valid")
+            val host = if(workspace.isNullOrEmpty()) "dashscope.aliyuncs.com" else "$workspace.cn-beijing.maas.aliyuncs.com"
+            return "wss://$host/api-ws/v1/realtime?model=${AudioProfiles.live(AudioProfiles.LIVE_QWEN)!!.modelId}"
+        }
+    }
+}
+
+/**
+ * Qwen Omni over one WebSocket, asked for text that the phone speaks. The phone finds the sentences
+ * ([LiveSpeechTurns]) and asks for each answer itself, so the picture of the screen, if shared, is the one
+ * the user is talking about. No WebRTC is involved.
+ *
+ * What became of a call goes back as a message: the service ends a conversation that holds more than a few
+ * function results.
+ */
+internal class QwenOmniDriver(
+    context: Context,
+    request: AudioRequest,
+    phone: LivePhone,
+    private val client: OkHttpClient,
+    private val jpeg: (ScreenPicture) -> ByteArray,
+    private val endpoint: OmniEndpoint = QwenEndpoint(),
+) : LiveConversationDriver(context, request, request.profileId, phone, CONNECT_TIMEOUT_MS) {
+    /** One question and its answer, as items the service holds. */
+    private class Exchange { val items = ArrayList<String>(); var record: String? = null; var recordDue = false }
+    private class ToolCall(val id: String, val name: String, val arguments: String)
+
+    @Volatile private var socket: WebSocket? = null
+    private var accepted = false
+    private val messages = ArrayDeque<String>()
+    private val exchanges = ArrayDeque<Exchange>()
+    private var forgotten = false
+    /** Whose words the service writes down next, in order; null for a silence that only carries a picture. */
+    private val committed = kotlin.collections.ArrayDeque<Turn?>()
+    private val unheard = HashMap<String, Turn?>()
+    private var speaking: Turn? = null
+    private var question = false
+    private var pictured = false
+    private var askedAt = 0L
+    private var asked = false
+    private var begun = false
+    private var overtaken = false
+    private var failures = 0
+    private var settledAt = 0L
+    private val calls = ArrayList<ToolCall>()
+    private var words = ""
+    private val offersScreen get() = request.screenActions && LiveCapability.ACT in capabilities
+
+    private val turns = LiveSpeechTurns(object : LiveSpeechTurns.Listener {
+        override fun started() { speaking = beginSpeech() }
+        override fun audio(pcm: ByteArray) { sound(pcm) }
+        override fun ended() {
+            attachPicture()
+            send("input_audio_buffer.commit")
+            committed.addLast(speaking); speaking = null
+            question = true
+            io.setSpeech(false)
+            proceed()
+        }
+    })
+
+    override val transcribes = true
+    override val answering get() = asked || question || messages.isNotEmpty()
+
+    override fun connect() {
+        accepted = false
+        messages.clear(); exchanges.clear(); committed.clear(); unheard.clear(); calls.clear(); turns.reset()
+        speaking = null; question = false; pictured = false; asked = false; begun = false; overtaken = false; failures = 0; settledAt = 0
+        // A new connection knows nothing of the call so far.
+        forgotten = true
+        val owner = connection
+        socket = client.newWebSocket(endpoint.request(), object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) = post(owner) { emit(LiveAudioEvent.Connection("handshaking")) }
+            override fun onMessage(webSocket: WebSocket, text: String) = post(owner, text.length) { receive(text) }
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
+                lost(owner, if("quota" in reason) "PROVIDER_RATE_LIMITED" else if(refused(reason)) "PROVIDER_BILLING" else "PROVIDER_DISCONNECTED")
+            }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = lost(owner, when(response?.code) {
+                401, 403 -> "PROVIDER_AUTH_FAILED"
+                429 -> "PROVIDER_RATE_LIMITED"
+                in 400..499 -> "PROVIDER_REJECTED"
+                else -> "NETWORK_FAILED"
+            })
+        })
+    }
+
+    override fun disconnect() {
+        endpoint.cancel()
+        socket.also { socket = null }?.run { close(1000, null); cancel() }
+    }
+
+    private fun refused(message: String) = PAYMENT.any { message.contains(it, ignoreCase = true) }
+
+    private fun send(type: String, fields: JSONObject = JSONObject()) {
+        val ws = socket ?: throw AudioFailure("NETWORK_FAILED", "Live Talk is not connected")
+        if(ws.queueSize() > MAX_QUEUED_BYTES || !ws.send(fields.put("type", type).toString())) throw AudioFailure("NETWORK_FAILED", "Live Talk could not send input")
+    }
+
+    private fun sound(pcm: ByteArray) = send("input_audio_buffer.append", JSONObject().put("audio", Base64.encodeToString(pcm, 0, pcm.size, Base64.NO_WRAP)))
+
+    private fun message(text: String) = send("conversation.item.create", JSONObject().put("item", JSONObject().put("type", "message").put("role", "user")
+        .put("content", JSONArray().put(JSONObject().put("type", "input_text").put("text", text)))))
+
+    override fun sendAudio(bytes: ByteArray, count: Int): Boolean { turns.feed(bytes, count); return true }
+    override fun audioBacklog() = socket?.queueSize() ?: 0L
+    override fun listening(active: Boolean) { if(!active) post { stopListening() } }
+    override fun openingWords() = turns.begin()
+    override fun voiceDetected() = Unit
+    override fun voiceMayEnd() = !turns.talking
+
+    /** A sentence cut off by the mute button was not meant for the model. */
+    private fun stopListening() {
+        if(!isMuted) return
+        if(turns.talking) send("input_audio_buffer.clear")
+        turns.reset(); speaking = null
+    }
+
+    override fun sendText(text: String, byUser: Boolean) {
+        messages.addLast(if(byUser) text else "$PHONE $text")
+        proceed()
+    }
+
+    /** The service takes a picture only together with sound. */
+    private fun attachPicture() {
+        val picture = screen.picture() ?: return
+        val image = jpeg(picture)
+        send("input_image_buffer.append", JSONObject().put("image", Base64.encodeToString(image, 0, image.size, Base64.NO_WRAP)))
+        pictured = true
+    }
+
+    override fun tick(now: Long) {
+        if(asked && now - askedAt > LONGEST_ANSWER_MS) throw AudioFailure("NETWORK_FAILED", "Live provider did not answer")
+        if(!asked) proceed()
+    }
+
+    /** Asks for an answer once everything it depends on is there. */
+    private fun proceed() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if(!connected || asked || turns.talking || now < settledAt || !question && messages.isEmpty()) return
+        exchanges.addLast(Exchange())
+        while(exchanges.size > KEPT) { exchanges.removeFirst().also { old -> (old.items + listOfNotNull(old.record)).forEach(::delete) }; forgotten = true }
+        if(forgotten) earlier(MAX_RECORD)?.let { record ->
+            exchanges.forEach { old -> old.record?.let(::delete); old.record = null }
+            exchanges.last().recordDue = true
+            message("$PHONE The conversation so far, for your information:\n" + MossWireProtocol.untrusted("context", record))
+        }
+        withNotes("").takeIf(String::isNotBlank)?.let { message("$PHONE $it") }
+        if(!pictured && screen.visible()) {
+            sound(SILENCE)
+            attachPicture()
+            send("input_audio_buffer.commit")
+            committed.addLast(null)
+        }
+        while(messages.isNotEmpty()) message(messages.removeFirst())
+        question = false; pictured = false
+        asked = true; begun = false; overtaken = false; askedAt = now
+        send("response.create")
+    }
+
+    private fun delete(item: String) = send("conversation.item.delete", JSONObject().put("item_id", item))
+
+    override fun answerInterrupted() {
+        if(!asked || overtaken) return
+        overtaken = true
+        // Before the service announces the answer it refuses to cancel it.
+        if(begun) send("response.cancel")
+    }
+
+    private fun receive(text: String) {
+        val event = runCatching { JSONObject(text) }.getOrElse { throw AudioFailure("PROVIDER_PROTOCOL_ERROR", "Live provider sent an unreadable event") }
+        val type = event.optString("type")
+        if(!connected) return when(type) {
+            "session.created" -> if(!accepted) {
+                accepted = true
+                send("session.update", JSONObject().put("session", JSONObject().put("modalities", JSONArray().put("text"))
+                    .put("instructions", LiveTextModel.instructions(offersScreen)).put("turn_detection", JSONObject.NULL).put("tools", LiveTextModel.tools(offersScreen))))
+            } else Unit
+            "session.updated" -> if(accepted) ready() else Unit
+            "error" -> throw AudioFailure(errorCode(event), "Live provider refused the session")
+            else -> Unit
+        }
+        when(type) {
+            "input_audio_buffer.committed" -> if(committed.isNotEmpty()) unheard[event.optString("item_id")] = committed.removeFirst()
+            "conversation.item.created" -> event.optJSONObject("item")?.let(::created)
+            "conversation.item.input_audio_transcription.completed", "conversation.item.input_audio_transcription.failed" -> {
+                val turn = unheard.remove(event.optString("item_id")) ?: return
+                val said = event.optString("transcript").trim()
+                // A cough, a door, music: nobody wants the answer to it.
+                if(said.isEmpty() && turn === input && io.outputs.isEmpty()) answerInterrupted()
+                heard(turn, said)
+            }
+            "response.created" -> { begun = true; calls.clear(); words = ""; if(overtaken) send("response.cancel") }
+            "response.text.done" -> words += event.optString("text")
+            "response.function_call_arguments.done" -> calls += ToolCall(event.optString("call_id"), event.optString("name"), event.optString("arguments"))
+            "response.done" -> answered(event.optJSONObject("response"))
+            "error" -> failed(event)
+        }
+    }
+
+    private fun created(item: JSONObject) {
+        val exchange = exchanges.peekLast() ?: return
+        val id = item.optString("id").ifBlank { return }
+        val isText = item.optJSONArray("content")?.optJSONObject(0)?.optString("type") == "input_text"
+        if(exchange.recordDue && isText) { exchange.recordDue = false; exchange.record = id } else exchange.items += id
+    }
+
+    private fun answered(response: JSONObject?) {
+        val wanted = asked && !overtaken
+        asked = false; begun = false; overtaken = false
+        if(!wanted) return proceed()
+        if(response?.optString("status") != "completed") {
+            val message = response?.optJSONObject("status_details")?.optJSONObject("error")?.optString("message").orEmpty()
+            return retry(message)
+        }
+        failures = 0
+        if(words.isNotBlank()) say(words.trim())
+        for(call in calls.toList()) {
+            val args = runCatching { JSONObject(call.arguments.ifBlank { "{}" }) }.getOrNull()
+            when {
+                args == null -> sendResult(call.id, "", MossWireProtocol.toolError("Invalid Live tool arguments."))
+                call.name == LiveTextModel.AGENT -> callAgent(call.id, args)
+                call.name == LiveTextModel.SCREEN && offersScreen -> try { callScreen(call.id, LiveTextModel.step(args)) }
+                    catch(error: IllegalArgumentException) { sendResult(call.id, "", MossWireProtocol.toolError(error.message ?: "Invalid step.")) }
+                else -> sendResult(call.id, "", MossWireProtocol.toolError("Unsupported Live tool."))
+            }
+        }
+        calls.clear()
+        proceed()
+    }
+
+    private fun failed(event: JSONObject) {
+        val message = event.optJSONObject("error")?.optString("message").orEmpty()
+        if(HARMLESS in message) return
+        if(STUCK in message) throw AudioFailure("PROVIDER_DISCONNECTED", "Live provider lost track of the conversation")
+        if(asked && !begun) { asked = false; retry(message) } else Log.w("AudioLive", "provider=${request.profileId} serviceError")
+    }
+
+    private fun retry(message: String) {
+        if(refused(message)) throw AudioFailure("PROVIDER_BILLING", "Live provider refused to answer")
+        if(++failures >= MOST_FAILURES) throw AudioFailure("PROVIDER_REJECTED", "Live provider does not answer")
+        question = true
+        proceed()
+    }
+
+    private fun errorCode(event: JSONObject): String {
+        val error = event.optJSONObject("error") ?: event
+        return MossWireProtocol.classifyServerError(error.optString("code"), error.optString("type"))
+            .let { if(it == "PROVIDER_REJECTED" && refused(error.optString("message"))) "PROVIDER_BILLING" else it }
+    }
+
+    override fun sendResult(callId: String, action: String, result: JSONObject) {
+        if(action == "stop") return
+        // What a tap did is only on the screen once it has stopped moving.
+        if(result.optString("state") == "done") settledAt = android.os.SystemClock.elapsedRealtime() + SETTLE_MS
+        sendText("Result of your call ${action.ifBlank { callId }}. Go on with the user's request, or tell the user what came of it:\n" +
+            MossWireProtocol.untrusted("task_result", result.toString()), byUser = false)
+    }
+
+    private companion object {
+        const val CONNECT_TIMEOUT_MS = 20_000L
+        const val PHONE = LiveTextModel.PHONE
+        /** Questions the service holds, the new one included; it allows only a few pictures. */
+        const val KEPT = 3
+        const val MAX_RECORD = 4_000
+        const val LONGEST_ANSWER_MS = 25_000L
+        const val SETTLE_MS = 600L
+        const val MOST_FAILURES = 3
+        /** Room for one picture; more than that waiting means the connection is not moving. */
+        const val MAX_QUEUED_BYTES = 600_000L
+        /** 200 ms. */
+        val SILENCE = ByteArray(LiveSpeechTurns.BLOCK_BYTES * 5)
+        /** The answer was complete before the service heard that nobody wants it. */
+        const val HARMLESS = "Cannot cancel"
+        const val STUCK = "Turn queue overflow"
+        val PAYMENT = listOf("Arrearage", "overdue", "insufficient", "AllocationQuota", "AccessDenied", "Access denied")
+    }
+}

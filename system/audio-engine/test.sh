@@ -57,21 +57,29 @@ part_http() {
   # Live connect timing hooks against the real OkHttp 4.12 jar (WebSocket calls ignore EventListener).
   python3 system/audio-engine/network/prepare.py
   LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-engine/out/network/okio-jvm-3.6.0.jar"
-  "$KOTLINC" system/audio-engine/tests/live-http/*.kt system/audio-engine/src/org/agentos/audio/LiveConnectTiming.kt \
+  "$KOTLINC" system/audio-engine/tests/live-http/{LiveConnectHttpTest,SystemClock}.kt system/audio-engine/src/org/agentos/audio/LiveConnectTiming.kt \
     system/audio-engine/src/org/agentos/audio/LiveConnectHttp.kt -classpath "$LIVE_HTTP_CP" -include-runtime -jvm-target 17 -nowarn -d $TESTS/live-http.jar
   "$JDK/bin/java" -cp "$TESTS/live-http.jar:$LIVE_HTTP_CP" org.agentos.audio.LiveConnectHttpTestKt
 }
 
 part_live_text() {
-  # Models that the phone speaks for. The driver runs on its real worker against a synthetic peer.
+  # Models that the phone listens or speaks for. The drivers run on their real worker against a synthetic peer,
+  # socket or server; the user's own server is also asked over real HTTP on loopback.
+  python3 system/audio-engine/tests/LiveProfileRegistryTest.py
   LIVE_TEXT=system/audio-engine/src/org/agentos/audio
   "$KOTLINC" system/audio-engine/tests/live-driver/fakes/*.kt system/audio-engine/tests/live-driver-basic/fakes/Base64.kt system/audio-engine/tests/live-text-driver/*.kt \
     system/audio-engine/contract/org/agentos/audio/*.kt \
-    $LIVE_TEXT/{LiveConversationDriver,LiveSpeech,LiveScreenShare,LiveScreenStep,LiveSecureMask,SkydiveDriver,SkydiveCommands,SkydiveSignaling}.kt \
+    $LIVE_TEXT/{LiveConversationDriver,LiveSpeech,LiveScreenShare,LiveScreenStep,LiveSecureMask,LiveTextModel,LiveSpeechTurns,SkydiveDriver,SkydiveCommands,SkydiveSignaling,QwenOmniDriver,LocalCustomDriver,LiveModelServer}.kt \
     $LIVE_TEXT/{MossWireProtocol,LiveDevicePrivacy,LiveLink,LiveConnectCuePolicy,LiveDuplex,WakePolicy,LiveGreeting}.kt \
     $LIVE_TEXT/realtime/{WebRtcPeerTransport,ExternalAudio,VideoTrackPublisher}.kt \
     -classpath "$JSON_JAR" -include-runtime -jvm-target 17 -nowarn -d $TESTS/live-text.jar
   "$JDK/bin/java" -cp $TESTS/live-text.jar:"$JSON_JAR" org.agentos.audio.SkydiveDriverTestKt
+  "$JDK/bin/java" -cp $TESTS/live-text.jar:"$JSON_JAR" org.agentos.audio.TextModelDriverTestKt
+  python3 system/audio-engine/network/prepare.py
+  LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-engine/out/network/okio-jvm-3.6.0.jar:$JSON_JAR"
+  "$KOTLINC" system/audio-engine/tests/live-http/LocalEndpointTest.kt system/audio-engine/contract/org/agentos/audio/AudioContract.kt $LIVE_TEXT/{LocalEndpoint,LiveModelServer}.kt \
+    -classpath "$LIVE_HTTP_CP" -include-runtime -jvm-target 17 -nowarn -d $TESTS/local-endpoint.jar
+  "$JDK/bin/java" -cp "$TESTS/local-endpoint.jar:$LIVE_HTTP_CP" org.agentos.audio.LocalEndpointTestKt
 }
 
 part_moss_driver() {

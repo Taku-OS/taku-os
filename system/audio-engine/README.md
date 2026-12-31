@@ -42,9 +42,28 @@ Dictation `Level` events report microphone PCM RMS loudness normalized from -60 
 
 The key and selected model stay in the existing root credential store. Public settings cannot retrieve the runtime key; its private engine channel and session access remain separate. The launcher and settings passed offline GUI/Agent checks on an isolated copy of the existing Android 17/API 37 AVD, including invalid-request preservation, corrupt-file recovery, and retained key/model/reading data across APK replacement. These checks do not certify cloud authorization, translation quality, physical calls, or a new ROM build.
 
+## Live models
+
+`AudioProfiles.liveProfiles` in `contract/` is the one list of Live Talk models: id, model name, service, account and capabilities. `capabilities` and `settings` publish it. A model that is not on the list is refused with `UNSUPPORTED_PROFILE`; nothing takes its place.
+
+| Profile | Service | Needs | The phone itself |
+| --- | --- | --- | --- |
+| `skydive` | ChatGPT over WebRTC (`:live_rtc`) | the phone's ChatGPT login (`chatgptLiveSignedIn`) | speaks |
+| `qwen-omni` | Alibaba Cloud Model Studio, WebSocket | Qwen key, optional workspace | finds sentences, speaks |
+| `moss-live`, `gemini-live`, `fal-grok` | their own realtime services | their key | |
+| `local` | a server in the user's network: `http(s)` chat completions turn by turn, or `wss` with the Qwen Omni protocol | address and model name | over `http(s)`: listens and speaks |
+
+`LiveConversationDriver` holds what the models with a phone voice share: the recorder and playback lease, the words after "Hey Taku", mute, tool ownership and the one reconnect budget. `SkydiveDriver`, `QwenOmniDriver` and `LocalCustomDriver` only speak their protocols.
+
+- **Login.** The Skydive offer goes to the broker (`exchangeSkydiveOffer`), which alone reads the ChatGPT login and knows the address. The engine gets an SDP answer or a code.
+- **Screen.** No model needs it. While the screen is not shared, locked, or shows a protected window or app, no picture leaves and the voice goes on.
+- **Screen actions.** A caller that opens with `screenActions:true` receives `ScreenAction {callId,action,args}` events and answers each with `audio.live.tool` (`{"state":"done"}` or `{"state":"failed","message":"…"}`) within 20 s. Points in `args` count in a grid of `width` x `height` that spans the screen. Actions: `tap`, `long_press`, `swipe`, `zoom`, `text`, `key`, `edit`, `back`, `home`, `open_app`, `draw`, `clear_marks`. Without the flag no model is told that it can do this. Taku Agent does not send it yet.
+- **Plain HTTP.** The manifest allows it for the user's own server only. `LocalEndpoint` accepts private, loopback, link-local and 100.64/10 addresses, checks each resolved address again, uses no proxy, follows no redirect and sends no credential.
+- **Limits.** The Skydive service is not a published API and can change without notice. It never says what it heard, so spoken requests have no `Input` event.
+
 ## Realtime peer transport
 
-`org.agentos.audio.realtime` is a WebRTC transport that no Live driver uses yet. It knows media, ICE and data channels, and no provider: SDP exchange, channel messages and readiness belong to the driver that will use it. `LiveRtcBinding.transport(context)` returns a `WebRtcPeerTransport` for one connection. The native library (WebRTC 150.7871.10) and `RtcPeer` run only in the private `org.agentos.audio:live_rtc` process, on one thread. When that process dies, the owner gets `onClosed(WORKER_DIED)` once, and the engine and Taku Agent keep running.
+`org.agentos.audio.realtime` is the WebRTC transport of the Skydive driver. It knows media, ICE and data channels, and no provider: SDP exchange, channel messages and readiness belong to the driver that will use it. `LiveRtcBinding.transport(context)` returns a `WebRtcPeerTransport` for one connection. The native library (WebRTC 150.7871.10) and `RtcPeer` run only in the private `org.agentos.audio:live_rtc` process, on one thread. When that process dies, the owner gets `onClosed(WORKER_DIED)` once, and the engine and Taku Agent keep running.
 
 - **Microphone.** The engine's recorder stays the only one. It writes 16 kHz PCM16 to `transport.audio`, a one-second ring in shared memory. WebRTC's `JavaAudioDeviceModule` runs with `setAudioRecordEnabled(false)`, so it creates no `AudioRecord`; its `AudioBufferCallback` fills each 10 ms buffer from the ring and keeps the time. Missing PCM is sent as silence, counted in `PeerStats.starvedFrames`, and reported after 500 ms through `onAudioStarved`. Call `setActive(true)` only after `CONNECTED`.
 - **Speaker.** The peer never opens an output. Remote audio can be negotiated but is not delivered yet.

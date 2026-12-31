@@ -40,6 +40,8 @@ class AudioEngineService : Service(), LiveVideoHost {
                     // Read now, off this thread, so a share's first frame already knows the protected apps.
                     screenMask = LiveScreenPolicySource.of(this).let { policy -> policy.prefetch(); { policy.reason() } })
                 AudioProfiles.LIVE_SKYDIVE -> SkydiveDriver(this, request, livePhone(), { org.agentos.audio.realtime.LiveRtcBinding.transport(this) }, ::sharedPixels)
+                AudioProfiles.LIVE_QWEN -> QwenOmniDriver(this, request, livePhone(), liveHttp, MirroredScreen::jpeg)
+                AudioProfiles.LIVE_LOCAL -> localDriver(request)
                 else -> throw AudioFailure("UNSUPPORTED_PROFILE", "Choose a Live Talk provider")
             }
             "SPEAK" -> KokoroDriver(this, request)
@@ -53,6 +55,14 @@ class AudioEngineService : Service(), LiveVideoHost {
         screen={MirroredScreen(this)},
         screenBlocked=LiveScreenPolicySource.of(this).let{policy->policy.prefetch();{if(screenshotsAllowed())policy.reason()else "SCREENSHOTS_OFF"}},
         allowLockedRead={AudioSettings.allowLockedReads(config)},cue=LiveConnectCue(this))
+    /** The user's own model server: a realtime one over TLS, or a chat server that the phone listens and speaks for. */
+    private fun localDriver(request: AudioRequest): AudioDriver {
+        val saved=config?.optJSONObject("live")?.optJSONObject("local")
+        val model=saved?.optString("model").orEmpty()
+        val server=LocalEndpoint(saved?.optString("endpoint").orEmpty(),model)
+        if(server.isRealtime)return QwenOmniDriver(this,request,livePhone(),server.realtimeClient,MirroredScreen::jpeg,server.realtimeRequest())
+        return LocalCustomDriver(this,request,livePhone(),model,server::model,{ words,failed -> ZipformerEars(ModelResources.root(this),request.language,words,failed) })
+    }
     /** The voice and speed the user reads with in [language]. */
     private fun readingVoice(language: String): Pair<LocalVoice,Float> {
         val chosen=config?.optJSONObject("reading")?.optJSONObject(language)

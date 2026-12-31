@@ -25,7 +25,9 @@
  <!-- Screen sharing masks the moment the keyguard shows. -->
  <uses-permission android:name="android.permission.SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE"/>
  <uses-permission android:name="android.permission.VIBRATE"/>
- <application android:label="@string/app_name" android:icon="@drawable/taku_audio_icon" android:roundIcon="@drawable/taku_audio_icon" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="false">
+ <!-- Plain HTTP exists for one user-typed address: a model server in the user's own network, which
+      LocalEndpoint checks on every connection. The platform cannot limit a rule to private addresses. -->
+ <application android:usesCleartextTraffic="true" android:label="@string/app_name" android:icon="@drawable/taku_audio_icon" android:roundIcon="@drawable/taku_audio_icon" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="false">
   <!-- Taku Audio has no launcher entry: its settings are Settings › Voice in Taku Agent (TAKU-581).
        These activities keep their names for notifications, other apps and the floating entry, and
        forward to the matching Settings page (TakuSettingsLink). -->

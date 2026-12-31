@@ -18,20 +18,26 @@ taku_call "$V" settings '{"action":"saveLiveKey","key":"GEMINI_API_KEY"}'
 taku_call "$V" settings '{"action":"removeLiveKey"}'
 taku_call "$V" settings '{"action":"selectLiveProvider","profileId":"moss-live"}'
 taku_call "$V" settings '{"action":"saveMossKey","key":"MOSS_API_KEY"}'
+taku_call "$V" settings '{"action":"selectLiveProvider","profileId":"skydive"}'
+taku_call "$V" settings '{"action":"saveQwenKey","key":"QWEN_API_KEY","workspace":"WORKSPACE_ID"}'
+taku_call "$V" settings '{"action":"saveLocalEndpoint","endpoint":"http://192.168.1.20:8080/v1","model":"MODEL_NAME"}'
 taku_call "$V" settings '{"action":"removeMossKey"}'
 taku_call "$V" settings '{"action":"removeFalKey"}'
 ```
 
 Use `$V`, method `settings`, JSON `action`. Supply only the fields listed for each action.
 Third-party apps need `taku.control` for these actions, and `saveFalKey`, `removeFalKey`,
-`saveLiveKey`, `removeLiveKey`, `saveMossKey` and `removeMossKey` are for trusted callers only (root, system, shell,
+`saveLiveKey`, `removeLiveKey`, `saveMossKey`, `removeMossKey`, `saveQwenKey` and `removeQwenKey` are for trusted callers only (root, system, shell,
 platform-signed): an app gets `PERMISSION_DENIED` for them whatever it is granted.
 
 | Action | Fields |
 |---|---|
 | `read`, `removeFalKey`, `removeLiveKey`, `removeMossKey` | none |
 | `saveFalKey`, `saveLiveKey`, `saveMossKey` | `key` (trimmed 1–4096 characters, no internal whitespace, control characters or commas) |
-| `selectLiveProvider` | `profileId` (`moss-live`, `fal-grok` or `gemini-live`), effective on next open |
+| `saveQwenKey` | `key` as above, optional `workspace` (the Model Studio workspace ID the key belongs to) |
+| `removeQwenKey`, `removeLocalEndpoint` | None |
+| `saveLocalEndpoint` | `endpoint` (`http`, `https` or `wss` address in the user's own network, without login or query) and `model`; trusted callers and Taku Audio only |
+| `selectLiveProvider` | `profileId` (`skydive`, `qwen-omni`, `moss-live`, `gemini-live`, `fal-grok` or `local`), effective on next open |
 | `selectFalModel` | `model` from `fal.models`; needs a readable key |
 | `setAudioEnabled` | boolean `enabled`; disabling revokes managed sessions |
 | `configureReading`, `resetReading` | `language` (`zh-CN` or `en-US`); configure also needs `voiceId` (shipped choices, `LANG-local-N`) and `speed` (0.5–2.0) |
@@ -40,6 +46,8 @@ platform-signed): an app gets `PERMISSION_DENIED` for them whatever it is grante
 Live Talk's locked-reads switch (`configureLiveTalk`, reported as `live.allowLockedReads`) is documented with the other audio settings in the `taku-system-ai-settings` skill.
 
 Dictation defaults to `zipformer`, null fallback, and `system` language, with or without a fal key; cloud dictation is always a saved choice. The other profile is `fal-whisper`. After a fal key is saved while this scope has no saved choice, Settings asks whether to send recordings to fal Whisper and saves `configureDictation` with `primaryProfileId:"fal-whisper"` only on confirmation; an Agent does the same with that command once the user has agreed. A fallback must differ from the primary, and any cloud route needs a readable key. `language` accepts `system/zh-CN/en-US`; unsupported system language returns `UNSUPPORTED_LANGUAGE`. Existing sessions retain their settings. Full chat dictation uses the same saved settings as the home entry (primary, fallback and language), so choosing `fal-whisper` applies there too.
+
+`live.profiles` lists every Live model with `profileId`, `modelId`, `endpointRef`, `processing`, `capabilities` and `configured`. `capabilities` says what the model supports (`screenShare`, `snapshot`, `observeNodes`, `act`, `annotate`, `delegate`, `interrupt`, `inputTranscript`), not what the current call may do. `live.qwen` and `live.local` report their setup, without the key. `live.chatgptLiveSignedIn` says whether the phone holds a ChatGPT login for `skydive`; it is separate from the main assistant's route, and choosing `skydive` does not change that route. `local` sends the conversation to the address the user saved: a chat server gets text only, and no provider login goes there. An unknown saved model is never replaced by another one: opening a call fails with `UNSUPPORTED_PROFILE` until one is selected.
 
 Read returns `enabled,audioEnabled,systemRevision,audioRevision,reading,dictation,fal,live`. `enabled` (global AI) is read-only here. Dictation backend rows expose availability reasons, processing location, languages and capture/drain limits. `fal` returns `configured,masked,model,models,realtimeAvailable:false,error`; configured means readable, not remotely validated. `KEY_UNREADABLE/MODEL_UNREADABLE` indicate saved-state problems. Replacing/removing keys retains model preference. This API starts no inference/capture and cannot return plaintext keys. Keep real keys out of conversations, task files, logs, Intents and shell history. Enter real credentials in Settings › Account › Voice (Taku Agent). Errors include `INVALID_ARGUMENT`, `UNSUPPORTED_OPERATION`, `PROVIDER_NOT_CONFIGURED`, `SETTINGS_UNREADABLE`, `SETTINGS_NOT_SAVED`, `CONFIG_UNAVAILABLE`.
 
