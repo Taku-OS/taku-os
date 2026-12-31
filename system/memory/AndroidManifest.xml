@@ -6,6 +6,8 @@
  <uses-permission android:name="org.agentos.memory.ACCESS_MEMORY"/>
  <uses-permission android:name="org.agentos.assistant.permission.USE_AI"/>
  <uses-permission android:name="android.permission.DUMP"/>
+ <!-- Observe only Assistant's calendar mode, even when its UID is killed on revocation. -->
+ <uses-permission android:name="android.permission.WATCH_APPOPS"/>
  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
  <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
  <uses-permission android:name="org.agentos.permission.PUBLISH_SURFACES"/>
@@ -13,6 +15,7 @@
  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
  <uses-permission android:name="org.agentos.notebook.TRANSFER_LIBRARY"/>
  <queries>
+        <package android:name="org.agentos.proactivity"/>
         <package android:name="org.agentos.notebook"/>
         <provider android:authorities="org.agentos.notebook.transfer"/>
         <provider android:authorities="org.agentos.environment.arrival" />
@@ -51,6 +54,23 @@
   <service android:name=".AnalysisJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true"/>
   <receiver android:name=".InvitationFeedReceiver" android:exported="true" android:permission="org.agentos.memory.READ_INVITATION_FEED"/>
   <receiver android:name=".NudgeAction" android:exported="false"/>
+  <receiver android:name=".SourceRuntime" android:exported="false">
+   <intent-filter>
+    <action android:name="android.intent.action.BOOT_COMPLETED"/>
+    <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+    <action android:name="android.intent.action.TIME_SET"/>
+    <action android:name="android.app.action.APP_BLOCK_STATE_CHANGED"/>
+    <action android:name="android.app.action.NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED"/>
+    <action android:name="android.intent.action.TIMEZONE_CHANGED"/>
+   </intent-filter>
+  </receiver>
+  <receiver android:name=".SourceRuntime$ProposalPosted" android:exported="true" android:permission="org.agentos.memory.ACCESS_MEMORY"/>
+  <receiver android:name=".SourceRuntime$CalendarChanged" android:exported="true" android:permission="android.permission.WRITE_CALENDAR">
+   <intent-filter>
+    <action android:name="android.intent.action.PROVIDER_CHANGED"/>
+    <data android:scheme="content" android:host="com.android.calendar"/>
+   </intent-filter>
+  </receiver>
   <provider android:name=".MemoryOpenAccessProvider" android:authorities="org.agentos.memory.open-access" android:exported="true"/>
   <provider android:name=".MemoryProvider" android:authorities="org.agentos.memory" android:exported="true" android:permission="org.agentos.memory.ACCESS_MEMORY"/>
         <activity android:theme="@style/NotebookTheme" android:name="org.agentos.notebook.NotebookSetupActivity" android:exported="true" />

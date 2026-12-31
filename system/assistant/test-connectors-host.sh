@@ -1,8 +1,16 @@
 #!/bin/bash
-# Host-only regression for the connector client (Connectors) against a fake Taku Workers gateway.
+# Host-only regression for the connector client (Connectors) against a fake Taku Workers gateway, and
+# for the project coordinator (GenUiCoordinator): what it keeps of an automatic reminders card, which
+# projects it compiles again after an update, which version a presentation goes back to, what
+# it deletes, how the Agent designs a card for a system service while its caller goes on, the shape a card is published in,
+# that the model has to say where a card goes, that each turn of a conversation has a card of its own,
+# whose pictures a project may name and how they reach the compiler, that an operation is sent once and only to
+# the version it was meant for, that a repeated or stopped submit finds the build it was given, and that a
+# compiled build reaches the Home Feed or its Panel once, also after a failure or a restart.
 set -euo pipefail
 cd "$(python3 -c 'import os,sys;print(os.path.dirname(os.path.realpath(sys.argv[1])))' "$0")/../.."
 source scripts/android-env.sh
+source scripts/compile-jvm.sh
 OUTPUT=out/connectors-host
 mkdir -p "$OUTPUT/classes"
 JSON_JAR="${TAKU_TEST_JSON_JAR:-$PWD/out/jev-magpie-host/json-20240303.jar}"
@@ -33,10 +41,12 @@ fi
   system/assistant/broker/org/agentos/lab/AgyAcpPolicy.java \
   system/assistant/broker/org/agentos/lab/TakuCreditsCatalog.java \
   system/assistant/broker/org/agentos/lab/TakuProxyRelay.java \
+  system/assistant/broker/org/agentos/lab/PhoneNetwork.java \
   system/assistant/broker/org/agentos/lab/Connectors.java \
   system/assistant/broker/org/agentos/lab/ConnectorSafety.java \
   system/assistant/broker/org/agentos/lab/ConnectorFeed.java \
   system/assistant/broker/org/agentos/lab/FeedAgent.java \
+  system/assistant/broker/org/agentos/lab/GenUiGuide.java \
   system/assistant/broker/org/agentos/lab/FeedTurns.java \
   system/assistant/broker/org/agentos/lab/ProactiveEventBus.java \
   system/assistant/broker/org/agentos/lab/ProactiveEventContext.java \
@@ -55,3 +65,21 @@ fi
   system/assistant/tests/org/agentos/lab/ConnectorFeedTest.java
 "$JDK/bin/java" --add-modules jdk.httpserver -cp "$OUTPUT/classes:$JSON_JAR:$ANDROID_JAR" org.agentos.lab.ConnectorsTest | tee "$OUTPUT/result.txt"
 "$JDK/bin/java" --add-modules jdk.httpserver -cp "$OUTPUT/classes:$JSON_JAR:$ANDROID_JAR" org.agentos.lab.ConnectorFeedTest | tee -a "$OUTPUT/result.txt"
+
+# The coordinator is linked against Android and run on stand-ins for the few framework types it uses.
+GENUI=system/assistant/tests/genui-coordinator
+rm -rf "$OUTPUT/genui"
+mkdir -p "$OUTPUT/genui/fakes"
+"$JDK/bin/javac" --release 17 -cp "$ANDROID_JAR" -d "$OUTPUT/genui/fakes" $(find "$GENUI/fakes" -name '*.java')
+compile_jvm "$OUTPUT/genui/classes" "$OUTPUT/genui/fakes:$OUTPUT/classes:$JSON_JAR:$ANDROID_JAR" \
+  "$GENUI"/org/agentos/assistant/{AgentGatewayProtocol,PanelRegistry,NativeClient,TakuAuthManager}.kt \
+  system/assistant/src/org/agentos/assistant/{GenUiCoordinator,GenUiCardComposer,GenUiDesignLedger,GenUiBinding,CardImages,GenUiImages,GenUiLeases,GenUiReceipts,GenUiPublications,GenUiDestinations,GenUiRetention,PanelProtocol,RetriedWork,TaskRuntime,Deadline,NativeAnswer}.kt \
+  system/assistant/src/org/agentos/assistant/NativeProviderJobs.java \
+  system/agent-app/contract/genui/org/agentos/genui/{GenUiToolchain,GenUiPin,RenderTarget}.kt \
+  "$GENUI/org/agentos/lab/PhoneNativeTools.java" \
+  system/assistant/broker/org/agentos/lab/PhoneGenUi.java \
+  "$GENUI"/org/agentos/lab/{ReminderCardDataTest,OutdatedProjectsTest,CandidateProjectsTest,UnusedProjectsTest,ComposedCardsTest,CardLayoutTest,CardPinTest,CardPlaceTest,ChatTurnCardsTest,ProjectImagesTest,CardDeliveryTest,TurnSubmissionsTest,PublicationsTest}.java
+for test in ReminderCardDataTest OutdatedProjectsTest CandidateProjectsTest UnusedProjectsTest ComposedCardsTest CardLayoutTest CardPinTest CardPlaceTest ChatTurnCardsTest ProjectImagesTest CardDeliveryTest TurnSubmissionsTest PublicationsTest; do
+  "$JDK/bin/java" -cp "$OUTPUT/genui/fakes:$OUTPUT/genui/classes:$OUTPUT/classes:$JSON_JAR:$KOTLIN_LIB/kotlin-stdlib.jar:$ANDROID_JAR" \
+    "org.agentos.lab.$test" | tee -a "$OUTPUT/result.txt"
+done

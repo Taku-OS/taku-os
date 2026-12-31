@@ -11,8 +11,8 @@ future recommendation source      ─┘                                   ▲
 
 The native shell (Kotlin + Compose, `org.agentos.agent.home`) owns the page, the
 glass card surface, ordering, paging, pinning, removal, long-press, blur and
-animation. The card **body** is AI-generatable UI and is rendered by React Native
-with `@json-render` from `ui.spec`. Pinned pills are rendered natively from `pin`.
+animation. The card **body** is AI-generatable UI: the NSH project named by
+`ui.project` (see "Card bodies"). Pinned pills are rendered natively from `pin`.
 
 Production registers no in-process sample source. An empty Feed shows an **Ask Taku**
 invitation after loading succeeds, provided both the card list and pinned row are empty.
@@ -40,7 +40,7 @@ pins/removals and preserves published cards and their management state.
   "layout": {
     "span": "full",                      // full (380dp) | half (two halves share one row, square)
     "surface": "card"                    // card: surface/900, radius 24, padding 12
-                                         // control: surface/600, fully rounded, padding 4, height 64
+                                         // control: surface/600, fully rounded, padding 4, height 64, as wide as its content
                                          // media: no glass and no padding; the body draws a photo (Cover)
   },
   "rank": 0.92,                          // higher first; ties keep source order
@@ -60,9 +60,16 @@ pins/removals and preserves published cards and their management state.
                                          // {"kind":"weather","glyph":"sun","value":"23°"} or sleep
                                          // {"kind":"sleep","value":"8h21m","series":[0..1 per column],"intensity":[0..1]}
   "ui": {
-    "catalog": "taku-feed-1",
-    "spec": { "root": "card", "elements": { /* json-render elements */ } },
-    "state": { /* initial json-render state, e.g. {"data": {...}, "ui": {...}} */ }
+    "catalog": "taku-nsh-1",             // with "brief", "project" or "body"
+    "body": "summary",                   // no body: the card is its summary and buttons
+    "brief": "A message the user should answer. …", // 1–1000 chars: what the body is for, quoting none of the card
+    "params": { /* the facts the body draws; "state" is the publisher's own data */ },
+    "project": {                         // a compiled NSH project, see the genui reference of taku-open-access
+      "presentationRef": "feed:<card id>", // filled in when left out
+      "projectId": "proj-…", "projectRevision": 1, "artifactKey": "…",
+      "buildId": "bld-…",                // the build it came from; without it no result of showing it is kept
+      "params": { /* the facts the body draws; "state" is the publisher's own data */ }
+    }
   },
   "actions": {
     "reply": {"label": "Reply", "intent": {"type": "ask-taku", "prompt": "Draft a reply to Jack…"}},
@@ -80,7 +87,7 @@ pins/removals and preserves published cards and their management state.
 | `open-url` | `url` (https) | Opens the URL. |
 | `share-text` | `package` (`com.whatsapp`), `text` | Opens WhatsApp's text share picker. The user chooses a recipient and sends from WhatsApp. |
 | `reply-email` | `app` (`gmail`), `threadId`, `to`, `subject`, `text` | Only on automatic reminders cards (`source.id` `agent`, ID `rec.connector.…`). Opens Taku's reply sheet: `to` and `subject` shown, Cc and `text` (the suggested reply) editable. Nothing is sent until the user taps Send; the system assistant then replies in the thread with the recipient the card was published with (`connectors` `reply`) and takes the card down. From an Agent's `feed/action` too, it only opens the sheet. |
-| `confirm-dining-share` | none | Home adds this action to OpenTable dining reservation cards. After sending to the original group, the user can confirm from the card or in a prompt opened by `feed/action`. |
+| `confirm-dining-share` | none | Home adds this action to OpenTable dining reservation cards. After sending to the original group, the user confirms in Home's own prompt, which the card's button and `feed/action` open. |
 | `dismiss` | – | Removes the card (same path as long-press → Remove, including the dust animation). |
 | `none` | – | Accepted and recorded; used by sample cards whose real integration does not exist yet. |
 
@@ -92,64 +99,106 @@ Unavailable integrations must say so (`none` + a truthful prompt), never fake su
 
 ### Asset references
 
-Card-body image references accept `asset:feed/<path>` and `https://…`.
-HTTP URLs, including LAN addresses, are rejected without guessing a replacement URL.
-Bundled paths resolve to the APK asset `feed/<path>`. React Native decodes raster images;
-bundled SVG is read through `TakuHome.readAssetText`, and network SVG is fetched and rendered through `SvgAst`.
-SVG URLs use a `.svg` path suffix, optionally followed by a query or fragment.
-Remote SVG requires `image/svg+xml`, an HTTPS final response URL, a 10-second fetch deadline, and at most
-256 Ki characters (also rejects a declared Content-Length above 256 KiB). Only static
-geometry/text, gradients, masks and local fragment references are accepted; entities,
-external references, CSS, scripts, foreignObject and embedded images are rejected.
-Fetch requests redirect rejection, but React Native's XMLHttpRequest-backed fetch may follow
-HTTPS redirects before returning the final URL. Android release network policy blocks HTTP
-downgrades; do not claim that redirect rejection prevents all intermediate HTTPS requests.
-These are rendering checks; a failure uses the existing image error presentation.
+A bundled `asset:feed/<path>` reference resolves to the APK asset `feed/<path>`.
 The developer web gallery may still serve bundled assets from its configured local server.
 The native `source.icon` and `pin.icon.src` metadata retain their separate envelope rules;
 these card-body rules do not add network-image rendering to native pin pills.
 
-## React Native side
+## Card bodies
 
-* Root component registered with `AppRegistry`: **`TakuFeedCard`**, initial props `{cardId: string}`.
-* The root renders the card body on a **transparent** background; the native shell draws the glass
-  surface and padding. Width is the surface's inner width (356dp full, 158dp half; control: 372dp).
-* The root wraps content in a `View` with `onLayout` and reports its height via `reportCardHeight`.
-* json-render action **`dispatch`** `{actionId: string, select?: string[]}` → `TakuHome.dispatchAction(cardId, actionId, valuesJson)`
-  where values is an object of `{statePath: value}` for each `select` path.
+* Home draws a card body itself: `ui/FeedCardBody.kt` mounts the card's `taku-nsh-1` project in the NSH host view
+  (`NshGenUiHostView` in `modules/taku-shared`), which Chat and the Panel pages use too. No React Native is involved.
+* The body draws no background of its own; the native shell draws the surface and padding. Because the body's window
+  lies below Home's, the shell and the render host both paint one opaque color, the glass over the mean of the
+  wallpaper behind the card (`projectGround`). A Panel page has no shell: there the host view paints the wallpaper itself
+  below the project, whose cards stand on it. Width is the surface's inner width (356dp full, 158dp half; control: 372dp,
+  of which the shell shows what the content takes).
+* A body is a layer of its own, which no Compose clip reaches. `NshProjectBody` tells the host view what the frames around
+  it leave to be seen (`visiblePart`), and that crops the layer itself with every frame of the window: the clip bounds of a
+  `SurfaceView` reach the layer only where the platform's flag `clip_surfaceviews` is on. Until the body has drawn, and while
+  it is `concealed`, nothing of the layer is left. It is so while its frame comes in or goes, where it would show through the
+  holes of the cards next to it, and while the menu of another card or an opened pin has it in the background, where it
+  would show through that, untouched by the blur, until nothing is left of the menu and the blur (`shownMenu`). The card
+  the menu is of is drawn above the page only: the soft edge a blur gives its hole would let the window's background through.
+* The render host is told to end a body once the window is seen without its hole, at most half a second after it left.
+* A touch on a body goes to the body's own window as it begins, with everything that taps. Once it moves and nothing in the
+  body claims it (`PageScroll`), that window gives it back: up or down the Feed or the Panel scrolls, and sideways the
+  desktop turns its page. A list or a row in the body lets go of it at its end, and at once where it goes the other way.
+  What starts sideways on a slider, or on anything else a script moves with the finger, stays the body's (`FingerFollowers`). What was given back stays in the
+  host's window until the finger is up, also over another body.
+* Light and dark change in place: the mounted project is told and draws itself anew, with nothing over it meanwhile.
+* The body is as tall as its content measures, between 80 and 480dp, and 280dp until the first measurement. A `half`
+  body is square; `control` bodies are 56dp tall inside the 4dp padded 64dp track.
+* The card's `summary` stands in until the project has drawn, and replaces it when the project cannot be shown.
+* **`ui.body: "summary"`** wants no body: the card is its summary and actions, and no model is ever asked. It goes with
+  neither `ui.brief` nor `ui.project`.
+* Home draws the actions of a card with `ui.brief` or `ui.body` itself, as buttons below the body: while it loads, when
+  it has drawn and when it could not. Such a body has no `taku.action`. A new card of this kind that has actions must
+  be `layout: {"span": "full", "surface": "card"}`; stored ones of another size stay readable.
+* **`ui.brief`** has the body designed on the phone. Publishing answers at once and the card is on the Feed with its
+  summary and actions; `FeedComposer` then asks Taku Assistant (`genui/cards/compose`) for a body. Only the brief and
+  the names and types of `ui.params` (not `state`) leave Home; no value does. The body gets `ui.params` and `summary` as
+  `host.params` when it runs, and can change nothing in the card.
+* Home puts the body on the card (`FeedRepository.attachBody`) only if the card still has exactly the `publication` it
+  asked for, records that adoption in the same write, and then tells Taku Assistant (`genui/views/settle`, `adopted`).
+  An adoption that was not told, because the process ended or nobody answered, is told after the next start.
+* A card without its body is the record that one is still to be made. Taku Assistant counts what is spent (see
+  [agent-gateway.md](../../../assistant/agent-gateway.md)) and answers when to ask again. A design that is spent keeps its
+  summary and buttons; another `brief` or another shape of the data is another design.
+* Publishing the same ID again keeps the body when the brief, without the white space around it, and the shape of the
+  data are the same.
+* Memory's cards (`source.package: "org.agentos.memory"`) are designed only while `ui.designGeneration` is the current
+  generation of Memory's `feedDescribe` switch. Home reads it before it asks for a design and before it attaches one.
+* While the render host answers nobody and may not be restarted yet, nothing is mounted and nothing is held against a
+  project: the summary stands in until the host is back.
+* A project whose bundle is gone and that nobody can compile again gives way to the summary and buttons at once.
+* A project that does not draw is mounted again on its own, one card of the screen at a time, before anything is held
+  against it. Only a second failure of that kind, or an error of the project itself, refuses it. A refused body gives way
+  to the last one of the **same design** that drew, or to the summary. A project that drew and stops later only leaves its
+  place to the summary for a while; the card keeps it. A refused project of a card without a `brief` is not mounted again
+  until the card is published with another build.
+* A card saved with a built-in template that no longer exists keeps its summary and buttons.
+* `host.call("taku.action", {actionId, values?})` runs one of the card's declared actions through `feed/action` of the
+  Home provider, which records it as the user's. The host runs it only within 5 seconds of the user activating the
+  mounted card, one action per activation: a completed tap (a swipe, a second finger or a cancelled gesture is none), an
+  accessibility click or a confirm key. Mounting again forgets earlier activations. Any other call is rejected with the
+  message `USER_GESTURE_REQUIRED`; every refusal's message is its code alone.
+* Home gives every publication a name, `card.publication`, in the transaction that stores it; `feed/publish` and
+  `feed/generate` answer with it, and what a publisher puts there is ignored. An action chosen on an earlier publication,
+  in the body or on Home's own buttons, is refused with `CARD_CHANGED`.
+* Publishing a card again with another `card.revision` mounts its body again, also when the project stays the same.
+  Without a `revision`, new `params` for the same project only reach the mounted body as `taku.data`.
+* A stored card of the retired `taku-feed-1` format shows its `summary` until it expires. `feed/publish` refuses that
+  format with `LEGACY_FORMAT_RETIRED`, for every publisher.
 
 ## Native module `TakuHome`
 
 | Member | Kind | Notes |
 |---|---|---|
-| `getCard(cardId)` | sync → `string \| null` | FeedCard JSON. |
-| `readAssetText(path)` | sync → `string \| null` | UTF-8 text of an APK asset under `feed/` (SVG). |
-| `reportCardHeight(cardId, heightDp)` | sync | Native sizes the surface to this height. |
-| `dispatchAction(cardId, actionId, valuesJson)` | async → `string` | `{"ok":true,"result":{…}}` or `{"ok":false,"code","message"}`. |
-| `onCardChanged` | event `{cardId}` | Re-read with `getCard`. |
 | `beginFeedGeneration(attemptId)` | sync → `boolean` | Internal headless-task claim for the exact active ReactContext. |
 | `completeFeedGeneration(attemptId, receiptJson)` | sync → `boolean` | Internal one-shot preparation receipt; never publishes. |
-| `panelNavigation()` | sync → `string` | Raw `{available: string[], visible: string[], selectedPanelId: string \| null}`. Never throws; before the first projection, with HomeActivity stopped or with a foreign Assistant contract it is `{"available":[],"visible":[],"selectedPanelId":null}`. |
 | `onPanelsChanged` | event `{listRevision}` | A committed Panel directory change, cross-process included. An invalidation token: reread every page, never infer a delta. |
-| `onPanelNavigation` | event `{available,visible,selectedPanelId}` | Emitted on every settled selection or mounted-page change. |
 
 `openPanel` is gone. Opening a panel uses the Assistant operation
 `callAgent('panels', {operation:'open', args:{panelId}})`.
 
 ## Panel pages
 
-Desktop panel pages are not feed cards. Compose mounts the RN root **`TakuPanel`** with props
-`{panelId}` only; the root resolves the matter through the Assistant (`panels/get` +
-`readMatter`) and renders the same `GenUiCard` the chat renders. Compose owns the page title,
+Desktop panel pages are not feed cards, and are drawn natively (`panels/PanelPageUi.kt`). A page reads
+its panel through the Assistant (`panels/get`), then shows the panel's NSH project
+(`genui/views/get`, `panel:<panelId>`) in the same host view the Feed uses. A panel pinned from a
+chat card shows its matter (`readMatter`) instead: the project compiled for that card, or its
+readable text, with the reply's progress and the state of its sources. Compose owns the page title,
 order, pager keys (`panelId`) and lifecycle; it mounts the selected page plus at most one page
-either side. A page that is mounted but not selected holds no matter subscription: the shared
-coordinator in `src/panels/matterDemand.ts` subscribes only when
-`visible.includes(panelId) && selectedPanelId === panelId`, under two leases of at most 32
-matters. Continue calls `TakuAgent.openPanelConversation(panelId)` and sends nothing itself.
+either side. Only the selected page holds a matter lease, and only while Home is started.
+Continue editing resolves the panel's conversation natively and sends nothing itself.
 `content://org.agentos.agent.panel-navigation` (method `navigation`) projects the same pager
 state for shell callers; unknown methods answer `{ok:false,code:"UNKNOWN_METHOD",message}`.
 
-Long-pressing the desktop card opens the Unpin menu. Normal input, selection and action taps keep their existing behavior. The menu uses the shared card's native Unpin operation and displays its errors. A root runs one read at a time and coalesces invalidations received during that read into the latest pending read. Starting directory observation is idempotent. The initial directory replay is retained: it can include a commit that arrived while the root was starting, and the root coalesces it with its initial read.
+A page runs one read at a time and coalesces invalidations received during that read into one more.
+Starting directory observation is idempotent. A failed read shows the reason and **Try again**. A
+project that fails after it was read leaves its text and its own **Try again**. The page has no Unpin
+control; panels are unpinned from the chat's Panels list or through `panels/unpin`.
 
 ## My projects
 
@@ -214,12 +263,25 @@ navigation projection or `feed/list`, and cannot be unpinned or removed.
 `content call --uri content://org.agentos.agent.home-feed --method <method> --arg '<json>'`
 returns `Bundle[{result=<json>}]` with `ok`. Methods: `feed/list`, `feed/get`, `feed/remove`,
 `feed/restore`, `feed/pin`, `feed/unpin`, `feed/reorder-pins`, `feed/action`, `feed/ask-taku`,
-`feed/publish`, `feed/retract`, `feed/load-more`, `feed/reset`, `feed/generate`.
+`feed/publish`, `feed/retract`, `feed/load-more`, `feed/reset`, `feed/generate`, `feed/projects`.
+`feed/projects` returns the `cardIds` Home still holds and the `projects` on them
+(`{projectId, projectRevision, artifactKey, buildId}`), which Taku Assistant's daily cleanup keeps, and the
+`eventCursor` they are as of (see `feed/list`). The cleanup deletes nothing when that has moved on by the time it would.
 See `README.md` for parameters and errors.
 
 Dismissals have no count-based eviction limit: removing later cards cannot reveal
 earlier dismissed cards. `feed/restore`, replacement `feed/publish`, and `feed/reset`
-clear the relevant dismissal. A restored or replaced card is no longer a leaving
+clear the relevant dismissal. A publisher that numbers its publications (`card.revision`)
+passes `unlessRemovedSince`, the oldest revision whose removal it would not know of yet;
+if the user removed that publication or a later one, `feed/publish` answers `CARD_REMOVED`
+and changes nothing. A publisher that may have to repeat itself, as Taku Assistant does for the builds it
+publishes, passes `replaces`, the `publication` its card takes the place of (`""` for none), with a card that names its
+`ui.project.buildId`. The build that already took the place of that publication is then answered with the publication
+it is and changes nothing; a card that is any other publication by now, also one of the same build, or was retracted,
+answers `VERSION_CONFLICT` and stays as it is. A card the user removed answers `CARD_REMOVED` and stays removed, unless
+the publisher knew of the removal (`removed` in `feed/get`) and says `restores:true`. Home keeps on the card which
+publication it took the place of (`card.inPlaceOf`), absent for a publisher that named none and ignored in what is published.
+A restored or replaced card is no longer a leaving
 animation item, and appears at most once in the GUI and `feed/list` snapshot.
 
 `feed/list` returns `eventCursor` with the Feed snapshot, captured under the same
@@ -308,7 +370,7 @@ are rejected before opening a pipe.
 | `follow` | Optional, default `0`. Only `0` and `1` are valid. `0` ends after the captured history window. `1` replays history, then waits for later commits. |
 | `cardId` | Repeatable, at most 128 IDs. Each ID matches `^[A-Za-z0-9._:-]{1,96}$`. IDs within this parameter combine with OR. |
 | `cardIdPrefix` | Optional, mutually exclusive with `cardId`. A nonempty prefix of at most 96 valid ID characters. Matches literally and case-sensitively, including underscores. |
-| `origin` | Optional, `gui` or `agent`. Describes the operation's entry point, not the publisher or a tenant. |
+| `origin` | Optional, `gui` or `agent`. Describes the operation's entry point, not the publisher or a tenant. `gui` includes what a card's body asked for (`via:"card"`). |
 | `op` | Optional, `action`, `publish`, `generate`, `remove`, `restore`, `pin`, `unpin`, `reorder-pins`, `retract`, or `reset`. |
 
 Different filter dimensions combine with AND. An absent filter accepts all values
@@ -352,10 +414,13 @@ second action event with `phase="dispatched"`, `acceptedCursor` and
 `intent:{package,textSha256}`. The digest is lowercase SHA-256 over UTF-8 shared
 text. The dispatch event records Android accepting the picker launch. WhatsApp
 does not report recipient selection or message delivery through this Intent.
-The `confirm-dining-share` button records a local GUI acceptance. Call
-`feed/action {"id":"…","actionId":"confirm-dining-share"}` to ask the user
-from the Agent API. The action takes no values. The reply includes
-`requiresUserConfirmation:true` and the `eventCursor` of the Agent event
+An action that a card's body asked for (`taku.action`) has `origin:"gui"` and `via:"card"`:
+it is use of the card, but the body is its publisher's code and can ask without a tap, so
+it never stands for the user's confirmation.
+The `confirm-dining-share` button and
+`feed/action {"id":"…","actionId":"confirm-dining-share"}` from the Agent API both ask the
+user in Home's own prompt. The action takes no values. The reply includes
+`requiresUserConfirmation:true` and the `eventCursor` of the event
 with `phase:"requested"`. A response in the prompt emits a GUI event with
 `phase:"accepted"` or `"declined"` and the original `requestedCursor`.
 An obsolete reservation card returns `CARD_CHANGED` or `NOT_FOUND`.
@@ -506,14 +571,14 @@ nonblank description; `card` is a complete parsed FeedCard object. File paths an
 strings are not card objects. The host caller in `scripts/generate-feed-card.mjs`
 loads the real file and submits its object. Request-level extra keys are rejected.
 
-The description path calls the existing configured `generateUi` route with the
-`taku-feed-1` vocabulary. It parses the entire returned text as one JSON object with
-`summary`, `ui` and optional `actions`, then assembles the host-owned envelope.
+The description path calls the existing configured `generateUi` route for an NSH project. It parses
+the entire returned text as one JSON object with `summary`, `project` (`entry`, `files`, optional
+`purpose` and `params`) and optional `actions`, compiles the project on the device through
+`genui/builds/submit`, then assembles the host-owned envelope with `ui.catalog:"taku-nsh-1"`.
 Fences, prose, JSONL, partial JSON and malformed content fail. The gateway's nonblank
 model or routing-group ID is returned on success. The file path makes no model call and retains
-the original candidate. Both use the canonical `validateFeedSpec` before publication,
-including conditional branches, references, graph cycles and actual repeat scopes.
-Empty repeat templates check literals and expressions without inventing item values.
+the original candidate, whose `ui.project` must name a compiled project. A `taku-feed-1` body fails
+with `LEGACY_FORMAT_RETIRED`.
 
 Native publication assigns a fresh `agent-generated:<uuid>` ID, creation time, a finite
 rank above the loaded maximum, `source.id="agent"` and `pinned=false`. All other file
@@ -537,9 +602,7 @@ publication. Finishing a headless task does not cancel an upstream model request
 a closed attempt cannot later publish its response.
 
 Requests allow at most 96,000 UTF-8 bytes, descriptions 16,000 UTF-16 units, model text
-96,000 UTF-8 bytes, and bodies 96 elements. Expression nesting is bounded at 64 levels
-and expanded bodies at 2,048 elements. Validation permits at most 8,192 visits and
-deduplicates empty templates by element and scope. The JS claim has a 10-second startup deadline;
+96,000 UTF-8 bytes. The JS claim has a 10-second startup deadline;
 the precommit deadline is 60 seconds, including up to 5 seconds for source readiness.
 The caller waits up to 120 seconds. Once persistence starts, native waits for its actual
 result rather than reporting a timeout that could be followed by a late insertion.
@@ -552,33 +615,11 @@ outcome; read `feed/list` before choosing to resend. This is a create operation 
 automatic retry or deduplication across process death. Android callers must invoke it
 off the main thread.
 
-## React Native notes
+## Other notes
 
-Implementation: `src/feed/` (`feedCatalog.ts` = `taku-feed-1`, `feedRegistry.tsx` renderers,
-`FeedCardRoot.tsx` = `TakuFeedCard`, `native.ts` = `TakuHome` wrapper). `validateFeedSpec(spec, state, actionIds)`
-is the full check (json-render structure + every element's prop schema + events + dispatched actionIds);
-`npm test` runs it over `sample-feed.json`, and the root renders the card `summary` instead of a rejected
-or crashing spec (never a blank card).
+`src/feed/native.ts` wraps the `TakuHome` module. `feedVisual.tsx`, `feedTokens.ts` and `feedIcons.ts` are
+the drawing parts of the chat's cards and the web gallery.
 
-* **Components**: Column, Row, Spacer, Text, Value, Icon, AppHeader, CornerTag, Inset, MessageQuote, Button,
-  IconButton, Tags, Segmented, ProductImage, Image, Avatar, Checklist, ProgressBar, ArcGauge, MapRoute,
-  OptionRow, MediaStack, SlideToAct, Pager, Dots. Descriptions and the generation prompt live in the catalog
-  (`feedCatalog.prompt()`). Colors and type are tokens only (`tone`, `variant`, `fill`).
-* **Events**: Button/IconButton/OptionRow/MediaStack `press`, SlideToAct `complete` (after a confirm haptic;
-  the thumb resets when `dispatchAction` settles), Segmented/Checklist/Pager `change`. Every binding must be
-  `{"action":"dispatch","params":{"actionId","select?"}}` under the element field `on`, for example
-  `"on":{"press":{"action":"dispatch","params":{"actionId":"open"}}}`. Elements may only use `type`, `props`,
-  `children`, `visible`, `on` and `repeat`; any other field (such as `events`, which json-render ignores) and a
-  Button or IconButton without `on.press` are rejected (`INVALID_SPEC` for `feed/generate`; the summary at render).
-  While a dispatch is pending the button shows a spinner;
-  a `{"ok":false}` result is shown under the body as text.
-* **Per-page actions**: a Pager cannot change an actionId, so a card with per-page actions renders one button row
-  per page with `"visible": {"$state":"/ui/page","eq":<i>}` (see `slack-uiux`), and also selects `/ui/page`.
-* **State paths** used by the sample: `/ui/page` (Pager + Dots), `/ui/size` (Segmented), `/ui/done` (Checklist).
-* **Sizes**: a `half` body renders square (`aspectRatio: 1`, so 158×158) and its root Column should use
-  `flex: 1`; `control` bodies are 56dp tall inside the 4dp padded 64dp track.
-* **Glass**: React Native cannot blur what is behind it. Sub-surfaces that are blurred in the design
-  (Uber option row, Instagram front post, slide thumb) use their flat translucent token (`surface/800`, `surface/900`).
 * **Pin glyphs** used by the sample: `sun`, `moon`, `car`, `lock`, `list` (`PixelGlyphs.kt` must define them).
 * **Ask Taku handoff**. The Feed creates a conversation and saves the prompt as its editable draft.
   The Feed opens `org.agentos.agent/.MainActivity` with the saved `threadId` after the commit.

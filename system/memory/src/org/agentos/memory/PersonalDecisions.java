@@ -313,6 +313,10 @@ final class PersonalDecisions {
 
     JSONObject call(String method,JSONObject p)throws Exception{
         return switch(method){
+            case "decisions/sources" -> store.sources.snapshot();
+            case "decisions/calendar" -> store.sources.calendar(p);
+            case "decisions/references" -> store.sources.references(p);
+            case "decisions/sourcePolicy" -> store.sources.update(p);
             case "decisions/route" -> route(p.optBoolean("probe",true));
             case "decisions/status" -> status();
             case "decisions/preview" -> preview();

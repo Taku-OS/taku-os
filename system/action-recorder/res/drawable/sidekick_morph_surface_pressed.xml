@@ -1,0 +1,10 @@
+<!-- AI Sidekick edge rail, pressed action surface (Figma 1064:1314). Converted from the Figma asset with its path data unchanged. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="72dp"
+    android:height="72dp"
+    android:viewportWidth="72"
+    android:viewportHeight="72">
+    <path
+        android:fillColor="@android:color/black"
+        android:pathData="M32 0C32 22 24 19 24 36C24 53 32 50 32 72H72V0H32Z"/>
+</vector>

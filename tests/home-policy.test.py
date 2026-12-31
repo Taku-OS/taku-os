@@ -61,6 +61,60 @@ class HomePolicy(unittest.TestCase):
                             for f in framework['files'] if f['beforeSha256']))
         self.assertFalse((self.source / framework['path'] / framework['files'][1]['path']).exists())
 
+    def test_sidekick_physical_hold(self):
+        self.apply()
+        policy_file = next(self.source.rglob('PhoneWindowManager.java')).read_text()
+        # Compile the actual state machine from the patched platform source.
+        start = policy_file.index('    static final class SidekickHold')
+        body = policy_file[start:policy_file.index('    private final SidekickHold', start)]
+        java = self.source / 'HoldTest.java'
+        java.write_text('class HoldTest {\n' + body + """
+            public static void main(String[] args) {
+                SidekickHold h = new SidekickHold();
+                assert h.start(1, 0);
+                assert !h.finish(1, 2000, true, false);
+                assert !h.finish(1, 2001, false, false);
+                assert h.start(3000, 0);
+                assert !h.start(3000, 1);
+                assert !h.finish(3000, 4999, false, false);
+                assert h.finish(3000, 5000, false, false);
+                assert !h.start(3000, 4);
+                assert !h.finish(3000, 9000, true, false);
+                assert h.start(10000, 0);
+                assert h.finish(10000, 12000, true, false);
+                assert !h.finish(10000, 12000, false, false);
+                assert h.start(13000, 0);
+                h.cancel();
+                assert !h.finish(13000, 15000, false, false);
+                assert h.start(16000, 0);
+                assert !h.finish(16000, 19000, true, true);
+            }
+        }""")
+        subprocess.run(['javac', str(java)], check=True)
+        subprocess.run(['java', '-ea', '-cp', str(self.source), 'HoldTest'], check=True)
+        observe = policy_file.index('observeSidekickKey(event, interactiveAndAwake')
+        normal = policy_file.index('case KeyEvent.KEYCODE_VOLUME_UP:', observe)
+        self.assertNotIn('return', policy_file[observe:policy_file.index('if (isKeyGestureTriggered)', observe)])
+        self.assertLess(observe, normal)
+
+    def test_sidekick_screenshot_has_one_menu(self):
+        self.apply()
+        controller = next(self.source.rglob('ScreenshotController.kt')).read_text()
+        start = controller.index('if (display.displayId == Display.DEFAULT_DISPLAY &&')
+        end = controller.index('currentRequestCallbacks.add(requestCallback)', start)
+        branch = controller[start:end]
+        self.assertIn('"taku_sidekick_enabled", 0) == 1', branch)
+        self.assertLess(branch.index('notifySidekick(null)'), branch.index('saveScreenshotInBackground('))
+        self.assertIn('result.uri?.let { notifySidekick(it) }', branch)
+        self.assertEqual(1, branch.count('saveScreenshotInBackground('))
+        self.assertEqual(1, branch.count('"shortcuts/sidekick/capture"'))
+        self.assertIn('requestCallback.onFinish()\n            return', branch)
+        self.assertNotIn('prepareViewForNewScreenshot', branch)
+        self.assertGreater(controller.index('prepareViewForNewScreenshot(screenshot,'), end)
+        service = (ROOT / 'system/notebook/src/org/agentos/notebook/NotebookScreenshotService.java').read_text()
+        self.assertNotIn('new NotebookScreenshotOverlay', service)
+        self.assertNotIn('new SystemScreenshots(', service)
+
     def test_resume_requires_policy(self):
         with self.assertRaisesRegex(ValueError, 'not applied'):
             policy.apply(self.source, self.source / 'results', verify_only=True)

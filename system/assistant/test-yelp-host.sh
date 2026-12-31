@@ -8,6 +8,7 @@ mkdir -p "$task_out/classes"
 "${JAVA_HOME:+$JAVA_HOME/bin/}javac" --release 17 -cp "$task_json" -d "$task_out/classes" \
  system/assistant/broker/org/agentos/lab/YelpBusinessResults.java \
  system/assistant/broker/org/agentos/lab/TakuBusinessProxy.java \
+ system/assistant/broker/org/agentos/lab/PhoneNetwork.java \
  system/assistant/broker/org/agentos/lab/CardMediaPolicy.java \
  system/assistant/broker/org/agentos/lab/PinnedHttpsConnection.java \
  system/assistant/tests/song-gateway/libcore/net/http/*.java \

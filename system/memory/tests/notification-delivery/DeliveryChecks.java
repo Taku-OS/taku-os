@@ -37,10 +37,10 @@ public final class DeliveryChecks extends Instrumentation {
     private JSONObject call(String op)throws Exception{return FeedCards.call(context,"feed/"+op,new JSONObject());}
     private JSONArray stored()throws Exception{return call("list").getJSONObject("stub").getJSONArray("stored");}
 
-    private void exercise(String change,boolean generated,boolean afterWrite)throws Exception{
+    private void exercise(String change,boolean designed,boolean afterWrite)throws Exception{
         String key="case"+(++cases),text="Synthetic lunch request "+key+" at noon",title="Colleague "+key;
         call("reset");
-        store.prefs.edit().putBoolean("nudges",false).putBoolean("feedDescribe",generated).apply();
+        store.prefs.edit().putBoolean("nudges",false).putBoolean("feedDescribe",designed).apply();
         var ticket=flow.posted(key,SOURCE,store.now());
         var record=store.ingest(SOURCE,"notification",title,title+"\n"+text,0,ticket);
         flow.accepted(ticket,new JSONObject().put("ok",true).put("result",new JSONObject().put("notificationVersion",key)),text);
@@ -67,7 +67,8 @@ public final class DeliveryChecks extends Instrumentation {
             if(afterWrite){
                 check(call("await-write").getBoolean("written"),"Home did not write the card");
                 String card=stored().getString(0);
-                check(card.startsWith(generated?"agent-generated:":"memory.nudge."),"wrong publication path "+card);
+                JSONObject ui=FeedCards.call(context,"feed/get",new JSONObject().put("id",card)).getJSONObject("card").getJSONObject("ui");
+                check(card.startsWith("memory.nudge.") && ui.has("brief")==designed && ui.optString("body").equals("summary")!=designed,"wrong form of the card "+ui);
             }
             switch(change){
                 case "keep" -> { }
@@ -89,7 +90,7 @@ public final class DeliveryChecks extends Instrumentation {
         ProactiveNotice.FEED.submit(()->{}).get(15,TimeUnit.SECONDS);
         boolean keep=change.equals("keep");
         check(capture.current(store)==keep,"unexpected eligibility "+change);
-        check(stored().length()==(keep?1:0),"stale card survived "+change+" "+generated+" "+afterWrite);
+        check(stored().length()==(keep?1:0),"stale card survived "+change+" "+designed+" "+afterWrite);
         if(!keep){
             check(store.nudges(0,100).toString().indexOf(key)<0,"stale local reminder "+key);
             if(!afterWrite)check(call("list").getJSONArray("recentActions").length()==1,"unexpected publish before cancellation");

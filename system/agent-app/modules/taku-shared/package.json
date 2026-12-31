@@ -1,0 +1,6 @@
+{
+  "name": "taku-shared",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Plain Android pieces the chat bridge and Taku Home both use; no Expo or React Native code"
+}

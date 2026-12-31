@@ -8,22 +8,19 @@ globalThis[Symbol.for('taku.genui.hook-test')] = runtime;
 const access = "const runtime = globalThis[Symbol.for('taku.genui.hook-test')];";
 const mock = source => `data:text/javascript,${encodeURIComponent(`${access}\n${source}`)}`;
 await replaceModules(import.meta.url, [
-  ['react', mock(`export const useMemo = compute => compute();
-    export const useEffect = (effect, dependencies) => runtime.current.effect(effect, dependencies);
+  ['react', mock(`export const useEffect = (effect, dependencies) => runtime.current.effect(effect, dependencies);
     export const useLayoutEffect = useEffect;`), {overlay: true}],
   ['zustand', mock('export const useStore = (store, select) => select(store.getState());'), {overlay: true}],
   ['react-native', mock(`export const AppState = {currentState: 'active', addEventListener() { return {remove() {}}; }};`)],
-  ['@react-native-async-storage/async-storage', mock(`export default {getItem: async () => null, setItem: async () => {},
-    removeItem: async () => {}, getAllKeys: async () => [], multiRemove: async () => {}};`)],
   ['../native/agent', mock(`export const callAgent = (...args) => runtime.callAgent(...args);
     export const newRequestId = () => \`request-\${++runtime.sequence}\`;
     export const subscribeMatter = (...args) => runtime.subscribeMatter(...args);
     export class AgentGatewayError extends Error { constructor(message, code = 'GATEWAY_UNAVAILABLE') { super(message); this.code = code; } }`)],
 ]);
 
-const {useGenUiCard, needsJevSetup} = await import('./useGenUi.ts');
+const {useGenUiCard} = await import('./useGenUi.ts');
 const {getCard, applyMatterSnapshot} = await import('../model/genuiStore.ts');
-const {mainReply, matterSnapshot, primary} = await import('../model/mainReplyFixtures.mjs');
+const {mainReply, matter, matterSnapshot, primary, request} = await import('../model/mainReplyFixtures.mjs');
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 20));
 const deferred = () => {
@@ -66,21 +63,33 @@ const panelRecord = reply => ({panelId: 'panel-1', originThreadId: reply.provena
   matterId: `${reply.provenance.threadId}/${reply.key}`, sourceVersion: 1, metadataRevision: 1,
   title: reply.card.request.title, position: 0, createdAt: 1, updatedAt: 1});
 
-function nativeCalls(reply, {pin = pinCapability(reply), cardView} = {}) {
+function nativeCalls(reply, {pin = pinCapability(reply)} = {}) {
   runtime.calls = [];
   runtime.callAgent = async (method, params) => {
     runtime.calls.push([method, params]);
-    if (method === 'readMatter') return {snapshot: matterSnapshot(reply, 2, {
-      pin, cardView: {matterId: `${reply.provenance.threadId}/${reply.key}`, uiRevision: 1, ui: cardView ?? {}}})};
+    if (method === 'readMatter') return {snapshot: matterSnapshot(reply, 2, {pin})};
     if (method === 'panels') return {panel: panelRecord(reply), created: true, listRevision: 4, replayed: false};
     return {};
   };
 }
 
-test('only a Jev that was never set up asks for its setup page; one switched off is respected', () => {
-  assert.equal(needsJevSetup('jev-jev_not_configured'), true);
-  for (const other of ['', 'jev-jev_disabled', 'jev-timeout', 'jev-gateway_unavailable', 'llm-jev_not_configured', 'invalid-layout'])
-    assert.equal(needsJevSetup(other), false, other);
+test('a card reads its saved data and never asks a model for a layout', async () => {
+  for (const [threadId, layout] of [['matter-compose', undefined], ['matter-generate', 'generate']]) {
+    const data = {...request('saved-matter'), ...(layout ? {layout} : {})}, id = `${threadId}/saved-matter`;
+    runtime.calls = [];
+    runtime.callAgent = async (method, params) => {
+      runtime.calls.push([method, params]);
+      return {snapshot: {schema: 'taku.matter/1', matterId: id, revision: 1, request: data, meta: {},
+        presentation: {kind: 'matter', request: data, sourceId: 'native-source'}}};
+    };
+    const mounted = mount(threadId, matter(data));
+    await settle();
+    mounted.Render();
+    await settle();
+    assert.equal(mounted.result.hydrated, true);
+    assert.deepEqual([...new Set(runtime.calls.map(([method]) => method))], ['readMatter']);
+    mounted.unmount();
+  }
 });
 
 test('a card only reports Pinned after the native pin receipt', async () => {
@@ -183,7 +192,6 @@ test('unpin still works after another card advances the directory', async () => 
     }
     if (method === 'readMatter') return {snapshot: matterSnapshot(reply, 3, {
       pin: pinCapability(reply, {panelId: pinned.has('panel-9') ? 'panel-9' : null, listRevision: revision}),
-      cardView: {matterId: 'unpin-thread/unpin-card', uiRevision: 1, ui: {}},
     })};
     return {};
   };
@@ -256,7 +264,6 @@ test('a finished reply whose card record is missing shows no error and loads it 
 
 test('only a panel reply offers Pin to Panels; an ordinary reply offers no Panels action', async () => {
   const {cardPanelActions} = await import('./useGenUi.ts');
-  const {request} = await import('../model/mainReplyFixtures.mjs');
   const panelReply = mainReply('menu-thread', 'menu-panel', 1, 'completed');
   nativeCalls(panelReply);
   const panel = mount('menu-thread', primary(panelReply));

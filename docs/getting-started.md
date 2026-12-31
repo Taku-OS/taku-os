@@ -41,7 +41,7 @@ npm run verify
 
 ## Build the native Android components
 
-The default toolchain is Android SDK `platforms;android-36`, `build-tools;36.0.0`, JDK 17+, Kotlin JVM compiler (`kotlinc`, configurable via `TAKU_KOTLINC`), Python 3.11+ (3.12 recommended), Node.js 22.18+ (CI pins `24.22.2` for `system/agent-app`), zip and unzip. Component scripts resolve the Android and Kotlin toolchains through [android-env.sh](../scripts/android-env.sh) and [kotlin-env.sh](../scripts/kotlin-env.sh). Before building `system/assistant`, install `system/agent-app` dependencies once (`npm --prefix system/agent-app ci`) so `export-reply-contract.ts` can resolve `zod`.
+The default toolchain is Android SDK `platforms;android-36`, `build-tools;36.0.0`, JDK 17+, Kotlin JVM compiler (`kotlinc`, configurable via `TAKU_KOTLINC`), Python 3.11+ (3.12 recommended), Node.js 22.18+ (CI pins `24.22.2` for `system/agent-app`), zip and unzip. Component scripts resolve the Android and Kotlin toolchains through [android-env.sh](../scripts/android-env.sh) and [kotlin-env.sh](../scripts/kotlin-env.sh).
 
 ```sh
 export ANDROID_SDK_ROOT=/absolute/path/to/android-sdk
@@ -119,6 +119,9 @@ For a full image, prepare the Google app dependency with
 input requires `chrome.apk`; the other apps have pinned download sources). Build and seal
 the current Audio app using `bash system/audio-engine/build.sh --with-tts` followed by
 `python3 system/audio-engine/prepare-rom.py --write-lock` with the configured JDK/SDK.
+For a standalone Pixel snapshot, also run `python3 scripts/prepare-memory-vectors.py`.
+Keep the generated audio makefile and voice blueprint with the pinned prebuilts.
+The standalone and nightly snapshots both seal these inputs before building.
 Review the resulting lock, then use the image controller below. Missing or altered inputs
 fail the build/verification instead of silently omitting apps. The existing Google-app
 layer remains `internal-test-only`; this change does not publish a new OTA or emulator image.

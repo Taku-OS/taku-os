@@ -17,7 +17,11 @@ import org.json.JSONObject;
  */
 final class TakuCreditsCatalog {
     static final String PROVIDER_ID = "taku-credits";
-    static final String PROVIDER_NAME = "Taku Credits";
+    /**
+     * Magpie starts its error texts with this name and takes "credit" anywhere in them for an empty
+     * balance, so any upstream failure would rest the provider. Keep billing words out of it.
+     */
+    static final String PROVIDER_NAME = "Taku Relay";
     static final String RELAY_RESPONSES_URL = "http://127.0.0.1:3426/models/v1";
     static final String RELAY_ANTHROPIC_URL = "http://127.0.0.1:3426/models";
     static final String RELAY_GEMINI_URL = "http://127.0.0.1:3426/gemini/v1beta";

@@ -106,9 +106,6 @@ def main():
         target = root / 'system/agent-app/out/TakuAgent.apk'
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(apk, target)
-        # The verified build checkout has npm dependencies; snapshots deliberately do not.
-        subprocess.run(['node', str(agent / 'system/agent-app/scripts/export-reply-contract.ts'),
-                        str(root / 'system/assistant/out/reply-assets/native/reply-contract.json')], check=True)
         subprocess.run(['python3', str(root / 'scripts/prepare-memory-vectors.py')], check=True)
         subprocess.run(['python3', str(root / 'system/inputmethod/prepare-rom.py'), '--verify-only'], check=True)
         audio = runpy.run_path(str(root / 'system/audio-engine/prepare-rom.py'))

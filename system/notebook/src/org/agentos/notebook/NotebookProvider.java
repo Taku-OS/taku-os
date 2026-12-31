@@ -46,6 +46,9 @@ public final class NotebookProvider extends ContentProvider {
     public Bundle call(String method, String arg, Bundle extras) {
         enforceNotebookAccess();
         int caller = Binder.getCallingUid();
+        if (method.startsWith("sidekick") && caller != Process.SYSTEM_UID) {
+            throw new SecurityException("Only the system Assistant can deliver a Sidekick screenshot");
+        }
         if ("backgroundSourceUi".equals(method) && caller != Process.ROOT_UID && caller != Process.SYSTEM_UID) {
             throw new SecurityException("Notebook background UI requires the system broker");
         }
@@ -212,18 +215,35 @@ public final class NotebookProvider extends ContentProvider {
                     break;
                 }
                 case "saveNote": {
-                    data = store.saveNote(input).toJson();
-                    break;
-                }
-                case "save": {
-                    if (input.length() != 0) {
-                        return error("INVALID_ARGUMENT");
+                    // Plain notes keep their existing schema. Sidekick sends text for a quote card.
+                    if (!input.has("text")) {
+                        data = store.saveNote(input).toJson();
+                        break;
                     }
-                    NotebookStore.Entry entry = NotebookScreenshotService.savePending();
-                    if (entry == null) return error("NO_PENDING_SCREENSHOT");
-                    data = entry.toJson();
+                    requireKeys(input, "title", "text", "category", "sourcePackage", "sourceLabel", "sourceUrl");
+                    String text = requireString(input, "text");
+                    String title = optionalString(input, "title");
+                    String category = optionalString(input, "category");
+                    String sourcePackage = optionalString(input, "sourcePackage");
+                    String sourceLabel = optionalString(input, "sourceLabel");
+                    String sourceUrl = optionalString(input, "sourceUrl");
+                    NotebookStore.Entry entry = store.saveNote(title, text, category, sourcePackage, sourceLabel, sourceUrl);
+                    // The broker reads a 16 KiB command response. Never echo the quote twice after commit.
+                    data = new JSONObject().put("id", entry.id).put("title", entry.title);
                     break;
                 }
+                case "sidekickOperation":
+                case "sidekickCancel":
+                    requireKeys(input, "callerUid", "selectionId", "operationId");
+                    data = NotebookScreenshotService.sidekickOperation(getContext(), input, "sidekickCancel".equals(method));
+                    break;
+                case "sidekickAction":
+                    data = NotebookScreenshotService.sidekickAction(getContext(), input);
+                    break;
+                case "save":
+                case "runAction":
+                    // No ambient "pending" screenshot. Use the selectionId from Sidekick status.
+                    return error("NO_PENDING_SCREENSHOT");
                 case "attachSource": {
                     if (input.length() != 2 || !(input.opt("id") instanceof String)
                             || !(input.opt("url") instanceof String)) {
@@ -238,14 +258,6 @@ public final class NotebookProvider extends ContentProvider {
                     if (entry.summary.isEmpty()) NotebookFilingJob.schedule(getContext());
                     else NotebookSourceJob.schedule(getContext());
                     data = entry.toJson();
-                    break;
-                }
-                case "runAction": {
-                    if (input.length() != 1 || !(input.opt("action") instanceof String)
-                           ) return error("INVALID_ARGUMENT");
-                    String action = input.getString("action");
-                    NotebookScreenshotService.runPendingAction(action);
-                    data = new JSONObject().put("action", action);
                     break;
                 }
                 case "status":
@@ -424,13 +436,14 @@ public final class NotebookProvider extends ContentProvider {
             return true;
         }
         long identity = Binder.clearCallingIdentity();
-        try {
+        try (var client = getContext().getContentResolver().acquireUnstableContentProviderClient(PERMISSIONS)) {
+            if (client == null) return false;
             var request = new JSONObject().put("uid", uid).put("scope", "taku.control");
-            var response = getContext().getContentResolver().call(PERMISSIONS, "check", request.toString(), null);
+            var response = client.call("check", request.toString(), null);
             if (response == null) return false;
             var result = new JSONObject(response.getString("result", "{}"));
             return result.optBoolean("ok") && Boolean.TRUE.equals(result.opt("allowed"));
-        } catch (IllegalArgumentException | JSONException | SecurityException unavailable) {
+        } catch (IllegalArgumentException | JSONException | SecurityException | android.os.RemoteException unavailable) {
             return false;
         } finally {
             Binder.restoreCallingIdentity(identity);

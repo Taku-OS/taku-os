@@ -1,0 +1,116 @@
+diff --git a/app/src/main/java/org/lineageos/jelly/webview/WebViewExt.kt b/app/src/main/java/org/lineageos/jelly/webview/WebViewExt.kt
+index 4256fd8..9131f01 100644
+--- a/app/src/main/java/org/lineageos/jelly/webview/WebViewExt.kt
++++ b/app/src/main/java/org/lineageos/jelly/webview/WebViewExt.kt
+@@ -10,9 +10,17 @@ import android.graphics.Bitmap
+ import android.graphics.Canvas
+ import android.graphics.Paint
++import android.graphics.Rect
+ import android.util.AttributeSet
+ import android.util.Log
++import android.view.ActionMode
++import android.view.Menu
++import android.view.MenuItem
+ import android.view.View
++import android.view.accessibility.AccessibilityEvent
++import android.view.accessibility.AccessibilityManager
+ import android.webkit.WebView
+ import androidx.constraintlayout.widget.ConstraintLayout
++import java.util.regex.Pattern
++import org.json.JSONTokener
+ import org.lineageos.jelly.R
+ import org.lineageos.jelly.js.JsManifest
+@@ -25,5 +33,4 @@ import org.lineageos.jelly.ui.UrlBarLayout
+ import org.lineageos.jelly.utils.SharedPreferencesExt
+ import org.lineageos.jelly.utils.UrlUtils
+-import java.util.regex.Pattern
+ 
+ class WebViewExt @JvmOverloads constructor(
+@@ -52,4 +59,87 @@ class WebViewExt @JvmOverloads constructor(
+     private val sharedPreferencesExt by lazy { SharedPreferencesExt(context) }
+ 
++    // WebView does not forward read-only DOM selections to accessibility on all builds.
++    // Observe the native selection action mode, without adding a bridge or touching the clipboard.
++    private var selectionGeneration = 0
++    private var reportedSelection = ""
++    private val readSelection = Runnable { readPageSelection() }
++
++    override fun startActionMode(callback: ActionMode.Callback, type: Int): ActionMode? {
++        if (type != ActionMode.TYPE_FLOATING || isIncognito || callback !is ActionMode.Callback2) {
++            return super.startActionMode(callback, type)
++        }
++        val observer = object : ActionMode.Callback2() {
++            override fun onCreateActionMode(mode: ActionMode, menu: Menu) =
++                callback.onCreateActionMode(mode, menu).also { if (it) refreshSelection() }
++
++            override fun onPrepareActionMode(mode: ActionMode, menu: Menu) =
++                callback.onPrepareActionMode(mode, menu).also { refreshSelection() }
++
++            override fun onGetContentRect(mode: ActionMode, view: View, rect: Rect) {
++                callback.onGetContentRect(mode, view, rect)
++                refreshSelection()
++            }
++
++            override fun onActionItemClicked(mode: ActionMode, item: MenuItem) =
++                callback.onActionItemClicked(mode, item)
++
++            override fun onDestroyActionMode(mode: ActionMode) {
++                removeCallbacks(readSelection)
++                selectionGeneration++
++                reportSelection("")
++                callback.onDestroyActionMode(mode)
++            }
++        }
++        return super.startActionMode(observer, type)
++    }
++
++    private fun refreshSelection() {
++        // Dragging a handle can reposition the menu on every frame. Only read settled ranges.
++        selectionGeneration++
++        removeCallbacks(readSelection)
++        postDelayed(readSelection, 150)
++    }
++
++    private fun readPageSelection() {
++        val generation = selectionGeneration
++        val page = url ?: return
++        if (isIncognito || !isShown || !hasWindowFocus() ||
++            !(page.startsWith("https://") || page.startsWith("http://")) ||
++            context.getSystemService(AccessibilityManager::class.java)?.isEnabled != true) return
++        val script = """
++            (() => {
++              const e = document.activeElement, s = window.getSelection();
++              if (!s || s.isCollapsed || !e || e.matches('input, textarea, iframe') || e.isContentEditable ||
++                  s.anchorNode?.parentElement?.isContentEditable || s.focusNode?.parentElement?.isContentEditable) return '';
++              return s.toString().trim().replace(/\s+/g, ' ').slice(0, 1024);
++            })()
++        """.trimIndent()
++        evaluateJavascript(script) { json ->
++            if (generation == selectionGeneration && isShown && hasWindowFocus() && url == page && !isIncognito) {
++                val value = runCatching { JSONTokener(json).nextValue() as? String }.getOrNull().orEmpty()
++                reportSelection(if (value.codePointCount(0, value.length) >= 2) value else "")
++            }
++        }
++    }
++
++    private fun reportSelection(value: String) {
++        if (reportedSelection == value) return
++        reportedSelection = value
++        @Suppress("DEPRECATION")
++        val event = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED).apply {
++            packageName = context.packageName
++            className = "android.webkit.WebView"
++            setSource(this@WebViewExt)
++            fromIndex = 0
++            toIndex = value.length
++            if (value.isNotEmpty()) {
++                text.add(value)
++                text.add(url.orEmpty().take(1024))
++                contentDescription = title.orEmpty().take(180)
++            }
++        }
++        parent?.requestSendAccessibilityEvent(this, event)
++    }
++
+     override fun loadUrl(url: String) {
+         lastLoadedUrl = url

@@ -311,13 +311,13 @@ function settingsContent() {
       accessStatus(state.locationEnabled), 'reminder-permissions');
   const appearance = choices(t('Appearance', '外观'), 'theme',
     [['system', t('Follow system', '跟随系统')], ['light', t('Light', '浅色')], ['dark', t('Dark', '深色')]], state.appearance);
-  const screenshots = settingSwitch(t('Show screenshot actions', '显示截图操作'), state.screenshotsEnabled, 'toggle-screen-observer')
+  const screenshots = settingSwitch(t('Include source details', '附上截图来源信息'), state.screenshotsEnabled, 'toggle-screen-observer')
     + settingRow(t('Screenshot access', '截图读取权限'), accessStatus(state.photoAccess),
       'change-setting', state.photoAccess ? 'open-reminder-android-settings' : 'request-photos')
     + settingRow(t('Accessibility', '无障碍服务'), accessStatus(state.accessibilityConnected), 'change-setting', 'open-accessibility');
   return settingSection(t('Saved item reminders', '收藏到达提醒'), reminders)
     + settingSection(t('Appearance', '外观'), appearance)
-    + settingSection(t('Screenshot actions', '截图操作'), screenshots)
+    + settingSection(t('Screenshot sources', '截图来源'), screenshots)
     + settingSection('Taku AI', settingRow(t('Open Taku AI settings', '打开 Taku AI 设置'), '', 'change-setting', 'open-ai-settings'));
 }
 

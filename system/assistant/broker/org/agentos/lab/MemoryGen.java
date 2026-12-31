@@ -35,15 +35,11 @@ final class MemoryGen {
  }
 
  static JSONObject call(String method,JSONObject params,int seconds)throws Exception{
-  return call(method,params,seconds,false);
+  return call(method,params,seconds,null);
  }
- private static JSONObject call(String method,JSONObject params,int seconds,boolean codexMemory)throws Exception{
-  return call(method,params,seconds,codexMemory,null);
- }
- private static JSONObject call(String method,JSONObject params,int seconds,boolean codexMemory,Callable<String> claim)throws Exception{
+ private static JSONObject call(String method,JSONObject params,int seconds,Callable<String> claim)throws Exception{
   NativeBridge.Call c=new NativeBridge.Call(method,params);
   c.invitationInput=claim;
-  c.codexMemory=codexMemory;
   if(!NativeBridge.inbox.offer(c))throw new IOException("Runtime is busy. Please retry later");
   try{return NativeBridge.await(c,seconds,TimeUnit.SECONDS);}
   catch(ExecutionException failed){
@@ -117,12 +113,12 @@ final class MemoryGen {
    if(!model.isEmpty())start.put("model",model);
    start.put("allowProviderModelFallback",false);
   }else if(available(model))start.put("model",model);
-  JSONObject started=call("thread/start",start,60,kind.equals("invitation"));
+  JSONObject started=call("thread/start",start,60);
   String thread=started.getJSONObject("thread").getString("id"),used=started.optString("model",model);
   Gen g=new Gen();threads.put(thread,g);long t0=System.currentTimeMillis();
   try{
    if(kind.equals("invitation")){
-    call("turn/start",turnRequest(thread,s,""),60,true,()->{
+    call("turn/start",turnRequest(thread,s,""),60,()->{
      SystemAi.current(app,revision);
      return input.call();
     });

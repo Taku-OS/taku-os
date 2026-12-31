@@ -15,8 +15,12 @@ import java.nio.file.Files;
 import java.util.Locale;
 import java.util.Map;
 
-final class PhoneNetwork {
-    static final PhoneNetwork SYSTEM = new PhoneNetwork(new File("/data/local/agentos/network-proxy"), 7890);
+/**
+ * The phone's route to the internet for processes of the system user (the task broker and the
+ * assistant app), whose traffic an on-device proxy app does not pick up by itself.
+ */
+public final class PhoneNetwork {
+    public static final PhoneNetwork SYSTEM = new PhoneNetwork(new File("/data/local/agentos/network-proxy"), 7890);
     private static final int LISTENING_TIMEOUT_MS = 200;
     // The proxy runs on this phone, and taku-netguard guards only loopback proxy ports. Fixed
     // addresses also keep reading the setting free of DNS lookups that no request deadline bounds.
@@ -35,11 +39,13 @@ final class PhoneNetwork {
         this.automaticPort = automaticPort;
     }
 
-    static HttpURLConnection openConnection(URL url) throws IOException {
-        return openConnection(url, SYSTEM.proxy());
+    public static HttpURLConnection openConnection(URL url) throws IOException {
+        return SYSTEM.open(url);
     }
 
-    static HttpURLConnection openConnection(URL url, Proxy proxy) throws IOException {
+    /** Services on this phone are always reached directly: the proxy has no business with their traffic. */
+    public HttpURLConnection open(URL url) throws IOException {
+        Proxy proxy = LOOPBACK_HOSTS.containsKey(url.getHost().toLowerCase(Locale.ROOT)) ? Proxy.NO_PROXY : proxy();
         return (HttpURLConnection) (proxy == null ? url.openConnection() : url.openConnection(proxy));
     }
 

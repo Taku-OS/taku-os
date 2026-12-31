@@ -588,6 +588,18 @@ public final class NativeBridgeRoutingTest {
             int request=id++;NativeBridge.request(server,call(request,thread,turn,"taku_phone."+tool,args));
             awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"observation allowed "+tool);
         }
+        int deniedVisit=id++;
+        JSONObject erase=new JSONObject().put("action","delete").put("all",true).put("confirm",true);
+        NativeBridge.request(server,call(deniedVisit,thread,turn,"taku_phone.location_history",erase));
+        check(!server.replies.get(deniedVisit).getBoolean("success"),"read-only cannot delete visits");
+        NativeBridge.setPhonePermission(thread,"full");
+        int approval=id++;
+        NativeBridge.request(server,call(approval,thread,turn,"taku_phone.location_history",erase));
+        check(!server.replies.containsKey(approval),"full access cannot silently erase history");
+        NativeBridge.respond(key(thread),new JSONObject().put("decision","decline"));
+        awaitReply(server,approval);
+        check(!server.replies.get(approval).getBoolean("success"),"decline deletes nothing");
+        NativeBridge.setPhonePermission(thread,"readOnly");
         int fetch=id++;
         NativeBridge.request(server,call(fetch,thread,turn,"taku_phone.fetch_card_image",cardImage()));
         check(!server.replies.get(fetch).getBoolean("success"),"An app usage observation cannot be followed by a read-only fetch");
@@ -752,6 +764,8 @@ public final class NativeBridgeRoutingTest {
                 .put("sessionId", "fixture-session").put("documentId", "fixture-document");
         NativeBridge.setPhonePermission(thread, "readOnly");
         NativeBridge.request(server, call(19200, thread, turn, "taku_phone__fetch_card_image", page));
+        NativeBridge.request(server, call(19208, thread, turn, "taku_phone.fetch_card_image", new JSONObject().put("imageUrl", CARD_PAGE + "/logo.png").put("entity", "Park")));
+        check(!server.replies.get(19208).getBoolean("success"), "Read-only opens no picture's own address either");
         NativeBridge.request(server, call(19201, thread, turn, "surf", inspect));
         check(!server.replies.get(19200).getBoolean("success") && !server.replies.get(19201).getBoolean("success")
                 && PhoneNativeTools.executions.get() == before, "Read-only blocks model-chosen fetches and Surf manifest requests");
@@ -768,6 +782,14 @@ public final class NativeBridgeRoutingTest {
                 && PhoneNativeTools.executions.get() == before + 1, "Ask exposes the exact URL arguments before dispatch");
         NativeBridge.respond(key(thread), new JSONObject().put("decision", "decline"));
         check(!server.replies.get(19203).getBoolean("success"), "Declining does not fetch");
+
+        JSONObject file = new JSONObject().put("imageUrl", CARD_PAGE + "/logo.png?for=me").put("entity", "Park");
+        NativeBridge.request(server, call(19207, thread, turn, "taku_phone.fetch_card_image", file));
+        queued = NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
+        check(queued.getJSONArray("approvalDetails").toList().contains("imageUrl: " + CARD_PAGE + "/logo.png?for=me")
+                && PhoneNativeTools.executions.get() == before + 1, "A picture's own address is shown whole before it is opened");
+        NativeBridge.respond(key(thread), new JSONObject().put("decision", "decline"));
+        check(!server.replies.get(19207).getBoolean("success"), "Declining it fetches nothing");
 
         NativeBridge.request(server, call(19204, thread, turn, "taku_phone.fetch_card_image", page));
         NativeBridge.setPhonePermission(thread, "readOnly");
@@ -805,11 +827,11 @@ public final class NativeBridgeRoutingTest {
         start(thread, turn);
         NativeBridge.setPhonePermission(thread, "readOnly");
         int id = 860, before = PhoneNativeTools.executions.get();
-        int guide = id++;
-        NativeBridge.request(server, call(guide, thread, turn, "taku_phone.card_layout_guide", new JSONObject()));
-        awaitReply(server, guide);
+        int status = id++;
+        NativeBridge.request(server, call(status, thread, turn, "taku_phone.screen_status", new JSONObject()));
+        awaitReply(server, status);
         awaitCleanup();
-        check(server.replies.get(guide).getBoolean("success"), "A contained read runs in a read-only conversation");
+        check(server.replies.get(status).getBoolean("success"), "A contained read runs in a read-only conversation");
         JSONObject image = new JSONObject().put("pageUrl", "https://example.org/hotel?d=private").put("entity", "Hotel");
         JSONObject query = new JSONObject().put("query", "my home address is 1 Private Lane");
         for (String tool : new String[]{"fetch_card_image", "public_discussion", "shopping_compare", "dining_place", "dining_nearby", "understand_video", "weather_lookup"}) {

@@ -194,7 +194,7 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
             'checkProfile(context); JSONObject response = JOBS.call(uid, method, input, null, true, () -> execute(context, method, input));',
             'if (!users.isUserForeground()) throw new SecurityException("USAGE_CURRENT_USER_ONLY");',
             'if (!users.isUserUnlocked()) throw new SecurityException("USAGE_USER_LOCKED");',
-            'if (AppBudgetAccess.read(context).revision() != response.getLong("policyRevision")) throw new SecurityException("APP_NOT_ALLOWED"); checkProfile(context); return response.getJSONObject("data");',
+            'if (AppBudgetAccess.read(context).revision() != response.getLong("policyRevision")) throw new SecurityException("APP_NOT_ALLOWED"); if (response.has("visitRevision")) HistoryRecords.checkVisits(context,response.getString("visitRevision")); checkProfile(context); return response.getJSONObject("data");',
         ),
     },
     # Shared call-log data stays trusted-only, before parsing or Binder identity changes.
@@ -514,6 +514,10 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
         'kind': 'provider',
         'source': 'system/notebook/src/org/agentos/notebook/NotebookProvider.java',
     },
+    ('system/environment-signals/arrival/AndroidManifest.xml', 'activity-alias', '.VisitLauncher'): {
+        'kind': 'launcher_activity_alias',
+        'target': '.VisitActivity',
+    },
     ('system/notebook/AndroidManifest.xml', 'activity-alias', '.NotebookLauncher'): {
         'kind': 'launcher_activity_alias',
         'target': '.NotebookLibraryActivity',
@@ -540,6 +544,20 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
     ('system/vault/AndroidManifest.xml', 'provider', '.VaultProvider'): {
         'kind': 'provider',
         'source': 'system/vault/src/org/taku/vault/VaultProvider.kt',
+    },
+    # Non-privileged NSH GenUI compiler worker and render host; every exported endpoint
+    # enforces CallerAuth.isTrusted (UID 0/1000/2000 or platform-signed Assistant/Agent).
+    ('system/nsh-genui/AndroidManifest.xml', 'provider', '.CompilerProvider'): {
+        'kind': 'provider',
+        'source': 'system/nsh-genui/src/org/agentos/nshgenui/CompilerProvider.kt',
+    },
+    ('system/nsh-genui/AndroidManifest.xml', 'provider', '.RenderHostProvider'): {
+        'kind': 'provider',
+        'source': 'system/nsh-genui/src/org/agentos/nshgenui/RenderHostProvider.kt',
+    },
+    ('system/nsh-genui/AndroidManifest.xml', 'service', '.InlineRenderService'): {
+        'kind': 'messenger_service',
+        'source': 'system/nsh-genui/src/org/agentos/nshgenui/InlineRenderService.kt',
     },
 }
 
@@ -673,7 +691,7 @@ def copy_audited_tree(target_root: pathlib.Path):
 
 class ExportedComponentSecurityTests(unittest.TestCase):
     def test_repo_permissionless_exports_match_audited_registry_and_invariants(self):
-        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 55)
+        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 59)
         validate_exported_components(ROOT)
 
     def test_rejects_weakened_provider_permissions(self):
@@ -759,6 +777,7 @@ class ExportedComponentSecurityTests(unittest.TestCase):
             ('ActivityHistoryProvider', 'if (!users.isUserForeground())', 'if (false)'),
             ('ActivityHistoryProvider', 'if (!users.isUserUnlocked())', 'if (false)'),
             ('ActivityHistoryProvider', 'AppBudgetAccess.read(context).revision() != response.getLong("policyRevision")', 'false'),
+            ('ActivityHistoryProvider', 'HistoryRecords.checkVisits(context,response.getString("visitRevision"));', 'return null;'),
             ('ActivityHistoryProvider', 'String sort) { enforceCaller();', 'String sort) {'),
             ('ClockProvider', 'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "CLOCK_PERMISSION_DENIED");', 'Binder.getCallingUid();'),
             ('ClockProvider', 'finally { Binder.restoreCallingIdentity(identity); }', 'finally {}'),

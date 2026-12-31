@@ -9,4 +9,5 @@ final class ProactiveNotice {
  static void sweepLater(android.content.Context c,MemoryStore s,long now){}
  static void tidyLater(android.content.Context c,MemoryStore s,long now){}
  static void withdrawLater(android.content.Context c,MemoryStore s){}
+ static void undesignLater(android.content.Context c,MemoryStore s){}
 }

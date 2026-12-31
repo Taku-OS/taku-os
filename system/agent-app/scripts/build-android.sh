@@ -5,7 +5,6 @@ source ../../scripts/android-env.sh
 export ANDROID_HOME="$SDK"
 export ANDROID_SDK_ROOT="$SDK"
 export JAVA_HOME="$JDK"
-node scripts/export-reply-contract.ts
 node scripts/build-voice-effects.cjs
 
 node scripts/patch-enriched-markdown.cjs

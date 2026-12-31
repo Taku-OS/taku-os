@@ -41,6 +41,7 @@ Start with the caller rules and shell helpers in this file. Open **only the rele
 | Verify Yelp results, share a WhatsApp poll, book through OpenTable, add a Calendar event or prepare an Uber ride | [Dining and follow-up actions](references/services.md#share-dining-options-as-a-whatsapp-poll) |
 | <a name="background-workspace-app-access"></a>Configure background screens, observe input, inspect controls, edit Chrome fields, preview a lease or close a workspace | [Background workspace App access](references/workspaces.md#background-workspace-app-access) |
 | Archive or delete a session, hand a screen to the user or diagnose a retained display | [Session cleanup](references/workspaces.md#delete-or-archive-a-session-and-track-cleanup) · [Turn-end cleanup](references/workspaces.md#turn-end-cleanup) |
+| Check or manage recorded stops with `location_history` | [Location history](references/activity-history.md#location-history) |
 | Answer cross-app “what happened” or “before/after” questions with `activity_history` | [Cross-app timeline](references/activity-history.md#cross-app-timeline) |
 | Find foreground app sessions, app switches and usage intervals with `app_usage` | [Activity history](references/activity-history.md#app-sessions) |
 | Check Android app usage or manage daily reminders with `content_wellbeing`. `set_budget` and `clear_budget` include native approval. Never call `confirm_action` before or after either. | [Daily app usage reminders](references/automation.md#daily-app-usage-reminders) |
@@ -50,6 +51,7 @@ Start with the caller rules and shell helpers in this file. Open **only the rele
 | Walk the setup cards, replay onboarding or check ChatGPT and Jev connections | [First-run onboarding](references/home.md#first-run-onboarding) · [Onboarding accounts and Jev](references/home.md#onboarding-accounts-and-jev) |
 | Read or change Feed cards, app placement, folders, widgets, weather, alarms and media | [Home feed](references/home.md#home-feed) · [Home layout](references/home.md#home-apps-layout-and-widgets) · [Android App Widgets](references/home.md#standard-android-app-widgets) |
 | Pin or open a Panel, act on a matter, edit card state or read a large result URI | [Panels](references/home.md#panels) |
+| <a name="nsh-genui"></a>Compile, reuse, inspect or operate on-device NSH TSX GenUI projects across Chat, Panels and Feed | [On-device NSH GenUI](references/genui.md) |
 | Identify a song from nearby audio, an attachment or a local file | [Song identification](references/song-recognition.md) |
 | Configure audio, Live Talk privacy, dictation or reply playback | [Taku Audio](references/voice.md#taku-audio-settings) · [Live Talk privacy](references/voice.md#live-talk-privacy-choices) · [Chat voice](references/voice.md#full-chat-dictation-and-reply-playback) |
 | Use the Home Assistant, gesture handle, temporary voice, Dynamic Island or handoff to chat | [Assistant gestures](references/voice.md#assistant-gestures) · [Home AI and Dynamic Island](references/voice.md#home-ai-entry-and-dynamic-island) · [Card dismissal](references/voice.md#native-assistant-card-dismissal) |
@@ -95,6 +97,7 @@ Answers to requests (`requests/respond`, `requests/submit`, `requests/cancel`), 
 system, shell, platform-signed): a third-party app gets `PERMISSION_DENIED` whatever it
 was granted, because an answer confirms, approves or chooses for the user, a composer
 write is the user's message or a conversation's options, and the event bus acts as the user.
+So is every `genui/*` call but `genui/capabilities`: cards and their source are the owner's, shared by the trusted callers.
 All `capture/*`, `jev/*` and `account/login/*` operations (including reads) also require root:
 capture can analyze screenshots and start tasks. `interrupt`, `cancelQueued` and
 `readTaskDetail` are for trusted callers only, like answers to requests: they stop or read
@@ -104,7 +107,7 @@ including in auto and yolo mode: `taku.root` always needs a manual grant for tha
 bound to its signing certificate (a reinstalled, differently signed app loses it).
 `allowRootInYolo` is always `false`; setting it returns `ROOT_FOR_ALL_UNSUPPORTED`.
 
-The family read exceptions remain `taku.control`: `requests/list`, `requests/read`,
+The family read exceptions remain `taku.control`: `requests/list`, `requests/read`, `genui/capabilities`,
 `accounts/read`, `accounts/keys`, `composer/read`, `composer/receipt`,
 `composer/options/read`, `skills/read`, `skills/community/catalog`,
 `skills/community/detail`, `skills/community/check-update` and

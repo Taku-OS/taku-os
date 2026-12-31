@@ -12,6 +12,7 @@ import org.agentos.agent.home.feed.Intent
 import org.agentos.agent.home.feed.PinIcon
 import org.agentos.agent.home.feed.SampleFeedSource
 import org.agentos.agent.home.design.PixelGlyphs
+import org.agentos.agent.home.ui.project
 import org.agentos.agent.home.ui.splitDisplayValue
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -31,7 +32,7 @@ class FeedContractTest {
   private fun minimal(id: String = "agent-note") = JSONObject("""
     {"schema":"taku.feed-card/1","id":"$id","source":{"id":"agent","app":"Notes"},
      "summary":"A note.","pin":{"label":"Note","icon":{"kind":"pixel","glyph":"chat"}},
-     "ui":{"catalog":"taku-feed-1","spec":{"root":"r","elements":{"r":{"type":"Text","props":{"text":"Hi"},"children":[]}}},"state":{}},
+     "ui":{"catalog":"taku-nsh-1","project":{"presentationRef":"feed:$id","projectId":"taku.test.$id","projectRevision":1,"artifactKey":"taku-test-v1"},"state":{}},
      "actions":{"open":{"label":"Open","intent":{"type":"ask-taku","prompt":"Open the note"}}}}
   """.trimIndent())
 
@@ -46,6 +47,69 @@ class FeedContractTest {
     assertEquals("ask-taku", card.json.getJSONObject("actions").getJSONObject("open").getJSONObject("intent").getString("type"))
   }
 
+  @Test fun aCardBringsItsBodyOrABriefToDesignOneFrom() {
+    val brief = minimal().apply { put("ui", JSONObject("""{"catalog":"taku-nsh-1","brief":"A note.","params":{"state":{"n":1}}}""")) }
+    assertEquals(1, FeedCard.parse(brief).state.getInt("n"))
+    rejects("INVALID_CARD") { getJSONObject("ui").remove("project") }
+    rejects("INVALID_CARD") { put("ui", JSONObject("""{"catalog":"taku-nsh-1","brief":" "}""")) }
+    rejects("INVALID_CARD") { put("ui", JSONObject("""{"catalog":"taku-nsh-1","brief":"A note.","params":[]}""")) }
+    rejects("INVALID_CARD") { getJSONObject("ui").put("brief", "A note.").getJSONObject("project").put("artifactKey", "") }
+  }
+
+  @Test fun aCardMayWantNoBody() {
+    val plain = FeedCard.parse(minimal().apply { put("ui", JSONObject("""{"catalog":"taku-nsh-1","body":"summary","params":{"state":{"n":1}}}""")) })
+    assertEquals(1, plain.state.getInt("n"))
+    assertNull(plain.project)
+    rejects("INVALID_CARD") { put("ui", JSONObject("""{"catalog":"taku-nsh-1","body":"other"}""")) }
+    rejects("INVALID_CARD") { put("ui", JSONObject("""{"catalog":"taku-nsh-1","body":"summary","brief":"A note."}""")) }
+    rejects("INVALID_CARD") { getJSONObject("ui").put("body", "summary") }
+  }
+
+  /** Home draws the buttons of these below the body, which only a full card has room for. */
+  @Test fun aDesignedCardWithButtonsIsAFullCard() {
+    for (layout in listOf("""{"span":"half","surface":"card"}""", """{"span":"full","surface":"control"}""")) {
+      val card = minimal().apply {
+        put("ui", JSONObject("""{"catalog":"taku-nsh-1","brief":"A note."}""")).put("layout", JSONObject(layout))
+      }
+      rejects("INVALID_CARD") { for (key in card.keys()) put(key, card.get(key)) }
+      assertEquals("one stored before stays readable", 1, FeedCard.parse(card, allowLegacyRead = true).actions.size)
+      assertTrue(FeedCard.parse(card.put("actions", JSONObject())).actions.isEmpty())
+    }
+  }
+
+  private val reply = """{"type":"reply-email","app":"gmail","threadId":"thread1","to":"test@example.com","subject":"Example","text":"Yes"}"""
+
+  @Test fun onlyAutomaticRemindersCardsOfferAReply() {
+    fun JSONObject.offersReply() = apply { getJSONObject("actions").getJSONObject("open").put("intent", JSONObject(reply)) }
+    val card = FeedCard.parse(minimal("rec.connector.example").offersReply(), forcedSource = "agent")
+    assertTrue(card.actions.getValue("open").intent is Intent.ReplyEmail)
+    rejects("INVALID_CARD") { offersReply() }
+    rejects("INVALID_CARD") { offersReply().put("id", "rec.connector.example").getJSONObject("source").put("id", "sample") }
+  }
+
+  @Test fun retiredConnectorBodiesStayReadableButCannotBePublished() {
+    val stored = minimal("rec.connector.example").apply {
+      put("ui", JSONObject("""{"catalog":"taku-feed-1","spec":{"root":"card","elements":{"card":{"type":"Column"}}}}"""))
+      getJSONObject("actions").getJSONObject("open").put("intent", JSONObject(reply))
+    }
+    rejects("LEGACY_FORMAT_RETIRED") { for (key in stored.keys()) put(key, stored.get(key)) }
+    val card = FeedCard.parse(stored, allowLegacyRead = true)
+    assertEquals("A note.", card.summary)
+    assertNull("its body is the summary", card.project)
+    assertTrue(card.actions.getValue("open").intent is Intent.ReplyEmail)
+  }
+
+  @Test fun aCardsProjectCarriesItsParamsOrItsOlderState() {
+    val card = minimal()
+    val project = card.getJSONObject("ui").getJSONObject("project").apply { remove("presentationRef") }
+    card.getJSONObject("ui").put("state", JSONObject().put("n", 1))
+    assertEquals("""{"n":1}""", FeedCard.parse(card).project?.paramsJson)
+    project.put("params", JSONObject().put("n", 2))
+    val parsed = FeedCard.parse(card).project
+    assertEquals("""{"n":2}""", parsed?.paramsJson)
+    assertEquals("feed:agent-note", parsed?.presentationRef)
+  }
+
   @Test fun rejectsInvalidCards() {
     rejects("INVALID_CARD") { put("id", "bad id!") }
     rejects("INVALID_CARD") { put("schema", "other") }
@@ -54,7 +118,8 @@ class FeedContractTest {
     rejects("INVALID_CARD") { getJSONObject("source").put("icon", "asset:feed/../../x.png") }
     rejects("INVALID_CARD") { getJSONObject("pin").put("label", "x".repeat(25)) }
     rejects("INVALID_CARD") { getJSONObject("pin").put("trailing", JSONObject().put("actionId", "missing")) }
-    rejects("INVALID_CARD") { getJSONObject("ui").getJSONObject("spec").put("root", "nope") }
+    rejects("LEGACY_FORMAT_RETIRED") { getJSONObject("ui").put("catalog", "taku-feed-1") }
+    rejects("INVALID_CARD") { getJSONObject("ui").getJSONObject("project").put("artifactKey", "") }
     rejects("INVALID_CARD") { getJSONObject("actions").getJSONObject("open").getJSONObject("intent").put("type", "open-url").put("url", "http://x") }
   }
 
@@ -95,12 +160,6 @@ class FeedContractTest {
       put("id", "dining.reservation.${"ab".repeat(12)}")
       getJSONObject("source").put("package", "com.opentable")
       put("actions", JSONObject().put("share", JSONObject().put("intent", whatsappShare())))
-      getJSONObject("ui").put("spec", JSONObject("""
-        {"root":"card","elements":{
-           "card":{"type":"Column","children":["share"]},
-           "share":{"type":"Button","on":{"press":{"action":"dispatch","params":{"actionId":"share"}}}}
-        }}
-      """.trimIndent()))
     }
     val card = FeedCard.parse(input)
     val actionId = Intent.ConfirmDiningShare.ID
@@ -108,10 +167,6 @@ class FeedContractTest {
     assertEquals(Intent.ConfirmDiningShare, action.intent)
     val olderId = JSONObject(input.toString()).put("id", "dining.reservation.${"ab".repeat(20)}")
     assertEquals(Intent.ConfirmDiningShare, FeedCard.parse(olderId).actions.getValue(actionId).intent)
-    val elements = card.json.getJSONObject("ui").getJSONObject("spec").getJSONObject("elements")
-    assertEquals(actionId, elements.getJSONObject("card").getJSONArray("children").getString(1))
-    assertEquals(actionId, elements.getJSONObject(actionId).getJSONObject("on")
-      .getJSONObject("press").getJSONObject("params").getString("actionId"))
     assertEquals(card.json.toString(), FeedCard.parse(card.json).json.toString())
     assertTrue(!input.getJSONObject("actions").has(actionId))
     val event = FeedEvent.accepted(FeedOrigin.GUI, card.id, action, FeedSelectionValues.EMPTY, askAbout = false)
@@ -123,6 +178,10 @@ class FeedContractTest {
     val request = FeedEvent.accepted(FeedOrigin.AGENT, card.id, action, FeedSelectionValues.EMPTY, askAbout = false)
     assertEquals("agent", request.indexString("origin"))
     assertEquals("requested", request.indexString("phase"))
+    // The card's body can call its own confirm action without a tap, so it only asks for the dialog.
+    val relayed = FeedEvent.accepted(FeedOrigin.CARD, card.id, action, FeedSelectionValues.EMPTY, askAbout = false)
+    assertEquals("requested", relayed.indexString("phase"))
+    assertNull(relayed.indexString("requestedCursor"))
     val requested = FeedCursor(UUID.randomUUID(), 1)
     val approved = FeedEvent.diningShareResponse(card.id, requested, confirmed = true)
     assertEquals("gui", approved.indexString("origin"))

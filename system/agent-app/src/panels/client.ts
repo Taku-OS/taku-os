@@ -1,5 +1,5 @@
 /**
- * The Panel directory and shared card-state wire client for the Assistant gateway.
+ * The Panel directory wire client for the Assistant gateway.
  *
  * Both chat and the desktop go through these calls; neither one validates or stores a panel itself.
  * Contract version is checked once, because an incompatible Assistant must be updated rather than
@@ -8,9 +8,9 @@
 import {AgentGatewayError, callAgent, newRequestId} from '../native/agent';
 import {record, string, type Json} from '../model/session';
 import {
-  PANEL_CONTRACT, parseCardView, parseMoveReceipt, parsePanelDetail, parsePanelPage, parsePinReceipt,
+  PANEL_CONTRACT, parseMoveReceipt, parsePanelDetail, parsePanelPage, parsePinReceipt,
   parseRenameReceipt, parseUnpinReceipt,
-  type CardChange, type CardView, type PanelDetail, type PanelPage, type PanelRecord, type PinSource,
+  type PanelDetail, type PanelPage, type PanelRecord, type PinSource,
 } from '../model/panel';
 
 export type * from '../model/panel';
@@ -87,17 +87,3 @@ export async function openPanel(panelId: string): Promise<void> {
 export const continuePanel = (panelId: string, text: string, expectedSourceVersion: number,
   requestId = newRequestId()): Promise<Json> =>
   panels<Json>('continue', {panelId, text, expectedSourceVersion, requestId});
-
-export async function readCardView(matterId: string): Promise<CardView> {
-  const view = parseCardView(await callAgent<Json>('cardView', {operation: 'read', args: {matterId}}), matterId);
-  if (!view) throw new Error('The Assistant sent an unexpected card view');
-  return view;
-}
-
-export async function applyCardView(matterId: string, expectedUiRevision: number, changes: CardChange[],
-  requestId = newRequestId()): Promise<CardView> {
-  const view = parseCardView(await callAgent<Json>('cardView', {operation: 'apply',
-    args: {matterId, expectedUiRevision, requestId, changes}}), matterId);
-  if (!view) throw new Error('The Assistant sent an unexpected card view');
-  return view;
-}

@@ -71,6 +71,31 @@ public final class MatterRuntimeConcurrencyTest {
     private static void rejects(String code,Checked action) throws Exception {
         try {action.run();throw new AssertionError("Expected "+code);}catch(IOException expected) {check(code.equals(expected.getMessage()),"Expected "+code+", got "+expected.getMessage());}
     }
+    private static JSONObject nshBuild(String build,long revision) throws Exception {
+        return new JSONObject().put("projectId","plan").put("projectRevision",revision).put("artifactKey","art-"+build).put("buildId",build);
+    }
+    private static void anNshPanelTakesABuildOnceAndInItsTurn() throws Exception {
+        Fixture f=new Fixture();String slug="trip";
+        check(f.panels.nshPanel(slug)==null,"A panel nobody made has a record");
+        JSONObject made=f.panels.upsertNshPanel(slug,"Trip",THREAD,nshBuild("one",7),0);
+        check(made.getJSONObject("panel").getLong("sourceVersion")==7&&f.panels.nshPanel(slug).getJSONObject("nshGenUi").getString("buildId").equals("one"),"A first build did not make the panel");
+        check(f.panels.upsertNshPanel(slug,"Trip",THREAD,nshBuild("one",7),0).similar(made),"The same build again changed the panel or its answer");
+        rejects("VERSION_CONFLICT",()->f.panels.upsertNshPanel(slug,"Late",THREAD,nshBuild("late",8),0));
+        JSONObject next=f.panels.upsertNshPanel(slug,"Trip 2",THREAD,nshBuild("two",9),7);
+        long list=next.getLong("listRevision");
+        check(next.getJSONObject("panel").getLong("sourceVersion")==9&&list==made.getLong("listRevision")+1,"An update did not count once");
+        Fixture restarted=new Fixture(f.context);
+        check(restarted.panels.upsertNshPanel(slug,"Trip 2",THREAD,nshBuild("two",9),7).getLong("listRevision")==list,"A restart made the same build another version");
+        rejects("VERSION_CONFLICT",()->restarted.panels.upsertNshPanel(slug,"Late",THREAD,nshBuild("one",7),7));
+        restarted.panels.call("unpin",new JSONObject().put("panelId",next.getJSONObject("panel").getString("panelId")).put("expectedListRevision",list).put("requestId",UUID.randomUUID().toString()));
+        rejects("VERSION_CONFLICT",()->restarted.panels.upsertNshPanel(slug,"Trip 3",THREAD,nshBuild("three",10),9));
+        rejects("VERSION_CONFLICT",()->restarted.panels.upsertNshPanel(slug,"Trip",THREAD,nshBuild("two",9),0));
+        check(restarted.panels.nshPanel(slug)==null,"A late build brought back a panel the user removed");
+        Fixture later=new Fixture(f.context);
+        check(later.panels.nshPanelVersion(slug)==-9,"A restart forgot which panel the user removed");
+        check(later.panels.upsertNshPanel(slug,"Trip 4",THREAD,nshBuild("four",1),-9).getJSONObject("panel").getLong("sourceVersion")==10,"A build that knows of the removal did not make the panel anew");
+        rejects("VERSION_CONFLICT",()->later.panels.upsertNshPanel(slug,"Trip 5",THREAD,nshBuild("five",11),-9));
+    }
     private static void primaryAdmissionAndPreferences() throws Exception {
         Fixture f=new Fixture();JSONObject partial=primary("primary",1,"streaming","Known first row");
         f.runtime.setReplyReader(input->new JSONObject().put("ok",true).put("reply",partial));
@@ -731,7 +756,7 @@ public final class MatterRuntimeConcurrencyTest {
     /** A checklist module's ticks start as its data's done marks, as the app draws them; other choices start empty. */
     private static void presetChecklistStartsTicked() throws Exception {
         Fixture f=new Fixture();
-        JSONObject request=new JSONObject(Files.readString(new File("system/agent-app/src/model/panelReplyFixture.json").toPath())).getJSONObject("card").getJSONObject("request");
+        JSONObject request=new JSONArray(Files.readString(new File("system/agent-app/src/model/savedReplies.json").toPath())).getJSONObject(3).getJSONObject("card").getJSONObject("request");
         JSONObject collections=new CardViewStateStore(f.store).read(new JSONObject().put("matterId",THREAD+"/kyoto").put("baseRequest",request)).getJSONObject("ui").getJSONObject("collections");
         check(collections.getJSONObject("todo-choice").getJSONArray("selectedItemIds").toString().equals("[\"jr\"]"),"card-view did not start a checklist with its done items");
         check(collections.getJSONObject("days-choice").getJSONArray("selectedItemIds").length()==0,"A single choice was seeded");
@@ -841,7 +866,7 @@ public final class MatterRuntimeConcurrencyTest {
 
     public static void main(String[] args) throws Exception {
         dispatchInterleaving();sequencedPreflightInterleaving();scheduledInterleaving();retentionAndReplay();sourceRetention();inFlightSourceInterleaving();pinCommitRace();boundedCommandHistory();archiveFailureOrdering();notifications();
-        primaryAdmissionAndPreferences();oldPrimarySnapshotBackfill();
+        anNshPanelTakesABuildOnceAndInItsTurn();primaryAdmissionAndPreferences();oldPrimarySnapshotBackfill();
         reservedPrimaryNamespace();primaryCapabilityRevocation();
         panelDirectoryAndRetries();sharedStateAndPublication();rejectedAndLateCompletions();presetChecklistStartsTicked();migrationAndUnknownDelivery();
         preSubmissionRecovery();multibyteLegacyMigration();

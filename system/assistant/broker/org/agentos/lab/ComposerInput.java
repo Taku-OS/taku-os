@@ -38,7 +38,7 @@ public final class ComposerInput {
      * input that matches this, as they hide {@link #appendPlugins}'s note: it is not user-typed text.
      */
     public static final Pattern PANEL_NOTE = Pattern.compile(
-            "The user is editing the pinned panel \".*\" \\(panelId: [0-9a-f-]{36}, matterId: [0-9a-f-]{36}/[a-z0-9-]{1,64}, "
+            "The user is editing the pinned panel \".*\" \\(panelId: [0-9a-f-]{36}, matterId: (?:[0-9a-f-]{36}/[a-z0-9-]{1,64}|nsh:[0-9a-f-]{36}), "
                     + "sourceVersion: [0-9]{1,16}\\)\\. Update this panel in your reply\\. Its current content:\n(?s:.*)");
     private static final Pattern ORDERING_SPEECH = Pattern.compile("(?i)help\\s+me\\s+(build|beard)\\s+(an|in)\\s+ordering\\s+(app|nap)[.!?]*");
     private static final Pattern PLUGIN_NOTE = Pattern.compile(
@@ -47,7 +47,8 @@ public final class ComposerInput {
     private static final Pattern ATTACHMENT_NOTE = Pattern.compile(
             "(?:User-selected attachment: |用户选择的附件：)([^\n]*)\n(?:Local path: |本机路径：)(/[^\n]*/composer-attachments/[^\n]*)");
     private static final Pattern UUID = Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
-    private static final Pattern MATTER = Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[a-z0-9-]{1,64}");
+    private static final Pattern MATTER = Pattern.compile(
+            "(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[a-z0-9-]{1,64}|nsh:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})");
 
     /**
      * The model-facing note for a panel update: which panel is edited and its current card

@@ -151,6 +151,31 @@ private const val SURF_METADATA_HANDLER = """
         }
         return installed;
       };
+      let selTimer = null;
+      let lastSelSent = '';
+      const reportSelection = () => {
+        const active = document.activeElement;
+        const editable = active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable);
+        const raw = !editable && window.getSelection ? String(window.getSelection() || '') : '';
+        const normalized = raw.replace(/\s+/g, ' ').trim();
+        // An empty update ends the previous selection, including when focus enters an editor.
+        const s = normalized.length >= 2 ? normalized.slice(0, 1200) : '';
+        if (s === lastSelSent) return;
+        try {
+          send(stringify({
+            type: 'selection',
+            selection: s,
+            title: text(document.title),
+            url: location.href.slice(0, 1024),
+            token,
+          }));
+          lastSelSent = s;
+        } catch (_) {}
+      };
+      document.addEventListener('selectionchange', () => {
+        if (selTimer) clearTimeout(selTimer);
+        selTimer = setTimeout(reportSelection, 450);
+      });
       channel.addEventListener('message', async event => {
         let request;
         try { request = parse(event.data); } catch (_) { return; }

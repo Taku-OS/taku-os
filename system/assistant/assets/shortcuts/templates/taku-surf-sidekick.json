@@ -1,0 +1,68 @@
+{
+  "templateId": "tpl_taku_surf_sidekick",
+  "category": "AI Sidekick",
+  "title": "Taku Surf → Save Selection",
+  "description": "AI Sidekick follows along in Taku Surf and asks whether to save selected text from any website to Taku Notebook with its page link.",
+  "definition": {
+    "schema": "taku.shortcut/1",
+    "title": "Save Web Selection to Notebook",
+    "inputs": {
+      "passage": {
+        "type": "string",
+        "label": "Selected text",
+        "default": ""
+      },
+      "page_title": {
+        "type": "string",
+        "label": "Website title",
+        "default": "Web page"
+      },
+      "page_url": {
+        "type": "string",
+        "label": "Website URL",
+        "default": ""
+      }
+    },
+    "sidekick": {
+      "enabled": true,
+      "icon": "bookmark",
+      "shortLabel": "Save",
+      "packages": [
+        "org.taku.surf"
+      ],
+      "triggers": [
+        {
+          "event": "text_selected",
+          "minLength": 3,
+          "prompt": "Save this selected text to Taku Notebook?",
+          "confirmLabel": "Save to Notebook"
+        }
+      ],
+      "contextInputs": {
+        "passage": "selection",
+        "page_title": "screenName",
+        "page_url": "sourceUrl"
+      }
+    },
+    "steps": [
+      {
+        "id": "save_selection",
+        "op": "notebookSave",
+        "label": "Save web selection to Taku Notebook",
+        "title": "{{page_title}}",
+        "body": "{{passage}}",
+        "category": "Web",
+        "sourcePackage": "org.taku.surf",
+        "sourceLabel": "Taku Surf",
+        "sourceUrl": "{{page_url}}",
+        "output": "saved_note"
+      },
+      {
+        "id": "notify_saved",
+        "op": "notify",
+        "title": "Saved to Taku Notebook",
+        "body": "{{passage}}"
+      }
+    ]
+  }
+}

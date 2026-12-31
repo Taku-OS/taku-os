@@ -247,6 +247,13 @@ internal object TaskNotifications {
                         null, if (zh) "去确认" else "Review", link).build())
                 }
                 manager.notify(decision.tag(), decision.id(), builder.build())
+                if (decision.proposalActions()) {
+                    // Only a wake-up. Memory checks the active tag and the exact
+                    // calendar occurrence with the broker before standing down.
+                    context.sendBroadcast(Intent("org.agentos.memory.PROPOSAL_POSTED")
+                        .setClassName("org.agentos.memory", "org.agentos.memory.SourceRuntime\$ProposalPosted"),
+                        "org.agentos.memory.ACCESS_MEMORY")
+                }
             }
         }
     }

@@ -200,6 +200,21 @@ to the account. Access to shared projects still requires the computer’s existi
 | `taku_relay/client-keys` | None | `taku.control` | Public key IDs, fingerprints and status |
 | `taku_relay/client-keys/revoke` | `clientKeyId` | `taku.root` | `revoked` |
 
+`taku_relay/status` answers at once. Every other method contacts the Relay service on a bounded
+worker and returns `{"pending":true,"operationId":"..."}` in `result`; invalid arguments and a
+signed-out account still fail in the first call. From the same UID and Android user, replace `ID`
+below with that value and poll until the final result or error:
+
+```sh
+content call --user "$(am get-current-user)" --uri content://org.agentos.assistant.open-access --method operation/status --arg '{"operationId":"ID"}'
+```
+
+Polling needs `taku.control` or `taku.root`. At most two requests per UID and four in total can be
+in flight; excess work returns `OPERATION_BUSY`. A submitted request can't be cancelled
+(`OPERATION_NOT_CANCELLABLE`). Up to 16 completed results are kept for up to two minutes in memory;
+a missing, expired or foreign ticket returns `OPERATION_NOT_FOUND`. If the account signs out or is
+replaced before its result is read, the poll returns `ERR_SESSION_REPLACED`.
+
 Machine and client key IDs are UUIDs. Review the name, fingerprint and quota with the user
 before approving. Errors include `ERR_NOT_SIGNED_IN`, `ERR_RELAY_SIGN_IN`, `ERR_SESSION_REPLACED`,
 `ERR_INVALID_REQUEST`, `PAIRING_NOT_FOUND`, `MACHINE_LIMIT_REACHED`, `MACHINE_NOT_FOUND`,

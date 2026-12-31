@@ -73,7 +73,7 @@ CLAW_EOF
 
     sh "$S/web.sh" deliver "$PROJECT" "$REV"
 
-只使用该命令成功输出的 taku-web-app:PROJECT@REV，简单说明操控和复用情况。primary-card 模式用 composed card，说明放一块，回执独占最后一个 kind=text 块的 text，随后只输出 done。普通回复末尾空一行后单独原样写回执，不加链接、围栏或标点。不要在进度里输出。它只打开此本地版本。分享可直接点作品上方的 Share，无须再发消息。
+只使用该命令成功输出的 taku-web-app:PROJECT@REV，简单说明操控和复用情况。回复末尾空一行后单独原样写回执，不加链接、围栏或标点。不要在进度里输出。它只打开此本地版本。分享可直接点作品上方的 Share，无须再发消息。
 
 ## 4. 修改、重开和分享
 

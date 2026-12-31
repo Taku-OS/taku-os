@@ -56,6 +56,19 @@ class Checkpoint(unittest.TestCase):
         manifest['files'].append({'path': str(name), 'sha256': incremental.digest(path)})
         manifest_path.write_text(json.dumps(manifest))
 
+    def test_sidekick_checkpoint_requires_matching_framework_and_jelly(self):
+        for path in ('image/home/manifest.json', 'image/home/framework-home.patch', 'image/apply-home-policy.py',
+                     'image/jelly/manifest.json', 'image/jelly/selection.patch', 'image/apply-jelly-selection.py'):
+            with self.subTest(path=path):
+                self.record(self.new, path, b'v2')
+                with self.assertRaisesRegex(ValueError, 'Sidekick.*cold build'):
+                    self.verify()
+                self.record(self.old, path, b'v1')
+                with self.assertRaisesRegex(ValueError, 'Sidekick.*cold build'):
+                    self.verify()
+                self.record(self.old, path, b'v2')
+                self.verify()
+
     def test_release_ime_overlay_keeps_snapshot_sealed(self):
         ime = runpy.run_path(str(ROOT / 'image/ime_signer.py'))
         resume = runpy.run_path(str(ROOT / 'image/resume-check.py'))['verify']

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Action Recorder</string>
+    <string name="app_name">Shortcuts</string>
     <string name="new_shortcut">New shortcut</string>
     <string name="stop_recording">Stop recording</string>
     <string name="capture_output">Capture output</string>
@@ -23,6 +23,37 @@
     <string name="app_input_warning">This Shortcut sends real input actions to the target app. Review the steps below before continuing.</string>
     <string name="explore_notice">Explore gestures interact with the app directly and are never saved as steps. Your draft will be marked untested.</string>
     <string name="undo_notice">Step removed from draft. App state on the preview follows actions already taken.</string>
-    <string name="protected_surface_notice">This window is protected or exposes only pixels without accessible controls, so Action Recorder cannot create a semantic step here.</string>
+    <string name="protected_surface_notice">This window is protected or exposes only pixels without accessible controls, so Shortcuts cannot create a semantic step here.</string>
     <string name="uncertain_outcome_notice">Android accepted or started the action, but acknowledgement was lost. Check the refreshed preview and reconcile your draft before continuing.</string>
+    <!-- AI Sidekick edge rail, quick actions for selected text, and its island card. -->
+    <string name="sidekick_action_save">Save</string>
+    <string name="sidekick_action_translate">Translate</string>
+    <string name="sidekick_saved">Saved to Taku Notebook</string>
+    <string name="sidekick_go_to_notebook">Go to Notebook</string>
+    <string name="sidekick_translating">Translating…</string>
+    <string name="sidekick_copy">Copy</string>
+    <string name="sidekick_done">Done</string>
+    <string name="sidekick_try_again">Try again</string>
+    <string name="sidekick_not_now">Not now</string>
+    <string name="sidekick_save_failed">Couldn’t save to Taku Notebook. Try again.</string>
+    <string name="sidekick_translate_failed">Couldn’t translate this text. Try again.</string>
+    <string name="sidekick_selection_gone">Content expired. Select text or take a new screenshot.</string>
+    <string name="sidekick_notebook_unavailable">Couldn’t open Taku Notebook.</string>
+    <string name="sidekick_running">Running %1$s…</string>
+    <string name="sidekick_running_background">Running %1$s in the background…</string>
+    <string name="sidekick_succeeded">%1$s finished</string>
+    <string name="sidekick_cancelled">%1$s was cancelled</string>
+    <string name="sidekick_failed">%1$s failed (%2$s)</string>
+    <string name="sidekick_notification_title">AI Sidekick is on</string>
+    <string name="sidekick_notification_text">Select text, take a screenshot or hold Volume Up for 2 seconds.</string>
+    <string name="sidekick_channel">AI Sidekick</string>
+    <string name="sidekick_unavailable">Sidekick service or content unavailable. Try again.</string>
+    <string name="sidekick_denied">Permission denied. Unlock your phone and check access.</string>
+    <string name="sidekick_timeout">The request timed out. Try again.</string>
+    <string name="sidekick_ai_off">Taku AI is off. Enable it in Taku AI settings.</string>
+    <string name="sidekick_no_text">No readable text found in this screenshot.</string>
+    <string name="sidekick_sending">Sending to Taku…</string>
+    <string name="sidekick_action_extract_text">Extract text</string>
+    <string name="sidekick_extracting">Extracting text…</string>
+    <string name="sidekick_sent_not_opened">Sent to Taku. Open Taku to view the conversation.</string>
 </resources>

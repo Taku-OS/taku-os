@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sidekick_sending">正在发给 Taku…</string>
+    <string name="sidekick_action_extract_text">提取文字</string>
+    <string name="sidekick_action_translate">翻译</string>
+    <string name="sidekick_copy">复制</string>
+</resources>

@@ -44,19 +44,24 @@ CP="$JSON_JAR:$ANDROID_JAR"
   system/assistant/broker/org/agentos/lab/AgyAcpPolicy.java \
   system/assistant/broker/org/agentos/lab/TakuCreditsCatalog.java \
   system/assistant/broker/org/agentos/lab/TakuProxyRelay.java \
+  system/assistant/broker/org/agentos/lab/PhoneNetwork.java \
   system/assistant/broker/org/agentos/lab/MagpieGatewayAuth.java \
   system/assistant/broker/org/agentos/lab/ScreenScreenshotWindow.java \
   system/assistant/broker/org/agentos/lab/MagpieWorkerRelay.java \
   system/assistant/tests/org/agentos/lab/TakuProxyRelayTest.java \
   system/assistant/tests/org/agentos/lab/ScreenScreenshotWindowTest.java \
   system/assistant/tests/org/agentos/lab/MagpieWorkerRelayTest.java
+# A host name that is not a loopback name, so the relay's upstream route is exercised on loopback sockets.
+# The phone has no default JVM proxy; one set on this computer must not carry these requests.
+printf '127.0.0.1 localhost worker.example.com\n' > "$OUTPUT/hosts"
 for test in \
   org.agentos.assistant.TakuAccountStoreTest \
   org.agentos.assistant.TakuAuthManagerTest \
   org.agentos.assistant.TakuSignInSyncTest \
   org.agentos.lab.TakuProxyRelayTest \
   org.agentos.lab.MagpieWorkerRelayTest; do
-  "$JDK/bin/java" --add-modules jdk.httpserver -cp "$OUTPUT/classes:$CP" "$test"
+  "$JDK/bin/java" --add-modules jdk.httpserver -Djdk.net.hosts.file="$OUTPUT/hosts" \
+    '-Dhttp.nonProxyHosts=localhost|127.*|[::1]|worker.example.com' -cp "$OUTPUT/classes:$CP" "$test"
 done | tee "$OUTPUT/result.txt"
 
 # The control plane only uses the generated staging resource when constructed on Android.
@@ -68,7 +73,10 @@ JAVA
 compile_jvm "$OUTPUT/classes" "$OUTPUT/classes:$CP" \
   "$OUTPUT/generated/R.java" \
   system/assistant/src/org/agentos/assistant/AgentOpenAccessPolicy.java \
+  system/assistant/src/org/agentos/assistant/NativeProviderJobs.java \
   system/assistant/src/org/agentos/assistant/TakuRelayControl.kt \
+  system/assistant/tests/agent-gateway/org/agentos/assistant/MemoryPreferences.java \
+  system/assistant/tests/taku-account-host/org/agentos/lab/TestPhoneNetwork.java \
   system/assistant/tests/taku-account-host/org/agentos/assistant/TakuRelayControlTest.kt
-"$JDK/bin/java" -cp "$OUTPUT/classes:$CP:$KOTLIN_LIB/kotlin-stdlib.jar" \
+"$JDK/bin/java" --add-modules jdk.httpserver -cp "$OUTPUT/classes:$CP:$KOTLIN_LIB/kotlin-stdlib.jar" \
   org.agentos.assistant.TakuRelayControlTest | tee -a "$OUTPUT/result.txt"

@@ -1,12 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {validateFeedSpec} from './feedCatalog.ts';
 
 // Cards of automatic reminders exactly as the Home Feed receives them from the task service
 // (ConnectorFeed in system/assistant): the Feed agent's design example and a card it published.
-// The host test there fails when they differ from this file; this test checks them with the Home
-// Feed's own validator, which the task service cannot run.
+// The host test there fails when they differ from this file; this test checks what the
+// Home Feed's card root needs to render them.
 const cards = JSON.parse(readFileSync(new URL('./fixtures/connectorFeedCards.json', import.meta.url), 'utf8'));
 const ID = /^rec\.connector\.[a-z][a-z0-9-]{1,39}\.[0-9a-f]{20}$/;
 // reply-email is the Home's FeedCard.Intent.ReplyEmail: Taku's reply sheet, only on these cards (CONTRACT.md).
@@ -30,8 +29,14 @@ for (const card of cards) {
     // The publication revision the Home's action frames and the reply sheet name (FeedEvent.revisionOf).
     assert.ok(Number.isInteger(card.revision) && card.revision > 0);
     assert.ok(card.pin.label.length <= 24 && (card.pin.detail ?? '').length <= 32 && card.pin.icon.kind === 'pixel');
-    assert.equal(card.ui.catalog, 'taku-feed-1');
-    assert.deepEqual(validateFeedSpec(card.ui.spec, card.ui.state, new Set(Object.keys(card.actions))), []);
+    assert.equal(card.ui.catalog, 'taku-nsh-1');
+    assert.deepEqual(Object.keys(card.ui).sort(), ['catalog', 'project'], 'no body of the retired format');
+    const {project} = card.ui;
+    for (const field of ['projectId', 'artifactKey']) assert.ok(typeof project[field] === 'string' && project[field], field);
+    assert.ok(Number.isInteger(project.projectRevision) && project.projectRevision > 0);
+    assert.equal(project.presentationRef, `feed:${card.id}`);
+    // The body labels its buttons from the card's own actions.
+    assert.deepEqual(project.params.actions, Object.fromEntries(Object.entries(card.actions).map(([id, action]) => [id, {label: action.label}])));
     for (const [id, action] of Object.entries(card.actions)) {
       assert.ok(action.label.length > 0 && action.label.length <= 32, id);
       const fields = INTENTS[action.intent.type];

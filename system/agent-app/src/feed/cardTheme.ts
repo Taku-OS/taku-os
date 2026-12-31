@@ -3,16 +3,13 @@
  * model: the chat follows its appearance setting (dark by default), Panels and the Feed are light. A card pinned from the chat redraws light in its Panel.
  */
 import {createContext, useContext} from 'react';
-import {content, fills, frosted, main, surface, tones, type Fill, type Tone} from './feedTokens.ts';
+import {content, main, surface, tones, type Tone} from './feedTokens.ts';
 
-export type CardTheme = 'light' | 'dark';
-/** Where a card is shown; a preset's lead-in sentence is a chat bubble only in the chat. */
-export type CardSurface = 'chat' | 'panel' | 'feed';
+type CardTheme = 'light' | 'dark';
+type CardSurface = 'chat' | 'panel';
 
 export const CardThemeContext = createContext<CardTheme>('light');
-export const CardSurfaceContext = createContext<CardSurface>('chat');
 export const useCardTheme = (): CardTheme => useContext(CardThemeContext);
-export const useCardSurface = (): CardSurface => useContext(CardSurfaceContext);
 
 /** The theme a surface draws its cards in: only the chat follows its own appearance. */
 export function cardThemeFor(host: CardSurface, chatAppearance: 'light' | 'dark'): CardTheme {
@@ -32,28 +29,11 @@ export const toneColor = (tone: Tone, theme: CardTheme): string => theme === 'da
 
 /** Card colours by role. Dark values are the white-opacity fills of the dark conversation cards. */
 export const palette = {
-  light: {
-    card: surface[900], subtle: content[50], inset: content[100], control: content[200], strong: content[300], outline: content[600],
-    ink: main.foreground, onInk: main.surface, item: frosted.medium, hairline: content[200],
-  },
+  light: {card: surface[900], subtle: content[50], inset: content[100], outline: content[600], ink: main.foreground},
   dark: {
-    card: 'rgba(255,255,255,0.06)', subtle: 'rgba(255,255,255,0.04)', inset: 'rgba(255,255,255,0.06)', control: 'rgba(255,255,255,0.08)',
-    strong: 'rgba(255,255,255,0.16)', outline: 'rgba(255,255,255,0.48)', ink: main.surface, onInk: main.foreground, item: 'rgba(255,255,255,0.06)',
-    hairline: 'rgba(255,255,255,0.16)',
+    card: 'rgba(255,255,255,0.06)', subtle: 'rgba(255,255,255,0.04)', inset: 'rgba(255,255,255,0.06)',
+    outline: 'rgba(255,255,255,0.48)', ink: main.surface,
   },
 } as const;
-export type Palette = typeof palette.light | typeof palette.dark;
+type Palette = typeof palette.light | typeof palette.dark;
 export const usePalette = (): Palette => palette[useCardTheme()];
-
-/** Fill tokens: the grey content tints become their white counterparts on a dark card. */
-export function fillColor(fill: Fill, theme: CardTheme): string {
-  if (theme === 'light') return fills[fill];
-  switch (fill) {
-    case 'content-50': return palette.dark.subtle;
-    case 'content-100': return palette.dark.inset;
-    case 'content-200': return palette.dark.control;
-    case 'white': return palette.dark.control;
-    case 'foreground': return main.surface;
-    default: return fills[fill];
-  }
-}

@@ -47,6 +47,13 @@ address resolved for the fixed Worker hostname, verifies that hostname over TLS,
 and refuses redirects. Never retry automatically or send
 the file to another endpoint. A timeout does not imply that no charge occurred.
 
+The phone offers an unchecked, one-request option to save a match in Notebook.
+Only the user can select it. The note contains the title and first artist.
+After consuming a match, check `savedToNotebook` if present. False means the
+save failed, not that identification failed. Never repeat a lookup to save it.
+The note follows Notebook retention and deletion. It appears in the timeline
+as `note_saved`. Unmatched, expired and cancelled requests produce no note.
+
 ## Android interface
 
 Use the unlocked owner profile. The same request and result store backs both

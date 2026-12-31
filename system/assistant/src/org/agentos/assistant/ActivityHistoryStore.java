@@ -23,9 +23,11 @@ final class ActivityHistoryStore {
     static final int SCAN_LIMIT = PAGE_SIZE * MAX_PAGES;
     private static final Set<String> INPUTS = Set.of("from", "to", "preset", "types", "query", "packageName", "limit", "offset");
     private static final Set<String> DEFAULT_TYPES = Set.of("app_session", "file_added", "screenshot", "photo_added", "video_added", "call");
+    private static final Set<String> EXPLICIT = Set.of("sms", "recording_added", "visit", "note_saved",
+            "item_saved", "page_visited", "bookmark_added", "task_completed");
     private static final Set<String> MEDIA_TYPES = Set.of("screenshot", "photo_added", "video_added");
     private static final List<String> SEARCH_FIELDS = List.of("type", "packageName", "appLabel", "displayName",
-            "album", "mimeType", "collection", "callType", "smsType");
+            "album", "mimeType", "collection", "callType", "smsType", "label", "title", "domain");
 
     static JSONObject query(JSONObject input, Source source) throws Exception {
         for (var keys = input.keys(); keys.hasNext(); )
@@ -60,10 +62,16 @@ final class ActivityHistoryStore {
         if (types.contains("recording_added")) runs.add(new Run("recorder", "Recording library addition, not recording start."));
         if (types.contains("sms")) runs.add(new Run("sms", "Message metadata only."));
 
+        if (types.contains("visit")) runs.add(new Run("visits", "Observed stops; timeMs may be clipped. Unknown end is not departure."));
+        if (types.contains("note_saved") || types.contains("item_saved"))
+            runs.add(new Run("notebook", "Notebook save timestamps, not capture or viewing times."));
+        if (types.contains("page_visited")) runs.add(new Run("surf", "Surf retained history, not proof of who opened a page."));
+        if (types.contains("bookmark_added")) runs.add(new Run("bookmarks", "Surf bookmarks still present."));
+        if (types.contains("task_completed")) runs.add(new Run("tasks", "Device task completion markers, not proof of a real-world outcome."));
         JSONObject sources = new JSONObject();
         boolean partial = false, more = false;
         for (Run run : runs) {
-            if (!run.load(source, from, to, pkg)) partial = true;
+            if (!run.load(source, from, to, pkg) || "partial".equals(run.info.optString("status"))) partial = true;
             sources.put(run.name, run.info);
         }
 
@@ -99,7 +107,7 @@ final class ActivityHistoryStore {
         if (values == null || values.length() == 0) throw new IllegalArgumentException("INVALID_ACTIVITY_TYPES");
         Set<String> types = new HashSet<>();
         for (int i = 0; i < values.length(); i++) {
-            if (!(values.opt(i) instanceof String type) || !(DEFAULT_TYPES.contains(type) || type.equals("sms") || type.equals("recording_added"))
+            if (!(values.opt(i) instanceof String type) || !(DEFAULT_TYPES.contains(type) || EXPLICIT.contains(type))
                     || pkg != null && !type.equals("app_session"))
                 throw new IllegalArgumentException("INVALID_ACTIVITY_TYPES");
             types.add(type);
@@ -132,6 +140,7 @@ final class ActivityHistoryStore {
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
                 JSONArray items = page.getJSONArray("items");
                 checkPage(page, items.length());
+                if (page.optBoolean("partial")) info.put("status","partial");
                 if (name.equals("app_usage")) {
                     info.put("coverage", page.getString("coverage")).put("scope", page.getString("scope"));
                 }
@@ -153,7 +162,7 @@ final class ActivityHistoryStore {
                         || "USAGE_USER_LOCKED".equals(failure.getMessage()) || "APP_NOT_ALLOWED".equals(failure.getMessage()))
                     throw failure;
                 rows.clear();
-                boolean limited = "USAGE_EVENT_LIMIT".equals(failure.getMessage()) || "RECORDING_SCAN_LIMIT".equals(failure.getMessage());
+                boolean limited = "USAGE_EVENT_LIMIT".equals(failure.getMessage()) || "RECORDING_SCAN_LIMIT".equals(failure.getMessage()) || "HISTORY_SCAN_LIMIT".equals(failure.getMessage());
                 info.put("status", limited ? "scan_limit" : "unavailable");
                 return false;
             }
@@ -193,6 +202,27 @@ final class ActivityHistoryStore {
         long time, id;
         String type, key;
         switch (source) {
+            case "visits", "notebook", "surf", "bookmarks", "tasks" -> {
+                time = row.getLong("timeMs");
+                String record = row.getString("id");
+                type = switch (source) {
+                    case "visits" -> "visit";
+                    case "notebook" -> "knowledge".equals(row.getString("kind")) ? "note_saved" : "item_saved";
+                    case "surf" -> "page_visited";
+                    case "bookmarks" -> "bookmark_added";
+                    default -> "task_completed";
+                };
+                item.put("type",type).put("timeMs",time).put("resourceId",record);
+                if (source.equals("visits")) {
+                    if (row.optBoolean("approximate")) item.put("approximate",true);
+                    for (String field : List.of("placeId","label","labelSource","startMs","lastMs","endMs","durationMs","state"))
+                        item.put(field,row.get(field));
+                } else if (!source.equals("tasks")) {
+                    item.put("title",row.optString("title"));
+                    if (source.equals("surf") || source.equals("bookmarks")) item.put("domain",row.optString("domain"));
+                }
+                return new Event(time,source + ":" + record,item);
+            }
             case "app_usage" -> {
                 time = row.getLong("startMs");
                 long end = row.getLong("endMs");

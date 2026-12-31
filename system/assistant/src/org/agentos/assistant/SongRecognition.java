@@ -44,6 +44,8 @@ final class SongRecognition {
     private Runnable closeUi, updateUi;
     private Thread worker;
     private JSONObject result;
+    // Only the visible consent card can opt this request in. The caller cannot request persistence.
+    volatile java.util.function.BiPredicate<Context, JSONObject> saveMatch;
 
     private SongRecognition(int caller, String owner, JSONObject input) throws SongFailure {
         this.caller = caller;
@@ -167,8 +169,16 @@ final class SongRecognition {
             }
             if (observed == null) return ok().put("state", "pending");
             job.discard();
-            return observed;
         }
+        // Only the winning owner-checked reader may save. Never hold the request lock across providers.
+        var save = job.saveMatch;
+        if (save != null && observed.optBoolean("matched")) {
+            boolean saved = false;
+            try { saved = save.test(context, observed); }
+            catch (RuntimeException unavailable) { /* Keep the original identification result. */ }
+            observed.put("savedToNotebook",saved);
+        }
+        return observed;
     }
 
     static SongRecognition attach(Context context, String id, Runnable close, Runnable update) {

@@ -10,7 +10,6 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.InetAddress;
-import java.net.Proxy;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URL;
@@ -179,7 +178,8 @@ final class TakuProxyRelay {
                         DEFAULT_AI_PROXY_BASE,
                         DEFAULT_WORKER_BASE,
                         new SocketTokenSupplier(),
-                        bridge);
+                        bridge,
+                        PhoneNetwork.SYSTEM);
         relay.startServer();
         shared = relay;
     }
@@ -235,6 +235,7 @@ final class TakuProxyRelay {
     private final String workerBase;
     private final TokenSupplier tokenSupplier;
     private final ProviderStoreBridge providerBridge;
+    private final PhoneNetwork network;
     private final SecureRandom random = new SecureRandom();
     private final ExecutorService workers = Executors.newCachedThreadPool(r -> {
         Thread thread = new Thread(r, "taku-proxy-relay-worker");
@@ -252,12 +253,14 @@ final class TakuProxyRelay {
             String aiProxyBase,
             String workerBase,
             TokenSupplier tokenSupplier,
-            ProviderStoreBridge providerBridge) {
+            ProviderStoreBridge providerBridge,
+            PhoneNetwork network) {
         this.requestedPort = port;
         this.aiProxyBase = stripTrailingSlash(aiProxyBase);
         this.workerBase = stripTrailingSlash(workerBase);
         this.tokenSupplier = tokenSupplier;
         this.providerBridge = providerBridge;
+        this.network = network;
     }
 
     void startServer() throws IOException {
@@ -337,41 +340,43 @@ final class TakuProxyRelay {
     }
 
     private void handleConnection(Socket client) {
+        // An error reply needs the open socket: one closed first reaches Magpie as a bare EOF.
         try (Socket socket = client) {
-            socket.setSoTimeout(15_000);
-            BufferedInputStream in = new BufferedInputStream(socket.getInputStream());
             OutputStream out = socket.getOutputStream();
-            ParsedRequest request = readRequest(in);
-            if (request == null) {
-                writeJsonError(out, 400, "Bad Request");
-                return;
-            }
-            RouteTarget route = resolveRoute(request.target);
-            if (route == null) {
-                writeJsonError(out, 404, "Not Found");
-                return;
-            }
-            if (!verifyInboundToken(request, route.authMode)) {
-                writeJsonError(out, 401, "Unauthorized");
-                return;
-            }
-            DispatchPlan dispatch = resolveDispatch(request, route, out);
-            if (dispatch == null) {
-                return;
-            }
-            forwardWithSingleRetry(
-                    request, dispatch.upstreamUrl, dispatch.body, dispatch.overrideAccept, out);
-        } catch (BodyTooLargeException tooLarge) {
             try {
-                writeJsonError(client.getOutputStream(), 413, "Payload Too Large");
-            } catch (IOException ignored) {
+                socket.setSoTimeout(15_000);
+                answer(new BufferedInputStream(socket.getInputStream()), out);
+            } catch (BodyTooLargeException tooLarge) {
+                writeJsonError(out, 413, "Payload Too Large");
+            } catch (Exception failed) {
+                writeJsonError(out, 502, "Bad Gateway");
             }
-        } catch (Exception ignored) {
-            try {
-                writeJsonError(client.getOutputStream(), 502, "Bad Gateway");
-            } catch (IOException ignoredAgain) {
-            }
+        } catch (IOException clientGone) {
+            // Nobody is left to answer.
         }
+    }
+
+    private void answer(BufferedInputStream in, OutputStream out) throws IOException {
+        ParsedRequest request = readRequest(in);
+        if (request == null) {
+            writeJsonError(out, 400, "Bad Request");
+            return;
+        }
+        RouteTarget route = resolveRoute(request.target);
+        if (route == null) {
+            writeJsonError(out, 404, "Not Found");
+            return;
+        }
+        if (!verifyInboundToken(request, route.authMode)) {
+            writeJsonError(out, 401, "Unauthorized");
+            return;
+        }
+        DispatchPlan dispatch = resolveDispatch(request, route, out);
+        if (dispatch == null) {
+            return;
+        }
+        forwardWithSingleRetry(
+                request, dispatch.upstreamUrl, dispatch.body, dispatch.overrideAccept, out);
     }
 
     private RouteTarget resolveRoute(String rawTarget) {
@@ -610,29 +615,41 @@ final class TakuProxyRelay {
             writeTokenFailure(clientOut, first.errorCode);
             return;
         }
-        HttpURLConnection conn =
-                openUpstreamConnection(request, upstreamUrl, body, overrideAccept, first.accessToken);
+        HttpURLConnection conn = null;
         try {
-            int status = conn.getResponseCode();
-            if (status == 401) {
-                closeResponseStreams(conn);
-                conn.disconnect();
-                TokenResult retried = safeGetToken(true);
-                if (retried.accessToken == null) {
-                    writeTokenFailure(clientOut, retried.errorCode);
-                    return;
+            int status;
+            try {
+                conn = openUpstreamConnection(request, upstreamUrl, body, overrideAccept, first.accessToken);
+                status = exchange(conn, body);
+                if (status == 401) {
+                    closeResponseStreams(conn);
+                    conn.disconnect();
+                    TokenResult retried = safeGetToken(true);
+                    if (retried.accessToken == null) {
+                        writeTokenFailure(clientOut, retried.errorCode);
+                        return;
+                    }
+                    conn = openUpstreamConnection(request, upstreamUrl, body, overrideAccept, retried.accessToken);
+                    status = exchange(conn, body);
                 }
-                conn =
-                        openUpstreamConnection(
-                                request, upstreamUrl, body, overrideAccept, retried.accessToken);
-                status = conn.getResponseCode();
+            } catch (IOException unreachable) {
+                writeJsonError(clientOut, 502, "Upstream Unavailable");
+                return;
             }
             streamUpstreamResponse(conn, status, request.method, clientOut);
-        } catch (IOException e) {
-            writeJsonError(clientOut, 502, "Upstream Unavailable");
         } finally {
-            conn.disconnect();
+            if (conn != null) conn.disconnect();
         }
+    }
+
+    /** Sends the body and returns the upstream status; any failure to reach the upstream surfaces here. */
+    private static int exchange(HttpURLConnection conn, byte[] body) throws IOException {
+        if (body.length > 0) {
+            try (OutputStream out = conn.getOutputStream()) {
+                out.write(body);
+            }
+        }
+        return conn.getResponseCode();
     }
 
     private TokenResult safeGetToken(boolean forceRefresh) {
@@ -651,18 +668,13 @@ final class TakuProxyRelay {
         }
     }
 
-    private static HttpURLConnection openUpstreamConnection(
+    private HttpURLConnection openUpstreamConnection(
             ParsedRequest request,
             String upstreamUrl,
             byte[] body,
             String overrideAccept,
             String accessToken) throws IOException {
-        URL url = new URL(upstreamUrl);
-        String host = url.getHost();
-        boolean loopback = "127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host);
-        HttpURLConnection conn = (HttpURLConnection) (loopback
-                ? url.openConnection(Proxy.NO_PROXY)
-                : url.openConnection());
+        HttpURLConnection conn = network.open(new URL(upstreamUrl));
         conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
         conn.setReadTimeout(READ_TIMEOUT_MS);
         conn.setInstanceFollowRedirects(false);
@@ -686,11 +698,6 @@ final class TakuProxyRelay {
         if (body.length > 0 || "POST".equals(request.method) || "PUT".equals(request.method)) {
             conn.setDoOutput(true);
             conn.setFixedLengthStreamingMode(body.length);
-            if (body.length > 0) {
-                try (OutputStream out = conn.getOutputStream()) {
-                    out.write(body);
-                }
-            }
         }
         return conn;
     }
@@ -728,14 +735,12 @@ final class TakuProxyRelay {
             closeResponseStreams(conn);
             return;
         }
+        // Opened before the head is sent, while a failure can still be answered with a 502.
+        InputStream upstreamStream = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
         head.append("Transfer-Encoding: chunked\r\n\r\n");
         clientOut.write(head.toString().getBytes(StandardCharsets.ISO_8859_1));
         clientOut.flush();
 
-        InputStream upstreamStream = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
-        if (upstreamStream == null && status >= 400) {
-            upstreamStream = conn.getInputStream();
-        }
         if (upstreamStream != null) {
             try (InputStream in = upstreamStream) {
                 byte[] buffer = new byte[4096];

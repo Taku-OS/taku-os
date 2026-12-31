@@ -108,7 +108,7 @@ bash system/overlay/build.sh
 bash tooling/app-kit/build-shell.sh
 ```
 
-Requires Android SDK `platforms;android-36`, `build-tools;36.0.0`, JDK 17+, Kotlin JVM compiler (`kotlinc`, configurable via `TAKU_KOTLINC`), Python 3.11+, Node.js 22.18+ (with `npm --prefix system/agent-app ci` run once so `export-reply-contract.ts` resolves `zod`), and `zip` / `unzip` (configured via `ANDROID_SDK_ROOT` / `JAVA_HOME`; see [getting started](getting-started.md#build-the-native-android-components)). Each system component has its own `out/` artifacts; test signing is not production signing. Build scripts do not install or complete the ROM for you.
+Requires Android SDK `platforms;android-36`, `build-tools;36.0.0`, JDK 17+, Kotlin JVM compiler (`kotlinc`, configurable via `TAKU_KOTLINC`), Python 3.11+, Node.js 22.18+, and `zip` / `unzip` (configured via `ANDROID_SDK_ROOT` / `JAVA_HOME`; see [getting started](getting-started.md#build-the-native-android-components)). Each system component has its own `out/` artifacts; test signing is not production signing. Build scripts do not install or complete the ROM for you.
 
 For extension changes, run the extension and verify business output. For assistant/display-host changes, build the corresponding component, install on an explicit experimental device, and verify UID/SELinux, UI, and background displays. Framework, kernel, or device-integration changes use the corresponding full-system build/flashing path. Component-level emulator checks do not replace full-ROM or physical-device acceptance; see [current status](current-status.md) and [image engineering](../image/README.md).
 

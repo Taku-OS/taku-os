@@ -42,25 +42,18 @@ Save this as `rec-card.json`. It contains the demo content shown in the screensh
   "summary": "Example reminder: review your travel checklist before leaving.",
   "pin": {"label": "Travel checklist", "icon": {"kind": "pixel", "glyph": "list"}},
   "ui": {
-    "catalog": "taku-feed-1",
-    "state": {},
-    "spec": {
-      "root": "card",
-      "elements": {
-        "card": {"type": "Column", "props": {"gap": 12}, "children": ["header", "title", "detail", "dismiss"]},
-        "header": {"type": "AppHeader", "props": {"title": "Feed example"}, "children": []},
-        "title": {"type": "Text", "props": {"text": "Ready for your trip?", "variant": "body-xl-medium"}, "children": []},
-        "detail": {"type": "Text", "props": {"text": "Example reminder: review your travel checklist before leaving.", "tone": "tertiary"}, "children": []},
-        "dismiss": {
-          "type": "Button", "props": {"label": "Dismiss example", "variant": "secondary"}, "children": [],
-          "on": {"press": {"action": "dispatch", "params": {"actionId": "dismiss"}}}
-        }
-      }
+    "catalog": "taku-nsh-1",
+    "project": {
+      "presentationRef": "feed:rec.docs.feed-example",
+      "projectId": "PROJECT_ID", "projectRevision": 1, "artifactKey": "ARTIFACT_KEY", "buildId": "BUILD_ID",
+      "params": {"title": "Ready for your trip?", "detail": "Example reminder: review your travel checklist before leaving."}
     }
   },
   "actions": {"dismiss": {"label": "Dismiss example", "intent": {"type": "dismiss"}}}
 }
 ```
+
+`PROJECT_ID`, `projectRevision`, `ARTIFACT_KEY` and `BUILD_ID` come from a build: submit an NSH TSX project with `genui/builds/submit`, `presentationRef` set to `feed:<card ID>` and `skipAutoPublish:true`, and publish the card once its state is `compiled`. To leave the body to the phone, send `"brief"` (what it is for) and `"params"` (its data) in place of `"project"`: the card appears with its summary and buttons, and its body follows. For just the summary and buttons, send `"body":"summary"`; no model is called. Home draws the buttons of both kinds below the body, so with `actions` their `layout` must be `full` and `card`. See [genui.md](../system/assistant/assets/skills/taku-open-access/references/genui.md) for commands, authoring rules and permissions.
 
 | Empty Feed | After publishing the example |
 | --- | --- |
@@ -129,26 +122,14 @@ feed feed/retract '{"id":"rec.docs.feed-example"}'
 | `rank`, `createdAt` | Descending `rank`, with source order for ties; `createdAt` does not affect sorting |
 | `expiresAt` | Epoch milliseconds or `null`; expired cards are filtered from the visible Feed |
 | `pinned`, `pin` | Prefer `pinned:false`. Required `pin` includes an icon and `label` (up to 24 characters) or `value` (up to 12); `detail` allows 32 |
-| `ui` | `catalog:"taku-feed-1"`; `spec.root` names a node in `spec.elements`; `state` holds initial interaction state |
-| `actions` | Action IDs map to `label` and `intent`; interactions reference declared IDs through `dispatch` |
+| `ui` | `catalog:"taku-nsh-1"` with one of `brief`, `project` and `body:"summary"` (just the summary and buttons). `brief` (1–1000 characters) says what the body is for; it goes to the model, so quote nothing of the card in it. `project` names a compiled NSH project (`projectId`, `projectRevision`, `artifactKey`, `buildId`). `params` (in `ui` beside a `brief`, in `project` otherwise) holds the facts the body draws, and `params.state` the publisher's own data |
+| `actions` | Action IDs map to `label` and `intent`; buttons in a `project` body run a declared ID with `host.call("taku.action", {actionId, values?})`; Home draws those of `brief` and `body` cards |
 
-[feedCatalog.ts](../system/agent-app/src/feed/feedCatalog.ts) defines supported body components and properties. Use its layout, text, image, and interaction components with color/type tokens. Adapt to the host width; half-width card bodies are square. Image references support `https://` or existing `asset:feed/…` resources bundled in the APK. Remote SVGs use a restricted static subset. Native pins have separate remote-image display limitations.
+The phone's NSH render host draws the body. Adapt to the host width; half-width card bodies are square. `source.icon` and `pin.icon.src` support `https://` or existing `asset:feed/…` resources bundled in the APK. Native pins have separate limits on remote images.
 
-`feed/publish` validates the envelope and root node. Rendering performs full body validation and falls back to `summary` on failure. Before publishing, run the same validator. Install project dependencies in `system/agent-app` first and use Node 22.18+ or 24.
+`feed/publish` validates the envelope and the project reference; the retired `taku-feed-1` format always returns `LEGACY_FORMAT_RETIRED`. Stored cards of that format show only their `summary` until they expire. Cards whose ID starts with `rec.connector.` belong to the system's automatic reminders; do not use that prefix.
 
-```sh
-cd system/agent-app
-node --input-type=module -e '
-import {readFileSync} from "node:fs";
-import {validateFeedSpec} from "./src/feed/feedCatalog.ts";
-const card = JSON.parse(readFileSync(process.argv[1], "utf8"));
-const issues = validateFeedSpec(card.ui.spec, card.ui.state ?? {}, new Set(Object.keys(card.actions ?? {})));
-console.log(issues.length ? JSON.stringify(issues, null, 2) : "ok");
-process.exit(issues.length ? 1 : 0);
-' /absolute/path/rec-card.json
-```
-
-`publish` currently checks serialized UTF-16 string length, capped at 262,144. A `generate` request allows 96,000 UTF-8 bytes, a prompt allows 16,000 UTF-16 units, and a body allows 96 elements. Only one generation runs at a time; concurrent requests return `BUSY`. If a disconnect leaves the outcome unknown, read the Feed before deciding to retry.
+`publish` currently checks serialized UTF-16 string length, capped at 262,144. A `generate` request allows 96,000 UTF-8 bytes and a prompt allows 16,000 UTF-16 units. Only one generation runs at a time; concurrent requests return `BUSY`. If a disconnect leaves the outcome unknown, read the Feed before deciding to retry.
 
 | `intent.type` | Parameters and behavior |
 | --- | --- |
@@ -159,7 +140,7 @@ process.exit(issues.length ? 1 : 0);
 | `dismiss` | Hides the card, matching user removal |
 | `none` | Records the action and returns `effect:"none"` |
 
-Actions execute on a user interaction or a `feed/action` call. `select` can include values from specified state paths. After sending the reservation to the original WhatsApp group, the user can confirm on the OpenTable reservation card. Agents can call `feed/action` with `actionId:"confirm-dining-share"` and no values to open the user prompt. Use the reply's `eventCursor` to match the decision event's `requestedCursor`.
+Actions execute on a user interaction or a `feed/action` call. `values` can carry the choices made in the body. After sending the reservation to the original WhatsApp group, the user can confirm from the OpenTable reservation card, whose button opens Home's prompt. Agents can call `feed/action` with `actionId:"confirm-dining-share"` and no values to open the user prompt. Use the reply's `eventCursor` to match the decision event's `requestedCursor`.
 
 ## Updates, withdrawal, and feedback
 

@@ -10,7 +10,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.agentos.agent.home.R
 
-/** Presents the Feed card's own attestation when an Agent requests it. */
+/** Asks the user for the dining share attestation that an Agent or the card's body requested. */
 class DiningShareConfirmationActivity : AppCompatActivity() {
   private var dialog: AlertDialog? = null
 

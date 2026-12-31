@@ -115,8 +115,10 @@ final class ConflictCards {
         List<Group> visible;
         JSONArray retained;
         long revision;
+        FeedCards.Design design;
         var tokens=new LinkedHashMap<String,String>();
         synchronized(store){
+            design=FeedCards.Design.of(store);
             synchronized(input){
                 input.read(store.now());
                 visible=groups(false);
@@ -140,7 +142,7 @@ final class ConflictCards {
         JSONArray cards=new JSONArray();
         for(Group group:visible){
             try{
-                var card=ConflictPresentation.card(store.context,group,tokens.get(group.cardId));
+                var card=ConflictPresentation.card(store.context,design,group,tokens.get(group.cardId));
                 // At most 32 cards, each at most 8 Ki UTF-16 units, plus the bounded ID list.
                 if(card.toString().length()<=8192)cards.put(card);
                 else android.util.Log.w("TakuMemory","Oversized invitation omitted");
@@ -148,7 +150,8 @@ final class ConflictCards {
                 android.util.Log.w("TakuMemory","Invalid invitation omitted");
             }
         }
-        return new JSONObject().put("revision",revision).put("cards",cards).put("retained",retained);
+        return new JSONObject().put("revision",revision).put("cards",cards).put("retained",retained)
+                .put("designs",design.json());
     }
 
     private JSONObject citation(Item item) throws Exception {

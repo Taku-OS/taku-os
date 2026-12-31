@@ -20,12 +20,13 @@ import {NewSessionSheet} from './SessionSheets';
 import {SharedFolders} from './SharedFolders';
 import {isSettled, panelFeedbackBottom, panelZones, plural, sessionKey, syncedLine, zoneHeights, PANEL_HEIGHTS, TILE, type ScopedSession} from './presentation.ts';
 import {
-  NeedsRow, RecentRow, RenameDialog, RowMenu, SettledRow, Toast, UndoBar, ZoneCard, settledUndo, useNow,
+  NeedsRow, RecentRow, RenameDialog, RowMenu, SettledRow, Toast, UndoBar, ZoneCard, settledUndo, useNow, v4,
   type MenuItemSpec, type RowHandlers, type SwipeState, type UndoMessage, type Zone, type ZoneScrollHandle,
 } from './SessionCards';
 import {steward, useProjectsOverview} from './store.ts';
 import {useForegroundSignal, useRelayAccount} from './useRelayAccount.ts';
 import {Dot, IconButton, Notice, ink, type, ui} from './ui';
+import {followingSystem, stewardStyles} from './palette.ts';
 
 type ProjectsOverview = ReturnType<typeof useProjectsOverview>;
 
@@ -52,7 +53,9 @@ function subscribeToKeyboard(change: () => void) {
   return () => { show.remove(); hide.remove(); };
 }
 
-export default function MyProjectsPanel(props: {topInset?: number; bottomInset?: number}) {
+export default followingSystem(MyProjectsPanel);
+
+function MyProjectsPanel(props: {topInset?: number; bottomInset?: number}) {
   const [pending, setPending] = useState<{id: number; value: string} | null>(null);
   const [toast, setToast] = useState<{id: number; value: string} | null>(null);
   const foreground = useForegroundSignal();
@@ -146,7 +149,7 @@ function MyProjectsPanelContent({bottomInset = 150, onNotice}: {topInset?: numbe
   }
   return <View style={styles.page}>
     <PageHead title="My projects" right={<View style={[ui.row, {gap: 2}]}>
-      <IconButton icon="compose" label="New session" size={40} fill="rgba(255,255,255,0.62)" onPress={() => { setMenu(false); setComposing(true); }}/>
+      <IconButton icon="compose" label="New session" size={40} fill={ink.glassChip} onPress={() => { setMenu(false); setComposing(true); }}/>
       <IconButton icon="more" label="My projects menu" onPress={() => setMenu(open => !open)}/>
     </View>}/>
     {!state.loaded ? <View style={{flex: 1}}/>
@@ -189,10 +192,10 @@ function Switcher({state, sessions, filter, onFilter}: {state: ProjectsOverview;
       return <Pressable key={chip.id} accessibilityRole="tab" accessibilityState={{selected: on}}
         accessibilityLabel={`${chip.label}, ${plural(chip.count, 'session')}`} onPress={() => onFilter(chip.id)}
         style={[styles.chip, on && styles.chipOn, chip.id === 'all' && {paddingLeft: 14}]}>
-        {chip.online !== null ? <Icon name="laptop" size={16} color={on ? 'rgba(255,255,255,0.68)' : ink.secondary}/> : null}
-        <Text numberOfLines={1} style={type(13.5, 'regular', on ? '#FFFFFF' : ink.primary, 1.2)}>{chip.label}</Text>
-        {chip.online === false ? <Dot color={on ? 'rgba(255,255,255,0.5)' : ink.tertiary} size={6}/> : null}
-        <Text style={type(13.5, 'regular', on ? 'rgba(255,255,255,0.68)' : ink.tertiary, 1.2)}>{chip.count}</Text>
+        {chip.online !== null ? <Icon name="laptop" size={16} color={on ? ink.onInverseSoft : ink.secondary}/> : null}
+        <Text numberOfLines={1} style={type(13.5, 'regular', on ? ink.onInverse : ink.primary, 1.2)}>{chip.label}</Text>
+        {chip.online === false ? <Dot color={on ? ink.onInverseFaint : ink.tertiary} size={6}/> : null}
+        <Text style={type(13.5, 'regular', on ? ink.onInverseSoft : ink.tertiary, 1.2)}>{chip.count}</Text>
       </Pressable>;
     })}
   </ScrollView>;
@@ -343,7 +346,7 @@ function Sessions({state, sessions, filter, onFilter, now, bottomInset, notice}:
           <SettledRow scoped={scoped} now={now} handlers={handlers}/>
         </AutoHeight>)}
       </SettledDrawer> : null}
-      {synced && !empty ? <Text style={[type(12.5, 'regular', '#55627A', 1.4), {marginTop: 14, marginHorizontal: 4}]}>
+      {synced && !empty ? <Text style={[type(12.5, 'regular', ink.synced, 1.4), {marginTop: 14, marginHorizontal: 4}]}>
         {syncedLine(synced, computers.filter(c => state.live[c.computerId]?.online).map(c => c.name))}
       </Text> : null}
     </ScrollView>
@@ -371,11 +374,11 @@ function SettledDrawer({open, count, swiping, appear, leaving, onToggle, childre
   return <AutoHeight animateChanges={false} appear={appear} leaving={leaving} style={[styles.settled, open && styles.settledOpen]}>
     <Pressable accessibilityRole="button" accessibilityState={{expanded: open}} accessibilityLabel={`Settled, ${plural(count, 'session')}`}
       onPress={onToggle} style={styles.settledBar}>
-      <Icon name="archive" size={17} color="#5B677A"/>
+      <Icon name="archive" size={17} color={ink.drawer}/>
       <Text style={type(14, 'semibold', ink.sectionInk, 1.3)}>Settled</Text>
-      <Text style={type(14, 'regular', '#5B677A', 1.3)}>{`· ${plural(count, 'session')}`}</Text>
+      <Text style={type(14, 'regular', ink.drawer, 1.3)}>{`· ${plural(count, 'session')}`}</Text>
       <View style={{flex: 1}}/>
-      <Chevron open={open} color="#5B677A"/>
+      <Chevron open={open} color={ink.drawer}/>
     </Pressable>
     {tray ? <AutoHeight appear={open} leaving={!open} onLeft={() => setTray(false)}>
       <ZoneCard flat maxHeight={PANEL_HEIGHTS.settledOpen - PANEL_HEIGHTS.settledBar} swiping={swiping}>{children}</ZoneCard>
@@ -383,17 +386,17 @@ function SettledDrawer({open, count, swiping, appear, leaving, onToggle, childre
   </AutoHeight>;
 }
 
-const styles = StyleSheet.create({
+const styles = stewardStyles(() => StyleSheet.create({
   page: {flex: 1, backgroundColor: 'transparent'},
   scroll: {paddingHorizontal: 16},
   intro: {marginTop: 18, marginHorizontal: 2},
-  single: {gap: 8, marginTop: 6, alignSelf: 'flex-start', paddingHorizontal: 12, minHeight: 36, borderRadius: 18, backgroundColor: 'rgba(255,255,255,0.62)'},
+  single: {gap: 8, marginTop: 6, alignSelf: 'flex-start', paddingHorizontal: 12, minHeight: 36, borderRadius: 18, backgroundColor: ink.glassChip},
   chips: {gap: 8, paddingTop: 6, paddingBottom: 2, paddingHorizontal: 16},
   chip: {flexDirection: 'row', alignItems: 'center', gap: 7, height: 36, paddingLeft: 11, paddingRight: 13, borderRadius: 18,
-    backgroundColor: 'rgba(255,255,255,0.62)'},
-  chipOn: {backgroundColor: '#1B1B1B'},
+    backgroundColor: ink.glassChip},
+  chipOn: {backgroundColor: ink.inverse},
   sec: {flexDirection: 'row', alignItems: 'baseline', gap: 8, marginTop: 16, marginBottom: 8, marginHorizontal: 4},
-  settled: {marginTop: 12, borderRadius: 22, overflow: 'hidden', backgroundColor: 'rgba(255,255,255,0.52)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.55)'},
-  settledOpen: {borderRadius: TILE.trayRadius, backgroundColor: 'rgba(255,255,255,0.48)', borderColor: 'rgba(255,255,255,0.65)'},
+  settled: {marginTop: 12, borderRadius: 22, overflow: 'hidden', backgroundColor: ink.glassDrawer, borderWidth: 1, borderColor: ink.glassSoft},
+  settledOpen: {borderRadius: TILE.trayRadius, backgroundColor: v4.tray, borderColor: v4.trayEdge},
   settledBar: {flexDirection: 'row', alignItems: 'center', gap: 8, height: 42, paddingLeft: 16, paddingRight: 14},
-});
+}));

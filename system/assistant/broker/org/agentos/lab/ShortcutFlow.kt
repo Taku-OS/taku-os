@@ -237,9 +237,32 @@ internal object ShortcutFlow {
         return cmp(a, b)
     }
 
+    private fun loadBundledTemplate(fileName: String): JSONObject? {
+        val loader = ShortcutFlow::class.java.classLoader
+        val candidates = listOf(
+            "shortcuts/templates/$fileName",
+            "system/assistant/assets/shortcuts/templates/$fileName",
+        )
+        for (path in candidates) {
+            val stream = loader?.getResourceAsStream(path) ?: continue
+            val raw = stream.use { it.readBytes().toString(java.nio.charset.StandardCharsets.UTF_8) }
+            if (raw.isNotBlank()) return JSONObject(raw)
+        }
+        val localFile = java.io.File("system/assistant/assets/shortcuts/templates/$fileName")
+        if (localFile.isFile) {
+            val raw = localFile.readText(java.nio.charset.StandardCharsets.UTF_8)
+            if (raw.isNotBlank()) return JSONObject(raw)
+        }
+        return null
+    }
+
     /** Returns curated ready-to-import `taku.shortcut/1` starter templates tailored to installed apps. */
     fun builtInTemplates(availableApps: List<JSONObject>): JSONArray {
         val result = JSONArray()
+
+        // 0. Bundled AI Sidekick starter templates (loaded from standalone JSON template files)
+        loadBundledTemplate("moon-reader-sidekick.json")?.let { result.put(it) }
+        loadBundledTemplate("taku-surf-sidekick.json")?.let { result.put(it) }
 
         // 1. Smart Battery Guard (typed number input with default=25 — instant 1-tap run!)
         result.put(

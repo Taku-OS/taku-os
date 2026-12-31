@@ -8,97 +8,39 @@ import android.view.ViewGroup
 import com.facebook.react.ReactApplication
 import com.facebook.react.ReactHost
 import com.facebook.react.interfaces.fabric.ReactSurface
-import com.facebook.react.runtime.ReactSurfaceImpl
 
 /**
- * Keeps one running React Native surface (`TakuFeedCard`) per visible feed card. Lazy lists
- * dispose items that scroll away; detached surfaces stay alive (bounded LRU) so scrolling
- * back does not re-run the card's JavaScript.
+ * Home's React Native surfaces: My projects' page and Feed card, keyed by component name. A surface
+ * keeps running while its view is detached, so the Feed scrolling the card away and back does not
+ * run its JavaScript again. Feed card bodies and Panel pages are native and do not come through here.
  */
-class ReactCardPool(private val activity: Activity, private val limit: Int = 14) {
+class ReactCardPool(private val activity: Activity) {
   val host: ReactHost? = (activity.application as? ReactApplication)?.reactHost
-  private val surfaces = LinkedHashMap<String, ReactSurface>(16, 0.75f, true)
+  private val surfaces = HashMap<String, ReactSurface>()
   private val attached = HashMap<String, Int>()
 
-  /** The card's surface view, detached from any previous parent; null when React Native is unavailable. */
-  fun acquire(cardId: String): View? = acquire(cardId, COMPONENT, Bundle().apply { putString("cardId", cardId) })
-
-  /**
-   * The root surface of one desktop Panel page (`TakuPanel`, props `{panelId, title, insetTop,
-   * insetBottom}`, insets in dp); null when React Native is unavailable. Each page owns this root
-   * and its subscriptions, so pages mount and release independently. [title] is only shown until
-   * the root has read the panel; the insets are the page's resting scroll padding.
-   */
-  fun acquirePanel(panelId: String, title: String, insetTop: Float, insetBottom: Float): View? =
-    acquire(panelKey(panelId), PANEL_COMPONENT, panelProps(panelId, title, insetTop, insetBottom))
-
-  /**
-   * Hands a mounted Panel page's root new props without restarting it: the insets follow the
-   * window (navigation bar arriving after the first frame, gesture or 3-button navigation,
-   * rotation, multi-window) and the title follows a rename.
-   */
-  fun updatePanel(panelId: String, title: String, insetTop: Float, insetBottom: Float) {
-    val surface = surfaces[panelKey(panelId)] as? ReactSurfaceImpl ?: return
-    runCatching { surface.updateInitProps(panelProps(panelId, title, insetTop, insetBottom)) }
-      .onFailure { Log.e(TAG, "cannot update panel $panelId", it) }
-  }
-
-  private fun panelProps(panelId: String, title: String, insetTop: Float, insetBottom: Float) = Bundle().apply {
-    putString("panelId", panelId)
-    putString("title", title)
-    putDouble("insetTop", insetTop.toDouble())
-    putDouble("insetBottom", insetBottom.toDouble())
-  }
-
-  /** Stops one Panel page's root and nothing else; the page's next mount creates a fresh surface. */
-  fun releasePanel(panelId: String) {
-    release(panelKey(panelId))
-    drop(panelKey(panelId))
-  }
-
-  private fun panelKey(panelId: String) = "$PANEL_COMPONENT:$panelId"
-
-  /**
-   * A Home-owned root that is not a feed card or a directory Panel (My projects' page and Feed
-   * card), keyed by its component name; null when React Native is unavailable.
-   */
-  fun acquireRoot(component: String, props: Bundle = Bundle()): View? = acquire(component, component, props)
-
-  /** Detaches a Home-owned root; [stop] also ends its surface (the page left the pager window). */
-  fun releaseRoot(component: String, stop: Boolean) {
-    release(component)
-    if (stop) drop(component)
-  }
-
-  private fun acquire(key: String, component: String, props: Bundle): View? {
+  /** The root's surface view, detached from any previous parent; null when React Native is unavailable. */
+  fun acquireRoot(component: String, props: Bundle = Bundle()): View? {
     val reactHost = host ?: return null
     return try {
-      val surface = surfaces.getOrPut(key) { reactHost.createSurface(activity, component, props).also { it.start() } }
-      attached[key] = (attached[key] ?: 0) + 1
+      val surface = surfaces.getOrPut(component) { reactHost.createSurface(activity, component, props).also { it.start() } }
+      attached[component] = (attached[component] ?: 0) + 1
       surface.view?.also { (it.parent as? ViewGroup)?.removeView(it) }
     } catch (e: RuntimeException) {
-      Log.e(TAG, "cannot start surface $key", e)
+      Log.e(TAG, "cannot start surface $component", e)
       null
     }
   }
 
-  fun release(cardId: String) {
-    val count = (attached[cardId] ?: 0) - 1
-    if (count <= 0) attached.remove(cardId) else attached[cardId] = count
-    trim()
-  }
-
-  /** Stops a surface immediately (card removed or retracted). */
-  fun drop(cardId: String) {
-    if (cardId in attached) return
-    surfaces.remove(cardId)?.stop()
-  }
-
-  private fun trim() {
-    while (surfaces.size > limit) {
-      val victim = surfaces.keys.firstOrNull { it !in attached } ?: return
-      surfaces.remove(victim)?.stop()
+  /** Detaches a root; [stop] also ends its surface (the page left the pager window). */
+  fun releaseRoot(component: String, stop: Boolean) {
+    val count = (attached[component] ?: 0) - 1
+    if (count > 0) {
+      attached[component] = count
+      return
     }
+    attached.remove(component)
+    if (stop) surfaces.remove(component)?.stop()
   }
 
   fun destroy() {
@@ -107,8 +49,6 @@ class ReactCardPool(private val activity: Activity, private val limit: Int = 14)
   }
 
   private companion object {
-    const val COMPONENT = "TakuFeedCard"
-    const val PANEL_COMPONENT = "TakuPanel"
     const val TAG = "TakuHomeCards"
   }
 }

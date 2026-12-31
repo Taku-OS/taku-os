@@ -6,6 +6,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Callable;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import org.json.JSONObject;
@@ -17,7 +18,7 @@ public final class NativeProviderJobs {
     private static final int RETAIN_COUNT = 16;
     private static final ThreadLocal<Job> CURRENT = new ThreadLocal<>();
     private final Map<String, Job> jobs = new LinkedHashMap<>();
-    private final ThreadPoolExecutor workers;
+    private final Executor workers;
     private final int capacity, perCaller;
 
     private static final class Job {
@@ -36,15 +37,25 @@ public final class NativeProviderJobs {
     }
 
     public NativeProviderJobs(String name, int capacity, int perCaller) {
+        this(pool(name, capacity), capacity, perCaller);
+    }
+
+    /** Runs its work on {@code workers}, which must not run it on the thread that hands it over. */
+    public NativeProviderJobs(Executor workers, int capacity, int perCaller) {
+        this.workers = workers;
         this.capacity = capacity;
         this.perCaller = perCaller;
-        workers = new ThreadPoolExecutor(capacity, capacity, 30, TimeUnit.SECONDS,
+    }
+
+    private static Executor pool(String name, int capacity) {
+        ThreadPoolExecutor workers = new ThreadPoolExecutor(capacity, capacity, 30, TimeUnit.SECONDS,
                 new ArrayBlockingQueue<>(capacity), work -> {
                     Thread thread = new Thread(work, name);
                     thread.setDaemon(true);
                     return thread;
                 });
         workers.allowCoreThreadTimeOut(true);
+        return workers;
     }
 
     /** Link a broker callback to its submitting worker without exposing results across UIDs. */

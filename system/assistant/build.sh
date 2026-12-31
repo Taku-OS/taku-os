@@ -14,7 +14,6 @@ else
   [ -f ../audio-engine/out/audio-client.jar ] || bash ../audio-engine/build.sh
 fi
 AUDIO_CP=../audio-engine/out/audio-client.jar
-node ../agent-app/scripts/export-reply-contract.ts
 build_dirs=(out/classes out/dex out/generated)
 if [ "${1:-}" != "--apk-only" ]; then
   build_dirs+=(out/broker-classes out/broker-dex)
@@ -39,7 +38,7 @@ python3 ../../scripts/aosp-test-keys.py "$SIGNING"
 # appearances and icons. Overlays, so its fonts may repeat the identical copies in res/font.
 "$TOOLS/aapt2" compile --dir ../design-system/res -o out/design-system-res.zip
 "$TOOLS/aapt2" compile --dir ../design-system/generated/android/res -o out/design-system-generated.zip
-"$TOOLS/aapt2" link -o out/resources.apk -I "$ANDROID_JAR" --manifest AndroidManifest.xml --java out/generated -A assets -A out/reply-assets out/resources.zip \
+"$TOOLS/aapt2" link -o out/resources.apk -I "$ANDROID_JAR" --manifest AndroidManifest.xml --java out/generated -A assets out/resources.zip \
  --auto-add-overlay -R out/design-system-res.zip -R out/design-system-generated.zip
 compile_jvm out/classes "$ANDROID_JAR:$AUDIO_CP" out/generated/org/agentos/assistant/R.java \
  src/org/agentos/assistant/*.java src/org/agentos/assistant/*.kt broker/org/agentos/lab/UiCardRequest.kt \
@@ -47,8 +46,8 @@ compile_jvm out/classes "$ANDROID_JAR:$AUDIO_CP" out/generated/org/agentos/assis
  ../design-system/generated/android/src/org/agentos/design/*.kt \
  broker/org/agentos/lab/PhoneLocationProbe.java broker/org/agentos/lab/ComposerInput.java broker/org/agentos/lab/MailArgumentPrivacy.java broker/org/agentos/lab/SensitiveAppPolicy.java broker/org/agentos/lab/OneTimeCodeFilter.java broker/org/agentos/lab/SmsConfirmation.java broker/org/agentos/lab/SensitiveActionConfirmation.java \
  broker/org/agentos/lab/{WorkspaceAccess,AppBudgetStore,ContentWellbeingPolicy,ContentSignals,AppUsageWindow,AppUsageProbe}.java \
- broker/org/agentos/lab/LiveTaskProgress.java broker/org/agentos/lab/LocalAppUpload.java \
- ../../tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java \
+ broker/org/agentos/lab/LiveTaskProgress.java broker/org/agentos/lab/LocalAppUpload.java broker/org/agentos/lab/PhoneNetwork.java \
+ ../../tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java ../agent-app/contract/genui/org/agentos/genui/*.kt \
  ../surfaces/contract/org/agentos/surfaces/*.java ../surfaces/wire/org/agentos/surfaces/*.java ../surfaces/client/org/agentos/surfaces/client/*.java
 "$JDK/bin/jar" --create --file out/classes.jar -C out/classes .
 # audio-client.jar is built with -include-runtime (same kotlinc), so it already carries the
@@ -66,6 +65,6 @@ python3 scripts/check-android-api.py "$ANDROID_JAR" out/broker-classes.jar
 JAVA_HOME="$JDK" "$TOOLS/d8" --min-api 36 --lib "$ANDROID_JAR" --output out/broker-dex out/broker-classes.jar "$KOTLIN_LIB/kotlin-stdlib.jar" \
  "${TASK_BROKER_LIBRARY_JARS[@]}"
 "$JDK/bin/jar" --create --file out/task-broker.jar -C out/broker-dex classes.dex \
- -C assets licenses/Kotlin-LICENSE.txt -C assets licenses/Kotlin-NOTICE.txt -C assets licenses/commonmark.txt
+ -C assets licenses/Kotlin-LICENSE.txt -C assets licenses/Kotlin-NOTICE.txt -C assets licenses/commonmark.txt -C assets shortcuts/templates/moon-reader-sidekick.json -C assets shortcuts/templates/taku-surf-sidekick.json
 # The parser reads its HTML entity table as a classpath resource; the dex step drops it.
 python3 ../../scripts/package-markdown-resources.py out/task-broker.jar

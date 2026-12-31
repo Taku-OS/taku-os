@@ -5,7 +5,7 @@
  */
 import {useEffect, useReducer, useState} from 'react';
 import {Animated} from 'react-native';
-import {useReducedMotion} from '../steward/Motion';
+import {useReducedMotion} from '../hooks/useReducedMotion';
 import {detailsFade, FOLDED, reduceDetailsFold} from './detailsFold';
 
 export function useDetailsFold() {

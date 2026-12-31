@@ -360,13 +360,29 @@ class ProductBranding(unittest.TestCase):
                 self.assertEqual(before, self.snapshot_tree(root))
 
     def test_legacy_predecessor_contracts_remain_pinned_and_old_head_is_refused(self):
-        for _, fn in self.PREDECESSORS:
+        for _, fn in (*self.PREDECESSORS, ("v12", PATCH.previous_v12_contract)):
             manifest, updater, patch_path = fn()
             self.assertEqual(PATCH.digest(patch_path), updater["patchSha256"])
             self.assertEqual(updater["upstreamCommit"], manifest["repositories"][0]["upstreamCommit"])
         with mock.patch.object(PATCH.subprocess, "check_output", return_value="6d50e0bf1b16fe7bca818375a3e734f4959e2e57\n"):
             with self.assertRaisesRegex(ValueError, "HEAD"):
                 PATCH.apply(self.root, self.root / "stale-head-results")
+
+    def test_cached_v12_migrates_to_current_branding(self):
+        PATCH.BASE["apply"](self.root, self.root / "download")
+        previous, _, _ = PATCH.previous_v12_contract()
+        for record in previous["repositories"]:
+            subprocess.run(
+                ["git", "-C", str(self.root / record["repository"]), "apply", "--no-index", "--whitespace=error",
+                 str(ROOT / "image/branding" / record["patch"])],
+                check=True,
+            )
+        results = self.root / "from-v12"
+        proof = PATCH.apply(self.root, results)
+        self.assertEqual(proof["productBranding"], CURRENT)
+        migration = json.loads((results / "product-branding-migration.json").read_text())
+        self.assertEqual(migration["previousManifestSha256"], PATCH.PREVIOUS_V12_MANIFEST_SHA256)
+        self.assertEqual(PATCH.apply(self.root, results), proof)
 
     def test_pinned_heads_and_download_integrity_cannot_drift(self):
         PATCH.apply(self.root, self.root / "results")

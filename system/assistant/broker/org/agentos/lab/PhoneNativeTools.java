@@ -33,6 +33,7 @@ final class PhoneNativeTools {
   understandVideo.getJSONObject("inputSchema").put("required",new JSONArray().put("url").put("question"));
   tools.put(understandVideo);
   tools.put(PhoneSlack.definition());
+  tools.put(PhoneGenUi.definition());
   tools.put(tool("device_info","Read actual Android version, model and independent display id.",new JSONObject()));
   tools.put(AppsBridge.definition());
   JSONObject packages = new JSONObject().put("type", "array").put("minItems", 1)
@@ -144,19 +145,16 @@ final class PhoneNativeTools {
   tools.put(tool("crop_card_image",
     "Cut a picture shown whole on your background screen (a product, hotel, dish or place photo, or a brand logo) for a card's image field."
       + " observe_background first; box is [x, y, width, height] in the same 720x1280 coordinates as tap, tight around the picture only."
-      + " Returns {image:'taku-media://crop/<hash>'} to put in a preset's image field. Never crop text, messages, codes, account or payment details.",
+      + " Returns {image:'taku-media://crop/<hash>'} for the image field of a data record. Never crop text, messages, codes, account or payment details.",
     new JSONObject().put("box",new JSONObject().put("type","array").put("minItems",4).put("maxItems",4).put("items",new JSONObject().put("type","number").put("minimum",0).put("maximum",1280)))
       .put("packageName",string(256)),"box"));
   tools.put(tool("fetch_card_image",
-    "Get a photo for a public entity in a card (a hotel, landmark, restaurant or product) from that entity's own public page:"
-      + " pageUrl is the https page your facts came from; imageUrl is optional and used only when that page shows it, otherwise the page's cover image is taken."
-      + " Returns {image:'taku-media://cache/<hash>',source} for a preset's image field. Never use it for private content, people or search-result pages."
+    "Get a picture for a card from a public https address: with pageUrl, the page your facts came from, the photo of an entity on it (a hotel, landmark, restaurant or product):"
+      + " imageUrl when that page shows it, otherwise the page's cover image. With imageUrl alone, that still PNG, JPEG or WebP file itself, such as a brand's logo; at most 2 MiB."
+      + " Returns {image:'taku-media://cache/<id>',format:'jpg'|'png',width,height,source}. In a genui project, image is the imageRef of an asset whose path ends in that format;"
+      + " in a data record, it goes in the image field. Never use it for private content, people or search-result pages."
       + " The address leaves the device, so read-only conversations cannot fetch and ask conversations show it to the user first.",
-    new JSONObject().put("pageUrl",string(2048)).put("imageUrl",string(2048)).put("entity",string(120)),"pageUrl","entity"));
-  tools.put(tool("card_layout_guide",
-    "Read-only. The rules for laying out a composed reply card yourself with element records: bindings, buttons, editable controls and every component's props."
-      + " Taku lays a composed card out automatically from its blocks; call this only when that layout cannot show the answer (a chart, pictures side by side, a custom arrangement) and before writing any element record.",
-    new JSONObject()));
+    new JSONObject().put("pageUrl",string(2048)).put("imageUrl",string(2048)).put("entity",string(120)),"entity"));
   tools.put(tool("notebook_recall",
     "Read-only lookup of screenshots the user explicitly saved in Taku Notebook. Use this for a saved item such as a restaurant or a motion reference."
     + " For the latest saved restaurant, use category Restaurants and omit query. Category must match the full label."
@@ -252,6 +250,7 @@ final class PhoneNativeTools {
     .put("expectedRevision",string(36)),"action","packageName"));
   tools.put(ActivityHistoryBridge.usageDefinition());
   tools.put(ActivityHistoryBridge.definition());
+  tools.put(ActivityHistoryBridge.visitDefinition());
   tools.put(tool("content_assess","Check quoted Instagram post labels for proposed product, place, restaurant, music and knowledge routes. Caller supplies types and evidence. No actions taken. See taku-instagram.",
     new JSONObject().put("action",new JSONObject().put("type","string").put("enum",new JSONArray().put("entities"))).put("input",new JSONObject().put("type","object")),"action","input"));
   tools.put(AudioBridge.definition());
@@ -662,6 +661,7 @@ final class PhoneNativeTools {
    catch(InterruptedException stopped){throw stopped;}
    catch(Exception invalid){return PhoneSurf.failure(invalid);}
   }
+  if(name.equals("genui"))return PhoneGenUi.execute(p);
   if(name.equals("shopping_compare"))return lookupResult(new ShoppingCompareProxy().compare(args));
   if(name.equals("dining_place"))return text(new RestaurantMetadataResolver().resolve(args,diningTurnCalls(p)).toString());
   if(name.equals("dining_nearby"))return text(new YelpNearbyLookup().search(args,diningTurnCalls(p)).toString());
@@ -760,6 +760,7 @@ final class PhoneNativeTools {
   }
   if(name.equals("content_wellbeing"))return text(PhoneContentWellbeing.execute(p,approved).toString());
   if(name.equals("app_usage"))return text(ActivityHistoryBridge.usage(args).toString());
+  if(name.equals("location_history"))return text(ActivityHistoryBridge.visits(args,approved).toString());
   if(name.equals("activity_history"))return text(ActivityHistoryBridge.history(args).toString());
   if(name.equals("content_assess")){
    JSONObject input=args.getJSONObject("input");long now=System.currentTimeMillis();
@@ -769,13 +770,11 @@ final class PhoneNativeTools {
    };return text(result.toString());
   }
   if(name.equals("media_playback"))return SpotifyApproval.toolReply(MediaPlayback.read(args),null);
-  if(name.equals("card_layout_guide")){
-   try{return text(HarnessCatalog.replyContract().getString("layoutGuide"));}
-   catch(Exception unavailable){return failure("REPLY_CONTRACT_UNAVAILABLE");}
-  }
   if(name.equals("fetch_card_image")){
    String setting=TaskBroker.command("/system/bin/settings","get","secure",CardMedia.FETCH_SETTING).trim();
-   try{return text(CardMedia.fetch(args,!"0".equals(setting)).toString());}
+   java.util.function.BooleanSupplier cancelled=()->!NativeBridge.phoneTurnActive(p);
+   TakuServices services=TakuServices.shared();
+   try{return text(CardMedia.fetch(args,!"0".equals(setting),services.cardImageOwner(),services::downloadPublic,cancelled).toString());}
    catch(IOException refused){return failure(refused.getMessage()==null?"IMAGE_FETCH_FAILED":refused.getMessage());}
   }
   if(name.equals("notebook_recall")){

@@ -42,25 +42,18 @@ Provider 的公开声明与调用时授权共同生效。完整策略见[权限�
   "summary": "Example reminder: review your travel checklist before leaving.",
   "pin": {"label": "Travel checklist", "icon": {"kind": "pixel", "glyph": "list"}},
   "ui": {
-    "catalog": "taku-feed-1",
-    "state": {},
-    "spec": {
-      "root": "card",
-      "elements": {
-        "card": {"type": "Column", "props": {"gap": 12}, "children": ["header", "title", "detail", "dismiss"]},
-        "header": {"type": "AppHeader", "props": {"title": "Feed example"}, "children": []},
-        "title": {"type": "Text", "props": {"text": "Ready for your trip?", "variant": "body-xl-medium"}, "children": []},
-        "detail": {"type": "Text", "props": {"text": "Example reminder: review your travel checklist before leaving.", "tone": "tertiary"}, "children": []},
-        "dismiss": {
-          "type": "Button", "props": {"label": "Dismiss example", "variant": "secondary"}, "children": [],
-          "on": {"press": {"action": "dispatch", "params": {"actionId": "dismiss"}}}
-        }
-      }
+    "catalog": "taku-nsh-1",
+    "project": {
+      "presentationRef": "feed:rec.docs.feed-example",
+      "projectId": "PROJECT_ID", "projectRevision": 1, "artifactKey": "ARTIFACT_KEY", "buildId": "BUILD_ID",
+      "params": {"title": "Ready for your trip?", "detail": "Example reminder: review your travel checklist before leaving."}
     }
   },
   "actions": {"dismiss": {"label": "Dismiss example", "intent": {"type": "dismiss"}}}
 }
 ```
+
+`PROJECT_ID`、`projectRevision`、`ARTIFACT_KEY` 和 `BUILD_ID` 取自编译结果：先用 `genui/builds/submit` 提交 NSH TSX 工程，`presentationRef` 填 `feed:<卡片 ID>`，带 `skipAutoPublish:true`，状态为 `compiled` 后再发布卡片。不想自己写正文时，用 `"brief"`（正文要画什么）和 `"params"`（正文的数据）代替 `"project"`：卡片先带摘要和按钮上屏，正文随后在手机上设计好再补上。只要摘要和按钮时，用 `"body":"summary"`，不调用模型。这两种卡的按钮由首页画在正文下方，带 `actions` 时 `layout` 必须是 `full` + `card`。命令、编写规则和权限见 [genui.md](../system/assistant/assets/skills/taku-open-access/references/genui.md)。
 
 | 空 Feed | 发布示例后 |
 | --- | --- |
@@ -129,26 +122,14 @@ feed feed/retract '{"id":"rec.docs.feed-example"}'
 | `rank`、`createdAt` | 按 `rank` 降序排列，同分保持来源顺序；`createdAt` 不参与排序 |
 | `expiresAt` | epoch 毫秒或 `null`，到期后从可见 Feed 中过滤 |
 | `pinned`、`pin` | 建议 `pinned:false`；`pin` 必填，需图标和 `label`（最多 24 字符）或 `value`（最多 12 字符），`detail` 最多 32 字符 |
-| `ui` | `catalog:"taku-feed-1"`，`spec.root` 指向 `spec.elements` 中的节点；`state` 保存初始交互状态 |
-| `actions` | 动作 ID 对应 `label` 和 `intent`；交互通过 `dispatch` 引用已声明 ID |
+| `ui` | `catalog:"taku-nsh-1"`，加 `brief`、`project` 或 `body:"summary"`（只要摘要和按钮），三选一。`brief`（1–1000 字符）说明正文要画什么，不要写入卡片内容，它会发给模型；`project` 引用已编译的 NSH 工程（`projectId`、`projectRevision`、`artifactKey`、`buildId`）。`params`（用 `brief` 时在 `ui` 下，否则在 `project` 下）是正文显示的数据，`params.state` 可放发布方自己的数据 |
+| `actions` | 动作 ID 对应 `label` 和 `intent`；`project` 正文里的按钮用 `host.call("taku.action", {actionId, values?})` 执行已声明 ID；`brief` 和 `body` 卡的按钮由首页绘制 |
 
-正文可用组件及属性以 [feedCatalog.ts](../system/agent-app/src/feed/feedCatalog.ts) 为准。使用目录内的布局、文字、图片和交互组件及颜色/字号令牌，宽度适配宿主，半宽卡片主体为正方形。图片引用支持 `https://` 或 APK 中实际存在的 `asset:feed/…`，远程 SVG 受静态子集约束。原生 Pin 对远程图片的显示能力有独立限制。
+正文由手机上的 NSH 渲染宿主绘制，宽度适配宿主，半宽卡片主体为正方形。`source.icon` 和 `pin.icon.src` 支持 `https://` 或 APK 中实际存在的 `asset:feed/…`，原生 Pin 对远程图片的显示能力有独立限制。
 
-`feed/publish` 校验外层和根节点，完整主体校验在渲染端进行，失败时显示 `summary`。发布前可使用同一个校验器，先在 `system/agent-app` 安装项目依赖，使用 Node 22.18+ 或 24。
+`feed/publish` 校验外层和工程引用，旧格式 `taku-feed-1` 一律返回 `LEGACY_FORMAT_RETIRED`。已存的旧卡片到期前只显示 `summary`。ID 以 `rec.connector.` 开头的卡片由系统的自动提醒发布，请勿使用这个前缀。
 
-```sh
-cd system/agent-app
-node --input-type=module -e '
-import {readFileSync} from "node:fs";
-import {validateFeedSpec} from "./src/feed/feedCatalog.ts";
-const card = JSON.parse(readFileSync(process.argv[1], "utf8"));
-const issues = validateFeedSpec(card.ui.spec, card.ui.state ?? {}, new Set(Object.keys(card.actions ?? {})));
-console.log(issues.length ? JSON.stringify(issues, null, 2) : "ok");
-process.exit(issues.length ? 1 : 0);
-' /absolute/path/rec-card.json
-```
-
-`publish` 当前按序列化字符串的 UTF-16 长度检查大小，上限 262,144；`generate` 请求上限为 96,000 UTF-8 字节，prompt 上限 16,000 UTF-16 单元，主体最多 96 个元素。同时只运行一个生成请求，并发返回 `BUSY`。连接中断导致结果未知时，先查询 Feed 再决定是否重试。
+`publish` 当前按序列化字符串的 UTF-16 长度检查大小，上限 262,144；`generate` 请求上限为 96,000 UTF-8 字节，prompt 上限 16,000 UTF-16 单元。同时只运行一个生成请求，并发返回 `BUSY`。连接中断导致结果未知时，先查询 Feed 再决定是否重试。
 
 | `intent.type` | 参数和行为 |
 | --- | --- |
@@ -159,7 +140,7 @@ process.exit(issues.length ? 1 : 0);
 | `dismiss` | 隐藏卡片，与用户删除相同 |
 | `none` | 记录操作，返回 `effect:"none"` |
 
-动作在用户点击或调用 `feed/action` 时执行。`select` 可把指定状态路径的值随动作传出。OpenTable 订位卡片由 Home 增加 `confirm-dining-share` 动作，用户发回原 WhatsApp 群后可从卡片确认。Agent 也可以不带 `values` 调用该动作，打开供用户确认的弹窗。使用返回的 `eventCursor` 匹配用户决定事件的 `requestedCursor`。
+动作在用户点击或调用 `feed/action` 时执行。`values` 可随动作传出正文中的选择。OpenTable 订位卡片由 Home 增加 `confirm-dining-share` 动作，用户发回原 WhatsApp 群后，点卡片按钮会打开 Home 的确认弹窗。Agent 也可以不带 `values` 调用该动作，打开同一个弹窗。使用返回的 `eventCursor` 匹配用户决定事件的 `requestedCursor`。
 
 ## 更新、撤回和反馈
 
