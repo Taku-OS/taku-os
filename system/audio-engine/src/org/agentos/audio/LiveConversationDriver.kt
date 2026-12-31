@@ -135,6 +135,8 @@ internal abstract class LiveConversationDriver(
     protected open fun introduce() {}
     /** The words after "Hey Taku" follow as the first audio. */
     protected open fun openingWords() {}
+    /** Sends what [takeNotes] returns, for a model that would not get it otherwise. As with everything the phone has to say, nobody asked for it. */
+    protected open fun sendNotes() {}
     /** Sends [text]; the model answers it. [from] is null for what the phone itself has to say: that answer acts for nobody. */
     protected abstract fun sendText(text: String, from: Turn?)
     /** The result of a call the model made. */
@@ -318,7 +320,7 @@ internal abstract class LiveConversationDriver(
         }
         playSpeech()
         if(connected) io.play()
-        if(link is LiveLink.State.Rotating || link is LiveLink.State.Retrying || link is LiveLink.State.Unsettled) advance(LiveLink.Input.Tick(now, quiet(), unheard = awaitsAnswer, coming = answering))
+        if(link is LiveLink.State.Rotating || link is LiveLink.State.Retrying || link is LiveLink.State.Unsettled) advance(LiveLink.Input.Tick(now, quiet(), unheard = awaitsAnswer))
     }
 
     /** Nobody is talking and nothing is on its way. */
@@ -443,15 +445,19 @@ internal abstract class LiveConversationDriver(
         when(command) {
             is LiveAudioCommand.Text -> {
                 interrupt()
+                // Notes go first and by themselves: in one message with the user's words they would pass for them.
+                releaseInput()
+                sendNotes()
                 val turn = newInput()
                 heard(turn, command.text)
-                sendText(withNotes(command.text), turn)
+                sendText(command.text, turn)
             }
             is LiveAudioCommand.Result -> {
                 val sent = quiet() && command.afterInput == lastConfirmedInput
                 if(sent) {
-                    sendText(withNotes("Taku Agent task update. Tell the user briefly, without starting another task:\n" +
-                        MossWireProtocol.untrusted("task_result", command.text)), from = null)
+                    sendNotes()
+                    sendText("Taku Agent task update. Tell the user briefly, without starting another task:\n" +
+                        MossWireProtocol.untrusted("task_result", command.text), from = null)
                 }
                 emit(LiveAudioEvent.TaskResult(command.offerId, sent))
             }
@@ -466,10 +472,13 @@ internal abstract class LiveConversationDriver(
         while(notes.size > MAX_NOTES) notes.removeFirst()
     }
 
-    /** [text] after what happened since the last message. A note alone is never sent: it would prompt an answer. */
-    protected fun withNotes(text: String): String {
-        if(notes.isEmpty() || privacy.privateReadsBlocked()) return text
-        return notes.joinToString("\n", postfix = "\n") { MossWireProtocol.untrusted("task_progress", it) }.also { notes.clear() } + text
+    /**
+     * What happened since the last message, or null when that is nothing or may not be told now. It is due just before
+     * something else is sent, as it would prompt an answer alone, and always in a message of its own.
+     */
+    protected fun takeNotes(): String? {
+        if(notes.isEmpty() || privacy.privateReadsBlocked()) return null
+        return notes.joinToString("\n") { MossWireProtocol.untrusted("task_progress", it) }.also { notes.clear() }
     }
 
     /** The conversation so far for a model that does not know it, or null when there is none or it may not be told now. */
@@ -522,14 +531,17 @@ internal abstract class LiveConversationDriver(
         if(!acceptCall(id)) return
         val refusal = when {
             !request.screenActions -> "This phone cannot be operated or drawn on in this call."
-            !screen.visible() -> "The screen is not shared right now."
+            !screen.visible() -> NOT_SHARED
             screen.grant != seen -> "The screen was not in view all the time since the last picture."
             else -> null
         }
         if(refusal != null) return sendResult(id, step.action, MossWireProtocol.toolError(refusal))
         val event = LiveAudioEvent.ScreenAction(id, step.action, step.args.toString(), from?.id.orEmpty())
         calls[id] = Call(from, step.action, event, SystemClock.elapsedRealtime() + SCREEN_ACTION_MS).also { it.delivered = true }
-        emit(event)
+        // The user can withdraw the screen from another thread since the questions above.
+        if(stopped.get() || sink.liveIf(event) { screen.holds(seen) }) return
+        calls.remove(id)
+        sendResult(id, step.action, MossWireProtocol.toolError(NOT_SHARED))
     }
 
     private fun acceptCall(id: String): Boolean {
@@ -574,6 +586,7 @@ internal abstract class LiveConversationDriver(
         private const val SPEECH_AHEAD_BYTES = 48_000
         private const val SCREEN_ACTION_MS = 20_000L
         private const val CONTEXT_ROLE = "context"
+        private const val NOT_SHARED = "The screen is not shared right now."
         private val TIMED_OUT = MossWireProtocol.toolError("The phone did not answer in time.")
     }
 }

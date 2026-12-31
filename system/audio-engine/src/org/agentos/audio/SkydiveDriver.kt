@@ -144,7 +144,11 @@ internal class SkydiveDriver(
     private inner class Events(private val owner: Long, private val from: WebRtcPeerTransport) : PeerEvents {
         private fun on(bytes: Int = 0, action: () -> Unit) = post(owner, bytes) { if(transport === from) action() }
         override fun onLocalOffer(sdp: String) = on { offer(owner, from, sdp) }
-        override fun onIceState(state: IceState) = on { if(state == IceState.CONNECTED) { iceConnected = true; readyWhenComplete() } }
+        override fun onIceState(state: IceState) {
+            // At once, for a picture that is being prepared meanwhile.
+            if(state != IceState.CONNECTED) from.video.revoke(epoch)
+            on { mediaFlows(state == IceState.CONNECTED) }
+        }
         override fun onChannelOpen() = on { channelOpen = true; readyWhenComplete() }
         override fun onData(message: DataFrame) = on(message.bytes.size) { if(!message.binary) receive(message.text) }
         override fun onStats(stats: PeerStats) = Unit
@@ -192,6 +196,18 @@ internal class SkydiveDriver(
         transport.also { transport = null }?.close(CloseReason.REQUESTED)
     }
 
+    /**
+     * The connection can falter and recover by itself. Until it has, nobody sees the screen: the capture ends, and the
+     * model is to be sent a picture under a new permission before it may act again.
+     */
+    private fun mediaFlows(flows: Boolean) {
+        if(flows == iceConnected) return
+        iceConnected = flows
+        if(!connected) return readyWhenComplete()
+        screen.connected(flows)
+        if(!flows) transport?.video?.let(::withdraw)
+    }
+
     /** Media can flow, and the service has said that the session exists. Either alone loses the first words. */
     private fun readyWhenComplete() {
         if(connected || !iceConnected || !channelOpen || !created) return
@@ -201,6 +217,8 @@ internal class SkydiveDriver(
     override fun introduce() {
         earlier(MAX_EARLIER)?.let { sendText("Earlier in this conversation, for your information only. Do not answer this:\n" + MossWireProtocol.untrusted("context", it), from = null) }
     }
+
+    override fun sendNotes() { takeNotes()?.let { sendText("Task progress, for your information only. Do not answer this:\n$it", from = null) } }
 
     override fun listening(active: Boolean) { transport?.audio?.setActive(active) }
     override fun sendAudio(bytes: ByteArray, count: Int) = transport?.audio?.write(bytes, count) == true
@@ -238,11 +256,12 @@ internal class SkydiveDriver(
     /**
      * Sends what the phone has to say, once no answer to the user is on its way. From then on commands may answer
      * the phone, and the service would not say so: none of them counts as asked for by the user any more. This is
-     * the only way for the phone's own words to the model.
+     * the only way for the phone's own words to the model. While the connection falters they wait: nobody would
+     * accept them in time.
      */
     private fun report(now: Long) {
         val size = lastPicture?.let { it.width to it.height }
-        if(reports.isEmpty() && size == toldSize || userWaits(now) || input != null && now - lastAnswerAt < ANSWER_PAUSE_MS) return
+        if(!iceConnected || reports.isEmpty() && size == toldSize || userWaits(now) || input != null && now - lastAnswerAt < ANSWER_PAUSE_MS) return
         releaseInput()
         if(size != toldSize) {
             toldSize = size

@@ -156,6 +156,13 @@ interface AudioDriver {
         fun directionalPlayback(direction: String,index: Long,state: String,frames: Long,rate: Int,nonSilent: Boolean){playback(index,state,frames,rate,nonSilent)}
         fun interrupted() {}
         fun live(event: LiveAudioEvent) {}
+        /**
+         * Hands [event] on only if [allowed] holds at that moment, and returns its answer. [AudioRuntime] asks it under
+         * the lock under which it passes commands to the driver: once the command that withdrew a permission has
+         * returned, nothing follows that needed it. Never call this while holding a lock that [allowed] or
+         * [AudioDriver.live] takes.
+         */
+        fun liveIf(event: LiveAudioEvent, allowed: () -> Boolean): Boolean = allowed().also { if(it) live(event) }
         fun completed()
         fun failed(code: String)
         fun released(restored: Boolean = true)

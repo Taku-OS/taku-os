@@ -200,7 +200,7 @@ internal class QwenOmniDriver(
             exchanges.last().recordDue = true
             message("$PHONE The conversation so far, for your information:\n" + MossWireProtocol.untrusted("context", record))
         }
-        withNotes("").takeIf(String::isNotBlank)?.let { message("$PHONE $it") }
+        takeNotes()?.let { message("$PHONE $it") }
         if(!pictured && screen.visible()) {
             sound(SILENCE)
             attachPicture()
@@ -263,26 +263,32 @@ internal class QwenOmniDriver(
 
     private fun answered(response: JSONObject?) {
         val wanted = asked && !overtaken
+        val completed = response?.optString("status") == "completed"
+        // Still [asked] meanwhile, so nothing is sent in between.
+        if(wanted && completed) carryOut(answers, seen)
         asked = false; begun = false; overtaken = false
-        if(!wanted) return proceed()
-        if(response?.optString("status") != "completed") {
-            val message = response?.optJSONObject("status_details")?.optJSONObject("error")?.optString("message").orEmpty()
-            return retry(message)
-        }
+        if(!wanted || completed) return proceed()
+        retry(response?.optJSONObject("status_details")?.optJSONObject("error")?.optString("message").orEmpty())
+    }
+
+    /**
+     * Does everything one answer asks for, for whom it was given and by the picture it was given on. What comes of
+     * the calls goes back together after the last one: a new question would come with a new picture and another asker.
+     */
+    private fun carryOut(asker: Turn?, picture: Long) {
         failures = 0
-        if(words.isNotBlank()) say(words.trim(), answers)
-        for(call in calls.toList()) {
+        if(words.isNotBlank()) say(words.trim(), asker)
+        for(call in calls) {
             val args = runCatching { JSONObject(call.arguments.ifBlank { "{}" }) }.getOrNull()
             when {
                 args == null -> sendResult(call.id, "", MossWireProtocol.toolError("Invalid Live tool arguments."))
-                call.name == LiveTextModel.AGENT -> callAgent(call.id, args, answers)
-                call.name == LiveTextModel.SCREEN && offersScreen -> try { callScreen(call.id, LiveTextModel.step(args), answers, seen) }
+                call.name == LiveTextModel.AGENT -> callAgent(call.id, args, asker)
+                call.name == LiveTextModel.SCREEN && offersScreen -> try { callScreen(call.id, LiveTextModel.step(args), asker, picture) }
                     catch(error: IllegalArgumentException) { sendResult(call.id, "", MossWireProtocol.toolError(error.message ?: "Invalid step.")) }
                 else -> sendResult(call.id, "", MossWireProtocol.toolError("Unsupported Live tool."))
             }
         }
         calls.clear()
-        proceed()
     }
 
     private fun failed(event: JSONObject) {

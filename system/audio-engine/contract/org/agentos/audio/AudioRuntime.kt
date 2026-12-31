@@ -137,6 +137,7 @@ class AudioRuntime(private val clock: ()->Long = {System.nanoTime()/1_000_000},
                     if(entry.phase==AudioPhase.Running || event is LiveAudioEvent.Connection && entry.phase in listOf(AudioPhase.Preparing,AudioPhase.Ready))
                         publish(entry,AudioEvent(entry.id,++entry.sequence,entry.phase,"Live",live=event))
                 }
+                override fun liveIf(event: LiveAudioEvent, allowed: () -> Boolean) = synchronized(this@AudioRuntime) { super.liveIf(event, allowed) }
                 override fun interrupted() = synchronized(this@AudioRuntime) {
                     if(entry.request.interruptible && !entry.interrupted && entry.phase in listOf(AudioPhase.Running,AudioPhase.Draining)) {
                         entry.interrupted=true;entry.finishRequested=true

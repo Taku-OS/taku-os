@@ -95,7 +95,25 @@ private fun nothingIsCapturedWithoutAConnection() {
     check(share.mirrors.size == 1 && share.events.last().source == "none") { "the newest choice counts, not the first" }
 }
 
+private fun theEndLetsGoOfTheCaptureInAnyCase() {
+    val share = Share().sharing()
+    val told = share.events.size
+    // Hung up before anybody noticed that the user had turned the sharing off.
+    share.screen.choose(false); share.screen.stop()
+    check(share.mirrors.single().closed && share.screen.grant == 0L && share.events.size == told) { "let go, though there is no sharing to end: ${share.events}" }
+    share.screen.stop(); check(!share.screen.visible() && share.mirrors.size == 1 && share.events.last() == LiveAudioEvent.Video("none", false)) { "the user's choice is still told, once" }
+}
+
+private fun aPermissionHoldsUntilAnythingChanges() {
+    val share = Share().sharing(); val grant = share.screen.grant
+    check(share.screen.holds(grant) && !share.screen.holds(grant + 1) && !share.screen.holds(0))
+    share.screen.choose(false); check(!share.screen.holds(grant)) { "before the worker looks again" }
+    share.screen.choose(true); check(!share.screen.holds(grant)) { "sharing again is another permission" }
+    share.screen.visible(); check(share.screen.holds(grant + 1) && !share.screen.holds(grant))
+    share.blocked = "DEVICE_LOCKED"; share.screen.visible(); check(!share.screen.holds(grant + 1) && !share.screen.holds(0))
+}
+
 fun main() {
-    runTests(::theChoiceHoldsAtOnce, ::nothingIsCapturedWithoutAConnection, ::nothingFromBeforeALockIsLeft, ::aLockDuringTheCaptureCounts, ::protectedWindowsAreFoundInThePicture, ::aSourceThatFailsEndsOnlyTheSharing)
-    println("PASS LiveScreenShareTest: one permission per capture, nothing kept across a lock, checked before and after capture and before sending, the user's choice at once, nothing without a connection")
+    runTests(::theEndLetsGoOfTheCaptureInAnyCase, ::aPermissionHoldsUntilAnythingChanges, ::theChoiceHoldsAtOnce, ::nothingIsCapturedWithoutAConnection, ::nothingFromBeforeALockIsLeft, ::aLockDuringTheCaptureCounts, ::protectedWindowsAreFoundInThePicture, ::aSourceThatFailsEndsOnlyTheSharing)
+    println("PASS LiveScreenShareTest: one permission per capture, nothing kept across a lock, checked before and after capture and before sending, the user's choice at once, nothing without a connection, always let go at the end")
 }

@@ -127,15 +127,25 @@ internal class LiveScreenShare(
     /** Lets [deliver] send [picture] if it still may be, after the time it took to encode it. */
     fun send(picture: ScreenPicture, deliver: () -> Unit): Boolean {
         if(!visible() || offered !== picture) return false
-        return synchronized(sending) { (choice === served).also { if(it) deliver() } }
+        return synchronized(sending) { holds(grant).also { if(it) deliver() } }
     }
 
-    /** Ends the sharing for a [reason] other than the user's choice. */
+    /**
+     * Whether what was permitted as [seen] still is: the same [grant], and no newer choice of the user. The last
+     * question before anything leaves the phone or is done on it. It takes no lock, because it is asked under the
+     * one that keeps [choose] away meanwhile: [sending] for a picture, the runtime's own for a step.
+     */
+    fun holds(seen: Long) = grant != 0L && grant == seen && choice === served
+
+    /**
+     * Lets go of the capture, whatever the user has chosen, and ends the sharing for a [reason] other than that
+     * choice. If the user has ended it already, there is nothing more to tell than [visible] does.
+     */
     fun stop(reason: String = "") {
+        letGo()
         if(!shared) return
         choose(false)
         served = choice
-        letGo()
         report(LiveAudioEvent.Video("none", false, reason = reason))
     }
 

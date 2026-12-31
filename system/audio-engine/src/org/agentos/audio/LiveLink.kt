@@ -14,7 +14,8 @@ package org.agentos.audio
  *
  * Reaching the server again does not end an outage while the answer it interrupted is incomplete
  * ([State.Unsettled]): a server that accepts connections and fails every request, or breaks off every answer,
- * gets one budget, not many.
+ * gets one budget, not many. Nor does waiting end it: once the budget is used up with nothing left to wait for, the
+ * connection is kept ([State.Exhausted]), but the next loss is the last.
  */
 internal object LiveLink {
     sealed interface State {
@@ -29,6 +30,8 @@ internal object LiveLink {
         data class Reconnecting(val attempt: Int, val budgetEnd: Long) : State
         /** Connected again after [attempt] tries, but no answer was completed since. The next loss goes on with the same [budgetEnd]. */
         data class Unsettled(val attempt: Int, val budgetEnd: Long) : State
+        /** As [Unsettled], but its budget has run out. What is asked now has this one connection to be answered on. */
+        data object Exhausted : State
         data class Ended(val code: String) : State
     }
 
@@ -42,9 +45,9 @@ internal object LiveLink {
         data class Lost(val code: String, val now: Long) : Input
         /**
          * Worker heartbeat; [quiet] means nobody is speaking and nothing is pending. [unheard]: the user waits for
-         * an answer of which nothing was heard yet. [coming]: an answer is under way.
+         * an answer of which nothing was heard yet.
          */
-        data class Tick(val now: Long, val quiet: Boolean, val unheard: Boolean = false, val coming: Boolean = false) : Input
+        data class Tick(val now: Long, val quiet: Boolean, val unheard: Boolean = false) : Input
     }
 
     sealed interface Effect {
@@ -94,7 +97,7 @@ internal object LiveLink {
                     else (if(input.unanswered) State.Unsettled(state.attempt, state.budgetEnd) else State.Connected) to emptyList()
                 else -> same(state)
             }
-            is Input.Answered -> if(state is State.Unsettled) State.Connected to emptyList() else same(state)
+            is Input.Answered -> if(state is State.Unsettled || state is State.Exhausted) State.Connected to emptyList() else same(state)
             is Input.ProviderClosing -> when(state) {
                 is State.Connected -> if(input.reconnect) State.Rotating(input.deadline ?: (input.now + ROTATE_GRACE_MS)) to emptyList() else same(state)
                 else -> same(state)
@@ -106,10 +109,8 @@ internal object LiveLink {
                 is State.Unsettled -> when {
                     input.now < state.budgetEnd -> same(state)
                     input.unheard -> end(NETWORK_FAILED)
-                    // It is being spoken: not cut off, but it restores nothing before its end either.
-                    input.coming -> same(state)
-                    // The answer was broken off and is not asked for again: nothing is left to wait for.
-                    else -> State.Connected to emptyList()
+                    // It is being spoken and not cut off, or was broken off and is not asked for again.
+                    else -> State.Exhausted to emptyList()
                 }
                 else -> same(state)
             }
@@ -126,6 +127,7 @@ internal object LiveLink {
             is State.Rotating -> if(transient) rotate(input.now) else end(input.code)
             is State.Reconnecting -> if(transient) retry(state.attempt + 1, state.budgetEnd, input.now) else end(input.code)
             is State.Unsettled -> if(transient) retry(state.attempt + 1, state.budgetEnd, input.now) else end(input.code)
+            is State.Exhausted -> end(if(transient) NETWORK_FAILED else input.code)
             // Nothing is connected; a late report from a socket already dropped changes nothing.
             is State.Retrying, is State.Ended -> same(state)
         }
