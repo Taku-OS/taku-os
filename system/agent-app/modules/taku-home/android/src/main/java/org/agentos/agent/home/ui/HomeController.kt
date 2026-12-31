@@ -20,11 +20,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 import org.agentos.agent.home.R
 import org.agentos.agent.home.feed.FeedActions
+import org.agentos.agent.home.feed.FeedCard
 import org.agentos.agent.home.feed.FeedException
 import org.agentos.agent.home.feed.FeedOrigin
 import org.agentos.agent.home.feed.FeedRepository
@@ -76,7 +79,11 @@ class DustRun(val dissolve: DustDissolve) {
  */
 @Stable
 class HomeController(val context: Context, val repo: FeedRepository, val pool: ReactCardPool, private val scope: CoroutineScope) {
+  /** The menu the user has open. */
   var menu by mutableStateOf<MenuTarget?>(null)
+    private set
+  /** The menu there is something to see of: [menu], and one that has been closed until [menuGone]. */
+  var shownMenu by mutableStateOf<MenuTarget?>(null)
     private set
   var editingPins by mutableStateOf(false)
   var assistantExpanded: Boolean
@@ -394,13 +401,18 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
   private val animator: (String) -> Boolean = { id ->
     runCatching {
       org.agentos.agent.home.MainThread.call(ANIMATOR_TIMEOUT_MS, { java.util.concurrent.TimeoutException() }) {
-        feedOnScreen && layers.containsKey(id) && bounds[id]?.let { it.bottom > 0 && it.top < screenHeight } == true
+        feedOnScreen && layers.containsKey(id) && seenAt(id)?.let { it.bottom > 0 && it.top < screenHeight } == true
       }
     }.getOrDefault(false)
   }
 
   private val layers = HashMap<String, GraphicsLayer>()
   private val bounds = HashMap<String, Rect>()
+  private val pinBounds = HashMap<String, Rect>()
+  /** Where the menu draws the Feed's card it was opened from; null until it has. */
+  private var liftedBounds: Rect? = null
+  /** The pin that is open as a card: its pill has become the card and is not in the row meanwhile. */
+  var expandedPin by mutableStateOf<String?>(null)
   val dusts = mutableStateListOf<DustRun>()
 
   init {
@@ -439,17 +451,36 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
 
   fun register(cardId: String, layer: GraphicsLayer) { layers[cardId] = layer }
   fun unregister(cardId: String, layer: GraphicsLayer) { if (layers[cardId] === layer) { layers.remove(cardId); bounds.remove(cardId) } }
+  /** [rect] is all of the card, also what the edge of the screen cuts off. */
   fun place(cardId: String, rect: Rect) { bounds[cardId] = rect }
   fun layer(cardId: String): GraphicsLayer? = layers[cardId]
   fun bounds(cardId: String): Rect? = bounds[cardId]
+  /** [rect] is where the menu shows its card, which may be moved and smaller there. */
+  fun placeLifted(rect: Rect) { liftedBounds = rect }
+  /** Where the user sees the Feed's card [cardId]: above the page while a menu shows it there, else in the list. */
+  private fun seenAt(cardId: String): Rect? = liftedBounds?.takeIf { isLifted(cardId) } ?: bounds[cardId]
+  fun placePin(cardId: String, rect: Rect) { pinBounds[cardId] = rect }
+  /** Where the pill of a pinned card is on the screen. */
+  fun pinBounds(cardId: String): Rect? = pinBounds[cardId]
 
   fun openMenu(cardId: String, fromPin: Boolean = false) {
     editingPins = false
     assistantExpanded = false
     menu = MenuTarget(cardId, fromPin)
+    if (menu != shownMenu) liftedBounds = null
+    shownMenu = menu
   }
 
   fun closeMenu() { menu = null }
+
+  /** Nothing is left of a closed menu: neither its card and buttons, nor what blurs and darkens the page. */
+  fun menuGone() { if (menu == null) shownMenu = null }
+
+  /** Whether the Feed's card [cardId] is in the background of a menu: of another card's, or of a pin that has been opened. */
+  fun isBehindMenu(cardId: String) = shownMenu?.let { it.fromPin || it.cardId != cardId } ?: false
+
+  /** Whether the menu shows the Feed's card [cardId] above the page, which is then without it. */
+  fun isLifted(cardId: String) = shownMenu?.let { !it.fromPin && it.cardId == cardId } ?: false
 
   fun remove(cardId: String) {
     closeMenu()
@@ -471,8 +502,8 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
     scope.launch { guard { FeedActions.askAbout(context, cardId, FeedOrigin.GUI) } }
   }
 
-  fun pinAction(cardId: String, actionId: String) {
-    scope.launch { guard { FeedActions.dispatch(context, cardId, actionId, org.json.JSONObject(), FeedOrigin.GUI) } }
+  fun pinAction(card: FeedCard, actionId: String) {
+    scope.launch { guard { FeedActions.dispatch(context, card.id, actionId, org.json.JSONObject(), FeedOrigin.GUI, org.agentos.agent.home.feed.SeenCard(card.publication)) } }
   }
 
   // ---- AI entry ----------------------------------------------------------------------
@@ -616,17 +647,32 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
   /** The widget block on page 0 (root coordinates): its long-press is not the layout menu (issue #32 H4). */
 
 
+  /** The cards that leave next, and where each was seen last. */
+  private val leavingTogether = LinkedHashMap<String, Rect?>()
+
+  /** Cards that leave at once go one after the other, in the order they are read. */
   private fun dissolve(cardId: String) {
+    leavingTogether[cardId] = seenAt(cardId)
+    if (leavingTogether.size > 1) return
+    scope.launch {
+      yield()
+      val inOrder = leavingTogether.toList().sortedWith(compareBy({ (_, from) -> from?.top }, { (_, from) -> from?.left }))
+      leavingTogether.clear()
+      inOrder.forEachIndexed { turn, (id, from) -> dissolve(id, from, turn * DUST_STAGGER_MS) }
+    }
+  }
+
+  /** The list closes at once; the card's copy stays whole over it for [wait]. */
+  private fun dissolve(cardId: String, from: Rect?, wait: Long) {
     val layer = layers[cardId]
-    val rect = bounds[cardId]
-    if (layer == null || rect == null) { repo.commitLeave(cardId); return }
+    if (layer == null || from == null) { repo.commitLeave(cardId); return }
     scope.launch {
       try {
         val bitmap = layer.toImageBitmap().asAndroidBitmap()
-        val run = DustRun(DustDissolve(bitmap, rect, context.resources.displayMetrics.density))
+        val run = DustRun(DustDissolve(bitmap, from, context.resources.displayMetrics.density))
         dusts += run
         repo.commitLeave(cardId)
-        pool.drop(cardId)
+        delay(wait)
         run.progress.animateTo(1f, tween(DUST_MS, easing = LinearEasing))
         dusts -= run
       } catch (e: Exception) {
@@ -645,7 +691,8 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
     /** Main-thread wait for an Agent removal; on timeout the card is removed without dust. */
     const val ANIMATOR_TIMEOUT_MS = 500L
     const val TAG = "TakuHome"
-    const val DUST_MS = 1100
+    const val DUST_MS = 760
+    const val DUST_STAGGER_MS = 100L
     /** My projects (see steward/MyProjectsHome). */
     const val BUILTIN_PAGES = 1
   }

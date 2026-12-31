@@ -1,7 +1,10 @@
 package org.agentos.agent.bridge
 
 /** Immutable window backdrop parameters; compared by value so duplicate JS calls never churn WindowManager. */
-internal data class BackdropSpec(val sigmaDp: Double, val tint: Int, val fallback: Int)
+internal data class BackdropSpec(val sigmaDp: Double, val tint: Int, val fallback: Int) {
+  /** What the window is painted with: the tint over the system's blur, or the opaque color where it does not blur. */
+  fun windowColor(blurs: Boolean): Int = if (blurs) tint else fallback
+}
 
 /** The window attributes a backdrop changes: its blur and dim flags, the dim amount and the blur radius. */
 internal data class WindowBlur(val flags: Int, val dim: Float, val radius: Int)

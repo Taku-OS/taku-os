@@ -1245,15 +1245,6 @@ class RecordingOverlayService : Service() {
         }
     }
 
-    private fun markSystemOverlay(params: WindowManager.LayoutParams) {
-        try {
-            WindowManager.LayoutParams::class.java
-                .getMethod("setSystemApplicationOverlay", Boolean::class.javaPrimitiveType)
-                .invoke(params, true)
-        } catch (_: Throwable) {
-        }
-    }
-
     private fun darkSurface(radiusDp: Int, fill: Int, stroke: Int): GradientDrawable =
         GradientDrawable().apply {
             setColor(fill)

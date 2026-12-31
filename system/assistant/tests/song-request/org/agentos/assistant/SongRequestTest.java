@@ -143,6 +143,9 @@ public class SongRequestTest {
 
     private static void complete() throws Exception {
         SongRecognition job = start();
+        assert job.saveMatch == null;
+        var saved = new java.util.concurrent.atomic.AtomicInteger();
+        job.saveMatch = (context, result) -> saved.incrementAndGet() == 1;
         begin(job);
         joinWorker();
         assert SongMicCaptureService.captures == 1 && SongGateway.queries == 1;
@@ -156,6 +159,7 @@ public class SongRequestTest {
         read.await(2, SECONDS);
         JSONObject a = call(UID, "result", request), b = first.get(2, SECONDS);
         assert a.optBoolean("matched") ^ b.optBoolean("matched");
+        assert saved.get() == 1 && (a.optBoolean("savedToNotebook") ^ b.optBoolean("savedToNotebook"));
         error(a.has("matched") ? b : a, "SONG_REQUEST_NOT_FOUND");
         error(call(UID, "result", request), "SONG_REQUEST_NOT_FOUND");
         assert SongRecognition.attach(HOST, HOST.request, () -> {}, () -> {}) == null && Handler.pending == null;

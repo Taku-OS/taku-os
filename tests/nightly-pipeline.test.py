@@ -490,6 +490,8 @@ class NightlyPipelineTests(unittest.TestCase):
             manifest = json.loads((snap / "input-manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["digest"], new_digest)
             paths = {item["path"] for item in manifest["files"]}
+            self.assertEqual(paths - {"Android.bp"}, set(NP.tokay_extra_inputs(repo)))
+            self.assertEqual(new_digest, NP.seal_tokay_extra_inputs(repo, snap))
             self.assertIn("system/audio-engine/models/rom-files.mk", paths)
             self.assertIn("system/audio-engine/prebuilt/Android.bp", paths)
             self.assertIn("system/memory/downloads/onnxruntime-android-1.29.0.aar", paths)

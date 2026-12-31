@@ -39,6 +39,7 @@ public final class LiveTaskProgress {
         /** The tool call's {@code url} argument, or its raw argument text when that still needs parsing. */
         final String argumentUrl;
         final String rawArguments;
+        final String nativeAction;
 
         Step(JSONObject item, String type, String tool) {
             this.type = type;
@@ -50,6 +51,7 @@ public final class LiveTaskProgress {
             Object arguments = item.opt("arguments");
             argumentUrl = arguments instanceof JSONObject ? ((JSONObject) arguments).optString("url") : "";
             rawArguments = arguments instanceof String ? (String) arguments : "";
+            nativeAction = arguments instanceof JSONObject ? ((JSONObject) arguments).optString("action") : "";
         }
     }
 
@@ -306,8 +308,41 @@ public final class LiveTaskProgress {
             case "back":
             case "home":
                 return "Navigating on the phone";
-            case "apps":
-                return "Checking installed apps";
+            case "camera":
+            case "recorder":
+            case "calls":
+            case "sms": {
+                JSONObject args = step.nativeAction.isEmpty() ? parseArgs(step.rawArguments) : null;
+                String action = step.nativeAction.isEmpty() ? (args == null ? "" : args.optString("action")) : step.nativeAction;
+                if (step.tool.equals("camera")) return action.equals("record_video") ? "Recording a video" : action.equals("capture_photo") ? "Taking a photo" : "Checking camera";
+                if (step.tool.equals("calls")) return action.equals("place_call") ? "Placing a phone call" : "Checking calls";
+                if (step.tool.equals("sms")) return action.equals("send_mms") ? "Sending an MMS" : action.equals("send") ? "Sending an SMS" : "Checking messages";
+                return switch (action) {
+                    case "play" -> "Playing a voice memo";
+                    case "pause", "stop_playback" -> "Controlling voice memo playback";
+                    case "start" -> "Recording a voice memo";
+                    default -> "Checking voice memos";
+                };
+            }
+            case "apps": {
+                JSONObject args = parseArgs(step.rawArguments);
+                String action = args == null ? "" : args.optString("action");
+                return switch (action) {
+                    case "launch" -> "Opening an app";
+                    case "set_permission", "revoke_permission" -> "Changing app permissions";
+                    default -> "Checking installed apps";
+                };
+            }
+            case "calculator": return "Calculating";
+            case "updater": return "Checking system version";
+            case "backup": {
+                JSONObject args = parseArgs(step.rawArguments);
+                return args != null && args.optString("action").equals("trigger_backup") ? "Requesting a backup" : "Checking backup status";
+            }
+            case "device_settings": {
+                JSONObject args = parseArgs(step.rawArguments);
+                return args != null && args.optString("action").equals("set_ringer_mode") ? "Changing ringer mode" : "Checking device settings";
+            }
             case "device_info":
                 return "Checking the phone";
             case "screen_status":

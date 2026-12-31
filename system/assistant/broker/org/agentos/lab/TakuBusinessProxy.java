@@ -80,7 +80,7 @@ final class TakuBusinessProxy {
     static String encode(String text) { return URLEncoder.encode(text, StandardCharsets.UTF_8); }
     private static Response send(String method, URI uri, Map<String,String> headers, int timeout) throws Exception {
         if (CookieHandler.getDefault() != null) throw new Failure("TAKU_PROXY_AMBIENT_AUTH_DISABLED", 0);
-        HttpURLConnection connection = (HttpURLConnection) uri.toURL().openConnection();
+        HttpURLConnection connection = PhoneNetwork.openConnection(uri.toURL());
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout);
         try {
             connection.setRequestMethod(method); connection.setConnectTimeout(timeout); connection.setReadTimeout(timeout);

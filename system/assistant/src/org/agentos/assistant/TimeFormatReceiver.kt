@@ -26,10 +26,10 @@ class TimeFormatReceiver : BroadcastReceiver() {
 
     companion object {
         const val ACTION = "org.agentos.assistant.action.ANNOUNCE_TIME_FORMAT"
-        // Hidden Intent constants in frameworks/base. The standalone Assistant build uses android.jar.
+        // Intent.FLAG_RECEIVER_INCLUDE_BACKGROUND and Intent.EXTRA_TIME_PREF_24_HOUR_FORMAT are hidden:
+        // build.sh compiles against the public SDK, which has neither.
         private const val FLAG_RECEIVER_INCLUDE_BACKGROUND = 0x01000000
         private const val EXTRA_TIME_PREF_24_HOUR_FORMAT = "android.intent.extra.TIME_PREF_24_HOUR_FORMAT"
-
         // Intent.EXTRA_TIME_PREF_VALUE_USE_12_HOUR, _24_HOUR and _LOCALE_DEFAULT (hidden constants).
         internal fun preference(stored: String?): Int = when (stored) {
             "12" -> 0

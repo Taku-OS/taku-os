@@ -39,3 +39,17 @@ JNIEXPORT jlongArray JNICALL Java_android_system_Os_stat(JNIEnv *e,jclass c,jobj
     jlong values[2]={s.st_mode,s.st_size}; jlongArray out=(*e)->NewLongArray(e,2);
     (*e)->SetLongArrayRegion(e,out,0,2,values); return out;
 }
+
+/* Translate a pinned descriptor for NIO album checks on hosts without /proc (macOS). */
+JNIEXPORT jstring JNICALL Java_android_system_Os_descriptorPath(JNIEnv *e,jclass c,jint fd) {
+    char path[4096];
+#ifdef __APPLE__
+    if(fcntl(fd,F_GETPATH,path)<0) { fail(e); return NULL; }
+#else
+    char link[64]; snprintf(link,sizeof(link),"/proc/self/fd/%d",fd);
+    ssize_t count=readlink(link,path,sizeof(path)-1);
+    if(count<0) { fail(e); return NULL; }
+    path[count]=0;
+#endif
+    return (*e)->NewStringUTF(e,path);
+}

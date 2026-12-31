@@ -106,6 +106,15 @@ final class SongRecognitionCard extends LinearLayout {
         else if (!compact) parameters();
 
         disclosure();
+        var save = new android.widget.CheckBox(getContext());
+        save.setText(R.string.song_save_match);
+        save.setTextColor(colors.labelsSecondary);
+        save.setFilterTouchesWhenObscured(true);
+        save.setChecked(job.saveMatch != null);
+        save.setEnabled(enabled);
+        save.setOnCheckedChangeListener((view, checked) ->
+                job.saveMatch = checked ? HistoryRecords::saveSong : null);
+        body.addView(save, row(4));
         actions(enabled);
     }
 

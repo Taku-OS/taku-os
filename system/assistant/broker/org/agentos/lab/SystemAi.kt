@@ -30,6 +30,9 @@ internal class SystemAi {
         fun accept(delta: String)
     }
 
+    /** The request ended on the phone: [cause] kept it from being sent to a model. */
+    class NotSent(cause: Exception) : IOException(cause.message, cause)
+
     companion object {
         @JvmField val generating = Semaphore(2)
         @JvmField val requests: MutableMap<String, ArrayDeque<Long>> = HashMap()
@@ -342,21 +345,30 @@ internal class SystemAi {
 
         @JvmField val composing = Semaphore(1)
 
+        private fun <T> beforeSending(step: () -> T): T = try {
+            step()
+        } catch (failure: Exception) {
+            throw NotSent(failure)
+        }
+
         // Generated UI is untrusted JSONL that the app validates; the prompt is the app's catalog, not a privilege.
         @JvmStatic
         @Throws(Exception::class)
         fun ui(p: JSONObject): JSONObject {
-            val instructions = p.getString("instructions")
+            val rules = if (p.optString("catalogVersion") == GenUiGuide.CATALOG) "\n" + GenUiGuide.RULES else ""
+            val instructions = p.getString("instructions") + rules
             val prompt = p.getString("prompt")
             if (blank(instructions) || instructions.length > 60000 || blank(prompt) || prompt.length > 16000) throw IOException("UI generation request is too long or empty")
-            val selected = resolve("agent-ui", "text", "")
-            if (selected.optString("kind") == "decision") throw IOException("UI generation requires a text model")
+            val selected = beforeSending { resolve("agent-ui", "text", "") }
+            if (selected.optString("kind") == "decision") throw NotSent(IOException("UI generation requires a text model"))
             val model = selected.getString("id")
             val started = android.os.SystemClock.elapsedRealtime()
-            if (!composing.tryAcquire()) throw ImeReplyError("rate_limited", "UI generation is in progress. Please wait")
+            if (!composing.tryAcquire()) throw NotSent(ImeReplyError("rate_limited", "UI generation is in progress. Please wait"))
             try {
-                admit("agent-ui")
-                current("agent-ui", selected.getLong("revision"))
+                beforeSending {
+                    admit("agent-ui")
+                    current("agent-ui", selected.getLong("revision"))
+                }
                 val response = chat(model, instructions, JSONArray().put(JSONObject().put("type", "text").put("text", prompt)), 3000)
                 val text = completion(response)
                 current("agent-ui", selected.getLong("revision"))
@@ -366,7 +378,7 @@ internal class SystemAi {
                     .put("usage", usage ?: JSONObject())
             } catch (e: Exception) {
                 record("agent-ui", model, started, "failed", errorCode(e))
-                throw e
+                throw if (e is java.net.ConnectException) NotSent(e) else e
             } finally {
                 composing.release()
             }

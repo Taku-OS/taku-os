@@ -6,6 +6,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Callable;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import org.json.JSONObject;
@@ -15,8 +16,9 @@ import org.json.JSONObject;
 public final class NativeProviderJobs {
     private static final long RETAIN_NS = TimeUnit.MINUTES.toNanos(2);
     private static final int RETAIN_COUNT = 16;
+    private static final ThreadLocal<Job> CURRENT = new ThreadLocal<>();
     private final Map<String, Job> jobs = new LinkedHashMap<>();
-    private final ThreadPoolExecutor workers;
+    private final Executor workers;
     private final int capacity, perCaller;
 
     private static final class Job {
@@ -25,7 +27,7 @@ public final class NativeProviderJobs {
         final boolean cancellable;
         final String id = UUID.randomUUID().toString();
         Thread runner;
-        boolean cancelled;
+        volatile boolean cancelled;
         long finished;
         JSONObject result;
         Exception failure;
@@ -35,15 +37,25 @@ public final class NativeProviderJobs {
     }
 
     public NativeProviderJobs(String name, int capacity, int perCaller) {
+        this(pool(name, capacity), capacity, perCaller);
+    }
+
+    /** Runs its work on {@code workers}, which must not run it on the thread that hands it over. */
+    public NativeProviderJobs(Executor workers, int capacity, int perCaller) {
+        this.workers = workers;
         this.capacity = capacity;
         this.perCaller = perCaller;
-        workers = new ThreadPoolExecutor(capacity, capacity, 30, TimeUnit.SECONDS,
+    }
+
+    private static Executor pool(String name, int capacity) {
+        ThreadPoolExecutor workers = new ThreadPoolExecutor(capacity, capacity, 30, TimeUnit.SECONDS,
                 new ArrayBlockingQueue<>(capacity), work -> {
                     Thread thread = new Thread(work, name);
                     thread.setDaemon(true);
                     return thread;
                 });
         workers.allowCoreThreadTimeOut(true);
+        return workers;
     }
 
     public static boolean handles(String method) {
@@ -90,6 +102,13 @@ public final class NativeProviderJobs {
         return new JSONObject().put("pending", true).put("operationId", job.id);
     }
 
+    /** A stream or platform callback may have consumed the worker's interrupt. */
+    static void checkCancelled() throws java.io.IOException {
+        Job job = CURRENT.get();
+        if (Thread.currentThread().isInterrupted() || job != null && job.cancelled)
+            throw new java.io.IOException("OPERATION_CANCELLED");
+    }
+
     private void run(Job job, Callable<JSONObject> operation) {
         JSONObject result = null;
         Exception failure = null;
@@ -98,6 +117,7 @@ public final class NativeProviderJobs {
                 if (job.cancelled) throw new InterruptedException();
                 job.runner = Thread.currentThread();
             }
+            CURRENT.set(job);
             result = operation.call();
             if (result.toString().getBytes(StandardCharsets.UTF_8).length > 450_000)
                 throw new IllegalArgumentException("RESULT_TOO_LARGE_NARROW_QUERY");
@@ -105,6 +125,7 @@ public final class NativeProviderJobs {
             failure = error;
         } finally {
             synchronized (this) {
+                CURRENT.remove();
                 job.runner = null;
                 job.finished = System.nanoTime();
                 if (failure != null && job.cancelled) job.failure = new IllegalStateException("OPERATION_CANCELLED");

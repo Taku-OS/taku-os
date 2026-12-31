@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parseMainReply} from './genuiCompose.ts';
+import {parseMainReply} from './genui.ts';
 import {projectSession} from './session.ts';
 import {emptySessionStream, reduceSessionEvent, retainSessionBlocks, streamSessionRoot} from './sessionStream.ts';
 import {mainReply, replyItems} from './mainReplyFixtures.mjs';
@@ -21,7 +21,7 @@ test('one ordered reply event installs native data, view, readable text and sani
   const after = display(state), part = replyPart(after);
   assert.equal(state.turns.turn.data.mainReplies[reply.id], reply);
   assert.equal(part.card.reply, reply);
-  assert.equal(part.card.reply.card.view.spec.root, 'native-card');
+  assert.deepEqual(part.card.reply.card, {request: reply.card.request});
   assert.equal(part.text, reply.readableText);
   assert.equal(after.blocks.at(-1).text, reply.readableText);
   assert.equal(state.turns.turn.items.answer.text, reply.readableText);
@@ -62,7 +62,7 @@ test('invalid or unsanitized atomic reply events retain the last accepted view a
   const reply = mainReply('thread', 'reject-atomic');
   const initial = reduceSessionEvent(emptySessionStream('thread'), snapshot(0, reply));
   for (const mutate of [value => { value.reply.provenance.threadId = 'other'; }, value => { value.items[0].text = '@taku.reply/1\n{}'; },
-    value => { value.reply.card.view.signature = 'wrong'; }, value => { value.items = []; }]) {
+    value => { value.reply.card.request.key = 'other-key'; }, value => { value.items = []; }]) {
     const params = {turnId: 'turn', reply: structuredClone({...reply, revision: 2}), items: replyItems(reply)};
     mutate(params);
     const rejected = reduceSessionEvent(initial, event(1, 'session/reply', params));
@@ -72,28 +72,16 @@ test('invalid or unsanitized atomic reply events retain the last accepted view a
   }
 });
 
-test('bridge admission enforces current view, semantic signature, primary metrics and provenance', () => {
+test('bridge admission enforces the record shape and provenance', () => {
   const reply = mainReply('thread', 'bridge-validation');
   assert.equal(parseMainReply(reply, 'thread', 'turn'), reply);
-  for (const mutate of [value => { value.card.view.catalogVersion = 'old'; }, value => { value.card.view.signature = 'old'; },
-    value => { value.card.view.metrics.inputTokens = 10; }, value => { value.card.request.actions[0].actionRef = 'forged'; },
+  for (const mutate of [value => { value.card.request.actions[0].actionRef = 'forged'; }, value => { value.card.spec = {}; },
     value => { value.provenance.contractHash = ''; }, value => { value.provenance.turnId = 'other'; },
-    value => { value.card.view.spec.elements['block-note'].props.value = 'Invalid typed source'; }]) {
+    value => { value.card.request.blocks[0].value = 'Invalid typed source'; }]) {
     const invalid = structuredClone(reply);
     mutate(invalid);
     assert.equal(parseMainReply(invalid, 'thread', 'turn'), null);
   }
-});
-
-test('primary prefixes may omit component coverage until sealed without client repair', () => {
-  const reply = mainReply('thread', 'partial-view');
-  reply.card.view.spec = {root: 'native-card', elements: {'native-card': {...reply.card.view.spec.elements['native-card'], children: []}}};
-  for (const phase of ['streaming', 'failed', 'interrupted']) {
-    const partial = {...reply, lifecycle: {phase}};
-    assert.equal(parseMainReply(partial, 'thread', 'turn'), partial);
-    assert.deepEqual(Object.keys(partial.card.view.spec.elements), ['native-card']);
-  }
-  for (const phase of ['sealed', 'completed']) assert.equal(parseMainReply({...reply, lifecycle: {phase}}, 'thread', 'turn'), null);
 });
 
 test('a failed reply keeps why its record was refused (TAKU-583 P1·03)', () => {
@@ -105,18 +93,18 @@ test('a failed reply keeps why its record was refused (TAKU-583 P1·03)', () => 
   assert.equal(parseMainReply({...failed, lifecycle: {...failed.lifecycle, other: 'x'}}, 'thread', 'turn'), null);
 });
 
-test('failed, interrupted and unavailable views remain honest and never expose framed wire text', () => {
+test('failed, interrupted and unreadable replies remain honest and never expose framed wire text', () => {
   for (const phase of ['failed', 'interrupted']) {
     const reply = mainReply('thread', phase, 2, phase);
     const view = display(reduceSessionEvent(emptySessionStream('thread'), snapshot(0, reply)));
     assert.equal(replyPart(view).replyState.phase, phase);
     assert.equal(view.blocks.at(-1).text, reply.readableText);
   }
-  const reply = mainReply('thread', 'catalog-mismatch');
-  reply.card.view.catalogVersion = 'old';
+  const reply = mainReply('thread', 'unreadable-record');
+  reply.card.request.version = 1;
   const view = display(reduceSessionEvent(emptySessionStream('thread'), snapshot(0, reply)));
   assert.equal(replyPart(view), undefined);
-  assert.equal(view.blocks.at(-1).parts[0].replyState.code, 'INVALID_REPLY_VIEW');
+  assert.equal(view.blocks.at(-1).parts[0].replyState.code, 'INVALID_REPLY_RECORD');
   assert.equal(view.blocks.at(-1).text, reply.readableText);
   const raw = projectSession({thread: {id: 'thread', turns: [{id: 'turn', status: 'completed', items: [{id: 'answer', type: 'agentMessage', text: '@taku.reply/2\n{"secret":"wire"}'}]}]}});
   assert.equal(raw.blocks.at(-1).text, '');
@@ -140,7 +128,7 @@ test('completed Menu App rich replies promote the proven readable receipt to one
     assert.equal(block.parts[0].replyState, undefined);
   }
   const invalid = mainReply('thread', 'menu-invalid', 1, 'completed', {readableText});
-  invalid.card.view.catalogVersion = 'old';
+  invalid.card.request.version = 1;
   assert.deepEqual(project(invalid).parts[0].localApp, {kind: 'menu', packageName});
   const untrusted = project(invalid, 'completed', [{id: 'answer', type: 'agentMessage', replyId: invalid.id, text: 'different'}]);
   assert.equal(untrusted.parts[0].localApp, undefined);

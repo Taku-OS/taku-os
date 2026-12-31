@@ -47,6 +47,10 @@ public final class SystemAiSettingsTest {
  /** The assistant text scene needs a route after upgrade or first boot even if its app toggle was never persisted. */
  static void assistantTextRoute()throws Exception{
   String scene="org.agentos.assistant.text";
+  Store optIn=new Store();
+  check(!SystemAiSettings.read(optIn).getJSONObject("apps").getBoolean("org.agentos.assistant"));
+  SystemAiSettings.writePatch(optIn,new JSONObject().put("apps",new JSONObject().put("org.agentos.assistant",true)));
+  AiPolicy.allowed(SystemAiSettings.read(optIn),"org.agentos.assistant");
   // Upgrade: slots already migrated, main assistant route chosen, text scene never bound.
   Store upgraded=new Store();upgraded.put(SystemAiSettings.SLOTS_MIGRATED,"1");
   upgraded.put(SystemAiSettings.GROUPS,"[{\"id\":\"main\",\"members\":[\"model/main\"],\"routing\":\"order\"}]");

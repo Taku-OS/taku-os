@@ -92,7 +92,6 @@ def main():
         for name in stage(ROOT, lock['assets']):
             print('Unpacked verified Codex binary:', name)
         subprocess.run([sys.executable, str(ROOT / 'scripts/prepare-markdown.py')], check=True, stdout=subprocess.DEVNULL)
-        subprocess.run(['node', str(ROOT / 'system/agent-app/scripts/export-reply-contract.ts')], check=True)
 
 
 if __name__ == '__main__':

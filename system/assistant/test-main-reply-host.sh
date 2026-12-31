@@ -8,11 +8,6 @@ mkdir -p "$PWD/out"
 task_out="$(mktemp -d "$PWD/out/main-reply-host.XXXXXX")"
 trap 'rm -rf "$task_out"' EXIT
 task_json="${TAKU_TEST_JSON_JAR:-$task_out/json-20240303.jar}"
-task_contract="${TAKU_REPLY_CONTRACT:-$PWD/system/assistant/out/reply-assets/native/reply-contract.json}"
-if [ ! -f "$task_contract" ]; then
-    printf '%s\n' 'Generate the reply manifest with: bun system/agent-app/scripts/export-reply-contract.ts' >&2
-    exit 1
-fi
 python3 - "$task_json" <<'PY'
 import hashlib
 import pathlib
@@ -49,7 +44,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR:$TASK_BROKER_LIBRARIES"
  system/assistant/tests/org/agentos/lab/UiCardRequestTest.java
 "$JDK/bin/java" -Dmain.reply.test.root="$task_out/state" \
  -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar:$TASK_BROKER_LIBRARIES:$ANDROID_JAR" \
- org.agentos.lab.MainReplyHostTest "$task_contract"
+ org.agentos.lab.MainReplyHostTest
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.UiCardRequestTest
 
 # Exercise the recorder with an isolated provider double and the production reply parser built above.
@@ -61,6 +56,3 @@ chat_cp="$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar:$TASK_BROKER
  system/assistant/broker/org/agentos/lab/TakuChatMemory.java \
  system/assistant/tests/chat-memory/org/agentos/lab/TakuChatMemorySwitchTest.java
 "$JDK/bin/java" -cp "$task_out/chat:$chat_cp" org.agentos.lab.TakuChatMemorySwitchTest
-
-# Read the real generated contract and every bundled skill through the production APK reader.
-TAKU_TEST_JSON_JAR="$task_json" bash system/assistant/test-harness-catalog-host.sh "$task_contract"

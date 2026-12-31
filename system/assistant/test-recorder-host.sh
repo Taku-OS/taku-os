@@ -11,6 +11,7 @@ mkdir -p "$task_out/classes"
  system/assistant/src/org/agentos/assistant/RecorderLogic.java \
  system/assistant/tests/recorder/org/agentos/assistant/RecorderLogicTest.java
 "$JDK/bin/javac" --release 17 -cp "$task_out/classes:$task_out/json.jar" -d "$task_out/classes" \
+ system/assistant/broker/org/agentos/lab/NativeProviderCall.java \
  system/assistant/broker/org/agentos/lab/RecorderBridge.java \
  system/assistant/broker/org/agentos/lab/OffDevicePolicy.java \
  system/assistant/tests/recorder/org/agentos/lab/RecorderBridgeTest.java
@@ -24,6 +25,7 @@ mkdir -p "$task_out/classes"
  system/assistant/src/org/agentos/assistant/MediaPlaybackQuery.java \
  system/assistant/src/org/agentos/assistant/NativeAppAccess.java \
  system/assistant/src/org/agentos/assistant/RecorderSessions.java \
+ system/assistant/src/org/agentos/assistant/NativeProviderJobs.java \
  system/assistant/src/org/agentos/assistant/RecorderStore.java \
  system/assistant/src/org/agentos/assistant/RecorderProvider.java \
  system/assistant/tests/calls/org/agentos/assistant/NativeAppTestDoubles.java \

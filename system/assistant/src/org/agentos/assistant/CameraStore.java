@@ -35,6 +35,7 @@ import org.json.JSONObject;
 /** CameraManager owns hardware state; MediaStore owns every published image. */
 final class CameraStore {
     private static final Map<String, Set<String>> FIELDS = Map.of("status", Set.of(),
+            "record_video", Set.of("lens", "durationSeconds", "withAudio", "saveTo", "confirmation"),
             "torch", Set.of("enabled", "cameraId"), "capture_photo", Set.of("lens", "flashMode", "saveTo", "confirmation"));
     private static final NativeProviderJobs CAPTURES = new NativeProviderJobs("camera-operation", 1, 1);
     private static final Map<String, Boolean> TORCH_STATES = new ConcurrentHashMap<>();
@@ -47,6 +48,22 @@ final class CameraStore {
         for (var keys = input.keys(); keys.hasNext();) if (!fields.contains(keys.next())) throw new IllegalArgumentException("INVALID_ARGUMENT");
         if (method.equals("capture_photo"))
             return submit(uid, input, (lens, flash, destination) -> capture(context, lens, flash, destination));
+        if (method.equals("record_video")) {
+            consumeVideoConfirmation(input);
+            JSONObject request = new JSONObject(input.toString());
+            request.remove("confirmation");
+            try {
+                return CAPTURES.call(uid, method, request, "camera", true, () -> {
+                    CameraManager camera = context.getSystemService(CameraManager.class);
+                    if (camera == null) throw new IOException("CAMERA_SOURCE_UNAVAILABLE");
+                    try { return recordVideo(context, camera, request); }
+                    catch (CameraAccessException failure) { throw CameraPhotoCapture.accessFailure(failure, false); }
+                });
+            } catch (IllegalStateException busy) {
+                if ("OPERATION_BUSY".equals(busy.getMessage())) throw new IOException("CAMERA_BUSY");
+                throw busy;
+            }
+        }
         CameraManager manager = context.getSystemService(CameraManager.class);
         if (manager == null) throw new IOException("CAMERA_SOURCE_UNAVAILABLE");
         try {
@@ -154,6 +171,57 @@ final class CameraStore {
     private static void checkPublication(long deadline) throws IOException {
         if (Thread.currentThread().isInterrupted()) throw new IOException("OPERATION_CANCELLED");
         if (System.nanoTime() - deadline >= 0) throw new IOException("CAMERA_SAVE_TIMEOUT");
+    }
+
+    static void consumeVideoConfirmation(JSONObject input) {
+        requireConfirmation(input);
+        if (!input.has("lens") || !input.has("durationSeconds") || !input.has("withAudio") || !input.has("saveTo"))
+            throw new IllegalArgumentException("CAMERA_CONFIRMATION_REQUIRED");
+        String decision = SensitiveActionConfirmation.cameraRecordVideoDecision(CameraLogic.lens(input.opt("lens")),
+                CameraLogic.durationSeconds(input.opt("durationSeconds")), CameraLogic.enabled(input.opt("withAudio")), CameraLogic.saveTo(input.opt("saveTo")));
+        JSONObject c = input.optJSONObject("confirmation");
+        if (!UiConfirmationVouchers.consume(c.optString("key"), c.optString("threadId"), c.optString("turnId"), decision, c.optString("voucher")))
+            throw new IllegalArgumentException("CAMERA_CONFIRMATION_REQUIRED");
+    }
+
+    private static JSONObject recordVideo(Context context, CameraManager manager, JSONObject input) throws Exception {
+        String lens = CameraLogic.lens(input.opt("lens")), destination = CameraLogic.saveTo(input.opt("saveTo"));
+        int seconds = CameraLogic.durationSeconds(input.opt("durationSeconds"));
+        boolean audio = CameraLogic.enabled(input.opt("withAudio"));
+        if (!cameraGranted(context)) throw new SecurityException("CAMERA_PERMISSION_DENIED");
+        if (audio && context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+            throw new SecurityException("MICROPHONE_PERMISSION_DENIED");
+        if (Thread.currentThread().isInterrupted()) throw new IOException("OPERATION_CANCELLED");
+        ContentResolver resolver = context.getContentResolver();
+        String path = CameraLogic.videoPath(destination);
+        Uri pendingUri = null;
+        boolean handedToPublish = false;
+        try {
+            CameraLogic.LensInfo camera = CameraLogic.selectCamera(cameras(manager), lens);
+            pendingUri = CameraVideoCapture.createPending(resolver, path, System.currentTimeMillis());
+            try {
+                try { CameraCaptureService.acquire(context, audio, true); }
+                catch (Exception unavailable) { throw new IOException("CAMERA_SERVICE_UNAVAILABLE", unavailable); }
+                try (android.os.ParcelFileDescriptor pfd = resolver.openFileDescriptor(pendingUri, "rw")) {
+                    if (pfd == null) throw new IOException("CAMERA_SAVE_FAILED");
+                    try (CameraVideoCapture capture = new CameraVideoCapture()) {
+                        capture.record(manager, camera, pfd.getFileDescriptor(), seconds, audio);
+                    }
+                }
+                catch (TimeoutException timeout) { throw new IOException("CAMERA_CAPTURE_TIMEOUT", timeout); }
+                catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); throw new IOException("CAMERA_CAPTURE_FAILED", interrupted); }
+            } finally { CameraCaptureService.release(context); }
+            if (Thread.currentThread().isInterrupted()) throw new IOException("OPERATION_CANCELLED");
+            handedToPublish = true;
+            return CameraVideoCapture.publishPending(resolver, pendingUri, path, audio)
+                    .put("recorded", true).put("lens", lens).put("cameraId", camera.cameraId()).put("durationSeconds", seconds).put("withAudio", audio);
+        } finally {
+            if (pendingUri != null && !handedToPublish) {
+                try { resolver.delete(pendingUri, null, null); }
+                catch (RuntimeException ignored) { android.util.Log.w("TakuCamera", "Could not remove unpublished video"); }
+            }
+
+        }
     }
 
     static JSONObject publish(ContentResolver resolver, byte[] jpeg, String path, long now) throws Exception {

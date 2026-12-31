@@ -1,5 +1,13 @@
 # Taku Memory 0.19.0
 
+## Event sources
+
+In **Settings → Event sources**, select one occurrence in the next seven days. It appears here by default. Optionally request a reminder 15 minutes before it starts. Android may defer delivery. A local or default calendar alert takes priority. Email-only reminders do not. If a task proposal for that occurrence is already visible, Memory skips its own alert. A blocked alert can retry while the meeting is still upcoming. A moved, cancelled, hidden or declined event drops out on revalidation. Select the new occurrence to follow it.
+
+Link a shared plan for the exact same interval and an authorized notebook excerpt if relevant. A matching time alone never links records. The link follows the selected revision and disappears when the grant or original evidence expires. The system calendar stays separate from the Memory library.
+
+Enable delegated tasks to follow terminal outcomes of suggestions and reminders handed off from Memory. Tap the entry to view that exact task result. The original task notification stays in charge of delivery. Arrivals show the configured place ID without its coordinates. Optional community hints show presentation and acceptance receipts from existing sources without starting new location watches or reading images. These switches default to off and apply to new activity. No event-source decision uses a model call.
+
 ## Personal reminders
 
 Choose a notification app and opt into review in Memory or conflict cards on Home. The local example uses no quota. New checks require explicit model consent and leave existing subscriptions intact. The model extracts the invitation time, then local retrieval checks shared plans. Turning the preset off withdraws pending results and cards. Inspect current reasons, evidence and the daily allowance on the same page. See [trusted controls](../assistant/assets/skills/taku-open-access/references/assistant.md#personal-reminders).
@@ -164,6 +172,15 @@ After #38 and #33 landed on main, memory was checked again against the home feed
 
 Five new component checks; `cut` and `rank` pass 9 checks on the JVM; the emulator run is still outstanding. See the [0.15.1 acceptance record](../../docs/reviews/taku-memory-0.15.1-2026-11-10/README.md).
 
+## AI-designed card bodies (`feedDescribe`, off by default)
+
+`feedDescribe` is the one AI design switch for every card memory puts on Home, reminders and invitations alike: Let the home feed's AI design cards, shown once Show on the home feed or invitation cards are on.
+
+- **Off**: cards carry `ui.body:"summary"`: the summary, and the buttons Home draws. No model is called. The bedtime brief puts every item into its summary of at most 200 characters (`FeedCards.briefSummary`), shortening the long ones alike when they do not fit.
+- **On**: cards carry `ui.brief` (fixed text that quotes no reminder) and `ui.params`. The card is on Home at once with its summary and buttons, and Home has Taku Assistant design the body afterwards; see the [Home contract](../agent-app/modules/taku-home/CONTRACT.md#card-bodies).
+- **Generation**: each turn of the switch adds one to `feedDescribeGeneration`. A card carries its own `ui.designGeneration`; Home compares it with `designs` in the invitation snapshot before it asks for a design and before it attaches one, and does neither when they differ.
+- **Turning it off**: `ProactiveNotice.undesign` publishes the cards still on Home again as their summary. Home refuses one the user removed with `CARD_REMOVED`, so it does not come back; when Home does not answer, `tidyLater` finishes the rest. The invitation snapshot is refreshed at once.
+
 ## 0.15.0: home feed card lifecycle and feedback, aligned with home PR #33
 
 Vela's home PR #33 adds a recommendation API guide (`docs/feed-recommendation-api.md`) that spells out rules memory had not followed:
@@ -185,57 +202,18 @@ What changed in memory:
   - they sum up as `reactions`: `asked` (a button opened Taku with the card's draft), `opened` (opened the app the message came from), `pinned`, `removed`.
 - **Visible**: reminders from the last 7 days on the Suggestions page show a line "On the home feed: …". `nudge` returns `feedback`, and a new read method `nudges` (`days` 1–7, `limit` 1–30) returns the same list. Signed consumers and `org.agentos.memory.open-access` content reads both require `queryEnabled`. The open API shares the UI's store and management operations; `search/get/board/profile/agenda/nudges/graph/browse` reject reads while the switch is off, without changing it. Explicit `configure` remains available to agents and local apps just like the GUI, so this is a runtime setting, not a hostile-app isolation boundary. While queries are off, explicit `update` returns only `id/revision`, without old content or history. The Memory app's local UI can still browse. Broker-only `nudge` remains outside the open allowlist.
 - **Rank and glyph**: memory's cards used to sit between the samples; now they rank above 0.99: a clash 1.3, a message 1.2, the bedtime brief 1.1. Message cards pin with `chat` instead of `list`.
-- **No answer: look first**: when `feed/generate` gets no answer or an unreadable one, memory looks on the feed for a new `agent-generated:` card created since the call with exactly the description's buttons. It keeps the card if it passes the check and retracts it otherwise; only when there is none does it publish the fixed card.
-- **Full feed**: on `FEED_FULL` memory only sends the notification instead of publishing the fixed card, which would push out another app's card.
 - **Debugging**: two new root-only hooks in debug builds: `deliverNudge` sends a reminder without asking the model; `feedTidy` runs the clean-up now, or with `withdraw` takes everything down.
 - **Test stand-in**:
   - `feed/list` now has the home feed's shape: card summaries, `pins`, `removed` and `recentActions` entries `{at, origin, op, cardId, detail}`;
   - new `feed/remove`, `restore`, `pin`, `unpin`, `action` and `ask-taku`, which take `origin:"gui"` to act as the user on screen;
-  - `feed/stub` adds `full`, `lost` (publishes but never answers) and `silent` (neither).
 
 Reactions are recorded, shown and readable by agents; they do not yet change when memory speaks up.
 
 **Results**: the 26 fixed-layout cards pass `validateFeedSpec` against the latest catalog on Vela's branch, and the 6 read-back checks pass on the JVM. The test emulator could not boot this time (the Mac's CPU was taken by another job); component tests and the stand-in end-to-end run have not been run yet. See the [0.15.0 acceptance record](../../docs/reviews/taku-memory-0.15.0-2026-11-09/README.md).
 
-## 0.14.1: rewritten descriptions for the home feed's AI
-
-Descriptions now spell out the element tree and how to page, list items without numbers, quote messages in an Inset, give the summary to use (the fixed card's, whose first 24 characters become the pin) and pass the actions indented with unescaped slashes. On the same 26 reminders through the home app's own generation code (`gpt-6-luna`), usable cards rose from 88% (91/104) to 94% (49/52), structure errors fell from 7 to 0 (208 descriptions over 8 runs) and copied numbering from over half the cards to none. See the [0.14.1 acceptance record](../../docs/reviews/taku-memory-0.14.1-2026-11-09/README.md).
-
-## New in 0.14.0: describe reminders and let the home feed's AI design the card (experimental, off by default)
-
-The home feed added `feed/generate`: given a description, it makes a card with its configured model route (`agent-ui.text` on Android Magpie) under an `agent-generated:<uuid>` id.
-
-- **Switch**: Let the home feed's AI design cards, under Show on the home feed; `feedDescribe` in `configure`.
-- **Description** (`FeedCards.describeEvening` / `describeMessage`):
-  - the items, the message and what Taku says, to be copied as written;
-  - the actions as a JSON object to use unchanged; the hand-off still says never send;
-  - a few writing rules: the buttons' `on` field, no components that need an avatar, Pager and Dots attached, and the output order.
-- **Check** (`FeedCheck`): memory reads the card back with `feed/get` and requires:
-  - unchanged actions, ignoring whitespace;
-  - a button for every action;
-  - every supplied text present as written, at least its first 24 characters.
-- **Fallback**: if the home feed cannot make a card, or its card fails the check, memory retracts it and tries once more; after that it publishes the fixed-layout card. A call the home feed never answered is not retried.
-- **Retraction**: generated cards never expire, so memory keeps their ids and retracts them itself:
-  - message cards after 24 hours, bedtime briefs at 23:59 the next day;
-  - before each card and after each nightly organize.
-- **Background thread**: home feed work runs on its own background thread, one call at a time, so notifications do not wait for it.
-- **Debug**: `feedPreview` with `describe: true` returns the description.
-- **Test stand-in**:
-  - adds `feed/generate` and `feed/get` without a model;
-  - `feed/stub` switches it to rewriting buttons (`tamper`) or refusing (`refuse`).
-
-**Results**:
-
-- The 26 reminder descriptions went through the home app's own generation code with `gpt-6-luna`. Both runs produced 24 cards that passed the home feed's validator, and all of them kept what memory asked for. 25 of the 26 worked in at least one run.
-- Wording mattered a lot: the first wording got 14 cards past the home feed's validator, but none was usable because their buttons were not wired to any action.
-- On the emulator, with the stand-in installed, memory kept a good card, caught rewritten buttons, fell back to the fixed layout after refusals and retracted cards on time.
-- Not yet run in an installed home app.
-
-See the [0.14.0 acceptance record](../../docs/reviews/taku-memory-0.14.0-2026-11-07/README.md).
-
 ## New in 0.13.0: reminders on the Taku home feed (experimental, off by default)
 
-The Taku home (`system/agent-app/modules/taku-home`, Vela's `vela/TAKU-new-UI` branch) has a card feed that other modules can push JSON cards to: a `taku.feed-card/1` envelope whose body is json-render from the `taku-feed-1` catalog, published with `feed/publish` on `content://org.agentos.agent.home-feed` (see that module's CONTRACT.md).
+The Taku home (`system/agent-app/modules/taku-home`, Vela's `vela/TAKU-new-UI` branch) has a card feed that other modules can push JSON cards to: a `taku.feed-card/1` envelope whose `ui.brief` says what its body is for and whose `ui.params` is the data the body draws (`ui.catalog:"taku-nsh-1"`), published with `feed/publish` on `content://org.agentos.agent.home-feed` (see that module's CONTRACT.md). Home shows the summary and native buttons at once, then has Taku Assistant design the body from `ui.brief`, without seeing the reminder; until there is one, or if there never is, the card still reads and works.
 
 - **Switch**: Settings → Organizing and assistant → Show on the home feed, shown only when Speak up first is on and a home with the feed is installed; `feedCards` in `configure`.
 - **Bedtime brief card** `memory.brief.<id>`: the title and up to 9 items, 3 to a page; Hide and Let Taku plan (hands the items to Taku to plan tomorrow; replies are drafted, never sent). A new night retracts the previous card; it expires at 23:59 the next day.

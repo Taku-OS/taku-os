@@ -26,9 +26,7 @@ await replaceModules(import.meta.url, [
 
 const {openMatterSurface} = await import('./matterDemand.ts');
 const {listAllPanels, requirePanelContract} = await import('./client.ts');
-const {flushCardView, scheduleCardViewSync} = await import('./cardViewSync.ts');
-const {ensureCard, getCard, mergeCardView, rendererStore} = await import('../model/genuiStore.ts');
-const {cardState} = await import('../model/genui.ts');
+const {ensureCard, getCard} = await import('../model/genuiStore.ts');
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 160));
 const block = (id, kind, patch = {}) => ({id, kind, title: '', text: '', value: {type: 'text', value: null}, image: '', url: '', items: [], config: {}, ...patch});
@@ -37,7 +35,6 @@ const request = key => ({version: 2, key, mode: 'card', title: 'Notes', summary:
   block('topics', 'choices', {items: [{id: 'cinema', label: 'Cinema', detail: '', image: '', url: '', icon: '', value: {type: 'text', value: null}}]}),
 ]});
 const matter = key => ({kind: 'matter', request: request(key), sourceId: `source-${key}`});
-const view = (matterId, uiRevision, ui) => ({matterId, uiRevision, ui, review: []});
 
 function reset() {
   for (const lease of runtime.subscriptions.values()) lease.closed = true;
@@ -121,45 +118,6 @@ test('app background releases every reader and foreground re-reads from scratch'
   await settle();
 });
 
-test('an edit is written with the revision it was based on and acknowledges native state', async () => {
-  const id = idA, ui = request('a'), canonical = cardState(ui).ui;
-  mergeCardView(id, view(id, 4, canonical));
-  rendererStore(id).set('/ui/fields/note/draft', 'Edited');
-  runtime.calls = [];
-  runtime.callAgent = async (method, params) => {
-    assert.equal(method, 'cardView');
-    assert.equal(params.operation, 'apply');
-    const {expectedUiRevision, changes} = params.args;
-    assert.equal(expectedUiRevision, 4);
-    assert.deepEqual(changes, [{kind: 'field', id: 'note', value: 'Edited'}]);
-    return {matterId: id, uiRevision: 5, ui: cardState(ui, {fields: {note: {draft: 'Edited'}}}).ui};
-  };
-  scheduleCardViewSync(id, true);
-  await flushCardView(id);
-  assert.equal(getCard(id).uiRevision, 5);
-  assert.equal(getCard(id).snapshot.ui.fields.note.draft, 'Edited');
-});
-
-test('a revision conflict rebases once with the canonical revision and retries', async () => {
-  const id = idB, ui = request('b');
-  mergeCardView(id, view(id, 2, cardState(ui).ui));
-  rendererStore(id).set('/ui/fields/note/draft', 'Mine');
-  let applied = 0;
-  runtime.callAgent = async (method, params) => {
-    assert.equal(method, 'cardView');
-    if (params.operation === 'read') return {matterId: id, uiRevision: 9, ui: cardState(ui, {fields: {topics: {selectedItemIds: []}}, views: {}}).ui};
-    applied++;
-    assert.equal(params.args.expectedUiRevision, applied === 1 ? 2 : 9);
-    if (applied === 1) throw Object.assign(new Error('stale'), {code: 'VERSION_CONFLICT'});
-    return {matterId: id, uiRevision: 10, ui: cardState(ui, {fields: {note: {draft: 'Mine'}}}).ui};
-  };
-  scheduleCardViewSync(id, true);
-  await flushCardView(id);
-  assert.equal(applied, 2);
-  assert.equal(getCard(id).uiRevision, 10);
-  assert.equal(getCard(id).syncError, '');
-});
-
 test('a directory read pages to the end and restarts after LIST_CHANGED', async () => {
   const panel = id => ({panelId: id, originThreadId: 'thread', matterId: `thread/${id}`, sourceVersion: 0,
     metadataRevision: 0, title: id, position: 0, createdAt: 1, updatedAt: 1});
@@ -178,50 +136,9 @@ test('a directory read pages to the end and restarts after LIST_CHANGED', async 
   assert.equal(lists, 4, 'the paging restart rereads from the first page');
 });
 
-test('a second conflict is a visible error and the rejected change is not resent', async () => {
-  const id = 'thread/contested';
-  ensureCard('thread', matter('contested'));
-  mergeCardView(id, view(id, 1, cardState(request('contested')).ui));
-  rendererStore(id).set('/ui/fields/note/draft', 'Contested');
-  let applies = 0;
-  runtime.callAgent = async (method, params) => {
-    if (params.operation === 'read') return {matterId: id, uiRevision: 12, ui: cardState(request('contested')).ui};
-    applies++;
-    throw Object.assign(new Error('stale'), {code: 'VERSION_CONFLICT'});
-  };
-  scheduleCardViewSync(id, true);
-  await flushCardView(id);
-  assert.equal(applies, 2);
-  assert.equal(getCard(id).syncError, 'VERSION_CONFLICT');
-  assert.equal(rendererStore(id).get('/ui/fields/note/draft'), 'Contested');
-  scheduleCardViewSync(id);
-  await new Promise(resolve => setTimeout(resolve, 300));
-  assert.equal(applies, 2, 'an unchanged rejected value waits for the user');
-});
-
 test('older Assistant gateways produce the update-required error', async () => {
   for (const code of ['UNSUPPORTED_ACTION', 'UNKNOWN_METHOD']) {
     runtime.callAgent = async () => { throw Object.assign(new Error('unsupported'), {code}); };
     await assert.rejects(requirePanelContract(), error => error.code === 'PANEL_CONTRACT_MISMATCH');
   }
-});
-
-test('a replaced source rejects its late edit without acknowledging or retrying it', async () => {
-  const id = 'thread/replaced';
-  ensureCard('thread', matter('replaced'));
-  mergeCardView(id, view(id, 1, cardState(request('replaced')).ui));
-  rendererStore(id).set('/ui/fields/note/draft', 'Last typed');
-  let applies = 0;
-  runtime.callAgent = async (method, params) => {
-    assert.equal(params.operation, 'apply', 'a stale source must not be rebased onto an obsolete matter');
-    applies++;
-    throw Object.assign(new Error('replaced'), {code: 'STALE_SOURCE'});
-  };
-  await flushCardView(id);
-  assert.equal(getCard(id).syncError, 'STALE_SOURCE');
-  assert.equal(getCard(id).uiRevision, 1);
-  assert.equal(rendererStore(id).get('/ui/fields/note/draft'), 'Last typed');
-  scheduleCardViewSync(id);
-  await new Promise(resolve => setTimeout(resolve, 300));
-  assert.equal(applies, 1);
 });

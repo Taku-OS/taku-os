@@ -1874,7 +1874,7 @@ final class Connectors {
             boolean sent = false;
             String text, ray;
             try {
-                connection = (HttpURLConnection) URI.create(base + path).toURL().openConnection();
+                connection = PhoneNetwork.openConnection(URI.create(base + path).toURL());
                 connection.setRequestMethod(method);
                 connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
                 connection.setReadTimeout(readTimeout);

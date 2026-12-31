@@ -10,6 +10,11 @@ class WindowBackdropTest {
   private val dark = BackdropSpec(sigmaDp = 12.0, tint = 0xE0000000.toInt(), fallback = 0xFF121212.toInt())
   private val light = BackdropSpec(sigmaDp = 64.0, tint = 0x3DFFFFFF, fallback = 0xFFE3E3E3.toInt())
 
+  @Test fun theWindowIsTintedOverTheBlurAndOpaqueWithoutIt() {
+    assertEquals(dark.tint, dark.windowColor(blurs = true))
+    for (spec in listOf(dark, light)) assertEquals(0xFF, spec.windowColor(blurs = false) ushr 24)
+  }
+
   @Test fun identicalSpecOnSameActivityIsNoop() {
     val copy = BackdropSpec(sigmaDp = 12.0, tint = 0xE0000000.toInt(), fallback = 0xFF121212.toInt())
     assertEquals(

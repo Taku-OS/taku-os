@@ -1,0 +1,61 @@
+android_library_import {
+    name: "taku-nsh-runtime",
+    aars: ["downloads/nsh.aar"],
+    sdk_version: "current",
+    extract_jni: true,
+}
+
+cc_prebuilt_library_shared {
+    name: "libtaku_nsh_compiler",
+    arch: {
+        arm64: {
+            srcs: ["prebuilt/arm64-v8a/libtaku_nsh_compiler.so"],
+        },
+    },
+    strip: { none: true },
+    check_elf_files: false,
+    sdk_version: "current",
+    stl: "none",
+}
+
+// The design system's Latin fonts where the render host reads them, assets/taku-ui/fonts, as in build.sh.
+genrule {
+    name: "taku-nsh-genui-fonts",
+    srcs: [":taku-design-system-latin-fonts"],
+    out: [
+        "taku-ui/fonts/hanken_grotesk_medium.ttf",
+        "taku-ui/fonts/hanken_grotesk_regular.ttf",
+        "taku-ui/fonts/hanken_grotesk_semibold.ttf",
+        "taku-ui/fonts/jetbrains_mono_regular.ttf",
+        "taku-ui/fonts/space_grotesk_regular.ttf",
+    ],
+    cmd: "mkdir -p $(genDir)/taku-ui/fonts && cp $(in) $(genDir)/taku-ui/fonts/",
+}
+
+// The sky behind a scene card, beside the library's own media, as in build.sh.
+genrule {
+    name: "taku-nsh-genui-media",
+    srcs: [":taku-feed-preset-sky"],
+    out: ["taku-ui/media/flight-sky.jpg"],
+    cmd: "cp $(in) $(out)",
+}
+
+android_app {
+    name: "TakuNshGenUi",
+    manifest: "AndroidManifest.xml",
+    srcs: ["src/**/*.kt", ":taku-genui-contract-sources"],
+    asset_dirs: ["assets"],
+    assets: [
+        ":taku-nsh-genui-fonts",
+        ":taku-nsh-genui-media",
+    ],
+    static_libs: ["taku-nsh-runtime"],
+    jni_libs: ["libtaku_nsh_compiler"],
+    static_kotlin_stdlib: true,
+    sdk_version: "current",
+    system_ext_specific: true,
+    // Keep non-privileged app UID off platform signature.
+    certificate: "testkey",
+    optimize: { enabled: false },
+    dex_preopt: { enabled: false },
+}

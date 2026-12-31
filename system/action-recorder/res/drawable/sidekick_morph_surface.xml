@@ -1,0 +1,10 @@
+<!-- AI Sidekick edge rail, "Morph surface" of one action (Figma 1064:1375). Converted from the Figma asset with its path data unchanged. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="72dp"
+    android:height="56dp"
+    android:viewportWidth="72"
+    android:viewportHeight="56">
+    <path
+        android:fillColor="@android:color/black"
+        android:pathData="M32 0H72V56H32V0Z"/>
+</vector>

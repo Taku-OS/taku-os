@@ -41,13 +41,26 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 
 CANONICAL_ORIGIN = "https://worker.taku.ai"
+CLOUDFRONT_ORIGIN = "https://download.taku.ai"
 GITHUB_RELEASE_ASSET_LIMIT_BYTES = 2 * 1024 * 1024 * 1024 - 1024 * 1024
 EVERGREEN_FULL_FILENAME = "TakuOS-tokay-full.zip"
 EVERGREEN_RECOVERY_FILENAME = "TakuOS-tokay-recovery.zip"
 EVERGREEN_MANIFEST_FILENAME = "latest.json"
+EVERGREEN_EMULATOR_SHA256_FILENAME = "TakuOS-emulator-arm64-images.tar.gz.sha256"
 DOWNLOAD_PATH_RE = re.compile(
     r"^/os-update/v1/download/taku-os/android/tokay/releases/"
     r"(?P<build>\d{14})-(?P<snap>[0-9a-f]{16})/(?P<manifest_sha>[0-9a-f]{64})/full\.zip$"
+)
+CLOUDFRONT_TOKAY_PATH_RE = re.compile(
+    r"^/releases/taku-os/tokay/(?P<build>\d{14})/"
+    r"TakuOS-(?P<version>(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))-tokay-(?P<file_build>\d{14})-full\.zip$"
+)
+CLOUDFRONT_EMU64A_PATH_RE = re.compile(
+    r"^/releases/taku-os/emu64a/(?P<build>\d{14})/"
+    r"(?P<filename>TakuOS-emulator-arm64-(?P<file_build>\d{14})-images\.tar\.gz)$"
+)
+CLOUDFRONT_GSI_BASE_RE = re.compile(
+    r"^/releases/taku-os/gsi_arm64/(?P<build>\d{14})/?$"
 )
 FULL_FILENAME_RE = re.compile(
     r"^TakuOS-(?P<version>(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))-tokay-(?P<build>\d{14})-full\.zip$"
@@ -100,15 +113,58 @@ def validate_full_ota_url(url: str) -> dict[str, str]:
     parsed = urllib.parse.urlsplit(url)
     require(
         parsed.scheme == "https"
-        and parsed.netloc == "worker.taku.ai"
+        and parsed.netloc in ("worker.taku.ai", "download.taku.ai")
         and not parsed.query
         and not parsed.fragment
         and not parsed.username
         and not parsed.password,
-        f"Full OTA URL must be an immutable https://worker.taku.ai path without query/credentials: {url}",
+        f"Full OTA URL must be an immutable https://worker.taku.ai or https://download.taku.ai path without query/credentials: {url}",
     )
-    match = DOWNLOAD_PATH_RE.fullmatch(parsed.path)
-    require(match is not None, f"Full OTA URL path outside tokay release allowlist: {url}")
+    if parsed.netloc == "worker.taku.ai":
+        match = DOWNLOAD_PATH_RE.fullmatch(parsed.path)
+        require(match is not None, f"Full OTA URL path outside tokay release allowlist: {url}")
+        assert match is not None
+        return match.groupdict()
+    match = CLOUDFRONT_TOKAY_PATH_RE.fullmatch(parsed.path)
+    require(match is not None, f"Full OTA URL path outside CloudFront tokay release allowlist: {url}")
+    assert match is not None
+    parts = match.groupdict()
+    require(parts["build"] == parts["file_build"], f"CloudFront full OTA build mismatch in URL: {url}")
+    return parts
+
+
+def validate_emulator_arm64_url(url: str) -> dict[str, str]:
+    parsed = urllib.parse.urlsplit(url)
+    require(
+        parsed.scheme == "https"
+        and parsed.netloc == "download.taku.ai"
+        and not parsed.query
+        and not parsed.fragment
+        and not parsed.username
+        and not parsed.password,
+        f"Emulator ARM64 URL must be an immutable https://download.taku.ai path without query/credentials: {url}",
+    )
+    match = CLOUDFRONT_EMU64A_PATH_RE.fullmatch(parsed.path)
+    require(match is not None, f"Emulator ARM64 URL path outside CloudFront emu64a allowlist: {url}")
+    assert match is not None
+    parts = match.groupdict()
+    require(parts["build"] == parts["file_build"], f"CloudFront emulator build mismatch in URL: {url}")
+    return parts
+
+
+def validate_gsi_base_url(url: str) -> dict[str, str]:
+    parsed = urllib.parse.urlsplit(url)
+    require(
+        parsed.scheme == "https"
+        and parsed.netloc == "download.taku.ai"
+        and not parsed.query
+        and not parsed.fragment
+        and not parsed.username
+        and not parsed.password,
+        f"GSI base URL must be an immutable https://download.taku.ai/releases/taku-os/gsi_arm64/<build> URL: {url}",
+    )
+    match = CLOUDFRONT_GSI_BASE_RE.fullmatch(parsed.path)
+    require(match is not None, f"GSI base URL path outside CloudFront gsi_arm64 allowlist: {url}")
     assert match is not None
     return match.groupdict()
 
@@ -518,6 +574,58 @@ def render_release_notes(manifest: dict[str, object], tag: str, repo: str) -> st
         for item in rec_images
     )
 
+    extra_sections: list[str] = []
+    emulator_map = manifest.get("emulator")
+    if isinstance(emulator_map, dict) and isinstance(emulator_map.get("arm64"), dict):
+        emu = emulator_map["arm64"]
+        emu_gb = f"{int(emu['bytes']) / (1000 ** 3):.2f} GB"
+        extra_sections.append(f"""---
+
+### 3. ARM64 Emulator Image / ARM64 模拟器镜像 (`emu64a`)
+
+> Exceeds GitHub Releases' 2.0 GiB per-asset limit; served directly from Taku's immutable CloudFront CDN with HTTP Range resume support. Companion checksum [`{EVERGREEN_EMULATOR_SHA256_FILENAME}`](https://github.com/{repo}/releases/download/{tag}/{EVERGREEN_EMULATOR_SHA256_FILENAME}) is also attached to this Release.
+
+| Package / 文件说明 | Download / 下载直链 | Size | SHA-256 |
+| --- | --- | --- | --- |
+| **ARM64 Emulator Image (`emu64a`)** *(Apple Silicon Mac / ARM64 Linux KVM)* | [**`{emu['filename']}`**]({emu['url']}) | {emu_gb} ({int(emu['bytes']):,} B) | `{emu['sha256']}` |
+
+```bash
+curl -fL "{emu['url']}" -o "{emu['filename']}"
+curl -fLO "https://github.com/{repo}/releases/download/{tag}/{EVERGREEN_EMULATOR_SHA256_FILENAME}"
+shasum -a 256 -c "{EVERGREEN_EMULATOR_SHA256_FILENAME}"   # Linux: sha256sum -c {EVERGREEN_EMULATOR_SHA256_FILENAME}
+mkdir -p taku-emu && tar -xzf "{emu['filename']}" -C taku-emu
+python3 image/emulator/start.py --images taku-emu --avd-home ~/.taku-avd --name TakuOS_Latest --port 5580
+```""")
+
+    gsi_map = manifest.get("gsi")
+    if isinstance(gsi_map, dict) and isinstance(gsi_map.get("arm64"), dict):
+        gsi = gsi_map["arm64"]
+        gsi_rows = []
+        for label, key in (
+            ("**Vanilla GSI (Native DSU)**", "systemImgGz"),
+            ("**Vanilla GSI (DSU Sideloader ZIP)**", "dsuZip"),
+        ):
+            item = gsi.get(key)
+            if isinstance(item, dict):
+                item_gb = f"{int(item['bytes']) / (1000 ** 3):.2f} GB"
+                gsi_rows.append(
+                    f"| {label} | [**`{item['filename']}`**]({item['url']}) | {item_gb} ({int(item['bytes']):,} B) | `{item['sha256']}` |"
+                )
+        if gsi_rows:
+            sec_num = 4 if extra_sections else 3
+            extra_sections.append(f"""---
+
+### {sec_num}. Generic System Image (Vanilla GSI / DSU · `gsi_arm64`)
+
+> Build `{gsi.get('build', build)}` · Vanilla Android 17 ARM64 (no Google apps). [`dsu-manifest.json`](https://github.com/{repo}/releases/download/{tag}/dsu-manifest.json) and [`SHA256SUMS`](https://github.com/{repo}/releases/download/{tag}/SHA256SUMS) are attached to this Release.
+
+| Package / 文件说明 | Download / 下载直链 | Size | SHA-256 |
+| --- | --- | --- | --- |
+{chr(10).join(gsi_rows)}""")
+
+    docs_sec_num = 3 + len(extra_sections)
+    extra_md = ("\n\n" + "\n\n".join(extra_sections)) if extra_sections else ""
+
     return f"""## TakuOS {version} · Pixel 9 (`tokay`) · Build `{build}`
 
 > **Device scope / 适用机型**: Google **Pixel 9 (`tokay`)** only · Android {manifest['androidRelease']} (SDK {manifest['androidSdk']}) · Security patch `{sec_patch}` · Stock firmware baseline `{firmware}` (`development-preview`).
@@ -592,10 +700,11 @@ First inspect connected adb/fastboot devices with explicit -s SERIAL, verify pro
      adb -s SERIAL sideload "{full['filename']}"
      ```
    - Wait until the phone reports `Install from ADB complete`, then select **Reboot system now**.
+{extra_md}
 
 ---
 
-### 3. Documentation & Links
+### {docs_sec_num}. Documentation & Links
 
 - **Full Mobile Quickstart (中文)**: https://docs.taku.ai/zh/quickstart/mobile/
 - **Full Mobile Quickstart (English)**: https://docs.taku.ai/quickstart/mobile/
@@ -944,6 +1053,11 @@ def package_release(
     min_bootloader_version: str | None = None,
     previous_manifest: dict[str, object] | None = None,
     enforce_arb: bool = False,
+    emulator_arm64_url: str | None = None,
+    emulator_arm64_bytes: int | None = None,
+    emulator_arm64_sha256: str | None = None,
+    gsi_dsu_manifest: Path | None = None,
+    gsi_base_url: str | None = None,
 ) -> dict[str, object]:
     url_parts = validate_full_ota_url(full_url)
     build = url_parts["build"]
@@ -951,9 +1065,93 @@ def package_release(
         re.fullmatch(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)", version) is not None,
         f"Invalid semantic version: {version}",
     )
+    if url_parts.get("version"):
+        require(
+            url_parts["version"] == version,
+            f"Full OTA URL version {url_parts['version']} != {version}",
+        )
     require(SHA256_RE.fullmatch(full_sha256) is not None, f"Invalid full OTA SHA-256: {full_sha256}")
     if source_commit is not None:
         require(COMMIT_RE.fullmatch(source_commit) is not None, f"Invalid sourceCommit: {source_commit}")
+
+    emu_spec: dict[str, object] | None = None
+    if any(x is not None for x in (emulator_arm64_url, emulator_arm64_bytes, emulator_arm64_sha256)):
+        require(
+            emulator_arm64_url is not None and emulator_arm64_bytes is not None and emulator_arm64_sha256 is not None,
+            "Pass all three of --emulator-arm64-url, --emulator-arm64-bytes, and --emulator-arm64-sha256 together",
+        )
+        assert emulator_arm64_url is not None and emulator_arm64_bytes is not None and emulator_arm64_sha256 is not None
+        emu_parts = validate_emulator_arm64_url(emulator_arm64_url)
+        require(type(emulator_arm64_bytes) is int and emulator_arm64_bytes > 0, "Invalid emulator ARM64 byte size")
+        require(SHA256_RE.fullmatch(emulator_arm64_sha256) is not None, f"Invalid emulator ARM64 SHA-256: {emulator_arm64_sha256}")
+        emu_spec = {
+            "build": emu_parts["build"],
+            "filename": emu_parts["filename"],
+            "url": emulator_arm64_url,
+            "bytes": emulator_arm64_bytes,
+            "sha256": emulator_arm64_sha256,
+        }
+
+    gsi_spec: dict[str, object] | None = None
+    gsi_attach_paths: list[Path] = []
+    if gsi_dsu_manifest is not None or gsi_base_url is not None:
+        require(
+            gsi_dsu_manifest is not None and gsi_base_url is not None,
+            "Pass both --gsi-dsu-manifest and --gsi-base-url together",
+        )
+        assert gsi_dsu_manifest is not None and gsi_base_url is not None
+        require(gsi_dsu_manifest.is_file(), f"Missing GSI dsu-manifest.json: {gsi_dsu_manifest}")
+        gsi_parts = validate_gsi_base_url(gsi_base_url)
+        gsi_build = gsi_parts["build"]
+        base_clean = gsi_base_url.rstrip("/")
+        dsu_doc = json.loads(gsi_dsu_manifest.read_text(encoding="utf-8"))
+        require(isinstance(dsu_doc, dict), "Invalid GSI dsu-manifest.json")
+        raw_build = str(dsu_doc.get("buildNumber") or dsu_doc.get("build") or "")
+        if raw_build:
+            require(raw_build == gsi_build, f"GSI dsu-manifest build {raw_build} != URL build {gsi_build}")
+        files_field = dsu_doc.get("files")
+        artifacts_map = dsu_doc.get("artifacts") if isinstance(dsu_doc.get("artifacts"), dict) else {}
+        expected_sys = f"taku-gsi-arm64-{gsi_build}.system.img.gz"
+        expected_zip = f"taku-gsi-arm64-{gsi_build}-dsu.zip"
+        gsi_entry: dict[str, object] = {
+            "build": gsi_build,
+            "manifestUrl": f"{base_clean}/dsu-manifest.json",
+            "sha256SumsUrl": f"{base_clean}/SHA256SUMS",
+        }
+        sys_meta = dsu_doc.get("system")
+        if isinstance(sys_meta, dict) and type(sys_meta.get("bytes")) is int and sys_meta["bytes"] > 0:
+            gsi_entry["rawSystemBytes"] = sys_meta["bytes"]
+        for out_key, expected_name in (("systemImgGz", expected_sys), ("dsuZip", expected_zip)):
+            rec_obj = None
+            if isinstance(files_field, dict) and isinstance(files_field.get(expected_name), dict):
+                rec_obj = files_field[expected_name]
+            elif isinstance(files_field, list):
+                for cand in files_field:
+                    if isinstance(cand, dict) and (cand.get("filename") == expected_name or cand.get("file") == expected_name):
+                        rec_obj = cand
+                        break
+            if rec_obj is None:
+                for cand in artifacts_map.values():
+                    if isinstance(cand, dict) and cand.get("filename") == expected_name:
+                        rec_obj = cand
+                        break
+            require(isinstance(rec_obj, dict), f"GSI dsu-manifest.json missing artifact record for {expected_name}")
+            assert isinstance(rec_obj, dict)
+            sz = rec_obj.get("bytes", rec_obj.get("size"))
+            sha_val = str(rec_obj.get("sha256") or "")
+            require(type(sz) is int and sz > 0, f"Invalid byte size for {expected_name}")
+            require(SHA256_RE.fullmatch(sha_val) is not None, f"Invalid SHA-256 for {expected_name}")
+            gsi_entry[out_key] = {
+                "filename": expected_name,
+                "url": f"{base_clean}/{expected_name}",
+                "bytes": sz,
+                "sha256": sha_val,
+            }
+        gsi_spec = gsi_entry
+        gsi_attach_paths.append(gsi_dsu_manifest)
+        sibling_sums = gsi_dsu_manifest.parent / "SHA256SUMS"
+        if sibling_sums.is_file():
+            gsi_attach_paths.append(sibling_sums)
 
     full_filename = f"TakuOS-{version}-tokay-{build}-full.zip"
     attach_full = include_full_ota and full_bytes <= GITHUB_RELEASE_ASSET_LIMIT_BYTES
@@ -1198,12 +1396,14 @@ def package_release(
             {"file": fname, "bytes": sz, "sha256": sha}
             for fname, _p, sz, sha in image_records
         ],
+        **({"emulator": {"arm64": emu_spec}} if emu_spec is not None else {}),
+        **({"gsi": {"arm64": gsi_spec}} if gsi_spec is not None else {}),
         "verification": {
             **({"nativeUpdateSourceBuild": source_build} if source_build else {}),
             "nativeUpdateTargetBuild": build,
             "nativeUpdateAndRebootVerified": False,
             "firstInstallFromStockVerified": False,
-            "emulatorImagePublished": False,
+            "emulatorImagePublished": emu_spec is not None,
             "recoverySignerMatchesOta": True,
         },
         **({"sourceCommit": source_commit} if source_commit else {}),
@@ -1217,8 +1417,20 @@ def package_release(
     sha256sums_lines = [f"{sha}  {fname}" for fname, _p, _sz, sha in image_records]
     sha256sums_lines.append(f"{rec_sha256}  {recovery_filename}")
     sha256sums_lines.append(f"{full_sha256}  {full_filename}")
+    if emu_spec is not None:
+        sha256sums_lines.append(f"{emu_spec['sha256']}  {emu_spec['filename']}")
     sha256sums_path = output_dir / "SHA256SUMS.txt"
     sha256sums_path.write_text("\n".join(sha256sums_lines) + "\n", encoding="utf-8")
+
+    emu_sha256_path: Path | None = None
+    if emu_spec is not None:
+        emu_sha256_path = output_dir / EVERGREEN_EMULATOR_SHA256_FILENAME
+        emu_sha256_path.write_text(f"{emu_spec['sha256']}  {emu_spec['filename']}\n", encoding="utf-8")
+
+    extra_assets: list[Path] = []
+    if emu_sha256_path is not None:
+        extra_assets.append(emu_sha256_path)
+    extra_assets.extend(gsi_attach_paths)
 
     notes_path = output_dir / f"RELEASE_NOTES-{build}.md"
     notes_path.write_text(render_release_notes(release_manifest, tag, repo), encoding="utf-8")
@@ -1232,6 +1444,7 @@ def package_release(
         "fullZipPath": staged_full_zip,
         "sha256SumsPath": sha256sums_path,
         "notesPath": notes_path,
+        "extraAssets": extra_assets,
     }
 
 
@@ -1255,6 +1468,9 @@ def stage_release_assets(packaged: dict[str, object], *, prerelease: bool = Fals
     assets: list[Path] = [recovery_path, manifest_path, sha256_path]
     if isinstance(full_path, Path) and full_path.is_file():
         assets.append(full_path)
+    for extra in packaged.get("extraAssets") or []:  # type: ignore[union-attr]
+        if isinstance(extra, Path) and extra.is_file():
+            assets.append(extra)
 
     if not prerelease:
         alias_dir = recovery_path.parent / "evergreen-aliases"
@@ -1372,6 +1588,11 @@ def main(argv: list[str] | None = None) -> int:
     signing_group.add_argument("--release-signing-dir", type=Path, help="Optional directory containing per-build release-signing.json receipts matched by signed-full-ota.zip SHA-256 and byte size")
     parser.add_argument("--vendor-security-patch", help="Optional vendor SPL override (YYYY-MM-DD)")
     parser.add_argument("--min-bootloader-version", help="Optional minimum bootloader version string")
+    parser.add_argument("--emulator-arm64-url", help="Optional immutable CloudFront https://download.taku.ai/releases/taku-os/emu64a/... URL")
+    parser.add_argument("--emulator-arm64-bytes", type=int, help="Expected ARM64 emulator archive byte size")
+    parser.add_argument("--emulator-arm64-sha256", help="Expected ARM64 emulator archive SHA-256 hex digest")
+    parser.add_argument("--gsi-dsu-manifest", type=Path, help="Optional local GSI dsu-manifest.json to include in manifest/notes/assets")
+    parser.add_argument("--gsi-base-url", help="Optional immutable CloudFront https://download.taku.ai/releases/taku-os/gsi_arm64/<build> base URL")
     parser.add_argument("--previous-manifest", type=Path, help="Previous release manifest (defaults to <releases-dir>/latest.json when --enforce-arb is set)")
     parser.add_argument("--enforce-arb", action="store_true", help="Require complete arb fields and verify SPL and AVB rollbackIndices do not regress against previous latest.json")
     parser.add_argument("--output-dir", type=Path, default=ROOT / "out/rom-releases", help="Ignored output directory for generated ZIPs and notes")
@@ -1470,6 +1691,11 @@ def main(argv: list[str] | None = None) -> int:
             min_bootloader_version=args.min_bootloader_version,
             previous_manifest=previous_manifest,
             enforce_arb=args.enforce_arb,
+            emulator_arm64_url=args.emulator_arm64_url,
+            emulator_arm64_bytes=args.emulator_arm64_bytes,
+            emulator_arm64_sha256=args.emulator_arm64_sha256,
+            gsi_dsu_manifest=args.gsi_dsu_manifest,
+            gsi_base_url=args.gsi_base_url,
         )
         if args.write_repo_manifests:
             write_repo_manifests(releases_dir, packaged["manifest"], enforce_arb=args.enforce_arb)  # type: ignore[arg-type]

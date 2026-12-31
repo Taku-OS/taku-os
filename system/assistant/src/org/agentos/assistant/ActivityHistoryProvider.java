@@ -30,11 +30,12 @@ public final class ActivityHistoryProvider extends ContentProvider {
         checkProfile(context);
         long revision = AppBudgetAccess.read(context).revision();
         if (revision < 0) throw new SecurityException("APP_NOT_ALLOWED");
+        var sources = new ActivityHistorySources(context);
         JSONObject result = "sessions".equals(method) ? AppUsageSessions.query(context, input)
-                : ActivityHistoryStore.query(input, new ActivityHistorySources(context));
+                : ActivityHistoryStore.query(input, sources);
         checkProfile(context);
         // Keep the policy revision inside the UID-bound ticket, never in the public result.
-        return new JSONObject().put("policyRevision", revision).put("data", result);
+        return new JSONObject().put("policyRevision", revision).put("visitRevision",sources.visitRevision).put("data", result);
     }
 
     static JSONObject dispatch(Context context, int uid, String method, JSONObject input) throws Exception {
@@ -46,6 +47,7 @@ public final class ActivityHistoryProvider extends ContentProvider {
         // A user may revoke access after a query finished but before the client polls.
         if (AppBudgetAccess.read(context).revision() != response.getLong("policyRevision"))
             throw new SecurityException("APP_NOT_ALLOWED");
+        if (response.has("visitRevision")) HistoryRecords.checkVisits(context,response.getString("visitRevision"));
         checkProfile(context);
         return response.getJSONObject("data");
     }

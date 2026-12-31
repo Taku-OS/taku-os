@@ -10,7 +10,7 @@ export const surface = {
   600: 'rgba(255,255,255,0.48)', 400: 'rgba(255,255,255,0.24)', 300: 'rgba(255,255,255,0.16)', 200: 'rgba(255,255,255,0.08)',
 } as const;
 export const main = {foreground: '#1b1b1b', surface: '#ffffff', canvas: '#e3e3e3'} as const;
-export const accent = {green: '#64ce74', brand: '#ff713e', uberBlue: '#005fb9', mentionBg: '#f8ecc5', mentionInk: '#0066a8'} as const;
+export const accent = {green: '#64ce74', brand: '#ff713e', mentionInk: '#0066a8'} as const;
 export const spacing = {2: 2, 4: 4, 6: 6, 8: 8, 12: 12, 16: 16} as const;
 export const radii = {none: 0, sm: 2, base: 4, md: 6, lg: 8, xl: 12, '3xl': 24, full: 9999} as const;
 
@@ -22,19 +22,9 @@ export const tones = {
 } as const;
 export type Tone = keyof typeof tones;
 
-/** Fills a primitive may use: token names, never raw colors. */
-export const fills = {
-  none: 'transparent', 'content-50': content[50], 'content-100': content[100], 'content-200': content[200], 'surface-200': 'rgba(255,255,255,0.08)',
-  'surface-600': surface[600], 'surface-800': surface[800], 'surface-900': surface[900], foreground: main.foreground, white: main.surface,
-} as const;
-export type Fill = keyof typeof fills;
-
 export type TextVariant =
   | 'heading-2xl' | 'heading-xl' | 'heading-lg'
   | 'body-xl' | 'body-xl-medium' | 'body-lg' | 'body-lg-medium' | 'body-md' | 'body-md-medium' | 'body-sm' | 'body-sm-medium';
-export const TEXT_VARIANTS = ['heading-2xl', 'heading-xl', 'heading-lg', 'body-xl', 'body-xl-medium', 'body-lg', 'body-lg-medium',
-  'body-md', 'body-md-medium', 'body-sm', 'body-sm-medium'] as const satisfies readonly TextVariant[];
-
 const SIZE: Record<TextVariant, [size: number, lineHeight: number]> = {
   'heading-2xl': [32, 1.05], 'heading-xl': [24, 1.05], 'heading-lg': [20, 1.05],
   'body-xl': [18, 1.55], 'body-xl-medium': [18, 1.55], 'body-lg': [16, 1.5], 'body-lg-medium': [16, 1.5],
@@ -53,14 +43,6 @@ export function textStyle(variant: TextVariant, cjk = false): TextStyle {
   const letterSpacing = cjk ? 0 : -fontSize * (variant === 'heading-2xl' ? 0.02 : 0.01);
   return {fontFamily, fontSize, lineHeight, letterSpacing, includeFontPadding: false};
 }
-
-/**
- * React Native cannot blur what lies behind a view, so translucent sub-surfaces that the design
- * frosts (map callouts, the Uber option sheet, the Instagram front post) use a denser white that
- * hides the map lines / back posts the way the blur does: surface/800 over surface/900 (strong)
- * or over surface/700 (medium).
- */
-export const frosted = {strong: 'rgba(255,255,255,0.98)', medium: 'rgba(255,255,255,0.93)'} as const;
 
 /** Glass sub-surfaces cannot blur inside React Native; these flat fills stand in for them. */
 export const shell = {

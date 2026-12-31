@@ -44,6 +44,8 @@ mkdir -p "$task_out/classes"
  system/assistant/broker/org/agentos/lab/ProactiveEventStore.java \
  system/assistant/broker/org/agentos/lab/ProactiveDecisionCoordinator.java \
  system/assistant/broker/org/agentos/lab/ProactiveEvents.java \
+ system/assistant/src/org/agentos/assistant/PersonalReceipts.java \
+ system/assistant/tests/org/agentos/assistant/PersonalReceiptsTest.java \
  system/assistant/src/org/agentos/assistant/CalendarEventWindow.java \
  system/assistant/tests/org/agentos/lab/LiveInvitationTest.java \
  system/assistant/tests/org/agentos/lab/ProactiveEventBusTest.java \
@@ -53,7 +55,7 @@ mkdir -p "$task_out/classes"
  system/assistant/tests/org/agentos/lab/ProactiveNativeSourcesTest.java \
  system/assistant/tests/org/agentos/assistant/CalendarEventWindowTest.java
 for test in org.agentos.lab.LiveInvitationTest org.agentos.lab.ProactiveEventBusTest org.agentos.lab.ProactiveEventsTest org.agentos.lab.ProactiveDecisionCoordinatorTest \
- org.agentos.lab.ProactiveEventSourcesTest org.agentos.lab.ProactiveNativeSourcesTest org.agentos.assistant.CalendarEventWindowTest; do
+ org.agentos.lab.ProactiveEventSourcesTest org.agentos.lab.ProactiveNativeSourcesTest org.agentos.assistant.CalendarEventWindowTest org.agentos.assistant.PersonalReceiptsTest; do
   "$JDK/bin/java" -cp "$task_out/classes:$task_json" "$test"
 done
 

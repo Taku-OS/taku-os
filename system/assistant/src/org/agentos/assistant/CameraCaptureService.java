@@ -49,9 +49,11 @@ public final class CameraCaptureService extends Service {
                 manager.createNotificationChannel(new NotificationChannel("camera-capture", "Camera capture", NotificationManager.IMPORTANCE_LOW));
                 Notification notification = new Notification.Builder(this, "camera-capture")
                         .setSmallIcon(R.drawable.taku_ic_camera).setColor(getColor(R.color.taku_brand))
-                        .setContentTitle("Taku is taking a photo").setContentText("The camera is active.")
+                        .setContentTitle(intent.getBooleanExtra("video", false) ? "Taku is recording a video" : "Taku is taking a photo")
+                        .setContentText(intent.getBooleanExtra("withAudio", false) ? "Camera and microphone are active." : "The camera is active.")
                         .setOngoing(true).setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE).build();
-                startForeground(110, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA);
+                startForeground(110, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+                        | (intent.getBooleanExtra("withAudio", false) ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE : 0));
                 startup.ready.complete(this);
             } catch (Exception failure) {
                 startup.ready.completeExceptionally(failure);
@@ -69,13 +71,17 @@ public final class CameraCaptureService extends Service {
     @Override public IBinder onBind(Intent intent) { return null; }
 
     static void acquire(Context context) throws Exception {
+        acquire(context, false, false);
+    }
+    static void acquire(Context context, boolean withAudio, boolean video) throws Exception {
         Session session = new Session();
         long token;
         synchronized (CameraCaptureService.class) {
             active = session;
             token = ++generation;
         }
-        context.startForegroundService(new Intent(context, CameraCaptureService.class).putExtra("generation", token));
+        context.startForegroundService(new Intent(context, CameraCaptureService.class).putExtra("generation", token)
+                .putExtra("withAudio", withAudio).putExtra("video", video));
         session.ready.get(3, TimeUnit.SECONDS);
     }
 

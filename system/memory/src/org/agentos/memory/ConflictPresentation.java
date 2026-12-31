@@ -10,6 +10,9 @@ import static org.agentos.memory.FeedCards.*;
 
 /** Home gets times and an opaque route. The private quote is read only in the detail view. */
 final class ConflictPresentation {
+    private static final String INVITATION_BODY="An invitation that clashes with plans the user already has. heading names the clash and detail says "
+            +"how long it lasts, set apart with the destructive tone; message is the invited time and say the plan it runs into: show the two as the sides of one clash.";
+
     // A notification can arrive with no localized Activity attached.
     private static Context localized(Context c){
         var locales=c.getSystemService(android.app.LocaleManager.class).getApplicationLocales();
@@ -67,7 +70,7 @@ final class ConflictPresentation {
         return action(label,new JSONObject().put("type","open-app").put("package",c.getPackageName()).put("uri",uri));
     }
 
-    static JSONObject card(Context c,ConflictCards.Group group,String revision) throws Exception {
+    static JSONObject card(Context c,Design design,ConflictCards.Group group,String revision) throws Exception {
         c=localized(c);
         var item=group.first();
         var match=item.match();
@@ -81,22 +84,14 @@ final class ConflictPresentation {
                 ?c.getString(R.string.conflict_plan,range(c,match.plan().slot(),zone),zoneLabel)
                 :c.getString(R.string.conflict_multiple,group.items().size(),zoneLabel);
         String view=c.getString(R.string.conflict_view),reply=c.getString(R.string.conflict_draft);
-        JSONObject elements=new JSONObject()
-                .put("header",node("AppHeader",new JSONObject().put("icon",ICON).put("title",title).put("trailing",cut(duration,16))))
-                .put("invite",node("Text",new JSONObject().put("text",c.getString(R.string.conflict_invite,incoming))
-                        .put("tone","primary").put("variant","body-lg-medium")))
-                .put("plan",node("Text",new JSONObject().put("text",existing)
-                        .put("tone","secondary").put("variant","body-md")))
-                .put("detail",button(view,"secondary",false,"detail"))
-                .put("draft",button(reply,"primary",true,"draft"))
-                .put("buttons",node("Row",new JSONObject().put("gap",8),"detail","draft"))
-                .put("card",node("Column",new JSONObject().put("gap",12),"header","invite","plan","buttons"));
         JSONObject actions=new JSONObject().put("detail",route(c,item,view,"detail")).put("draft",route(c,item,reply,"draft"));
         JSONObject pin=new JSONObject().put("label",cut(title,24)).put("detail",cut(incoming,32))
                 .put("icon",new JSONObject().put("kind","image").put("src",ICON));
         var state=new JSONObject().put("groupRevision",revision).put("decisionCount",group.items().size())
                 .put("decisions",new org.json.JSONArray().put(item.ref()));
-        return FeedCards.card(c,group.cardId(),rank(RANK_CLASH,now),now,group.expiresAt(),
-                title+" · "+incoming+" ("+zoneLabel+") · "+duration,pin,elements,state,actions);
+        var content=new JSONObject().put("heading",title).put("detail",duration)
+                .put("message",c.getString(R.string.conflict_invite,incoming)).put("say",existing).put("state",state);
+        return FeedCards.card(c,design,INVITATION_BODY,group.cardId(),rank(RANK_CLASH,now),now,group.expiresAt(),
+                title+" · "+incoming+" ("+zoneLabel+") · "+duration,pin,actions,content);
     }
 }

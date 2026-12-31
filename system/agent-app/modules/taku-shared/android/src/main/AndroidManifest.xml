@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <queries>
+    <!-- The NSH render host NshGenUiHostView binds to. -->
+    <package android:name="org.agentos.nshgenui" />
+  </queries>
+</manifest>

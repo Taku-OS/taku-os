@@ -33,11 +33,16 @@ printf 'package org.agentos.memory;\nfinal class BuildFlags{static final boolean
 CP="$ANDROID_JAR:$MARKDOWN_CP:$OUTPUT/ort/classes.jar"
 # Same production sources and fixture stand-ins as build-tests.sh, compiled against the SDK; only the host test and the
 # android.util.Log stand-in (the SDK stub throws) are compiled and run ahead of android.jar.
-"$JDK/bin/javac" --release 17 -nowarn -cp "$CP" -d "$OUTPUT/classes" "$OUTPUT/generated/org/agentos/memory/R.java" "$OUTPUT/generated/BuildFlags.java" src/org/agentos/memory/{MemoryStore,MemoryValidity,ForgetPolicy,ExplicitMemory,ScheduleMemory,PersonalDecisions,ScheduleDecisions,ConflictCards,ConflictRequests,ConflictPresentation,InvitationSessions,InvitationConflicts,EventSourceClient,ImmediateRecall,RecallRequest,RecallModel,MemoryIntents,SearchTerms,ChatTurn,MemoryResult,MemoryContent,MemoryCopy,Delta,Recall,Embedder,Bpe,Lang,Organizer,Privacy,BrokerClient,MemoryMaintenance,Proactive,FeedCards,FeedCheck,FeedFeedback}.java ../ai/client/org/agentos/ai/AiClient.java \
+"$JDK/bin/javac" --release 17 -nowarn -cp "$CP" -d "$OUTPUT/classes" "$OUTPUT/generated/org/agentos/memory/R.java" "$OUTPUT/generated/BuildFlags.java" src/org/agentos/memory/{MemoryStore,MemoryValidity,ForgetPolicy,ExplicitMemory,ScheduleMemory,SourceDecisions,SourceRuntime,PersonalDecisions,ScheduleDecisions,ConflictCards,ConflictRequests,ConflictPresentation,InvitationSessions,InvitationConflicts,EventSourceClient,ImmediateRecall,RecallRequest,RecallModel,MemoryIntents,SearchTerms,ChatTurn,MemoryResult,MemoryContent,MemoryCopy,Delta,Recall,Embedder,Bpe,Lang,Organizer,Privacy,BrokerClient,MemoryMaintenance,Proactive,FeedCards,FeedFeedback}.java ../ai/client/org/agentos/ai/AiClient.java \
   ../assistant/broker/org/agentos/lab/{ProactiveDecisionCoordinator,ProactiveEventBus,ProactiveEventSources,ConnectorSafety,ProactiveEventContext,ProactiveCron,DeviceContextGate,OneTimeCodeFilter,SensitiveAppPolicy}.java tests/fixture/*.java
 "$JDK/bin/javac" --release 17 -d "$OUTPUT/fakes" tests/host/android/util/Log.java
-"$JDK/bin/javac" --release 17 -cp "$OUTPUT/fakes:$OUTPUT/classes:$CP" -d "$OUTPUT/classes" tests/host/org/agentos/memory/*.java
+"$JDK/bin/javac" --release 17 -cp "$OUTPUT/fakes:$OUTPUT/classes:$CP" -d "$OUTPUT/classes" tests/host/org/agentos/memory/{EmbedderFallback,LangPrivacy,NudgeLines,ShadowSignals}HostTests.java
 "$JDK/bin/java" -cp "$OUTPUT/fakes:$OUTPUT/classes:$CP" org.agentos.memory.EmbedderFallbackHostTests
 "$JDK/bin/java" -cp "$OUTPUT/fakes:$OUTPUT/classes:$CP" org.agentos.memory.LangPrivacyHostTests
 "$JDK/bin/java" -cp "$OUTPUT/fakes:$OUTPUT/classes:$CP" org.agentos.memory.NudgeLinesHostTests
 "$JDK/bin/java" -cp "$OUTPUT/fakes:$OUTPUT/classes:$CP" org.agentos.memory.ShadowSignalsHostTests
+# FeedCards builds its cards with the real org.json and a Context that only has strings.
+python3 ../../scripts/fetch-host-json.py "$OUTPUT/json.jar"
+"$JDK/bin/javac" --release 17 -d "$OUTPUT/fakes" tests/host/android/content/Context.java
+"$JDK/bin/javac" --release 17 -cp "$OUTPUT/json.jar:$OUTPUT/fakes:$OUTPUT/classes:$CP" -d "$OUTPUT/classes" tests/host/org/agentos/memory/FeedCardsHostTests.java
+"$JDK/bin/java" -cp "$OUTPUT/json.jar:$OUTPUT/fakes:$OUTPUT/classes:$CP" org.agentos.memory.FeedCardsHostTests

@@ -22,7 +22,7 @@ public final class PhotosLogicTest {
     private static PhotosLogic.Media media(long id, String type, String album, String path, long taken, long added, boolean favorite, boolean trash) {
         return new PhotosLogic.Media(id, type, "Trip " + id + (type.equals("video") ? ".mp4" : ".jpg"), album, path,
                 type.equals("video") ? "video/mp4" : "image/jpeg", 123, 100, 200, type.equals("video") ? 3000 : 0,
-                taken, added, favorite, trash);
+                taken, added, favorite, trash, "external_primary", 1);
     }
     private static PhotosLogic.Filter filter(String type, String album, String query, PhotosLogic.Window window, boolean favorite, boolean trash) {
         return new PhotosLogic.Filter(type, album, query, window, favorite, trash);
@@ -88,8 +88,12 @@ public final class PhotosLogicTest {
 
         check(PhotosLogic.saveAlbum(null).equals("Taku") && PhotosLogic.saveAlbum(" 旅行_2026-12 ").equals("旅行_2026-12"), "Default and CJK album");
         check(PhotosLogic.saveAlbum("A".repeat(64)).length() == 64, "Max album");
-        for (String album : new String[]{"", " ", ".secret", "a..b", "a/b", "a\\b", "a\0b", "a\nb", "x".repeat(65), "😀", "a:b"})
+        for (String album : new String[]{"", " ", ".secret", "a..b", "a/b", "a\\b", "a\0b", "a\nb", "x".repeat(65), "😀", "a:b", "a\u202eb", "a\u200db"})
             fails("INVALID_ALBUM", () -> PhotosLogic.saveAlbum(album));
+        fails("INVALID_ALBUM", () -> PhotosLogic.album(null));
+        check(PhotosLogic.albumRoot(null, "video").equals("Movies") && PhotosLogic.albumRoot(null, "image").equals("Pictures"), "Type-specific default roots");
+        fails("INVALID_ALBUM_ROOT", () -> PhotosLogic.albumRoot("Pictures", "video"));
+        fails("INVALID_ALBUM_ROOT", () -> PhotosLogic.albumRoot("Movies", "image"));
         check(PhotosLogic.displayName(null) == null && PhotosLogic.displayName("照片 1.png").equals("照片 1.png"), "Safe filename");
         check(PhotosLogic.displayName("x".repeat(120)).length() == 120, "Max filename");
         for (String name : new String[]{"", " ", "../a", "a..jpg", "a/b.jpg", "a\\b.jpg", "a\0b", "a\nb", "a\u202eb.jpg", ".hidden", "x".repeat(121)})

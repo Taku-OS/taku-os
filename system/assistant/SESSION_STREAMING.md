@@ -37,7 +37,7 @@ Each line has this shape (the epoch/sequence are Taku relay fields):
   Apply the canonical reply under `turn.mainReplies[reply.id]` and its sanitized
   source items atomically. `reply.revision` is scoped to that native reply; an
   older/equal revision cannot roll it back. Its `card` contains the typed V2
-  request, directly supplied view and field readiness. No model records are
+  request. No model records are
   parsed in the client, and no second transport cursor is introduced.
 - `session/reaction` with `params:{turnId,itemId,reaction}` puts Taku's emoji reaction
   (`""` clears it) on that `userMessage` item. It is out of band: it repeats the

@@ -4,7 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Keeps raw SDK identity changes outside the public reply and its stable user anchor. */
-internal class MainReplySession(private val threadId: String, private var contract: JSONObject?) {
+internal class MainReplySession(private val threadId: String) {
     private class Source(val turnId: String, val ordinal: Int, val anchor: String, val stream: MainReplyStream) {
         val text = StringBuilder()
         var canonicalPrefix = false
@@ -37,8 +37,6 @@ internal class MainReplySession(private val threadId: String, private var contra
         nextMode = enabled
         nextEvidence = if (enabled && provided != null && provided.length() > 0) JSONArray(provided.toString()) else null
     }
-    fun install(value: JSONObject) { contract = value }
-    fun hasContract(): Boolean = contract != null
     fun started(turnId: String) {
         if (!modes.containsKey(turnId)) {
             modes[turnId] = nextMode
@@ -95,8 +93,7 @@ internal class MainReplySession(private val threadId: String, private var contra
             val turnId = turn.getString("id")
             val oldTurn = MainReplyStream.find(oldTurns, turnId)
             if (modes[turnId] == false) turn.remove("mainReplies")
-            else if (contract != null) projectTurn(turn, oldTurn, canonical)
-            else hideItems(turn)
+            else projectTurn(turn, oldTurn, canonical)
             MailArgumentPrivacy.scrubTurn(turn)
             indexTurn(raw.getJSONArray("turns").getJSONObject(index), turn, index)
         }
@@ -169,8 +166,7 @@ internal class MainReplySession(private val threadId: String, private var contra
         if (!AgentSessionReducer.applyTurn(indexed.raw, event)) return null
         val turn = MainReplyStream.copy(indexed.raw)
         if (modes[turnId] == false) turn.remove("mainReplies")
-        else if (contract != null) projectTurn(turn, previous, false)
-        else hideItems(turn)
+        else projectTurn(turn, previous, false)
         MailArgumentPrivacy.scrubTurn(turn)
         view.getJSONArray("turns").put(indexed.position, turn)
         val updated = indexTurn(indexed.raw, turn, indexed.position)
@@ -286,7 +282,6 @@ internal class MainReplySession(private val threadId: String, private var contra
     }
 
     private fun projectTurn(turn: JSONObject, oldTurn: JSONObject?, canonical: Boolean) {
-        val manifest = contract ?: return
         val turnId = turn.getString("id")
         val items = turn.optJSONArray("items") ?: JSONArray().also { turn.put("items", it) }
         val replies = JSONObject()
@@ -336,7 +331,7 @@ internal class MainReplySession(private val threadId: String, private var contra
             }
             if (source == null) {
                 if (members.isEmpty()) continue
-                source = Source(turnId, group, digest, MainReplyStream(manifest, threadId, turnId, group, digest))
+                source = Source(turnId, group, digest, MainReplyStream(threadId, turnId, group, digest))
                 sources[identity] = source
                 sourcesByTurn.getOrPut(turnId) { ArrayList() }.add(source)
             }
@@ -432,8 +427,6 @@ internal class MainReplySession(private val threadId: String, private var contra
                     if (lifecycle.optString("phase") in setOf("streaming", "sealed")) {
                         lifecycle.put("phase", "interrupted").put("code", "RUNTIME_LOST")
                         reply.put("revision", reply.optInt("revision") + 1)
-                        val fields = reply.optJSONObject("card")?.optJSONObject("assembly")?.optJSONObject("fields")
-                        if (fields != null) for (path in MainReplyStream.keys(fields)) if (fields.optString(path) in setOf("pending", "streaming")) fields.put(path, "failed")
                     }
                 }
             }

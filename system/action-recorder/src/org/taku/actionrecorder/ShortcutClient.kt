@@ -49,6 +49,8 @@ internal class ShortcutClient(private val context: Context) {
                 val msg = envelope.optString("message", code)
                 Result.Error(code, msg, envelope.optJSONArray("candidates"), envelope.optString("reason").ifEmpty { null })
             }
+        } catch (_: SecurityException) {
+            Result.Error("PERMISSION_DENIED", "Permission denied")
         } catch (failure: Exception) {
             Result.Error("SOURCE_UNAVAILABLE", failure.message ?: "Request failed")
         }
@@ -260,5 +262,54 @@ internal class ShortcutClient(private val context: Context) {
             "shortcuts/kv/delete",
             JSONObject().put("scope", scope).put("key", key)
                 .apply { if (shortcutId != null) put("shortcutId", shortcutId) },
+        )
+
+    fun sidekickStatus(): Result = call("shortcuts/sidekick/status")
+
+    fun dismissSidekick(selectionId: String): Result =
+        call("shortcuts/sidekick/dismiss", JSONObject().put("selectionId", selectionId))
+
+    fun setSidekickEnabled(enabled: Boolean): Result =
+        call("shortcuts/sidekick/setEnabled", JSONObject().put("enabled", enabled))
+
+    fun sidekickRespond(suggestionId: String, action: String): Result =
+        call(
+            "shortcuts/sidekick/respond",
+            JSONObject().put("suggestionId", suggestionId).put("action", action),
+        )
+
+    /** Always pin the context shown at tap time, including screenshots. */
+    fun sidekickQuickAction(action: String, selectionId: String, targetLanguage: String?, active: () -> Boolean): Result {
+        val started = call("shortcuts/sidekick/quickAction", JSONObject().put("action", action)
+            .put("selectionId", selectionId).apply { if (targetLanguage != null) put("targetLanguage", targetLanguage) })
+        if (started !is Result.Ok || !started.data.has("operationId")) return started
+        val args = JSONObject().put("selectionId", selectionId).put("operationId", started.data.getString("operationId"))
+        // Only the overlay's action worker waits. The UI, status polling and both providers stay available.
+        val deadline = android.os.SystemClock.elapsedRealtime() + 27_000
+        var done = false
+        try {
+            while (active() && android.os.SystemClock.elapsedRealtime() < deadline) {
+                Thread.sleep(250)
+                if (!active()) break
+                val response = call("shortcuts/sidekick/operation", args)
+                if (response !is Result.Ok) return response
+                if (response.data.optString("state") == "succeeded") {
+                    done = true
+                    return response
+                }
+            }
+            return Result.Error("AI_TIMEOUT", "Image analysis timed out")
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return Result.Error("SIDEKICK_SELECTION_EXPIRED", "Selection expired")
+        } finally {
+            if (!done) call("shortcuts/sidekick/cancel", args)
+        }
+    }
+
+    fun sidekickRun(shortcutId: String, inputs: JSONObject? = null): Result =
+        call(
+            "shortcuts/sidekick/run",
+            JSONObject().put("shortcutId", shortcutId).apply { if (inputs != null) put("inputs", inputs) },
         )
 }

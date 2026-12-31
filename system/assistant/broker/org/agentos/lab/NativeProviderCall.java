@@ -18,16 +18,26 @@ final class NativeProviderCall {
             if (!envelope.optBoolean("ok")) throw new IOException(envelope.optString("code", error));
             return envelope.getJSONObject("result");
         };
-        return await(provider.call(method, args), provider);
+        long timeout = timeoutSeconds(method, args);
+        return await(provider.call(method, args), provider, timeout);
+    }
+
+    static long timeoutSeconds(String method, JSONObject args) {
+        // The broker submits once. Only the polling window includes the approved recording duration.
+        return "record_video".equals(method) ? Math.min(60, Math.max(1, args.optInt("durationSeconds"))) + 35L : 35L;
     }
 
     static JSONObject await(JSONObject result, Provider provider) throws Exception {
+        return await(result, provider, 35);
+    }
+
+    private static JSONObject await(JSONObject result, Provider provider, long seconds) throws Exception {
         if (!result.optBoolean("pending") || !result.has("operationId")) return result;
         JSONObject ticket = new JSONObject().put("operationId", result.getString("operationId"));
         long start = System.nanoTime();
         try {
             long delay = 40;
-            while (System.nanoTime() - start < TimeUnit.SECONDS.toNanos(35)) {
+            while (System.nanoTime() - start < TimeUnit.SECONDS.toNanos(seconds)) {
                 Thread.sleep(delay);
                 result = provider.call("operation/status", ticket);
                 if (!result.optBoolean("pending") || !result.has("operationId")) return result;

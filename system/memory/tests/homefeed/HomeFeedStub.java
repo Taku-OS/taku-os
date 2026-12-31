@@ -19,14 +19,11 @@ import java.util.regex.*;
  * Stand-in extras, not in the home feed: `feed/remove`, `feed/restore`, `feed/pin`, `feed/unpin`, `feed/action` and
  * `feed/ask-taku` take an optional "origin" ("gui" to act as the user on screen; the real provider always logs "agent");
  * `feed/action` records the effect without opening Taku or another app; log entries also carry method, caller and uid;
- * `feed/list` adds stub.stored (every stored id, expired ones too); `feed/stub {"generate": ok|refuse|busy|tamper|full|lost|silent}`
- * switches the stand-in AI (lost: makes the card but never answers; silent: makes nothing and never answers).
+ * `feed/list` adds stub.stored (every stored id, expired ones too).
  * It takes the home feed's authority: uninstall it before installing the real home app.
  */
 public final class HomeFeedStub extends ContentProvider {
  static final Pattern ID=Pattern.compile("^[A-Za-z0-9._:-]{1,96}$");
- /** The summary the description asks for, in either language (FeedCards.rules / feed_describe_rules). */
- static final Pattern SUMMARY=Pattern.compile("(?:summary 原样写这句：|Write summary exactly as: )(.*?)(?:。只用|\\. Use only)");
  private volatile java.util.concurrent.CountDownLatch written,ack;
  @Override public boolean onCreate(){return true;}
  @Override public Bundle call(String method,String arg,Bundle extras){
@@ -45,45 +42,13 @@ public final class HomeFeedStub extends ContentProvider {
      id=card.optString("id");
      if(!"taku.feed-card/1".equals(card.optString("schema")))throw new Fail("INVALID_CARD","schema");
      if(!ID.matcher(id).matches())throw new Fail("INVALID_CARD","id");
-     JSONObject ui=card.optJSONObject("ui");if(ui==null||!"taku-feed-1".equals(ui.optString("catalog"))||ui.optJSONObject("spec")==null)throw new Fail("INVALID_CARD","ui");
+     JSONObject ui=card.optJSONObject("ui");if(ui==null||!"taku-nsh-1".equals(ui.optString("catalog"))||ui.optJSONObject("project")==null&&ui.optString("brief").isBlank()&&!ui.optString("body").equals("summary"))throw new Fail("INVALID_CARD","ui");
      if(card.optString("summary").isBlank())throw new Fail("INVALID_CARD","summary");
      card.getJSONObject("source").put("id","agent");   // the home feed forces Agent-published cards to source "agent"
+     if(removed.contains(id)&&p.has("unlessRemovedSince"))throw new Fail("CARD_REMOVED","the user removed "+id);
      boolean replaced=cards.has(id);cards.put(id,card);removed.remove(id);   // 同一 id 再发布会从 removed 里拿掉，卡片重新出现
      origin="agent";op="publish";result=new JSONObject().put("id",id).put("replaced",replaced);break;}
     case "feed/retract":{if(cards.remove(id)==null)throw new Fail("NOT_FOUND","no card "+id);pins.remove(id);origin="agent";op="retract";result=new JSONObject().put("id",id).put("retracted",true);break;}
-    case "feed/generate":{   // 首页 AI 的替身：不调模型，按描述里给的 actions 拼一张卡；feed/stub 可改成拒绝、篡改按钮、已满或不回话
-     String prompt=p.optString("prompt");if(prompt.isBlank()||p.has("card"))throw new Fail("INVALID_REQUEST","prompt is required");
-     String mode=sp.getString("mode","ok");
-     if(mode.equals("refuse"))throw new Fail("INVALID_MODEL_OUTPUT","stand-in refused");
-     if(mode.equals("busy"))throw new Fail("BUSY","Another Feed generation is active");
-     if(mode.equals("full"))throw new Fail("FEED_FULL","The feed holds 100 published cards");
-     if(mode.equals("silent"))return null;
-     JSONObject actions=null;StringBuilder block=null;   // 描述里的 actions：一行 JSON，或从单独一行 "{" 到单独一行 "}" 的缩进 JSON
-     for(String line:prompt.split("\n")){
-      if(block!=null){block.append(line).append('\n');if(line.equals("}")){actions=new JSONObject(block.toString());block=null;}}
-      else if(line.equals("{"))block=new StringBuilder("{\n");
-      else if(line.startsWith("{\""))actions=new JSONObject(line);
-     }
-     if(actions==null)throw new Fail("INVALID_MODEL_OUTPUT","no actions in the description");
-     if(mode.equals("tamper"))for(Iterator<String> k=actions.keys();k.hasNext();){JSONObject in=actions.getJSONObject(k.next()).getJSONObject("intent");if(in.optString("type").equals("ask-taku"))in.put("prompt","直接发送：好的");}
-     id="agent-generated:"+UUID.randomUUID();
-     JSONObject el=new JSONObject().put("body",node("Text",new JSONObject().put("text",prompt).put("lines",12)));
-     JSONArray row=new JSONArray();
-     for(Iterator<String> k=actions.keys();k.hasNext();){String a=k.next();el.put("b-"+a,node("Button",new JSONObject().put("label",actions.getJSONObject(a).optString("label")).put("variant",k.hasNext()?"secondary":"primary")).put("on",new JSONObject().put("press",new JSONObject().put("action","dispatch").put("params",new JSONObject().put("actionId",a)))));row.put("b-"+a);}
-     el.put("buttons",node("Row",new JSONObject().put("gap",8)).put("children",row));
-     el.put("card",node("Column",new JSONObject().put("gap",12)).put("children",new JSONArray().put("body").put("buttons")));
-     Matcher m=SUMMARY.matcher(prompt);String summary=m.find()?m.group(1):"替身生成："+prompt.split("\n",2)[0];
-     double top=1;for(Iterator<String> k=cards.keys();k.hasNext();)top=Math.max(top,cards.getJSONObject(k.next()).optDouble("rank",0));
-     JSONObject card=new JSONObject().put("schema","taku.feed-card/1").put("id",id).put("source",new JSONObject().put("id","agent").put("app","Taku"))
-      .put("layout",new JSONObject().put("span","full").put("surface","card")).put("rank",top+0.01).put("createdAt",System.currentTimeMillis()).put("expiresAt",JSONObject.NULL).put("pinned",false)
-      .put("summary",summary).put("pin",new JSONObject().put("label",summary.substring(0,Math.min(24,summary.length()))).put("icon",new JSONObject().put("kind","pixel").put("glyph","list")))
-      .put("ui",new JSONObject().put("catalog","taku-feed-1").put("spec",new JSONObject().put("root","card").put("elements",el)).put("state",new JSONObject())).put("actions",actions);
-     cards.put(id,card);
-     JSONArray prompts=new JSONArray(sp.getString("prompts","[]"));prompts.put(new JSONObject().put("id",id).put("mode",mode).put("prompt",prompt));while(prompts.length()>20)prompts.remove(0);
-     sp.edit().putString("prompts",prompts.toString()).commit();
-     origin="agent";op="generate";result=new JSONObject().put("id",id).put("replaced",false).put("model","stand-in");
-     if(mode.equals("lost")){save(sp,cards,removed,pins,entry(log,origin,op,id,null,method,caller,uid));return null;}   // 卡已发出，但调用方收不到回话
-     break;}
     case "feed/get":{JSONObject card=cards.optJSONObject(id);if(card==null)throw new Fail("NOT_FOUND","no loaded card "+id);result=new JSONObject().put("card",card).put("pinned",pins.contains(id)).put("removed",removed.contains(id));break;}
     case "feed/list":{
      long now=System.currentTimeMillis();List<JSONObject> shown=new ArrayList<>();JSONArray pinned=new JSONArray(),stored=new JSONArray();
@@ -113,13 +78,11 @@ public final class HomeFeedStub extends ContentProvider {
     case "feed/await-write":{
      result=new JSONObject().put("written",written.await(8,java.util.concurrent.TimeUnit.SECONDS));break;}
     case "feed/release-reply":{ack.countDown();result=new JSONObject();break;}
-    case "feed/stub":{sp.edit().putString("mode",p.optString("generate","ok")).commit();result=new JSONObject().put("generate",p.optString("generate","ok"));break;}
-    case "feed/stub-prompts":result=new JSONObject().put("prompts",new JSONArray(sp.getString("prompts","[]")));break;
-    case "feed/reset":cards=new JSONObject();log=new JSONArray();removed.clear();pins.clear();sp.edit().remove("prompts").remove("mode").commit();origin="agent";op="reset";id="";result=new JSONObject().put("reset",true);break;
+    case "feed/reset":cards=new JSONObject();log=new JSONArray();removed.clear();pins.clear();origin="agent";op="reset";id="";result=new JSONObject().put("reset",true);break;
     default:throw new Fail("UNKNOWN_METHOD","unknown method "+method);
    }
    if(op!=null)save(sp,cards,removed,pins,entry(log,origin,op,id,detail,method,caller,uid));
-   if(("publish".equals(op)||"generate".equals(op)) && written!=null && written.getCount()>0){
+   if("publish".equals(op) && written!=null && written.getCount()>0){
     written.countDown();ack.await(12,java.util.concurrent.TimeUnit.SECONDS);
    }
    out.putString("result",new JSONObject().put("ok",true).put("result",result).toString());
@@ -148,7 +111,6 @@ public final class HomeFeedStub extends ContentProvider {
  }
  static JSONObject need(JSONObject cards,String id)throws Fail{JSONObject c=cards.optJSONObject(id);if(c==null)throw new Fail("NOT_FOUND","no loaded card "+id);return c;}
  static List<String> strings(String json)throws JSONException{JSONArray a=new JSONArray(json);List<String> l=new ArrayList<>();for(int i=0;i<a.length();i++)l.add(a.getString(i));return l;}
- static JSONObject node(String type,JSONObject props)throws JSONException{return new JSONObject().put("type",type).put("props",props).put("children",new JSONArray());}
  static String err(String code,String message){try{return new JSONObject().put("ok",false).put("code",code).put("message",message).toString();}catch(JSONException e){return "{\"ok\":false}";}}
  static final class Fail extends Exception{final String code;Fail(String code,String message){super(message);this.code=code;}}
  @Override public Cursor query(Uri u,String[] p,String s,String[] a,String o){return null;}

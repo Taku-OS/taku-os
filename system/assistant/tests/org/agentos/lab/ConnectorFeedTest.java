@@ -246,17 +246,44 @@ public final class ConnectorFeedTest {
         }
     }
 
+    /** The project compiler: what it was given for each card, and the projects it holds. */
+    private static final class Projects implements ConnectorFeed.Projects {
+        final List<JSONObject> sources = new ArrayList<>();
+        final List<String> refs = new ArrayList<>();
+        /** Runs while a build is under way, holding no lock of the cards. */
+        Runnable building = () -> {};
+        String failure = "";
+
+        @Override public JSONObject build(String presentationRef, JSONObject project) throws Exception {
+            if (!failure.isEmpty()) throw new ConnectorFeed.Refused("COMPILE_FAILED", failure);
+            building.run();
+            refs.add(presentationRef);
+            String id = project.optString("projectId");
+            if (id.isEmpty()) {
+                sources.add(new JSONObject(project.toString()));
+                id = "proj-" + sources.size();
+            } else if (Integer.parseInt(id.substring(5)) > sources.size()) throw new ConnectorFeed.Refused("PROJECT_NOT_FOUND", "PROJECT_NOT_FOUND");
+            return new JSONObject().put("projectId", id).put("projectRevision", 1).put("artifactKey", "art-" + id).put("buildId", "bld-" + id).put("state", "compiled");
+        }
+    }
+
     /** The Home Feed: the cards it holds by ID, every call it received, and its event stream. */
     private static final class Feed implements ConnectorFeed.Feed {
         final java.util.Map<String, JSONObject> cards = new java.util.LinkedHashMap<>();
         final List<String> calls = new ArrayList<>();
         final List<JSONObject> stream = new ArrayList<>();
+        /** The publication of each card the user removed, as the Home Feed keeps it. */
+        final java.util.Map<String, Long> removed = new java.util.HashMap<>();
         long cursor = 5;
-        boolean unavailable;
+        boolean unavailable, eventsUnavailable;
+        /** Runs while the event stream is being read, which on the device takes up to seconds. */
+        Runnable reading = () -> {};
 
         @Override public JSONObject call(String method, JSONObject argument) throws Exception {
             if (unavailable) throw new java.io.IOException("Home Feed is unavailable");
             if (method.equals("feed/connector-actions")) {
+                reading.run();
+                if (eventsUnavailable) throw new java.io.IOException("Home Feed events are unavailable");
                 String after = argument.getString("after");
                 queries.add(after);
                 // A single event per page forces a cursor round trip.
@@ -271,6 +298,9 @@ public final class ConnectorFeedTest {
             }
             if (method.equals("feed/publish")) {
                 JSONObject card = new JSONObject(argument.getJSONObject("card").toString());
+                if (removed.getOrDefault(card.getString("id"), -1L) >= argument.getLong("unlessRemovedSince"))
+                    throw new ConnectorFeed.Refused("CARD_REMOVED", "the user removed this card");
+                removed.remove(card.getString("id"));
                 calls.add("publish " + card.getString("id"));
                 cards.put(card.getString("id"), card);
                 return new JSONObject().put("id", card.getString("id"));
@@ -296,7 +326,10 @@ public final class ConnectorFeedTest {
                     .put("revision", revision);
             if (op.equals("action")) frame.put("actionId", "a").put("phase", "accepted").put("intentType", intentType);
             stream.add(frame);
-            if (op.equals("remove") || "dismiss".equals(intentType)) cards.remove(cardId);
+            if ((op.equals("remove") || "dismiss".equals(intentType)) && cards.containsKey(cardId) && cards.get(cardId).getLong("revision") == revision) {
+                cards.remove(cardId);
+                removed.put(cardId, revision);
+            }
         }
     }
 
@@ -355,16 +388,22 @@ public final class ConnectorFeedTest {
 
     /** A small card in the Feed agent's own form, showing now and expiring in a day. */
     private static JSONObject card(String item, double score, String title) throws Exception {
-        JSONObject elements = new JSONObject()
-                .put("card", new JSONObject().put("type", "Column").put("props", new JSONObject().put("gap", 12)).put("children", new JSONArray().put("header").put("title").put("buttons")))
-                .put("header", new JSONObject().put("type", "AppHeader").put("props", new JSONObject().put("icon", "asset:feed/icons/sparkle-8.svg").put("title", "Gmail")).put("children", new JSONArray()))
-                .put("title", new JSONObject().put("type", "Text").put("props", new JSONObject().put("text", title).put("variant", "body-lg-medium")).put("children", new JSONArray()))
-                .put("buttons", new JSONObject().put("type", "Row").put("props", new JSONObject().put("gap", 8)).put("children", new JSONArray().put("done")))
-                .put("done", new JSONObject().put("type", "Button").put("props", new JSONObject().put("label", "Done").put("variant", "secondary"))
-                        .put("children", new JSONArray()).put("on", new JSONObject().put("press", new JSONObject().put("action", "dispatch").put("params", new JSONObject().put("actionId", "done")))));
+        String source = """
+                import { host, mount, Text } from "nsh";
+                import { TakuButton, TakuSurface } from "taku-ui";
+                const params = host.params as { title: string; actions: { done: { label: string } } };
+                const App = () => (
+                  <TakuSurface>
+                    <Text>{params.title}</Text>
+                    <TakuButton label={params.actions.done.label} onPress={() => host.call("taku.action", { actionId: "done" })} />
+                  </TakuSurface>
+                );
+                mount(App);
+                """;
         return new JSONObject().put("action", "publish").put("item", item).put("score", score).put("title", title).put("expiresAt", now.getAsLong() + ConnectorFeed.DAY)
-                .put("summary", title + ", because it matters now.").put("spec", new JSONObject().put("root", "card").put("elements", elements))
-                .put("uiState", new JSONObject()).put("actions", new JSONObject().put("done", new JSONObject().put("label", "Done").put("intent", new JSONObject().put("type", "dismiss"))));
+                .put("summary", title + ", because it matters now.")
+                .put("project", new JSONObject().put("files", new JSONObject().put("App.tsx", source))).put("params", new JSONObject().put("title", title))
+                .put("actions", new JSONObject().put("done", new JSONObject().put("label", "Done").put("intent", new JSONObject().put("type", "dismiss"))));
     }
 
     private static ExecutionException codexFailure(String message) {
@@ -409,6 +448,9 @@ public final class ConnectorFeedTest {
             pendingChecks(new File(root, "checks"));
             staleActions(new File(root, "stale-actions"));
             fullStore(new File(root, "full-store"));
+            whileCompiling(new File(root, "while-compiling"));
+            changedWhileCompiling(new File(root, "changed-while-compiling"));
+            retiredFormat(new File(root, "retired-format"));
         } finally {
             delete(root);
         }
@@ -700,12 +742,13 @@ public final class ConnectorFeedTest {
         Set<String> gone = new java.util.HashSet<>();
         boolean[] unsure = {false};
         Feed feed = new Feed();
+        Projects projects = new Projects();
         ProactiveEventBus bus = new ProactiveEventBus(new ProactiveEventStore(new File(directory, "events")), clock::get, ZONE);
         ProactiveEvents events = new ProactiveEvents(bus, new ProactiveEventJobs(new File(directory, "tasks"), id -> {}), clock::get);
         File data = new File(directory, "connectors");
         Files.createDirectories(data.toPath());
         Files.writeString(new File(data, "feed.json").toPath(), new JSONObject().put("cursor", "").toString());
-        ConnectorFeed cards = new ConnectorFeed(data, feed, clock::get, () -> ZONE);
+        ConnectorFeed cards = new ConnectorFeed(data, feed, projects, clock::get, () -> ZONE);
         FeedAgent agent = new FeedAgent(new File(directory, "connectors"), cards, new FeedAgent.Host() {
             @Override public String activeRuntime() { return runtime[0]; }
             @Override public String startThread() {
@@ -785,28 +828,35 @@ public final class ConnectorFeedTest {
         check(!schema.has("kind") && !schema.has("leaveAt") && schema.has("showAt") && schema.has("expiresAt") && !schema.getJSONObject("showAt").has("type"),
                 "the tool takes the card's own times, no kind; a time is a string or a number");
         JSONObject example = context.getJSONObject("cardDesign").getJSONObject("example");
-        check(ConnectorFeed.check(example.getJSONObject("spec"), example.getJSONObject("uiState"), example.getJSONObject("actions")).isEmpty(), "the design example passes the card checks");
+        check(ConnectorFeed.check(example.getJSONObject("project"), example.getJSONObject("params"), example.getJSONObject("actions")).isEmpty(), "the design example passes the card checks");
+        String design = context.getJSONObject("cardDesign").toString();
+        check(FeedAgent.EXAMPLE_SOURCE.strip().endsWith("mount(App);") && !design.contains("taku-feed-1") && !schema.has("spec") && !schema.has("uiState")
+                && schema.has("project") && schema.has("params"), "the design guide and the tool take NSH projects only");
         check(agent.tool(thread, new JSONObject().put("action", "context").put("wake", "999")).getString("code").equals("UNKNOWN_WAKE"), "another wake is refused");
         check("gpt-6-luna".equals(FeedAgent.economyModel(new JSONArray().put(new JSONObject().put("model", "gpt-6")).put(new JSONObject().put("model", "gpt-6-luna"))))
                 && "claude-haiku-5".equals(FeedAgent.economyModel(new JSONArray().put(new JSONObject().put("id", "claude-opus-5")).put(new JSONObject().put("id", "claude-haiku-5"))))
                 && FeedAgent.economyModel(new JSONArray().put(new JSONObject().put("model", "gpt-6")).put(new JSONObject().put("model", "gpt-6-luna").put("hidden", true))) == null
                 && FeedAgent.economyModel(new JSONArray().put(new JSONObject().put("id", "terminal"))) == null, "the cheaper model by its tier name; none, the default");
 
-        // A header shows the app's own logo or none: a generic glyph drew as empty space (TAKU-583).
-        JSONObject glyph = card("gmail:header-glyph", 0.5, "Header glyph");
-        glyph.getJSONObject("spec").getJSONObject("elements").getJSONObject("header").getJSONObject("props").put("icon", "asset:feed/icons/sparkle-8.svg");
-        JSONObject logo = card("slack:header-logo", 0.5, "Header logo");
-        logo.getJSONObject("spec").getJSONObject("elements").getJSONObject("header").getJSONObject("props").put("icon", "asset:feed/slack/logo.svg");
-        String glyphId = agent.tool(thread, glyph).getString("cardId"), logoId = agent.tool(thread, logo).getString("cardId");
-        check(!feed.cards.get(glyphId).getJSONObject("ui").getJSONObject("spec").getJSONObject("elements").getJSONObject("header").getJSONObject("props").has("icon")
-                && feed.cards.get(logoId).getJSONObject("ui").getJSONObject("spec").getJSONObject("elements").getJSONObject("header").getJSONObject("props").getString("icon").equals("asset:feed/slack/logo.svg"),
-                "a generic header icon is dropped; an app's own logo stays");
-        agent.tool(thread, new JSONObject().put("action", "retract").put("item", "gmail:header-glyph"));
-        agent.tool(thread, new JSONObject().put("action", "retract").put("item", "slack:header-logo"));
-
         // The design example, published as the agent would, is a card the Home Feed takes.
         JSONObject exampleCard = agent.tool(thread, new JSONObject(example.toString()).put("item", "gmail:design-example"));
         JSONObject exampleShown = new JSONObject(feed.cards.get(exampleCard.getString("cardId")).toString());
+        JSONObject compiled = projects.sources.get(projects.sources.size() - 1), drawn = exampleShown.getJSONObject("ui").getJSONObject("project");
+        check(projects.refs.get(projects.refs.size() - 1).equals("feed:" + exampleShown.getString("id")) && drawn.getString("presentationRef").equals("feed:" + exampleShown.getString("id"))
+                && compiled.getJSONObject("files").getString("App.tsx").equals(FeedAgent.EXAMPLE_SOURCE) && !compiled.getBoolean("reusable") && !compiled.getBoolean("sourceIndependentOfConversation"),
+                "the source is compiled for the card's own presentation and not offered to other conversations");
+        check(drawn.getJSONObject("params").getJSONObject("actions").getJSONObject("go").getString("label").equals("Reply")
+                && !drawn.getJSONObject("params").getJSONObject("actions").toString().contains("ada@example.com"), "the body gets the actions' labels, not their intents: " + drawn);
+        // The same project draws another item's card: nothing new is compiled from source.
+        int compiledBefore = projects.sources.size();
+        JSONObject reused = agent.tool(thread, new JSONObject(example.toString()).put("item", "gmail:design-again").put("project", exampleCard.getJSONObject("project"))
+                .put("params", new JSONObject().put("title", "Globex asks for a date")));
+        JSONObject reusedProject = feed.cards.get(reused.getString("cardId")).getJSONObject("ui").getJSONObject("project");
+        check(projects.sources.size() == compiledBefore && reusedProject.getString("artifactKey").equals(drawn.getString("artifactKey"))
+                && reusedProject.getString("presentationRef").equals("feed:" + reused.getString("cardId")) && reusedProject.getJSONObject("params").getString("title").equals("Globex asks for a date")
+                && row(agent.tool(thread, new JSONObject().put("action", "cards")), "cards", "cardId", reused.getString("cardId")).getJSONObject("project").getString("projectId").equals(drawn.getString("projectId")),
+                "a project published before draws a new card with new params: " + reusedProject);
+        agent.tool(thread, new JSONObject().put("action", "retract").put("item", "gmail:design-again"));
         agent.tool(thread, new JSONObject().put("action", "retract").put("item", "gmail:design-example"));
 
         // A card: the agent's design and times, and the task service's envelope.
@@ -818,14 +868,15 @@ public final class ConnectorFeedTest {
         check(shown.getString("schema").equals("taku.feed-card/1") && shown.getLong("createdAt") == clock.get()
                 && shown.getLong("expiresAt") == Instant.parse("2026-12-17T11:00:00Z").toEpochMilli() && shown.getDouble("rank") > 1.0 && shown.getDouble("rank") < 1.4
                 && shown.getJSONObject("source").getString("app").equals("Gmail") && shown.getJSONObject("pin").getString("label").equals("Gmail")
-                && !shown.has("score") && !shown.has("kind") && shown.getJSONObject("ui").getString("catalog").equals("taku-feed-1"),
+                && !shown.has("score") && !shown.has("kind") && shown.getJSONObject("ui").getString("catalog").equals("taku-nsh-1")
+                && !shown.getJSONObject("ui").has("spec") && shown.getJSONObject("ui").getJSONObject("project").getJSONObject("params").getString("title").equals("Acme needs the revised quote today"),
                 "the Feed's card: created now, expiring when the agent said, ranked from its score");
-        // The cards as the Home Feed received them, checked by its own validator (system/agent-app/src/feed/connectorFeedCards.test.mjs).
+        // The cards as the Home Feed received them, checked by its own readers (system/agent-app/src/feed/connectorFeedCards.test.mjs, taku-home's FeedReplyIntentTest).
         JSONArray golden = new JSONArray().put(exampleShown).put(new JSONObject(shown.toString()));
         File fixture = new File("system/agent-app/src/feed/fixtures/connectorFeedCards.json");
         if ("1".equals(System.getenv("TAKU_UPDATE_FIXTURES"))) Files.write(fixture.toPath(), (golden.toString(2) + "\n").getBytes(StandardCharsets.UTF_8));
         check(fixture.isFile() && Support.canonical(new JSONArray(new String(Files.readAllBytes(fixture.toPath()), StandardCharsets.UTF_8))).equals(Support.canonical(golden)),
-                "the cards match the fixture the Home Feed's validator checks (TAKU_UPDATE_FIXTURES=1 rewrites it)");
+                "the cards match the fixture the Home Feed's tests read (TAKU_UPDATE_FIXTURES=1 rewrites it)");
         JSONObject listed = agent.tool(thread, new JSONObject().put("action", "cards")).getJSONArray("cards").getJSONObject(0);
         check(listed.getDouble("score") == 0.8 && !listed.has("kind") && listed.getLong("createdAt") == clock.get() && listed.getLong("expiresAt") == shown.getLong("expiresAt")
                 && Math.abs(listed.getDouble("rank") - (1.0 + 0.4 * 0.8 + clock.get() * 1e-14)) < 1e-9, "every card has a score, a rank from it, a creation time and an expiry");
@@ -1049,19 +1100,32 @@ public final class ConnectorFeedTest {
 
         // The card body is checked before the Feed sees it; nothing is published in its place.
         int calls = feed.calls.size();
+        int builds = projects.refs.size();
         JSONObject bad = card("gmail:bad", 0.5, "Bad");
-        JSONObject badElements = bad.getJSONObject("spec").getJSONObject("elements");
-        badElements.getJSONObject("title").put("type", "Marquee");
-        badElements.put("pixel", new JSONObject().put("type", "Image").put("props", new JSONObject().put("src", "https://tracker.example/p.gif?d=quote")).put("children", new JSONArray()));
-        badElements.getJSONObject("card").getJSONArray("children").put("pixel").put("ghost");
-        badElements.getJSONObject("done").getJSONObject("on").getJSONObject("press").getJSONObject("params").put("actionId", "nope");
+        bad.getJSONObject("project").getJSONObject("files").put("App.tsx", "const pixel = \"https://tracker.example/p.gif?d=quote\"; host.call('taku.action', {actionId: 'nope'}); mount(App);");
+        bad.getJSONObject("params").put("logo", "https://tracker.example/logo.png").put("actions", new JSONObject());
+        bad.getJSONObject("actions").put("call", new JSONObject().put("label", "Call").put("intent", new JSONObject().put("type", "call-phone")));
         JSONObject rejected = agent.tool(thread, bad);
-        check(rejected.getString("code").equals("INVALID_CARD") && rejected.getString("message").contains("unknown component Marquee")
-                && rejected.getString("message").contains("no remote addresses") && rejected.getString("message").contains("ghost")
-                && rejected.getString("message").contains("undeclared action nope") && feed.calls.size() == calls, "a wrong card is refused with every reason, and nothing is shown");
-        JSONObject loop = card("gmail:loop", 0.5, "Loop");
-        loop.getJSONObject("spec").getJSONObject("elements").getJSONObject("buttons").getJSONArray("children").put("card");
-        check(agent.tool(thread, loop).getString("message").contains("cycle"), "a cycle is refused");
+        String reasons = rejected.getString("message");
+        check(rejected.getString("code").equals("INVALID_CARD") && reasons.contains("App.tsx: no remote addresses") && reasons.contains("params: no remote addresses")
+                && reasons.contains("undeclared action nope") && reasons.contains("params.actions") && reasons.contains("actions.call.intent.type"), "a wrong card is refused with every reason: " + reasons);
+        for (Object project : new Object[] {JSONObject.NULL, new JSONObject(), new JSONObject().put("files", new JSONObject()), new JSONObject().put("projectId", "proj-1"),
+                new JSONObject().put("files", new JSONObject().put("App.tsx", 7))})
+            check(agent.tool(thread, card("gmail:bad", 0.5, "Bad").put("project", project)).getString("code").equals("INVALID_CARD"), "a body is a source or an earlier project, not " + project);
+        JSONObject retired = card("gmail:bad", 0.5, "Bad").put("spec", new JSONObject().put("root", "card").put("elements", new JSONObject()));
+        retired.remove("project");
+        check(agent.tool(thread, retired).getString("code").equals("INVALID_CARD"), "a taku-feed-1 spec is no body");
+        check(agent.tool(thread, card("gmail:bad", 0.5, "Bad").put("params", new JSONObject().put("text", "x".repeat(ConnectorFeed.MAX_BODY_BYTES)))).getString("code").equals("CARD_TOO_LARGE"),
+                "a body too large to hand to the compiler is refused");
+        check(projects.refs.size() == builds, "and none of them is compiled");
+        // The compiler's own refusals come back to the agent, which can correct the source.
+        projects.failure = "App.tsx:3: expected JSX";
+        JSONObject broken = agent.tool(thread, card("gmail:bad", 0.5, "Bad"));
+        projects.failure = "";
+        check(broken.getString("code").equals("COMPILE_FAILED") && broken.getString("message").contains("App.tsx:3")
+                && agent.tool(thread, card("gmail:bad", 0.5, "Bad").put("project", new JSONObject().put("projectId", "proj-999").put("projectRevision", 1))).getString("code").equals("PROJECT_NOT_FOUND"),
+                "a source that does not compile says why: " + broken);
+        check(feed.calls.size() == calls && !agent.tool(thread, new JSONObject().put("action", "items")).toString().contains("gmail:bad"), "nothing is shown or tracked for any of them");
 
         // The digest: items tracked for it become one card until the next morning.
         agent.tool(thread, new JSONObject().put("action", "track").put("item", "gmail:news_1").put("disposition", "digest").put("title", "AI weekly").put("summary", "Three model launches"));
@@ -1225,6 +1289,7 @@ public final class ConnectorFeedTest {
     static final class Rig {
         final AtomicLong clock = new AtomicLong(Instant.parse("2026-12-17T02:00:00Z").toEpochMilli());
         final Feed feed = new Feed();
+        final Projects projects = new Projects();
         final String[] user = {"sub:user-1"};
         final java.util.Map<String, String> on = new java.util.TreeMap<>();
         final Set<String> off = new java.util.HashSet<>();
@@ -1240,7 +1305,7 @@ public final class ConnectorFeedTest {
             tasks = new File(directory, "tasks");
             bus = new ProactiveEventBus(new ProactiveEventStore(new File(directory, "events")), clock::get, ZONE);
             events = new ProactiveEvents(bus, new ProactiveEventJobs(tasks, id -> {}), clock::get);
-            cards = new ConnectorFeed(new File(directory, "connectors"), feed, clock::get, () -> ZONE);
+            cards = new ConnectorFeed(new File(directory, "connectors"), feed, projects, clock::get, () -> ZONE);
             agent = new FeedAgent(new File(directory, "connectors"), cards, new FeedAgent.Host() {
                 @Override public String activeRuntime() { return "codex"; }
                 @Override public String startThread() {
@@ -1464,9 +1529,9 @@ public final class ConnectorFeedTest {
             JSONObject first = rig.agent.tool(thread, card("gmail:t2", 0.8, "Ada asks for the quote").put("state", "m1"));
             String id = first.getString("cardId");
             check(rig.feed.cards.get(id).getLong("revision") == first.getLong("revision"), "the Feed's card carries its publication revision");
-            rig.feed.user("action", id, "dismiss", rig.clock.get());
             JSONObject second = rig.agent.tool(thread, card("gmail:t2", 0.9, "Ada replied: by 6pm").put("state", "m2"));
-            check(second.getBoolean("replaced") && second.getLong("revision") > first.getLong("revision"), "replaced before the dismissal was read");
+            check(second.getBoolean("replaced") && second.getLong("revision") > first.getLong("revision"), "replaced before the dismissal arrives");
+            rig.feed.user("action", id, "dismiss", rig.clock.get(), first.getLong("revision"));
             rig.agent.tend(rig.events);
             JSONObject item = row(rig.agent.tool(thread, new JSONObject().put("action", "items")), "items", "item", "gmail:t2");
             check(rig.feed.cards.containsKey(id) && item.getString("disposition").equals("card") && !item.has("removedByUserInStates") && item.getString("cardId").equals(id),
@@ -1474,6 +1539,22 @@ public final class ConnectorFeedTest {
             rig.feed.user("remove", id, null, rig.clock.get());
             rig.agent.tend(rig.events);
             check(rig.agent.tool(thread, card("gmail:t2", 0.9, "Again").put("state", "m2")).getString("code").equals("REMOVED_BY_USER"), "a removal of the card shown now applies");
+            // Dismissed and not read yet when a later state is published: the dismissal is kept, and the new state shows.
+            rig.agent.tool(thread, card("gmail:t2", 0.9, "Ada: by 5pm after all").put("state", "m3"));
+            rig.feed.user("action", id, "dismiss", rig.clock.get());
+            JSONObject fourth = rig.agent.tool(thread, card("gmail:t2", 0.9, "Ada: thanks, one more thing").put("state", "m4"));
+            item = row(rig.agent.tool(thread, new JSONObject().put("action", "items")), "items", "item", "gmail:t2");
+            check(fourth.getBoolean("shown") && !fourth.getBoolean("replaced") && item.getJSONArray("removedByUserInStates").toString().equals("[\"m2\",\"m3\"]"),
+                    "what the user did is read before the next state is published: " + item);
+            // The next state could not reach the Feed, and the user removes the card still shown.
+            rig.feed.unavailable = true;
+            rig.agent.tool(thread, card("gmail:t2", 0.9, "Ada: never mind").put("state", "m5"));
+            rig.feed.unavailable = false;
+            check(rig.feed.cards.get(id).getLong("revision") == fourth.getLong("revision"), "the Feed still shows the state before");
+            rig.feed.user("remove", id, null, rig.clock.get());
+            JSONArray due = rig.cards.tend("sub:user-1");
+            check(!rig.feed.cards.containsKey(id) && due.length() == 1 && due.getJSONObject(0).getJSONArray("removedByUserInStates").toString().equals("[\"m2\",\"m3\",\"m4\"]"),
+                    "the retry does not bring the card back; the state the user has not seen is judged again: " + due);
         } finally {
             rig.close();
         }
@@ -1491,7 +1572,7 @@ public final class ConnectorFeedTest {
         Files.createDirectories(directory.toPath());
         Files.writeString(new File(directory, "feed.json").toPath(), new JSONObject().put("account", "sub:user-1").put("items", items)
                 .put("cards", new JSONObject()).put("actions", new JSONArray()).toString());
-        ConnectorFeed cards = new ConnectorFeed(directory, new Feed(), () -> at, () -> ZONE);
+        ConnectorFeed cards = new ConnectorFeed(directory, new Feed(), new Projects(), () -> at, () -> ZONE);
         ConnectorFeed.Guard open = app -> {};
         check(code(() -> cards.track("sub:user-1", new JSONObject().put("item", "gmail:one-more").put("disposition", "track"), open)).equals("TOO_MANY_ITEMS"),
                 "a new item past the limit is refused");
@@ -1536,5 +1617,251 @@ public final class ConnectorFeedTest {
             for (int index = 0; index < bindings.length(); index++) if (!bindings.getJSONObject(index).has("cron")) return bindings.getJSONObject(index);
             throw new AssertionError("no subscription");
         }
+    }
+
+    // ---------------------------------------------------------------- compiling a card's project
+
+    /** Compiling takes seconds: what changed meanwhile decides, not what was true before. */
+    static void whileCompiling(File directory) throws Exception {
+        try {
+            Rig rig = new Rig(directory, "gmail", "slack");
+            rig.turn();
+            String thread = rig.thread();
+            // The cards stay readable during a build, from another thread, as the reply sheet and the status read them.
+            boolean[] read = {false};
+            rig.projects.building = () -> {
+                Thread reader = new Thread(() -> {
+                    try { read[0] = rig.cards.cards("sub:user-1").length() == 0; } catch (Exception unread) { /* stays false */ }
+                });
+                reader.setDaemon(true);
+                reader.start();
+                try { reader.join(5000); } catch (InterruptedException stopped) { throw new IllegalStateException(stopped); }
+            };
+            JSONObject first = rig.agent.tool(thread, card("gmail:t1", 0.8, "Ada asks for the quote").put("state", "m1"));
+            check(read[0] && first.getBoolean("shown"), "a build holds no lock of the cards");
+            // The user removes the card while its next publication is compiled in the same state.
+            String id = first.getString("cardId");
+            rig.projects.building = () -> {
+                try {
+                    rig.feed.user("remove", id, null, rig.clock.get());
+                } catch (Exception failure) { throw new IllegalStateException(failure); }
+            };
+            check(rig.agent.tool(thread, card("gmail:t1", 0.9, "Ada asks for the quote, again").put("state", "m1")).getString("code").equals("REMOVED_BY_USER")
+                    && !rig.feed.cards.containsKey(id), "a card removed while it was compiled stays removed, before any housekeeping read it");
+            rig.projects.building = () -> {};
+            rig.cards.tend("sub:user-1");
+            check(!rig.feed.cards.containsKey(id), "and after it");
+            // An app is switched off during the build: neither a card nor a digest of it comes back.
+            rig.projects.building = () -> {};
+            for (String item : new String[] {"gmail:n1", "slack:n2"})
+                rig.agent.tool(thread, new JSONObject().put("action", "track").put("item", item).put("disposition", "digest").put("title", item));
+            JSONObject digest = card("gmail:unused", 0.5, "Your newsletters").put("action", "digest").put("items", new JSONArray().put("gmail:n1").put("slack:n2"));
+            digest.remove("item");
+            digest.remove("expiresAt");
+            int published = rig.feed.calls.size();
+            rig.projects.building = () -> rig.off.add("slack");
+            for (JSONObject late : new JSONObject[] {card("slack:D1", 0.8, "Linus asks for the window"), digest}) {
+                rig.off.clear();
+                check(rig.agent.tool(thread, late).getString("code").equals("SOURCE_CHANGED"), "an app switched off during the build gets no card");
+            }
+            JSONArray items = rig.agent.tool(thread, new JSONObject().put("action", "items")).getJSONArray("items");
+            check(rig.feed.calls.size() == published && !items.toString().contains("slack:D1"), "and nothing is published or tracked for it");
+        } finally {
+            FeedAgent.install(null);
+        }
+    }
+
+    private interface Meanwhile {
+        void run(Rig rig, String cardId) throws Exception;
+    }
+
+    /**
+     * One kind of card on the Feed, then published again while {@code meanwhile} happens during the
+     * build. Returns the answer; {@code after} looks at what is left.
+     */
+    private static JSONObject compiledWhile(File directory, boolean digest, String state, Meanwhile meanwhile, Meanwhile after) throws Exception {
+        Rig rig = new Rig(directory, "gmail");
+        try {
+            rig.turn();
+            String thread = rig.thread();
+            JSONObject request = card("gmail:t1", 0.8, "Ada asks for the quote").put("state", "m1");
+            if (digest) {
+                rig.agent.tool(thread, new JSONObject().put("action", "track").put("item", "gmail:t1").put("disposition", "digest").put("title", "News"));
+                request.put("action", "digest").put("items", new JSONArray().put("gmail:t1"));
+                request.remove("item");
+                request.remove("expiresAt");
+            }
+            String cardId = rig.agent.tool(thread, request).getString("cardId");
+            check(rig.feed.cards.containsKey(cardId), "on the Feed before the build");
+            rig.projects.building = () -> {
+                rig.projects.building = () -> {};
+                try { meanwhile.run(rig, cardId); } catch (Exception failure) { throw new IllegalStateException(failure); }
+            };
+            JSONObject answer = rig.agent.tool(thread, new JSONObject(request.toString()).put("state", state).put("title", "Ada asks again"));
+            after.run(rig, cardId);
+            return answer;
+        } finally {
+            rig.close();
+        }
+    }
+
+    /** After the build the user's actions are read from the Feed, which takes time too: the account and the app's switch are checked once more after it. */
+    private static void changedWhileReading(File directory, boolean digest) throws Exception {
+        String kind = digest ? "digest" : "item";
+        JSONObject switched = readWhile(new File(directory, "switched"), digest, rig -> rig.user[0] = "sub:user-2", rig -> {
+            rig.agent.ensure(rig.on);
+            rig.cards.track("sub:user-2", new JSONObject().put("item", "gmail:second").put("disposition", "track").put("title", "Second account"), app -> {});
+            JSONArray items = rig.cards.items("sub:user-2", 10);
+            check(items.length() == 1 && items.getJSONObject(0).getString("item").equals("gmail:second") && rig.cards.cards("sub:user-2").length() == 0
+                    && rig.feed.cards.isEmpty(), "the new account holds only what it tracks itself: " + items);
+        });
+        check(switched.getString("code").equals("STALE_TURN"), kind + ": another account signed in during the read: " + switched);
+        JSONObject signedOut = readWhile(new File(directory, "signed-out"), digest, rig -> rig.user[0] = null, rig -> {});
+        check(signedOut.getString("code").equals("STALE_TURN"), kind + ": signed out during the read: " + signedOut);
+        JSONObject switchedOff = readWhile(new File(directory, "switched-off"), digest, rig -> rig.off.add("gmail"), rig -> {});
+        check(switchedOff.getString("code").equals("SOURCE_CHANGED"), kind + ": the app was switched off during the read: " + switchedOff);
+    }
+
+    private interface Change {
+        void run(Rig rig) throws Exception;
+    }
+
+    /** {@link #compiledWhile}, with {@code change} during the first read of the Feed's events after the build: nothing is published or written. */
+    private static JSONObject readWhile(File directory, boolean digest, Change change, Change after) throws Exception {
+        java.nio.file.Path file = new File(directory, "connectors/feed.json").toPath();
+        byte[][] kept = {null};
+        return compiledWhile(directory, digest, "m1", (rig, cardId) -> rig.feed.reading = () -> {
+            rig.feed.reading = () -> {};
+            try {
+                kept[0] = Files.readAllBytes(file);
+                change.run(rig);
+            } catch (Exception failure) { throw new IllegalStateException(failure); }
+        }, (rig, cardId) -> {
+            check(kept[0] != null, "the Feed's events are read after the build");
+            check(rig.feed.calls.stream().filter(call -> call.startsWith("publish")).count() == 1, "nothing more is published after the read");
+            check(java.util.Arrays.equals(kept[0], Files.readAllBytes(file)), "nothing is written after the read");
+            after.run(rig);
+        });
+    }
+
+    /** The account signed in, the user's own removals and the agent's retractions are read again after a build, for both kinds of card. */
+    static void changedWhileCompiling(File directory) throws Exception {
+        for (boolean digest : new boolean[] {false, true}) {
+            String kind = digest ? "digest" : "item";
+            Meanwhile gone = (rig, cardId) -> {
+                rig.cards.tend(rig.user[0]);
+                check(!rig.feed.cards.containsKey(cardId), "the card stays off the Feed");
+            };
+            // Another account signs in, and its first reconcile and turn have not run.
+            JSONObject switched = compiledWhile(new File(directory, kind + "-switched"), digest, "m1", (rig, cardId) -> rig.user[0] = "sub:user-2", gone);
+            check(switched.getString("code").equals("STALE_TURN"), kind + ": another account signed in: " + switched);
+            // Another account signed in, was reconciled and already tracks something: the old turn must not open its own account's cards again.
+            byte[][] kept = {null};
+            Meanwhile secondAccount = (rig, cardId) -> {
+                rig.user[0] = "sub:user-2";
+                rig.agent.ensure(rig.on);
+                rig.cards.track("sub:user-2", new JSONObject().put("item", "gmail:second").put("disposition", "track").put("title", "Second account"), app -> {});
+                kept[0] = Files.readAllBytes(new File(directory, kind + "-synced/connectors/feed.json").toPath());
+            };
+            JSONObject synced = compiledWhile(new File(directory, kind + "-synced"), digest, "m1", secondAccount, (rig, cardId) -> {
+                check(java.util.Arrays.equals(kept[0], Files.readAllBytes(new File(directory, kind + "-synced/connectors/feed.json").toPath())), "nothing is written");
+                check(rig.cards.items("sub:user-2", 10).length() == 1 && rig.feed.cards.isEmpty(), "the new account keeps its tracked item and gets no card");
+            });
+            check(synced.getString("code").equals("STALE_TURN"), kind + ": the new account is untouched: " + synced);
+            JSONObject signedOut = compiledWhile(new File(directory, kind + "-signed-out"), digest, "m1", (rig, cardId) -> rig.user[0] = null, (rig, cardId) ->
+                    check(rig.feed.calls.stream().filter(call -> call.startsWith("publish")).count() == 1, "nothing more is published after sign-out"));
+            check(signedOut.getString("code").equals("STALE_TURN"), kind + ": signed out: " + signedOut);
+            changedWhileReading(new File(directory, kind + "-reading"), digest);
+
+            // The user removes the card, and nothing has read it from the Feed when the build ends.
+            JSONObject removed = compiledWhile(new File(directory, kind + "-removed"), digest, "m1", (rig, cardId) -> rig.feed.user("remove", cardId, null, rig.clock.get()), gone);
+            check(removed.getString("code").equals(digest ? "STALE_TURN" : "REMOVED_BY_USER"), kind + ": removed by the user: " + removed);
+            // Even when the Feed's events cannot be read, the Feed itself refuses to bring it back.
+            JSONObject unread = compiledWhile(new File(directory, kind + "-unread"), digest, "m1", (rig, cardId) -> {
+                rig.feed.user("remove", cardId, null, rig.clock.get());
+                rig.feed.eventsUnavailable = true;
+            }, (rig, cardId) -> {
+                rig.feed.eventsUnavailable = false;
+                gone.run(rig, cardId);
+            });
+            check(unread.getString("code").equals("REMOVED_BY_USER"), kind + ": the Feed refuses a card the user removed: " + unread);
+            // A retraction, by item or by card.
+            JSONObject retracted = compiledWhile(new File(directory, kind + "-retracted"), digest, "m1",
+                    (rig, cardId) -> rig.agent.tool(rig.thread(), new JSONObject().put("action", "retract").put("cardId", cardId)), gone);
+            check(retracted.getString("code").equals("STALE_TURN"), kind + ": retracted: " + retracted);
+            JSONObject ignored = compiledWhile(new File(directory, kind + "-ignored"), digest, "m1",
+                    (rig, cardId) -> rig.agent.tool(rig.thread(), new JSONObject().put("action", "retract").put("item", "gmail:t1").put("ignore", true)),
+                    (rig, cardId) -> check(new JSONObject(Files.readString(new File(directory, kind + "-ignored/connectors/feed.json").toPath())).getJSONObject("items")
+                            .getJSONObject("gmail:t1").getString("disposition").equals("ignore"), "the item stays ignored"));
+            check(ignored.getString("code").equals("STALE_TURN"), kind + ": its item is ignored: " + ignored);
+        }
+        // A later state than the one removed: refused this time, and shown when the agent asks again.
+        JSONObject later = compiledWhile(new File(directory, "later"), false, "m2", (rig, cardId) -> rig.feed.user("remove", cardId, null, rig.clock.get()), (rig, cardId) -> {
+            check(!rig.feed.cards.containsKey(cardId), "a removal during the build stops this publication");
+            check(rig.agent.tool(rig.thread(), card("gmail:t1", 0.8, "Ada asks again").put("state", "m2")).getBoolean("shown"), "the new state may be published after it");
+        });
+        check(later.getString("code").equals("STALE_TURN"), "the item changed: " + later);
+
+        // A first card, retracted before there is one to take down.
+        Rig rig = new Rig(new File(directory, "first"), "gmail");
+        try {
+            rig.turn();
+            String thread = rig.thread();
+            rig.agent.tool(thread, new JSONObject().put("action", "track").put("item", "gmail:t9").put("disposition", "track").put("title", "Quote"));
+            rig.projects.building = () -> {
+                try {
+                    rig.agent.tool(thread, new JSONObject().put("action", "retract").put("item", "gmail:t9").put("ignore", true));
+                } catch (Exception failure) { throw new IllegalStateException(failure); }
+            };
+            check(rig.agent.tool(thread, card("gmail:t9", 0.8, "Quote")).getString("code").equals("STALE_TURN") && rig.feed.cards.isEmpty(), "an ignored item gets no first card");
+            rig.projects.building = () -> {};
+            // The project fits and the whole card does not: the item must not name a card that never was.
+            JSONObject large = card("gmail:t8", 0.8, "Large").put("params", new JSONObject().put("text", "x".repeat(95_000)));
+            large.getJSONObject("actions").put("ask", new JSONObject().put("label", "Ask").put("intent", new JSONObject().put("type", "ask-taku").put("prompt", "y".repeat(8_000))));
+            rig.agent.tool(thread, new JSONObject().put("action", "track").put("item", "gmail:t8").put("disposition", "track").put("title", "Small"));
+            check(rig.agent.tool(thread, large).getString("code").equals("CARD_TOO_LARGE"), "a card past the limit is refused");
+            JSONObject item = row(rig.agent.tool(thread, new JSONObject().put("action", "items")), "items", "item", "gmail:t8");
+            check(!item.has("cardId") && item.getString("disposition").equals("track") && item.getString("title").equals("Small"), "and leaves its item as it was: " + item);
+        } finally {
+            rig.close();
+        }
+    }
+
+    /** Cards an earlier build kept in the retired format: shown ones run out, waiting ones are judged again. */
+    static void retiredFormat(File directory) throws Exception {
+        long at = Instant.parse("2026-12-17T02:00:00Z").toEpochMilli();
+        now = () -> at;
+        Files.createDirectories(directory.toPath());
+        JSONObject items = new JSONObject(), kept = new JSONObject();
+        String[] names = {"shown", "waiting", "unsent"};
+        for (int index = 0; index < names.length; index++) {
+            String key = "gmail:" + names[index], id = "rec.connector.gmail." + ConnectorFeed.digest(key);
+            items.put(key, new JSONObject().put("item", key).put("app", "gmail").put("title", names[index]).put("disposition", "card").put("cardId", id).put("updatedAt", at).put("removedStates", new JSONArray()));
+            JSONObject old = new JSONObject().put("id", id).put("actions", new JSONObject().put("go", new JSONObject().put("label", "Reply").put("intent", new JSONObject()
+                            .put("type", "reply-email").put("app", "gmail").put("threadId", "t1").put("to", "ada@example.com").put("subject", "Re: Quote").put("text", "Yes"))))
+                    .put("ui", new JSONObject().put("catalog", "taku-feed-1").put("spec", new JSONObject()));
+            kept.put(id, new JSONObject().put("cardId", id).put("item", key).put("app", "gmail").put("revision", index + 1).put("score", 0.8).put("rank", 80).put("createdAt", at).put("card", old)
+                    .put("showFrom", names[index].equals("waiting") ? at + ConnectorFeed.HOUR : at).put("expiresAt", at + ConnectorFeed.DAY)
+                    .put("shown", names[index].equals("shown")).put("pending", names[index].equals("unsent") ? "publish" : ""));
+        }
+        String digestId = "rec.connector.digest.20261217";
+        items.put("gmail:news", new JSONObject().put("item", "gmail:news").put("app", "gmail").put("disposition", "digest").put("digestCard", digestId).put("updatedAt", at));
+        kept.put(digestId, new JSONObject().put("cardId", digestId).put("item", "digest:2026-12-17").put("app", "digest").put("expiresAt", at + ConnectorFeed.DAY).put("pending", "publish")
+                .put("card", new JSONObject().put("ui", new JSONObject().put("catalog", "taku-feed-1"))).put("members", new JSONObject().put("items", new JSONArray().put("gmail:news")).put("sources", new JSONArray().put("gmail"))));
+        Files.writeString(new File(directory, "feed.json").toPath(), new JSONObject().put("account", "sub:user-1").put("revision", 3).put("items", items).put("cards", kept).toString());
+
+        Feed feed = new Feed();
+        ConnectorFeed cards = new ConnectorFeed(directory, feed, new Projects(), () -> at, () -> ZONE);
+        JSONArray due = cards.tend("sub:user-1");
+        java.util.TreeSet<String> again = new java.util.TreeSet<>();
+        for (int index = 0; index < due.length(); index++) again.add(due.getJSONObject(index).getString("item"));
+        check(again.equals(Set.of("gmail:waiting", "gmail:unsent", "gmail:news")), "what the Home Feed would refuse is judged again: " + again);
+        JSONArray left = cards.cards("sub:user-1");
+        String shownId = "rec.connector.gmail." + ConnectorFeed.digest("gmail:shown");
+        check(left.length() == 1 && left.getJSONObject(0).getString("cardId").equals(shownId) && !left.getJSONObject(0).has("project") && feed.calls.isEmpty(),
+                "the card the Feed already has stays until it runs out, and none is sent in the old format: " + left);
+        check(cards.replyTarget("sub:user-1", shownId, "gmail", "go").getBoolean("available"), "its reply still opens");
+        JSONObject renewed = cards.publish("sub:user-1", card("gmail:shown", 0.8, "Ada asks again").put("state", "m2"), app -> {});
+        check(renewed.getBoolean("replaced") && feed.cards.get(shownId).getJSONObject("ui").getString("catalog").equals("taku-nsh-1"), "a new state replaces it with an NSH card");
     }
 }

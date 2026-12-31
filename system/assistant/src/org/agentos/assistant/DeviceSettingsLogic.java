@@ -6,13 +6,13 @@ import java.util.Set;
 
 /** Strict quick-setting arguments, independent of Android and JSON coercion. */
 final class DeviceSettingsLogic {
-    static final List<String> SECTIONS = List.of("battery", "storage", "display", "volume", "dnd", "connectivity");
+    static final List<String> SECTIONS = List.of("battery", "storage", "display", "volume", "sound", "dnd", "connectivity");
     static final List<String> STREAMS = List.of("media", "ring", "alarm", "notification");
     static final Set<String> DISPLAY = Set.of("brightness", "brightnessMode", "autoRotate", "screenTimeoutMs");
     static final Set<String> CONNECTIVITY = Set.of("wifi", "bluetooth", "airplaneMode");
     static final Set<String> ERRORS = Set.of("SETTINGS_PERMISSION_DENIED", "SETTINGS_ACTION_UNSUPPORTED", "INVALID_JSON",
             "REQUEST_TOO_LARGE", "INVALID_SECTION", "INVALID_ARGUMENT", "INVALID_BRIGHTNESS", "INVALID_TIMEOUT",
-            "INVALID_STREAM", "INVALID_VOLUME_LEVEL", "INVALID_DND_MODE", "SETTINGS_WRITE_UNSUPPORTED",
+            "INVALID_STREAM", "INVALID_VOLUME_LEVEL", "INVALID_DND_MODE", "INVALID_RINGER_MODE", "SETTINGS_WRITE_UNSUPPORTED",
             "SETTINGS_UPDATE_NOT_VERIFIED", "SETTINGS_SOURCE_UNAVAILABLE", "SETTINGS_PROVIDER_ERROR",
             "OPERATION_NOT_FOUND", "OPERATION_NOT_CANCELLABLE", "OPERATION_FAILED", "OPERATION_BUSY", "OPERATION_CANCELLED",
             "LOCATION_DISABLED", "LOCATION_PERMISSION_REQUIRED", "LOCATION_FIX_UNAVAILABLE", "LOCATION_FIX_STALE",
@@ -23,7 +23,7 @@ final class DeviceSettingsLogic {
             case "status" -> {
                 keys(input, Set.of("section"), false);
                 if (input.containsKey("section")) choice(input.get("section"),
-                        List.of("all", "battery", "storage", "display", "volume", "dnd", "connectivity"), "INVALID_SECTION");
+                        List.of("all", "battery", "storage", "display", "volume", "sound", "dnd", "connectivity"), "INVALID_SECTION");
             }
             case "display/set" -> {
                 keys(input, DISPLAY, true);
@@ -36,6 +36,10 @@ final class DeviceSettingsLogic {
                 keys(input, Set.of("stream", "level"), true);
                 choice(input.get("stream"), STREAMS, "INVALID_STREAM");
                 integer(input.get("level"), 0, Integer.MAX_VALUE, "INVALID_VOLUME_LEVEL");
+            }
+            case "sound/set" -> {
+                keys(input, Set.of("ringerMode"), true);
+                choice(input.get("ringerMode"), List.of("normal", "vibrate", "silent"), "INVALID_RINGER_MODE");
             }
             case "dnd/set" -> {
                 keys(input, Set.of("mode"), true);

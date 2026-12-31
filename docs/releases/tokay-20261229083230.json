@@ -1,0 +1,95 @@
+{
+  "schemaVersion": 1,
+  "product": "TakuOS",
+  "version": "1.4.5",
+  "build": "20261229083230",
+  "device": "tokay",
+  "model": "Pixel 9",
+  "androidRelease": "17",
+  "androidSdk": 37,
+  "platformSecurityPatch": "2026-12-01",
+  "firmwareBaseline": "CP3A.261005.005",
+  "arb": {
+    "partitionContract": "full-26",
+    "firmwareBaseline": "CP3A.261005.005",
+    "platformSecurityPatch": "2026-12-01",
+    "vendorSecurityPatch": "2026-10-05",
+    "avbRollbackIndices": null,
+    "minBootloaderVersion": null
+  },
+  "releaseType": "development-preview",
+  "githubReleaseTag": "v1.4.5-20261229083230",
+  "fullOta": {
+    "filename": "TakuOS-1.4.5-tokay-20261229083230-full.zip",
+    "url": "https://download.taku.ai/releases/taku-os/tokay/20261229083230/TakuOS-1.4.5-tokay-20261229083230-full.zip",
+    "bytes": 2857654726,
+    "sha256": "af9e86907ba77ce4b66b7bd7edffc46242e2dcd800546b4136d613cb039783b1"
+  },
+  "recovery": {
+    "filename": "TakuOS-1.4.5-tokay-20261229083230-recovery.zip",
+    "url": "https://github.com/Taku-OS/taku-os/releases/download/v1.4.5-20261229083230/TakuOS-1.4.5-tokay-20261229083230-recovery.zip",
+    "bytes": 41687286,
+    "sha256": "3a6aa6f6d442613b46cbea8e11be8f18dd262e9a984588651f523731c25867ba"
+  },
+  "recoveryImages": [
+    {
+      "file": "boot.img",
+      "bytes": 67108864,
+      "sha256": "ae4a86b5d52c67b6ed47e03f9639a18ba3589fdbfe497effa3f8748b09188e48"
+    },
+    {
+      "file": "dtbo.img",
+      "bytes": 16777216,
+      "sha256": "91b21cb25ea42128df9f0b71fd3fdebca811e34684699cccfe94efc833273f82"
+    },
+    {
+      "file": "vendor_kernel_boot.img",
+      "bytes": 67108864,
+      "sha256": "9aa72405b1e728034126cfa29c40ddb8ebd9969267b8476123b772b6c7b02e08"
+    },
+    {
+      "file": "vendor_boot.img",
+      "bytes": 67108864,
+      "sha256": "0e81311d27b28960e221276a9ce3b176fdfe439b27a9967413025d0484294006"
+    }
+  ],
+  "emulator": {
+    "arm64": {
+      "build": "20261229083230",
+      "filename": "TakuOS-emulator-arm64-20261229083230-images.tar.gz",
+      "url": "https://download.taku.ai/releases/taku-os/emu64a/20261229083230/TakuOS-emulator-arm64-20261229083230-images.tar.gz",
+      "bytes": 2356013692,
+      "sha256": "c265f762f4519901aa0a2ed32c5946dc43d7b03973188eba9b89fedab05a2a4a"
+    }
+  },
+  "gsi": {
+    "arm64": {
+      "build": "20261229083230",
+      "manifestUrl": "https://download.taku.ai/releases/taku-os/gsi_arm64/20261229083230/dsu-manifest.json",
+      "sha256SumsUrl": "https://download.taku.ai/releases/taku-os/gsi_arm64/20261229083230/SHA256SUMS",
+      "rawSystemBytes": 4532719616,
+      "systemImgGz": {
+        "filename": "taku-gsi-arm64-20261229083230.system.img.gz",
+        "url": "https://download.taku.ai/releases/taku-os/gsi_arm64/20261229083230/taku-gsi-arm64-20261229083230.system.img.gz",
+        "bytes": 2336935265,
+        "sha256": "eac7849c65bec60cfe406fd2182f4c6bb9f126c63e61f27787dbc60612c2e37d"
+      },
+      "dsuZip": {
+        "filename": "taku-gsi-arm64-20261229083230-dsu.zip",
+        "url": "https://download.taku.ai/releases/taku-os/gsi_arm64/20261229083230/taku-gsi-arm64-20261229083230-dsu.zip",
+        "bytes": 2336935481,
+        "sha256": "059bafb563f8acd289ea81698714b4aa54713c794bf8d5a00c664a9159f9d3f2"
+      }
+    }
+  },
+  "verification": {
+    "nativeUpdateTargetBuild": "20261229083230",
+    "nativeUpdateAndRebootVerified": false,
+    "firstInstallFromStockVerified": false,
+    "emulatorImagePublished": true,
+    "recoverySignerMatchesOta": true
+  },
+  "sourceCommit": "c66632cf2b7aa6c145848faaaeeaf66a1922a1ea",
+  "documentationUrl": "https://docs.taku.ai/quickstart/mobile/",
+  "licenseScope": "Original Taku source is Apache-2.0. Bundled third-party components retain their own terms."
+}

@@ -296,6 +296,53 @@ public final class AgentViewRoutingHostTest {
                 "live checkpoint is private without modifying the app-server event");
     }
 
+    private static JSONObject start(JSONObject thread) throws Exception {
+        NativeBridge.Call call = new NativeBridge.Call("thread/start", new JSONObject());
+        CodexAppServer server = CodexAppServer.shared;
+        server.nativeRequest(call);
+        check(NativeBridge.complete(new JSONObject().put("id", server.nextRequest)
+                .put("result", new JSONObject().put("thread", thread))), "the real bridge completed the start");
+        return call.result.get(2, TimeUnit.SECONDS).getJSONObject("thread");
+    }
+
+    private static void notAConversation(String id, String what) throws Exception {
+        AgentViews.index();
+        check(AgentViews.snapshot(id) == null, what + " has no conversation view");
+        check(!new File(AgentViews.ROOT, id + ".json").exists(), what + " leaves its input and output off the disk");
+        check(!Files.readString(new File(AgentViews.ROOT, "threads.json").toPath()).contains(id),
+                what + " is not in the conversation list");
+    }
+
+    /** Title and memory organizer runs use threads the runtime never stores: they are not conversations. */
+    private static void ephemeralThreadsStayOutOfTheConversationView() throws Exception {
+        JSONObject thread = thread("appServer").put("ephemeral", true);
+        String id = thread.getString("id"), turnId = UUID.randomUUID().toString();
+        String input = "synthetic organizer input", output = "{\"title\":\"synthetic title\"}";
+        check(id.equals(start(thread).getString("id")), "the caller still receives its ephemeral thread");
+        AgentViews.event(new JSONObject().put("method", "thread/started")
+                .put("params", new JSONObject().put("thread", thread)));
+        JSONObject user = new JSONObject().put("id", "input").put("type", "userMessage")
+                .put("content", new JSONArray().put(new JSONObject().put("type", "text").put("text", input)));
+        JSONObject reply = new JSONObject().put("id", "output").put("type", "agentMessage").put("text", output);
+        JSONObject turn = new JSONObject().put("id", turnId).put("status", "inProgress").put("items", new JSONArray());
+        AgentViews.event(new JSONObject().put("method", "turn/started")
+                .put("params", new JSONObject().put("threadId", id).put("turn", turn)));
+        for (JSONObject item : new JSONObject[]{user, reply}) AgentViews.event(new JSONObject().put("method", "item/completed")
+                .put("params", new JSONObject().put("threadId", id).put("turnId", turnId).put("item", item)));
+        AgentViews.event(new JSONObject().put("method", "turn/completed").put("params", new JSONObject().put("threadId", id)
+                .put("turn", turn.put("status", "completed").put("items", new JSONArray().put(user).put(reply)))));
+        notAConversation(id, "a finished ephemeral run");
+        read(thread, false);
+        notAConversation(id, "a later read of an ephemeral thread");
+
+        JSONObject stored = thread("appServer").put("ephemeral", false);
+        String storedId = stored.getString("id");
+        start(stored);
+        check(AgentViews.snapshot(storedId) != null
+                        && Files.readString(new File(AgentViews.ROOT, "threads.json").toPath()).contains(storedId),
+                "a stored thread started the same way is still listed");
+    }
+
     public static void main(String[] args) throws Exception {
         CodexAppServer.shared = new CodexAppServer();
         nativeReadKeepsChildIdentity();
@@ -307,6 +354,7 @@ public final class AgentViewRoutingHostTest {
         historyRefreshDoesNotBlockNativeRouting(true);
         notebookPageSharesTheHistoryBudget();
         mailArgumentsStayOutOfTheConversationView();
+        ephemeralThreadsStayOutOfTheConversationView();
         JSONObject acp = thread("acp").put("runtimeId","acp:mock").put("name","Restored chat");
         String id = acp.getString("id");
         acp.getJSONArray("turns").put(new JSONObject().put("id","a").put("status","completed")
@@ -320,6 +368,6 @@ public final class AgentViewRoutingHostTest {
         check("interrupted".equals(restored.getJSONArray("turns").getJSONObject(1).getString("status")),"lost turn");
         check(AgentViews.snapshot(id)!=null,"ACP thread reindexed");
         check(AgentViews.restoreAcp(UUID.randomUUID().toString())==null,"missing thread must not be created");
-        System.out.println("PASS AgentViewRoutingHostTest: " + checks + " checks, 10 cases");
+        System.out.println("PASS AgentViewRoutingHostTest: " + checks + " checks, 11 cases");
     }
 }

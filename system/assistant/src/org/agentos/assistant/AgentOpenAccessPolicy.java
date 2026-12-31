@@ -22,7 +22,8 @@ public final class AgentOpenAccessPolicy {
             "composer/read", "composer/receipt", "composer/options/read",
             "skills/read", "skills/community/catalog", "skills/community/detail",
             "skills/community/check-update", "skills/credentials/status",
-            "runtime/list", "runtime/read", "runtime/account/read");
+            "runtime/list", "runtime/read", "runtime/account/read",
+            "genui/capabilities");
 
     /**
      * Methods that hand out or replace a credential, or spend the owner's data or account: trusted
@@ -40,6 +41,17 @@ public final class AgentOpenAccessPolicy {
             "runtime/install", "runtime/install/cancel", "runtime/uninstall",
             "runtime/account/save", "runtime/account/clear", "runtime/account/login", "runtime/account/cancel", "runtime/account/auth");
 
+    // The platform Shortcuts UI has no blanket taku.root grant. callShortcut additionally
+    // checks the caller package, platform signature and unlocked owner before dispatch.
+    private static final Set<String> SIDEKICK_UI = Set.of(
+            // The Shortcuts home screen loads these four lists alongside the Sidekick switch.
+            "shortcuts/list", "shortcuts/runs", "shortcuts/triggers/list", "recordings/drafts",
+            "shortcuts/sidekick/status", "shortcuts/sidekick/setEnabled", "shortcuts/sidekick/respond",
+            "shortcuts/sidekick/run", "shortcuts/sidekick/quickAction",
+            "shortcuts/sidekick/operation", "shortcuts/sidekick/cancel",
+            "shortcuts/sidekick/config/get", "shortcuts/sidekick/config/set",
+            "shortcuts/sidekick/show", "shortcuts/sidekick/dismiss", "shortcuts/sidekick/capture");
+
     private static final Set<String> TRUSTED_TASKS = Set.of("interrupt", "cancelQueued", "readTaskDetail",
             "nativeFigurineDelivery", "nativeFigurineReady", "figurine/read", "figurine/view", "figurine/island");
     // A frame shows everything inspectUi reads and more, including fields the Vault masks.
@@ -47,6 +59,14 @@ public final class AgentOpenAccessPolicy {
             "workspaces/list", "workspaces/livePolicy", "workspaces/inspectUi", "workspaces/frame", "workspaces/configure", "workspaces/release");
 
     private AgentOpenAccessPolicy() {}
+
+    /**
+     * Cards, their source, what they were given and what they did belong to the phone's owner and are shared by
+     * every trusted caller, without a record of which app made them. A method that is added here is one of them.
+     */
+    public static boolean isSharedGenUi(String method) {
+        return method.startsWith("genui/") && !method.equals("genui/capabilities");
+    }
 
     public static String requiredScope(String method) {
         // Draft/option writes can alter a later GUI submission; protect those as well as submit.
@@ -61,7 +81,7 @@ public final class AgentOpenAccessPolicy {
                 || method.startsWith("shortcuts/") || method.startsWith("recordings/")
                 // Event bindings can let an event start an agent turn, and buffers hold outside content.
                 || method.startsWith("decisions/") || method.startsWith("events/")
-                || method.startsWith("runtime/");
+                || method.startsWith("runtime/") || method.startsWith("genui/");
         return ROOT_METHODS.contains(method) || sensitiveFamily && !CONTROL_READS.contains(method)
                 ? "taku.root" : "taku.control";
     }
@@ -71,6 +91,7 @@ public final class AgentOpenAccessPolicy {
     }
 
     public static String denial(String method, boolean trusted, Predicate<String> allowed) {
+        if (SIDEKICK_UI.contains(method)) return trusted ? null : "PERMISSION_DENIED";
         // Workspace leases and shared conversation stores have no third-party UID ownership.
         if (TRUSTED_WORKSPACES.contains(method)) return trusted ? null : "WORKSPACE_PERMISSION_DENIED";
         if (CREDENTIAL_METHODS.contains(method)) return trusted ? null : "PERMISSION_DENIED";
@@ -88,6 +109,7 @@ public final class AgentOpenAccessPolicy {
         if (method.startsWith("connectors/")) return trusted ? null : "PERMISSION_DENIED";
         // Recognition can spend the owner’s quota and access a conversation attachment.
         if (method.startsWith("song/") && !CONTROL_READS.contains(method)) return trusted ? null : "PERMISSION_DENIED";
+        if (isSharedGenUi(method)) return trusted ? null : "PERMISSION_DENIED";
         // Taku Proxy services spend the phone owner's Taku credits and read/write workspace files.
         if (method.startsWith("taku_service/")) return trusted ? null : "PERMISSION_DENIED";
         // A reply or composer change represents the user, even when an app has a root scope.
@@ -96,6 +118,9 @@ public final class AgentOpenAccessPolicy {
         // Taku Vault's provider methods forwarded for the Agent (VaultOpenAccess). An app calls the
         // Vault under its own UID instead, where it sees only its own packages' items.
         if (method.startsWith("vault/")) return trusted ? null : "PERMISSION_DENIED";
+        // A ticket answers only the UID whose operation was already admitted, under either scope.
+        if (method.startsWith("operation/"))
+            return allowed.test("taku.control") || allowed.test("taku.root") ? null : "PERMISSION_DENIED";
         return allowed.test(requiredScope(method)) ? null : "PERMISSION_DENIED";
     }
 

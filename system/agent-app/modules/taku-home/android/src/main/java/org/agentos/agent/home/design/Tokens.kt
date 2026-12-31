@@ -1,5 +1,6 @@
 package org.agentos.agent.home.design
 
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -30,7 +31,6 @@ internal object TakuPalette {
   val destructive = Color(0xFFCF343E)
   val destructiveDark = Color(0xFFFF7A82)
   val green300 = Color(0xFF64CE74)
-  val brand200 = Color(0xFFFF713E)
   val brand = Color(0xFFFF5A1F)            // Main/Brand
   val black = Color(0xFF000000)
   // 1-1 voice aurora blobs (Vector 4/2/5/3) and the 1-4 "working gradient" inset glows.
@@ -38,13 +38,17 @@ internal object TakuPalette {
   val auroraRed = Color(0xFFFF0000); val auroraGreen = Color(0xFF5ED100)
   val glowGreen = Color(0xFF3CFF00); val glowSky = Color(0xFF82D5FF)
   val glowOrange = Color(0xFFFF663B); val glowIndigo = Color(0xFF4766FF)
-  // Dark mode is not designed yet; these are the dark counterparts of the same roles.
-  val darkCanvas = Color(0xFF1A1A1C)
-  val darkForeground = Color(0xFFF2F2F2)
-  val darkSurfaceSecondary = Color(0xFF2A2A2D)
+  val darkCanvas = Color(0xFF1B1B1B)           // Backgrounds/Primary (dark)
+  val darkForeground = Color(0xFFE3E3E3)       // Labels/Solid (dark)
+  val darkSurfaceSecondary = Color(0xFF202020) // Backgrounds/Secondary (dark)
+  fun ink(alpha: Float) = darkCanvas.copy(alpha = alpha)
+
+  /** The lit edge of a glass card: strongest in the corners toward and away from the light. */
+  fun litEdge(corner: Float, side: Float) =
+    Brush.linearGradient(0f to surface(corner), 0.28f to surface(side), 0.72f to surface(side), 1f to surface(corner))
 }
 
-/** Colors by purpose. Light values are the Figma frames; [dark] is a first, untuned pass. */
+/** Colors by purpose: the Figma frames in light, the panel design's dark tokens in [dark]. */
 @Immutable
 data class TakuColors(
   val isDark: Boolean,
@@ -58,6 +62,8 @@ data class TakuColors(
   val iconOnInverse: Color,
   val iconDisabled: Color,
   val iconFaint: Color,
+  /** Glyphs on [surfaceIcon], which is as light in the dark. */
+  val iconOnMiniature: Color,
   // Surfaces
   val canvas: Color,
   /** Cards, widgets, pills, glass buttons (Surface/900). */
@@ -74,6 +80,8 @@ data class TakuColors(
   val surfaceMuted: Color,
   /** Backplate of folder miniatures (rounded, like the icons). */
   val surfaceIcon: Color,
+  /** What a menu's glass is tinted with, and stands on where a live card leaves a hole in the scene. */
+  val surfaceMenu: Color,
   /** Subtle circular controls (Content/50). */
   val fillSubtle: Color,
   /** Image placeholders (Content/100). */
@@ -94,6 +102,8 @@ data class TakuColors(
   /** Colour the bottom edge fades into. */
   val edgeFade: Color,
   val glassRim: Brush,
+  /** The hairline edge of a card, which keeps it apart from a background of nearly its color. */
+  val cardRim: Brush,
   /** Ink for dot charts; dots apply their own alpha ramp. */
   val dataInk: Color,
   // Accents
@@ -144,15 +154,16 @@ data class TakuColors(
       TakuColors(
         isDark = false,
         textPrimary = content900, textSecondary = content800, textTertiary = content700, textPlaceholder = content600,
-        textOnInverse = surfaceDefault, icon = foreground, iconOnInverse = surfaceDefault, iconDisabled = content300, iconFaint = content300,
+        textOnInverse = surfaceDefault, icon = foreground, iconOnInverse = surfaceDefault, iconDisabled = content300, iconFaint = content300, iconOnMiniature = foreground,
         canvas = canvas, surfaceCard = surface900, surfaceRaised = surface800, surfaceGlass = surface600, surfaceFrosted = surface500,
-        surfaceInverse = foreground, surfaceMuted = surfaceSecondary, surfaceIcon = surfaceDefault,
+        surfaceInverse = foreground, surfaceMuted = surfaceSecondary, surfaceIcon = surfaceDefault, surfaceMenu = Color(0.97f, 0.98f, 1f),
         fillSubtle = content50, fillPlaceholder = content100, fillControl = content200,
         strokeHairline = content200, strokeFrosted = surface400, strokeDropTarget = content300, strokeDropTargetActive = content600,
         scrim = content400, scrimLight = Color(0f, 0f, 0f, 0.12f), shadowMenu = content300, shadowBadge = content200, textGlow = surface400,
         edgeFade = canvas,
         glassRim = Brush.verticalGradient(0f to surface(0.95f), 0.35f to surface(0.25f), 1f to surface(0.55f)),
-        dataInk = Color.Black, accentPositive = green300, accentBrand = brand200, accentSend = brand,
+        cardRim = litEdge(corner = 0.64f, side = 0.2f),
+        dataInk = Color.Black, accentPositive = green300, accentBrand = brand, accentSend = brand,
         islandSurface = content900, islandSolid = black, islandText = surface800, islandTextMuted = surface700,
         islandInk = surfaceDefault, islandChip = surface200, islandChipText = surface900,
         islandTextStrong = surface900, islandField = surface200, islandPlaceholder = surface500,
@@ -168,15 +179,16 @@ data class TakuColors(
       TakuColors(
         isDark = true,
         textPrimary = surface900, textSecondary = surface800, textTertiary = surface700, textPlaceholder = surface600,
-        textOnInverse = darkCanvas, icon = darkForeground, iconOnInverse = darkCanvas, iconDisabled = surface(0.16f), iconFaint = surface(0.16f),
-        canvas = darkCanvas, surfaceCard = content(0.72f), surfaceRaised = content(0.6f), surfaceGlass = content(0.4f), surfaceFrosted = content(0.3f),
-        surfaceInverse = darkForeground, surfaceMuted = darkSurfaceSecondary, surfaceIcon = surfaceDefault,
-        fillSubtle = surface(0.06f), fillPlaceholder = surface(0.08f), fillControl = surface(0.12f),
-        strokeHairline = surface(0.12f), strokeFrosted = surface(0.12f), strokeDropTarget = surface(0.24f), strokeDropTargetActive = surface(0.6f),
+        textOnInverse = darkCanvas, icon = darkForeground, iconOnInverse = darkCanvas, iconDisabled = surface(0.16f), iconFaint = surface(0.16f), iconOnMiniature = foreground,
+        canvas = darkCanvas, surfaceCard = ink(0.64f), surfaceRaised = darkSurfaceSecondary.copy(alpha = 0.8f), surfaceGlass = surface50, surfaceFrosted = surface200,
+        surfaceInverse = darkForeground, surfaceMuted = darkSurfaceSecondary, surfaceIcon = surfaceDefault, surfaceMenu = darkSurfaceSecondary,
+        fillSubtle = surface50, fillPlaceholder = surface(0.06f), fillControl = surface200,
+        strokeHairline = surface200, strokeFrosted = surface200, strokeDropTarget = surface(0.24f), strokeDropTargetActive = surface(0.6f),
         scrim = content(0.48f), scrimLight = content(0.24f), shadowMenu = content(0.4f), shadowBadge = content(0.3f), textGlow = Color.Transparent,
-        edgeFade = darkCanvas,
+        edgeFade = Backdrop.NIGHT_FLOOR,
         glassRim = Brush.verticalGradient(0f to surface(0.35f), 0.35f to surface(0.08f), 1f to surface(0.16f)),
-        dataInk = Color.White, accentPositive = green300, accentBrand = brand200, accentSend = brand,
+        cardRim = litEdge(corner = 0.28f, side = 0.12f),
+        dataInk = Color.White, accentPositive = green300, accentBrand = brand, accentSend = brand,
         islandSurface = content900, islandSolid = black, islandText = surface800, islandTextMuted = surface700,
         islandInk = surfaceDefault, islandChip = surface200, islandChipText = surface900,
         islandTextStrong = surface900, islandField = surface200, islandPlaceholder = surface500,
@@ -244,6 +256,10 @@ object TakuMotion {
   fun <T> settle(): FiniteAnimationSpec<T> = spring(dampingRatio = 0.82f, stiffness = 380f)
   fun <T> scrim(): FiniteAnimationSpec<T> = tween(220)
   const val STAGGER = 0.12f
+  /** Sets off fast and lands softly: how cards arrive, make room and change their height. */
+  val land = CubicBezierEasing(0.22f, 0.82f, 0.23f, 1f)
+  fun <T> arrive(): FiniteAnimationSpec<T> = tween(230, easing = land)
+  fun <T> resize(): FiniteAnimationSpec<T> = tween(300, easing = land)
   /** Island and input morphs. */
   fun <T> morph(): FiniteAnimationSpec<T> = spring(dampingRatio = 0.78f, stiffness = 300f)
 }

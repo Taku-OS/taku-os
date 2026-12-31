@@ -22,7 +22,7 @@ public final class DeviceSettingsStoreTest {
         Map<String, DeviceSettingsStore.Volume> volumes = new HashMap<>();
         DeviceSettingsStore.Dnd dnd = new DeviceSettingsStore.Dnd("off", 1, 0, true);
         DeviceSettingsStore.Connectivity connectivity = new DeviceSettingsStore.Connectivity(true, "on", "on", false);
-        int writes, reads, connectivityReads, delayReads; long clock;
+        int writes, reads, connectivityReads, delayReads, ringer = 2, ringerDelay; Integer pendingRinger; boolean noTitles; long clock;
         boolean accepts = true, ignoreWrites, deny, interrupt, missingBattery;
         Boolean pendingWifi, pendingBluetooth;
         Fake() { for (String stream : DeviceSettingsLogic.STREAMS) volumes.put(stream, new DeviceSettingsStore.Volume(5, 0, 10, false)); }
@@ -44,7 +44,9 @@ public final class DeviceSettingsStoreTest {
             return true;
         }
         @Override public DeviceSettingsStore.Volume volume(String stream) { read(); return volumes.get(stream); }
-        @Override public int ringerMode() { read(); return 2; }
+        @Override public int ringerMode() { read(); if (pendingRinger != null && ringerDelay-- <= 0) { ringer = pendingRinger; pendingRinger = null; } return ringer; }
+        @Override public String ringtoneTitle(int type) { return noTitles ? null : switch (type) { case 1 -> "Orion"; case 2 -> "Argon"; default -> "Hassium"; }; }
+        @Override public void setRingerMode(int mode) { writes++; if (deny) throw new SecurityException("secret"); if (!ignoreWrites) pendingRinger = mode; }
         @Override public void setVolume(String stream, int level) {
             writes++; if (deny) throw new SecurityException("secret"); if (ignoreWrites) return;
             var old = volumes.get(stream); volumes.put(stream, new DeviceSettingsStore.Volume(level, old.min(), old.max(), level == 0));
@@ -141,13 +143,33 @@ public final class DeviceSettingsStoreTest {
         independentReadDuringLocation();
         independentReadDuringVerification();
         Fake all = new Fake(); JSONObject status = call(all, "status", "{}");
-        check(status.length() == 6 && all.writes == 0, "All six authoritative sections, no writes");
+        check(status.length() == 7 && all.writes == 0, "All seven authoritative sections, no writes");
         JSONObject battery = status.getJSONObject("battery");
         check(battery.getDouble("percentage") == 75 && battery.getDouble("temperatureC") == 31.5 && battery.getInt("voltageMv") == 4210
                 && battery.getBoolean("charging") && battery.getBoolean("powerSaveMode") && battery.getString("status").equals("charging"), "Battery units and state");
         check(status.getJSONObject("storage").getLong("usedBytes") == 750 && status.getJSONObject("storage").getDouble("usedPercent") == 75, "Storage math");
         check(status.getJSONObject("volume").length() == 5 && status.getJSONObject("volume").getJSONObject("alarm").getInt("max") == 10, "Each stream plus ringer mode");
         for (String section : DeviceSettingsLogic.SECTIONS) check(call(new Fake(), "status", "{\"section\":\"" + section + "\"}").length() == 1, "Scoped read " + section);
+        JSONObject sound = status.getJSONObject("sound");
+        check(sound.getString("ringerMode").equals("normal") && sound.getInt("ringerModeCode") == 2
+                && sound.getString("ringtoneTitle").equals("Orion") && sound.getString("notificationTitle").equals("Argon")
+                && sound.getString("alarmTitle").equals("Hassium"), "Read authoritative mode and default titles without writes");
+        Fake ringing = new Fake(); ringing.noTitles = true;
+        check(call(ringing, "status", "{\"section\":\"sound\"}").getJSONObject("sound").isNull("ringtoneTitle"), "Unset ringtone stays null");
+        ringing.ringer = -1;
+        sound = call(ringing, "status", "{\"section\":\"sound\"}").getJSONObject("sound");
+        check(sound.getString("ringerMode").equals("unknown") && sound.isNull("ringerModeCode"), "Unknown mode is not normal");
+        for (String mode : new String[]{"vibrate", "silent", "normal"}) {
+            ringing.ringerDelay = 3;
+            sound = call(ringing, "sound/set", "{\"ringerMode\":\"" + mode + "\"}").getJSONObject("sound");
+            check(sound.getString("ringerMode").equals(mode), "Ringer readback " + mode);
+        }
+        check(ringing.clock > 0 && ringing.clock <= 9000, "Ringer bounded async retry");
+        ringing.ignoreWrites = true;
+        fails("SETTINGS_UPDATE_NOT_VERIFIED", () -> call(ringing, "sound/set", "{\"ringerMode\":\"silent\"}"));
+        fails("INVALID_RINGER_MODE", () -> call(ringing, "sound/set", "{\"ringerMode\":0}"));
+        ringing.deny = true;
+        fails("SETTINGS_PERMISSION_DENIED", () -> call(ringing, "sound/set", "{\"ringerMode\":\"silent\"}"));
         Fake missing = new Fake(); missing.missingBattery = true;
         fails("SETTINGS_SOURCE_UNAVAILABLE", () -> call(missing, "status", "{}"));
         check(call(missing, "status", "{\"section\":\"storage\"}").has("storage"), "Scoped read does not depend on unrelated battery");

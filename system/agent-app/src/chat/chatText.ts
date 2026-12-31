@@ -139,11 +139,7 @@ const en = {
   panelMoveUp: 'Move up', panelMoveDown: 'Move down', panelUnpin: 'Unpin',
   panelStaleState: 'The panel list changed. The latest list is shown.',
   panelContinue: 'Continue editing', panelContinueFailed: 'Could not open the original conversation. Try again.',
-  panelSourceOffline: 'The source is offline. Showing the last saved content.',
   panelSourceThreadUnavailable: 'The original conversation is unavailable. Continue editing is disabled.',
-  panelSourceUnavailable: 'The source is unavailable.', panelUpdated: 'Content updated',
-  panelUpdateFailed: 'The last update did not apply.',
-  panelUpdateAmbiguous: 'The last update had more than one candidate, so the previous content is kept.',
 };
 type Key = keyof typeof en;
 const zh: Record<Key, string> = {
@@ -283,11 +279,7 @@ const zh: Record<Key, string> = {
   panelMoveUp: '上移', panelMoveDown: '下移', panelUnpin: '取消固定',
   panelStaleState: '面板列表已变化，已显示最新列表。',
   panelContinue: '继续修改', panelContinueFailed: '暂时无法打开原对话，请重试。',
-  panelSourceOffline: '来源已离线，显示上次保存的内容。',
   panelSourceThreadUnavailable: '原对话不可用，暂时无法继续修改。',
-  panelSourceUnavailable: '来源不可用。', panelUpdated: '内容已更新',
-  panelUpdateFailed: '上次更新未生效。',
-  panelUpdateAmbiguous: '上次更新存在多个候选，保留了之前的内容。',
 };
 
 export type ChatTextKey = Key;

@@ -228,8 +228,8 @@ final class ConflictCardTests {
         var payload=new JSONArray();
         for(int i=0;i<32;i++){
             var group=new ConflictCards.Group("memory.invite.group-"+i,members);
-            var card=ConflictPresentation.card(store.context,group,java.util.UUID.randomUUID().toString());
-            var state=card.getJSONObject("ui").getJSONObject("state");
+            var card=ConflictPresentation.card(store.context,new FeedCards.Design(true,1),group,java.util.UUID.randomUUID().toString());
+            var state=card.getJSONObject("ui").getJSONObject("params").getJSONObject("state");
             test.check(state.getInt("decisionCount")==4000 && state.getJSONArray("decisions").length()==1
                     && card.toString().length()<=8192,"bounded group with 4000 overlapping schedules");
             payload.put(card);
@@ -477,17 +477,17 @@ final class ConflictCardTests {
             test.check(visible().length()==1 && items.length()==2 && multi.getLong("overlapMinutes")==75,
                     "one card and union of overlapping intervals");
             var target=items.getJSONObject(1);
-            var version=visible().getJSONObject(0).getJSONObject("ui").getJSONObject("state").getString("groupRevision");
+            var version=visible().getJSONObject(0).getJSONObject("ui").getJSONObject("params").getJSONObject("state").getString("groupRevision");
             var expected=new JSONArray();
             for(int i=0;i<items.length();i++){
                 var ref=items.getJSONObject(i);
                 expected.put(ref.getString("decisionId")+"/"+ref.getLong("decisionRevision"));
             }
-            test.check(version.equals(visible().getJSONObject(0).getJSONObject("ui").getJSONObject("state").getString("groupRevision")),
+            test.check(version.equals(visible().getJSONObject(0).getJSONObject("ui").getJSONObject("params").getJSONObject("state").getString("groupRevision")),
                     "identical snapshot keeps its citation version");
             var move=request(target,"correct").put("text","讨论提前").put("schedule",slot("18:55","19:35"));
             cards.action(move);
-            test.check(!version.equals(visible().getJSONObject(0).getJSONObject("ui").getJSONObject("state").getString("groupRevision"))
+            test.check(!version.equals(visible().getJSONObject(0).getJSONObject("ui").getJSONObject("params").getJSONObject("state").getString("groupRevision"))
                     && cards.action(request(second,"draft").put("expectedMatches",expected)).getString("state").equals("unavailable"),
                     "secondary change invalidates the full displayed set");
             var reordered=cards.action(request(second,"detail"));

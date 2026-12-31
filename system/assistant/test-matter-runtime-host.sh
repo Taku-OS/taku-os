@@ -40,5 +40,6 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/tests/matter-runtime/android/app/KeyguardManager.java \
  system/assistant/tests/matter-runtime/android/os/UserManager.java \
  system/assistant/tests/matter-runtime/android/util/Log.java \
+ system/assistant/tests/matter-runtime/org/agentos/assistant/*.kt \
  system/assistant/tests/matter-runtime/org/agentos/assistant/*.java
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.MatterRuntimeConcurrencyTest

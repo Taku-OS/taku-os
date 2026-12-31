@@ -1,6 +1,6 @@
 # Camera and flashlight
 
-Use `taku_phone.camera` or `content://org.agentos.assistant.camera` to inspect native Camera2 hardware, change the flashlight, or capture one JPEG. There is no camera-app UI automation or private camera database. Hardware state comes from Android `CameraManager`; saved images go into the same MediaStore Images collection used by Gallery, Google Photos and `taku_phone.photos`. This tool performs no upload or other off-device transfer.
+Use `taku_phone.camera` or `content://org.agentos.assistant.camera` to inspect native Camera2 hardware, change the flashlight, capture one JPEG, or record a bounded MP4. There is no camera-app UI automation or private camera database. Hardware state comes from Android `CameraManager`; saved images go into the same MediaStore Images collection used by Gallery, Google Photos and `taku_phone.photos`. This tool performs no upload or other off-device transfer.
 
 `capture_photo` ALWAYS requires native approval before the sensor opens, including in `full` mode. The card freezes and shows the exact lens, flash mode and destination folder, with: “Open the camera and capture a photo? The image will be saved to your photo library.” It checks the selected lens exists using `status`; this check does not open a camera. Do not call `confirm_action` separately. Declining the approval never starts capture. Both writes are blocked in `readOnly`. `torch` asks in `ask` and runs directly in `full`; its approval binds the exact selected camera ID and on/off state. Changing the conversation to read-only while approval is pending blocks execution.
 
@@ -49,3 +49,55 @@ content call --uri content://org.agentos.assistant.photos --method media/get --a
 An unknown, expired or foreign ticket returns `OPERATION_NOT_FOUND`. A cancelled capture returns `OPERATION_CANCELLED`. Publication deadline expiry returns `CAMERA_SAVE_TIMEOUT`. The native tool reports `OPERATION_TIMEOUT` if polling exceeds its deadline and requests cancellation.
 
 Other errors include `OPERATION_FAILED`, `CAMERA_PERMISSION_DENIED`, `CAMERA_CONFIRMATION_REQUIRED`, `CAMERA_NOT_FOUND`, `TORCH_UNAVAILABLE`, `FLASH_UNAVAILABLE`, `CAMERA_BUSY` (another tool capture), `CAMERA_IN_USE` (system Camera2 contention), `CAMERA_DISABLED`, `CAMERA_DISCONNECTED`, `CAMERA_SOURCE_UNAVAILABLE`, `CAMERA_SERVICE_UNAVAILABLE`, `CAMERA_CAPTURE_FAILED`, `CAMERA_CAPTURE_TIMEOUT`, `CAMERA_OUTPUT_UNSUPPORTED`, `CAMERA_SAVE_FAILED`, `CAMERA_SAVE_NOT_VERIFIED`, `INVALID_LENS`, `INVALID_FLASH_MODE`, `INVALID_SAVE_DESTINATION`, `INVALID_ARGUMENT`, `INVALID_JSON`, `REQUEST_TOO_LARGE`, `RESULT_TOO_LARGE_NARROW_QUERY`, `CAMERA_ACTION_UNSUPPORTED`, `CAMERA_PROVIDER_ERROR`. Permission/availability failures are not an empty camera list or a successful capture. No video, live preview, zoom, burst, third-party camera-session control, remote upload, or hidden capture method is exposed.
+
+## Video recording
+
+`taku_phone.camera` with `action:"record_video"` uses provider method `record_video`.
+Arguments are `lens:"back"|"front"` (default `back`), integer `durationSeconds:1..60`
+(default 5), boolean `withAudio` (default true), and `saveTo:"camera"|"taku"`
+(default `camera`). Unknown fields, fractional durations and string booleans fail.
+The native card freezes and displays all four values. A trusted visible UI issues a
+60-second, single-use voucher bound to card/thread/turn and the exact operation.
+It is consumed by the provider before permission or hardware access. Neither root,
+shell nor `full` mode bypasses approval; `readOnly` blocks recording. Never supply
+or fabricate a `confirmation` field in tool arguments; never call `confirm_action`
+separately. Cancelling does not open either sensor.
+
+```json
+{"action":"record_video","lens":"back","durationSeconds":5,"withAudio":false,"saveTo":"taku"}
+```
+
+The raw CLI syntax below intentionally fails with `CAMERA_CONFIRMATION_REQUIRED`;
+use the native tool for the approval flow. There is no CLI voucher minting endpoint.
+
+```sh
+content call --uri content://org.agentos.assistant.camera --method record_video \
+  --arg '{"lens":"back","durationSeconds":5,"withAudio":false,"saveTo":"taku"}'
+```
+
+Photo and video share one hardware lock (`CAMERA_BUSY`). A visible foreground
+notification precedes Camera2 `openCamera` and `TEMPLATE_RECORD`. Silent recording
+uses only the camera foreground type, never requests microphone access, and never
+configures an audio source or encoder. Audio recording additionally checks
+`RECORD_AUDIO` (`MICROPHONE_PERMISSION_DENIED`), uses camera+microphone foreground
+types, CAMCORDER audio source and AAC. Both use H.264 MP4, 30 fps, a supported
+MediaRecorder size up to 1920×1080, and normal portrait sensor orientation.
+Initialization has a 10-second camera deadline; the recording interval starts after
+MediaRecorder starts. The provider returns an operation ticket as for photos. Poll only that ticket with
+the original UID. The broker allows the duration plus 35 seconds and never resubmits the write.
+
+Video destinations are `DCIM/Camera/` or `Movies/Taku/`, NEVER `Pictures/`.
+The camera writes directly to a pending MediaStore file descriptor. The MP4 must have an `ftyp` header and valid positive duration/dimensions;
+silent output must lack an audio track and `withAudio:true` requires a confirmed audio track.
+Cancellation is checked again after metadata inspection just before clearing pending. Hardware and foreground service are
+closed before publishing the pending `MediaStore.Video.Media` row. Publication clears pending
+and verifies the exact ID, size, folder, MIME, dimensions, duration and trash state.
+Failure rolls back only the new row.
+
+Result: `{recorded:true,lens,cameraId,durationSeconds,withAudio,mediaId,displayName,
+relativePath,mimeType:"video/mp4",sizeBytes,width,height,durationMs,dateTakenMs,contentUri}`.
+`durationSeconds` is requested time; `durationMs` is actual encoded duration.
+Use the returned video ID with the photo/video library and `mediaType:"video"`.
+Additional input error: `INVALID_VIDEO_DURATION`; other camera permission, busy,
+source, capture, timeout and save errors above also apply. A lost response does not
+prove nothing was saved; inspect the media library before requesting another recording.

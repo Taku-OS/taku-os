@@ -226,7 +226,6 @@ if rc:
             ime: 'fixture IME',
             'system/inputmethod/prepare-rom.py': '',
             'system/agent-app/out/TakuAgent.apk': 'fixture APK',
-            'system/agent-app/scripts/export-reply-contract.ts': '',
             'scripts/prepare-memory-vectors.py': '',
             'system/audio-engine/prebuilt/models/manifest.json': '{"files":[]}',
             'system/audio-engine/models/rom-files.mk': '',

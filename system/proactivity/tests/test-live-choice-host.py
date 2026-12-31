@@ -215,7 +215,12 @@ STUBS = {
         public void close(){}
     }''',
     'org.agentos.proactivity.EventSourceClient': '''public class EventSourceClient {
-        public static int events;
+        public static int events, presented, accepted;
+        public static String shownId, acceptedId;
+        public static void personalReceipt(android.content.Context c,org.json.JSONObject body,boolean choice) {
+            if (choice) { accepted++; acceptedId=body.getString("candidateId"); }
+            else { presented++; shownId=body.getString("candidateId"); }
+        }
         public static void publish(android.content.Context c,String type,org.json.JSONObject body){events++;}
     }''',
 }

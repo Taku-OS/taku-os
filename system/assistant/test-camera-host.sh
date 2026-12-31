@@ -23,11 +23,14 @@ printf '%s\n' 'package org.agentos.assistant; final class R { static final class
  system/assistant/broker/org/agentos/lab/SmsConfirmation.java \
  system/assistant/broker/org/agentos/lab/SensitiveActionConfirmation.java \
  system/assistant/src/org/agentos/assistant/UiConfirmationVouchers.java \
- system/assistant/src/org/agentos/assistant/{NativeAppAccess,NativeProviderJobs,CameraStore,CameraProvider,CameraPhotoCapture,CameraCaptureService}.java \
+ system/assistant/src/org/agentos/assistant/{NativeAppAccess,NativeProviderJobs,CameraStore,CameraProvider,CameraPhotoCapture,CameraVideoCapture,CameraCaptureService}.java \
  system/assistant/tests/calls/org/agentos/assistant/NativeAppTestDoubles.java
 "$JDK/bin/javac" --release 17 -cp "$task_out/classes:$task_out/json.jar:$ANDROID_JAR" -d "$task_out/classes" \
  system/assistant/tests/photos/framework/android/content/{ContentValues,ContentUris}.java \
  system/assistant/tests/photos/framework/android/net/Uri.java \
- system/assistant/tests/camera/framework/android/{content,graphics,provider,util}/*.java \
- system/assistant/tests/camera/org/agentos/assistant/CameraStoreTest.java
+ system/assistant/tests/camera/framework/android/{content,graphics,os,provider,util,media}/*.java \
+ system/assistant/tests/camera/org/agentos/assistant/CameraStoreTest.java \
+ system/assistant/tests/camera/org/agentos/assistant/CameraVideoStoreTest.java
 "$JDK/bin/java" -Djava.awt.headless=true -cp "$task_out/classes:$task_out/json.jar:$ANDROID_JAR" org.agentos.assistant.CameraStoreTest
+
+"$JDK/bin/java" -cp "$task_out/classes:$task_out/json.jar:$ANDROID_JAR" org.agentos.assistant.CameraVideoStoreTest "$task_out"

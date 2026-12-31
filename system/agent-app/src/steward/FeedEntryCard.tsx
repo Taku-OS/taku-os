@@ -11,8 +11,11 @@ import {ago, attentionAction, attentionLine, feedHeadline, feedRows, groupSessio
 import {useNow} from './SessionCards';
 import {steward, useProjectsOverview} from './store.ts';
 import {Dot, PillButton, ink, type, ui} from './ui';
+import {followingSystem, stewardStyles} from './palette.ts';
 
-export default function FeedEntryCard() {
+export default followingSystem(FeedEntryCard);
+
+function FeedEntryCard() {
   const state = useProjectsOverview();
   const now = useNow();
   const sessions = useMemo(() => steward.scopedSessions(state), [state]);
@@ -67,13 +70,13 @@ export default function FeedEntryCard() {
   </View>;
 }
 
-const styles = StyleSheet.create({
+const styles = stewardStyles(() => StyleSheet.create({
   root: {backgroundColor: 'transparent', alignSelf: 'stretch', paddingHorizontal: 4, paddingTop: 2, paddingBottom: 4},
   title: {marginTop: 12, marginBottom: 8, marginHorizontal: 2},
   body: {marginHorizontal: 2},
   who: {flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 46, paddingHorizontal: 2},
-  divider: {borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: 'rgba(0,0,0,0.14)'},
+  divider: {borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: ink.divider},
   halo: {width: 14, height: 14, borderRadius: 7, backgroundColor: 'rgba(255,90,31,0.16)', alignItems: 'center', justifyContent: 'center'},
   failedHalo: {backgroundColor: 'rgba(209,59,44,0.14)'},
   sum: {flexDirection: 'row', alignItems: 'center', gap: 14, marginTop: 6, paddingTop: 12, paddingHorizontal: 2},
-});
+}));

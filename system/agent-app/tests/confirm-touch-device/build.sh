@@ -16,7 +16,7 @@ KEYSTORE=$APP/android/app/debug.keystore
 
 build_app() {
   # The release script's preparation, then the debug variant instead of the release one.
-  (cd "$APP" && node scripts/export-reply-contract.ts && node scripts/build-voice-effects.cjs && node scripts/patch-enriched-markdown.cjs \
+  (cd "$APP" && node scripts/build-voice-effects.cjs && node scripts/patch-enriched-markdown.cjs \
     && CI=1 EXPO_NO_TELEMETRY=1 node node_modules/expo/bin/cli prebuild --platform android --no-install)
   printf 'sdk.dir=%s\n' "$SDK" > "$APP/android/local.properties"
   (cd "$APP/android" && ./gradlew --init-script ../tests/confirm-touch-device/without-dev-client.init.gradle :app:assembleDebug \

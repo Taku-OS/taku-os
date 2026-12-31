@@ -137,6 +137,8 @@ object AndroidUiAccess {
         @Throws(Exception::class)
         fun inspect(expectedPackage: String, deadlineNanos: Long): SnapshotResult
 
+        fun safeSidekickFocus(expectedPackage: String, deadlineNanos: Long): Boolean = false
+
         fun close()
     }
 
@@ -363,6 +365,7 @@ object AndroidUiAccess {
         val ready = CompletableFuture<Boolean>()
         val inspectLock = Any()
         var pendingInspect: CompletableFuture<JSONObject>? = null
+        var inspectSequence = 0L
         val eventDispatch = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
             Thread(r, "taku-live-watch-events").apply { isDaemon = true }
         }
@@ -398,6 +401,8 @@ object AndroidUiAccess {
                             }
                             "inspect" -> {
                                 synchronized(inspectLock) {
+                                    // Ignore late replies from timed-out requests, including focus checks.
+                                    if (msg.optLong("sequence") != inspectSequence) return@synchronized
                                     val f = pendingInspect
                                     pendingInspect = null
                                     if (f != null) {
@@ -444,17 +449,27 @@ object AndroidUiAccess {
             private var closed = false
 
             override fun inspect(expectedPackage: String, deadlineNanos: Long): SnapshotResult {
+                val raw = request("inspect", expectedPackage, deadlineNanos)
+                return SnapshotResult(raw, ShortcutMatcher.Snapshot.fromInspectJson(raw))
+            }
+
+            override fun safeSidekickFocus(expectedPackage: String, deadlineNanos: Long): Boolean =
+                request("sidekickFocus", expectedPackage, deadlineNanos).optBoolean("safe", false)
+
+            private fun request(command: String, expectedPackage: String, deadlineNanos: Long): JSONObject {
                 if (closed || !helper.isAlive) throw IOException("UI_INSPECT_UNAVAILABLE")
                 val fut = CompletableFuture<JSONObject>()
-                synchronized(inspectLock) {
+                val sequence = synchronized(inspectLock) {
                     if (pendingInspect != null) throw IOException("UI_INSPECT_BUSY")
                     pendingInspect = fut
+                    ++inspectSequence
                 }
                 try {
                     synchronized(writeLock) {
                         writer.write(
                             JSONObject()
-                                .put("cmd", "inspect")
+                                .put("cmd", command)
+                                .put("sequence", sequence)
                                 .put("packageName", expectedPackage)
                                 .toString(),
                         )
@@ -462,8 +477,7 @@ object AndroidUiAccess {
                         writer.flush()
                     }
                     val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime()).coerceAtLeast(500L)
-                    val raw = fut.get(remainingMs, TimeUnit.MILLISECONDS)
-                    return SnapshotResult(raw, ShortcutMatcher.Snapshot.fromInspectJson(raw))
+                    return fut.get(remainingMs, TimeUnit.MILLISECONDS)
                 } catch (e: Exception) {
                     synchronized(inspectLock) {
                         if (pendingInspect === fut) pendingInspect = null
@@ -991,6 +1005,8 @@ object AndroidUiAccess {
         @Volatile var unmatchedTapMs: Long = 0L
         @Volatile var unmatchedTapPkg: String = ""
         @Volatile var unmatchedTapLabel: String = ""
+        /** Package whose non-editable selection was last reported, until it collapses. */
+        @Volatile var selectionReportedPkg: String = ""
         val uiLock = Any()
         val snapshotLock = Any()
         val recentSnapshots = ArrayDeque<CachedSnapshot>()
@@ -1147,16 +1163,18 @@ object AndroidUiAccess {
                     }
                     when (cmdObj.optString("cmd")) {
                         "stop" -> break
-                        "inspect" -> {
+                        "inspect", "sidekickFocus" -> {
+                            val reply = JSONObject().put("kind", "inspect").put("sequence", cmdObj.optLong("sequence"))
                             val expectedPkg = cmdObj.optString("packageName")
                             try {
                                 val raw = synchronized(watchState.uiLock) {
-                                    inspectLiveDisplay(automation, clearCache, gate, displayBounds, expectedPkg)
+                                    inspectLiveDisplay(automation, clearCache, gate, displayBounds, expectedPkg,
+                                        focusOnly = cmdObj.optString("cmd") == "sidekickFocus")
                                 }
-                                emit(JSONObject().put("kind", "inspect").put("ok", true).put("result", raw))
+                                emit(reply.put("ok", true).put("result", raw))
                             } catch (e: Exception) {
                                 val code = classifyHelperFailure(e)
-                                emit(JSONObject().put("kind", "inspect").put("ok", false).put("code", code))
+                                emit(reply.put("ok", false).put("code", code))
                             }
                         }
                     }
@@ -1559,6 +1577,54 @@ object AndroidUiAccess {
         return node.className?.substringAfterLast('.') ?: "control"
     }
 
+    private fun unsafeSidekickField(node: AccessibilityNodeInfo): Boolean =
+        node.isPassword || node.isAccessibilityDataSensitive || node.isEditable ||
+            node.className?.toString()?.endsWith("EditText") == true ||
+            node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT }
+
+    private fun bookmarkEvent(pkg: String, node: AccessibilityNodeInfo): JSONObject? {
+        val target = climbToActionable(node, wantClickable = true)
+        if (unsafeSidekickField(target) || !target.isVisibleToUser) return null
+        val name = (target.contentDescription ?: node.contentDescription ?: target.text)?.toString().orEmpty()
+        if (!SidekickBookmark.clicked(pkg, target.viewIdResourceName.orEmpty(), name,
+                target.isSelected || target.isChecked)) return null
+        var parent = target.parent
+        repeat(6) {
+            val box = parent ?: return null
+            if (unsafeSidekickField(box) || box.isScrollable || box.childCount > 40 ||
+                box.className?.toString()?.endsWith("RecyclerView") == true) return null
+            val fields = mutableListOf<SidekickBookmark.Field>()
+            val queue = java.util.ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(box)
+            var budget = 90
+            var controls = 0
+            while (queue.isNotEmpty() && budget-- > 0) {
+                val current = queue.removeFirst()
+                if (current.packageName?.toString() != pkg || !current.isVisibleToUser || unsafeSidekickField(current)) continue
+                val id = current.viewIdResourceName.orEmpty().substringAfterLast('/')
+                val value = (current.text ?: current.contentDescription)?.toString()?.trim().orEmpty()
+                if (SidekickBookmark.clicked(pkg, id, value, true)) {
+                    if (++controls > 1) return null
+                    continue
+                }
+                if (value.isNotBlank() && (!current.isClickable || id.contains("username") || value.length >= 24)) {
+                    fields.add(SidekickBookmark.Field(id, value.take(4000)))
+                    (current.text as? android.text.Spanned)?.let { text ->
+                        text.getSpans(0, text.length, android.text.style.URLSpan::class.java).take(4).forEach {
+                            fields.add(SidekickBookmark.Field("link", it.url))
+                        }
+                    }
+                }
+                for (i in 0 until minOf(32, current.childCount)) current.getChild(i)?.let { queue.add(it) }
+            }
+            val post = SidekickBookmark.post(pkg, fields)
+            if (post != null && (post.optString("author").isNotBlank() || post.optString("sourceUrl").isNotBlank() ||
+                    fields.any { it.id.contains("caption") || it.id == "tweet_text" })) return post
+            parent = box.parent
+        }
+        return null
+    }
+
     private fun handleLiveAccessibilityEvent(
         automation: UiAutomation,
         clearCache: java.lang.reflect.Method,
@@ -1569,8 +1635,10 @@ object AndroidUiAccess {
     ) {
         val type = event.eventType
         if (type != AccessibilityEvent.TYPE_VIEW_CLICKED &&
+            type != AccessibilityEvent.TYPE_VIEW_LONG_CLICKED &&
             type != AccessibilityEvent.TYPE_VIEW_SCROLLED &&
             type != AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED &&
+            type != AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED &&
             type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
             type != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
         ) return
@@ -1618,18 +1686,27 @@ object AndroidUiAccess {
                 val top = synchronized(state.uiLock) { topAppWindowOnDefaultDisplay(automation) } ?: return
                 val topPkg = top.root?.packageName?.toString() ?: return
                 if (topPkg != pkg) return
+                val cls = event.className?.toString().orEmpty()
+                val titleText = event.text.firstOrNull()?.toString()?.trim().orEmpty()
                 emit(
                     JSONObject()
                         .put("kind", "event")
                         .put("type", "window")
                         .put("packageName", pkg)
-                        .put("className", event.className?.toString() ?: "")
+                        .put("className", cls)
+                        .put("screenName", titleText.ifEmpty { cls.substringAfterLast('.') })
                         .put("ts", now),
                 )
             }
             AccessibilityEvent.TYPE_VIEW_CLICKED -> {
-                if (now - state.lastTouchClickMs < 400L && pkg == state.lastTouchClickPkg) return
                 val src = event.source
+                // A motion-based recording may already have consumed this tap. The accessibility
+                // click still carries the post subtree, so inspect it before deduplicating clicks.
+                if (src != null && !event.isPassword && !unsafeSidekickField(src) &&
+                    pkg in setOf("com.twitter.android", "com.instagram.android")) {
+                    bookmarkEvent(pkg, src)?.let { emit(it.put("kind", "event").put("ts", now)) }
+                }
+                if (now - state.lastTouchClickMs < 400L && pkg == state.lastTouchClickPkg) return
                 if (src == null) {
                     val fallbackText = event.text.firstOrNull()?.toString()?.trim()?.takeIf { it.isNotEmpty() }
                     val fallbackDesc = event.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }
@@ -1752,6 +1829,77 @@ object AndroidUiAccess {
                         .put("ts", now),
                 )
             }
+            AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED -> {
+                val src = event.source
+                val webBridge = pkg in setOf("org.taku.surf", "org.lineageos.jelly") &&
+                    event.className?.toString() == "android.webkit.WebView"
+                if (event.isPassword || event.isAccessibilityDataSensitive || src == null ||
+                    SensitiveAppPolicy.isSensitivePackage(pkg) || src.packageName?.toString() != pkg ||
+                    generateSequence(src) { it.parent }.take(6).any(::unsafeSidekickField)) {
+                    state.selectionReportedPkg = ""
+                    emit(JSONObject().put("kind", "event").put("type", "text_deselected")
+                        .put("sensitive", true).put("packageName", pkg).put("ts", now)
+                        .put("recheckFocus", !event.isPassword && src?.isPassword != true &&
+                            !event.isAccessibilityDataSensitive && src?.isAccessibilityDataSensitive != true &&
+                            (src == null || src.packageName?.toString() == pkg)))
+                    return
+                }
+                val fullText = if (webBridge) event.text.firstOrNull()?.toString().orEmpty()
+                    else src.text?.toString()?.takeIf { it.isNotEmpty() } ?: event.text.firstOrNull()?.toString().orEmpty()
+                val from = minOf(event.fromIndex, event.toIndex)
+                val to = maxOf(event.fromIndex, event.toIndex)
+                val selected = if (from >= 0 && to > from && to <= fullText.length) fullText.substring(from, to).trim() else ""
+                if (selected.isEmpty()) {
+                    if (state.selectionReportedPkg == pkg) {
+                        state.selectionReportedPkg = ""
+                        emit(JSONObject().put("kind", "event").put("type", "text_deselected").put("packageName", pkg).put("ts", now))
+                    }
+                    return
+                }
+                state.selectionReportedPkg = pkg
+                val screenName = event.contentDescription?.toString()?.trim().orEmpty().take(180)
+                val maybeUrl = when {
+                    webBridge && event.text.size >= 2 -> event.text[1]?.toString()?.trim().orEmpty()
+                    pkg == "com.android.chrome" -> {
+                        val top = topAppWindowOnDefaultDisplay(automation)?.root
+                        val address = top?.findAccessibilityNodeInfosByViewId("com.android.chrome:id/url_bar")
+                            ?.firstOrNull { !it.isFocused && !it.isPassword && !it.isAccessibilityDataSensitive }
+                            ?.text?.toString().orEmpty()
+                        if ('.' in address && "://" !in address) "https://$address" else address
+                    }
+                    else -> ""
+                }
+                val sourceUrl = if (maybeUrl.startsWith("http://") || maybeUrl.startsWith("https://")) {
+                    maybeUrl.take(1024)
+                } else ""
+                val payload = JSONObject()
+                    .put("kind", "event")
+                    .put("type", "text_selected")
+                    .put("packageName", pkg)
+                    .put("className", event.className?.toString().orEmpty())
+                    .put("resourceId", src.viewIdResourceName.orEmpty())
+                    .put("text", selected.take(4000))
+                    .put("editable", false)
+                    .put("ts", now)
+                if (screenName.isNotEmpty()) payload.put("screenName", screenName)
+                if (sourceUrl.isNotEmpty()) payload.put("sourceUrl", sourceUrl)
+                emit(payload)
+            }
+            AccessibilityEvent.TYPE_VIEW_LONG_CLICKED -> {
+                val src = event.source ?: return
+                if (src.isPassword || src.isAccessibilityDataSensitive) return
+                val label = extractNodeLabel(src, event)
+                val selector = buildLiveSelector(src)
+                emit(
+                    JSONObject()
+                        .put("kind", "event")
+                        .put("type", "long_click")
+                        .put("packageName", pkg)
+                        .put("label", label)
+                        .put("selector", selector)
+                        .put("ts", now),
+                )
+            }
         }
     }
 
@@ -1863,6 +2011,7 @@ object AndroidUiAccess {
         gate: WindowProtection,
         displayBounds: Rect,
         expectedPackage: String,
+        focusOnly: Boolean,
     ): JSONObject {
         clearCache.invoke(automation)
         val window = topAppWindowOnDefaultDisplay(automation) ?: fail("UI_INSPECT_UNAVAILABLE")
@@ -1870,6 +2019,18 @@ object AndroidUiAccess {
         val pkg = root.packageName?.toString() ?: fail("UI_INSPECT_UNAVAILABLE")
         if (expectedPackage.isNotEmpty() && pkg != expectedPackage) fail("UI_INSPECT_UNAVAILABLE")
         gate.requireReadable(window.id)
+        if (focusOnly) {
+            val windows = automation.windowsOnAllDisplays.get(Display.DEFAULT_DISPLAY)
+            val safe = window.isFocused && !SensitiveAppPolicy.isSensitivePackage(pkg) &&
+                windows?.none { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD } == true &&
+                !unsafeSidekickField(root) &&
+                listOf(AccessibilityNodeInfo.FOCUS_INPUT, AccessibilityNodeInfo.FOCUS_ACCESSIBILITY).all { kind ->
+                    generateSequence(root.findFocus(kind)) { it.parent }.take(6).none {
+                        it.packageName?.toString() != pkg || unsafeSidekickField(it)
+                    }
+                }
+            return JSONObject().put("safe", safe)
+        }
         val screen = JSONObject()
             .put("threadId", "live-recording")
             .put("screenKey", "display-0")

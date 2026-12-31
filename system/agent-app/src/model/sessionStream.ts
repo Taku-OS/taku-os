@@ -1,6 +1,5 @@
 import {list, record, string, type Json, type SessionView} from './session.ts';
-import {parseMainReply} from './genuiCompose.ts';
-import {sameMainReplySource} from './genui.ts';
+import {parseMainReply, sameMainReplySource} from './genui.ts';
 
 export interface SessionCursor {brokerEpoch: string; afterSeq: number}
 export interface SessionEvent {

@@ -43,9 +43,10 @@ public final class FilesProvider extends ContentProvider {
         enforceCaller();
         JSONObject answer;
         try {
+            int uid = Binder.getCallingUid();
             JSONObject input = NativeAppAccess.parseRequest(arg, 32_000);
             long identity = Binder.clearCallingIdentity();
-            try { answer = NativeAppAccess.ok(FilesStore.call(getContext(), method, input)); }
+            try { answer = NativeAppAccess.ok(FilesStore.dispatch(uid, new FilesStore.Device(getContext().getContentResolver()), method, input)); }
             finally { Binder.restoreCallingIdentity(identity); }
         } catch (Exception failure) {
             String code = errorCode(failure);
