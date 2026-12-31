@@ -132,8 +132,11 @@ final class PhoneNativeTools {
     static JSONArray definitions() { return new JSONArray(); }
     static JSONObject text(String value) throws Exception { return new JSONObject().put("success",true).put("text",value); }
     static JSONObject failure(String value) throws Exception { return text(value).put("success",false); }
+    /** The last fetch_card_image call that reached the tool, as the bridge handed it over. */
+    static volatile JSONObject lastPicture;
     static JSONObject execute(JSONObject params) throws Exception {
         executions.incrementAndGet();
+        if (NativeBridge.matchesTool(params.optString("tool"), "fetch_card_image")) lastPicture = new JSONObject(params.toString());
         if (NativeBridge.matchesTool(params.optString("tool"), "payment_split"))
             return text(PhoneVenmo.execute(params).toString());
         JSONObject args=params.optJSONObject("arguments");

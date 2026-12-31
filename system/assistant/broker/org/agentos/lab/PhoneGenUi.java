@@ -240,6 +240,11 @@ final class PhoneGenUi {
         return build;
     }
 
+    /** {@link ConnectorFeed.Projects#library} on the phone: what the {@code genui} tool's capabilities action answers. */
+    static JSONObject library() throws Exception {
+        return result(callOpenAccess("genui/capabilities", new JSONObject()));
+    }
+
     /** The coordinator keeps no presentation of these cards, so there is never an earlier revision to replace. */
     static JSONObject cardBuild(String presentationRef, JSONObject project) throws Exception {
         return new JSONObject().put("requestId", UUID.randomUUID().toString()).put("presentationRef", presentationRef)

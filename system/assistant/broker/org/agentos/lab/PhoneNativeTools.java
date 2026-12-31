@@ -153,7 +153,9 @@ final class PhoneNativeTools {
       + " imageUrl when that page shows it, otherwise the page's cover image. With imageUrl alone, that still PNG, JPEG or WebP file itself, such as a brand's logo; at most 2 MiB."
       + " Returns {image:'taku-media://cache/<id>',format:'jpg'|'png',width,height,source}. In a genui project, image is the imageRef of an asset whose path ends in that format;"
       + " in a data record, it goes in the image field. Never use it for private content, people or search-result pages."
-      + " The address leaves the device, so read-only conversations cannot fetch and ask conversations show it to the user first.",
+      + " The address leaves the device, so read-only conversations cannot fetch and ask conversations show it to the user first."
+      + " The automatic reminders conversation can, for a card it publishes: a public page or file it knows of, never an address from an event,"
+      + " plain (no ? or #), at most "+FeedPictures.MAX_ADDRESS+" characters, at most "+FeedPictures.PER_TURN+" requests a turn.",
     new JSONObject().put("pageUrl",string(2048)).put("imageUrl",string(2048)).put("entity",string(120)),"entity"));
   tools.put(tool("notebook_recall",
     "Read-only lookup of screenshots the user explicitly saved in Taku Notebook. Use this for a saved item such as a restaurant or a motion reference."
@@ -753,6 +755,12 @@ final class PhoneNativeTools {
   }
   if(name.equals("media_playback"))return SpotifyApproval.toolReply(MediaPlayback.read(args),null);
   if(name.equals("fetch_card_image")){
+   if(p.optBoolean(NativeBridge.FEED_PICTURE)){
+    // The automatic reminders' read-only conversation: its turn gets a picture within FeedPictures, if it is still that turn.
+    FeedAgent agent=FeedAgent.shared();
+    String refusal=agent==null?FeedAgent.READ_ONLY:agent.picture(p.optString("threadId"),args);
+    if(refusal!=null)return failure(refusal);
+   }
    String setting=TaskBroker.command("/system/bin/settings","get","secure",CardMedia.FETCH_SETTING).trim();
    java.util.function.BooleanSupplier cancelled=()->!NativeBridge.phoneTurnActive(p);
    TakuServices services=TakuServices.shared();

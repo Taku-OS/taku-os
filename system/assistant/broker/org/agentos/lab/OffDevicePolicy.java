@@ -16,6 +16,10 @@ import org.json.JSONObject;
  * and it is never an observation, whatever it returns. Only the tools in {@link #CONTAINED} can be
  * observations; any other tool is an action, so a new tool that contacts a server asks first (ask) or is
  * refused (read-only) until its author decides it sends nothing out.
+ *
+ * <p>One read-only conversation sends an address out all the same: the automatic reminders', which gets a
+ * card's picture with {@code fetch_card_image} ({@link FeedAgent#picture}). {@link FeedPictures} keeps what
+ * such an address can carry small; it cannot make it nothing.
  */
 final class OffDevicePolicy {
     /**

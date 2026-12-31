@@ -57,6 +57,14 @@ final class ConnectorFeed {
          * text belongs to the card alone, and goes when the card goes.
          */
         JSONObject build(String presentationRef, JSONObject project) throws Exception;
+
+        /**
+         * What a card can be written with, as {@code genui/capabilities} tells every conversation: the NSH
+         * version, the approved modules, and taku-ui with its guide and its declarations.
+         */
+        default JSONObject library() throws Exception {
+            throw new Refused("LIBRARY_UNAVAILABLE", "the component library cannot be read here");
+        }
     }
 
     /** The Home Feed or the project compiler answered and refused, with its code ({@code INVALID_CARD}, {@code COMPILE_FAILED}, ...). */
@@ -643,6 +651,15 @@ final class ConnectorFeed {
         JSONObject out = new JSONObject().put("label", label).put("icon", new JSONObject().put("kind", "pixel").put("glyph", cut(icon.getString("glyph"), 16)));
         if (!detail.isEmpty()) out.put("detail", detail);
         return out;
+    }
+
+    /** The component library the agent writes a card with ({@link Projects#library}); a refusal is the agent's to read. */
+    JSONObject library() throws Exception {
+        try {
+            return projects.library();
+        } catch (Refused refused) {
+            throw new Rejected(refused.code, refused.getMessage());
+        }
     }
 
     /** An action ID written out in a source: {@code host.call("taku.action", {actionId: "open"})}. */

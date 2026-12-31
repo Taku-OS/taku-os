@@ -46,6 +46,8 @@ fi
   system/assistant/broker/org/agentos/lab/ConnectorSafety.java \
   system/assistant/broker/org/agentos/lab/ConnectorFeed.java \
   system/assistant/broker/org/agentos/lab/FeedAgent.java \
+  system/assistant/broker/org/agentos/lab/FeedPictures.java \
+  system/assistant/broker/org/agentos/lab/CardMediaPolicy.java \
   system/assistant/broker/org/agentos/lab/GenUiGuide.java \
   system/assistant/broker/org/agentos/lab/FeedTurns.java \
   system/assistant/broker/org/agentos/lab/ProactiveEventBus.java \
