@@ -42,7 +42,7 @@ final class SkydiveHandshake {
 
     /** Codex runs as system and keeps this file private to itself. */
     static final SkydiveHandshake SYSTEM = new SkydiveHandshake(Path.of("/data/local/agentos/home/.codex/auth.json"), 1000,
-            () -> NativeBridge.askCodex("account/read", new JSONObject().put("refreshToken", true)), new ChatGptService(), System::currentTimeMillis);
+            () -> NativeBridge.askCodex("account/read", new JSONObject().put("refreshToken", true)), new ChatGptService(PhoneNetwork.SYSTEM), System::currentTimeMillis);
 
     private final Path account;
     private final int owner;
@@ -240,14 +240,17 @@ final class SkydiveHandshake {
 
     private static AudioConfigFailure failure(String code) { return new AudioConfigFailure(code, code); }
 
-    /** The one address these credentials may be sent to. */
-    private static final class ChatGptService implements Service {
+    /** The one address these credentials may be sent to, over the phone's route to the internet. */
+    static final class ChatGptService implements Service {
         private static final String ADDRESS = "https://chatgpt.com/realtime/sd";
         private static final int CONNECT_MS = 10_000;
+        private final PhoneNetwork network;
+
+        ChatGptService(PhoneNetwork network) { this.network = network; }
 
         @Override public Reply post(Map<String, String> headers, byte[] body, long deadlineMs) throws IOException {
             long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(deadlineMs);
-            HttpURLConnection connection = (HttpURLConnection) new URL(ADDRESS).openConnection();
+            HttpURLConnection connection = network.open(new URL(ADDRESS));
             try {
                 connection.setInstanceFollowRedirects(false); connection.setUseCaches(false);
                 connection.setConnectTimeout((int) Math.min(CONNECT_MS, deadlineMs)); connection.setReadTimeout((int) deadlineMs);

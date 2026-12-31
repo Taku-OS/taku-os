@@ -12,7 +12,7 @@ trap 'rm -rf "$out"' EXIT
 rm -rf "$out/classes"; mkdir -p "$out/classes"
 JSON_JAR=$(python3 "../../scripts/pinned_json_jar.py")
 "$JDK/bin/javac" --release 17 -cp "$JSON_JAR:$ANDROID_JAR" -d "$out/classes" \
- broker/org/agentos/lab/ByokProviders.java broker/org/agentos/lab/AudioConfigBridge.java broker/org/agentos/lab/{AudioConfigFailure,LocalLiveEndpoint,SkydiveHandshake,SkydivePrompt}.java \
+ broker/org/agentos/lab/ByokProviders.java broker/org/agentos/lab/AudioConfigBridge.java broker/org/agentos/lab/{AudioConfigFailure,LocalLiveEndpoint,PhoneNetwork,SkydiveHandshake,SkydivePrompt}.java \
  tests/audio-config/org/agentos/lab/AudioConfigHostAdapters.java tests/live-provider/org/agentos/lab/LiveProviderDefaultsTest.java
 # The pinned org.json jar precedes android.jar so JSON runs for real; Android classes stay unused stubs.
 "$JDK/bin/java" -cp "$out/classes:$JSON_JAR:$ANDROID_JAR" org.agentos.lab.LiveProviderDefaultsTest
@@ -20,7 +20,7 @@ JSON_JAR=$(python3 "../../scripts/pinned_json_jar.py")
 # The real settings path (configureLiveTalk, provider choice, configureWake) against the audio-config host doubles.
 rm -rf "$out/settings-classes"; mkdir -p "$out/settings-classes"
 "$JDK/bin/javac" --release 17 -cp "$JSON_JAR:$ANDROID_JAR" -d "$out/settings-classes" \
- broker/org/agentos/lab/AudioConfigBridge.java broker/org/agentos/lab/{AudioConfigFailure,LocalLiveEndpoint,SkydiveHandshake,SkydivePrompt}.java \
+ broker/org/agentos/lab/AudioConfigBridge.java broker/org/agentos/lab/{AudioConfigFailure,LocalLiveEndpoint,PhoneNetwork,SkydiveHandshake,SkydivePrompt}.java \
  tests/audio-config/org/agentos/lab/AudioConfigHostAdapters.java tests/audio-config/org/agentos/lab/AudioConfigByokDouble.java \
  tests/audio-config/org/agentos/lab/LiveTalkSettingsTest.java \
  tests/audio-config/org/agentos/lab/WakeSettingsTest.java tests/audio-config/org/agentos/lab/LiveModelSettingsTest.java \

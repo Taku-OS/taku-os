@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.agentos.lab;
 
+import com.sun.net.httpserver.HttpServer;
 import java.io.*;
+import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -12,8 +14,8 @@ import java.util.concurrent.atomic.*;
 import org.json.*;
 
 /**
- * The Skydive handshake against a temporary account file, a scripted service and the shared Codex
- * double. Every token is a fixture made here; nothing leaves the host.
+ * The Skydive handshake against a temporary account file, a scripted service or a proxy on this host,
+ * and the shared Codex double. Every token is a fixture made here; nothing leaves the host.
  */
 public final class SkydiveHandshakeTest {
   static final String OFFER = "v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n", ANSWER = OFFER.replace("- 1 1", "- 2 2");
@@ -281,6 +283,46 @@ public final class SkydiveHandshakeTest {
     signIn("chatgpt", token("b", 60), "account-1", earlier); check(call.equals(skydive.authorization()), "still the same sign-in");
   }
 
+  /** The real service through the phone's proxy setting: the broker's own traffic reaches the internet no other way. */
+  static void phoneNetwork() throws Exception {
+    codexUnused();
+    signIn("chatgpt", token("a", 60), "account-1");
+    // The proxy sees the request without TLS; one that goes past it is counted and never leaves the host.
+    AtomicInteger direct = new AtomicInteger();
+    URL.setURLStreamHandlerFactory(protocol -> !protocol.equals("https") ? null : new URLStreamHandler() {
+      @Override protected URLConnection openConnection(URL url) throws IOException { direct.incrementAndGet(); throw new ConnectException("direct"); }
+      @Override protected URLConnection openConnection(URL url, Proxy proxy) throws IOException { return new URL("http", url.getHost(), url.getFile()).openConnection(proxy); }
+    });
+    List<String> requests = Collections.synchronizedList(new ArrayList<>());
+    BlockingQueue<SkydiveHandshake.Reply> replies = new LinkedBlockingQueue<>();
+    HttpServer proxy = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+    proxy.createContext("/", exchange -> {
+      String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+      requests.add(exchange.getRequestMethod() + " " + exchange.getRequestURI() + " " + exchange.getRequestHeaders().getFirst("Authorization") + " " + body.contains("\"skydive\""));
+      SkydiveHandshake.Reply reply = replies.remove();
+      exchange.getResponseHeaders().set("Location", "http://chatgpt.com/elsewhere");
+      exchange.sendResponseHeaders(reply.status(), reply.body().length);
+      try (OutputStream out = exchange.getResponseBody()) { out.write(reply.body()); }
+    });
+    proxy.start();
+    Path setting = Files.createTempFile("network-proxy-", "");
+    try {
+      int port = proxy.getAddress().getPort();
+      SkydiveHandshake skydive = new SkydiveHandshake(account, owner, () -> { }, new SkydiveHandshake.ChatGptService(new PhoneNetwork(setting.toFile(), port)), () -> NOW);
+      Files.writeString(setting, "http://127.0.0.1:" + port + "\n");
+      replies.add(ok());
+      String sent = "POST http://chatgpt.com/realtime/sd Bearer " + token("a", 60) + " true";
+      check(exchange(skydive, request()).getString("answerSdp").equals(ANSWER) && requests.equals(List.of(sent)), "the offer goes through the proxy: " + requests.size());
+      replies.add(status(302));
+      check(code(skydive, request()).equals("INVALID_SDP") && requests.equals(List.of(sent, sent)), "a redirect is not followed through the proxy");
+      check(direct.get() == 0, "nothing goes past the proxy");
+      Files.writeString(setting, "http://proxy.example.com:7890");
+      check(code(skydive, request()).equals("NETWORK_ERROR") && direct.get() == 0, "an unusable proxy setting is no reason to go direct");
+      Files.delete(setting);
+      check(code(skydive, request()).equals("NETWORK_ERROR") && direct.get() == 1 && requests.size() == 2, "without a proxy setting the phone's own route is used");
+    } finally { proxy.stop(0); Files.deleteIfExists(setting); }
+  }
+
   /** The bridge in front: who may ask, when, and that the assistant's own route plays no part. */
   static void bridge() throws Exception {
     codexUnused();
@@ -333,9 +375,9 @@ public final class SkydiveHandshakeTest {
     PrintStream out = System.out, err = System.err;
     ByteArrayOutputStream logged = new ByteArrayOutputStream();
     System.setOut(new PrintStream(logged, true)); System.setErr(new PrintStream(logged, true));
-    try { requestShape(); refusedInput(); accountFile(); refresh(); concurrentRefresh(); upstream(); oneSignInPerCall(); sameAccountSignedInAgain(); bridge(); }
+    try { requestShape(); refusedInput(); accountFile(); refresh(); concurrentRefresh(); upstream(); oneSignInPerCall(); sameAccountSignedInAgain(); phoneNetwork(); bridge(); }
     finally { System.setOut(out); System.setErr(err); Files.deleteIfExists(account); Files.deleteIfExists(directory); }
     check(logged.size() == 0, "the handshake logs nothing");
-    out.println("PASS SkydiveHandshakeTest: fixed request, account file checks, one shared Codex refresh, single 401 retry, one sign-in per call also across a renewal, engine-only access, Magpie untouched, nothing logged");
+    out.println("PASS SkydiveHandshakeTest: fixed request, account file checks, one shared Codex refresh, single 401 retry, one sign-in per call also across a renewal, the phone's proxy setting, engine-only access, Magpie untouched, nothing logged");
   }
 }
