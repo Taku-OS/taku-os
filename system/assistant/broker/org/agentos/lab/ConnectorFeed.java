@@ -36,13 +36,14 @@ import org.json.JSONObject;
  * keyed {@code <app id>:<the app's own ID>}. An item has at most one card, whose ID comes from the
  * item, so a later state of the item replaces its card. A card the user removed or marked done does
  * not come back for the same state. What the user does with a card is read back from the Home
- * Feed's event stream and kept ({@link #actions}); nothing is learned from it yet.
+ * Feed's event stream and kept ({@link #actions}); nothing is learned from it yet. What anyone else
+ * took off the Feed is read from the Feed itself ({@link #followFeed}), which alone says what is shown.
  *
  * <p>Everything belongs to one Taku account ({@code feed.json}, owner-only). Another account signing
  * in withdraws every card first.
  */
 final class ConnectorFeed {
-    /** The Home Feed: {@code feed/publish}, {@code feed/retract}, and {@code feed/connector-actions}. */
+    /** The Home Feed: {@code feed/publish}, {@code feed/retract}, {@code feed/connector-actions}, and {@code feed/list}. */
     interface Feed {
         JSONObject call(String method, JSONObject argument) throws Exception;
     }
@@ -103,6 +104,10 @@ final class ConnectorFeed {
     static final long MAX_LIFE = 48 * HOUR;
 
     static final Set<String> DISPOSITIONS = Set.of("card", "digest", "track", "ignore");
+    /** How wide a card is on the Feed, in the words Home reads ({@code layout.span}). */
+    static final Set<String> SPANS = Set.of("full", "half");
+    /** An item whose app just reported something is looked up there again no sooner than this; any other after {@link #SOURCE_CHECK}. */
+    static final long SOURCE_CHECK_SOON = 60_000L, SOURCE_CHECK = 60 * 60_000L;
     static final Set<String> INTENTS = Set.of("ask-taku", "open-app", "open-url", "reply-email", "dismiss", "none");
     static final String PREFIX = "rec.connector.", ICON = "asset:feed/icons/sparkle-8.svg", CATALOG = GenUiGuide.CATALOG;
     /** A project's source and params travel as one command argument, which the kernel holds to 128 KB. */
@@ -166,7 +171,7 @@ final class ConnectorFeed {
                     .put("removedStates", new JSONArray());
             items.put(key, item);
         }
-        changed(item).put("disposition", disposition).put("updatedAt", now).put("judgedDay", day(now));
+        changed(item).put("disposition", disposition).put("updatedAt", now).put("judgedDay", day(now)).remove("checkReason");
         for (String field : new String[] {"title", "summary"}) if (args.has(field)) item.put(field, cut(args.optString(field), field.equals("title") ? 160 : 400));
         if (args.has("state")) item.put("state", cut(args.optString("state"), 200));
         item.put("judgedState", item.optString("state"));
@@ -199,7 +204,9 @@ final class ConnectorFeed {
         for (String field : new String[] {"item", "app", "title", "summary", "state", "disposition", "cardId"})
             if (!item.optString(field).isEmpty()) view.put(field, item.getString(field));
         for (String field : new String[] {"startsAt", "endsAt", "dueAt", "nextCheckAt"})
-            if (item.optLong(field) > 0) view.put(field, Instant.ofEpochMilli(item.getLong(field)).toString());
+            if (item.optLong(field) > 0) view.put(field, local(item.getLong(field)));
+        if (!item.optString("checkReason").isEmpty()) view.put("checkReason", item.getString("checkReason"));
+        if (item.optBoolean("goneAtSource")) view.put("goneAtSource", true);
         view.put("judgedToday", day(now).equals(item.optString("judgedDay"))).put("updatedAt", item.optLong("updatedAt")).put("revision", item.optLong("revision"));
         JSONArray removed = item.optJSONArray("removedStates");
         if (removed != null && removed.length() > 0) view.put("removedByUserInStates", removed);
@@ -228,7 +235,8 @@ final class ConnectorFeed {
     /**
      * Publishes (or schedules) the card of one item. The agent gives {@code item}, {@code score}
      * (0 to 1), {@code title}, {@code summary}, the card's body (an NSH {@code project} and the
-     * {@code params} it draws), its {@code actions}, an optional {@code pin}, the item's {@code state},
+     * {@code params} it draws), its {@code actions}, an optional {@code pin}, its width
+     * ({@code layout:{span}}, {@link #span}), the item's {@code state},
      * and when the card shows ({@code showAt}, now when left out) and goes ({@code expiresAt}),
      * which {@link #window} checks. The item's own times ({@code startsAt}, {@code endsAt},
      * {@code dueAt}) are kept with it, and do not move the card.
@@ -236,7 +244,7 @@ final class ConnectorFeed {
     JSONObject publish(String account, JSONObject args, Guard guard) throws Exception {
         return compiled(() -> itemDraft(account, args, guard), args, draft -> {
             JSONObject trackArgs = new JSONObject(args.toString()).put("disposition", "card").put("state", draft.state());
-            for (String field : new String[] {"project", "params", "actions", "pin", "score", "showAt", "expiresAt"}) trackArgs.remove(field);
+            for (String field : new String[] {"project", "params", "actions", "pin", "layout", "score", "showAt", "expiresAt"}) trackArgs.remove(field);
             upsert(state.getJSONObject("items"), trackArgs, draft.now()).put("cardId", draft.cardId());
         });
     }
@@ -252,6 +260,7 @@ final class ConnectorFeed {
         if (existing != null && contains(existing.optJSONArray("removedStates"), stateValue))
             throw new Rejected("REMOVED_BY_USER", "the user removed this item's card in this state; publish again only when the item changes");
         long[] window = window(args, now);
+        halfOfDay(args, existing);
         JSONObject declared = args.optJSONObject("actions");
         for (Iterator<String> ids = declared == null ? java.util.Collections.emptyIterator() : declared.keys(); ids.hasNext(); ) {
             String id = ids.next();
@@ -262,6 +271,68 @@ final class ConnectorFeed {
         String cardId = PREFIX + app + "." + digest(key);
         return new Draft(key, app, cardId, stateValue, envelope(cardId, appName(app), "bolt", args, window, now), window, now, null,
                 Map.of(key, existing == null ? 0L : existing.optLong("revision")));
+    }
+
+    /** A clock time in a card's text: the hour, the minutes and, when written, a.m. or p.m.; never the time inside an ISO instant. */
+    private static final Pattern CLOCK = Pattern.compile("(?<![\\d:])(?<!\\dT)(\\d{1,2}):(\\d{2})(?![\\d:])\\s?(?:([AaPp])\\.?\\s?[Mm]\\b)?");
+
+    /**
+     * A card's words are the agent's, and so is the hour in them. The one slip that can be seen here is an item's own
+     * time said twelve hours off: "11:39 PM" for an event at 03:39Z on a phone in Shanghai, where it is 11:39 in the
+     * morning (TAKU-618). A card that says an item's {@code startsAt}, {@code endsAt} or {@code dueAt} that way, and
+     * nowhere as the device's clock has it, is refused with the right time. A time written without a.m. or p.m. below
+     * 13:00 can be either and is never refused.
+     */
+    private void halfOfDay(JSONObject args, JSONObject existing) throws Exception {
+        StringBuilder text = new StringBuilder();
+        for (String field : new String[] {"title", "summary", "params", "pin"}) if (args.has(field)) text.append(args.opt(field)).append('\n');
+        java.util.Set<Integer> said = new java.util.HashSet<>(), plain = new java.util.HashSet<>();
+        for (Matcher clock = CLOCK.matcher(text); clock.find(); ) {
+            int hour = Integer.parseInt(clock.group(1)), minute = Integer.parseInt(clock.group(2));
+            if (hour > 23 || minute > 59) continue;
+            if (clock.group(3) != null && hour >= 1 && hour <= 12) {
+                int at = (hour % 12 + (clock.group(3).equalsIgnoreCase("p") ? 12 : 0)) * 60 + minute;
+                said.add(at);
+                plain.add(at);
+            } else {
+                said.add(hour * 60 + minute);
+                if (hour == 0 || hour > 12) plain.add(hour * 60 + minute);
+                else said.add((hour % 12 + 12) * 60 + minute);
+                if (hour == 12) said.add(minute);
+            }
+        }
+        if (plain.isEmpty()) return;
+        for (String field : new String[] {"startsAt", "endsAt", "dueAt"}) {
+            long at = args.has(field) ? time(args.opt(field), field) : existing == null ? 0 : existing.optLong(field);
+            if (at <= 0) continue;
+            ZonedDateTime here = Instant.ofEpochMilli(at).atZone(zone.get());
+            int right = here.getHour() * 60 + here.getMinute(), wrong = (right + 720) % 1440;
+            if (said.contains(right) || !plain.contains(wrong)) continue;
+            throw new Rejected("WRONG_TIME", field + " is " + clock(right) + " (" + WALL.format(here) + ") in the device's time zone, " + zone.get().getId()
+                    + ", and the card says " + clock(wrong) + ". Write the card's times from the events' localTimes and the items' own times; if "
+                    + clock(wrong) + " is another time of the item, say " + clock(right) + " as well");
+        }
+    }
+
+    private static final java.time.format.DateTimeFormatter WALL = java.time.format.DateTimeFormatter.ofPattern("EEE yyyy-MM-dd HH:mm", Locale.ENGLISH);
+
+    /** Minutes of a day as a 12-hour clock says them: {@code 11:39 AM}. */
+    private static String clock(int minutes) {
+        int hour = minutes / 60;
+        return (hour % 12 == 0 ? 12 : hour % 12) + ":" + String.format(Locale.ROOT, "%02d", minutes % 60) + (hour < 12 ? " AM" : " PM");
+    }
+
+    /**
+     * An instant as the device's clock shows it, in the three forms a card may need, none of them to be worked out:
+     * {@code local} (24-hour, with the weekday and the date: {@code Thu 2026-12-31 11:39}), {@code clock} (12-hour:
+     * {@code 11:39 AM}), and {@code day} when it is {@code yesterday}, {@code today} or {@code tomorrow} at {@code now}.
+     */
+    static JSONObject wallClock(long at, ZoneId zone, long now) throws Exception {
+        ZonedDateTime here = Instant.ofEpochMilli(at).atZone(zone);
+        JSONObject out = new JSONObject().put("local", WALL.format(here)).put("clock", clock(here.getHour() * 60 + here.getMinute()));
+        long days = java.time.temporal.ChronoUnit.DAYS.between(Instant.ofEpochMilli(now).atZone(zone).toLocalDate(), here.toLocalDate());
+        if (days >= -1 && days <= 1) out.put("day", days < 0 ? "yesterday" : days == 0 ? "today" : "tomorrow");
+        return out;
     }
 
     /**
@@ -287,6 +358,7 @@ final class ConnectorFeed {
         if (covered == null || covered.length() == 0 || covered.length() > 50) throw new Rejected("INVALID_ITEMS", "items lists 1 to 50 tracked item keys");
         if (args.has("showAt") || args.has("expiresAt"))
             throw new Rejected("FIXED_TIMES", "the digest shows now and expires at the next 08:00; leave out showAt and expiresAt");
+        if (!span(args).equals("full")) throw new Rejected("INVALID_CARD", "the digest is a list and takes the whole row; leave out layout");
         List<String> keys = new ArrayList<>();
         java.util.TreeSet<String> sources = new java.util.TreeSet<>();
         for (int index = 0; index < covered.length(); index++) {
@@ -382,7 +454,7 @@ final class ConnectorFeed {
         List<JSONObject> rows = new ArrayList<>();
         for (String id : keys(cards)) {
             JSONObject card = cards.getJSONObject(id);
-            if (card.optString("pending").equals("retract")) continue;
+            if (card.optString("pending").equals("retract") || card.optLong("expiresAt") <= now) continue;
             JSONObject pin = card.optJSONObject("card") == null ? null : card.getJSONObject("card").optJSONObject("pin");
             rows.add(new JSONObject().put("cardId", id).put("item", card.optString("item")).put("app", card.optString("app"))
                     .put("line", pin == null ? "" : pin.optString("detail"))
@@ -519,7 +591,10 @@ final class ConnectorFeed {
         }
     }
 
-    /** What happened to the cards, newest first: {@code published}, {@code opened}, {@code asked}, {@code done}, {@code replied}, {@code removed}, {@code pinned}. */
+    /**
+     * What happened to the cards, newest first: {@code published}, {@code opened}, {@code asked}, {@code done}, {@code replied},
+     * {@code removed}, {@code pinned}, and {@code gone} for a card taken down because its item was cancelled in its app.
+     */
     synchronized JSONArray actions(String account, int limit) throws Exception {
         JSONArray actions = load(account).getJSONArray("actions");
         JSONArray out = new JSONArray();
@@ -572,8 +647,8 @@ final class ConnectorFeed {
         }
         if (before == null) record(now, cardId, draft.key(), draft.app(), "published");
         save();
-        JSONObject answer = new JSONObject().put("cardId", cardId).put("showFrom", Instant.ofEpochMilli(window[0]).toString())
-                .put("expiresAt", Instant.ofEpochMilli(window[1]).toString()).put("shown", entry.optBoolean("shown"))
+        JSONObject answer = new JSONObject().put("cardId", cardId).put("showFrom", local(window[0]))
+                .put("expiresAt", local(window[1])).put("shown", entry.optBoolean("shown"))
                 .put("waiting", window[0] > now).put("replaced", before != null).put("rank", entry.getDouble("rank")).put("revision", revision)
                 .put("project", projectRef(entry));
         if (!entry.optString("refused").isEmpty()) answer.put("refusedByFeed", entry.getString("refused"));
@@ -618,8 +693,8 @@ final class ConnectorFeed {
 
     /**
      * The Home Feed card ({@code taku.feed-card/1}) from the agent's parts, after checking them, still
-     * without its body ({@link #body}). Its rank comes from the agent's score; {@code glyph} is the
-     * pin's icon when the agent gives no pin.
+     * without its body ({@link #body}). Its rank comes from the agent's score, on the scale every card of
+     * Taku's has ({@link FeedRank}); {@code glyph} is the pin's icon when the agent gives no pin.
      */
     private JSONObject envelope(String cardId, String appName, String glyph, JSONObject args, long[] window, long now) throws Exception {
         if (!args.has("score")) throw new Rejected("MISSING_SCORE", "score is a number from 0 to 1");
@@ -634,12 +709,26 @@ final class ConnectorFeed {
         if (pin == null) pin = new JSONObject().put("label", cut(appName, 24)).put("detail", cut(title, 32))
                 .put("icon", new JSONObject().put("kind", "pixel").put("glyph", glyph));
         else pin = checkedPin(pin);
-        double rank = 1.0 + 0.4 * score + now * 1e-14;
+        double rank = FeedRank.of(score, now);
         return new JSONObject().put("schema", "taku.feed-card/1").put("id", cardId)
                 .put("source", new JSONObject().put("id", "agent").put("app", cut(appName, 40)).put("icon", ICON))
-                .put("layout", new JSONObject().put("span", "full").put("surface", "card"))
+                .put("layout", new JSONObject().put("span", span(args)).put("surface", "card"))
                 .put("rank", rank).put("score", score).put("createdAt", now).put("showAt", window[0]).put("expiresAt", window[1]).put("pinned", false)
                 .put("summary", summary).put("pin", pin).put("actions", actions);
+    }
+
+    /**
+     * How wide the card is, as the agent asked ({@code layout:{span}}): {@code full}, the whole row and what it is
+     * without a word, or {@code half}, a square that Home sets beside the next half card. Nothing else of the frame is
+     * the agent's to choose, and anything else is refused, not passed over, so it never believes in a width it did not get.
+     */
+    static String span(JSONObject args) {
+        if (!args.has("layout") || args.isNull("layout")) return "full";
+        JSONObject layout = args.optJSONObject("layout");
+        String span = layout == null ? "" : layout.optString("span");
+        if (layout == null || layout.length() != 1 || !SPANS.contains(span))
+            throw new Rejected("INVALID_CARD", "layout is {span:\"full\"} or {span:\"half\"}; a reminder card chooses nothing else of its frame");
+        return span;
     }
 
     private static JSONObject checkedPin(JSONObject pin) throws Exception {
@@ -864,9 +953,65 @@ final class ConnectorFeed {
     }
 
     /**
+     * Brings the cards in line with what the Home Feed holds, whoever changed it. What the user does on Home comes with
+     * its event stream ({@link #readActions}), which names the publication they saw. A card that an agent or a command
+     * removed ({@code feed/remove}), that was retracted from outside or that went with a Feed reset is in no event
+     * read here, and was counted as shown for as long as it would have stayed. So the Feed itself is asked
+     * ({@code feed/list}: the cards and pins it shows, and the IDs removed from it): a card it took as removed is
+     * removed, as when the user does it, and does not come back in that state; one it does not hold at all is forgotten.
+     *
+     * <p>Returns null when the cards are in line, else why they could not be brought there.
+     */
+    private String followFeed(JSONObject root, long now) {
+        JSONObject cards = root.optJSONObject("cards");
+        List<String> shown = new ArrayList<>();
+        for (String id : cards == null ? List.<String>of() : keys(cards)) {
+            JSONObject entry = cards.optJSONObject(id);
+            // One past its time is withdrawn by the tend, and the Feed stopped listing it by itself.
+            if (entry != null && entry.optBoolean("shown") && !entry.optString("pending").equals("retract") && entry.optLong("expiresAt") > now) shown.add(id);
+        }
+        if (shown.isEmpty()) return null;
+        try {
+            JSONObject listed = feed.call("feed/list", new JSONObject());
+            // A Feed that is still loading, or failed to, does not yet say what it holds.
+            if (listed.optBoolean("loading") || !listed.isNull("error") && !listed.optString("error").isEmpty()) return "FEED_LOADING";
+            Set<String> held = new java.util.HashSet<>(), removed = new java.util.HashSet<>();
+            for (String list : new String[] {"cards", "pins"}) {
+                JSONArray rows = listed.optJSONArray(list);
+                if (rows == null) return "INVALID_LIST";
+                for (int index = 0; index < rows.length(); index++) held.add(rows.getJSONObject(index).optString("id"));
+            }
+            JSONArray gone = listed.optJSONArray("removed");
+            for (int index = 0; gone != null && index < gone.length(); index++) removed.add(gone.optString(index));
+            // The user may have removed one since the events were read: theirs is recorded as theirs first.
+            for (String id : shown) if (removed.contains(id)) { readActions(root, now); break; }
+            for (String id : shown) {
+                JSONObject entry = cards.optJSONObject(id);
+                if (entry == null) continue;
+                JSONObject replaced = entry.optJSONObject("replaces");
+                // A removed card stays listed while it leaves the screen.
+                if (removed.contains(id)) {
+                    record(now, id, entry.optString("item"), entry.optString("app"), "removed");
+                    takenDown(entry, (replaced == null ? entry : replaced).optString("state"), false, now);
+                } else if (!held.contains(id)) {
+                    cards.remove(id);
+                    JSONObject item = root.getJSONObject("items").optJSONObject(entry.optString("item"));
+                    if (item != null) changed(item);
+                    unlink(id);
+                }
+            }
+            return null;
+        } catch (Refused refused) {
+            return refused.code;
+        } catch (Exception unavailable) {
+            return "FEED_UNAVAILABLE";
+        }
+    }
+
+    /**
      * Housekeeping, every few minutes: shows cards whose time came, withdraws expired ones, retries
-     * what could not reach the Feed, reads back what the user did, and forgets old items. A null
-     * account changes nothing.
+     * what could not reach the Feed, reads back what the user did and what else left the Feed, and
+     * forgets old items. A null account changes nothing.
      *
      * <p>Returns the checks to put on the event bus now: an item whose {@code nextCheckAt} came gets
      * a pending check with a stable {@code checkId}, kept until the bus takes it ({@link #checkAccepted});
@@ -879,7 +1024,7 @@ final class ConnectorFeed {
         try {
             long now = clock.now();
             JSONObject root = load(account), cards = root.getJSONObject("cards"), items = root.getJSONObject("items");
-            readActions(root, now);
+            if (readActions(root, now) == null) followFeed(root, now);
             for (String id : keys(cards)) {
                 JSONObject entry = cards.optJSONObject(id);
                 if (entry == null) continue;
@@ -969,6 +1114,83 @@ final class ConnectorFeed {
         }
     }
 
+    /**
+     * The device's time zone is now {@code zoneId}: a card says its times as the wall clock of the zone the phone left
+     * ("Today 11:39 PM"), and its text is not redrawn. Every item with a card comes back to be judged at once, with the
+     * reason, so the Feed agent publishes it again with the times of this zone. The digest goes at its next morning anyway.
+     */
+    synchronized void zoneChanged(String account, String zoneId) {
+        if (account == null) return;
+        try {
+            long now = clock.now();
+            JSONObject root = load(account), cards = root.getJSONObject("cards"), items = root.getJSONObject("items");
+            for (String id : keys(cards)) {
+                JSONObject entry = cards.getJSONObject(id), item = items.optJSONObject(entry.optString("item"));
+                if (item == null || entry.optString("pending").equals("retract") || entry.optLong("expiresAt") <= now) continue;
+                item.put("nextCheckAt", now).put("checkReason", "The device's time zone changed to " + zoneId
+                        + ". This item's card states its times for the zone before: publish it again with its times in this zone, or retract it.");
+            }
+            save();
+        } catch (Exception failure) {
+            System.err.println("Feed cards not brought to the new time zone: " + failure.getMessage());
+        }
+    }
+
+    /**
+     * The items with a card (shown or waiting) that are due to be looked up again in their own app, each as
+     * {@code item} (its key) and {@code revision}: those of {@code checkable} apps, {@link #SOURCE_CHECK_SOON} after the
+     * last look when their app is one of {@code reported} (it just sent an event, and another of the same moment may have
+     * been lost), else {@link #SOURCE_CHECK} after it. At most {@code limit}; returning one counts as looking it up.
+     */
+    synchronized List<JSONObject> dueAtSource(String account, Set<String> checkable, Set<String> reported, int limit) {
+        List<JSONObject> due = new ArrayList<>();
+        if (account == null || checkable.isEmpty()) return due;
+        try {
+            long now = clock.now();
+            JSONObject root = load(account), cards = root.getJSONObject("cards"), items = root.getJSONObject("items");
+            for (String id : keys(cards)) {
+                JSONObject entry = cards.getJSONObject(id), item = items.optJSONObject(entry.optString("item"));
+                if (item == null || !checkable.contains(entry.optString("app")) || item.optBoolean("goneAtSource")) continue;
+                if (entry.optString("pending").equals("retract") || entry.optLong("expiresAt") <= now) continue;
+                long last = item.optLong("sourceCheckedAt"), wait = reported.contains(entry.optString("app")) ? SOURCE_CHECK_SOON : SOURCE_CHECK;
+                // A clock set back counts as time passed.
+                if (last > 0 && now >= last && now - last < wait) continue;
+                if (due.size() >= limit) break;
+                item.put("sourceCheckedAt", now);
+                due.add(new JSONObject().put("item", entry.getString("item")).put("revision", item.optLong("revision")));
+            }
+            if (!due.isEmpty()) save();
+        } catch (Exception failure) {
+            System.err.println("Feed cards not looked up at their source: " + failure.getMessage());
+        }
+        return due;
+    }
+
+    /**
+     * {@code item}'s own app says it was cancelled or deleted, and no event said so here (one of several at once
+     * was lost on the way). Its card states what is no longer true and goes now; the item comes back to be judged with
+     * the reason, as the lost event would have brought it, so the Feed agent may still tell the user of the
+     * cancellation. Nothing happens when the item was judged, retracted or acted on since {@code revision}.
+     */
+    synchronized boolean goneAtSource(String account, String key, long revision) {
+        try {
+            long now = clock.now();
+            JSONObject root = load(account), item = root.getJSONObject("items").optJSONObject(key);
+            String cardId = item == null ? "" : item.optString("cardId");
+            if (cardId.isEmpty() || item.optLong("revision") != revision || !root.getJSONObject("cards").has(cardId)) return false;
+            record(now, cardId, key, item.optString("app"), "gone");
+            withdraw(cardId);
+            changed(item).put("goneAtSource", true).put("disposition", "track").put("nextCheckAt", now)
+                    .put("checkReason", appName(item.optString("app")) + " says this item was cancelled or deleted, and no event reported it. "
+                            + "Its card was taken down. Publish a card only if the user still needs to hear of the cancellation; otherwise track it with disposition ignore.");
+            save();
+            return true;
+        } catch (Exception failure) {
+            System.err.println("Feed card of a cancelled item not withdrawn: " + failure.getMessage());
+            return false;
+        }
+    }
+
     /** The digest that covered {@code item} went without the user: the item comes back to be judged for the next one. */
     private static void leaveDigest(JSONObject item, long now) throws Exception {
         item.remove("digestCard");
@@ -1001,17 +1223,23 @@ final class ConnectorFeed {
         return retired;
     }
 
-    /** Counts for the status read: tracked items, shown and waiting cards, and today's user actions by type (opened, done, ...). */
+    /**
+     * Counts for the status read: tracked items, the cards the Feed shows and those waiting for their time, and today's
+     * user actions by type (opened, done, ...). A card counts as shown while the Home Feed holds it, whoever took it
+     * off, and not past its time.
+     */
     synchronized JSONObject status(String account) throws Exception {
         long now = clock.now();
         JSONObject root = load(account);
-        // Today's actions as they are now, not as the last tend (every few minutes) saw them.
+        // Today's actions and the Feed as they are now, not as the last tend (every few minutes) saw them.
         String syncError = readActions(root, now);
+        if (syncError == null) syncError = followFeed(root, now);
         save();
         int shown = 0, waiting = 0;
         JSONObject cards = root.getJSONObject("cards");
         for (String id : keys(cards)) {
             JSONObject card = cards.getJSONObject(id);
+            if (card.optString("pending").equals("retract") || card.optLong("expiresAt") <= now) continue;
             if (card.optBoolean("shown")) shown++;
             else if (card.optLong("showFrom") > now) waiting++;
         }
@@ -1146,6 +1374,14 @@ final class ConnectorFeed {
         try { return LocalDateTime.parse(text).atZone(zone.get()).toInstant().toEpochMilli(); } catch (Exception notLocal) { /* next form */ }
         try { return LocalDate.parse(text).atStartOfDay(zone.get()).toInstant().toEpochMilli(); } catch (Exception notDate) { /* refused below */ }
         throw new Rejected("INVALID_TIME", field + " is an ISO 8601 time or epoch milliseconds");
+    }
+
+    /**
+     * A time as the agent is given it: the instant, written as the wall clock of the device's zone with its offset
+     * ({@code 2026-12-31T11:39+08:00}), so the local hour is read off it and never worked out.
+     */
+    private String local(long at) {
+        return Instant.ofEpochMilli(at).atZone(zone.get()).toOffsetDateTime().toString();
     }
 
     private String day(long at) {

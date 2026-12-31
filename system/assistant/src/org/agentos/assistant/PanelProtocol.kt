@@ -149,6 +149,9 @@ internal object PanelProtocol {
         val panel = objectSchema(JSONObject().put("panelId", uuid).put("originThreadId", uuid).put("matterId", matter)
             .put("sourceVersion", integer()).put("metadataRevision", integer()).put("title", text(120)).put("position", integer())
             .put("createdAt", integer()).put("updatedAt", integer()))
+        // Only on the panel of an NSH project a turn of its conversation submitted.
+        val turn = text(128).put("description", "Turn of originThreadId that made the panel (createdTurnId) or changed it last (updatedTurnId)")
+        panel.getJSONObject("properties").put("createdTurnId", turn).put("updatedTurnId", turn)
         return JSONObject().put("version", VERSION).put("methods", schemas).put("panelSchema", panel).put("pinSourceSchema", pinSource)
             .put("navigation", JSONObject().put("available", "Ordered Panel IDs in the live desktop projection")
                 .put("visible", "Panel IDs with mounted desktop roots").put("selectedPanelId", "Settled desktop panel ID, or null")

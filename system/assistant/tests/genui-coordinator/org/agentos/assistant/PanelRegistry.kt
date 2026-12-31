@@ -16,12 +16,13 @@ internal class PanelRegistry private constructor(private val panels: MutableMap<
         panels[rawPanelId] = JSONObject().put("sourceVersion", panels.getValue(rawPanelId).getLong("sourceVersion"))
     }
 
-    fun upsertNshPanel(rawPanelId: String, rawTitle: String, originThreadId: String, project: JSONObject, replaces: Long): JSONObject {
+    fun upsertNshPanel(rawPanelId: String, rawTitle: String, originThreadId: String, project: JSONObject, replaces: Long, originTurnId: String = ""): JSONObject {
         failBefore?.let { throw IOException(it) }
         if (nshPanel(rawPanelId)?.getJSONObject("nshGenUi")?.getString("buildId") != project.getString("buildId")) {
             val version = nshPanelVersion(rawPanelId)
             if (version != replaces) throw IOException("VERSION_CONFLICT")
             panels[rawPanelId] = JSONObject().put("panelId", rawPanelId).put("title", rawTitle).put("sourceVersion", Math.abs(version) + 1)
+                .put("originThreadId", originThreadId).put("updatedTurnId", originTurnId)
                 .put("nshGenUi", JSONObject(project.toString()).put("inPlaceOf", replaces))
         }
         failAfter?.let { throw IOException(it) }

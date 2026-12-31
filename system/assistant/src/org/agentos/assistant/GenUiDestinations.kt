@@ -89,6 +89,8 @@ internal class PanelsDestination(private val registry: () -> PanelRegistry) : Ge
                 rawPanelId = request.getString(GenUiDestination.PLACE),
                 rawTitle = request.getString("title"),
                 originThreadId = request.getString("originThreadId"),
+                // A publication that was waiting when this build was installed names none.
+                originTurnId = request.optString("originTurnId"),
                 project = request.getJSONObject("project"),
                 replaces = replaces.ifEmpty { "0" }.toLong(),
             ).getJSONObject("panel")

@@ -45,6 +45,7 @@ fi
   system/assistant/broker/org/agentos/lab/Connectors.java \
   system/assistant/broker/org/agentos/lab/ConnectorSafety.java \
   system/assistant/broker/org/agentos/lab/ConnectorFeed.java \
+  system/assistant/broker/org/agentos/lab/FeedRank.java \
   system/assistant/broker/org/agentos/lab/FeedAgent.java \
   system/assistant/broker/org/agentos/lab/FeedPictures.java \
   system/assistant/broker/org/agentos/lab/CardMediaPolicy.java \
@@ -57,6 +58,7 @@ fi
   system/assistant/broker/org/agentos/lab/ProactiveEventStore.java \
   system/assistant/broker/org/agentos/lab/ProactiveDecisionCoordinator.java \
   system/assistant/broker/org/agentos/lab/ProactiveEvents.java \
+  system/assistant/broker/org/agentos/lab/DeviceZone.java \
   system/assistant/broker/org/agentos/lab/ProactiveCron.java \
   system/assistant/broker/org/agentos/lab/DeviceContextGate.java \
   system/assistant/broker/org/agentos/lab/SensitiveAppPolicy.java \

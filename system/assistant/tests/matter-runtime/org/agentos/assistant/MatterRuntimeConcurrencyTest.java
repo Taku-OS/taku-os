@@ -95,6 +95,26 @@ public final class MatterRuntimeConcurrencyTest {
         check(later.panels.nshPanelVersion(slug)==-9,"A restart forgot which panel the user removed");
         check(later.panels.upsertNshPanel(slug,"Trip 4",THREAD,nshBuild("four",1),-9).getJSONObject("panel").getLong("sourceVersion")==10,"A build that knows of the removal did not make the panel anew");
         rejects("VERSION_CONFLICT",()->later.panels.upsertNshPanel(slug,"Trip 5",THREAD,nshBuild("five",11),-9));
+        theTurnsOfAnNshPanel();
+    }
+    /** `createdTurnId` and `updatedTurnId` are what Chat shows the way to the panel under. */
+    private static void theTurnsOfAnNshPanel() throws Exception {
+        Fixture f=new Fixture();String slug="home";
+        JSONObject made=f.panels.upsertNshPanel(slug,"Home",THREAD,nshBuild("one",1),0,"turn-1").getJSONObject("panel");
+        check(made.getString("createdTurnId").equals("turn-1")&&!made.has("updatedTurnId"),"The turn that made a panel is not kept: "+made);
+        JSONObject listed=f.panels.call("list",new JSONObject().put("limit",50)).getJSONArray("items").getJSONObject(0);
+        check(listed.getString("createdTurnId").equals("turn-1"),"The directory does not say which turn made the panel: "+listed);
+        JSONObject next=f.panels.upsertNshPanel(slug,"Home",THREAD,nshBuild("two",2),made.getLong("sourceVersion"),"turn-2").getJSONObject("panel");
+        check(next.getString("createdTurnId").equals("turn-1")&&next.getString("updatedTurnId").equals("turn-2"),"An update lost a turn: "+next);
+        // Another build of the same project, submitted outside any conversation or with an ID no runtime gives, names no turn.
+        JSONObject plain=f.panels.upsertNshPanel(slug,"Home",THREAD,nshBuild("three",3),next.getLong("sourceVersion"),"not a turn\n").getJSONObject("panel");
+        check(plain.getString("updatedTurnId").equals("turn-2"),"An unusable turn ID was recorded: "+plain);
+        JSONObject nowhere=f.panels.upsertNshPanel("lone","Lone","",nshBuild("lone",1),0,"turn-3").getJSONObject("panel");
+        check(!nowhere.has("createdTurnId"),"A panel of no conversation has a turn: "+nowhere);
+        // In another conversation the earlier turns are not the panel's own any more.
+        String other="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        JSONObject moved=f.panels.upsertNshPanel(slug,"Home",other,nshBuild("four",4),plain.getLong("sourceVersion"),"turn-4").getJSONObject("panel");
+        check(moved.getString("originThreadId").equals(other)&&!moved.has("createdTurnId")&&moved.getString("updatedTurnId").equals("turn-4"),"A panel kept the turns of the conversation it left: "+moved);
     }
     private static void primaryAdmissionAndPreferences() throws Exception {
         Fixture f=new Fixture();JSONObject partial=primary("primary",1,"streaming","Known first row");

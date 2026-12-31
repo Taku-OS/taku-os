@@ -9,6 +9,7 @@ import android.util.Log
 import org.agentos.genui.GenUiPin
 import org.agentos.genui.GenUiToolchain
 import org.agentos.genui.RenderTarget
+import org.agentos.lab.FeedRank
 import org.agentos.assistant.GenUiRetention.REQUESTS
 import org.agentos.assistant.GenUiRetention.UNDER_WAY
 import org.agentos.assistant.GenUiRetention.objects
@@ -486,7 +487,10 @@ internal class GenUiCoordinator @JvmOverloads internal constructor(
         return if (surface == FEED) {
             request.put("card", feedCard(place, title ?: place, text ?: title ?: place, candidate, GenUiBinding.reference(build).put("presentationRef", presentationRef).put("params", input.optJSONObject("params") ?: JSONObject())))
         } else {
-            request.put("title", title ?: text ?: place).put("originThreadId", input.optString("threadId").trim())
+            // The turn whose answer leads to the panel, by the rule for a card of the conversation: the one named, else the one under way.
+            val thread = input.optString("threadId").trim()
+            request.put("title", title ?: text ?: place).put("originThreadId", thread)
+                .put("originTurnId", input.optString("turnId").trim().ifEmpty { activeTurns[thread].orEmpty() })
                 .put("project", GenUiBinding.reference(build))
         }
     }
@@ -868,7 +872,7 @@ internal class GenUiCoordinator @JvmOverloads internal constructor(
             .put("id", cardId)
             .put("source", JSONObject().put("id", "agent").put("app", "Taku"))
             .put("layout", candidate.optJSONObject("layout") ?: JSONObject().put("span", PLAIN_SPAN).put("surface", PLAIN_SURFACE))
-            .put("rank", 1.5 + now * 1e-14)
+            .put("rank", FeedRank.of(FeedRank.PLAIN, now))
             .put("createdAt", now)
             .put("pinned", false)
             .put("summary", summary.trim().take(200).ifBlank { cardId })

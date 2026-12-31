@@ -2,7 +2,6 @@ package org.agentos.lab;
 
 import java.io.File;
 import java.io.IOException;
-import java.time.ZoneId;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import org.json.JSONObject;
@@ -29,7 +28,7 @@ final class FeedAgentOnDevice {
                 return PhoneGenUi.library();
             }
         };
-        ConnectorFeed cards = new ConnectorFeed(DIRECTORY, FeedAgentOnDevice::call, projects, System::currentTimeMillis, ZoneId::systemDefault);
+        ConnectorFeed cards = new ConnectorFeed(DIRECTORY, FeedAgentOnDevice::call, projects, System::currentTimeMillis, DeviceZone::current);
         return new FeedAgent(DIRECTORY, cards, new FeedAgent.Host() {
             @Override public String activeRuntime() {
                 return RuntimeManager.activeRuntimeId();
@@ -67,7 +66,7 @@ final class FeedAgentOnDevice {
             } catch (IOException unavailable) {
                 throw new IllegalStateException("EVENT_BUS_UNAVAILABLE");
             }
-        }, connectors::signedInAccount, FeedAgentOnDevice::language, System::currentTimeMillis, ZoneId::systemDefault);
+        }, connectors::signedInAccount, FeedAgentOnDevice::language, System::currentTimeMillis, DeviceZone::current);
     }
 
     /** One Home Feed method. {@link ConnectorFeed.Refused} when the Feed answered and said no; any other failure means it was not reached. */

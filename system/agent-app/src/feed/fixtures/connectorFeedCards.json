@@ -40,7 +40,7 @@
         "projectId": "proj-1"
       }
     },
-    "rank": 1.33797472861,
+    "rank": 1.81797472861,
     "id": "rec.connector.gmail.646473819d1a75e989ac",
     "actions": {
       "go": {
@@ -98,7 +98,7 @@
         "projectId": "proj-2"
       }
     },
-    "rank": 1.33797472861,
+    "rank": 1.81797472861,
     "id": "rec.connector.gmail.8428edd2c25cbf9ade16",
     "actions": {"done": {
       "label": "Done",

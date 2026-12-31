@@ -3,7 +3,6 @@ package org.agentos.lab;
 import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.time.ZoneId;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -51,7 +50,7 @@ final class ProactiveEvents {
                                      ProactiveDecisionCoordinator.Source source) {
         if (shared != null) return;
         try {
-            ProactiveEventBus bus = new ProactiveEventBus(new ProactiveEventStore(storeDirectory), System::currentTimeMillis, ZoneId.systemDefault());
+            ProactiveEventBus bus = new ProactiveEventBus(new ProactiveEventStore(storeDirectory), System::currentTimeMillis, DeviceZone::current);
             shared = new ProactiveEvents(bus, new ProactiveEventJobs(tasks, notify), System::currentTimeMillis, source);
         } catch (Exception unavailable) {
             System.err.println("Event bus unavailable: " + unavailable.getMessage());

@@ -590,6 +590,16 @@ public final class PublicationsTest {
             JSONObject next = phone.submit("b", PANEL, "two", 1);
             check(phone.panel().getLong("sourceVersion") == 2 && phone.panel().getJSONObject("nshGenUi").getString("buildId").equals(id(next)), "updated");
             check(phone.submit("b", PANEL, "two", 1).similar(new JSONObject(phone.build(id(next)).toString()).put("replayed", true)) && phone.panel().getLong("sourceVersion") == 2, "told again");
+            // The panel knows the turn whose answer made this version: Chat shows the way to it there.
+            phone.call("genui/builds/submit", phone.request("c", PANEL, "three", 2).put("threadId", "thread-1").put("turnId", "turn-9"));
+            check(phone.panel().getString("originThreadId").equals("thread-1") && phone.panel().getString("updatedTurnId").equals("turn-9"), "the turn of a submit: " + phone.panel());
+            // A submit that names no turn is the answer of the one under way, as for a card of the conversation.
+            phone.call("genui/turns/active", new JSONObject().put("threadId", "thread-1").put("turnId", "turn-10"));
+            phone.call("genui/builds/submit", phone.request("d", PANEL, "four", 3).put("threadId", "thread-1"));
+            check(phone.panel().getString("updatedTurnId").equals("turn-10"), "the turn under way: " + phone.panel());
+            phone.call("genui/turns/ended", new JSONObject().put("threadId", "thread-1").put("turnId", "turn-10"));
+            phone.call("genui/builds/submit", phone.request("e", PANEL, "five", 4).put("threadId", "thread-1"));
+            check(phone.panel().getString("updatedTurnId").isEmpty() && phone.panel().getLong("sourceVersion") == 5, "no turn: " + phone.panel());
         }
         try (Phone phone = new Phone()) {
             PanelRegistry.failBefore = "STORAGE_ERROR";

@@ -67,7 +67,8 @@ final class ProactiveEventBus {
 
     private final Persistence persistence;
     private final LongSupplier clock;
-    private final ZoneId defaultZone;
+    /** The zone a binding that names none is given: the device's, as it is when the binding is made. */
+    private final java.util.function.Supplier<ZoneId> defaultZone;
     private JSONObject state;
     private long lastPrune;
     /** Producer rate windows are kept in memory only: a restart never needs to replay them. */
@@ -80,8 +81,16 @@ final class ProactiveEventBus {
         this(persistence, clock, defaultZone, SOFT_STORE_CHARS);
     }
 
+    ProactiveEventBus(Persistence persistence, LongSupplier clock, java.util.function.Supplier<ZoneId> defaultZone) throws Exception {
+        this(persistence, clock, defaultZone, SOFT_STORE_CHARS);
+    }
+
     /** [storeChars] other than SOFT_STORE_CHARS is for tests that fill the store. */
     ProactiveEventBus(Persistence persistence, LongSupplier clock, ZoneId defaultZone, int storeChars) throws Exception {
+        this(persistence, clock, () -> defaultZone, storeChars);
+    }
+
+    private ProactiveEventBus(Persistence persistence, LongSupplier clock, java.util.function.Supplier<ZoneId> defaultZone, int storeChars) throws Exception {
         this.storeChars = storeChars;
         this.persistence = persistence;
         this.clock = clock;
@@ -167,7 +176,7 @@ final class ProactiveEventBus {
     private JSONObject doNotDisturb(Object raw) throws Exception {
         if (raw == null || raw == JSONObject.NULL) return null;
         if (!(raw instanceof JSONObject spec)) throw new IllegalArgumentException("EVENT_DND_INVALID");
-        String start = spec.optString("start"), end = spec.optString("end"), zone = spec.optString("timeZone", defaultZone.getId());
+        String start = spec.optString("start"), end = spec.optString("end"), zone = spec.optString("timeZone", defaultZone.get().getId());
         try { LocalTime.parse(start); LocalTime.parse(end); ZoneId.of(zone); }
         catch (Exception invalid) { throw new IllegalArgumentException("EVENT_DND_INVALID"); }
         if (start.length() != 5 || end.length() != 5 || start.equals(end)) throw new IllegalArgumentException("EVENT_DND_INVALID");
@@ -369,7 +378,7 @@ final class ProactiveEventBus {
             if (window != null) binding.put("doNotDisturb", window);
             if (cronBinding) {
                 JSONObject cron = cronSpec != null ? cronSpec : before.getJSONObject("cron");
-                ProactiveCron schedule = ProactiveCron.parse(cron.optString("expr"), cron.optString("timeZone", defaultZone.getId()));
+                ProactiveCron schedule = ProactiveCron.parse(cron.optString("expr"), cron.optString("timeZone", defaultZone.get().getId()));
                 long nextFire = schedule.next(now);
                 binding.put("cron", new JSONObject().put("expr", schedule.expression).put("timeZone", schedule.zone.getId())
                         .put("nextFireAt", nextFire).put("lastFiredAt", before == null || !before.has("cron") ? 0 : before.getJSONObject("cron").optLong("lastFiredAt")));

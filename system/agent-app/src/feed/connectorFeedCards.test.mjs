@@ -24,7 +24,8 @@ for (const card of cards) {
     assert.deepEqual(card.layout, {span: 'full', surface: 'card'});
     assert.equal(card.pinned, false);
     assert.ok(card.summary.length > 0 && card.summary.length <= 200);
-    assert.ok(Number.isFinite(card.rank) && card.rank > 1 && card.rank < 1.5);
+    // 1 + the Feed agent's score (0 to 1) + a small share of the time (FeedRank): the scale a conversation's card is on at 1.5.
+    assert.ok(Number.isFinite(card.rank) && card.rank > 1 && card.rank < 2.1);
     assert.ok(card.createdAt > 0 && card.expiresAt > card.createdAt);
     // The publication revision the Home's action frames and the reply sheet name (FeedEvent.revisionOf).
     assert.ok(Number.isInteger(card.revision) && card.revision > 0);
