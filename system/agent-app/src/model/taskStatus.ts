@@ -13,6 +13,8 @@ export type LiveTaskStatus = 'needsYou' | 'inProgress';
 
 export interface TaskState {
   status: TaskStatus;
+  /** A turn runs, a published task runs or waits its turn, or a request waits for the user, whatever [status] shows of it. */
+  atWork: boolean;
   /** The requests this Task is waiting on, oldest first, that a card can show. */
   questions: PendingQuestion[];
   /** What its running turn is doing now (broker `native.step`); absent when the runtime has not said. */
@@ -29,6 +31,11 @@ export interface TaskState {
   /** The running turn's own plan (`native.plan`, the runtime's turn/plan/updated), when it keeps one. */
   plan?: TaskPlan;
 }
+
+/** Whether archiving a Task would stop anything. `unknown` is never taken for idle. */
+export type TaskWork = 'idle' | 'busy' | 'unknown';
+/** The one answer to that, for the menu and for the archive itself, from the newest state known; none is `unknown`. */
+export const taskWork = (state: TaskState | null | undefined): TaskWork => !state ? 'unknown' : state.atWork ? 'busy' : 'idle';
 
 export type PlanStepStatus = 'pending' | 'inProgress' | 'completed';
 /** A turn's plan as the runtime writes it: why, and its steps in order (1-2 1725:2886). */
@@ -109,8 +116,8 @@ export function taskState(read: unknown, threadId: string): TaskState | null {
   const status: TaskStatus = questions.length > 0 || working && unsupported > 0 ? 'needsYou'
     : working ? 'inProgress'
     : ['failed', 'needs_user'].includes(string(task.state)) ? 'failed' : 'done';
-  if (!working) return {status, questions};
-  const result: TaskState = {status, questions};
+  if (!working) return {status, atWork: questions.length > 0, questions};
+  const result: TaskState = {status, atWork: true, questions};
   const step = taskStep(native.step), plan = taskPlan(native.plan), turnId = string(native.activeTurnId);
   if (step) result.step = step;
   if (plan) result.plan = plan;
@@ -126,7 +133,7 @@ export function sessionTaskState(session: SessionView): TaskState | null {
   if (!session.ready) return null;
   const status: TaskStatus = session.questions.length > 0 || session.running && session.nativeOnlyRequests > 0 ? 'needsYou'
     : session.running ? 'inProgress' : session.taskFailure ? 'failed' : 'done';
-  return {status, questions: session.questions};
+  return {status, atWork: session.running || session.questions.length > 0, questions: session.questions};
 }
 
 const sameStep = (a: TaskStep | undefined, b: TaskStep | undefined) => a === b || !!a && !!b
@@ -135,7 +142,7 @@ const sameStep = (a: TaskStep | undefined, b: TaskStep | undefined) => a === b |
 const samePlan = (a: TaskPlan | undefined, b: TaskPlan | undefined) => a === b || !!a && !!b && JSON.stringify(a) === JSON.stringify(b);
 
 function sameState(a: TaskState | undefined, b: TaskState): boolean {
-  return !!a && a.status === b.status && sameStep(a.step, b.step) && samePlan(a.plan, b.plan)
+  return !!a && a.status === b.status && a.atWork === b.atWork && sameStep(a.step, b.step) && samePlan(a.plan, b.plan)
     && a.turnId === b.turnId && a.queuedTaskId === b.queuedTaskId && a.runId === b.runId && a.questions.length === b.questions.length
     && a.questions.every((question, index) => question.key === b.questions[index].key);
 }

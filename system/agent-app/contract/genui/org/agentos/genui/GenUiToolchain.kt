@@ -11,7 +11,7 @@ import org.json.JSONObject
  */
 object GenUiToolchain {
   const val NSH_VERSION = "0.10.1"
-  const val TAKU_UI_VERSION = "3.5.0"
+  const val TAKU_UI_VERSION = "3.5.1"
 
   /** The compiler that answered is of another version: Taku Assistant and the render host update apart. */
   const val COMPILER_OUTDATED = "COMPILER_OUTDATED"

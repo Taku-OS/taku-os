@@ -66,12 +66,14 @@ public final class TakuUiPropValidatorTest {
 
     /** The charts and what music and posts are shown as, in the same way. */
     private static void chartsAndMedia() {
-        String imports = "import { TakuCover, TakuDotTrend, TakuPhotoStack, TakuRangeScale, TakuRings } from \"taku-ui\";\n";
+        String imports = "import { TakuCover, TakuDotTrend, TakuPhotoStack, TakuProgress, TakuRangeScale, TakuRings } from \"taku-ui\";\n";
         isRefused(imports + "<TakuDotTrend data={rates} accessibilityLabel=\"Heart rate\" />", "<TakuDotTrend> has no \"data\"", "needs \"values\"");
         isRefused(imports + "<TakuDotTrend values={rates} />", "needs \"accessibilityLabel\"");
         passes(imports + "<TakuDotTrend values={rates} min={50} max={110} accessibilityLabel=\"Heart rate\" />");
         isRefused(imports + "<TakuRings items={goals} />", "has no \"items\"", "needs \"rings\"");
         passes(imports + "<TakuRings rings={[{ value: 67, label: \"Move\", icon: \"flame\" }]} size={96} />");
+        isRefused(imports + "<TakuProgress value={1} total={3} />", "<TakuProgress> has no \"total\"", "value", "max");
+        passes(imports + "<TakuProgress value={1} max={3} height={8} tone=\"positive\" accessibilityLabel=\"Done\" />");
         isRefused(imports + "<TakuRangeScale value={80} segments={parts} />", "has no \"segments\"");
         passes(imports + "<TakuRangeScale value={80} min={0} max={100} good=\"low\" labels={[\"Calm\", \"Loud\"]} accessibilityLabel=\"Noise\" />");
         isRefused(imports + "<TakuPhotoStack photos={posts} />", "has no \"photos\"", "needs \"items\"");

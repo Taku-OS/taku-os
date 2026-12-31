@@ -27,7 +27,7 @@ device's fixed dependency set. `index.d.ts` has every component's props, `tokens
 | `TakuListRow` | One of a list that is more than an amount, on a ground of its own. What it is given decides its form: with `body` a message (`title` is who, `meta` when, `trailing` where, `flag` why it is shown), with an imported photograph as `leading` a stop with a large picture (`tag="Day 1"`, `detail`), else a line such as a meeting, which gets an arrow with `onPress`. `step` and `steps` number the rows of an order along a rail; stack those without a gap. |
 | `TakuAvatars` | Who is in it, or where it is from: `items` with a `name` and an imported `image`, overlapping; more than four are counted. Without a picture a known service has its mark and anybody else their first letters. `size={16}` for sources, the first of which is in front, `size={32} shape="square"` for the sender of a message. |
 | `TakuSteps` | Where an order, an application or a repair is on its way: two to five `items` with a `label` and an `icon`, and `current`, counted from 0; `items.length` when all are done. |
-| `TakuCheckRow` | One line of a list to tick, `label`, `checked`, `onChange={({ checked }) => ...}`: what is done is struck through. Below the last one `TakuProgress` with `height={8} tone="positive"`. |
+| `TakuCheckRow` | One line of a list to tick, `label`, `checked`, `onChange={({ checked }) => ...}`: what is done is struck through. Below the last one `TakuProgress` with `value={done} max={total} height={8} tone="positive"`. |
 | `TakuWeekStrip` | One week of a calendar: seven `days` with a `label`, a `date` and `marked` where something is on, `selected` for today, `onChange={({ index }) => ...}` to choose one. |
 | `TakuPhotoStack` | Two or three posts or pictures as prints on a pile: `items` with an imported `image`, a `name`, an `avatar` and a `footer`. The first is in front; one that is pressed comes forward. |
 | `TakuCover` | What music comes in: `name` and an imported `image` as a sleeve with its record half out, or with `record` the record itself, which turns while `playing`. |
@@ -39,7 +39,7 @@ device's fixed dependency set. `index.d.ts` has every component's props, `tokens
 | `TakuTabs`, `TakuSegmented` | Two to four views of the same thing over the full width; two to five short options, each as wide as its word. One fill slides to the chosen one. |
 | `TakuInput` | A line of text, with `label` and `error`. |
 | `TakuSwitch` | A setting that takes effect at once: `checked`, `onChange={({ checked }) => ...}`, `label`. |
-| `TakuSlider`, `TakuProgress` | A value in a range the user sets: `value`, `min`, `max`, `step`, `onChange={({ value }) => ...}`. It goes with the finger at every pixel and comes to rest on a step; save in `onChangeEnd`. How far something is, from 0 to 100, with `tone` and `height`. |
+| `TakuSlider`, `TakuProgress` | A value in a range the user sets: `value`, `min`, `max`, `step`, `onChange={({ value }) => ...}`. It goes with the finger at every pixel and comes to rest on a step; save in `onChangeEnd`. How far something is: `value` from 0 to 100, or `value` of `max` (`value={1} max={3}`), with `tone` and `height`. |
 | `TakuBadge` | An exceptional state: `tone="warning"`, `"destructive"`, ... |
 | `TakuKeyValue`, `TakuSectionHeader`, `TakuDivider`, `TakuEmptyState` | Facts, a group's title, a separation space cannot make, nothing to show. |
 | `TakuDialog` | A decision that cannot be undone. |

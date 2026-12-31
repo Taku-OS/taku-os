@@ -454,7 +454,7 @@ class CompilerProvider : ContentProvider() {
         /** In the extras of `bundle`: a Bundle of read-only [ParcelFileDescriptor]s. Taku Assistant's GenUiImages fills it. */
         private const val ASSET_FILES = "assetFiles"
         /** What a compiled project takes from the library: its source, the version it reports, its theme, glyphs and pictures. */
-        private val TAKU_UI_FILES = listOf("index.tsx", "rolling.ts", "dots.ts", "package.json", "tokens.json", "icons.json", "lines.json", "brands.json", "media/flight-sky.jpg", "media/plane.svg")
+        private val TAKU_UI_FILES = listOf("index.tsx", "amounts.ts", "rolling.ts", "dots.ts", "package.json", "tokens.json", "icons.json", "lines.json", "brands.json", "media/flight-sky.jpg", "media/plane.svg")
         private val ARTIFACT_KEY_RE = Regex("^[A-Za-z0-9._-]{8,128}$")
     }
 }

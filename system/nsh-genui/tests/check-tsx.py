@@ -29,6 +29,9 @@ LIBRARY = MODULE / 'assets/taku-ui'
 SKY = ROOT / 'system/agent-app/modules/taku-home/android/src/main/assets/feed/presets/flight-sky.jpg'
 BROKER = ROOT / 'system/assistant'
 TOOLCHAIN = ROOT / 'system/agent-app/contract/genui/org/agentos/genui/GenUiToolchain.kt'
+# The test of the bars, and what each shows in percent at 0, 1, 2, 3 and 4 ticks.
+BARS_TEST = 'a bar is shown whatever it is given, and goes along with its list'
+BARS = {'Ticked': (0, 100 / 3, 200 / 3, 100, 100), 'One of 100': (1,) * 5, 'Words': (0,) * 5, 'Nothing': (0,) * 5, 'No tasks': (0,) * 5}
 DECLARATIONS = '// Generated from index.tsx by system/nsh-genui/tests/check-tsx.py --write. Do not edit.\n'
 
 
@@ -109,6 +112,37 @@ def declarations(tools):
     return DECLARATIONS + emitted[0].read_text(encoding='utf-8')
 
 
+def bars_shown(trace):
+    """What the trace of BARS_TEST mounts: for each bar, by its label, (drawn, told) in percent at each number of ticks.
+
+    Drawn is how much of the indicator its clip leaves, as wide as it is in the track; told is the value screen readers get.
+    """
+    parents, labels, told, widths, clips, shown = {}, {}, {}, {}, {}, {}
+
+    def drawn(bar):
+        track, = [view for view, parent in parents.items() if parent == bar]
+        indicator, = [view for view, parent in parents.items() if parent == track]
+        left, right = clips[indicator]
+        return max(0, 100 - left - right) * widths[indicator] / widths[track]
+
+    for line in trace.splitlines():
+        if line.startswith('bars at '):
+            for bar, value in told.items():
+                shown.setdefault(labels[bar], []).append((drawn(bar), value))
+        elif mounted := re.match(r' +(Insert|Frame|ViewProps|ViewStyle) \{ (?:id|parent): (\d+), (.*)', line):
+            kind, view, rest = mounted.groups()
+            if kind == 'Insert':
+                parents[re.match(r'child: (\d+)', rest).group(1)] = view
+            elif kind == 'Frame':
+                widths[view] = float(re.search(r'\bw: ([\d.]+)', rest).group(1))
+            elif kind == 'ViewProps' and 'role: Progressbar' in rest:
+                labels[view] = re.search(r'label: Some\("([^"]*)"\)', rest).group(1)
+                told[view] = float(re.search(r'min: Some\(0\.0\), max: Some\(100\.0\), now: Some\(([\d.]+)\)', rest).group(1))
+            elif kind == 'ViewStyle' and (clip := re.search(r'clip_path: Some\(ClipInset \{.*?fractions: Edges \{ top: 0%, right: ([\d.]+)%, bottom: 0%, left: ([\d.]+)%', rest)):
+                clips[view] = float(clip.group(2)), float(clip.group(1))
+    return shown
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--write', action='store_true', help='rewrite taku-ui/index.d.ts from index.tsx')
@@ -142,6 +176,13 @@ def main():
         print(problems + '\n' + log if problems else log)
         if problems or code:
             failed.append('taku-ui tests')
+        code, trace = tools.run(suite, 'test', '--trace', '--filter', BARS_TEST)
+        bars = {} if code else bars_shown(trace)
+        wrong = ['%s shows %s, not %s' % (label, bars.get(label), shares) for label, shares in BARS.items()
+                 if [[round(share, 3) for share in step] for step in bars.get(label, [])] != [[round(share, 3)] * 2 for share in shares]]
+        print('✗ bars\n' + textwrap.indent('\n'.join(wrong), '    ') if wrong else '✓ bars are drawn as far as they are told')
+        if wrong:
+            failed.append('bars')
     if failed:
         print('Failed: ' + ', '.join(failed), file=sys.stderr)
         return 1

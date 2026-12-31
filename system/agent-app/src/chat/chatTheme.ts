@@ -14,6 +14,12 @@ import type {TextStyle} from 'react-native';
 const content = (a: number) => `rgba(0,0,0,${a})`;
 const surface = (a: number) => `rgba(255,255,255,${a})`;
 
+/**
+ * How dark (Content alpha) the chat gets behind a long-press menu (Figma 0-3 "Overlay", over a list
+ * blurred by `chatBlur.menuSigma`) and behind a dialog (3-3).
+ */
+const dims = {dark: {menu: 0.24, dialog: 0.8}, light: {menu: 0.24, dialog: 0.32}};
+
 export const homeColors = {
   textPrimary: content(0.92), textSecondary: content(0.8), textTertiary: content(0.64), textPlaceholder: content(0.48),
   textError: '#B3261E', textOnInverse: '#FFFFFF',
@@ -24,6 +30,8 @@ export const homeColors = {
   tagFill: content(0.04),
   /** The same ground, and Fills/Control background, as they look on a sheet (over the raised surface), opaque: for a button that content scrolls behind. */
   tagFillSolid: '#F5F5F5', fillControlSolid: '#EBEBEB',
+  /** The raised surface as it looks beside an open menu (over the dimmed Main/Canvas), opaque: for a card that crosses other text. */
+  surfaceRaisedSolid: '#EEEEEE',
   inverse: '#1B1B1B', send: '#FF5A1F', shadow: content(0.16),
   /**
    * Taku Bot (sidebar 0-0 1725:3040): a Main/Surface/Secondary face with Main/Foreground eyes; its
@@ -56,8 +64,8 @@ const dark = {
   // Chat Polish 1-0: title-row buttons, the composer and its menus share one #202020 / 64 % glass.
   composer: 'rgba(32,32,32,0.64)', glass: 'rgba(32,32,32,0.64)', chip: surface(0.08), placeholder: surface(0.36),
   // 2-1 current row Surface/100; 3-1-2 / 3-3 overlay Content/800; 1-2 field Content/500; white pill; #FF4856.
-  selection: surface(0.06), scrim: content(0.8), fieldInset: content(0.36), pill: '#FFFFFF', pillText: '#1B1B1B', destructive: '#FF4856',
-  surfaceRaised: '#262626', surfaceGlass: surface(0.08), fillControl: surface(0.08), hairline: surface(0.16), tagFill: surface(0.04), tagFillSolid: '#2F2F2F', fillControlSolid: '#373737',
+  selection: surface(0.06), scrim: content(dims.dark.dialog), fieldInset: content(0.36), pill: '#FFFFFF', pillText: '#1B1B1B', destructive: '#FF4856',
+  surfaceRaised: '#262626', surfaceRaisedSolid: '#262626', surfaceGlass: surface(0.08), fillControl: surface(0.08), hairline: surface(0.16), tagFill: surface(0.04), tagFillSolid: '#2F2F2F', fillControlSolid: '#373737',
   // One native tint over the existing cross-window blur, never another opaque React layer.
   // 88 % rather than the design's Content/900 (92 %): a trial so a little more of what lies behind
   // shows through the frost (#E0 = 224/255).
@@ -96,7 +104,7 @@ const light: ChatColors = {
   reactionFill: surface(0.8), reactionRing: '#E3E3E3',
   /** The same two statuses, deepened to read on the light canvas. */
   statusAttention: '#8A5008', statusProgress: '#3F6189',
-  cardOutline: content(0.08), scrim: content(0.32),
+  cardOutline: content(0.08), scrim: content(dims.light.dialog),
   chosen: '#1B1B1B', onChosen: '#FFFFFF',
 };
 
@@ -183,8 +191,15 @@ export const chatTitle = 'TAKU';
  */
 export const chatMetrics = {side: 16, header: 64, itemGap: 24, replyGap: 12, composerBottom: 40, bubbleMinInset: 48, composerMax: 380, strip: 80};
 
-/** Motion: the sidebar's push in and out (the drawer's curve, kept quick) and the shared press fade. */
-export const chatMotion = {drawerMs: 280, drawerCloseMs: 220, drawerEase: [0.22, 1, 0.36, 1] as const, colorMs: 200};
+/** The active appearance's [dims], for a layer that goes from one to the other. */
+export const chatDim = live(() => dims[active]);
+export const menuDim = content(dims.dark.menu);
+
+/**
+ * Motion: the sidebar's push in and out (the drawer's curve, kept quick), what fades, darkens or blurs
+ * (CSS `ease`; EdgeBlurView has it too), and the shared press fade.
+ */
+export const chatMotion = {drawerMs: 280, drawerCloseMs: 220, drawerEase: [0.22, 1, 0.36, 1] as const, fadeEase: [0.25, 0.1, 0.25, 1] as const, colorMs: 200};
 
 type Weight = 'regular' | 'medium';
 const latin = {regular: 'TakuBody', medium: 'TakuBodyMedium'};
