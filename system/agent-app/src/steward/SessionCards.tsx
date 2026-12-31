@@ -15,7 +15,8 @@ import * as Haptics from 'expo-haptics';
 import {providerName, type PendingApproval, type PendingQuestion} from './contract.ts';
 import {Icon, ProviderTile, type IconName} from './icons';
 import {openSessionPage} from './native.ts';
-import {FadeIn, useReducedMotion} from './Motion';
+import {useReducedMotion} from '../hooks/useReducedMotion';
+import {FadeIn} from './Motion';
 import {MOTION, playMotion} from './motionPlan.ts';
 import {DeclineSheet} from './SessionSheets';
 import {
@@ -26,6 +27,7 @@ import {steward, useSteward} from './store.ts';
 import {rowPanHandlers} from './rowGesture.ts';
 import {actionError} from './errors.ts';
 import {DiffNumbers, PillButton, ink, type, ui} from './ui';
+import {pick, stewardStyles} from './palette.ts';
 
 export function useNow(intervalMs = 30_000): number {
   const [now, setNow] = useState(() => Date.now());
@@ -39,12 +41,14 @@ export function useNow(intervalMs = 30_000): number {
 export {actionError};
 
 /** v4 tokens beyond the shared ink. */
-export const v4 = {
-  apricot: '#FBF2EB', errFill: '#FBECE9', errInk: '#8A2A1B', readFill: '#F2F4F7', stone: '#77716A', restore: '#5F7A92',
-  runFill: '#E4EDF5', runInk: '#2F5873', hair: 'rgba(0,0,0,0.06)', ink3: 'rgba(0,0,0,0.48)', flash: '#FFF1E8',
-  tray: 'rgba(255,255,255,0.48)', trayEdge: 'rgba(255,255,255,0.65)', tileEdge: 'rgba(15,23,42,0.045)', tileOpenEdge: 'rgba(255,90,31,0.16)',
-  mist: '#EAEFF6',
-} as const;
+export const v4 = stewardStyles(() => pick({
+  apricot: ['#FBF2EB', '#33291F'], errFill: ['#FBECE9', '#3C2320'], errInk: ['#8A2A1B', '#FFB3A4'], readFill: ['#F2F4F7', '#303236'],
+  stone: ['#77716A', '#77716A'], restore: ['#5F7A92', '#5F7A92'], runFill: ['#E4EDF5', '#22323F'], runInk: ['#2F5873', '#A9D0EC'],
+  hair: ['rgba(0,0,0,0.06)', 'rgba(255,255,255,0.1)'], ink3: ['rgba(0,0,0,0.48)', 'rgba(255,255,255,0.58)'], flash: ['#FFF1E8', '#4A3022'],
+  tray: ['rgba(255,255,255,0.48)', 'rgba(255,255,255,0.07)'], trayEdge: ['rgba(255,255,255,0.65)', 'rgba(255,255,255,0.1)'],
+  tileEdge: ['rgba(15,23,42,0.045)', 'rgba(255,255,255,0.06)'], tileOpenEdge: ['rgba(255,90,31,0.16)', 'rgba(255,90,31,0.4)'],
+  mist: ['#EAEFF6', '#2B2F36'],
+}));
 export const SPRING = Easing.bezier(0.32, 0.72, 0, 1);
 export const EASE = Easing.bezier(0.2, 0.8, 0.2, 1);
 
@@ -155,7 +159,7 @@ function SwipeRow({rowKey, zone, open = false, swipe, setSwipe, enabled = true, 
     </View>
     <Animated.View style={[cards.fg, {transform: [{translateX: x}]}]}>
       {/* The flash colour runs on the JS driver, so it lives on its own layer under the row. */}
-      <Animated.View pointerEvents="none" style={[cards.glow, {backgroundColor: glow.interpolate({inputRange: [0, 1], outputRange: ['#FFFFFF', v4.flash]})}]}/>
+      <Animated.View pointerEvents="none" style={[cards.glow, {backgroundColor: glow.interpolate({inputRange: [0, 1], outputRange: [ink.tile, v4.flash]})}]}/>
       {children}
     </Animated.View>
     {/* The tile's hairline edge sits on top, so it frames the white face and the Settle layer alike. */}
@@ -210,7 +214,7 @@ export function CompactLine({scoped, zone, now, kind, settled}: {scoped: ScopedS
       <View style={[ui.row, {gap: 7, minWidth: 0}]}>
         {zone === 'needs' && kind ? <HaloDot color={needDot(kind)} halo={kind === 'failed' ? 'rgba(209,59,44,0.14)' : 'rgba(255,90,31,0.15)'}/>
           : zone === 'recent' && running ? <RunDot/> : null}
-        <Text numberOfLines={1} style={[type(settled ? 14.5 : 15, strong ? 'semibold' : 'medium', settled ? '#2F3640' : ink.primary, 1.3), {flexShrink: 1}]}>
+        <Text numberOfLines={1} style={[type(settled ? 14.5 : 15, strong ? 'semibold' : 'medium', settled ? ink.settledTitle : ink.primary, 1.3), {flexShrink: 1}]}>
           {session.title}
         </Text>
       </View>
@@ -218,7 +222,7 @@ export function CompactLine({scoped, zone, now, kind, settled}: {scoped: ScopedS
     </View>
     {zone === 'needs' ? <View style={cards.rt}>
       <Text style={type(12.5, 'regular', v4.ink3, 1.3)}>{ago(session.updatedAt, now)}</Text>
-      <Icon name="chevronDown" size={14} color="rgba(0,0,0,0.28)" strokeWidth={2}/>
+      <Icon name="chevronDown" size={14} color={ink.chevron} strokeWidth={2}/>
     </View> : zone === 'settled' ? null
       : running ? <View style={cards.runTag}><Text style={type(11.5, 'semibold', v4.runInk, 1.2)}>Running</Text></View>
       : session.diffStat ? <View style={cards.rt}>
@@ -231,7 +235,7 @@ export function CompactLine({scoped, zone, now, kind, settled}: {scoped: ScopedS
 
 function AskBox({tone = 'ask', icon, label, children}: {tone?: 'ask' | 'err' | 'read'; icon: IconName; label: string; children: React.ReactNode}) {
   const fill = tone === 'err' ? v4.errFill : tone === 'read' ? v4.readFill : v4.apricot;
-  const color = tone === 'err' ? v4.errInk : tone === 'read' ? '#4A5568' : ink.orangeInk;
+  const color = tone === 'err' ? v4.errInk : tone === 'read' ? ink.readLabel : ink.orangeInk;
   return <View style={[cards.ask, {backgroundColor: fill}]}>
     <View style={[ui.row, {gap: 6}]}>
       <Icon name={icon} size={16} color={color}/>
@@ -244,16 +248,16 @@ function AskBox({tone = 'ask', icon, label, children}: {tone?: 'ask' | 'err' | '
 export function ApprovalBlock({approval, reason}: {approval: PendingApproval | null; reason: string}) {
   const meta = approval ? approvalMeta(approval) : '';
   return <AskBox icon="shield" label={approval?.desktopOnly ? 'Confirm on desktop' : approval?.title || 'Wants to run a command'}>
-    {approval?.command ? <Text selectable style={[type(13, 'mono', '#2A2622', 1.5), {marginTop: 5}]}>{approval.command}</Text>
-      : <Text style={[type(15, 'regular', '#2A2622', 1.4), {marginTop: 5}]}>{reason || 'Waiting for approval'}</Text>}
-    {meta ? <Text numberOfLines={2} style={[type(12, 'mono', 'rgba(0,0,0,0.5)', 1.4), {marginTop: 5}]}>{meta}</Text> : null}
-    {approval?.detail ? <Text style={[type(12, 'regular', 'rgba(0,0,0,0.5)', 1.35), {marginTop: 4}]}>{approval.detail}</Text> : null}
+    {approval?.command ? <Text selectable style={[type(13, 'mono', ink.askText, 1.5), {marginTop: 5}]}>{approval.command}</Text>
+      : <Text style={[type(15, 'regular', ink.askText, 1.4), {marginTop: 5}]}>{reason || 'Waiting for approval'}</Text>}
+    {meta ? <Text numberOfLines={2} style={[type(12, 'mono', ink.note, 1.4), {marginTop: 5}]}>{meta}</Text> : null}
+    {approval?.detail ? <Text style={[type(12, 'regular', ink.note, 1.35), {marginTop: 4}]}>{approval.detail}</Text> : null}
   </AskBox>;
 }
 
 function QuestionBlock({question, reason}: {question: PendingQuestion | null; reason: string}) {
   return <AskBox icon="question" label={question?.multiSelect ? 'Asks · choose any' : 'Asks'}>
-    <Text style={[type(15, 'regular', '#2A2622', 1.4), {marginTop: 5}]}>{question?.text || reason || 'Question'}</Text>
+    <Text style={[type(15, 'regular', ink.askText, 1.4), {marginTop: 5}]}>{question?.text || reason || 'Question'}</Text>
   </AskBox>;
 }
 
@@ -314,13 +318,13 @@ function NeedsCard({scoped, kind, now, onCollapse, onHold, onMarkRead}: {
     </View>
     : kind === 'failed' ? <>
       <AskBox tone="err" icon="alert" label="Stopped with an error">
-        {failure ? <Text numberOfLines={4} selectable style={[type(12.5, 'mono', '#5A1D14', 1.5), {marginTop: 5}]}>{failure}</Text> : null}
+        {failure ? <Text numberOfLines={4} selectable style={[type(12.5, 'mono', ink.failureText, 1.5), {marginTop: 5}]}>{failure}</Text> : null}
       </AskBox>
       <View style={cards.acts}><PillButton label="Open session" onPress={open} style={cards.act}/></View>
     </>
     : kind === 'unread' ? <>
       <AskBox tone="read" icon="reply" label={reply?.createdAt ? `Latest reply · ${ago(reply.createdAt, now)}` : 'Latest reply'}>
-        {entry || session.summary ? <Text numberOfLines={4} style={[type(14.5, 'regular', '#2A2E33', 1.4), {marginTop: 5}]}>
+        {entry || session.summary ? <Text numberOfLines={4} style={[type(14.5, 'regular', ink.replyText, 1.4), {marginTop: 5}]}>
           {reply?.text.replace(/\s+/g, ' ').trim() || session.summary || 'No new reply'}
         </Text> : <ActivityIndicator style={{marginTop: 8, alignSelf: 'flex-start'}} size="small" color={ink.secondary}/>}
       </AskBox>
@@ -337,8 +341,8 @@ function NeedsCard({scoped, kind, now, onCollapse, onHold, onMarkRead}: {
           return <Pressable key={option.id} accessibilityRole={multi ? 'checkbox' : 'button'} accessibilityState={{checked: on}} disabled={!!busy}
             onPress={() => multi ? setPicked(current => on ? current.filter(id => id !== option.id) : [...current, option.id]) : answer([option.id])}
             style={({pressed}) => [cards.option, (on || pressed || busy === option.id) && cards.optionOn]}>
-            {busy === option.id ? <ActivityIndicator size="small" color="#FFFFFF"/>
-              : <Text style={type(14, 'regular', on || busy === option.id ? '#FFFFFF' : ink.primary, 1.2)}>{option.label}</Text>}
+            {busy === option.id ? <ActivityIndicator size="small" color={ink.onInverse}/>
+              : <Text style={type(14, 'regular', on || busy === option.id ? ink.onInverse : ink.primary, 1.2)}>{option.label}</Text>}
           </Pressable>;
         })}
       </View> : null}
@@ -540,7 +544,7 @@ export function Toast({text, bottom}: {text: {id: number; value: string} | null;
   if (!text) return null;
   return <Animated.View pointerEvents="none" accessibilityLiveRegion="polite" style={[cards.toast, {bottom, opacity: show,
     transform: [{translateY: show.interpolate({inputRange: [0, 1], outputRange: [8, 0]})}]}]}>
-    <Text numberOfLines={1} style={type(14, 'regular', '#FFFFFF', 1.3)}>{text.value}</Text>
+    <Text numberOfLines={1} style={type(14, 'regular', ink.onInverse, 1.3)}>{text.value}</Text>
   </Animated.View>;
 }
 
@@ -566,7 +570,7 @@ export function RowMenu({target, items, now, frameHeight, onPick, onClose}: {
   const menuTop = below + menuHeight > frameHeight - 16 ? Math.max(56, target.top - menuHeight - 8) : below;
   const kind = target.zone === 'needs' ? needKind(target.scoped) : null;
   return <View style={StyleSheet.absoluteFill}>
-    <Animated.View style={[StyleSheet.absoluteFill, {backgroundColor: 'rgba(28,38,52,0.16)', opacity: show}]}>
+    <Animated.View style={[StyleSheet.absoluteFill, {backgroundColor: ink.scrimSoft, opacity: show}]}>
       <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Close menu"/>
     </Animated.View>
     <Animated.View pointerEvents="none" style={[cards.peek, {top: target.top, opacity: show,
@@ -577,9 +581,9 @@ export function RowMenu({target, items, now, frameHeight, onPick, onClose}: {
       transform: [{scale: show.interpolate({inputRange: [0, 1], outputRange: [0.92, 1]})}]}]}>
       {items.map((item, index) => item === '-' ? <View key={`d${index}`} style={cards.menuDivider}/>
         : <Pressable key={item.id} accessibilityRole="menuitem" onPress={() => onPick(item.id)}
-          style={({pressed}) => [cards.menuItem, pressed && {backgroundColor: 'rgba(0,0,0,0.045)'}]}>
+          style={({pressed}) => [cards.menuItem, pressed && {backgroundColor: ink.pressed}]}>
           <Icon name={item.icon} size={19} color={item.quiet ? v4.stone : ink.secondary}/>
-          <Text style={type(15, 'regular', item.quiet ? '#5A4F45' : ink.primary, 1.3)}>{item.label}</Text>
+          <Text style={type(15, 'regular', item.quiet ? ink.quietText : ink.primary, 1.3)}>{item.label}</Text>
         </Pressable>)}
     </Animated.View>
   </View>;
@@ -627,7 +631,7 @@ export function NameDialog({visible, title, subtitle, initial, label, maxLength,
     onSave(name);
   };
   return <Modal visible={visible} transparent animationType="none" onRequestClose={onClose} statusBarTranslucent navigationBarTranslucent>
-    <Animated.View style={[StyleSheet.absoluteFill, {backgroundColor: 'rgba(28,38,52,0.3)', opacity: show}]}>
+    <Animated.View style={[StyleSheet.absoluteFill, {backgroundColor: ink.scrim, opacity: show}]}>
       <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Cancel"/>
     </Animated.View>
     {visible ? <Animated.View accessibilityViewIsModal style={[cards.dialog, {opacity: show,
@@ -645,57 +649,57 @@ export function NameDialog({visible, title, subtitle, initial, label, maxLength,
   </Modal>;
 }
 
-const cards = StyleSheet.create({
+const cards = stewardStyles(() => StyleSheet.create({
   tray: {borderRadius: TILE.trayRadius, backgroundColor: v4.tray, overflow: 'hidden'},
   trayEdge: {position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, borderRadius: TILE.trayRadius, borderWidth: 1, borderColor: v4.trayEdge},
   list: {padding: TILE.inset, gap: TILE.gap},
   // Inside the Settled drawer's 1 dp glass border, so 7 + 1 lines up with the trays' 8 dp inset.
   listFlat: {paddingHorizontal: TILE.inset - 1, paddingBottom: TILE.inset - 1, gap: TILE.gap},
   fade: {position: 'absolute', left: 0, right: 0},
-  tile: {borderRadius: TILE.radius, overflow: 'hidden', backgroundColor: '#FFFFFF',
+  tile: {borderRadius: TILE.radius, overflow: 'hidden', backgroundColor: ink.tile,
     shadowColor: '#283E60', shadowOpacity: 0.08, shadowRadius: 6, shadowOffset: {width: 0, height: 2}, elevation: 1},
   tileOpen: {shadowOpacity: 0.16, shadowRadius: 14, shadowOffset: {width: 0, height: 6}, elevation: 3},
   tileEdge: {position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, borderRadius: TILE.radius, borderWidth: 1, borderColor: v4.tileEdge},
   under: {position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, flexDirection: 'row', justifyContent: 'flex-end'},
   underButton: {width: SWIPE.button, alignItems: 'center', justifyContent: 'center', gap: 3},
-  fg: {backgroundColor: '#FFFFFF'},
+  fg: {backgroundColor: ink.tile},
   glow: {position: 'absolute', top: 0, left: 0, right: 0, bottom: 0},
-  pressed: {backgroundColor: '#F6F8FB'},
+  pressed: {backgroundColor: ink.tilePressed},
   ci: {flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 56, paddingVertical: 7, paddingHorizontal: 14},
   rt: {alignItems: 'flex-end', gap: 1},
   runTag: {height: 22, paddingHorizontal: 8, borderRadius: 11, backgroundColor: v4.runFill, alignItems: 'center', justifyContent: 'center'},
   halo: {width: 13, height: 13, borderRadius: 6.5, marginHorizontal: -3, alignItems: 'center', justifyContent: 'center'},
   dot: {width: 7, height: 7, borderRadius: 3.5},
   restore: {flexDirection: 'row', alignItems: 'center', gap: 5, height: 30, paddingLeft: 10, paddingRight: 12, marginRight: 14, borderRadius: 15,
-    backgroundColor: 'rgba(0,0,0,0.06)'},
+    backgroundColor: ink.chip},
   xc: {paddingTop: 12, paddingHorizontal: 16, paddingBottom: 14},
   xcTop: {flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 26},
-  collapse: {width: 26, height: 26, borderRadius: 13, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.04)'},
+  collapse: {width: 26, height: 26, borderRadius: 13, alignItems: 'center', justifyContent: 'center', backgroundColor: ink.washLight},
   ask: {marginTop: 10, paddingTop: 10, paddingHorizontal: 13, paddingBottom: 11, borderRadius: 16},
   acts: {flexDirection: 'row', gap: 8, marginTop: 10},
   minor: {flexDirection: 'row', alignItems: 'center', marginTop: 6, marginHorizontal: -6},
   minorButton: {flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 36, paddingHorizontal: 8, borderRadius: 18},
   act: {flex: 1, minHeight: 42},
   options: {flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10},
-  option: {minHeight: 38, paddingHorizontal: 14, borderRadius: 19, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFF',
-    borderWidth: 1, borderColor: 'rgba(0,0,0,0.12)'},
-  optionOn: {backgroundColor: '#1B1B1B', borderColor: '#1B1B1B'},
+  option: {minHeight: 38, paddingHorizontal: 14, borderRadius: 19, alignItems: 'center', justifyContent: 'center', backgroundColor: ink.tile,
+    borderWidth: 1, borderColor: ink.rule},
+  optionOn: {backgroundColor: ink.inverse, borderColor: ink.inverse},
   done: {flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 44, marginTop: 12},
   undo: {position: 'absolute', left: 16, right: 16, height: UNDO_HEIGHT, flexDirection: 'row', alignItems: 'center', gap: 10, paddingLeft: 16, paddingRight: 6,
     borderRadius: 18, overflow: 'hidden', backgroundColor: 'rgba(30,33,38,0.96)',
     shadowColor: '#14202D', shadowOpacity: 0.35, shadowRadius: 18, shadowOffset: {width: 0, height: 10}, elevation: 10},
   undoButton: {height: 40, paddingHorizontal: 16, borderRadius: 13, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.12)'},
   undoLine: {position: 'absolute', left: 0, right: 0, bottom: 0, height: 2, backgroundColor: 'rgba(255,255,255,0.4)', transformOrigin: 'left center'},
-  toast: {position: 'absolute', alignSelf: 'center', maxWidth: 320, paddingHorizontal: 16, paddingVertical: 10, borderRadius: 99, backgroundColor: '#1B1B1B'},
+  toast: {position: 'absolute', alignSelf: 'center', maxWidth: 320, paddingHorizontal: 16, paddingVertical: 10, borderRadius: 99, backgroundColor: ink.inverse},
   // Lines up with the held tile: page gutter 16 + tray inset 8, same 16 dp corners.
-  peek: {position: 'absolute', left: 16 + TILE.inset, right: 16 + TILE.inset, borderRadius: TILE.radius, backgroundColor: '#FFFFFF', overflow: 'hidden',
+  peek: {position: 'absolute', left: 16 + TILE.inset, right: 16 + TILE.inset, borderRadius: TILE.radius, backgroundColor: ink.tile, overflow: 'hidden',
     shadowColor: '#14202D', shadowOpacity: 0.28, shadowRadius: 20, shadowOffset: {width: 0, height: 12}, elevation: 12},
-  menu: {position: 'absolute', right: 22, width: 236, padding: 6, borderRadius: 20, backgroundColor: 'rgba(255,255,255,0.98)', transformOrigin: 'right top',
+  menu: {position: 'absolute', right: 22, width: 236, padding: 6, borderRadius: 20, backgroundColor: ink.popover, transformOrigin: 'right top',
     shadowColor: '#14202D', shadowOpacity: 0.3, shadowRadius: 24, shadowOffset: {width: 0, height: 14}, elevation: 14},
   menuItem: {flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 46, paddingHorizontal: 12, borderRadius: 14},
-  menuDivider: {height: 1, marginVertical: 4, marginHorizontal: 10, backgroundColor: 'rgba(0,0,0,0.06)'},
+  menuDivider: {height: 1, marginVertical: 4, marginHorizontal: 10, backgroundColor: ink.chip},
   dialog: {position: 'absolute', left: 22, right: 22, top: '24%', paddingTop: 20, paddingHorizontal: 18, paddingBottom: 16, borderRadius: 28,
-    backgroundColor: '#FFFFFF', shadowColor: '#14202D', shadowOpacity: 0.35, shadowRadius: 30, shadowOffset: {width: 0, height: 18}, elevation: 18},
+    backgroundColor: ink.tile, shadowColor: '#14202D', shadowOpacity: 0.35, shadowRadius: 30, shadowOffset: {width: 0, height: 18}, elevation: 18},
   // Fields inside a card take the 8 dp inner radius, concentric with the card's corners.
-  field: {marginTop: 14, minHeight: 48, maxHeight: 120, paddingHorizontal: 14, paddingVertical: 12, borderRadius: 8, backgroundColor: '#F1F3F6'},
-});
+  field: {marginTop: 14, minHeight: 48, maxHeight: 120, paddingHorizontal: 14, paddingVertical: 12, borderRadius: 8, backgroundColor: ink.field},
+}));

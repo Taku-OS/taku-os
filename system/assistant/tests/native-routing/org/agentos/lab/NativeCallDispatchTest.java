@@ -161,6 +161,25 @@ public final class NativeCallDispatchTest {
         checks++;
     }
 
+    /** MemoryGen queues its ephemeral thread/start directly; this fixture's createAcpThread() throws. */
+    private static void anEphemeralStartOpensNoConversationOnAnotherRuntime() throws Exception {
+        NativeBridge.Call call = new NativeBridge.Call("thread/start", new JSONObject().put("ephemeral", true));
+        RuntimeManager.activeCodex = false;
+        try {
+            check(NativeBridge.inbox.offer(call), "The organizer's request is queued");
+            NativeBridge.tick();
+        } finally {
+            RuntimeManager.activeCodex = true;
+        }
+        try {
+            call.result.get(0, TimeUnit.SECONDS);
+            throw new AssertionError("An ephemeral run cannot start while another runtime is selected");
+        } catch (ExecutionException expected) {
+            check("RUNTIME_CHANGED".equals(expected.getCause().getMessage()), "The caller learns why: " + expected.getCause());
+        }
+        check(received("thread/start") == 0, "Codex never sees it");
+    }
+
     private static void aFailedWriteLeavesNoRegistration() throws Exception {
         CodexAppServer.shared.close();
         NativeBridge.Call call = queued("turn/steer");
@@ -183,6 +202,7 @@ public final class NativeCallDispatchTest {
             aTimeoutBeforeTheClaimSendsNothing();
             aTimeoutAfterTheClaimKeepsTheResult();
             onlyOneSideWins();
+            anEphemeralStartOpensNoConversationOnAnotherRuntime();
             aFailedWriteLeavesNoRegistration();
         } finally {
             CodexAppServer.shared.close();

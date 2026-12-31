@@ -19,6 +19,7 @@ compile_jvm "$task_out/classes" "$task_json" \
  system/surfaces/contract/org/agentos/surfaces/SurfaceSpec.java \
  system/assistant/broker/org/agentos/lab/UiCardRequest.kt \
  system/assistant/broker/org/agentos/lab/TakuBusinessProxy.java \
+ system/assistant/broker/org/agentos/lab/PhoneNetwork.java \
  system/assistant/broker/org/agentos/lab/ShoppingCompareProxy.java \
  system/assistant/tests/business-proxy/org/agentos/lab/TakuProxyRelay.java \
  system/assistant/tests/business-proxy/org/agentos/lab/ShoppingCompareProxyTest.java

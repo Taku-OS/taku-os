@@ -7,7 +7,8 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {Animated, AppState, Modal, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
 import {AccountChip, ActionRow, ComputerLine, Hairline, Opening, PageHead, SectionHead, Tile, Tray} from './ComputerKit';
-import {Chevron, FadeIn, useReducedMotion} from './Motion';
+import {useReducedMotion} from '../hooks/useReducedMotion';
+import {Chevron, FadeIn} from './Motion';
 import {relayPair} from './native.ts';
 import {panelFeedbackBottom} from './presentation.ts';
 import {
@@ -16,6 +17,7 @@ import {
 import {NameDialog, SPRING, Toast, UndoBar, useNow, type UndoMessage} from './SessionCards';
 import {steward, useProjectsOverview} from './store.ts';
 import {IconButton, PillButton, ink, type, ui} from './ui';
+import {stewardStyles} from './palette.ts';
 import {useForegroundSignal, type RelayAccount} from './useRelayAccount.ts';
 
 export function ManageComputers({relay, bottomInset, onClose, onFolders, onApprove, onDisconnectError}: {
@@ -246,7 +248,7 @@ function UnlinkDialog({row, busy, onCancel, onConfirm}: {row: ComputerRow | null
   }, [row, show, reduced]);
   const name = (row ?? shown)?.name ?? '';
   return <Modal visible={!!row} transparent animationType="none" onRequestClose={onCancel} statusBarTranslucent navigationBarTranslucent>
-    <Animated.View style={[StyleSheet.absoluteFill, {backgroundColor: 'rgba(28,38,52,0.3)', opacity: show}]}>
+    <Animated.View style={[StyleSheet.absoluteFill, {backgroundColor: ink.scrim, opacity: show}]}>
       <Pressable style={StyleSheet.absoluteFill} onPress={busy ? undefined : onCancel} accessibilityLabel="Cancel"/>
     </Animated.View>
     <Animated.View accessibilityViewIsModal accessibilityRole="alert" style={[styles.dialog, {opacity: show,
@@ -269,10 +271,10 @@ function UnlinkDialog({row, busy, onCancel, onConfirm}: {row: ComputerRow | null
   </Modal>;
 }
 
-const styles = StyleSheet.create({
+const styles = stewardStyles(() => StyleSheet.create({
   scroll: {paddingHorizontal: 16},
   empty: {marginTop: 4, marginHorizontal: 6},
   dialog: {position: 'absolute', left: 22, right: 22, top: '24%', paddingTop: 20, paddingHorizontal: 18, paddingBottom: 16, borderRadius: 28,
-    backgroundColor: '#FFFFFF', shadowColor: '#14202D', shadowOpacity: 0.35, shadowRadius: 30, shadowOffset: {width: 0, height: 18}, elevation: 18},
+    backgroundColor: ink.tile, shadowColor: '#14202D', shadowOpacity: 0.35, shadowRadius: 30, shadowOffset: {width: 0, height: 18}, elevation: 18},
   bullet: {width: 4, height: 4, borderRadius: 2, marginTop: 8.5, marginLeft: 2, backgroundColor: ink.secondary, opacity: 0.55},
-});
+}));

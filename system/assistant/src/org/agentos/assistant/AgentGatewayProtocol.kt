@@ -85,12 +85,12 @@ internal class AgentGatewayProtocol private constructor() {
             "runtime/account/login", "runtime/account/cancel", "runtime/account/auth")
         /**
          * Calls served from the gateway's own preferences and stream handoff, never waiting on the
-         * Broker: the draft the chat restores on open, the main-conversation mark, and the session
-         * stream's subscription. They take [GatewayAdmission.Lane.LOCAL].
+         * Broker: the draft the chat restores on open, the main-conversation mark, the session stream's
+         * subscription, and what became of a mounted card. They take [GatewayAdmission.Lane.LOCAL].
          */
         private val LOCAL_ACTIONS: Set<String> = java.util.Set.of(COMPOSER_READ, COMPOSER_WRITE, COMPOSER_IMPORT, COMPOSER_REMOVE,
             COMPOSER_PLUGIN_REMOVE, COMPOSER_QUOTE_CLEAR, COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_PRESERVE_DRAFT,
-            "setMainThread", "subscribeSession", "unsubscribeSession")
+            "setMainThread", "subscribeSession", "unsubscribeSession", "genui/views/settle")
         private val RESOURCE_ACTIONS: Set<String> = java.util.Set.of(LIVE_CALLS)
         /** `events` hands its 15 s socket to a worker thread; `result` writes an answer already in memory. */
         private val LOCAL_FILES: Set<String> = java.util.Set.of("events", "result")

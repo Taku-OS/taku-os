@@ -203,11 +203,7 @@ final class YelpNearbyLookup {
         JSONObject block = new JSONObject().put("type", "block").put("id", id).put("kind", "media").put("title", title)
                 .put("text", "Yelp · source-declared image").put("image", card.getString("image"))
                 .put("url", card.getString("url")).put("config", new JSONObject().put("mediaType", "image"));
-        JSONObject props = new JSONObject();
-        for (String field : new String[]{"title", "text", "image", "url", "config"})
-            props.put(field, new JSONObject().put("$state", "/data/blocksById/" + id + "/" + field));
-        card.put("replyBlock", block).put("replyElement", new JSONObject().put("type", "element").put("id", id + "-view")
-                .put("parent", "root").put("component", "MediaSurface").put("props", props));
+        card.put("replyBlock", block);
     }
 
     private static String text(JSONObject object, String key, int max, boolean required) throws IOException {

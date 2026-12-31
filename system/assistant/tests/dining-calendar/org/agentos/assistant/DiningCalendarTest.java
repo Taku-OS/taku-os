@@ -418,6 +418,28 @@ public final class DiningCalendarTest {
                         && intent.getString("uri")
                                 .equals("content://com.android.calendar/events/42"),
                 "Feed opens the verified event using the current native vocabulary");
+        JSONObject ui = card.getJSONObject("ui");
+        JSONObject drawn = ui.getJSONObject("params");
+        check(
+                ui.getString("catalog").equals("taku-nsh-1")
+                        && !ui.has("project")
+                        && !ui.getString("brief").contains(meal.getString("restaurant")),
+                "Home gets a description that quotes nothing of the event: " + ui);
+        int selected = 0;
+        for (int i = 0; i < drawn.getJSONArray("days").length(); i++) {
+            JSONObject day = drawn.getJSONArray("days").getJSONObject(i);
+            if (day.getBoolean("selected")) {
+                selected++;
+                check(day.getInt("day") == meal.getInt("day"), "The event's own day is marked");
+            }
+        }
+        check(
+                selected == 1
+                        && drawn.getJSONArray("days").length() == 7
+                        && drawn.getString("restaurant").equals(meal.getString("restaurant"))
+                        && drawn.getString("address").equals(meal.getString("address"))
+                        && drawn.getString("time").endsWith(meal.getInt("partySize") + " guests"),
+                "The receipt shows the event's week, place, time and party: " + drawn);
         check(
                 card.getString("id")
                         .equals(

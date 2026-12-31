@@ -11,6 +11,7 @@ every Taku app and system surface, in light and dark. The values come from the F
 | `fonts.json`, `res/font/`, `licenses/` | The bundled faces (Hanken Grotesk 400/500/600, Space Grotesk, Noto Sans SC, JetBrains Mono), one copy for every platform, with their licenses. |
 | `icons/svg/`, `icons/icons.json` | Figma's icon exports and the 59 monochrome glyphs made from them (`scripts/import-icons.py`). |
 | `generated/` | Code for each platform, generated from the above. Never edit it. |
+| `../nsh-genui/assets/taku-ui/tokens.json`, `icons.json` | The theme and the glyphs of the cards an agent writes on the phone (`taku-ui`), generated with the rest. Never edit them. |
 | `android/src/org/agentos/design/` | Android components (Kotlin, callable from Java). |
 | `android/glass/org/agentos/design/glass/` | The liquid glass renderer and Figma corner smoothing, depending only on the platform: the Kotlin components and the React Native app (`modules/taku-agent`) both compile it. |
 | `../agent-app/src/design-system/` | React Native components. They live in the React Native package so they resolve its `react-native`. |
@@ -72,6 +73,11 @@ resources: `@color/taku_ds_labels_primary` (with `values-night`), `@dimen/taku_d
 **Jetpack Compose**: there is no Compose build in the tree yet; wrap a component in `AndroidView`
 and read colors and sizes from `TakuColors`, `TakuSpace`, `TakuRadius` and `TakuText`.
 
+**NSH cards** (`system/nsh-genui`): `taku-ui` and every card read the tokens as an NSH theme, in
+shadcn/ui's roles (`bg-card`, `text-muted-foreground`, `bg-accent` for the attention color) and
+under their own names (`text-labels-secondary`, `p-(--space-standard)`, `token("chart-1")`).
+`NSH_ROLES` in `scripts/generate.py` says which token each role is.
+
 **WebView**: link `generated/tokens.css`; it sets `--taku-*` variables for light, switches to dark
 with `prefers-color-scheme`, and `data-taku-theme="light|dark"` on `<html>` pins one.
 
@@ -82,14 +88,16 @@ with `prefers-color-scheme`, and `data-taku-theme="light|dark"` on `<html>` pins
 | Agent app (React Native) | Relative imports of `src/design-system` and `../design-system/generated`; Metro watches `system/design-system`; `app.json` embeds `res/font`. `image/agent_ui.py` pins the bundled design-system files with the APK's sources. |
 | Assistant (`system/assistant/build.sh`) | Compiles `res/` and `generated/android/res` as aapt2 overlays and the Kotlin sources with its own. |
 | SystemUI, Launcher and other platform modules (Soong) | Add `static_libs: ["taku-design-system"]` (`Android.bp` here, an `android_library`). Its resources merge into the module and resolve under the module's package, which is why the components load fonts and icons by name. SystemUI and Launcher code arrives through the exact-version patches in `system/island`, `system/lockscreen` and `image/apply-*-patches.py`: the patch that moves a surface onto the library also adds the dependency to that module's `Android.bp`. |
+| NSH cards (`system/nsh-genui`) | The generated theme ships in the app's assets beside `taku-ui`. The compiler checks a card's classes against it and the render host sets it on every `NshView`, with the faces of `res/font`, which both builds of the app copy into its assets. |
 
 ## Changing the design system
 
 1. Change the variable in Figma, then the matching token in `tokens/taku.tokens.json` (the
    `ai.taku.figma` name says which). New icons: export the SVGs into `icons/svg/` and run
    `python3 scripts/import-icons.py`.
-2. Run `python3 scripts/generate.py` and commit the tokens with the regenerated `generated/`.
-3. `npm run verify` fails when `generated/` does not match the tokens (`check:design-system`), and
+2. Run `python3 scripts/generate.py` and commit the tokens with the regenerated `generated/`
+   and `../nsh-genui/assets/taku-ui/tokens.json` and `icons.json`.
+3. `npm run verify` fails when either does not match the tokens (`check:design-system`), and
    lists, without failing, new color literals that repeat a token so they can use it instead.
    Apps may still define their own style variables for values the design system does not have.
    `npm run check:design-system-android` compiles the Android library and a Java caller against

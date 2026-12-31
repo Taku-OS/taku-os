@@ -13,3 +13,16 @@ android_app_import {
     ],
     system_ext_specific: true,
 }
+
+// The messages between the app's NSH host view and TakuNshGenUi, and the versions cards are compiled
+// with, which TakuAssistant keys them by; the app compiles them with Gradle.
+filegroup {
+    name: "taku-genui-contract-sources",
+    srcs: ["contract/genui/**/*.kt"],
+}
+
+// The photograph of the Feed's flight preset, which cards made on the phone show too (system/nsh-genui).
+filegroup {
+    name: "taku-feed-preset-sky",
+    srcs: ["modules/taku-home/android/src/main/assets/feed/presets/flight-sky.jpg"],
+}

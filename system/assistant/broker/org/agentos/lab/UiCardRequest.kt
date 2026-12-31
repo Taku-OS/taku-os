@@ -13,6 +13,11 @@ class UiCardRequest {
             "items", "minItems", "maxItems", "minLength", "maxLength", "pattern", "minimum", "maximum", "exclusiveMinimum")
         @JvmField
         val KINDS: Set<String> = java.util.Set.of("metric", "collection", "choices", "timeline", "route", "media", "progress", "input", "text", "sources", "overlay", "preset")
+        /**
+         * The reply contract stamped on every framed reply. Pinned replies and poll receipts compare it, so it
+         * changes only when a saved reply's data can no longer be read by this schema.
+         */
+        const val CONTRACT_HASH = "a5d0abfa72ba0fa48dc0e3638709b735ba60d286ccf64199a594c8f5973b958d"
         const val ROLES = " Use generic roles metric, collection, choices, timeline, route, media, progress, input, text, sources, overlay." +
             " Every block, item and action needs a semantic stable lowercase a-z0-9-hyphen ID (1-64 characters), never an index or display label." +
             " Preserve IDs when the same entity changes or moves. Values are tagged text/number/money/boolean/instant/duration objects;" +
@@ -38,7 +43,7 @@ class UiCardRequest {
                 .put("analysisPrompt", string(0, 1000))
                 .put("preset", string(1, 40).put("pattern", "^[a-z_]{1,40}$")).put("fallbackFrom", string(0, 40))
                 .put("actions", array(id(), 0, 3)).put("span", enumeration("full", "half")), JSONArray())
-            // data is a preset block's own data; its shape is checked against the preset's schema in the reply contract.
+            // Only replies saved while presets existed have preset blocks; data is the preset's own data.
             val block = `object`(JSONObject().put("id", id())
                 .put("kind", type("string").put("enum", JSONArray(KINDS.stream().sorted().toArray())))
                 .put("title", string(0, 80)).put("text", string(0, 1000)).put("value", valueSchema())

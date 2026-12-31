@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="panel_untitled">Panel</string>
+  <string name="panel_loading">Loading…</string>
+  <string name="panel_missing">This panel is no longer available.</string>
+  <string name="panel_unavailable">This panel could not be loaded. Try again.</string>
+  <string name="panel_update_required">Update the Assistant to use panels.</string>
+  <string name="panel_retry">Try again</string>
+  <string name="panel_continue">Continue editing</string>
+  <string name="panel_continue_failed">Could not open the original conversation. Try again.</string>
+  <string name="panel_thread_unavailable">The original conversation is unavailable. Continue editing is disabled.</string>
+  <string name="panel_offline">The source is offline. Showing the last saved content.</string>
+  <string name="panel_no_source">The source is unavailable.</string>
+  <string name="panel_updated">Content updated %1$s</string>
+  <string name="panel_update_failed">The last update did not apply.</string>
+  <string name="panel_update_ambiguous">The last update had more than one candidate, so the previous content is kept.</string>
+  <string name="panel_reply_updating">Reply is arriving…</string>
+  <string name="panel_reply_failed">Reply updates stopped. The information received is still available.</string>
+  <string name="panel_reply_interrupted">Reply interrupted. The information received is still available.</string>
+  <string name="panel_source_city_needed">Tell Taku which city to use.</string>
+  <string name="panel_source_location_denied">Allow location access, or tell Taku which city to use.</string>
+  <string name="panel_source_no_network">Check your connection; Taku will update when it’s back.</string>
+  <string name="panel_source_denied">This part needs permission to update.</string>
+  <string name="panel_source_stopped">Couldn’t update right now; showing the last result.</string>
+  <string name="panel_source_stale">This is an earlier result and may be out of date.</string>
+  <string name="panel_source_limited">This source only updates for a limited window.</string>
+  <string name="panel_source_name_weather" translatable="false">Open-Meteo</string>
+  <string name="panel_source_name_figma" translatable="false">Figma blog</string>
+  <string name="panel_source_name_task" translatable="false">TaskBroker</string>
+  <string name="panel_source_name_memory">Memory source</string>
+  <string name="panel_source_name_other">Data source</string>
+  <string name="panel_source_read_at">Read %1$s</string>
+  <string name="panel_details">Details</string>
+  <string name="panel_details_hide">Hide details</string>
+</resources>

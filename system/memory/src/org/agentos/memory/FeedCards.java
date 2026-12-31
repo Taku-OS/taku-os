@@ -11,14 +11,32 @@ import java.time.*;
 import java.util.*;
 
 /**
- * Proactive reminders as Taku Home feed cards: `taku.feed-card/1` with a `taku-feed-1` json-render body, published through
- * `content://org.agentos.agent.home-feed` (system/agent-app/modules/taku-home/CONTRACT.md). Cards are built from what the
- * reminder already says; nothing is rewritten by another model. Ids are unique per reminder because a card the user removed
- * stays removed under its id.
+ * Proactive reminders as Taku Home feed cards: `taku.feed-card/1`, published through `content://org.agentos.agent.home-feed`
+ * (system/agent-app/modules/taku-home/CONTRACT.md). Cards are built from what the reminder already says; nothing is rewritten
+ * by another model. Home shows the summary and actions at once and draws the buttons itself. Only while the user lets AI design
+ * Memory's cards ({@link Design}) does it also have Taku Assistant design a body, from a description of what it is for, which
+ * holds none of the reminder's words. Ids are unique per reminder because a card the user removed stays removed under its id.
  */
 final class FeedCards {
- static final String AUTHORITY="org.agentos.agent.home-feed",SCHEMA="taku.feed-card/1",CATALOG="taku-feed-1";
+ static final String AUTHORITY="org.agentos.agent.home-feed",SCHEMA="taku.feed-card/1",CATALOG="taku-nsh-1";
  static final String ICON="asset:feed/icons/sparkle-8.svg";
+ static final int SUMMARY_LENGTH=200;
+ /**
+  * Whether AI may design the bodies of Memory's cards (`feedDescribe`), and since which turn of that switch. Home compares it
+  * with the card's before it asks for a design and again before it shows one, so a design from before the switch was last
+  * turned is neither made nor shown.
+  */
+ record Design(boolean on,long generation){
+  static Design of(MemoryStore s){synchronized(s){return new Design(s.prefs.getBoolean("feedDescribe",false),s.prefs.getLong("feedDescribeGeneration",0));}}
+  JSONObject json()throws JSONException{return new JSONObject().put("on",on).put("generation",generation);}
+  /** What Home is to show below the summary: a body designed for {@code purpose} from {@code content}, or nothing. */
+  JSONObject ui(String purpose,JSONObject content)throws JSONException{
+   if(on)return new JSONObject().put("catalog",CATALOG).put("brief",purpose).put("params",content).put("designGeneration",generation);
+   JSONObject ui=new JSONObject().put("catalog",CATALOG).put("body","summary");
+   JSONObject state=content==null?null:content.optJSONObject("state");
+   return state==null?ui:ui.put("params",new JSONObject().put("state",state));
+  }
+ }
  /**
   * Ranks above every design sample on the home feed (samples use 0.70–0.99 and repeat lower down), so a reminder is not
   * interleaved with them; a clash first, then a message, then the bedtime brief. Cards the home feed's AI makes are placed
@@ -31,37 +49,22 @@ final class FeedCards {
   * inside the 0.1 between kinds.
   */
  static double rank(double kind,long now){return kind+now*1e-14;}
- /** Components and props this class emits; StoreTests checks every card against it. */
- static final Set<String> TYPES=Set.of("Column","Row","AppHeader","Inset","Text","Tags","Pager","Dots","Button");
+ /** What each kind of body is for (`ui.brief`). It goes to a model, so it is fixed text that quotes no reminder. */
+ static final String EVENING_BODY="A bedtime brief of what tomorrow needs. heading is its title and title its theme. items lists the things to remember, "
+  +"the most pressing first: show three at a time and let the user page through the rest.";
+ static final String MESSAGE_BODY="A reminder about a message that just arrived. say is what the user should know about it and matters most; sender and message "
+  +"quote what came in, and look like a quote. kind is NOTICE, REQUEST or CONFLICT: set a CONFLICT apart with the destructive tone.";
 
  static boolean available(Context c){try{return c.getPackageManager().resolveContentProvider(AUTHORITY,0)!=null;}catch(RuntimeException e){return false;}}
 
- /** Bedtime brief: what tomorrow needs, three items a page (a feed card shows one line per checklist row, too short for these sentences). */
- static JSONObject evening(Context c,String id,String title,List<String> items,long now)throws Exception{
+ /** Bedtime brief: what tomorrow needs, three items a page. */
+ static JSONObject evening(Context c,Design design,String id,String title,List<String> items,long now)throws Exception{
   List<String> shown=briefItems(items);
   String heading=c.getString(R.string.nudge_evening_title);
-  JSONObject header=new JSONObject().put("icon",ICON).put("title",heading);
-  if(title!=null&&!title.isBlank())header.put("trailing",cut(title,16));else header.put("count",""+shown.size());
-  int pages=(shown.size()+2)/3;
-  JSONObject el=new JSONObject().put("header",node("AppHeader",header))
-   .put("buttons",node("Row",new JSONObject().put("gap",8),"hide","plan"))
-   .put("hide",button(c.getString(R.string.feed_hide),"secondary",false,"hide"))
-   .put("plan",button(c.getString(R.string.feed_plan),"primary",true,"plan"));
-  String[] pageIds=new String[pages];
-  for(int p=0;p<pages;p++){
-   List<String> rows=new ArrayList<>();
-   for(int i=p*3;i<Math.min(shown.size(),p*3+3);i++){el.put("item"+i,node("Text",new JSONObject().put("text",cut(shown.get(i),90)).put("variant","body-md").put("tone","primary").put("lines",2)));rows.add("item"+i);}
-   pageIds[p]="page"+p;el.put(pageIds[p],node("Column",new JSONObject().put("gap",10),rows.toArray(new String[0])));
-  }
-  List<String> kids=new ArrayList<>(List.of("header"));JSONObject state=new JSONObject();
-  if(pages==1)kids.add("page0");
-  else{el.put("pager",node("Pager",new JSONObject().put("index",new JSONObject().put("$bindState","/ui/page")),pageIds))
-    .put("dots",node("Dots",new JSONObject().put("count",pages).put("index",new JSONObject().put("$state","/ui/page"))));
-   kids.add("pager");kids.add("dots");state.put("ui",new JSONObject().put("page",0));}
-  kids.add("buttons");el.put("card",node("Column",new JSONObject().put("gap",12),kids.toArray(new String[0])));
   JSONObject actions=eveningActions(c,shown);
-  String summary=briefSummary(c,title,shown);
-  return card(c,id,rank(RANK_BRIEF,now),now,expiresTomorrow(now),summary,new JSONObject().put("label",cut(heading,24)).put("detail",cut(shown.get(0),32)).put("icon",new JSONObject().put("kind","pixel").put("glyph","moon")),el,state,actions);
+  String summary=briefSummary(title,shown);
+  JSONObject content=new JSONObject().put("heading",heading).put("title",title==null?"":title.trim()).put("items",new JSONArray(shown));
+  return card(c,design,EVENING_BODY,id,rank(RANK_BRIEF,now),now,expiresTomorrow(now),summary,new JSONObject().put("label",cut(heading,24)).put("detail",cut(shown.get(0),32)).put("icon",new JSONObject().put("kind","pixel").put("glyph","moon")),actions,content);
  }
 
  /** A new message touched something remembered: the message, what Taku remembers about it, and a reply or hand-off. */
@@ -73,26 +76,11 @@ final class FeedCards {
         return request ? REQUEST : NOTICE;
     }
  }
- static JSONObject message(Context c,String id,String sender,String message,String say,MessageKind kind,String pkg,long now)throws Exception{
+ static JSONObject message(Context c,Design design,String id,String sender,String message,String say,MessageKind kind,String pkg,long now)throws Exception{
   String who=who(c,sender);
   JSONObject actions=messageActions(c,who,message,say,kind,pkg);
-  boolean open=actions.has("open");String primary=actions.getJSONObject("go").getString("label");
-  JSONObject el=new JSONObject()
-   .put("header",node("AppHeader",new JSONObject().put("icon",ICON).put("title",c.getString(R.string.app_name)).put("trailing",cut(c.getString(R.string.nudge_message_title,who),16))))
-   .put("quote",node("Inset",new JSONObject(),"quoted"))
-   .put("quoted",node("Column",new JSONObject().put("gap",4).put("padding",12),"from","incoming"))
-   .put("from",node("Text",new JSONObject().put("text",cut(c.getString(R.string.feed_from,who),24)).put("variant","body-sm-medium").put("tone","tertiary")))
-   .put("incoming",node("Text",new JSONObject().put("text",cut(message==null?"":message.trim(),200)).put("tone","secondary").put("lines",4).put("variant","body-md")))
-   .put("say",node("Text",new JSONObject().put("text",cut(say.trim(),160)).put("variant","body-lg-medium").put("tone","primary")))
-   .put("buttons",node("Row",new JSONObject().put("gap",8),open?"open":"hide","go"))
-   .put("go",button(primary,"primary",true,"go"));
-  List<String> kids=new ArrayList<>(List.of("header","quote","say"));
-  if(kind==MessageKind.CONFLICT){el.put("tags",node("Tags",new JSONObject().put("items",new JSONArray().put(cut(c.getString(R.string.feed_conflict),24)))));kids.add("tags");}
-  kids.add("buttons");el.put("card",node("Column",new JSONObject().put("gap",12),kids.toArray(new String[0])));
-  if(open)el.put("open",button(c.getString(R.string.feed_open),"secondary",false,"open"));
-  else el.put("hide",button(c.getString(R.string.feed_hide),"secondary",false,"hide"));
-  return card(c,id,rank(kind==MessageKind.CONFLICT?RANK_CLASH:RANK_MESSAGE,now),now,now+24L*3600000L,say.trim(),new JSONObject().put("label",cut(who,24)).put("detail",cut(say.trim(),32)).put("icon",new JSONObject().put("kind","pixel").put("glyph","chat")),
-   el,new JSONObject(),actions);
+  JSONObject content=new JSONObject().put("sender",who).put("message",message==null?"":message.trim()).put("say",say.trim()).put("kind",kind.name());
+  return card(c,design,MESSAGE_BODY,id,rank(kind==MessageKind.CONFLICT?RANK_CLASH:RANK_MESSAGE,now),now,now+24L*3600000L,say.trim(),new JSONObject().put("label",cut(who,24)).put("detail",cut(say.trim(),32)).put("icon",new JSONObject().put("kind","pixel").put("glyph","chat")),actions,content);
  }
 
  static List<String> briefItems(List<String> items){
@@ -121,65 +109,35 @@ final class FeedCards {
   return actions.put("go",action(primary,new JSONObject().put("type","ask-taku").put("prompt",prompt)));
  }
 
- /** A description for the home feed's AI (`feed/generate`), with what its card must keep (see {@link FeedCheck}). */
- static final class Ask{
-  final String prompt;final JSONObject actions;final List<String> texts;final long expires;
-  Ask(String prompt,JSONObject actions,List<String> texts,long expires){this.prompt=prompt;this.actions=actions;this.texts=texts;this.expires=expires;}
-  JSONObject json()throws JSONException{return new JSONObject().put("prompt",prompt).put("actions",actions).put("texts",new JSONArray(texts)).put("expiresAt",expires);}
- }
- static Ask describeEvening(Context c,String title,List<String> items,long now)throws Exception{
-  List<String> shown=briefItems(items);
-  String heading=c.getString(R.string.nudge_evening_title);
-  StringBuilder list=new StringBuilder();for(String x:shown)list.append("· ").append(x).append('\n');   // Do not number these: numbering would be copied into the card.
-  String head=title==null||title.isBlank()?c.getString(R.string.feed_describe_head,heading):c.getString(R.string.feed_describe_head_titled,heading,cut(title,16));
-  JSONObject actions=eveningActions(c,shown);
-  String prompt=c.getString(R.string.feed_describe_evening,head,shown.size(),list.toString().trim())+"\n\n"+rules(c,R.string.feed_describe_tree_brief,actions,briefSummary(c,title,shown));
-  return new Ask(prompt,actions,shown,expiresTomorrow(now));
- }
- static Ask describeMessage(Context c,String sender,String message,String say,MessageKind kind,String pkg,long now)throws Exception{
-  String who=who(c,sender),m=cut(message==null?"":message.trim(),200),said=cut(say.trim(),160);
-  String head=c.getString(R.string.feed_describe_head_titled,c.getString(R.string.app_name),cut(c.getString(R.string.nudge_message_title,who),16));
-  JSONObject actions=messageActions(c,who,message,say,kind,pkg);
-  StringBuilder p=new StringBuilder(c.getString(R.string.feed_describe_message,who,head,cut(c.getString(R.string.feed_from,who),24),m,said));
-  if(kind==MessageKind.CONFLICT)p.append('\n').append(c.getString(R.string.feed_describe_conflict,cut(c.getString(R.string.feed_conflict),24)));
-  p.append("\n\n").append(rules(c,R.string.feed_describe_tree_message,actions,said));
-  List<String> texts=new ArrayList<>();if(!m.isEmpty())texts.add(m);texts.add(said);
-  return new Ask(p.toString(),actions,texts,now+24L*3600000L);
- }
  /**
-  * What every description shares: the element tree, the buttons, the actions to copy (indented, so the model closes the
-  * object where it ends) and the summary to use as written (the home feed takes its first 24 characters as the pin).
+  * Title and every item within the 200 characters Home takes: the summary is all the card shows without a designed body.
+  * Long items are shortened alike, and what the short ones do not need goes to them.
   */
- static String rules(Context c,int tree,JSONObject actions,String summary)throws JSONException{
-  String s=summary.trim();while(s.endsWith("。")||s.endsWith("."))s=s.substring(0,s.length()-1);
-  // Android escapes slashes in JSON; models may double-escape them when copying, adding a stray backslash to Taku's prompt.
-  return c.getString(R.string.feed_describe_rules,c.getString(tree),actions.toString(1).replace("\\/","/"),cut(s,200));
+ static String briefSummary(String title,List<String> shown){
+  String head=cut(title,40),between=" · ";if(!head.isEmpty())head+="：";
+  int room=SUMMARY_LENGTH-head.length()-between.length()*(shown.size()-1),share=room;
+  while(length(shown,share)>room)share--;
+  StringBuilder all=new StringBuilder(head);
+  for(int i=0;i<shown.size();i++)all.append(i==0?"":between).append(cut(shown.get(i),share));
+  return all.toString();
  }
- /** Title and first item, the same summary as the fixed-layout brief card. */
- static String briefSummary(Context c,String title,List<String> shown){
-  return (title==null||title.isBlank()?"":title.trim()+"：")+shown.get(0)+(shown.size()>1?c.getString(R.string.feed_more,shown.size()-1):"");
- }
+ private static int length(List<String> items,int each){int n=0;for(String x:items)n+=cut(x,each).length();return n;}
  static long expiresTomorrow(long now){
   LocalDate tomorrow=Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).toLocalDate().plusDays(1);
   return tomorrow.atTime(23,59).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
  }
 
- static JSONObject card(Context c,String id,double rank,long now,long expires,String summary,JSONObject pin,JSONObject elements,JSONObject state,JSONObject actions)throws Exception{
+ /**
+  * One card: {@code purpose} says what its body is for and {@code content} is the data it draws, besides the summary Home
+  * gives every body. {@code content.state} is the publisher's own data, which Home reads back (FeedCard.state).
+  */
+ static JSONObject card(Context c,Design design,String purpose,String id,double rank,long now,long expires,String summary,JSONObject pin,JSONObject actions,JSONObject content)throws Exception{
   return new JSONObject().put("schema",SCHEMA).put("id",id)
    .put("source",new JSONObject().put("id","agent").put("app",c.getString(R.string.app_name)).put("package",c.getPackageName()).put("icon",ICON))
    .put("layout",new JSONObject().put("span","full").put("surface","card")).put("rank",rank).put("createdAt",now).put("expiresAt",expires).put("pinned",false)
-   .put("summary",cut(summary,200)).put("pin",pin)
-   .put("ui",new JSONObject().put("catalog",CATALOG).put("spec",new JSONObject().put("root","card").put("elements",elements)).put("state",state))
+   .put("summary",cut(summary,SUMMARY_LENGTH)).put("pin",pin)
+   .put("ui",design.ui(purpose,content))
    .put("actions",actions);
- }
- static JSONObject node(String type,JSONObject props,String... children){JSONArray k=new JSONArray();for(String x:children)k.put(x);try{return new JSONObject().put("type",type).put("props",props).put("children",k);}catch(JSONException e){throw new IllegalStateException(e);}}
- static JSONObject button(String label,String variant,boolean sparkle,String actionId)throws Exception{
-  JSONObject p=new JSONObject().put("label",cut(label,32)).put("variant",variant).put("flex",1);if(sparkle)p.put("icon","sparkle");
-  return node("Button",p).put("on",new JSONObject().put("press",dispatch(actionId)));
- }
- static JSONObject dispatch(String actionId,String... select)throws Exception{
-  JSONObject params=new JSONObject().put("actionId",actionId);if(select.length>0)params.put("select",new JSONArray(Arrays.asList(select)));
-  return new JSONObject().put("action","dispatch").put("params",params);
  }
  static JSONObject action(String label,JSONObject intent)throws Exception{return new JSONObject().put("label",cut(label,32)).put("intent",intent);}
  /**
@@ -195,9 +153,6 @@ final class FeedCards {
  /** Publishes or replaces a card; returns the provider result. Throws when the home feed is not installed or rejects the card. */
  static JSONObject publish(Context c,JSONObject card)throws Exception{return call(c,"feed/publish",new JSONObject().put("card",card));}
  static JSONObject retract(Context c,String id)throws Exception{return call(c,"feed/retract",new JSONObject().put("id",id));}
- /** Asks the home feed's AI for a new card from a description; blocks up to two minutes and must run off the main thread. Returns {id, model}. */
- static JSONObject generate(Context c,String prompt)throws Exception{return call(c,"feed/generate",new JSONObject().put("prompt",prompt));}
- static JSONObject get(Context c,String id)throws Exception{return call(c,"feed/get",new JSONObject().put("id",id)).getJSONObject("card");}
  /**
   * The home feed's own view: visible cards and pins as summaries ({id, summary, actions:[{id,label}], …}), the ids the user
   * removed, and eventCursor. Feedback uses the durable /events stream, not a truncated snapshot log.
@@ -226,6 +181,25 @@ final class FeedCards {
     return checkpoint;
    }
   }
+ }
+ /** One call to the home feed; throws {@link Refused} for its error codes and anything else when it did not answer. */
+ interface Home{JSONObject call(String method,JSONObject arg)throws Exception;}
+ /**
+  * Publishes each of these cards that is on Home again without a designed body. One the user removed stays removed, and one
+  * that is gone stays gone. Returns whether Home answered for every card.
+  */
+ static boolean undesign(Iterable<String> ids,Design off,Home home){
+  boolean answered=true;
+  for(String id:ids){
+   try{
+    JSONObject card=home.call("feed/get",new JSONObject().put("id",id)).getJSONObject("card"),ui=card.getJSONObject("ui");
+    if(ui.optString("body").equals("summary"))continue;
+    // Refused with CARD_REMOVED for a card the user has removed, whenever that was.
+    home.call("feed/publish",new JSONObject().put("card",card.put("ui",off.ui("",ui.optJSONObject("params")))).put("unlessRemovedSince",0));
+   }catch(Refused no){android.util.Log.i("TakuMemory","Home card "+id+" was not published without its body: "+no.code);}
+   catch(Exception later){answered=false;}
+  }
+  return answered;
  }
  static JSONObject call(Context c,String method,JSONObject arg)throws Exception{
   Bundle b;try{b=c.getContentResolver().call(Uri.parse("content://"+AUTHORITY),method,arg.toString(),null);}catch(IllegalArgumentException missing){throw new IOException("home feed not installed");}

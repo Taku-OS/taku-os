@@ -33,7 +33,8 @@ public final class ActivityHistorySourcesTest {
             totalQueries++;
             photoQueries++;
             Set<String> allowed = Set.of("_id", "_display_name", "datetaken", "date_added", "relative_path", "mime_type",
-                    "_size", "bucket_display_name", "width", "height", "duration", "is_favorite", "is_trashed", "is_pending");
+                    "_size", "bucket_display_name", "width", "height", "duration", "is_favorite", "is_trashed", "is_pending",
+                    "volume_name", "generation_modified");
             for (String col : columns) check(allowed.contains(col), "Public photo projection only: " + col);
             boolean video = uri.toString().contains("/video/");
             String selection = args.getString(QUERY_ARG_SQL_SELECTION);
@@ -61,6 +62,7 @@ public final class ActivityHistorySourcesTest {
                     }
                     yield next;
                 }
+                case "isNull" -> rows.get(at[0])[(int) v[0]] == null;
                 case "getString" -> rows.get(at[0])[(int) v[0]];
                 case "getLong" -> ((Number) rows.get(at[0])[(int) v[0]]).longValue();
                 case "getInt" -> ((Number) rows.get(at[0])[(int) v[0]]).intValue();
@@ -111,7 +113,7 @@ public final class ActivityHistorySourcesTest {
 
     private static Object[] photoRow(long id, boolean video, long dateAddedSec, String name, String relPath) {
         return new Object[]{id, name, "Camera", relPath, video ? "video/mp4" : "image/png", 512L,
-                100, 200, 0L, dateAddedSec, 0, 0, 0, 4000L};
+                100, 200, 0L, dateAddedSec, 0, 0, 0, "external_primary", 1L, 4000L};
     }
 
     private static JSONObject req(long from, long to, String... types) throws Exception {

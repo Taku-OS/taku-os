@@ -120,4 +120,26 @@ class FeedEventsTest {
     assertEquals(original, event.getJSONObject("values").getString("/ui/text"))
     assertEquals(old.toString(), event.getJSONObject("legacy").toString())
   }
+
+  @Test fun noProviderCallIsATapOnHomesOwnControls() {
+    val home = 10_123
+    assertEquals(FeedOrigin.CARD, FeedOrigin.ofCaller(home, home))
+    for (uid in listOf(0, 1000, 2000, 10_124)) assertEquals(FeedOrigin.AGENT, FeedOrigin.ofCaller(uid, home))
+    assertEquals(listOf(FeedOrigin.GUI), FeedOrigin.entries.filter { it.attests })
+  }
+
+  @Test fun whatACardsBodyAsksIsRecordedAsUseOfTheCardAndSaysSo() {
+    fun event(origin: FeedOrigin, intent: Intent) = JSONObject(String(
+      FeedEvent.accepted(origin, "rec.connector.gmail.1", CardAction("done", "Done", intent), FeedSelectionValues.EMPTY, false)
+        .encode(FeedCursor(epoch, 1)), Charsets.UTF_8))
+    for (intent in listOf(Intent.Dismiss, Intent.None, Intent.AskTaku("Plan it"))) {
+      val used = event(FeedOrigin.CARD, intent)
+      assertEquals("gui", used.getString("origin"))
+      assertEquals("accepted", used.getString("phase"))
+      assertEquals("card", used.getString("via"))
+    }
+    for (origin in listOf(FeedOrigin.GUI, FeedOrigin.AGENT)) assertFalse(event(origin, Intent.Dismiss).has("via"))
+    val removed = FeedEvent.mutation(FeedOrigin.CARD, FeedOperation.REMOVE, "rec.connector.gmail.1")
+    assertEquals("gui", removed.indexString("origin"))
+  }
 }

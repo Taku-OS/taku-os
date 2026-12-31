@@ -27,6 +27,28 @@ public final class SensitiveActionConfirmation {
         return "camera:capture_photo:" + sha256(lens + "\0" + flashMode + "\0" + saveTo);
     }
 
+    public static String cameraRecordVideoDecision(String lens, int durationSeconds, boolean withAudio, String saveTo) {
+        if (lens == null || !LENSES.contains(lens) || durationSeconds < 1 || durationSeconds > 60
+                || saveTo == null || !SAVE_DESTINATIONS.contains(saveTo))
+            throw new IllegalArgumentException("CAMERA_CONFIRMATION_REQUIRED");
+        return "camera:record_video:" + sha256(lens + "\0" + durationSeconds + "\0" + withAudio + "\0" + saveTo);
+    }
+
+    public static String callPlaceDecision(String number, String contactName) {
+        if (number == null || !number.matches("\\+?[0-9]{1,32}") || contactName == null || contactName.length() > 1000
+                || contactName.codePoints().anyMatch(c -> Character.isISOControl(c) || Character.getType(c) == Character.FORMAT
+                        || Character.getType(c) == Character.LINE_SEPARATOR || Character.getType(c) == Character.PARAGRAPH_SEPARATOR))
+            throw new IllegalArgumentException("CALLS_CONFIRMATION_REQUIRED");
+        return "calls:place_call:" + sha256(number + "\0" + contactName);
+    }
+
+    public static String smsMmsDecision(String address, String body, long mediaId, String attachmentSha256) {
+        if (mediaId <= 0 || attachmentSha256 == null || !attachmentSha256.matches("[a-f0-9]{64}")
+                || !SmsConfirmation.address(address).equals(address) || !SmsConfirmation.mmsBody(body).equals(body))
+            throw new IllegalArgumentException("SMS_CONFIRMATION_REQUIRED");
+        return "sms:send_mms:" + sha256(address + "\0" + body + "\0" + mediaId + "\0" + attachmentSha256);
+    }
+
     public static String notificationDismissDecision(String handle, long generation) {
         requireHandle(handle, generation);
         return "notifications:dismiss:" + sha256(handle + "\0" + generation);
@@ -55,6 +77,29 @@ public final class SensitiveActionConfirmation {
         }
         return "notifications:reply:"
                 + sha256(handle + "\0" + generation + "\0" + actionIndex + "\0" + actionTitle + "\0" + replyText);
+    }
+
+    public static String appsPermissionDecision(String action, String packageName, String target, String permissionOrScope,
+                                                String state, String appIdentity) {
+        if (action == null || !Set.of("set_permission", "revoke_permission").contains(action)
+                || packageName == null || packageName.length() > 200
+                || !packageName.matches("android|[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+")
+                || target == null || !Set.of("android", "taku").contains(target)
+                || permissionOrScope == null || permissionOrScope.length() > 256
+                || !permissionOrScope.matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+")
+                || state == null || !(target.equals("taku") ? Set.of("allow", "deny", "default") : Set.of("grant", "revoke")).contains(state)
+                || target.equals("taku") && !Set.of("memory.read", "memory.write", "taku.control", "taku.agent.invoke").contains(permissionOrScope)
+                || action.equals("revoke_permission") && !state.equals(target.equals("taku") ? "deny" : "revoke")
+                || appIdentity == null || !appIdentity.matches("[a-f0-9]{64}"))
+            throw new IllegalArgumentException("APPS_CONFIRMATION_REQUIRED");
+        return "apps:" + action + ":" + sha256(packageName + "\0" + target + "\0" + permissionOrScope + "\0" + state + "\0" + appIdentity);
+    }
+
+    public static String backupTriggerDecision(String scope, String activeTransport) {
+        if (scope == null || !Set.of("all", "settings").contains(scope) || activeTransport == null
+                || activeTransport.length() > 512 || !activeTransport.matches("[A-Za-z_][A-Za-z0-9_.]*(?:/[A-Za-z_.][A-Za-z0-9_.]*)?"))
+            throw new IllegalArgumentException("BACKUP_CONFIRMATION_REQUIRED");
+        return "backup:trigger_backup:" + sha256(scope + "\0" + activeTransport);
     }
 
     private static void requireHandle(String handle, long generation) {

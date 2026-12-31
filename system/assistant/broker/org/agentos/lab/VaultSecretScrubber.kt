@@ -112,6 +112,10 @@ object VaultSecretScrubber {
     }
 
     @JvmStatic
+    fun sidekickSensitive(text: String): Boolean =
+        text.isNotEmpty() && turnSecrets.keys.any { scrubText(it, text).second }
+
+    @JvmStatic
     fun registerDisplayMask(displayId: Int, owner: String, rects: List<RedactionRect>) {
         if (displayId <= 0 || rects.isEmpty()) return
         val thread = threadOf(owner)

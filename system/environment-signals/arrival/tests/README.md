@@ -55,3 +55,54 @@ revoke the host's background location permission, and call `pending` again. Expe
 `LOCATION_PERMISSION_REQUIRED`. Grant the permission and verify that `pending` and
 `list` are empty. If revocation and regrant happen between authorization checks,
 the earlier watch can remain active.
+
+## Visit regression tests
+
+Use a fresh disposable AVD with Assistant, the broker and Arrival prepared
+as above. Keep recording off and the visit database empty. The signed test
+APK runs in the Arrival process and creates and deletes synthetic test visits.
+
+```sh
+bash system/environment-signals/arrival/tests/regressions/run.sh "$SERIAL" "$AVD"
+```
+
+The test counts geocoder dispatches during provider reads and real Assistant
+timeline polling. It delays a day switch, checks the dated confirmation and
+remaining records, then tests automatic registration recovery using the
+Android maintenance alarm. It also exercises range deletion between the
+second and third fixes with location available and unavailable at deletion,
+including a delayed fix and an unrelated range.
+Allow two minutes for alarm delivery. Expect `PASS visit regressions`.
+
+## Opt-in visit replay
+
+With a new empty AVD, matching Assistant and Arrival installed and all three
+location permissions granted as above, leave visit history disabled and run
+
+```sh
+python3 system/environment-signals/arrival/tests/visits.py "$SERIAL" "$AVD" --adb "$ADB"
+```
+
+Allow about 25 minutes. The script injects San Francisco coordinates into GPS
+at real speed. It checks three visits at two places, both departures, a rename,
+paging, the merged timeline, deletion and pausing. It restores the throttle
+setting and removes confirmed test records. Use only a disposable AVD.
+The replay does not exercise a foreign network, actual radio reception or power
+consumption. For fast offline boundary tests run
+`bash system/environment-signals/arrival/test-visits.sh`.
+
+To test history when GPS goes quiet, run the following on a clean disposable
+AVD for each scenario. The scripts temporarily grant mock location to the
+emulator shell, replace the GPS, network and fused providers and restore
+the defaults. Do not use an AVD with existing mock-provider overrides.
+
+```sh
+python3 system/environment-signals/arrival/tests/visits.py "$SERIAL" "$AVD" --adb "$ADB" --source network
+python3 system/environment-signals/arrival/tests/visits.py "$SERIAL" "$AVD" --adb "$ADB" --source fused
+```
+
+The network case uses 32 m accuracy and needs about six minutes. The fused
+case uses 100 m accuracy and needs about nine minutes. Both verify that an
+empty result before a usable fix is partial, an inaccurate outlier is ignored
+and GPS recovery keeps the original visit. Only the weak case should report
+an approximate visit and partial timeline.

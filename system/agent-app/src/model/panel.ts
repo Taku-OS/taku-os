@@ -1,11 +1,10 @@
 /**
- * Native Panel and card-view values as the app trusts them.
+ * Native Panel values as the app trusts them.
  *
  * Everything here is parsed from native JSON at the boundary. A client never invents a panel,
  * a capability, or an input value, and an unknown shape fails instead of degrading to a default.
  */
 import {list, record} from './session.ts';
-import type {Json} from './session.ts';
 
 /** Frozen cross-module contract. An Assistant with another version must be updated, not guessed at. */
 export const PANEL_CONTRACT = 'taku.panels/1';
@@ -41,12 +40,6 @@ export interface PanelPage {items: PanelRecord[]; nextCursor: string | null; lis
 
 /** The card's native pin capability, independent of request.mode. */
 export interface PinCapability {canPin: boolean; panelId: string | null; source: PinSource | null; listRevision: number; code?: string}
-
-/** card-view/read and card-view/apply share this canonical shape. */
-export interface CardView {matterId: string; uiRevision: number; ui: Json; review: Json[]}
-export type CardChange =
-  | {kind: 'field'; id: string; value: boolean | number | string | null}
-  | {kind: 'selection'; id: string; itemIds: string[]};
 
 export interface PinReceipt {panel: PanelRecord; created: boolean; listRevision: number; replayed: boolean}
 export interface UnpinReceipt {removed: boolean; listRevision: number; replayed: boolean}
@@ -93,14 +86,6 @@ export function parsePinCapability(raw: unknown): PinCapability | null {
   return {canPin: value.canPin, panelId: isText(value.panelId) ? value.panelId : null,
     source: parseSource(value.source), listRevision: value.listRevision,
     ...(isText(value.code) ? {code: value.code} : {})};
-}
-
-export function parseCardView(raw: unknown, matterId?: string): CardView | null {
-  const value = record(raw);
-  if (!isText(value.matterId) || !isCounter(value.uiRevision) || !value.ui || typeof value.ui !== 'object'
-    || matterId !== undefined && value.matterId !== matterId) return null;
-  return {matterId: value.matterId, uiRevision: value.uiRevision, ui: record(value.ui),
-    review: list(value.review).map(record).filter(entry => Object.keys(entry).length > 0)};
 }
 
 export function parsePanelDetail(raw: unknown): PanelDetail {

@@ -11,7 +11,12 @@ import java.net.HttpURLConnection;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.net.URL;
+import java.net.URLConnection;
+import java.net.URLStreamHandler;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.HashMap;
@@ -24,7 +29,8 @@ import org.json.JSONObject;
 /**
  * Host loopback test for TakuProxyRelay + TakuCreditsCatalog covering fail-closed local token checks,
  * header sanitization, upstream 503 pass-through vs 401 single retry, SSE streaming, BYOK coexistence,
- * legacy model allowlist boundaries, and instant revocation on deactivate().
+ * legacy model allowlist boundaries, instant revocation on deactivate(), the phone proxy route to
+ * the upstream, and complete 502 replies when the upstream cannot be reached.
  */
 public final class TakuProxyRelayTest {
     private static final class MemoryStore implements SystemAiSettings.Store {
@@ -176,7 +182,7 @@ public final class TakuProxyRelayTest {
             }
         };
 
-        TakuProxyRelay relay = new TakuProxyRelay(0, upstreamBase, upstreamBase, supplier, bridge);
+        TakuProxyRelay relay = new TakuProxyRelay(0, upstreamBase, upstreamBase, supplier, bridge, PhoneNetwork.SYSTEM);
         relay.startServer();
         String relayBase = "http://127.0.0.1:" + relay.port();
 
@@ -672,12 +678,136 @@ public final class TakuProxyRelayTest {
                     "Magpie projection carries both providers");
             deleteTree(legacyDir);
 
+            testUpstreamRoute(dir);
+            testUnreachableUpstream(dir);
             System.out.println("TakuProxyRelayTest: PASS");
         } finally {
             relay.stopServer();
             upstream.stop(0);
             deleteTree(dir);
         }
+    }
+
+    /** {@code worker.example.com} is a loopback address in the test's hosts file, but not a loopback name. */
+    private static void testUpstreamRoute(File dir) throws Exception {
+        File setting = new File(dir, "network-proxy");
+        File automatic = new File(dir, "network-proxy.auto");
+        AtomicInteger direct = new AtomicInteger();
+        AtomicReference<String> proxied = new AtomicReference<>();
+        HttpServer upstream = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        upstream.createContext("/", exchange -> {
+            direct.incrementAndGet();
+            readBody(exchange.getRequestBody());
+            send(exchange, 200, "application/json", "{\"via\":\"direct\"}");
+        });
+        HttpServer proxy = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        proxy.createContext("/", exchange -> {
+            proxied.set(exchange.getRequestURI() + " " + exchange.getRequestHeaders().getFirst("Authorization")
+                    + " " + readBody(exchange.getRequestBody()));
+            send(exchange, 200, "application/json", "{\"via\":\"proxy\"}");
+        });
+        upstream.start();
+        proxy.start();
+        int proxyPort = proxy.getAddress().getPort();
+        String remote = "http://worker.example.com:" + upstream.getAddress().getPort();
+        String loopback = "http://127.0.0.1:" + upstream.getAddress().getPort();
+        PhoneNetwork network = new PhoneNetwork(setting, proxyPort);
+        try {
+            check(post(remote, network).body.contains("direct"), "without a proxy setting the relay goes direct");
+
+            Files.writeString(setting.toPath(), "http://127.0.0.1:" + proxyPort + "\n");
+            Files.createFile(automatic.toPath());
+            direct.set(0);
+            check(post(remote, network).body.contains("proxy"), "a listening automatic proxy carries the request");
+            check((remote + "/openai/v1/chat/completions Bearer jwt-route {\"q\":1}").equals(proxied.get()),
+                    "the proxy receives the full upstream request, got " + proxied.get());
+            check(direct.get() == 0, "a proxied request does not also go direct");
+            proxied.set(null);
+            check(post(loopback, network).body.contains("direct") && proxied.get() == null,
+                    "a loopback upstream bypasses the proxy");
+
+            proxy.stop(0);
+            check(post(remote, network).body.contains("direct"),
+                    "an automatic proxy nobody listens on falls back to the direct route");
+
+            Files.delete(automatic.toPath());
+            direct.set(0);
+            HttpRes manual = post(remote, network);
+            check(manual.status == 502 && manual.body.equals("{\"error\":\"Upstream Unavailable\"}"),
+                    "a user-set proxy nobody listens on answers 502, got " + manual.status + " " + manual.body);
+            check(direct.get() == 0, "a user-set proxy is never bypassed");
+        } finally {
+            proxy.stop(0);
+            upstream.stop(0);
+        }
+    }
+
+    private static void testUnreachableUpstream(File dir) throws Exception {
+        PhoneNetwork network = new PhoneNetwork(new File(dir, "no-proxy-setting"), 7890);
+        int closedPort;
+        try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            closedPort = socket.getLocalPort();
+        }
+        URL.setURLStreamHandlerFactory(protocol -> protocol.equals("timeout") ? new URLStreamHandler() {
+            @Override protected URLConnection openConnection(URL url) { return new TimedOutConnection(url); }
+        } : null);
+        for (String base : new String[] {"http://worker.example.com:" + closedPort, "timeout://worker.example.com"}) {
+            for (String request : new String[] {
+                    "POST /models/v1/responses HTTP/1.1\r\nContent-Length: 27\r\n%s\r\n{\"model\":\"deepseek-v4-pro\"}",
+                    "POST /openai/v1/chat/completions HTTP/1.1\r\nContent-Length: 0\r\n%s\r\n",
+                    "GET /models/v1/models HTTP/1.1\r\n%s\r\n"}) {
+                expectReply(base, network, request, "502 Bad Gateway", "{\"error\":\"Upstream Unavailable\"}");
+            }
+        }
+        expectReply("http://worker.example.com:" + closedPort, network,
+                "POST /openai/v1/chat/completions HTTP/1.1\r\nContent-Length: 4194305\r\n%s\r\n",
+                "413 Payload Too Large", "{\"error\":\"Payload Too Large\"}");
+    }
+
+    /** Reads the raw socket to its end, so a reply that is missing or cut short cannot pass. */
+    private static void expectReply(String upstreamBase, PhoneNetwork network, String request, String status, String body)
+            throws Exception {
+        TakuProxyRelay relay = routeRelay(upstreamBase, network);
+        relay.startServer();
+        try (Socket client = new Socket(InetAddress.getLoopbackAddress(), relay.port())) {
+            client.setSoTimeout(5000);
+            String auth = "Authorization: Bearer " + relay.activateNewRelayToken() + "\r\n";
+            client.getOutputStream().write(String.format(request, auth).getBytes(StandardCharsets.UTF_8));
+            client.getOutputStream().flush();
+            String reply = readBody(client.getInputStream());
+            String expected = "HTTP/1.1 " + status + "\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: "
+                    + body.length() + "\r\nConnection: close\r\n\r\n" + body;
+            check(reply.equals(expected), upstreamBase + " must answer a complete " + status + ", got: " + reply);
+        } finally {
+            relay.stopServer();
+        }
+    }
+
+    private static HttpRes post(String upstreamBase, PhoneNetwork network) throws Exception {
+        TakuProxyRelay relay = routeRelay(upstreamBase, network);
+        relay.startServer();
+        try {
+            return callHttp("POST", "http://127.0.0.1:" + relay.port() + "/openai/v1/chat/completions",
+                    relay.activateNewRelayToken(), false, null, "{\"q\":1}");
+        } finally {
+            relay.stopServer();
+        }
+    }
+
+    private static TakuProxyRelay routeRelay(String upstreamBase, PhoneNetwork network) {
+        return new TakuProxyRelay(
+                0, upstreamBase, upstreamBase, force -> TakuProxyRelay.TokenResult.ok("jwt-route"), null, network);
+    }
+
+    /** An upstream whose connect attempt ran into its timeout. */
+    private static final class TimedOutConnection extends HttpURLConnection {
+        TimedOutConnection(URL url) { super(url); }
+
+        @Override public void connect() throws IOException { throw new SocketTimeoutException("connect timed out"); }
+        @Override public OutputStream getOutputStream() throws IOException { connect(); return null; }
+        @Override public InputStream getInputStream() throws IOException { connect(); return null; }
+        @Override public void disconnect() {}
+        @Override public boolean usingProxy() { return false; }
     }
 
     private static HttpRes callHttp(

@@ -11,7 +11,7 @@
     <string name="chat_tool_screenshot">View the screen</string>
     <string name="chat_tool_swipe">Swipe the screen</string>
     <string name="chat_tool_touch">Touch the screen</string>
-    <string name="chat_tool_apps">Find apps</string>
+    <string name="chat_tool_apps">Manage apps</string>
     <string name="chat_tool_request_apps">Request a background screen</string>
     <string name="chat_tool_release_apps">Release the background screen</string>
     <string name="chat_tool_screen_status">Check the background screen</string>
@@ -36,4 +36,8 @@
     <string name="chat_tool_image_result">The tool returned an image</string>
     <string name="chat_tool_exit_code">Exit code: %1$d</string>
     <string name="chat_tool_output_tail">… (showing the end of the output)</string>
+    <string name="chat_tool_calculator">Calculator</string>
+    <string name="chat_tool_updater">System update status</string>
+    <string name="chat_tool_backup">System backup</string>
+    <string name="chat_tool_device_settings">Device settings</string>
 </resources>

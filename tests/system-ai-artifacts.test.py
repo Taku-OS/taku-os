@@ -65,15 +65,19 @@ class RuntimeReceipt(unittest.TestCase):
         self.contents.update({policy['TARGET']:xml,policy['FRAMEWORK']:b'framework fixture',
             'SYSTEM_EXT/priv-app/TakuSurfaces/TakuSurfaces.apk':b'surfaces fixture',
             'META/system_ext_filesystem_config.txt':b'system_ext/etc/permissions/TakuMemory.xml 0 0 644\n'})
-        tree='E: permission (line=1)\n A: android:name(0x01010003)="android.permission.DUMP"\n A: android:protectionLevel(0x01010009)=0x32\n'
+        grants={'android.permission.DUMP':0x32, 'android.permission.WATCH_APPOPS':0x12}
+        tree=''.join(f'E: permission (line={i})\n A: android:name(0x01010003)="{permission}"\n'
+                     f' A: android:protectionLevel(0x01010009)={level:#x}\n'
+                     for i,(permission,level) in enumerate(grants.items(),1))
         names={b'fixture memory':'org.agentos.memory',b'fixture assistant':'org.agentos.assistant',b'surfaces fixture':'org.agentos.surfaces'}
         def badging(raw):
-            return "package: name='"+names[raw]+"'\n"+("uses-permission: name='android.permission.DUMP'\n" if raw==b'fixture memory' else '')
+            permissions=grants if raw==b'fixture memory' else ()
+            return f"package: name='{names[raw]}'\n"+''.join(f"uses-permission: name='{p}'\n" for p in permissions)
         data=io.BytesIO()
         with zipfile.ZipFile(data,'w') as z:
             for n,r in self.contents.items():z.writestr(n,r)
         with zipfile.ZipFile(data) as z:
-            self.report['memoryPrivappAllowlist']=policy['verify'](z,self.entries[policy['SOURCE']],['android.permission.DUMP'])
+            self.report['memoryPrivappAllowlist']=policy['verify'](z,self.entries[policy['SOURCE']],sorted(grants))
             self.report['privilegedPermissionAudit']=policy['audit'](z,policy['permission_definitions'](tree),lambda name:badging(z.read(name)))
         self.report['permissionExtractionToolSha256']='a'*64
         self.assertTrue(self.check())

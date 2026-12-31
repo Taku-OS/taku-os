@@ -86,7 +86,7 @@ Choose the row that matches what you are changing.
 | Read the SDK method list and make a first change | Git and Node.js 22+. No `npm install` |
 | Run the full offline checks | Node.js 22+, Python 3.11+ (3.12 recommended) and JDK 17+ |
 | Build the React Native UI (`system/agent-app`) | Node.js 22.18+ or 24.x (CI pins `24.22.2` with `npm >= 11.19`) and npm dependencies. Android builds also need a JDK and the Android SDK |
-| Build the native Android components | Bash, Python 3.11+ (3.12 recommended), JDK 17+, Kotlin JVM compiler (`kotlinc`, configurable via `TAKU_KOTLINC`), Android SDK 36, zip, unzip, and `npm --prefix system/agent-app ci` (for `export-reply-contract.ts` / `zod` during the Assistant build) |
+| Build the native Android components | Bash, Python 3.11+ (3.12 recommended), JDK 17+, Kotlin JVM compiler (`kotlinc`, configurable via `TAKU_KOTLINC`), Android SDK 36, zip and unzip |
 | Build the full Pixel 9 image | The Docker builder and pinned inputs described in [getting started](docs/getting-started.md#build-the-full-image) |
 
 ### Get the source
@@ -143,7 +143,7 @@ npm test
 
 ### Run on an emulator or a device
 
-Runtime behavior has to be checked on an isolated emulator or a named physical device. Use a test environment, not a phone you depend on. Use the [mobile installation guide](https://docs.taku.ai/quickstart/mobile/) and the documented component setup. Published emulator images are available on [GitHub Releases](https://github.com/Taku-OS/taku-os/releases), including the evergreen [ARM64 image](https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-emulator-arm64-images.tar.gz) and the Windows x86_64 preview (`emulator-x86_64-*`). Use `image/emulator/start.py` to launch a verified downloaded or locally built Taku emulator image in its own AVD, and `scripts/start-emulator.py` to start an existing development AVD with host keyboard input enabled. The AVD setup behind the documented results is in the [emulator reference](docs/pitfalls/emulator-reference.md).
+Runtime behavior has to be checked on an isolated emulator or a named physical device. Use a test environment, not a phone you depend on. Use the [mobile installation guide](https://docs.taku.ai/quickstart/mobile/) and the documented component setup. Published emulator images are listed on [GitHub Releases](https://github.com/Taku-OS/taku-os/releases), including the latest ARM64 image (linked from [releases/latest](https://github.com/Taku-OS/taku-os/releases/latest) and [`latest.json`](https://github.com/Taku-OS/taku-os/releases/latest/download/latest.json)) and the Windows x86_64 preview (`emulator-x86_64-*`). Use `image/emulator/start.py` to launch a verified downloaded or locally built Taku emulator image in its own AVD, and `scripts/start-emulator.py` to start an existing development AVD with host keyboard input enabled. The AVD setup behind the documented results is in the [emulator reference](docs/pitfalls/emulator-reference.md).
 
 ## Project layout
 

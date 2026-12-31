@@ -87,14 +87,13 @@ final class ProactiveNotice {
   }
   return b.build();
  }
- /** Home feed work, one call at a time and off the delivery thread: a card the home feed's AI designs can take up to two minutes. */
+ /** Home feed work, one call at a time and off the delivery thread. */
  static final java.util.concurrent.ExecutorService FEED=java.util.concurrent.Executors.newSingleThreadExecutor(r->{Thread t=new Thread(r,"memory-feed");t.setDaemon(true);return t;});
  /** How far back reminders are read for reactions: every card expires within two days. */
  static final long WINDOW=3L*86400000L;
  /**
   * Also puts the reminder on the Taku home feed when that is turned on and installed; a failure there never blocks the notification.
-  * With feedDescribe the home feed's AI designs the card from a description; if it cannot, or its card changes the buttons or the
-  * text, the fixed layout is published instead. Every card memory leaves on the feed is recorded in kv feedExpiring and
+  * Every card memory leaves on the feed is recorded in kv feedExpiring and
   * retracted when it expires or the user removes it: hidden cards still consume device storage.
   */
  static void feed(Context c,MemoryStore s,long id,String kind,String title,String body,long now,org.json.JSONObject extra,
@@ -107,16 +106,12 @@ final class ProactiveNotice {
    boolean evening=kind.equals("evening");java.util.List<String> items=java.util.Arrays.asList(body.split("\n"));
    String message=extra==null?"":extra.optString("message"),pkg=extra==null?"":extra.optString("package");
    FeedCards.MessageKind type = FeedCards.MessageKind.of(extra!=null&&extra.optBoolean("conflict"), extra!=null&&extra.optBoolean("request"));
-   if(s.prefs.getBoolean("feedDescribe",false))cardId=described(c,s,
-           evening?FeedCards.describeEvening(c,title,items,now):FeedCards.describeMessage(c,title,message,body,type,pkg,now),capture);
-   if(!allowed(s,capture))return;
-   if(cardId==null){
-    org.json.JSONObject card=evening?FeedCards.evening(c,"memory.brief."+id,title,items,now):FeedCards.message(c,"memory.nudge."+id,title,message,body,type,pkg,now);
-    if(!readyToPublish(s,capture))return;
-    cardId=card.getString("id");
-    FeedCards.publish(c,card);
-    expiring(s,cardId,card.getLong("expiresAt"));
-   }
+   FeedCards.Design design=FeedCards.Design.of(s);
+   org.json.JSONObject card=evening?FeedCards.evening(c,design,"memory.brief."+id,title,items,now):FeedCards.message(c,design,"memory.nudge."+id,title,message,body,type,pkg,now);
+   if(!readyToPublish(s,capture))return;
+   cardId=card.getString("id");
+   FeedCards.publish(c,card);
+   expiring(s,cardId,card.getLong("expiresAt"));
    synchronized(s){
     if(!allowed(s,capture))return;
     s.nudgeCard(id,cardId);
@@ -128,7 +123,7 @@ final class ProactiveNotice {
   }catch(FeedCards.Refused r){android.util.Log.w("TakuMemory",r.code.equals("FEED_FULL")?"Home cards are full; sending only a notification this time":"Home card was not published: "+r.getMessage());}
   catch(Exception e){android.util.Log.w("TakuMemory","Home card was not published: "+e.getMessage());}
   finally{
-   // No store lock across Home IPC. A publish or generated layout can succeed
+   // No store lock across Home IPC. A publish can succeed
    // after the source was revoked, even if its acknowledgement was lost.
    if(!readyToPublish(s,capture)){
     if(cardId!=null)retractStale(c,s,cardId);
@@ -152,65 +147,6 @@ final class ProactiveNotice {
    catch(FeedCards.Refused refusal){if(!FeedCards.gone(refusal))throw refusal;}
    forget(s,card);
   }catch(Exception failure){s.failed("Withdrawing cancelled reminder",failure);}
- }
- /** Refusals worth one more try: the model's JSON or body did not pass, or another generation was running. */
- static final java.util.Set<String> RETRY=java.util.Set.of("INVALID_MODEL_OUTPUT","INVALID_SPEC","BUSY");
- /**
-  * Asks the home feed's AI for the card and checks it, at most twice; returns its id, or null to use the fixed layout
-  * (nothing of a described card is left on the feed then). A call the home feed never answered is not retried: it may still
-  * have made the card, so memory looks for it on the feed first ({@link #adopt}). A full feed (FEED_FULL) is passed on:
-  * publishing the fixed card then would push out the oldest card on the feed, which may be another app's.
-  */
- static String described(Context c,MemoryStore s,FeedCards.Ask ask,Proactive.Capture capture)throws Exception{
-  for(int attempt=1;attempt<=2;attempt++){
-   if(!readyToPublish(s,capture))return null;
-   String id;long started=System.currentTimeMillis();
-   try{id=FeedCards.generate(c,ask.prompt).getString("id");}
-   catch(FeedCards.Refused no){
-    android.util.Log.i("TakuMemory","Home AI did not compose a card ("+no.code+", attempt "+attempt+")");
-    if(no.code.equals("FEED_FULL"))throw no;
-    if(!RETRY.contains(no.code))return null;
-    if(no.code.equals("BUSY"))Thread.sleep(5000);
-    continue;
-   }
-   catch(Exception lost){   // Missing/unreadable reply means unknown outcome; check Home for the card first.
-    String found=adopt(c,s,ask,started);
-    android.util.Log.i("TakuMemory","Home AI did not respond ("+lost.getMessage()+"），"+(found==null?"This card is not on Home either":"This card was found on Home"));
-    return found;
-   }
-   if(!allowed(s,capture))return id; // caller removes the late result
-   String bad;try{bad=FeedCheck.check(FeedCards.get(c,id),ask.actions,ask.texts);}catch(Exception e){bad="unreadable "+e.getMessage();}
-   if(bad==null){expiring(s,id,ask.expires);return id;}   // Home-generated cards do not expire themselves; Memory retracts them when due.
-   try{FeedCards.retract(c,id);}catch(Exception later){expiring(s,id,0);}   // Leave failed retraction for the next cleanup.
-   android.util.Log.i("TakuMemory","The card composed by Home AI did not meet requirements ("+bad+", attempt "+attempt+"); withdrawn");
-  }
-  android.util.Log.i("TakuMemory","Home AI failed to compose a usable card twice; using a fixed layout");
-  return null;
- }
- /**
-  * After a generation whose answer never came: the card it made, if any, is a new `agent-generated:` card created since the
-  * call with exactly the description's buttons (only one generation runs at a time). It is kept when it passes
-  * {@link FeedCheck} and retracted otherwise; returns its id, or null when there is none.
-  */
- static String adopt(Context c,MemoryStore s,FeedCards.Ask ask,long started){
-  try{
-   org.json.JSONObject snap=FeedCards.list(c);String kept=null;org.json.JSONObject due=expiringCards(s);
-   java.util.List<org.json.JSONObject> shown=new java.util.ArrayList<>();
-   for(String part:new String[]{"cards","pins"}){org.json.JSONArray a=snap.optJSONArray(part);if(a!=null)for(int i=0;i<a.length();i++)if(a.optJSONObject(i)!=null)shown.add(a.optJSONObject(i));}
-   for(org.json.JSONObject card:shown){
-    String id=card.optString("id");if(!id.startsWith("agent-generated:")||due.has(id)||!sameButtons(card.optJSONArray("actions"),ask.actions))continue;
-    org.json.JSONObject full=FeedCards.get(c,id);if(full.optLong("createdAt")<started-5000)continue;
-    if(kept==null&&FeedCheck.check(full,ask.actions,ask.texts)==null){kept=id;expiring(s,id,ask.expires);due=expiringCards(s);}
-    else try{FeedCards.retract(c,id);}catch(Exception later){expiring(s,id,0);due=expiringCards(s);}
-   }
-   return kept;
-  }catch(Exception e){return null;}
- }
- /** The feed summary's actions [{id, label}] are the description's actions, same ids and labels. */
- static boolean sameButtons(org.json.JSONArray summary,org.json.JSONObject actions){
-  if(summary==null||summary.length()!=actions.length())return false;
-  for(int i=0;i<summary.length();i++){org.json.JSONObject a=summary.optJSONObject(i);if(a==null)return false;org.json.JSONObject want=actions.optJSONObject(a.optString("id"));if(want==null||!FeedCheck.norm(want.optString("label")).equals(FeedCheck.norm(a.optString("label"))))return false;}
-  return true;
  }
  /** Replays durable Feed events into reminders before acknowledging the cursor. Runs on {@link #FEED}. */
  static int readBack(Context c,MemoryStore s,long now){
@@ -274,7 +210,7 @@ final class ProactiveNotice {
  /** Retracts memory's cards whose time is up. Runs on {@link #FEED}; the list lives in kv feedExpiring as {cardId: until}. Returns how many it cleared. */
  static int sweep(Context c,MemoryStore s,long now){
   org.json.JSONObject due=expiringCards(s);int n=0;
-  for(String id:FeedCheck.keys(due)){
+  for(String id:keys(due)){
    if(due.optLong(id)>now)continue;
    try{FeedCards.retract(c,id);due.remove(id);n++;}
    catch(FeedCards.Refused r){if(FeedCards.gone(r)){due.remove(id);n++;}}   // Already absent.
@@ -288,9 +224,8 @@ final class ProactiveNotice {
   * Cards the home feed cannot be reached for stay recorded and go at the next nightly pass. Returns how many it cleared.
   */
  static int withdraw(Context c,MemoryStore s){
-  org.json.JSONObject due=expiringCards(s);java.util.Set<String> ids=new java.util.LinkedHashSet<>(FeedCheck.keys(due));
-  String brief=s.kvGet("feedBriefCard","");if(!brief.isEmpty())ids.add(brief);
-  try{org.json.JSONArray recent=s.nudgeCards(s.now()-WINDOW);for(int i=0;i<recent.length();i++)ids.add(recent.getJSONObject(i).getString("card"));}catch(Exception e){}   // Cards published before 0.15 without registration.
+  org.json.JSONObject due=expiringCards(s);java.util.Set<String> ids=onHome(s,due);
+  String brief=s.kvGet("feedBriefCard","");
   int n=0;
   for(String id:ids){
    try{FeedCards.retract(c,id);due.remove(id);n++;}
@@ -300,26 +235,48 @@ final class ProactiveNotice {
   s.kvSet("feedExpiring",due.toString());if(!due.has(brief))s.kvSet("feedBriefCard","");
   return n;
  }
+ /** Ids of the cards memory may have on Home, whether or not each is still there. */
+ private static java.util.Set<String> onHome(MemoryStore s,org.json.JSONObject due){
+  java.util.Set<String> ids=new java.util.LinkedHashSet<>(keys(due));
+  String brief=s.kvGet("feedBriefCard","");if(!brief.isEmpty())ids.add(brief);
+  try{org.json.JSONArray recent=s.nudgeCards(s.now()-WINDOW);for(int i=0;i<recent.length();i++)ids.add(recent.getJSONObject(i).getString("card"));}catch(Exception e){}   // Cards published before 0.15 without registration.
+  return ids;
+ }
+ /** AI design was turned off, and cards on Home may still have a designed body. */
+ private static boolean toUndesign(MemoryStore s,FeedCards.Design design){return !design.on()&&!s.kvGet("feedUndesigned","0").equals(""+design.generation());}
+ /**
+  * Takes the designed bodies off memory's cards on Home after AI design was turned off: each is published again as its
+  * summary and buttons ({@link FeedCards#undesign}). While Home cannot be reached, a later
+  * {@link #tidyLater} finishes the rest. Runs on {@link #FEED}.
+  */
+ static void undesign(Context c,MemoryStore s){
+  FeedCards.Design design=FeedCards.Design.of(s);
+  if(!toUndesign(s,design))return;
+  if(FeedCards.undesign(onHome(s,expiringCards(s)),design,(method,arg)->FeedCards.call(c,method,arg)))s.kvSet("feedUndesigned",""+design.generation());
+ }
+ static void undesignLater(Context c,MemoryStore s){Context app=c.getApplicationContext();FEED.execute(()->undesign(app,s));}
+ static java.util.Set<String> keys(org.json.JSONObject o){java.util.Set<String> k=new java.util.TreeSet<>();for(java.util.Iterator<String> i=o.keys();i.hasNext();)k.add(i.next());return k;}
  static void withdrawLater(Context c,MemoryStore s){Context app=c.getApplicationContext();FEED.execute(()->withdraw(app,s));}
  /** The nightly pass: reads reactions and clears expired cards, or withdraws them all when the feed cards are off. */
  static void sweepLater(Context c,MemoryStore s,long now){tidyLater(c,s,now);}
- /** Set while a tidy pass is waiting on {@link #FEED}, so a long generation does not pile them up. */
+ /** Set while a tidy pass is waiting on {@link #FEED}, so an unresponsive Home does not pile them up. */
  static final java.util.concurrent.atomic.AtomicBoolean TIDY=new java.util.concurrent.atomic.AtomicBoolean();
  /**
   * Also called by the 15-minute maintenance job, so it does not depend on a nightly organize that may fail or be turned
-  * off: cards the home feed's AI made have no expiry of their own and would otherwise stay up. Feedback resumes from
+  * off. Feedback resumes from
   * the saved Feed event cursor (or the legacy launcher's recentActions). Decides locally first; it calls the home feed only when a recorded card
-  * is due, a recent reminder has a card to read reactions for, or the feed cards were turned off with cards still up.
+  * is due, a recent reminder has a card to read reactions for, or the feed cards or their design were turned off with cards
+  * still up.
   */
  static void tidyLater(Context c,MemoryStore s,long now){
   org.json.JSONObject due=expiringCards(s);
-  boolean on=s.feedOn(),expired=false,recent=false;
-  for(String id:FeedCheck.keys(due))if(due.optLong(id)<=now){expired=true;break;}
+  boolean on=s.feedOn(),expired=false,recent=false,plainToo=toUndesign(s,FeedCards.Design.of(s));
+  for(String id:keys(due))if(due.optLong(id)<=now){expired=true;break;}
   if(on)try{recent=s.nudgeCards(now-WINDOW).length()>0;}catch(Exception e){}
-  if(on?!(expired||recent):due.length()==0)return;
+  if(on?!(expired||recent||plainToo):due.length()==0)return;
   if(!FeedCards.available(c)||!TIDY.compareAndSet(false,true))return;
   Context app=c.getApplicationContext();boolean sweepToo=expired,readToo=recent;
-  FEED.execute(()->{try{if(!on)withdraw(app,s);else{if(readToo)readBack(app,s,now);if(sweepToo)sweep(app,s,now);}}finally{TIDY.set(false);}});
+  FEED.execute(()->{try{if(!on)withdraw(app,s);else{if(readToo)readBack(app,s,now);if(sweepToo)sweep(app,s,now);undesign(app,s);}}finally{TIDY.set(false);}});
  }
  static org.json.JSONObject expiringCards(MemoryStore s){try{return new org.json.JSONObject(s.kvGet("feedExpiring","{}"));}catch(org.json.JSONException e){return new org.json.JSONObject();}}
  static void expiring(MemoryStore s,String id,long until)throws org.json.JSONException{s.kvSet("feedExpiring",expiringCards(s).put(id,until).toString());}

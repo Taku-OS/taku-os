@@ -31,7 +31,7 @@ By default each item contains `callId`, `type`, `contactName`, `contactKnown`, `
 
 Raw numbers remain on-device unless the trusted caller explicitly requests `includeRawNumber: true` on `list`, `list_missed` or `get`, which adds `number`. Prefer IDs and suffixes for follow-up actions. Presentation values are `allowed`, `restricted`, `unknown`, `payphone`; restricted/unknown/payphone records expose no number or contact identity even with raw opt-in, and cannot be dial-prepared by ID. Allowed records use the cached name or, if blank, the system contacts lookup; a missing name means `contactKnown: false`, not an invented identity. `all` may also return upstream `voicemail`, `answered_externally`, or `unknown` call types.
 
-`dial_prepare` always requires the native tool approval, including full mode. The approval shows the authoritative contact and number suffix for the call ID and states “Open dialer prefilled with this number (will not auto-call)”. Do not add a separate `confirm_action`. `mark_read` asks in ask mode. Read-only conversations reject both writes. The underlying CLI is the trusted local interface and does not itself display broker conversation approvals.
+`dial_prepare` always requires the native tool approval, including full mode. The approval shows the authoritative contact and number suffix for the call ID and states “Open dialer prefilled with this number (will not auto-call)”. Do not add a separate `confirm_action`. `mark_read` asks in ask mode. Read-only conversations reject all writes. The underlying CLI does not display broker conversation approvals. Direct `place_call` additionally requires the provider-side UI voucher described below.
 
 For an explicit `number`, spaces, parentheses, dots and hyphens are removed. An optional leading `+` and 1–32 digits are accepted; URIs, letters, extension/post-dial separators and service/USSD codes are refused. Request text is limited to 32,000 characters and replies to 450,000 UTF-8 bytes.
 
@@ -73,3 +73,44 @@ CLI results are JSON in `Bundle.result`: `{ok:true,result:...}` or `{ok:false,co
 | `CURRENT_ANDROID_USER_UNAVAILABLE` | Broker could not determine the current Android user; it does not fall back to another user's history. |
 
 Only rows actually present in the device call log are available. Carrier-side history, deleted rows, and identity hidden by caller presentation cannot be reconstructed. Empty successful results mean no matching visible rows; permission/provider errors remain errors.
+
+## Direct calling
+
+`taku_phone.calls` action `place_call` always requires a native approval card and
+single-use provider-side UI voucher, even in `full` mode; `readOnly` blocks it.
+Supply exactly one positive `callId` or formatted `number`. Read-only preflight
+`resolve_call` resolves an allowed call-log number or normalizes the explicit number,
+looks up the current Contacts name, and returns `{number,numberMasked,numberSuffix,
+contactName,callId?}`. Hidden/private/unparseable call-log identities fail
+`CALL_NUMBER_UNAVAILABLE`; malformed explicit numbers fail `INVALID_PHONE_NUMBER`.
+
+```sh
+# Read-only: no call and no approval is issued.
+content call --uri content://org.agentos.assistant.calls --method resolve_call --arg '{"callId":42}'
+content call --uri content://org.agentos.assistant.calls --method resolve_call --arg '{"number":"+1 (202) 555-0123"}'
+# Intentionally fails CALLS_CONFIRMATION_REQUIRED; use taku_phone.calls for native approval.
+content call --uri content://org.agentos.assistant.calls --method place_call --arg '{"number":"+12025550123","contactName":"Alice"}'
+```
+
+The approved dispatch contains ONLY the canonical `number` and displayed `contactName`
+plus its separately forwarded confirmation. `place_call` rejects mutable `callId`.
+The voucher binds both fields and card/thread/turn, expires after 60 seconds, and is
+consumed atomically BEFORE checking CALL_PHONE or accessing TelecomManager. Changing
+numbers, labels or turns, missing/forged vouchers and replays fail
+`CALLS_CONFIRMATION_REQUIRED`. There is no CLI minting method or root/shell exemption.
+The broker rechecks turn activity and current permissions immediately before dispatch.
+
+Both preflight and execution reject platform emergency numbers using
+`PhoneNumberUtils.isEmergencyNumber` and `TelephonyManager.isEmergencyNumber`, plus
+local dial strings beginning `911`, `112`, `999`, `110`, `119`, `120`, `122`, `000`,
+`118`. Three-digit forms with `+` are also rejected; longer explicit international
+`+country-code` numbers still undergo platform emergency checks. Missing emergency
+classification service fails closed. These calls require the user's ordinary emergency
+calling UI instead. Do not use this action to test emergency routing.
+
+Execution requires CALL_PHONE and calls `TelecomManager.placeCall(tel:number, Bundle)`.
+Result is `{placed:true,state:"submitted",action:"PLACE_CALL",numberSuffix,numberMasked,contactName}`;
+placed means submitted to Telecom, not connected or answered. New errors are
+`CALLS_CONFIRMATION_REQUIRED`, `EMERGENCY_CALL_UNSUPPORTED`, `CALLS_SERVICE_UNAVAILABLE`
+and `TOO_LARGE_TO_CONFIRM`; `CALLS_PERMISSION_DENIED` also covers missing CALL_PHONE.
+Never automatically retry an uncertain call result; another attempt needs new approval.

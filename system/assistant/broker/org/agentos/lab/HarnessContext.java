@@ -3,6 +3,8 @@ package org.agentos.lab;
 import org.agentos.memory.RecallRequest;
 import org.json.*;
 import java.io.File;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /** Coordinates frozen developer background, additive context and native turn receipts. */
 final class HarnessContext {
@@ -11,8 +13,8 @@ final class HarnessContext {
             For nearby restaurant recommendations around a named landmark or neighborhood, use
             dining_nearby with area (landmark or neighborhood plus city) and optional countryCode.
             For a specific restaurant by name and city, use dining_place (include yelpFields when
-            the user asks for facts on Yelp). Use each returned card's rating, reviewCount, and
-            media replyBlock in a composed reply; do not repeat a paid search.
+            the user asks for facts on Yelp). Use each returned card's rating, reviewCount and
+            media replyBlock; do not repeat a paid search.
 
             For WhatsApp group meals resolve the area in order before asking the user:
             1. Honor an explicit meeting area from the user or group chat. Never substitute a
@@ -31,7 +33,7 @@ final class HarnessContext {
             On missing or insufficient results report the shortfall and ask to adjust the search.
             No App fallback and no repeat paid query.
 
-            For verified options provide one top-level collection of distinct candidate names with
+            Give verified options for the group as data records: one top-level collection of distinct candidate names with
             stable IDs. Attach each candidate's actually observed facts in a companion collection
             with config.layout "list" and config.group equal to that candidate's ID. Provide one
             row with id "address", label "Yelp" and a tagged text value containing the observed
@@ -39,10 +41,81 @@ final class HarnessContext {
             may use ids "cuisine", "rating", "price", "description", "hours", or "category-*".
             Leave unverified facts out. If the original request explicitly gives the complete
             reservation date, restaurant-local time, IANA zone and party size, add one standalone
-            line to the card summary in this format:
+            line to the summary of begin in this format:
             Booking details: YYYY-MM-DD · HH:mm · Area/City · 4 guests
             Use the actual values and omit the line when any field is missing or ambiguous.
             Finding candidates does not authorize sending a poll. A booking requires later confirmation.
+            """;
+    private static final String ANSWER = """
+            How to answer in this conversation. This replaces every earlier replyContract instruction.
+
+            Answer in plain prose (Markdown). Where a visual card shows the answer better than sentences, also make
+            one with the `genui` tool: that is the only way to show UI. Never write presets, layout records or
+            other card JSON into the answer, and do not call matter(present) to show a card.
+            """;
+    private static final String NSH_GENUI_GUIDANCE = """
+
+            Cards are real NSH TSX UI (`genui`, action="submit_project"). Weather and forecasts, a flight or a route,
+            hotels, places or products to compare, prices, scores, schedules, statistics, progress, a calculator or a
+            tracker are answers for a card. Make it without being asked: "check recent weather in Guangzhou" gets a
+            weather card. Greetings, clarifications, short explanations and one plain fact stay prose. Look the facts
+            up first; a card never shows invented data.
+
+            Where a card lives (`presentationRef`):
+            - Chat, `chat:$CODEX_THREAD_ID`: the default for every card that answers the user. It shows in this
+              conversation, right under your answer. Do not ask whether to show it, and do not wait to be told to.
+              Each answer has a card of its own: expectedProjectRevision is 0 for its first version, also when it
+              changes a card of an earlier answer.
+            - Panels, `panel:<slug>`: a collection of cards on one subject that the user keeps and comes back to (a trip,
+              a plan, a tracker, a dashboard, a calculator). When a card in this conversation belongs in one, add it
+              yourself, and always when the user asks for it: submit it for Chat first, then submit the same
+              {projectId, projectRevision} with the same params for `panel:<slug>`, and say in the answer which Panel it
+              was added to. The same slug updates the same Panel: to add to a Panel that exists, take its project with
+              get_view and get_project and submit a revision that has the new card beside the ones already there.
+            - The Home Feed is not yours to fill from a conversation. It is an inbox of events: Taku's Feed agent decides
+              which events deserve a reminder and when each one expires or is withdrawn. A `feed:` submit is refused.
+              When the user asks to put something on the Feed, say so in a sentence and offer Chat or a Panel.
+
+            - If `genui` is not in this conversation's tool list (an older resumed thread), submit the exact same JSON
+              payload via shell:
+              content call --uri content://org.agentos.assistant.open-access --method genui/builds/submit --arg '<json>'
+              including `"threadId":"$CODEX_THREAD_ID"` and the same presentationRef.
+            - Do NOT call `open_build`: Chat and Panels show the card by themselves.
+            - Beside a card, answer in one or two sentences with the point of it; do not repeat what it shows.
+
+            """ + GenUiGuide.RULES;
+    private static final String FEED_AGENT = """
+            How to work in this conversation. This replaces every earlier replyContract instruction.
+
+            This is the conversation of Taku's automatic reminders. A message here is a wake with events, not the user
+            speaking, and nobody reads the answer. Decide which events deserve a card on the Home Feed, and make,
+            update and withdraw those cards with `taku_phone.feed` only. Its answer to action="context" holds the
+            events, the rules and how to design a card; it compiles the card's `taku-nsh-1` project itself. Do not
+            call `genui`. Never write a card or its JSON into the answer: end with one short line of prose on what
+            you did.
+            """;
+    private static final String DATA_RECORDS = """
+
+            Data records. Three kinds of answer are also read as data, and only these are sent as records instead of prose:
+            restaurant options for a group (below); an answer that relied on current memoryEvidence.items or on
+            results marked citationEligible=true by a successful memory_search or memory_get in this turn, so that the
+            user can open what was used; and an edit of a pinned panel whose given content has `card` and no `nshPanel`,
+            an older one that keeps its facts this way: send all of them again as they are now, with mode "panel". Records carry text and facts and draw nothing; a card is still made with `genui`.
+            Then the final answer is the exact line @taku.reply/1, a line feed, and one complete JSON object per line,
+            with nothing before, between or after them. n starts at 1 and rises by 1; unknown fields are refused.
+            - begin: {n,type:"begin",catalogVersion:"taku-chat-feed-1",mode:"card"|"panel",title?,summary?}. First record.
+            - block: {n,type:"block",id,kind:"text"|"collection"|"media",title?,text?,image?,url?,items?,config?}.
+            - item: {n,type:"item",blockId,id,label,detail?,value?,image?,url?}, a row of an earlier collection.
+              A value is {type:"text"|"number",value,unit?} or {type:"money",value:"<integer minor units>",currency,scale}.
+            - done: {n,type:"done",memoryIds?}. Last record. memoryIds holds the exact id strings of the records used, at
+              most two; never one that was not used, is superseded or was not supplied in this turn. Never print an ID.
+            Every id is lowercase a-z0-9- and stays the same for the same thing. Title 80, summary 160, block text 1000,
+            label 80 and detail 200 characters; 8 blocks, 20 items per block. Longer prose takes several text blocks.
+            For example, an answer from memory:
+            @taku.reply/1
+            {"n":1,"type":"begin","catalogVersion":"taku-chat-feed-1","mode":"card"}
+            {"n":2,"type":"block","id":"answer","kind":"text","text":"You planned dinner with Ada on Friday at 19:00."}
+            {"n":3,"type":"done","memoryIds":["ID_FROM_MEMORY_EVIDENCE"]}
             """;
     private static HarnessStore store;
     static boolean auditIncomplete;
@@ -198,13 +271,9 @@ final class HarnessContext {
         }
         JSONObject metrics = new JSONObject();
         JSONObject value=preview(request, metrics);
-        boolean primary=request.optString("replyMode",request.has("conversationId")&&!request.has("outputSchema")?"primary":"disabled").equals("primary");
-        JSONObject contract=primary?HarnessCatalog.replyContract():null;
-        JSONObject replyMode=new JSONObject().put("mode",primary?"primary-card":"upstream-schema");
-        if(primary)replyMode.put("protocol",contract.getString("protocol")).put("catalogVersion",contract.getString("catalogVersion"))
-                .put("contractHash",contract.getString("contractHash")).put("instructions",contract.getString("prompt")+"\n"+UiCardRequest.ROLES+DINING_CANDIDATES);
-        else replyMode.put("instructions","Primary reply framing is disabled for this turn. Follow the caller's outputSchema or realtime protocol; do not emit @taku.reply framing.");
-        value.put("replyContract",replyMode);
+        String replyMode=request.optString("replyMode",request.has("conversationId")&&!request.has("outputSchema")?"primary":"disabled");
+        boolean primary=replyMode.equals("primary");
+        value.put("replyContract",replyContract(replyMode));
         append(server,thread,"context-update",value,HarnessStore.auditSnapshot(value));
         // Timing and provided IDs are local audit data. Changing latency must not
         // invalidate the model's context cache. A supplied ID is not a citation.
@@ -212,7 +281,16 @@ final class HarnessContext {
         store().state(thread, prepared.put("memorySelection", metrics));
         // Only once the update is confirmed in the thread are its buffered events counted as delivered.
         ProactiveEvents.surfacedShared(thread,value.optJSONObject("proactiveEvents"),request.optString("id"));
-        AgentViews.prepareReply(thread,contract,primary,metrics.optJSONArray("provided"));
+        AgentViews.prepareReply(thread,primary,metrics.optJSONArray("provided"));
+    }
+    private static JSONObject replyContract(String replyMode) throws Exception {
+        return switch(replyMode) {
+            case "primary" -> new JSONObject().put("mode","conversation")
+                    .put("instructions",ANSWER+NSH_GENUI_GUIDANCE+DATA_RECORDS+DINING_CANDIDATES);
+            case "feedAgent" -> new JSONObject().put("mode","automatic-reminders").put("instructions",FEED_AGENT);
+            default -> new JSONObject().put("mode","upstream-schema")
+                    .put("instructions","Follow the caller's outputSchema or realtime protocol in this turn; do not make cards or emit @taku.reply records.");
+        };
     }
     private static void append(CodexAppServer server,String thread,String kind,JSONObject value, JSONObject audit) throws Exception {
         JSONObject state=session(thread);
@@ -256,6 +334,22 @@ final class HarnessContext {
                 .put("nativeTurnId",turn).put("taskId",task).put("snapshot",state.optString("current"))
                 .put("memorySelection",state.optJSONObject("memorySelection"))
                 .put("prefixHash",state.optString("prefixHash")));
+        reportTurn("genui/turns/active",thread,turn);
+    }
+    /** However the turn ended: completed, stopped, or lost with the runtime, which then reports nothing. */
+    static void turnEnded(String thread,String turn) { reportTurn("genui/turns/ended",thread,turn); }
+    // One at a time and in order: overtaken by its own end, a start would leave a finished turn current.
+    private static final ExecutorService TURN_REPORTS=Executors.newSingleThreadExecutor(work->{
+        Thread worker=new Thread(work,"genui-turns");worker.setDaemon(true);return worker;
+    });
+    private static void reportTurn(String method,String thread,String turn) {
+        if(thread.isEmpty()||turn.isEmpty())return;
+        TURN_REPORTS.execute(()->{
+            try {
+                MemoryBridge.command("/system/bin/content","call","--uri","content://org.agentos.assistant.open-access",
+                        "--method",method,"--arg",new JSONObject().put("threadId",thread).put("turnId",turn).toString());
+            } catch(Exception unavailable) { System.err.println(method+" was not delivered"); }
+        });
     }
     static void event(JSONObject event) throws Exception {
         JSONObject params=event.optJSONObject("params");if(params==null)return;

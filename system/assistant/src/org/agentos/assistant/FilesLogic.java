@@ -12,6 +12,7 @@ import java.util.Set;
 /** Shared-file scope and search semantics, independent of Android and JSON. */
 public final class FilesLogic {
     public static final long MAX_READ_BYTES = 32L * 1024 * 1024;
+    public static final long MAX_COPY_BYTES = 64L * 1024 * 1024;
     public static final int MAX_TEXT_BYTES = 1024 * 1024;
     private static final Set<String> TEXT_EXTENSIONS = Set.of("txt", "md", "csv", "tsv", "json", "xml", "log", "yaml", "yml");
 
@@ -47,20 +48,48 @@ public final class FilesLogic {
         return normalized;
     }
 
-    /** Only visible shared folders; reject hidden segments and traversal even in malformed rows. */
+    /** Validate before normalization: never silently repair traversal, empty or hidden segments. */
+    public static String targetPath(String path) {
+        if (path == null || path.isEmpty()) throw new IllegalArgumentException("INVALID_TARGET_PATH");
+        String normalized = path.endsWith("/") ? path : path + "/";
+        if (normalized.length() > 240) throw new IllegalArgumentException("INVALID_TARGET_PATH");
+        String[] segments = normalized.substring(0, normalized.length() - 1).split("/", -1);
+        if (segments.length > 8 || !(segments[0].equals("Download") || segments[0].equals("Documents")))
+            throw new IllegalArgumentException("INVALID_TARGET_PATH");
+        for (String segment : segments) if (!safeSegment(segment)) throw new IllegalArgumentException("INVALID_TARGET_PATH");
+        return normalized;
+    }
+
+    public static String newName(String name) {
+        if (name == null || name.length() > 200 || !safeSegment(name)) throw new IllegalArgumentException("INVALID_NEW_NAME");
+        return name;
+    }
+
+    private static boolean safeSegment(String value) {
+        return !value.isEmpty() && !value.isBlank() && !value.startsWith(".")
+                && value.codePoints().noneMatch(c -> Character.isISOControl(c) || Character.getType(c) == Character.FORMAT
+                        || "/\\:*?\"<>|".indexOf(c) >= 0);
+    }
+
+    /** Existing rows use the same strict visible scope as mutation destinations. */
     public static String pathCollection(String path) {
-        if (path == null || path.indexOf('\\') >= 0 || path.codePoints().anyMatch(Character::isISOControl)) return null;
-        String lower = path.toLowerCase(Locale.ROOT);
-        String collection = lower.startsWith("download/") ? "downloads" : lower.startsWith("documents/") ? "documents" : null;
-        if (collection == null) return null;
-        for (String segment : path.split("/", -1)) if (segment.startsWith(".")) return null;
-        return collection;
+        try {
+            if (!targetPath(path).equals(path)) return null;
+            return path.startsWith("Download/") ? "downloads" : "documents";
+        } catch (IllegalArgumentException invalid) { return null; }
     }
 
     public static boolean inScope(FileItem row) {
-        return row.fileId() > 0 && row.collection() != null && !row.displayName().isEmpty()
-                && !row.displayName().startsWith(".") && !row.displayName().contains("/") && !row.displayName().contains("\\")
+        return row.fileId() > 0 && row.collection() != null && safeSegment(row.displayName())
                 && row.sizeBytes() >= 0 && !(row.mimeType().isEmpty() && row.sizeBytes() == 0);
+    }
+
+    public static boolean sameDestination(FileItem row, String path, String name) {
+        return folded(row.relativePath()).equals(folded(path)) && folded(row.displayName()).equals(folded(name));
+    }
+
+    static String folded(String value) {
+        return java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFC).toUpperCase(Locale.ROOT).toLowerCase(Locale.ROOT);
     }
 
     public static String extension(String value) {

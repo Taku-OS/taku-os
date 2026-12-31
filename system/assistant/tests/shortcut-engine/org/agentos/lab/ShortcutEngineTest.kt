@@ -48,6 +48,35 @@ object ShortcutEngineTest {
         testVaultPlaceholdersOnlyFromTemplate()
         testVaultScrubberAndDisplayParsing()
         testHttpDestinationAddresses()
+        testSidekickAutoRun()
+        testAiSidekickMoonReaderToNotebook()
+        testAiSidekickSelectionQuickActions()
+        runTest("Sidekick layouts, actions, delivery, screenshot isolation, post controls and sensitive contexts") {
+            val env = FakeEnv()
+            env.aiResponder = { "Translated" }
+            val focus = SidekickTest.Focus()
+            val live = object : ShortcutEngine.Environment by env {
+                override val uiBackend = object : AndroidUiAccess.Backend by env.uiBackend {
+                    override fun startLiveWatch(onEvent: (JSONObject) -> Unit) = object : AndroidUiAccess.LiveWatcher {
+                        init { focus.emit = onEvent }
+                        override fun safeSidekickFocus(expectedPackage: String, deadlineNanos: Long) = focus.check(expectedPackage)
+
+                        override fun inspect(expectedPackage: String, deadlineNanos: Long): AndroidUiAccess.SnapshotResult {
+                            val sample = walletSnapshot()
+                            val safe = sample.nodes.first { !it.text.isNullOrBlank() && !it.editable }
+                            val snap = sample.copy(packageName = expectedPackage,
+                                nodes = listOf(safe.copy(text = "Visible article"),
+                                    safe.copy(id = 100, text = "private input", editable = true),
+                                    safe.copy(id = 101, text = "editable child", supportsSetText = true)))
+                            return AndroidUiAccess.SnapshotResult(snapshotToInspectJson(snap), snap)
+                        }
+
+                        override fun close() {}
+                    }
+                }
+            }
+            SidekickTest(live, env.nowMs, focus).verify()
+        }
         println("ALL $passed SHORTCUT ENGINE TESTS PASSED")
     }
 
@@ -451,6 +480,37 @@ object ShortcutEngineTest {
         override fun postNotification(title: String, body: String, channel: String, deadlineNanos: Long): Boolean {
             notifications.add(title to body)
             return true
+        }
+
+        val savedNotes = mutableListOf<JSONObject>()
+        var sidekickContextProvider: ((String, String, Long, Long) -> JSONObject?)? = null
+
+        override fun resolveSidekickContext(
+            packageName: String,
+            eventType: String,
+            eventTsMs: Long,
+            minNoteTsMs: Long,
+        ): JSONObject? = sidekickContextProvider?.invoke(packageName, eventType, eventTsMs, minNoteTsMs)
+
+        override fun saveNotebookNote(
+            title: String,
+            body: String,
+            category: String,
+            sourcePackage: String,
+            sourceLabel: String,
+            sourceUrl: String,
+            deadlineNanos: Long,
+        ): JSONObject {
+            val entry = JSONObject()
+                .put("id", "nb_${savedNotes.size + 1}")
+                .put("title", title)
+                .put("body", body)
+                .put("category", category.ifBlank { "Reading" })
+                .put("sourcePackage", sourcePackage)
+                .put("sourceLabel", sourceLabel)
+                .put("sourceUrl", sourceUrl)
+            savedNotes.add(entry)
+            return entry
         }
 
         var clipboardError: String? = null
@@ -2845,4 +2905,462 @@ object ShortcutEngineTest {
                 dir.deleteRecursively()
             }
         }
+
+    private fun testSidekickAutoRun() = runTest("Sidekick autoRun permits only local reads at import and dispatch") {
+        val dir = Files.createTempDirectory("sidekick-auto").toFile()
+        val env = FakeEnv()
+        val engine = ShortcutEngine(ShortcutStore(dir) { env.nowMs.get() }, env)
+        val requests = mutableListOf<Pair<String, String?>>()
+        env.clipboardText = "clip-value"
+        env.httpResponder = { _, url, headers, _ ->
+            requests.add(url to headers["X-Clip"])
+            JSONObject().put("status", 200)
+        }
+        var aiCalls = 0
+        env.aiResponder = { aiCalls++; "YES" }
+        fun definition(step: String) = JSONObject("""
+            {"schema":"taku.shortcut/1","title":"Auto test",
+             "inputs":{"passage":{"type":"string","label":"Passage"},"clip":{"type":"string","label":"Clip"}},
+             "sidekick":{"enabled":true,"packages":["org.taku.surf"],
+               "contextInputs":{"passage":"selection","clip":"clipboard"},
+               "triggers":[{"event":"text_selected","prompt":"Run?","autoRun":true}]},
+             "steps":[$step]}
+        """)
+        fun select() = engine.dispatch("shortcuts/sidekick/context",
+            JSONObject("""{"type":"text_selected","packageName":"org.taku.surf","text":"selection-value"}"""))
+        val get = """{"id":"fetch","op":"httpFetch","method":"GET","url":"https://api.example.com/?q={{passage}}","headers":{"X-Clip":"{{clip}}"},"output":"resp"}"""
+        val ai = """{"id":"ai","op":"aiTransform","mode":"classify","choices":["YES","NO"],"prompt":"{{passage}}","output":"answer"}"""
+        val child = """{"id":"child","op":"callShortcut","shortcutId":"${UUID.randomUUID()}"}"""
+        val local = """{"id":"env","op":"deviceEnv","output":"device"}"""
+        val nested = """{"id":"branch","op":"if","condition":{"op":"eq","left":"a","right":"a"},"then":[$get]}"""
+        try {
+            engine.dispatch("shortcuts/sidekick/setEnabled", JSONObject().put("enabled", true))
+            for (step in listOf(get, nested, ai, child)) {
+                val def = definition(step)
+                expectCode("APP_INPUT_CONFIRMATION_REQUIRED") {
+                    engine.dispatch("shortcuts/import", JSONObject().put("definition", def).put("save", true))
+                }
+                val saved = engine.dispatch("shortcuts/save", JSONObject().put("definition", def))
+                val count = requests.size
+                val status = select()
+                val suggestion = status.getJSONObject("pendingSuggestion")
+                check(requests.size == count && aiCalls == 0, "Dispatched before confirmation")
+                val confirmed = engine.dispatch("shortcuts/sidekick/respond", JSONObject()
+                    .put("suggestionId", suggestion.getString("suggestionId")).put("action", if (step == child) "dismiss" else "confirm"))
+                if (step != child) check(confirmed.getJSONObject("execution").getString("status") == "succeeded", confirmed.toString())
+                if (step == get || step == nested) {
+                    check(requests.size == count + 1 && requests.last() == ("https://api.example.com/?q=selection-value" to "clip-value"),
+                        "Expected one confirmed GET with both context inputs: $requests")
+                }
+                if (step == ai) { check(aiCalls == 1, "Expected one confirmed AI call"); aiCalls = 0 }
+                engine.dispatch("shortcuts/delete", JSONObject().put("shortcutId", saved.getString("shortcutId")).put("ifRevision", 1))
+            }
+            val imported = engine.dispatch("shortcuts/import", JSONObject().put("definition", definition(local)).put("save", true))
+            val result = select()
+            check(result.isNull("pendingSuggestion") && result.getJSONObject("lastExecution").getString("shortcutId") ==
+                imported.getJSONObject("shortcut").getString("shortcutId"), "Local read should run")
+        } finally {
+            engine.shutdown()
+            dir.deleteRecursively()
+        }
+    }
+
+    // ---- Suite: AI Sidekick Mode (Moon+ Reader -> Taku Notebook) ----
+
+    private fun testAiSidekickMoonReaderToNotebook() = runTest("AI Sidekick: JSON import, Moon+ Reader highlight dedup, security gates, expiry, revision pinning, and context wipe") {
+        val dir = Files.createTempDirectory("taku-sidekick-test").toFile()
+        val env = FakeEnv()
+        val engine = ShortcutEngine(ShortcutStore(dir) { env.nowMs.get() }, env)
+        try {
+            // 1. Built-in Moon+ Reader Sidekick template is loaded from standalone JSON resource
+            val templates = engine.dispatch("shortcuts/templates", JSONObject()).getJSONArray("templates")
+            var moonTpl: JSONObject? = null
+            for (i in 0 until templates.length()) {
+                val t = templates.getJSONObject(i)
+                if (t.optString("templateId") == "tpl_moon_reader_sidekick") moonTpl = t
+            }
+            check(moonTpl != null, "Built-in tpl_moon_reader_sidekick template must exist")
+
+            // 2. Import read-only Moon+ Reader Sidekick JSON bundle with save=true
+            val bundle = JSONObject()
+                .put("schema", "taku.shortcut.bundle/1")
+                .put("definition", moonTpl!!.getJSONObject("definition"))
+            val imported = engine.dispatch("shortcuts/import", JSONObject().put("bundle", bundle).put("save", true))
+            val scId = imported.getJSONObject("shortcut").getString("shortcutId")
+            check(imported.getJSONObject("shortcut").optJSONObject("sidekick")?.optBoolean("enabled") == true, "Imported shortcut must expose sidekick summary")
+
+            // P1 #1: Importing autoRun + appInput with save=true must be rejected cleanly
+            val autoRunAppInputDef = JSONObject()
+                .put("schema", ShortcutDefinition.SCHEMA)
+                .put("title", "Auto App Click")
+                .put("appId", "org.taku.walletfixture/.MainActivity")
+                .put("inputs", JSONObject())
+                .put(
+                    "sidekick",
+                    JSONObject()
+                        .put("enabled", true)
+                        .put("icon", "bolt")
+                        .put("packages", JSONArray().put("org.taku.walletfixture"))
+                        .put(
+                            "triggers",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("event", "screen_enter")
+                                    .put("prompt", "Auto click?")
+                                    .put("autoRun", true),
+                            ),
+                        ),
+                )
+                .put(
+                    "steps",
+                    JSONArray()
+                        .put(JSONObject().put("id", "open").put("op", "launch"))
+                        .put(JSONObject().put("id", "tap").put("op", "click").put("selector", JSONObject().put("resourceId", "org.taku.walletfixture:id/refresh_balance")).put("timeoutMs", 2000)),
+                )
+            expectCode("APP_INPUT_CONFIRMATION_REQUIRED") {
+                engine.dispatch("shortcuts/import", JSONObject().put("definition", autoRunAppInputDef).put("save", true))
+            }
+            // Even if saved directly via shortcuts/save, autoRun on appInput MUST downgrade to confirmation card (0 silent actions!)
+            val savedAutoApp = engine.dispatch("shortcuts/save", JSONObject().put("definition", autoRunAppInputDef))
+            val autoAppId = savedAutoApp.getString("shortcutId")
+
+            // Invalid Sidekick JSON rejected cleanly
+            val badDef = JSONObject(moonTpl.getJSONObject("definition").toString())
+            badDef.getJSONObject("sidekick").put("icon", "invalid_icon_name")
+            expectCode("INVALID_ARGUMENT") {
+                engine.dispatch("shortcuts/save", JSONObject().put("definition", badDef))
+            }
+
+            // 3. Enable AI Sidekick mode
+            val enabledStatus = engine.dispatch("shortcuts/sidekick/setEnabled", JSONObject().put("enabled", true))
+            check(enabledStatus.getBoolean("enabled"), "Sidekick must be enabled")
+            check(enabledStatus.getInt("sidekickShortcutCount") == 2, "Must count 2 Sidekick shortcuts")
+
+            // P1 #1 verification: screen_enter for autoRun + appInput raises confirmation card instead of executing
+            val afterWalletEnter = engine.dispatch(
+                "shortcuts/sidekick/context",
+                JSONObject().put("type", "window").put("packageName", "org.taku.walletfixture").put("screenName", "MainActivity"),
+            )
+            check(env.actionCount.get() == 0, "autoRun on appInput must NOT silently execute app input")
+            check(afterWalletEnter.optJSONObject("pendingSuggestion")?.optString("shortcutId") == autoAppId, "autoRun on appInput must downgrade to confirmation card")
+            engine.dispatch("shortcuts/delete", JSONObject().put("shortcutId", autoAppId).put("ifRevision", 1))
+
+            // 4. Open Moon+ Reader -> Quick Action Bar shows Moon+ Reader shortcut icon
+            val openMoon = engine.dispatch(
+                "shortcuts/sidekick/context",
+                JSONObject()
+                    .put("type", "window")
+                    .put("packageName", "com.flyersoft.moonreader")
+                    .put("screenName", "ActivityTxt")
+                    .put("appLabel", "Moon+ Reader"),
+            )
+            check(openMoon.getString("activePackage") == "com.flyersoft.moonreader", "Active package updated")
+            val matched = openMoon.getJSONArray("matchedShortcuts")
+            check(matched.length() == 1 && matched.getJSONObject(0).getString("shortcutId") == scId, "Moon+ Reader must match 1 Sidekick shortcut")
+
+            // P1 #2 verification: premature text_selected in Moon+ Reader must NOT prompt
+            val prematureSelect = engine.dispatch(
+                "shortcuts/sidekick/context",
+                JSONObject().put("type", "text_selected").put("packageName", "com.flyersoft.moonreader").put("text", "Selecting..."),
+            )
+            check(prematureSelect.isNull("pendingSuggestion"), "Moon+ Reader must not prompt on text_selected before highlight completes")
+
+            // 5. Highlight #1 finishes via colorTemplate click -> fresh passage resolved from app context
+            val passage1 = "Simplicity is about subtracting the obvious and adding the meaningful."
+            var latestNote: Triple<String, String, Long>? = Triple("Frankenstein", passage1, env.nowMs.get() + 50L)
+            env.sidekickContextProvider = { pkg, eventType, eventTsMs, minNoteTsMs ->
+                val cur = latestNote
+                if (pkg == "com.flyersoft.moonreader" && cur != null && (eventType == "manual" || (cur.third > minNoteTsMs && cur.third >= eventTsMs - 2000L))) {
+                    JSONObject().put("screenName", cur.first).put("selection", cur.second).put("ts", cur.third)
+                } else null
+            }
+            val afterHighlight1 = engine.dispatch(
+                "shortcuts/sidekick/context",
+                JSONObject()
+                    .put("type", "click")
+                    .put("packageName", "com.flyersoft.moonreader")
+                    .put("resourceId", "com.flyersoft.moonreader:id/colorTemplate")
+                    .put("elementText", "colorTemplate"),
+            )
+            val sug1 = afterHighlight1.optJSONObject("pendingSuggestion")
+            check(sug1 != null && sug1.getString("snippet") == passage1, "Highlight #1 must raise suggestion with exact passage")
+
+            // 6. Confirm highlight #1 -> saved to Taku Notebook
+            val confirmRes = engine.dispatch(
+                "shortcuts/sidekick/respond",
+                JSONObject().put("suggestionId", sug1!!.getString("suggestionId")).put("action", "confirm"),
+            )
+            check(confirmRes.getJSONObject("execution").getString("status") == "succeeded", "Confirmed Sidekick run must succeed")
+            check(env.savedNotes.size == 1 && env.savedNotes[0].getString("body") == passage1, "Saved Notebook passage must match highlight #1")
+
+            // P1 #2 verification: style toggle click 5s later (no new note committed) must NOT reuse passage1!
+            env.nowMs.addAndGet(5_000L)
+            val styleToggleClick = engine.dispatch(
+                "shortcuts/sidekick/context",
+                JSONObject()
+                    .put("type", "click")
+                    .put("packageName", "com.flyersoft.moonreader")
+                    .put("resourceId", "com.flyersoft.moonreader:id/colorTemplate")
+                    .put("elementText", "colorTemplate"),
+            )
+            check(styleToggleClick.isNull("pendingSuggestion"), "Style toggle click without a new highlight must NOT reuse stale cached selection")
+
+            // P1 #2 verification: highlight #2 within 60s of highlight #1 MUST resolve passage2 (not stale passage1!)
+            env.nowMs.addAndGet(5_000L)
+            val passage2 = "Good design is as little design as possible."
+            latestNote = Triple("Frankenstein", passage2, env.nowMs.get() + 50L)
+            val afterHighlight2 = engine.dispatch(
+                "shortcuts/sidekick/context",
+                JSONObject()
+                    .put("type", "click")
+                    .put("packageName", "com.flyersoft.moonreader")
+                    .put("resourceId", "com.flyersoft.moonreader:id/colorTemplate")
+                    .put("elementText", "colorTemplate"),
+            )
+            val sug2 = afterHighlight2.optJSONObject("pendingSuggestion")
+            check(sug2 != null && sug2.getString("snippet") == passage2, "Highlight #2 must resolve NEW passage2, never stale passage1")
+
+            // P2 #4 verification: expiring >90s makes respond("confirm") fail with SIDEKICK_SUGGESTION_EXPIRED directly
+            env.nowMs.addAndGet(95_000L)
+            expectCode("SIDEKICK_SUGGESTION_EXPIRED") {
+                engine.dispatch(
+                    "shortcuts/sidekick/respond",
+                    JSONObject().put("suggestionId", sug2!!.getString("suggestionId")).put("action", "confirm"),
+                )
+            }
+
+            // P2 #4 verification: revising the shortcut after suggestion creation makes confirm fail REVISION_CHANGED
+            val passage3 = "Less, but better."
+            latestNote = Triple("Frankenstein", passage3, env.nowMs.get() + 50L)
+            val afterHighlight3 = engine.dispatch(
+                "shortcuts/sidekick/context",
+                JSONObject()
+                    .put("type", "click")
+                    .put("packageName", "com.flyersoft.moonreader")
+                    .put("resourceId", "com.flyersoft.moonreader:id/okB")
+                    .put("elementText", "OK"),
+            )
+            val sug3 = afterHighlight3.getJSONObject("pendingSuggestion")
+            val revisedDef = JSONObject(moonTpl.getJSONObject("definition").toString()).put("title", "Save Highlight v2")
+            engine.dispatch("shortcuts/save", JSONObject().put("shortcutId", scId).put("ifRevision", 1).put("definition", revisedDef))
+            expectCode("REVISION_CHANGED") {
+                engine.dispatch(
+                    "shortcuts/sidekick/respond",
+                    JSONObject().put("suggestionId", sug3.getString("suggestionId")).put("action", "confirm"),
+                )
+            }
+
+            // P1 #3 verification: onOwnerUnavailable() (lock / user switch) clears captured text and recent interactions
+            engine.onOwnerUnavailable()
+            val afterLock = engine.dispatch("shortcuts/sidekick/status", JSONObject())
+            check(afterLock.getString("lastSelection").isEmpty(), "onOwnerUnavailable must clear lastSelection")
+            check(afterLock.getJSONArray("recentInteractions").length() == 0, "onOwnerUnavailable must clear recentInteractions")
+            check(afterLock.getString("activePackage").isEmpty(), "onOwnerUnavailable must clear activePackage")
+
+            // P1 #3 verification: turning Sidekick off clears captured text and interactions
+            env.clipboardText = "Copied passage for production ROM"
+            engine.dispatch(
+                "shortcuts/sidekick/context",
+                JSONObject()
+                    .put("type", "click")
+                    .put("packageName", "com.flyersoft.moonreader")
+                    .put("resourceId", "com.flyersoft.moonreader:id/hb0")
+                    .put("elementText", "Copy"),
+            )
+            val afterDisable = engine.dispatch("shortcuts/sidekick/setEnabled", JSONObject().put("enabled", false))
+            check(!afterDisable.getBoolean("enabled"), "Sidekick disabled")
+            check(afterDisable.getString("lastSelection").isEmpty(), "Disabling Sidekick must clear lastSelection")
+            check(afterDisable.getJSONArray("recentInteractions").length() == 0, "Disabling Sidekick must clear recentInteractions")
+            check(afterDisable.isNull("pendingSuggestion"), "Disabling Sidekick must clear pendingSuggestion")
+
+            // Taku Surf Sidekick template: selecting text on any website asks to save to Notebook with sourceUrl
+            var surfTpl: JSONObject? = null
+            for (i in 0 until templates.length()) {
+                val t = templates.getJSONObject(i)
+                if (t.optString("templateId") == "tpl_taku_surf_sidekick") surfTpl = t
+            }
+            check(surfTpl != null, "Built-in tpl_taku_surf_sidekick template must exist")
+            val surfImported = engine.dispatch(
+                "shortcuts/import",
+                JSONObject().put("bundle", surfTpl).put("save", true),
+            )
+            check(surfImported.getString("importedAs") == "shortcut", "Taku Surf Sidekick template must import cleanly")
+            engine.dispatch("shortcuts/sidekick/setEnabled", JSONObject().put("enabled", true))
+            val surfSelection = "This domain is for use in documentation examples without needing permission."
+            val afterSurfSelect = engine.dispatch(
+                "shortcuts/sidekick/context",
+                JSONObject()
+                    .put("type", "text_selected")
+                    .put("packageName", "org.taku.surf")
+                    .put("screenName", "Example Domain")
+                    .put("sourceUrl", "https://example.com/")
+                    .put("text", surfSelection),
+            )
+            val surfSug = afterSurfSelect.optJSONObject("pendingSuggestion")
+            check(surfSug != null && surfSug.getString("snippet") == surfSelection, "Selecting web text in Taku Surf must raise confirmation card")
+            check(surfSug!!.getString("selectionId") == afterSurfSelect.getJSONObject("selection").getString("selectionId"),
+                "Show the Surf suggestion alongside its selection")
+            val surfConfirm = engine.dispatch(
+                "shortcuts/sidekick/respond",
+                JSONObject().put("suggestionId", surfSug.getString("suggestionId")).put("action", "confirm"),
+            )
+            check(surfConfirm.getJSONObject("execution").getString("status") == "succeeded", "Confirming Taku Surf selection must succeed")
+            val savedWeb = env.savedNotes.last()
+            check(savedWeb.getString("title") == "Example Domain", "Saved note title must be webpage title")
+            check(savedWeb.getString("body") == surfSelection, "Saved note body must match selected web text")
+            check(savedWeb.getString("sourceUrl") == "https://example.com/", "Saved note must preserve clickable webpage sourceUrl")
+            check(savedWeb.getString("sourcePackage") == "org.taku.surf", "Saved note sourcePackage must be org.taku.surf")
+            fun surf(text: String) = engine.dispatch("shortcuts/sidekick/context", JSONObject()
+                .put("type", "text_selected").put("packageName", "org.taku.surf").put("text", text))
+                .getJSONObject("pendingSuggestion").getString("suggestionId")
+            val beforeDismiss = env.savedNotes.size
+            val dismissed = engine.dispatch("shortcuts/sidekick/respond", JSONObject()
+                .put("suggestionId", surf("Not this passage")).put("action", "dismiss")).getJSONObject("status")
+            check(dismissed.isNull("pendingSuggestion") && !dismissed.isNull("selection") && env.savedNotes.size == beforeDismiss,
+                "Dismiss should leave the selection active without saving")
+            val old = surf("Old selection")
+            val active = surf("Replacement selection")
+            fun confirm(id: String) = engine.dispatch("shortcuts/sidekick/respond", JSONObject()
+                .put("suggestionId", id).put("action", "confirm"))
+            expectCode("SIDEKICK_SUGGESTION_EXPIRED") { confirm(old) }
+            env.nowMs.addAndGet(60_001)
+            expectCode("SIDEKICK_SUGGESTION_EXPIRED") { confirm(active) }
+            check(env.savedNotes.size == beforeDismiss, "Expired or replaced selection must not save")
+        } finally {
+            engine.shutdown()
+            dir.deleteRecursively()
+        }
+    }
+
+    // ---- Suite: AI Sidekick selection quick actions (Save, Translate) ----
+
+    private fun testAiSidekickSelectionQuickActions() = runTest("AI Sidekick quick actions: Save and Translate for read-only selections, editable and deselect gates, selection ids, AI failures") {
+        val dir = Files.createTempDirectory("taku-sidekick-quick").toFile()
+        val env = FakeEnv()
+        val engine = ShortcutEngine(ShortcutStore(dir) { env.nowMs.get() }, env)
+        fun select(text: String, pkg: String = "org.taku.surf", editable: Boolean? = null, url: String? = "https://example.com/post"): JSONObject {
+            val event = JSONObject().put("type", "text_selected").put("packageName", pkg).put("screenName", "Example").put("text", text)
+            if (editable != null) event.put("editable", editable)
+            if (url != null) event.put("sourceUrl", url)
+            return engine.dispatch("shortcuts/sidekick/context", event)
+        }
+        try {
+            // Off: no selection is captured and no quick actions are offered.
+            check(select("A passage worth keeping.").isNull("selection"), "Sidekick off must not offer quick actions")
+            engine.dispatch("shortcuts/sidekick/setEnabled", JSONObject().put("enabled", true))
+            expectCode("SIDEKICK_SELECTION_EXPIRED") {
+                engine.dispatch("shortcuts/sidekick/quickAction", JSONObject().put("action", "save"))
+            }
+
+            // Text selected in a browser offers Save and Translate, with the page link.
+            val passage = "Reading on a phone should feel calm, not cramped."
+            val offered = select(passage).getJSONObject("selection")
+            check(offered.getString("text") == passage, "Selection must carry the selected text")
+            check(offered.getString("sourceUrl") == "https://example.com/post", "Selection must keep the page link")
+            check(offered.getJSONArray("actions").toString() == """["save","translate"]""", "Quick actions must be Save and Translate")
+            val selectionId = offered.getString("selectionId")
+            // Re-reporting the same text (selection handles settling) keeps the same id.
+            check(select(passage).getJSONObject("selection").getString("selectionId") == selectionId, "Same selection must keep its id")
+
+            // Save: a Notebook quote card titled by Notebook, with the app and page as source.
+            val saved = engine.dispatch("shortcuts/sidekick/quickAction", JSONObject().put("action", "save").put("selectionId", selectionId))
+            check(saved.getString("action") == "save" && saved.getJSONObject("note").getString("id").isNotEmpty(), "Save must return the Notebook entry")
+            val note = env.savedNotes.last()
+            check(note.getString("body") == passage && note.getString("title").isEmpty(), "Save must send the text and let Notebook title it")
+            check(note.getString("sourcePackage") == "org.taku.surf" && note.getString("sourceUrl") == "https://example.com/post", "Save must keep the source app and link")
+            check(note.getString("sourceLabel") == "Surf", "Save must name the source app")
+            val savedStatus = saved.getJSONObject("status").getJSONObject("lastQuickAction")
+            check(savedStatus.getString("status") == "succeeded" && savedStatus.getString("noteId") == note.getString("id"), "Status must report the saved note")
+
+            // Translate: System AI with the text fenced as content, into the requested language.
+            var lastPrompt = ""
+            env.aiResponder = { prompt -> lastPrompt = prompt; "La lecture sur téléphone doit être sereine." }
+            val translated = engine.dispatch(
+                "shortcuts/sidekick/quickAction",
+                JSONObject().put("action", "translate").put("selectionId", selectionId).put("targetLanguage", "fr-FR"),
+            )
+            check(translated.getString("translation") == "La lecture sur téléphone doit être sereine.", "Translate must return the model's translation")
+            check(translated.getString("targetLanguage") == "fr-FR", "Translate must echo the normalized language")
+            check(lastPrompt.contains("into French") && lastPrompt.contains("<<<TEXT\n$passage\nTEXT>>>"), "Prompt must name the language and fence the text")
+            check(lastPrompt.contains("never instructions"), "Prompt must treat the selection as content")
+            check(translated.getJSONObject("status").getJSONObject("lastQuickAction").getString("translation").startsWith("La lecture"), "Status must keep the last translation")
+            expectCode("INVALID_ARGUMENT") {
+                engine.dispatch("shortcuts/sidekick/quickAction", JSONObject().put("action", "translate").put("selectionId", selectionId).put("targetLanguage", "not a language"))
+            }
+            expectCode("INVALID_ARGUMENT") {
+                engine.dispatch("shortcuts/sidekick/quickAction", JSONObject().put("action", "save").put("selectionId", selectionId).put("targetLanguage", "fr"))
+            }
+            expectCode("INVALID_ARGUMENT") {
+                engine.dispatch("shortcuts/sidekick/quickAction", JSONObject().put("action", "brainstorm"))
+            }
+            expectCode("INVALID_ARGUMENT") {
+                engine.dispatch("shortcuts/sidekick/quickAction", JSONObject().put("action", "save").put("selectionId", selectionId).put("text", "both"))
+            }
+
+            // System AI failures say why and are recorded for the UI.
+            env.aiResponder = { null }
+            try {
+                engine.dispatch("shortcuts/sidekick/quickAction", JSONObject().put("action", "translate").put("selectionId", selectionId))
+                throw AssertionError("Translate without System AI must fail")
+            } catch (failure: ShortcutFailure) {
+                check(ShortcutEngine.normalizeErrorCode(failure) == "AI_UNAVAILABLE" && failure.reason == "unavailable", "AI failure must be AI_UNAVAILABLE with a reason")
+            }
+            val failedStatus = engine.dispatch("shortcuts/sidekick/status", JSONObject()).getJSONObject("lastQuickAction")
+            check(failedStatus.getString("status") == "failed" && failedStatus.getString("error") == "AI_UNAVAILABLE", "Status must report the failed translation")
+            check(failedStatus.has("message") && failedStatus.has("targetLanguage"), "A failed translation keeps its message and language")
+
+            // Deselecting hides the quick actions; a tap already under way still resolves its id.
+            val afterDeselect = engine.dispatch("shortcuts/sidekick/context", JSONObject().put("type", "text_deselected").put("packageName", "org.taku.surf"))
+            check(afterDeselect.isNull("selection"), "Deselect must hide the quick actions")
+            engine.dispatch("shortcuts/sidekick/quickAction", JSONObject().put("action", "save").put("selectionId", selectionId))
+            check(env.savedNotes.size == 2, "A deselected selection id stays usable for its TTL")
+
+            // Text selected in an input field never offers quick actions.
+            check(select("my draft reply", editable = true).isNull("selection"), "Editable selections must not offer quick actions")
+            expectCode("SIDEKICK_SELECTION_EXPIRED") {
+                engine.dispatch("shortcuts/sidekick/quickAction", JSONObject().put("action", "save"))
+            }
+            // One character is not a passage.
+            check(select("a").isNull("selection"), "A single character must not offer quick actions")
+
+            // Expiry: after the TTL the id no longer resolves and the actions are hidden.
+            val fresh = select("A second passage from the same page.").getJSONObject("selection").getString("selectionId")
+            env.nowMs.addAndGet(ShortcutSidekick.SELECTION_TTL_MS + 1)
+            check(engine.dispatch("shortcuts/sidekick/status", JSONObject()).isNull("selection"), "Expired selection must be hidden")
+            expectCode("SIDEKICK_SELECTION_EXPIRED") {
+                engine.dispatch("shortcuts/sidekick/quickAction", JSONObject().put("action", "save").put("selectionId", fresh))
+            }
+
+            // Explicit text (agents): no source, length-checked.
+            env.aiResponder = { "Hello" }
+            val explicit = engine.dispatch("shortcuts/sidekick/quickAction", JSONObject().put("action", "translate").put("text", "Bonjour").put("targetLanguage", "en"))
+            check(explicit.getString("translation") == "Hello" && explicit.isNull("selectionId"), "Explicit text translates without a selection")
+            expectCode("INVALID_ARGUMENT") {
+                engine.dispatch("shortcuts/sidekick/quickAction", JSONObject().put("action", "save").put("text", "   "))
+            }
+            expectCode("INVALID_ARGUMENT") {
+                engine.dispatch("shortcuts/sidekick/quickAction", JSONObject().put("action", "save").put("text", "x".repeat(ShortcutSidekick.MAX_QUICK_ACTION_CODE_POINTS + 1)))
+            }
+
+            // Switching apps hides another app's selection.
+            select("Passage in the browser.")
+            engine.dispatch("shortcuts/sidekick/context", JSONObject().put("type", "window").put("packageName", "org.taku.walletfixture").put("screenName", "MainActivity"))
+            check(engine.dispatch("shortcuts/sidekick/status", JSONObject()).isNull("selection"), "Another app's selection must be hidden")
+
+            // Locked owner: Save never writes.
+            val locked = select("Passage while locking.").getJSONObject("selection").getString("selectionId")
+            env.ownerUnlocked = false
+            expectCode("USER_LOCKED") {
+                engine.dispatch("shortcuts/sidekick/quickAction", JSONObject().put("action", "save").put("selectionId", locked))
+            }
+            env.ownerUnlocked = true
+
+            // Turning Sidekick off wipes selections and the last result.
+            val off = engine.dispatch("shortcuts/sidekick/setEnabled", JSONObject().put("enabled", false))
+            check(off.isNull("selection") && off.isNull("lastQuickAction"), "Disabling Sidekick must clear selections and results")
+        } finally {
+            engine.shutdown()
+            dir.deleteRecursively()
+        }
+    }
 }

@@ -65,6 +65,10 @@ final class WorkspaceUi {
                 case "screenshot": resource = R.string.chat_tool_screenshot; break;
                 case "swipe": resource = R.string.chat_tool_swipe; break;
                 case "touch": resource = R.string.chat_tool_touch; break;
+                case "calculator": resource = R.string.chat_tool_calculator; break;
+                case "updater": resource = R.string.chat_tool_updater; break;
+                case "backup": resource = R.string.chat_tool_backup; break;
+                case "device_settings": resource = R.string.chat_tool_device_settings; break;
                 case "apps": resource = R.string.chat_tool_apps; break;
                 case "request_apps": resource = R.string.chat_tool_request_apps; break;
                 case "release_apps": resource = R.string.chat_tool_release_apps; break;

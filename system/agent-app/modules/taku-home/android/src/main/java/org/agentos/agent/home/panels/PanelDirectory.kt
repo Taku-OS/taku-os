@@ -59,7 +59,7 @@ class PanelDirectory private constructor(context: Context) {
   private val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
     override fun onChange(selfChange: Boolean, uri: Uri?) = refresh()
   }
-  private val interfaceCall = PanelCall { method, arg -> exchange(method, arg) }
+  internal val interfaceCall = PanelCall { method, arg -> exchange(method, arg) }
 
   val state: StateFlow<State> = flow.asStateFlow()
 

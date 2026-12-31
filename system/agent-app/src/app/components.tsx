@@ -1,9 +1,7 @@
 import React, {lazy, Suspense, useEffect, useState} from 'react';
-import {ActivityIndicator, Platform, StyleSheet, Text, View} from 'react-native';
+import {ActivityIndicator, Platform, ScrollView, StyleSheet, Text, View} from 'react-native';
 import {Redirect, useLocalSearchParams} from 'expo-router';
-import ComponentGallery from '../gallery/ComponentGallery';
-import {FeedShot} from '../gallery/FeedGallery';
-import {PanelShot, PresetShot} from '../gallery/PresetGallery';
+import {FeedGallery, FeedShot} from '../gallery/FeedGallery';
 import {isPermissionMode} from '../model/appPermissions';
 import {createFixturePermissionsRepository} from '../model/appPermissionsFixture';
 import {ProactiveChatShot, ProactivePanelShot} from '../gallery/ProactiveShots';
@@ -25,15 +23,14 @@ import {useTakuFonts} from '../theme/useTakuFonts';
 const ConfirmTouchShot = __DEV__ ? lazy(() => import('../gallery/ConfirmTouchShot')) : null;
 
 export default function ComponentsPage() {
-  const nativeParams = useLocalSearchParams<{presets?: string; only?: string; panel?: string; design?: string; confirm?: string}>();
+  const nativeParams = useLocalSearchParams<{design?: string; confirm?: string}>();
   const [fonts, fontError] = useTakuFonts();
   const [assetBase] = useState(() => Platform.OS === 'web' ? window.location.origin : '');
   useEffect(() => {
     if (Platform.OS === 'web') document.title = 'Taku · Component catalog';
   }, []);
-  // On a device only the preset, panel and design-system shots open, and in a development build the
-  // touch probe's; anything else goes back to the chat.
-  if (Platform.OS !== 'web' && nativeParams.presets === undefined && nativeParams.panel === undefined && nativeParams.design === undefined
+  // On a device only the design-system shot opens, and in a development build the touch probe's; anything else goes back to the chat.
+  if (Platform.OS !== 'web' && nativeParams.design === undefined
     && !(ConfirmTouchShot && nativeParams.confirm !== undefined)) {
     return <Redirect href="/"/>;
   }
@@ -55,10 +52,6 @@ export default function ComponentsPage() {
   }
   const feedShot = params.get('feed');
   if (feedShot) return <FeedShot assetBase={assetBase} cardId={feedShot}/>;
-  // `?presets=dark|light` (`&only=<preset>`): every preset card in one theme.
-  if (params.get('panel') !== null) return <PanelShot assetBase={assetBase} variant={params.get('panel') ?? 'kyoto'}/>;
-  const presets = params.get('presets');
-  if (presets !== null) return <PresetShot assetBase={assetBase} theme={presets === 'light' ? 'light' : 'dark'} only={params.get('only')}/>;
   const permissions = params.get('permissions');
   if (permissions !== null) return <PermissionsShot mode={permissions}/>;
   // `?proactive=panel|empty|error|<source>|chat` (`&sample=zh` for Chinese sample content): Proactivity on its sample bus.
@@ -74,7 +67,7 @@ export default function ComponentsPage() {
     theme={params.get('theme') === 'light' ? 'light' : 'dark'}/>;
   const connectors = params.get('connectors');
   if (connectors !== null) return <ConnectorsShot variant={connectors} sheet={params.get('sheet') ?? ''} fail={params.get('fail') ?? ''}/>;
-  return <ComponentGallery assetBase={assetBase}/>;
+  return <ScrollView contentContainerStyle={styles.catalog}><FeedGallery assetBase={assetBase}/></ScrollView>;
 }
 
 /**
@@ -112,4 +105,4 @@ function PermissionsShot({mode}: {mode: string}) {
     onExit={() => undefined} route={() => undefined} preview appearance="light"/>;
 }
 
-const styles = StyleSheet.create({dark: {flex: 1, backgroundColor: '#121212'}, loading: {flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16, backgroundColor: colors.page}});
+const styles = StyleSheet.create({catalog: {paddingHorizontal: 24, paddingBottom: 48}, dark: {flex: 1, backgroundColor: '#121212'}, loading: {flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16, backgroundColor: colors.page}});

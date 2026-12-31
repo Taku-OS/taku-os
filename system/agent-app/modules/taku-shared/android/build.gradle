@@ -1,0 +1,38 @@
+// Linked as a Gradle project by Expo autolinking, but a plain Android library: without Expo or
+// React Native on its classpath, code here cannot grow a dependency on either.
+plugins {
+  id 'com.android.library'
+}
+apply plugin: 'org.jetbrains.kotlin.android'
+
+group = 'org.agentos.agent.shared'
+version = '0.1.0'
+
+android {
+  namespace 'org.agentos.agent.shared'
+  compileSdk rootProject.ext.compileSdkVersion
+  defaultConfig {
+    minSdk rootProject.ext.minSdkVersion
+  }
+  sourceSets {
+    // What the host view and the render service (system/nsh-genui) say to each other.
+    main.java.srcDirs += "${projectDir}/../../../contract/genui"
+    // The render service has no Gradle build; its part of the touch check is tested with the host's.
+    test.java.srcDirs += "${projectDir}/../../../../nsh-genui/src/org/agentos/nshgenui/activation"
+  }
+  compileOptions {
+    sourceCompatibility JavaVersion.VERSION_17
+    targetCompatibility JavaVersion.VERSION_17
+  }
+}
+
+kotlin {
+  jvmToolchain(17)
+}
+
+dependencies {
+  testImplementation 'junit:junit:4.13.2'
+  testImplementation 'org.robolectric:robolectric:4.16.1'
+  // Real org.json for JVM tests (android.jar only has stubs).
+  testImplementation 'org.json:json:20250517'
+}

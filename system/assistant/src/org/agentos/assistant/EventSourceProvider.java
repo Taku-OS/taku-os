@@ -35,7 +35,18 @@ public final class EventSourceProvider extends ContentProvider {
 
     private JSONObject answer(String method, String arg) {
         try {
-            if (!"publish".equals(method) || arg == null || arg.isEmpty() || arg.length() > MAX_REQUEST) return error("INVALID_ARGUMENT");
+            if (arg == null || arg.isEmpty() || arg.length() > MAX_REQUEST) return error("INVALID_ARGUMENT");
+            if ("personalOffer".equals(method) || "personalChoice".equals(method)) {
+                Context context=getContext();
+                String producer=producer(context,Binder.getCallingUid());
+                if(!"org.agentos.proactivity".equals(producer))return error("PERMISSION_DENIED");
+                var signal=PersonalReceipts.project(producer,"personalOffer".equals(method)?"offer":"choice",new JSONObject(arg));
+                long identity=Binder.clearCallingIdentity();
+                try{PersonalReceiptJob.enqueue(context,signal);}
+                finally{Binder.restoreCallingIdentity(identity);}
+                return new JSONObject().put("ok",true);
+            }
+            if (!"publish".equals(method)) return error("INVALID_ARGUMENT");
             JSONObject input = new JSONObject(arg);
             for (Iterator<String> it = input.keys(); it.hasNext(); ) {
                 String key = it.next();
@@ -49,7 +60,9 @@ public final class EventSourceProvider extends ContentProvider {
             try {
                 JSONObject result = NativeClient.exchange(new JSONObject().put("op", "proactiveEventSource").put("producer", producer)
                         .put("source", input.optString("source")).put("fields", input.optJSONObject("fields")), 10_000);
-                return new JSONObject().put("ok", true).put("result", result);
+                return PersonalReceipts.acknowledge(result,producer,input,
+                        signal->PersonalReceiptJob.enqueue(context,signal),
+                        java.util.concurrent.CompletableFuture.delayedExecutor(30,java.util.concurrent.TimeUnit.SECONDS));
             } finally {
                 Binder.restoreCallingIdentity(identity);
             }

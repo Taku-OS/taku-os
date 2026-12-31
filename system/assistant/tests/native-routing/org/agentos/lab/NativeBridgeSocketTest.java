@@ -41,7 +41,7 @@ public final class NativeBridgeSocketTest {
         for (String worker : new String[]{"taku_agent_worker", "taku_broker", "su", "untrusted_app", null})
             check(!NativeBridge.userWords(1000, worker, steer), "the user's-words mark ignored from UID 1000 in domain " + worker);
 
-        for (String action : new String[]{"chatsSwitch","shadowChanged","compareInvitation","decisionSubscriptions"}) {
+        for (String action : new String[]{"chatsSwitch","shadowChanged","compareInvitation","decisionSubscriptions","personalTasks","personalTaskResult","calendarDelivery"}) {
             JSONObject notice = new JSONObject().put("op", "memory").put("action", action);
             check(NativeBridge.memoryCaller(1000, () -> assistant, notice), "accept Memory change notices from the assistant");
             check(NativeBridge.memoryCaller(1000, () -> "system_app", notice), "also accept the development assistant domain");

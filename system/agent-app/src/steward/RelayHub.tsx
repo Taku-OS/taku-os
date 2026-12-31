@@ -13,7 +13,7 @@ import * as Clipboard from 'expo-clipboard';
 import {CameraView, useCameraPermissions} from 'expo-camera';
 import {
   AccountChip, ActionRow, CommandBox, ComputerLine, Excerpt, GlassDrawer, Hairline, MinorActions, Opening, PageHead, PageMenu, RunTag,
-  SectionHead, StepBadge, Tile, Tray, Waiting, kit, kitInk, revealField,
+  SectionHead, StepBadge, Tile, Tray, Waiting, kit, revealField,
 } from './ComputerKit';
 import {Icon, ProviderTile} from './icons';
 import {FadeIn} from './Motion';
@@ -27,6 +27,7 @@ import {
 import {Toast, useNow} from './SessionCards';
 import {steward, useProjectsOverview} from './store.ts';
 import {IconButton, PillButton, ink, type, ui} from './ui';
+import {stewardStyles} from './palette.ts';
 import {useForegroundSignal, type RelayAccount} from './useRelayAccount.ts';
 
 /** D: this phone's approval on a computer that is set up but hasn't paired this phone. */
@@ -499,7 +500,7 @@ function Review({inspection, busy, onDecide}: {inspection: RelayInspection; busy
     <Hairline style={{marginVertical: 10}}/>
     <Text style={type(13.5, 'medium', ink.primary, 1.35)}>Check that the computer shows the same fingerprint</Text>
     <View style={kit.fingerprint}>
-      <Text selectable style={type(12.5, 'mono', kitInk.promptText, 1.5)}>{inspection.keyThumbprint}</Text>
+      <Text selectable style={type(12.5, 'mono', ink.codeText, 1.5)}>{inspection.keyThumbprint}</Text>
     </View>
     <Text style={[type(12.5, 'regular', quota.overLimit || full ? ink.del : ink.tertiary, 1.4), kit.tabular, {marginTop: 8}]}>
       {quotaLine(quota)}{full ? ' · Unlink one or upgrade to add another' : ''}
@@ -537,9 +538,9 @@ function Scanner({onCancel}: {onCancel: () => void}) {
   </FadeIn>;
 }
 
-const styles = StyleSheet.create({
+const styles = stewardStyles(() => StyleSheet.create({
   scroll: {paddingHorizontal: 16},
   note: {marginTop: 10, marginHorizontal: 6},
   tileNote: {marginTop: 8, marginHorizontal: 6},
   camera: {marginTop: 6, marginBottom: 2, height: 280, borderRadius: 8, overflow: 'hidden', backgroundColor: '#000000'},
-});
+}));

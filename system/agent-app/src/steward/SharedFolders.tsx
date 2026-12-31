@@ -9,6 +9,7 @@ import {providerName, type BridgeProject, type Provider} from './contract.ts';
 import {Icon, ProviderTile} from './icons';
 import {steward, useSteward} from './store.ts';
 import {Dot, PillButton, Toggle, ink, type, ui} from './ui';
+import {stewardStyles} from './palette.ts';
 
 const ALL = '*all*';
 
@@ -110,9 +111,9 @@ export function SharedFolders({computerId, onAddAnother, onDone}: {computerId: s
   </View>;
 }
 
-const styles = StyleSheet.create({
-  laptop: {width: 48, height: 48, borderRadius: 14, backgroundColor: '#EEF1F5', alignItems: 'center', justifyContent: 'center'},
-  checks: {marginTop: 14, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: 'rgba(0,0,0,0.12)'},
-  check: {flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 48, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: 'rgba(0,0,0,0.12)'},
+const styles = stewardStyles(() => StyleSheet.create({
+  laptop: {width: 48, height: 48, borderRadius: 14, backgroundColor: ink.code, alignItems: 'center', justifyContent: 'center'},
+  checks: {marginTop: 14, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: ink.rule},
+  check: {flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 48, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: ink.rule},
   okTile: {width: 24, height: 24, borderRadius: 7, backgroundColor: ink.okFill, alignItems: 'center', justifyContent: 'center'},
-});
+}));

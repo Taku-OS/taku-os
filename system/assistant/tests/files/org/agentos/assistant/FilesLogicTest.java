@@ -21,7 +21,7 @@ public final class FilesLogicTest {
     public static void main(String[] args) {
         check(FilesLogic.collection("\u3000DoWnLoAdS\u00a0").equals("downloads"), "Unicode separator normalization works on Android");
         for (String invalid : new String[]{null, "", "download", "DCIM", "all documents"}) fails("INVALID_COLLECTION", () -> FilesLogic.collection(invalid));
-        for (String path : new String[]{"Download/", "download/Receipts/", "DOCUMENTS/Work/"}) check(FilesLogic.pathCollection(path) != null, "Visible scope " + path);
+        for (String path : new String[]{"Download/", "Download/Receipts/", "Documents/Work/"}) check(FilesLogic.pathCollection(path) != null, "Visible scope " + path);
         for (String path : new String[]{null, "Download", "Downloads/", "DCIM/", "Android/data/", "/Download/", "Download/../DCIM/", "Download/.secret/", "Documents/./", "Documents/\\x", "Documents/a\0/"})
             check(FilesLogic.pathCollection(path) == null, "Excluded path " + path);
         check(FilesLogic.extractExtension("Report.PDF").equals("pdf") && FilesLogic.extractExtension("archive.tar.GZ").equals("gz"), "Last lowercase extension");
@@ -36,7 +36,7 @@ public final class FilesLogicTest {
 
         var a = file(1, "Invoice.PDF", "Download/Receipts/", 100, 300, false);
         var b = file(3, "Report.PDF", "Documents/", 300, 0, false);
-        var c = file(2, "Old.pdf", "download/", 200, 0, true);
+        var c = file(2, "Old.pdf", "Download/", 200, 0, true);
         var all = filter("all", "", null, null, null, false);
         List<FilesLogic.FileItem> rows = List.of(a, c, b, file(9, "hidden.pdf", "Android/data/", 999, 999, false), file(10, ".hidden.pdf", "Download/", 999, 999, false));
         var page = FilesLogic.list(rows, all, 1, 0);
@@ -67,6 +67,14 @@ public final class FilesLogicTest {
         fails("INVALID_TIME_RANGE", () -> FilesLogic.timeWindow("today", 1L, 2L, zone, now));
         fails("INVALID_TIME_RANGE", () -> FilesLogic.timeWindow(null, 1L, null, zone, now));
         fails("INVALID_TIME_RANGE", () -> FilesLogic.timeWindow(null, 2L, 1L, zone, now));
+        check(FilesLogic.targetPath("Documents/Work/2026").equals("Documents/Work/2026/"), "Trailing slash normalized");
+        check(FilesLogic.targetPath("Download/" + "a/".repeat(7)).endsWith("/"), "Eight segments accepted");
+        for (String path : new String[]{"download/", "DOCUMENTS/", "Download//", "Download/a//b", "Download/./a/", "Download/../", "Download/.hidden/", "Download/a\u202eb/", "Download/a\u200db/", "Download/a\nb/", "Download/a:b/", "Download/a?b/", "Download/a*/", "Documents/" + "a/".repeat(8), "Download/" + "a".repeat(231)})
+            fails("INVALID_TARGET_PATH", () -> FilesLogic.targetPath(path));
+        for (String name : new String[]{null, "", " ", ".", "..", ".hidden", "a/b", "a\\b", "a:b", "a*b", "a?b", "a\"b", "a<b", "a>b", "a|b", "a\0b", "a\nb", "a\u202eb", "a\u200db", "a".repeat(201)})
+            fails("INVALID_NEW_NAME", () -> FilesLogic.newName(name));
+        check(FilesLogic.newName("发票 2026.pdf").equals("发票 2026.pdf") && FilesLogic.newName("a".repeat(200)).length() == 200, "Filename bounds and CJK");
+        check(FilesLogic.sameDestination(file(55, "Straße.PDF", "Documents/Café/", 1, 1, false), "Documents/Cafe\u0301/", "STRASSE.pdf"), "Unicode casefold/normalization collision");
         System.out.println("FilesLogicTest: " + checks + " checks passed");
     }
 }

@@ -26,6 +26,21 @@ final class EventSourceClient {
 
     private EventSourceClient() {}
 
+    /** Optional, metadata-only handoff. Presentation and withdrawal remain owned by the host. */
+    static void personalReceipt(Context context, JSONObject receipt, boolean accepted) throws org.json.JSONException {
+        var reference=new JSONObject().put("candidateId",receipt.getString("candidateId"))
+                .put("observerId",receipt.getString("observerId")).put("policyRevision",receipt.getLong("policyRevision"))
+                .put(accepted?"acceptedAt":"publishedAt",System.currentTimeMillis());
+        IO.execute(()->{
+            try {
+                var reply=context.getContentResolver().call(PROVIDER,accepted?"personalChoice":"personalOffer",reference.toString(),null);
+                if(reply==null || !new JSONObject(reply.getString("result","{}")).optBoolean("ok"))
+                    Log.w("TakuProactivity","Personal receipt was not enqueued");
+            }
+            catch(Exception unavailable) { Log.d("TakuProactivity","Optional personal receipts unavailable"); }
+        });
+    }
+
     static void publish(Context context, String source, JSONObject fields) { publish(context, source, fields, null); }
 
     /** {@code done} receives the provider's answer ({@code ok}, {@code result} or {@code code}); never on failure to reach it. */

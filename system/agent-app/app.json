@@ -3,12 +3,12 @@
     "name": "Taku Agent",
     "slug": "taku-agent",
     "scheme": "taku-agent",
-    "version": "0.5.100",
+    "version": "0.5.107",
     "orientation": "default",
     "userInterfaceStyle": "automatic",
     "android": {
       "package": "org.agentos.agent",
-      "versionCode": 113,
+      "versionCode": 120,
       "permissions": [
         "org.agentos.permission.AGENT_CLIENT"
       ],
@@ -100,7 +100,6 @@
       ],
       "expo-localization",
       "./plugins/withTakuBuildTools",
-      "expo-video",
       "expo-asset",
       "expo-splash-screen",
       "expo-status-bar"

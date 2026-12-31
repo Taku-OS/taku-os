@@ -19,10 +19,13 @@ import java.util.UUID
 object FeedActions {
   private const val CONVERSATION = "org.agentos.agent.MainActivity"
 
-  suspend fun dispatch(context: Context, cardId: String, actionId: String, values: JSONObject, origin: FeedOrigin): JSONObject {
+  /** [seen]: the publication of the card the action was chosen on; another one refuses it with `CARD_CHANGED`. */
+  suspend fun dispatch(
+    context: Context, cardId: String, actionId: String, values: JSONObject, origin: FeedOrigin, seen: SeenCard = SeenCard.ANY,
+  ): JSONObject {
     val repo = FeedRepository.get(context)
     val captured = FeedSelectionValues.capture(values)
-    val accepted = repo.acceptAction(FeedActionRequest.Declared(cardId, actionId, captured), origin)
+    val accepted = repo.acceptAction(FeedActionRequest.Declared(cardId, actionId, captured, seen), origin)
     val card = accepted.card
     val action = accepted.action
     val selected = captured.json()
@@ -32,13 +35,13 @@ object FeedActions {
       is Intent.OpenApp -> openApp(context, intent)
       is Intent.OpenUrl -> start(context, AndroidIntent(AndroidIntent.ACTION_VIEW, Uri.parse(intent.url)), "open-url")
       is Intent.ShareText -> shareText(context, intent)
-      // From the card or an Agent's feed/action alike, the sheet opens and only the user's Send sends.
+      // From the card, its body or an Agent's feed/action alike, the sheet opens and only the user's Send sends.
       is Intent.ReplyEmail -> start(context, AndroidIntent(context, EmailReplyActivity::class.java)
         .putExtra(EmailReplyActivity.CARD_ID, cardId).putExtra(EmailReplyActivity.ACTION_ID, actionId), Intent.ReplyEmail.TYPE)
         .put("requiresUserConfirmation", true)
-      Intent.ConfirmDiningShare -> if (origin == FeedOrigin.GUI) JSONObject().put("effect", Intent.ConfirmDiningShare.ID)
+      Intent.ConfirmDiningShare -> if (origin.attests) JSONObject().put("effect", Intent.ConfirmDiningShare.ID)
         else requestDiningShareConfirmation(context, card, accepted.cursor)
-      Intent.Dismiss -> repo.remove(cardId, origin).put("effect", "dismiss")
+      Intent.Dismiss -> repo.remove(cardId, origin, SeenCard(card.publication)).put("effect", "dismiss")
       Intent.None -> JSONObject().put("effect", "none").put("note", "This card has no connected integration; nothing was executed.")
     }
     repo.recordDispatch(accepted, origin)?.let { result.put("dispatchCursor", it.toString()) }

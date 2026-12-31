@@ -14,7 +14,9 @@ from urllib.parse import urlencode
 import uuid
 import xml.etree.ElementTree as ET
 
-AUTHORITY = "content://org.agentos.agent.home-feed"
+from acceptance_card import ASSISTANT, compile_project, feed_card, retired_card, wait_drawn
+
+HOME = "org.agentos.agent.home-feed"
 PACKAGE = "org.agentos.agent"
 
 
@@ -33,7 +35,10 @@ class Device:
                               timeout=timeout).stdout
 
     def call(self, method, payload=None):
-        program = ('IFS= read -r feed_request || exit 1\nexec content call --uri ' + AUTHORITY
+        return self.provider(HOME, method, payload)
+
+    def provider(self, authority, method, payload=None):
+        program = ('IFS= read -r feed_request || exit 1\nexec content call --uri content://' + authority
                    + ' --method ' + shlex.quote(method) + ' --arg "$feed_request"')
         reply = subprocess.run(self.command + ["shell", "-T", program],
                                input=(json.dumps(payload or {}, ensure_ascii=False) + "\n").encode(),
@@ -48,7 +53,7 @@ class Device:
 
     def stream(self, after="0", follow=False, **filters):
         parameters = {"after": after, "follow": "1" if follow else "0", **filters}
-        uri = AUTHORITY + "/events?" + urlencode(parameters, doseq=True)
+        uri = "content://" + HOME + "/events?" + urlencode(parameters, doseq=True)
         program = 'IFS= read -r feed_uri || exit 1\nexec content read --uri "$feed_uri"'
         child = subprocess.Popen(self.command + ["shell", "-T", program], stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -155,30 +160,8 @@ class EventStream:
             pipe.close()
 
 
-def card(card_id, rank=1_000_000, counter=0):
-    return {
-        "schema": "taku.feed-card/1", "id": card_id,
-        "source": {"id": "agent", "app": "Feed acceptance"},
-        "summary": f"Stored acceptance card {counter}", "rank": rank,
-        "pin": {"label": "Feed acceptance", "icon": {"kind": "pixel", "glyph": "chat"}},
-        "ui": {
-            "catalog": "taku-feed-1", "state": {"ui": {"choice": "first"}},
-            "spec": {"root": "body", "elements": {
-                "body": {"type": "Column", "props": {"gap": 12},
-                         "children": ["label", "choice", "confirm"]},
-                "label": {"type": "Text", "props": {"text": "Feed acceptance"}, "children": []},
-                "choice": {"type": "Segmented", "props": {
-                    "options": [{"id": "first", "label": "First"},
-                                {"id": "second", "label": "Second"}],
-                    "value": {"$bindState": "/ui/choice"}}, "children": []},
-                "confirm": {"type": "Button", "props": {
-                    "label": "Confirm feed choice", "variant": "primary"}, "children": [],
-                    "on": {"press": {"action": "dispatch", "params": {
-                        "actionId": "confirm", "select": ["/ui/choice"]}}}},
-            }},
-        },
-        "actions": {"confirm": {"label": "Confirm", "intent": {"type": "none"}}},
-    }
+def card(card_id, project, rank=1_000_000, counter=0, intent=None):
+    return feed_card(card_id, project, "Feed acceptance", f"Stored acceptance card {counter}", rank, "Feed acceptance", intent)
 
 
 def events(frames):
@@ -199,7 +182,8 @@ def verify_gui(device, prefix, args, record):
     device.run("shell", "input", "keyevent", "KEYCODE_WAKEUP")
     device.run("shell", "wm", "dismiss-keyguard")
     gui_id = prefix + ".gui"
-    device.call("feed/publish", {"card": card(gui_id, rank=9_000_000_000_000 + time.time())})
+    project = compile_project(device.provider, gui_id)
+    device.call("feed/publish", {"card": card(gui_id, project, rank=9_000_000_000_000 + time.time())})
     gui_after = device.call("feed/list")["eventCursor"]
     gui_command = ["node", str(cli), "--serial", args.serial, "--adb", args.adb,
                    "--after", gui_after, "--follow", "--card-id", gui_id,
@@ -213,6 +197,7 @@ def verify_gui(device, prefix, args, record):
         width, height = map(int, re.search(r"(\d+)x(\d+)", device.run("shell", "wm", "size").decode()).groups())
         device.run("shell", "input", "swipe", str(width // 5), str(height // 2),
                    str(width * 4 // 5), str(height // 2), "400")
+        assert wait_drawn(device.provider, gui_id)["state"]["choice"] == "first"
         device.tap_text("Second")
         device.tap_text("Confirm feed choice")
         deadline = time.monotonic() + 30
@@ -221,7 +206,9 @@ def verify_gui(device, prefix, args, record):
             if frame["type"] == "event":
                 break
         assert frame["origin"] == "gui" and frame["cardId"] == gui_id
-        assert frame["actionId"] == "confirm" and frame["values"]["/ui/choice"] == "second"
+        assert frame["actionId"] == "confirm" and frame["values"] == {"choice": "second"}
+        assert frame["via"] == "card", "The action must come from the card's own button"
+        assert device.provider(ASSISTANT, "genui/views/get", {"presentationRef": "feed:" + gui_id})["state"]["choice"] == "second"
         (args.out / "gui-event.json").write_text(json.dumps(frame, ensure_ascii=False, indent=2))
         (args.out / "gui-choice.png").write_bytes(device.run("exec-out", "screencap", "-p"))
     record("actual-gui-choice", cardId=gui_id, cursor=frame["cursor"], values=frame["values"])
@@ -274,10 +261,21 @@ def main():
         assert legacy_large[0]["legacy"]["detail"]["values"]["/ui/legacyLarge"] == "x" * 90000
         record("large-legacy-upgrade", valueBytes=90000, cursor=legacy_large[0]["cursor"])
 
+    project = compile_project(device.provider, prefix + ".project")
+    retired = retired_card(card(prefix + ".retired", project))
+    for method in ("feed/publish", "feed/generate"):
+        try:
+            device.call(method, {"card": retired})
+        except ProviderError as error:
+            assert error.code == "LEGACY_FORMAT_RETIRED", error.code
+        else:
+            raise AssertionError(f"{method} took a card in the retired format")
+    record("retired-format-refused", catalog="taku-feed-1")
+
     published = []
     for index in range(args.count):
         card_id = f"{prefix}.{index}"
-        result = device.call("feed/publish", {"card": card(card_id, counter=index)})
+        result = device.call("feed/publish", {"card": card(card_id, project, counter=index)})
         assert result["id"] == card_id and result["replaced"] is False
         published.append(card_id)
         if index == 0:
@@ -303,7 +301,7 @@ def main():
 
     generated = []
     for index in range(args.count):
-        result = device.call("feed/generate", {"card": card(f"{prefix}.input", counter=index)})
+        result = device.call("feed/generate", {"card": card(f"{prefix}.input", project, counter=index)})
         assert result["replaced"] is False
         generated.append(result["id"])
     assert len(set(generated)) == args.count, "Generation reused a card ID"
@@ -317,42 +315,42 @@ def main():
     start = device.call("feed/list")["eventCursor"]
     receipts = []
     for index in range(75):
-        values = {"/ui/counter": index}
+        values = {"counter": index}
         if index in (1, 60):
-            values["/ui/unicode"] = "汉" * 15000
+            values["unicode"] = "汉" * 15000
         receipt = device.call("feed/action", {"id": probe, "actionId": "confirm", "values": values})
         receipts.append(receipt["eventCursor"])
     replay = events(device.replay(start, cardId=probe, origin="agent", op="action"))
     assert [row["cursor"] for row in replay] == receipts, "Replay lost, duplicated or reordered actions"
-    assert [row["values"]["/ui/counter"] for row in replay] == list(range(75))
+    assert [row["values"]["counter"] for row in replay] == list(range(75))
     assert all(row["phase"] == "accepted" and row["actionId"] == "confirm" for row in replay)
-    assert replay[1]["values"]["/ui/unicode"] == "汉" * 15000
+    assert replay[1]["values"]["unicode"] == "汉" * 15000
     (args.out / "actions.ndjson").write_text("\n".join(json.dumps(row, ensure_ascii=False) for row in replay) + "\n")
     record("durable-actions-over-50", count=len(replay), start=start, last=receipts[-1])
 
     with device.stream(receipts[-1], follow=True, cardId=probe, origin="agent", op="action") as live:
         assert live.next()["type"] == "ready"
         cursor = device.call("feed/action", {"id": probe, "actionId": "confirm",
-                             "values": {"/ui/choice": "live"}})["eventCursor"]
-        assert require_event(live, cursor)["values"]["/ui/choice"] == "live"
+                             "values": {"choice": "live"}})["eventCursor"]
+        assert require_event(live, cursor)["values"]["choice"] == "live"
     missed = device.call("feed/action", {"id": probe, "actionId": "confirm",
-                         "values": {"/ui/choice": "offline"}})["eventCursor"]
+                         "values": {"choice": "offline"}})["eventCursor"]
     resumed = events(device.replay(cursor, cardId=probe, origin="agent", op="action"))
     assert [row["cursor"] for row in resumed] == [missed]
-    assert resumed[0]["values"]["/ui/choice"] == "offline"
+    assert resumed[0]["values"]["choice"] == "offline"
     record("live-and-offline-replay", live=cursor, resumed=missed)
 
     empty = device.replay("0", cardId=prefix + ".absent", op="action")
     assert not events(empty)
     empty_head = empty[-1]["through"]
     receipt = device.call("feed/action", {"id": probe, "actionId": "confirm",
-                          "values": {"/ui/choice": "after-empty-window"}})
+                          "values": {"choice": "after-empty-window"}})
     assert events(device.replay(empty_head, cardId=probe, op="action"))[0]["cursor"] == receipt["eventCursor"]
     record("filtered-checkpoint-resume", checkpoint=empty_head)
 
     literal_id, other_id = prefix + ".a_b", prefix + ".axb"
     for card_id in (literal_id, other_id):
-        device.call("feed/publish", {"card": card(card_id)})
+        device.call("feed/publish", {"card": card(card_id, project)})
         device.call("feed/action", {"id": card_id, "actionId": "confirm", "values": {}})
     filtered = events(device.replay(cardIdPrefix=literal_id, op="action"))
     assert [row["cardId"] for row in filtered] == [literal_id]
@@ -363,7 +361,7 @@ def main():
     unchanged = device.call("feed/list")["eventCursor"]
     try:
         device.call("feed/action", {"id": probe, "actionId": "confirm",
-                    "values": {"/ui/oversize": "x" * 70000}})
+                    "values": {"oversize": "x" * 70000}})
     except ProviderError as error:
         assert error.code == "EVENT_TOO_LARGE"
     else:
@@ -372,14 +370,12 @@ def main():
     record("oversize-choice-rejected-before-acceptance")
 
     failed_id = prefix + ".missing-app"
-    missing_app = card(failed_id)
-    missing_app["actions"]["confirm"]["intent"] = {
-        "type": "open-app", "package": "org.example.feed.proof.missing"}
+    missing_app = card(failed_id, project, intent={"type": "open-app", "package": "org.example.feed.proof.missing"})
     device.call("feed/publish", {"card": missing_app})
     before_effect = device.call("feed/list")["eventCursor"]
     try:
         device.call("feed/action", {"id": failed_id, "actionId": "confirm",
-                    "values": {"/ui/choice": "stored-despite-local-failure"}})
+                    "values": {"choice": "stored-despite-local-failure"}})
     except ProviderError as error:
         assert error.code == "APP_NOT_INSTALLED"
     else:
@@ -387,7 +383,7 @@ def main():
     accepted = events(device.replay(before_effect, cardId=failed_id, op="action"))
     assert len(accepted) == 1 and accepted[0]["phase"] == "accepted"
     assert accepted[0]["intentType"] == "open-app"
-    assert accepted[0]["values"]["/ui/choice"] == "stored-despite-local-failure"
+    assert accepted[0]["values"]["choice"] == "stored-despite-local-failure"
     record("accepted-choice-survives-local-effect-failure", cursor=accepted[0]["cursor"])
 
     cli = Path(__file__).with_name("read-feed-events.mjs")
@@ -415,7 +411,7 @@ def main():
             header = finite.next()
             assert header["type"] == "ready"
             committed = device.call("feed/action", {"id": probe, "actionId": "confirm",
-                                    "values": {"/ui/window": index}})["eventCursor"]
+                                    "values": {"window": index}})["eventCursor"]
             window = []
             try:
                 while True:

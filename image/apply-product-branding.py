@@ -26,6 +26,7 @@ PREVIOUS_V8_MANIFEST_SHA256 = "8683488928f554adca15c0f23b08928158948a543da11c9aa
 PREVIOUS_V9_MANIFEST_SHA256 = "1afa7939afb7bd819906b9933f946c79f7696cc08aa78c9ee44f50e62a218b40"
 PREVIOUS_V10_MANIFEST_SHA256 = "89eb70b046b22c92f390f50e900260dd737e4dfc59fb5448f02848c7b26f0a36"
 PREVIOUS_V11_MANIFEST_SHA256 = "59d189ee68197d1b1100a899c2248c2a3cb5ba9859b73d0379db57a7c4ea8881"
+PREVIOUS_V12_MANIFEST_SHA256 = "44ed077feca1a5ae19b5c7c0bb7465a16a3c4c592530c8dfdaaab74d7e8bd0f6"
 TARGETS = {
     "packages/apps/Updater": (BASE["UPSTREAM"], {
         "app/src/main/AndroidManifest.xml", "app/src/main/java/org/lineageos/updater/TakuBrand.kt",
@@ -243,8 +244,20 @@ def previous_v11_contract():
     return manifest, updater, patch
 
 
+def previous_v12_contract():
+    path = ROOT / "branding/previous-v12-manifest.json"
+    require(path.is_file() and not path.is_symlink() and digest(path) == PREVIOUS_V12_MANIFEST_SHA256,
+            "Previous v12 branding manifest differs")
+    manifest = json.loads(path.read_text())
+    updater = next(r for r in manifest["repositories"] if r["repository"] == BASE["REPOSITORY"])
+    patch = ROOT / "branding" / updater["patch"]
+    require(patch.is_file() and not patch.is_symlink() and digest(patch) == updater["patchSha256"],
+            "Previous v12 branding patch differs")
+    return manifest, updater, patch
+
+
 def migrate_legacy_source(source, results, manifest):
-    for prior in (previous_v11_contract(), previous_v10_contract(), previous_v9_contract(), previous_v8_contract(), previous_v7_contract(), previous_v6_contract(), previous_v5_contract(), previous_contract(), legacy_contract()):
+    for prior in (previous_v12_contract(), previous_v11_contract(), previous_v10_contract(), previous_v9_contract(), previous_v8_contract(), previous_v7_contract(), previous_v6_contract(), previous_v5_contract(), previous_contract(), legacy_contract()):
         if migrate_source(source, results, manifest, prior):
             return
 
@@ -288,7 +301,7 @@ def migrate_source(source, results, manifest, prior):
                 "previousManifestSha256": {3: LEGACY_MANIFEST_SHA256, 4: PREVIOUS_MANIFEST_SHA256,
                                            5: PREVIOUS_V5_MANIFEST_SHA256, 6: PREVIOUS_V6_MANIFEST_SHA256, 7: PREVIOUS_V7_MANIFEST_SHA256, 8: PREVIOUS_V8_MANIFEST_SHA256,
                                            9: PREVIOUS_V9_MANIFEST_SHA256, 10: PREVIOUS_V10_MANIFEST_SHA256,
-                                           11: PREVIOUS_V11_MANIFEST_SHA256}[legacy["updaterVersionCode"]],
+                                           11: PREVIOUS_V11_MANIFEST_SHA256, 12: PREVIOUS_V12_MANIFEST_SHA256}[legacy["updaterVersionCode"]],
                 "previousPatchSha256": old["patchSha256"], "targetPatchSha256": current["patchSha256"],
                 "sourceOnly": True, "physicalDeviceVerified": False}
     results.mkdir(parents=True, exist_ok=True)

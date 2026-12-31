@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Test the production push-only Feed on an explicitly selected isolated emulator.
 Uses temporary, clearly labelled cards; never resets Feed or desktop state.
-No model calls: a supplied card tests feed/generate's validation and commit path.
+No model calls: the cards' NSH project is compiled on the device, and a supplied card tests
+feed/generate's validation and commit path.
 """
 import argparse
 import json
@@ -12,6 +13,11 @@ import subprocess
 import time
 import uuid
 import xml.etree.ElementTree as ET
+
+from acceptance_card import compile_project, feed_card, retired_card, wait_drawn
+
+HOME = 'org.agentos.agent.home-feed'
+SUMMARY = 'Temporary Feed integration check.'
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--serial', required=True)
@@ -31,12 +37,20 @@ def shell(*parts):
     return subprocess.check_output(adb + ['shell', shlex.join(parts)], text=True, timeout=120).strip()
 
 
-def call(method, params=None, authority='org.agentos.agent.home-feed'):
+def answer(authority, method, params=None):
     raw = shell('content', 'call', '--uri', 'content://' + authority,
                 '--method', method, '--arg', json.dumps(params or {}))
-    response = json.JSONDecoder().raw_decode(raw[raw.index('{"'):])[0]
+    return json.JSONDecoder().raw_decode(raw[raw.index('{"'):])[0]
+
+
+def provider(authority, method, params=None):
+    response = answer(authority, method, params)
     assert response['ok'], response
     return response['result']
+
+
+def call(method, params=None):
+    return provider(HOME, method, params)
 
 
 def ui(name):
@@ -52,16 +66,7 @@ def center(node):
 
 
 def card(index):
-    return {
-        'schema': 'taku.feed-card/1', 'id': prefix + str(index),
-        'source': {'id': 'agent', 'app': 'Integration test'}, 'rank': 1e9 + index,
-        'summary': 'Temporary Feed integration check.',
-        'pin': {'label': 'Integration check ' + str(index), 'icon': {'kind': 'pixel', 'glyph': 'chat'}},
-        'ui': {'catalog': 'taku-feed-1', 'state': {}, 'spec': {'root': 'text', 'elements': {
-            'text': {'type': 'Text', 'props': {'text': 'Temporary Feed integration check.',
-                                             'variant': 'body-lg-medium'}, 'children': []}}}},
-        'actions': {},
-    }
+    return feed_card(prefix + str(index), project, 'Integration test', SUMMARY, 1e9 + index, 'Integration check ' + str(index))
 
 
 prefix = 'feed-check-' + uuid.uuid4().hex[:12] + '-'
@@ -71,6 +76,13 @@ try:
     assert initial['sources'] == [] and initial['endReached'] and not initial['loading'], initial
     assert all(c['source'] != 'sample' for c in initial['cards'] + initial['pins'])
     proof['initial'] = initial
+    # Compiled for the card the GUI part shows; the others reuse the project.
+    project = compile_project(provider, prefix + '1')
+    for method in ('feed/publish', 'feed/generate'):
+        refused = answer(HOME, method, {'card': retired_card(card(0))})
+        assert not refused['ok'] and refused['code'] == 'LEGACY_FORMAT_RETIRED', refused
+    assert prefix + '0' not in [c['id'] for c in call('feed/list')['cards']]
+    proof['retiredFormat'] = 'LEGACY_FORMAT_RETIRED'
     for index in range(2):
         c = card(index)
         owned.append(c['id'])
@@ -99,11 +111,12 @@ try:
     time.sleep(1)
     shell('input', 'swipe', str(width // 5), str(height // 2), str(width * 4 // 5), str(height // 2), '350')
     time.sleep(1)
+    proof['drawn'] = wait_drawn(provider, second)
     nodes = ui('feed')
     # The shell owns card gestures. Fabric descendants can be absent from the
     # accessibility dump while Compose records the view into its graphics layer.
     target = next(n for n in nodes.iter('node') if n.get('content-desc') ==
-                  'Integration test: Temporary Feed integration check.')
+                  'Integration test: ' + SUMMARY)
     subprocess.check_call(adb + ['emu', 'screenrecord', 'screenshot', str(out.resolve())])
     x, y = center(target)
     shell('input', 'swipe', x, y, x, y, '850')
@@ -133,4 +146,4 @@ finally:
               ':'.join(s for s in services.split(':') if s != component))
         shell('settings', 'put', 'secure', 'enabled_accessibility_services', services)
     (out / 'proof.json').write_text(json.dumps(proof, ensure_ascii=False, indent=2) + '\n')
-print('PASS: push-only Feed, pin/reorder/hide/restore, persistence, generate, GUI long press and Pin; test cards removed.')
+print('PASS: taku-nsh-1 publish and display, taku-feed-1 refused, push-only Feed, pin/reorder/hide/restore, persistence, generate, GUI long press and Pin; test cards removed.')

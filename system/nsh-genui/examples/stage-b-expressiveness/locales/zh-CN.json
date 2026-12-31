@@ -1,0 +1,10 @@
+{
+  "title": "阶段 B 能力验证",
+  "subtitle": "图表、代码编辑、富文本、国际化、虚拟列表与自定义字体",
+  "switchLang": "Switch to EN",
+  "tabPlot": "图表",
+  "tabEditor": "代码",
+  "tabRich": "富文本",
+  "tabList": "列表",
+  "itemsCount": "共 %{count} 行虚拟列表"
+}

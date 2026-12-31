@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.agentos.nshgenui"
+    android:versionCode="1"
+    android:versionName="0.10.1">
+    <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="37" />
+    <!--
+        Isolated non-privileged NSH GenUI compiler and render host.
+        Own app UID. Intentionally omits INTERNET, ACCESS_NETWORK_STATE,
+        external storage permissions, and platform signature.
+    -->
+    <queries>
+        <package android:name="org.agentos.assistant" />
+        <package android:name="org.agentos.agent" />
+    </queries>
+
+    <application
+        android:label="Taku NSH GenUI"
+        android:allowBackup="false"
+        android:usesCleartextTraffic="false"
+        android:hardwareAccelerated="true"
+        android:theme="@android:style/Theme.Material.NoActionBar">
+
+        <!-- Killable, isolated compiler worker process running the Rust JNI bundler. -->
+        <provider
+            android:name=".CompilerProvider"
+            android:authorities="org.agentos.nshgenui.compiler"
+            android:process=":compiler"
+            android:exported="true"
+            android:grantUriPermissions="false" />
+
+        <!-- Render-host control and inspection endpoint for Taku Assistant / Agent. -->
+        <provider
+            android:name=".RenderHostProvider"
+            android:authorities="org.agentos.nshgenui.host"
+            android:exported="true"
+            android:grantUriPermissions="false" />
+
+        <!-- Dedicated screen presentation and fallback entry for inline targets. -->
+        <activity
+            android:name=".RenderActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|density|uiMode"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- Cross-process inline embedding via SurfaceControlViewHost. -->
+        <service
+            android:name=".InlineRenderService"
+            android:exported="true" />
+    </application>
+</manifest>

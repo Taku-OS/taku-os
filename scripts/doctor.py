@@ -93,7 +93,6 @@ def main():
         except (OSError, subprocess.TimeoutExpired):
             kotlinc_ok = False
         record('kotlinc', kotlinc_ok, 'Install Kotlin JVM compiler (kotlinc) or set TAKU_KOTLINC (resolved via scripts/kotlin-env.sh).')
-        record('agent-app node_modules', (ROOT / 'system/agent-app/node_modules/zod').is_dir(), 'Run `npm --prefix system/agent-app ci` (required by system/assistant/build.sh reply-contract export).')
     if args.rom:
         config = json.loads((ROOT / 'image/build-config.json').read_text(encoding='utf-8'))
         image = os.environ.get('TAKU_BUILDER_IMAGE', config['builderImage'])

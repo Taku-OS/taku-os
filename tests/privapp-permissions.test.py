@@ -22,13 +22,24 @@ class PrivilegedPermissions(unittest.TestCase):
                          'SYSTEM_EXT/priv-app/TakuAssistant/TakuAssistant.apk': b'assistant-apk',
                          'SYSTEM_EXT/priv-app/TakuSurfaces/TakuSurfaces.apk': b'surfaces-apk',
                          'META/system_ext_filesystem_config.txt': b'system_ext/etc/permissions/TakuMemory.xml 0 0 0644\n'}
-        self.badging = {b'memory-apk': "package: name='org.agentos.memory'\nuses-permission: name='android.permission.DUMP'\n",
+        # Read the actual requests so a manifest-only change is checked before Nightly.
+        manifest = ET.parse(ROOT / 'system/memory/AndroidManifest.xml').getroot()
+        attr = '{http://schemas.android.com/apk/res/android}name'
+        self.requests = sorted(node.attrib[attr] for node in manifest.findall('uses-permission'))
+        memory = f"package: name='{manifest.attrib['package']}'\n" + ''.join(
+            f"uses-permission: name='{name}'\n" for name in self.requests)
+        self.badging = {b'memory-apk': memory,
                         b'assistant-apk': "package: name='org.agentos.assistant'\nuses-permission: name='android.permission.INTERNET'\n",
                         b'surfaces-apk': "package: name='org.agentos.surfaces'\n"}
         self.tree = ('E: permission (line=1)\n A: android:name(0x01010003)="android.permission.DUMP"\n'
                      ' A: android:protectionLevel(0x01010009)=0x00000032\n'
                      'E: permission (line=2)\n A: android:name(0x01010003)="android.permission.INTERNET"\n'
                      ' A: android:protectionLevel(0x01010009)=0x00001000\n')
+        for i, (name, level) in enumerate([
+                ('WATCH_APPOPS', 0x12), ('RECEIVE_BOOT_COMPLETED', 0x0), ('POST_NOTIFICATIONS', 0x1001),
+                ('READ_MEDIA_IMAGES', 0x1), ('ACCESS_NETWORK_STATE', 0x1000)], 100):
+            self.tree += (f'E: permission (line={i})\n A: android:name(0x01010003)="android.permission.{name}"\n'
+                          f' A: android:protectionLevel(0x01010009)={level:#x}\n')
 
     def archive(self, extra=()):
         data = io.BytesIO()
@@ -42,20 +53,33 @@ class PrivilegedPermissions(unittest.TestCase):
 
     def verify(self, extra=(), requested=None):
         with self.archive(extra) as z:
-            return G['verify'](z, G['sha'](self.policy), requested if requested is not None else [G['PERMISSION']])
+            return G['verify'](z, G['sha'](self.policy), requested if requested is not None else self.requests)
 
     def test_real_policy_grants_the_complete_current_privileged_request(self):
         proof = self.verify()
-        self.assertEqual(proof['grantedPermissions'], ['android.permission.DUMP'])
+        expected = ['android.permission.DUMP', 'android.permission.WATCH_APPOPS']
+        self.assertEqual(proof['grantedPermissions'], expected)
         definitions = G['permission_definitions'](self.tree)
         with self.archive() as z:
             report = G['audit'](z, definitions, self.badge(z))
-            self.assertTrue(report['applications']['org.agentos.memory']['allRequestedPrivilegedPermissionsAllowed'])
+            self.assertEqual(report['applications']['org.agentos.memory']['requiredPrivilegedPermissions'], expected)
             G['validate_audit'](z, report)
             broken = copy.deepcopy(report);broken['frameworkApkSha256'] = '0'*64
             with self.assertRaisesRegex(ValueError, 'closure differs'):G['validate_audit'](z, broken)
             broken = copy.deepcopy(report);broken['applications']['org.agentos.memory']['requestedPermissions'] = []
             with self.assertRaisesRegex(ValueError, 'closure differs'):G['validate_audit'](z, broken)
+
+    def test_watch_appops_must_match_the_packaged_memory_version(self):
+        with self.assertRaisesRegex(ValueError, 'reviewed APK permissions'):
+            self.verify(requested=['android.permission.DUMP'])
+        self.policy = (ROOT / 'image/legacy/taku-memory-privapp-v1.xml').read_bytes()
+        self.contents[G['TARGET']] = self.policy
+        self.assertEqual(self.verify(requested=['android.permission.DUMP'])['grantedPermissions'],
+                         ['android.permission.DUMP'])
+        with self.assertRaisesRegex(ValueError, 'reviewed APK permissions'):
+            self.verify()
+        with self.archive() as z, self.assertRaisesRegex(ValueError, r'org\.agentos\.memory .*WATCH_APPOPS'):
+            G['audit'](z, G['permission_definitions'](self.tree), self.badge(z))
 
     def test_missing_wrong_partition_duplicate_and_linked_policy_fail(self):
         original = dict(self.contents)
@@ -128,12 +152,13 @@ class PrivilegedPermissions(unittest.TestCase):
         # ACCESS_KEYGUARD_SECURE_STORAGE is signature|setup and GET_INTENT_SENDER_INTENT signature (or
         # signature|role): the platform certificate grants them.
         ordinary = ['android.permission.' + key for key in (
-            'ACCESS_KEYGUARD_SECURE_STORAGE', 'ACCESS_NETWORK_STATE', 'ACCESS_WIFI_STATE', 'BIND_EUICC_SERVICE', 'CHANGE_WIFI_STATE',
+            'ACCESS_KEYGUARD_SECURE_STORAGE', 'ACCESS_WIFI_STATE', 'BIND_EUICC_SERVICE', 'CHANGE_WIFI_STATE',
             'GET_INTENT_SENDER_INTENT',
             'NETWORK_SETTINGS', 'READ_BASIC_PHONE_STATE', 'USE_BIOMETRIC', 'USE_FINGERPRINT', 'WRITE_SETTINGS')]
-        # INTERNET (normal; the base tree above defines it) serves the in-wizard captive portal sign-in.
+        # The shared framework fixture already defines both network permissions.
         self.assertCountEqual(requests, required + ordinary + other +
-                              ['lineageos.permission.WRITE_SETTINGS', 'android.permission.INTERNET'])
+                              ['lineageos.permission.WRITE_SETTINGS', 'android.permission.INTERNET',
+                               'android.permission.ACCESS_NETWORK_STATE'])
         self.contents['SYSTEM_EXT/priv-app/TakuSetupWizard/TakuSetupWizard.apk'] = b'wizard-apk'
         self.badging[b'wizard-apk'] = (f"package: name='{package}'\n" +
                                       ''.join(f"uses-permission: name='{p}'\n" for p in requests))

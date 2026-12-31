@@ -267,55 +267,19 @@ Android locale (English and Chinese). Font and icon licenses are retained under
 
 ## Local component gallery
 
-The browser gallery renders all 37 catalog components through the same registry
-as the phone UI, with clearly labelled sample data and independent preview state.
-It runs without an emulator or a model connection.
+The browser gallery shows the app's own surfaces on sample data, without an
+emulator or a model connection.
 
 ```sh
 cd system/agent-app
 npm run gallery
 ```
 
-Open **http://localhost:8083/components**. The browser home page also opens this
-gallery. Search by component name or description, filter by category, or select
-the 13 Jev candidate types used by inferred Matter layouts. Primary replies use
-the current component catalog directly. Preview controls support local
-interactions, Reset, Example JSON, and a live state inspector.
-
-Slider dragging and numeric input update the same controlled value. SearchBar
-writes edits back and submits the current text. Gallery data remains labelled
-local preview data; these interactions do not prove a connected business service.
-
-Chat GenUI and Home Feed use the same typography, values, surfaces, headers,
-buttons and control drawing in [`src/feed/feedVisual.tsx`](src/feed/feedVisual.tsx),
-with named tokens from [`src/feed/feedTokens.ts`](src/feed/feedTokens.ts).
-The Chat catalog is `taku-chat-feed-1`. It accepts named presentation options
-and rejects raw colors, gradients, arbitrary typography, padding and radii.
-Selected and disabled controls, unset inputs, loading, review and media errors
-use those shared implementations. React Native inner surfaces use translucent
-fills and do not add backdrop blur.
-
-Chat and Feed card bodies load supplied HTTP and HTTPS images, including local-network
-addresses. Raster images and SVG share the same image-reference rule. Android release
-builds permit HTTP traffic through the existing manifest config plugin. Images retain
-their supplied URLs and report loading failures through the existing media presentation.
-
-Saved and cached inferred layouts must pass the current catalog and binding
-checks. Rebuilding an obsolete inferred layout preserves drafts, zero and false
-values, stable selections, expansion and native card-view state. A primary reply retains
-its supplied view and native source identity; a rejected or incompatible view
-shows its readable answer and a rendering error without another layout model.
-Historical V2 source records retain their original contents; their display
-projection drops obsolete decoration and never replays a saved command.
-
-The visual layer preserves state paths, stable selection IDs, emitted actions,
-and native media ownership. Missing media sources and unavailable capabilities
-remain visible as such. Gallery examples do not prove model generation or a
-connected media service.
-
-Money stays in decimal minor-unit strings. The formatter uses safe numeric
-Intl samples for locale grouping and numeral glyphs, so large amounts retain
-their digits on Hermes without passing BigInt into Intl.
+Open **http://localhost:8083/components** for the Home Feed's sample cards;
+[`src/app/components.tsx`](src/app/components.tsx) lists the other pages
+(`?design=light|dark`, `?settings=<page>`, `?proactive=panel`, `?connectors=connected` …).
+A card's body is an NSH project, which only a device compiles and draws, so the
+gallery shows the card's summary in its place.
 
 ## Build locally
 
@@ -466,37 +430,21 @@ This is a ZIP archive containing `TakuAgent.apk` and `manifest.json`.
 
 ## Generated cards and panels
 
-Normal conversation replies use one main-model component/data stream. The model starts `@taku.reply/1`, then emits strict JSONL `begin`, semantic `block`/`item`/`action`, append-only `element`, and `done` records. The native owner validates each complete record and publishes the first useful card prefix immediately. The app installs that supplied view synchronously; primary replies never enter a formatter, layout cache, Jev composition, `generateUi`, or inference retry.
+The Agent draws every card as an NSH project through the native `genui` tool ([`system/nsh-genui`](../nsh-genui/README.md)); the chat shows the card of a turn under its prose ([`NshGenUiSurface`](src/components/NshGenUiSurface.tsx)), a Panel shows its own project, and Home draws the Feed's. The app has no card layout of its own and never asks a model for one.
 
-Accepted snapshots live under `turn.mainReplies`, with native reply identity, monotonic revision, typed data, supplied view, field readiness, readable text and lifecycle. `streaming` and logical `sealed` remain pending until the native turn succeeds; only then can the presentation become `completed`. Malformed/truncated output, interruption and runtime loss retain the last valid content with an explicit failure/interruption. Ordinary unframed prose remains ordinary text. Wire records never become the visible answer body.
+A few answers also carry data records, `@taku.reply/1` JSONL that the native owner validates: the options of a dining poll and the saved memories an answer cites. The app reads the native snapshot of such a reply ([`src/model/genui.ts`](src/model/genui.ts)) and shows its readable text; the raw records never become the visible answer. Accepted snapshots live under `turn.mainReplies` with a native identity, a monotonic revision and a lifecycle: `streaming` and `sealed` stay pending until the native turn succeeds, and malformed output, an interruption or a lost runtime keeps the last valid text with an explicit failure.
 
-Component identities, parents and props remain fixed within a reply; new complete nodes append to existing parents. Later records update bound semantic values and stable-ID items without clearing known content. The existing renderer store retains drafts, selections, expansion and scroll. Only explicitly pending fields reserve loading regions; unannounced media/icons and tagged null do not create phantom skeletons.
+Replies saved before NSH cards keep opening. Their data is still read and their readable text shown; the layout and preset names saved with them are ignored. `src/model/savedReplies.json` holds real ones for the tests.
 
-The native owner derives one readable text projection from the same semantic data. Copy, search, history, the native conversation and chat result files use that projection. There is no separately generated prose answer or raw-wire disclosure. Reply identity derives from the native thread, turn and user-message occurrence, so canonical item-ID changes do not remount the card. Existing frozen threads receive the current confirmed reply contract before their next turn. Structured task schemas, MemoryGen and realtime keep their own formats.
-
-Card inputs live in native card-view state: `card-view/read` returns `{matterId,uiRevision,ui,review?}` and `card-view/apply` commits semantic field and selection changes with the revision they were based on. A card only shows **Pin to Panels** when the native snapshot's `pin.canPin` is true, and only a committed `panels/pin` receipt reports Pinned; `false`, `0`, an empty text and a cleared selection are sent as real values. A stale revision produces a conflict, which rebases once on the canonical state and then becomes a visible error. Edits made during hydration win for their own fields, while untouched fields take native state.
-
-Cards use the shared V2 contract: stable block/item/action IDs, typed values and generic metric, collection, input, media, route and other content roles. There is one outer Card surface. V1 scene blocks are historical data and cannot resume actions. Actual Matter/tool cards without a supplied primary view retain immediate templates and validated cached, Jev-composed or explicitly generated layouts. Catalog changes invalidate inferred layouts while preserving stable inputs and selections.
-
-Jev candidates identify their stable element keys and required parents, so grouped details remain inside their expandable content. Hermes uses ordinary Promise constructors for composition deadlines, evaluator completion and photo export. Catalog version `taku-chat-feed-1` invalidates earlier layouts; reachability, binding and action checks still apply. Long collection descriptions render below visible item names, short comparable values remain aligned, and supplied source links remain accessible. Failed media collapses its unusable image area.
-
-Primary content properties bind the semantic source instead of copying a second set of labels or facts into component literals. Native validation checks the current generated component schemas, typed values, declared bindings, tree reachability and final content coverage. Model-authored data cannot manufacture business success, live sources, confirmation receipts or action capabilities. Actual observations and continuing source ownership remain with native tools and Matters.
-
-`config.size` controls the information budget. `full_size` leads a direct weather request with a large temperature, icon, high/low and five-day forecast. `medium_size` supports an explanation; `small_size` embeds a compact weather row in a larger plan. Related blocks share `config.group`, with detail children under their first Metric and expansion stored in `/ui/views/<group>/expanded`. All sizes use the same native weather resource. Values and freshness updates reuse the layout; changing the requested size selects its corresponding layout. See [the size contract](../../docs/generative-ui-composition-state-spec.md#431-choose-content-size-by-user-intent).
-
-The native `matter` tool can create a source view from `{action:"present",key,source,size?}` without model-authored UI data. Custom requests use the strict V2 schema. Native tool cards remain distinct from a main reply that explains them. Native sources own `/data`, `/meta` and `/commands`; the shared Zustand store owns drafts, selections and view state. Source updates preserve edits, refresh untouched inputs, and require review after incompatible type/unit changes.
-
-The signature-protected `readMatter`, multiplex `subscribeMatter` and `dispatchMatter` gateway serves an ordinary application UID. Buttons dispatch opaque native action references and stable request IDs; repeat delivery reuses the receipt. A completed read-only refresh may start a new intent after the native cooldown. Consequential followups retain the existing TaskBroker confirmation path. Native scheduling, source ownership, SQLite persistence and recovery do not depend on an RN view timer. Weather and Figma blog are real public reads; memory, task receipts and started audio sessions use their existing native sources. Figma is a bounded current feed, not a complete X/Figma incremental daily-brief service. Commerce, home devices, X, Slack and Linear remain unavailable without their actual adapters and authorization.
-
-A definitive `notSent` receipt allows the next explicit attempt to use a new ID. Accepted, queued and uncertain outcomes keep their original IDs, so another press cannot duplicate execution. Null inputs stay unset until interaction; zero, a range minimum and `false` require the same explicit confirmation as other values. TimeDisplay preserves supplied item details through state resolution and progressive assembly.
+A card shows **Pin to Panels** only when the native snapshot's `pin` capability allows it, and only a committed `panels/pin` receipt reports Pinned. Source status and freshness come from the native `readMatter` and multiplex `subscribeMatter` gateway, which serves an ordinary application UID.
 
 A panel is one native `PanelRecord` keyed by a stable `panelId`, not a `threadId/key` record. Chat, the Home list and the desktop read the same directory: `panels/pin` resolves the source natively, `panels/continue` publishes the trusted target for the next turn, and Unpin removes the panel from both surfaces without cancelling a task or a rule. The UI reports failed actions and live-connection state, and offers retry.
 
-On the desktop, long-press the panel card to open its **Unpin** menu; Unpin is not a persistent card button. Cancel closes the menu without changing the directory. Confirming Unpin uses the same native operation as chat and Agent callers. Each desktop root coalesces overlapping directory and foreground invalidations into one running read and one pending reread, so mounting adjacent pages does not flood the gateway. A failed matter read shows the page's retry action.
+The desktop draws a panel natively, without React Native. Each page coalesces overlapping directory and foreground invalidations into one running read and one pending reread, so mounting adjacent pages does not flood the gateway. A failed read shows the page's retry action. The page has no Unpin control: panels are unpinned from the chat's Panels list or by Agent callers.
 
 ### Opening a panel conversation
 
-`TakuPanel`'s **Continue editing** and `TakuAgent.openPanelConversation(panelId)` start the exported
+A desktop panel's **Continue editing** and `TakuAgent.openPanelConversation(panelId)` start the exported
 conversation Activity with the panel's standard extras, so an ordinary application UID can navigate
 the same way:
 
@@ -512,21 +460,23 @@ The module validates the id through `panels/get` and accepts the target only whe
 navigation context only: its next send goes through `panels/continue` with the expected
 `sourceVersion`, the same request identity and receipt UI as an ordinary message, and the target is
 cleared on a thread change or after the accepted send. Failures such as `SOURCE_THREAD_NOT_FOUND`
-or `PANEL_NOT_FOUND` are shown as real errors; nothing falls back to a sample or a second composer. Media surfaces use actual native playback/camera/capture resources; meeting summaries cite finalized recognition evidence and can seek near its recorded observation time, explicitly not word alignment. Playback translation does not claim video timeline alignment. Per-scenario verification and prerequisites are recorded in [the acceptance ledger](../../docs/reviews/generative-ui-v2-2026-11-02/README.md).
+or `PANEL_NOT_FOUND` are shown as real errors; nothing falls back to a sample or a second composer.
 
 Native retention protects pinned panels, edited drafts, selections, pending review, active view/read leases, rules, live audio and unresolved commands. Unowned temporary projections and orphaned sources are reclaimed on demand. Terminal command receipts are archived before their bounded projection is removed, preserving duplicate-request lookup. When protected state fills storage, admission fails before replacing existing pinned state.
 
-Agents can inspect the same native primary snapshot through the standard Android `reply/read` method documented in [the gateway protocol](../assistant/agent-gateway.md). The component/action schemas and primary prompt are generated from `genuiCatalog.ts` during both APK builds and packaged from ignored build output; no generated catalog copy is tracked in source.
+Agents can inspect the same native primary snapshot through the standard Android `reply/read` method documented in [the gateway protocol](../assistant/agent-gateway.md).
 
 ## Source layout
 
 - `src/app/`: Expo Router entry and root layout.
 - `src/components/`: conversation, Activity, question, workspace and generated-card UI.
-- `src/model/`: projections of native sessions (unknown history stays unknown) and the generated-card catalog, template and checks.
+- `src/model/`: projections of native sessions (unknown history stays unknown) and the checks on native reply snapshots.
 - `src/hooks/`: ordered session subscriptions, task/status polling, selected conversation, durable drafts and submission receipts.
 - `src/native/`: typed gateway client, native Markdown renderer and the edge-blur view.
 - `src/chat/`: Figma tokens, icons and copy for the chat (2-1) and the Taku Home page (2-5: the Panels directory, chat history, settings and tools), mounted by the chat's Home button. The chat passes the threads and actions through `TakuHomeProps`.
-- `src/panels/`: the Panel wire client and product surfaces. `client.ts` calls `panels` and `cardView` on the Assistant gateway and checks the `taku.panels/1` contract; `PanelCatalogView.tsx` is the Home list; `PanelRoot.tsx` is the `TakuPanel` root the desktop mounts with only `{panelId}`; `matterDemand.ts` is the one ref-counted owner of native matter leases across chat and desktop; `cardViewSync.ts` writes shared inputs back with revision-conflict rebasing; `host.ts` reads Taku Home's directory invalidation and pager navigation. The desktop page chrome, pager keys and navigation stay Kotlin/Compose in modules/taku-home, which mounts `TakuPanel` through the shared ReactHost.
+- `src/panels/`: the Panel wire client and product surfaces. `client.ts` calls `panels` on the Assistant gateway and checks the `taku.panels/1` contract; `PanelCatalogView.tsx` is the Home list; `matterDemand.ts` is the one ref-counted owner of the chat's native matter leases; `host.ts` reads Taku Home's directory invalidation. Desktop Panel pages are Kotlin/Compose in modules/taku-home.
+- `modules/taku-shared/`: Android code that `taku-agent` and `taku-home` both use: the NSH host view, the touch check for card actions, matter events and the way back to a panel's conversation. It has no Expo or React Native dependency.
+- `contract/`: sources the app shares with system components: `genui/` is the protocol between the NSH host view and the render service (`system/nsh-genui`), `localapp/` the app receipt rule.
 - `modules/taku-agent/`: local Expo module for Android IPC, navigation intents, the window backdrop and `EdgeBlurView`.
 - `plugins/`: repeatable Android manifest, theme, branding and build configuration.
 

@@ -2,6 +2,7 @@ package org.agentos.agent.home.steward
 
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Bundle
 import android.util.Log
 import android.view.ViewGroup
@@ -9,15 +10,16 @@ import android.widget.FrameLayout
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
-import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.facebook.react.ReactApplication
 import com.facebook.react.ReactHost
 import com.facebook.react.interfaces.fabric.ReactSurface
 import com.facebook.react.modules.core.DefaultHardwareBackBtnHandler
+import org.agentos.agent.home.R
+import org.agentos.agent.home.design.drawBehindSystemBars
 
 /**
- * One My projects session on its own light window: the React root `TakuStewardSession` on the
+ * One My projects session on its own window, in the system's light or dark: the React root `TakuStewardSession` on the
  * app's shared ReactHost, never MainActivity or the Expo Router stack. Opened from the My projects
  * page (stacked on Home's task) or from a lock-screen card (its own task), so one Back — the
  * header's back button or the system edge swipe — finishes it and lands where the person was.
@@ -29,11 +31,6 @@ class StewardSessionActivity : AppCompatActivity(), DefaultHardwareBackBtnHandle
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    WindowCompat.setDecorFitsSystemWindows(window, false)
-    WindowCompat.getInsetsController(window, window.decorView).apply {
-      isAppearanceLightStatusBars = true
-      isAppearanceLightNavigationBars = true
-    }
     val container = FrameLayout(this)
     // React draws under the status and navigation bars (safe-area insets); only the keyboard
     // shrinks the root so the composer stays above it.
@@ -53,6 +50,7 @@ class StewardSessionActivity : AppCompatActivity(), DefaultHardwareBackBtnHandle
       return
     }
     host = (application as? ReactApplication)?.reactHost
+    followSystemAppearance()
     val reactHost = host ?: return finish()
     try {
       val created = reactHost.createSurface(this, COMPONENT, ids.props()).also { it.start() }
@@ -62,6 +60,19 @@ class StewardSessionActivity : AppCompatActivity(), DefaultHardwareBackBtnHandle
       Log.e(TAG, "cannot start the session surface", e)
       finish()
     }
+  }
+
+  /** The activity stays when the system changes its appearance (uiMode in the manifest). */
+  override fun onConfigurationChanged(newConfig: Configuration) {
+    super.onConfigurationChanged(newConfig)
+    followSystemAppearance()
+  }
+
+  private fun followSystemAppearance() {
+    drawBehindSystemBars(resources.configuration.isNightModeActive)
+    window.setBackgroundDrawableResource(R.color.taku_steward_canvas)
+    // React Native hears of it only from its activities, and keeps what it heard last.
+    host?.onConfigurationChanged(this)
   }
 
   override fun onNewIntent(intent: Intent) {

@@ -26,6 +26,7 @@ PATCH_SPECS = (
     ('apply-island-patches.py', ('frameworks/base',)),
     ('apply-lockscreen-patches.py', ('frameworks/base',)),
     ('apply-deskclock-patch.py', ('packages/apps/DeskClock',)),
+    ('apply-jelly-selection.py', ('packages/apps/Jelly',)),
     ('apply-fingerprint-enrollment.py', ('packages/apps/Settings',)),
     ('apply-face-enrollment.py', ('packages/apps/Settings',)),
     ('apply-credential-setup.py', ('packages/apps/Settings',)),

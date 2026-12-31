@@ -5,6 +5,7 @@ import javax.imageio.ImageIO;
 public final class BitmapFactory {
     public static final class Options {
         public boolean inJustDecodeBounds;
+        public String outMimeType;
         public int outWidth = -1, outHeight = -1;
     }
     public static Bitmap decodeByteArray(byte[] data, int offset, int length, Options options) {
@@ -13,7 +14,7 @@ public final class BitmapFactory {
             var readers = ImageIO.getImageReaders(input);
             if (readers.hasNext()) {
                 var reader = readers.next();
-                try { reader.setInput(input); options.outWidth = reader.getWidth(0); options.outHeight = reader.getHeight(0); }
+                try { reader.setInput(input); options.outWidth = reader.getWidth(0); options.outHeight = reader.getHeight(0); options.outMimeType = "image/" + reader.getFormatName().toLowerCase(java.util.Locale.ROOT); }
                 finally { reader.dispose(); }
             }
         } catch (Exception ignored) { /* Android reports invalid dimensions for a bad header. */ }

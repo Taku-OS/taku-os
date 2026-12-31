@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.agentos.lab.SmsConfirmation;
+import org.agentos.lab.SensitiveActionConfirmation;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -27,7 +28,7 @@ final class SmsStore {
     // Public Android columns only: vendor/sync-only columns break on real Android providers.
     private static final String[] PROJECTION = {Sms._ID, Sms.THREAD_ID, Sms.ADDRESS, Sms.DATE, Sms.BODY, Sms.TYPE, Sms.READ};
     private static final String SORT = Sms.DATE + " DESC, " + Sms._ID + " DESC";
-    private static final Set<String> METHODS = Set.of("threads", "list", "search", "get", "resolve_recipient", "draft_prepare", "send");
+    private static final Set<String> METHODS = Set.of("threads", "list", "search", "get", "resolve_recipient", "draft_prepare", "send", "resolve_mms", "send_mms");
     private record Recipient(String address, String contactName) {}
 
     static boolean knownMethod(String method) { return method != null && METHODS.contains(method); }
@@ -49,6 +50,8 @@ final class SmsStore {
                 case "resolve_recipient" -> resolveRecipient(context, input);
                 case "draft_prepare" -> draftPrepare(context, input);
                 case "send" -> send(context, input);
+                case "resolve_mms" -> resolveMms(context, input);
+                case "send_mms" -> sendMms(context, input);
                 default -> throw new IllegalArgumentException("SMS_ACTION_UNSUPPORTED");
             };
         } catch (SecurityException denied) { throw new SecurityException("SMS_PERMISSION_DENIED"); }
@@ -328,9 +331,11 @@ final class SmsStore {
 
     private static JSONObject send(Context context, JSONObject input) throws Exception {
         requireConfirmation(input); // A raw CLI call fails before any resolver/SmsManager access.
+        if (input.has("contactId") || input.has("threadId") || !input.has("address")) throw new IllegalArgumentException("SMS_CONFIRMATION_REQUIRED");
         String body = SmsLogic.body(input.opt("body"));
-        Recipient target = recipient(context, input);
-        consumeConfirmation(input, target.address(), body);
+        String address = SmsConfirmation.address(input.opt("address"));
+        consumeConfirmation(input, address, body);
+        Recipient target = new Recipient(address, DeviceEventSources.contactName(context, address));
         int subscription = SubscriptionManager.getDefaultSmsSubscriptionId();
         if (!SubscriptionManager.isValidSubscriptionId(subscription)) throw new IllegalStateException("SMS_SUBSCRIPTION_UNAVAILABLE");
         SmsManager service = context.getSystemService(SmsManager.class);
@@ -343,6 +348,50 @@ final class SmsStore {
         // Accepted by SmsManager, not a delivery receipt. Never retry automatically.
         return new JSONObject().put("sent", true).put("contactName", target.contactName() == null ? "" : target.contactName())
                 .put("addressSuffix", NativeAppAccess.phoneSuffix(target.address())).put("partsCount", parts.size());
+    }
+
+    private static void fields(JSONObject input, Set<String> allowed) {
+        for (var keys = input.keys(); keys.hasNext();) if (!allowed.contains(keys.next())) throw new IllegalArgumentException("INVALID_ARGUMENT");
+    }
+    private static JSONObject resolveMms(Context context, JSONObject input) throws Exception {
+        fields(input, Set.of("address", "contactId", "threadId", "mediaId", "body"));
+        String body = SmsConfirmation.mmsBody(input.opt("body"));
+        Recipient target = recipient(context, input);
+        SmsMmsAttachment.Image image = SmsMmsAttachment.read(context.getContentResolver(), id(input.opt("mediaId"), "INVALID_MEDIA_ID"));
+        return image.metadata().put("address", target.address()).put("contactName", target.contactName() == null ? "" : target.contactName())
+                .put("addressSuffix", NativeAppAccess.phoneSuffix(target.address())).put("addressMasked", NativeAppAccess.maskPhoneNumber(target.address()))
+                .put("body", body).put("bodyLength", body.length());
+    }
+    static void consumeMmsConfirmation(JSONObject input) {
+        requireConfirmation(input);
+        if (input.has("contactId") || input.has("threadId") || !(input.opt("address") instanceof String address)
+                || !(input.opt("body") instanceof String body) || !(input.opt("attachmentSha256") instanceof String digest))
+            throw new IllegalArgumentException("SMS_CONFIRMATION_REQUIRED");
+        long mediaId = id(input.opt("mediaId"), "INVALID_MEDIA_ID");
+        JSONObject c = input.optJSONObject("confirmation");
+        if (!UiConfirmationVouchers.consume(c.optString("key"), c.optString("threadId"), c.optString("turnId"),
+                SensitiveActionConfirmation.smsMmsDecision(address, body, mediaId, digest), c.optString("voucher")))
+            throw new IllegalArgumentException("SMS_CONFIRMATION_REQUIRED");
+    }
+    private static JSONObject sendMms(Context context, JSONObject input) throws Exception {
+        consumeMmsConfirmation(input); // Consume atomically BEFORE reading attachment/contacts or touching SmsManager.
+        fields(input, Set.of("address", "body", "mediaId", "attachmentSha256", "confirmation"));
+        String address = input.getString("address"), body = input.getString("body");
+        SmsMmsAttachment.Image image = SmsMmsAttachment.read(context.getContentResolver(), input.getLong("mediaId"));
+        SmsMmsAttachment.verify(image, input.getString("attachmentSha256"));
+        int subscription = SubscriptionManager.getDefaultSmsSubscriptionId();
+        if (!SubscriptionManager.isValidSubscriptionId(subscription)) throw new IllegalStateException("SMS_SUBSCRIPTION_UNAVAILABLE");
+        SmsManager service = context.getSystemService(SmsManager.class);
+        if (service == null) throw new IllegalStateException("SMS_SERVICE_UNAVAILABLE");
+        String name = DeviceEventSources.contactName(context, address);
+        byte[] pdu = SmsMmsPdu.encode(address, body, image.bytes(), image.mimeType(), image.displayName(), java.util.UUID.randomUUID().toString());
+        Uri uri = MmsPduProvider.stage(context, pdu);
+        try { service.createForSubscriptionId(subscription).sendMultimediaMessage(context, uri, null, null, null); }
+        catch (Exception failure) { MmsPduProvider.discard(context, uri); throw failure; }
+        // Queued locally, never a carrier delivery assertion. The service reads asynchronously; URI/file expire after ten minutes.
+        return image.metadata().put("queued", true).put("state", "submitted").put("type", "mms")
+                .put("addressSuffix", NativeAppAccess.phoneSuffix(address)).put("addressMasked", NativeAppAccess.maskPhoneNumber(address))
+                .put("contactName", name == null ? "" : name).put("bodyLength", body.length());
     }
 
     static void requireConfirmation(JSONObject input) {

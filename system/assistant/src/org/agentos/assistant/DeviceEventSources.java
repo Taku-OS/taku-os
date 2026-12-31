@@ -32,6 +32,20 @@ public final class DeviceEventSources extends BroadcastReceiver {
         // Boot, unlock and package replacement: (re)arm the content-trigger observers. Their first run only
         // records where each collection ends, so history is never announced as new.
         MediaEventSourceJob.schedule(context.getApplicationContext());
+        // START_STICKY does not survive a reboot. Use the existing owner-unlock receiver
+        // to restore an explicitly enabled rail, including upgrades from selection-only builds.
+        Context app = context.getApplicationContext();
+        if (ComposerState.userError(app, android.os.Process.myUid()) != null) return;
+        PendingResult pending = goAsync();
+        new Thread(() -> {
+            try {
+                ShortcutCommands.restoreSidekick(app);
+            } catch (Exception unavailable) {
+                Log.w(TAG, "Sidekick restore unavailable");
+            } finally {
+                pending.finish();
+            }
+        }, "SidekickRestore").start();
     }
 
     /** Send one observation to the task service. Never throws; the reply is logged by reason code only. */

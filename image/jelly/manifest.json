@@ -1,0 +1,14 @@
+{
+  "schema": "taku.jelly-selection-patch/1",
+  "upstreamCommit": "25e3c9a1e8f697f1658a216dfb6999f4ea279cd8",
+  "repository": "packages/apps/Jelly",
+  "patch": "selection.patch",
+  "patchSha256": "4d63d36a4f9b478436c73333cdb7a39ec6df3d61001a6fc9545c389e044acc18",
+  "files": [
+    {
+      "path": "app/src/main/java/org/lineageos/jelly/webview/WebViewExt.kt",
+      "beforeSha256": "566b572fed6944f51d2a931180c127b662795bc4a02e768369333a1995507bf2",
+      "afterSha256": "c45d04ece4d914f65c21c34a05784a9c13626ddae7cff76824875210f2cec9f6"
+    }
+  ]
+}

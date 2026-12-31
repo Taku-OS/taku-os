@@ -25,6 +25,8 @@ internal class ShortcutEngine(
 ) {
     companion object {
         const val RUN_DEADLINE_MS = 45_000L
+        /** The Sidekick Translate quick action waits this long for System AI. */
+        const val SIDEKICK_TRANSLATE_TIMEOUT_MS = 20_000
         const val OBSERVATION_LIMIT_MS = 5_000L
         const val SELECTION_TOKEN_TTL_MS = 15_000L
         const val RECORDING_IDLE_MS = 10L * 60L * 1000L
@@ -50,6 +52,7 @@ internal class ShortcutEngine(
             "HTTP_FAILED", "CLIPBOARD_UNAVAILABLE", "STORAGE_FULL", "COMPILE_FAILED",
             "HTTPS_REQUIRED", "HOST_NOT_ALLOWED", "VAULT_UNAVAILABLE", "VAULT_DISABLED",
             "VAULT_ITEM_NOT_FOUND", "VAULT_FIELD_NOT_FOUND", "VAULT_LOCKED", "USER_CONFIRMATION_REQUIRED", "ADDRESS_NOT_ALLOWED",
+            "SIDEKICK_CONFIG_UNAVAILABLE", "SIDEKICK_SUGGESTION_EXPIRED", "SIDEKICK_SELECTION_EXPIRED", "NOTEBOOK_UNAVAILABLE",
         )
 
         private val VAULT_HTTP_PLACEHOLDER = java.util.regex.Pattern.compile(
@@ -199,10 +202,36 @@ internal class ShortcutEngine(
          */
         @Throws(IOException::class)
         fun compileWithSystemAi(prompt: String, timeoutMs: Int, deadlineNanos: Long): String =
+            answerWithSystemAi(prompt, timeoutMs, deadlineNanos, "compile flows")
+
+        /**
+         * One System AI answer on the same consumer and route as [compileWithSystemAi], for any
+         * feature that must say why it cannot run (the Sidekick Translate quick action).
+         * [purpose] completes the user-facing messages ("… settings to [purpose].").
+         */
+        @Throws(IOException::class)
+        fun answerWithSystemAi(prompt: String, timeoutMs: Int, deadlineNanos: Long, purpose: String): String =
             runSystemAi(prompt, timeoutMs, deadlineNanos)?.takeIf { it.isNotBlank() }
                 ?: throw ShortcutFailure("AI_UNAVAILABLE", "unavailable", "System AI is unavailable right now.")
 
         fun postNotification(title: String, body: String, channel: String, deadlineNanos: Long): Boolean = true
+
+        @Throws(IOException::class)
+        fun saveNotebookNote(
+            title: String,
+            body: String,
+            category: String,
+            sourcePackage: String,
+            sourceLabel: String,
+            sourceUrl: String,
+            deadlineNanos: Long,
+        ): JSONObject = JSONObject()
+            .put("id", UUID.randomUUID().toString())
+            .put("title", title)
+            .put("description", body)
+            .put("category", category.ifEmpty { "Inbox" })
+            .put("sourcePackage", sourcePackage)
+            .put("sourceLabel", sourceLabel)
 
         fun readClipboard(deadlineNanos: Long): String = ""
 
@@ -236,6 +265,22 @@ internal class ShortcutEngine(
             throw IOException("VAULT_UNAVAILABLE")
 
         fun listLaunchableApps(): List<JSONObject> = emptyList()
+
+        /** Returns `{packageName, screenName}` for the current foreground window on default display, if available. */
+        fun resolveForegroundApp(): JSONObject? = null
+
+        /**
+         * Resolves rich app-specific context (`{selection?, screenName?, ts?}`) for custom-canvas
+         * apps (e.g., Moon+ Reader) whose text does not appear in standard Android accessibility nodes.
+         * Implementations must only return highlights strictly newer than [minNoteTsMs] and committed
+         * around [eventTsMs] when [eventType] != "manual".
+         */
+        fun resolveSidekickContext(
+            packageName: String,
+            eventType: String,
+            eventTsMs: Long,
+            minNoteTsMs: Long,
+        ): JSONObject? = null
 
         val enableTriggerScheduler: Boolean get() = false
 
@@ -348,6 +393,37 @@ internal class ShortcutEngine(
     private var activeRecording: ActiveRecording? = null
     private val endedRecordings = LinkedHashMap<String, JSONObject>()
 
+    private val sidekick: ShortcutSidekick = ShortcutSidekick(
+        stateFile = store.sidekickStateFile,
+        listShortcuts = { store.listAllShortcuts() },
+        startLiveWatch = { listener -> env.uiBackend.startLiveWatch(listener) },
+        readClipboard = {
+            runCatching { env.readClipboard(env.nanoTime() + TimeUnit.SECONDS.toNanos(2)) }.getOrDefault("")
+        },
+        resolveAppLabel = { pkg ->
+            env.resolveLaunchablePackage(pkg)?.label
+                ?: pkg.substringAfterLast('.').replaceFirstChar { it.uppercaseChar() }
+        },
+        resolveForegroundApp = { env.resolveForegroundApp() },
+        resolveAppContext = { pkg, eventType, eventTsMs, minNoteTsMs ->
+            env.resolveSidekickContext(pkg, eventType, eventTsMs, minNoteTsMs)
+        },
+        awaitExecution = ::awaitSidekickExecution,
+        executeShortcut = { record, revision, inputs, confirmedByUser ->
+            executeForSidekick(record, revision, inputs, confirmedByUser)
+        },
+        clockMs = { env.clockMs() },
+        saveNote = { text, sourcePackage, sourceLabel, sourceUrl ->
+            env.requireOwnerUnlocked(env.nanoTime() + TimeUnit.SECONDS.toNanos(2))
+            // Notebook titles the card from the text and files it in its default list.
+            env.saveNotebookNote("", text, "", sourcePackage, sourceLabel, sourceUrl, env.nanoTime() + TimeUnit.SECONDS.toNanos(10))
+        },
+        askSystemAi = { prompt ->
+            env.requireOwnerUnlocked(env.nanoTime() + TimeUnit.SECONDS.toNanos(2))
+            env.answerWithSystemAi(prompt, SIDEKICK_TRANSLATE_TIMEOUT_MS, env.nanoTime() + TimeUnit.MILLISECONDS.toNanos(SIDEKICK_TRANSLATE_TIMEOUT_MS + 2_000L), "translate text")
+        },
+    )
+
     /** Performs Broker startup recovery: fails interrupted runs and reconciles abandoned hosts. */
     fun recoverOnStartup() {
         val abandoned = store.recoverOnStartup()
@@ -369,16 +445,19 @@ internal class ShortcutEngine(
                 TimeUnit.SECONDS,
             )
         }
+        sidekick.initialize()
     }
 
     /** Called on device lock or Android user change: clears all memory-only outputs and cancels active runs. */
     fun onOwnerUnavailable() {
         store.clearAllCachedOutputs()
+        sidekick.onOwnerUnavailable()
         for (run in activeRuns.values) run.requestCancel()
     }
 
     /** Called when workspace policy blocks packages: evicts cached outputs and cancels affected runs. */
     fun onPackagesBlocked(blockedPackages: Set<String>) {
+        sidekick.onPackagesBlocked(blockedPackages)
         if (blockedPackages.isEmpty()) return
         store.evictOutputsForPackages(blockedPackages)
         for (run in activeRuns.values) {
@@ -407,6 +486,7 @@ internal class ShortcutEngine(
             activeRecording?.idleTask?.cancel(false)
             activeRecording = null
         }
+        sidekick.shutdown()
         scheduler.shutdownNow()
         runPool.shutdownNow()
     }
@@ -447,6 +527,20 @@ internal class ShortcutEngine(
             "shortcuts/kv/get" -> kvGet(input)
             "shortcuts/kv/set" -> kvSet(input)
             "shortcuts/kv/delete" -> kvDelete(input)
+            "shortcuts/sidekick/config/get" -> sidekick.configuration(input, false)
+            "shortcuts/sidekick/config/set" -> sidekick.configuration(input, true)
+            "shortcuts/sidekick/show" -> sidekick.show(input)
+            "shortcuts/sidekick/dismiss" -> {
+                ShortcutJson.requireOnlyKeys(input, setOf("selectionId"))
+                sidekick.dismiss(requireUuid(input, "selectionId"))
+            }
+            "shortcuts/sidekick/capture" -> sidekick.capture(input)
+            "shortcuts/sidekick/status" -> sidekickStatus(input)
+            "shortcuts/sidekick/setEnabled" -> sidekickSetEnabled(input)
+            "shortcuts/sidekick/respond" -> sidekickRespond(input)
+            "shortcuts/sidekick/run" -> sidekickRun(input)
+            "shortcuts/sidekick/context" -> sidekickContext(input)
+            "shortcuts/sidekick/quickAction" -> sidekickQuickAction(input)
             "recordings/start" -> recordingsStart(input)
             "recordings/preview" -> recordingsPreview(input)
             "recordings/inspect" -> recordingsInspect(input)
@@ -775,6 +869,10 @@ internal class ShortcutEngine(
         val saveDirectly = ShortcutJson.optionalBoolean(input, "save", false)
         val modelAllowed = if (input.has("modelAllowed")) ShortcutJson.requireBoolean(input, "modelAllowed") else false
         if (saveDirectly) {
+            if (definition.sidekick?.enabled == true && definition.sidekick.triggers.any { it.autoRun } &&
+                !definition.canAutoRunInSidekick) {
+                throw IOException("APP_INPUT_CONFIRMATION_REQUIRED")
+            }
             for ((pkg, normComp) in definition.referencedAppIds()) {
                 env.requireLaunchableApp(pkg, normComp)
             }
@@ -1002,6 +1100,86 @@ internal class ShortcutEngine(
         val key = ShortcutJson.requireString(input, "key")
         val deleted = store.kvDelete(bucket, key)
         return JSONObject().put("bucket", bucket).put("key", key).put("deleted", deleted)
+    }
+
+    // ---- AI Sidekick Mode ----
+
+    private fun sidekickStatus(input: JSONObject): JSONObject {
+        ShortcutJson.requireOnlyKeys(input, emptySet())
+        return sidekick.status()
+    }
+
+    private fun sidekickSetEnabled(input: JSONObject): JSONObject {
+        ShortcutJson.requireOnlyKeys(input, setOf("enabled"))
+        val enabled = ShortcutJson.requireBoolean(input, "enabled")
+        return sidekick.setEnabled(enabled)
+    }
+
+    private fun sidekickRespond(input: JSONObject): JSONObject {
+        ShortcutJson.requireOnlyKeys(input, setOf("suggestionId", "action"))
+        val suggestionId = requireUuid(input, "suggestionId")
+        val action = ShortcutJson.requireString(input, "action")
+        return sidekick.respond(suggestionId, action)
+    }
+
+    private fun sidekickRun(input: JSONObject): JSONObject {
+        ShortcutJson.requireOnlyKeys(input, setOf("shortcutId", "inputs"))
+        val shortcutId = requireUuid(input, "shortcutId")
+        val explicitInputs = if (input.has("inputs") && !input.isNull("inputs")) {
+            ShortcutJson.requireObject(input, "inputs")
+        } else null
+        return sidekick.runShortcut(shortcutId, explicitInputs)
+    }
+
+    private fun sidekickContext(input: JSONObject): JSONObject {
+        ShortcutJson.requireOnlyKeys(
+            input,
+            setOf("type", "packageName", "appLabel", "screenName", "sourceUrl", "className", "resourceId", "elementText", "label", "selection", "text", "editable", "selector", "ts", "author", "sensitive", "isPassword"),
+        )
+        for (flag in listOf("editable", "sensitive", "isPassword")) if (input.has(flag)) ShortcutJson.requireBoolean(input, flag)
+        return sidekick.onEvent(input)
+    }
+
+    private fun sidekickQuickAction(input: JSONObject): JSONObject {
+        ShortcutJson.requireOnlyKeys(input, setOf("action", "selectionId", "text", "targetLanguage"))
+        val action = ShortcutJson.requireString(input, "action")
+        val selectionId = if (input.has("selectionId") && !input.isNull("selectionId")) requireUuid(input, "selectionId") else null
+        val text = ShortcutJson.optionalString(input, "text")
+        val targetLanguage = ShortcutJson.optionalString(input, "targetLanguage")
+        return sidekick.quickAction(action, selectionId, text, targetLanguage)
+    }
+
+    private fun executeForSidekick(
+        record: ShortcutStore.ShortcutRecord,
+        expectedRevision: Int,
+        inputs: JSONObject,
+        confirmedByUser: Boolean,
+    ): JSONObject {
+        val reqId = UUID.randomUUID().toString()
+        return shortcutsRun(
+            JSONObject()
+                .put("shortcutId", record.shortcutId)
+                .put("revision", expectedRevision)
+                .put("requestId", reqId)
+                .put("inputs", inputs)
+                .put("confirmAppInput", confirmedByUser),
+        )
+    }
+
+    private fun awaitSidekickExecution(started: JSONObject): JSONObject {
+        val runId = started.getString("runId")
+        val waitUntil = System.nanoTime() + TimeUnit.SECONDS.toNanos(15)
+        var latest = started
+        while (latest.optString("status") !in ShortcutStore.TERMINAL_STATUSES && System.nanoTime() < waitUntil) {
+            try {
+                Thread.sleep(60L)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                break
+            }
+            latest = shortcutsRunStatus(JSONObject().put("runId", runId).put("includeOutputs", true))
+        }
+        return latest
     }
 
     private fun evaluateTriggersSafe() {
@@ -1930,6 +2108,26 @@ internal class ShortcutEngine(
                 env.postNotification(title, body, step.channel, ctx.runDeadlineNanos)
                 step.channel
             }
+            is ShortcutDefinition.Step.NotebookSave -> {
+                val title = ShortcutFlow.interpolate(step.title, varsSnapshot)
+                val body = ShortcutFlow.interpolate(step.body, varsSnapshot)
+                if (body.isBlank()) throw IOException("VALUE_UNAVAILABLE")
+                val category = ShortcutFlow.interpolate(step.category, varsSnapshot)
+                val srcPkg = ShortcutFlow.interpolate(step.sourcePackage, varsSnapshot)
+                val srcLabel = ShortcutFlow.interpolate(step.sourceLabel, varsSnapshot)
+                val srcUrl = ShortcutFlow.interpolate(step.sourceUrl, varsSnapshot)
+                val saved = env.saveNotebookNote(
+                    title = title,
+                    body = body,
+                    category = category,
+                    sourcePackage = srcPkg,
+                    sourceLabel = srcLabel,
+                    sourceUrl = srcUrl,
+                    deadlineNanos = ctx.runDeadlineNanos,
+                )
+                step.output?.let { outName -> recordOutput(ctx, outName, saved, outputPrefix) }
+                saved.optString("id").takeIf { it.isNotEmpty() } ?: "saved"
+            }
             is ShortcutDefinition.Step.WaitFor,
             is ShortcutDefinition.Step.Read,
             is ShortcutDefinition.Step.Click,
@@ -2634,6 +2832,7 @@ internal class ShortcutEngine(
                 }
             }
 
+            sidekick.pauseForLiveRecording()
             val watcher = env.uiBackend.startLiveWatch { event ->
                 handleLiveWatchEvent(recordingId, event)
             }
@@ -3463,6 +3662,7 @@ internal class ShortcutEngine(
             } catch (_: Exception) {
             }
             rec.liveWatcher = null
+            sidekick.resumeAfterLiveRecording()
             ShortcutStore.CLEANUP_RELEASED
         } else {
             val lease = rec.lease

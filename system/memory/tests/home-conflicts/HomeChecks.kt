@@ -33,7 +33,8 @@ class HomeChecks : Instrumentation() {
     {"schema":"taku.feed-card/1","id":"$key","source":{"id":"agent","app":"Memory","package":"org.agentos.memory"},
      "rank":1.31,"createdAt":1,"expiresAt":$expires,"summary":"Meeting",
      "pin":{"label":"Meeting","icon":{"kind":"pixel","glyph":"chat"}},
-     "ui":{"catalog":"taku-feed-1","state":{"decisions":[{"decisionId":"d-test","decisionRevision":1}]},"spec":{"root":"card","elements":{"card":{"type":"Column","children":[]}}}},
+     "ui":{"catalog":"taku-nsh-1","brief":"An invitation that clashes with a plan.",
+      "params":{"state":{"decisions":[{"decisionId":"d-test","decisionRevision":1}]}}},
      "actions":{}}
   """)
 
@@ -107,7 +108,7 @@ class HomeChecks : Instrumentation() {
   private fun checkAsk() {
     val context=targetContext
     val first=card(id,System.currentTimeMillis()+60_000)
-    first.getJSONObject("ui").getJSONObject("state").getJSONArray("decisions")
+    first.getJSONObject("ui").getJSONObject("params").getJSONObject("state").getJSONArray("decisions")
       .put(JSONObject().put("decisionId","d-second").put("decisionRevision",1))
     val answer=java.util.concurrent.atomic.AtomicReference(snapshot(first))
     val repo=FeedRepository(context,emptyList()) { answer.get() }
@@ -121,7 +122,7 @@ class HomeChecks : Instrumentation() {
     stale()
     check(AgentGateway.creates==0 && AgentGateway.writes==0)
     val revised=JSONObject(first.toString())
-    revised.getJSONObject("ui").getJSONObject("state").getJSONArray("decisions").getJSONObject(1).put("decisionRevision",2)
+    revised.getJSONObject("ui").getJSONObject("params").getJSONObject("state").getJSONArray("decisions").getJSONObject(1).put("decisionRevision",2)
     answer.set(snapshot(revised))
     stale()
     check(AgentGateway.creates==0 && AgentGateway.writes==0)
@@ -240,7 +241,7 @@ class HomeChecks : Instrumentation() {
   private fun checkPendingAsk(changed: Boolean) {
     val until=System.currentTimeMillis()+60_000
     fun group(token:String) = card(id,until).also {
-      it.getJSONObject("ui").getJSONObject("state").put("decisionCount",3000).put("groupRevision",token)
+      it.getJSONObject("ui").getJSONObject("params").getJSONObject("state").put("decisionCount",3000).put("groupRevision",token)
     }
     val waiting=CompletableDeferred<JSONObject>()
     val started=CountDownLatch(1)

@@ -1,7 +1,6 @@
 /** Read-only presentation of native records. The native thread remains authoritative. */
 import {phoneToolKeys, phoneToolResultText} from './phoneTools.ts';
-import {isStateCardItem, parseUiRequest, type CardPresentation, type MainReply, type UiRequest} from './genui.ts';
-import {parseMainReply} from './genuiCompose.ts';
+import {isStateCardItem, parseMainReply, parseUiRequest, type CardPresentation, type MainReply, type UiRequest} from './genui.ts';
 import {appReply, type WebAppReceipt} from './appReply.ts';
 import type {LocalAppReceipt} from './localAppReply.ts';
 
@@ -428,7 +427,7 @@ export function projectSession(value: unknown): SessionView {
             const safeText = carrier && !readableText.startsWith('@taku.reply') ? readableText : '';
             const app = appReply(safeText, active, status !== 'completed', false);
             parts.push({id: `${turnId}/reply/${replyId}`, ...app, active: false,
-              ...(!app.localApp && !app.webApp ? {replyState: {phase: 'failed' as const, code: 'INVALID_REPLY_VIEW'}} : {})});
+              ...(!app.localApp && !app.webApp ? {replyState: {phase: 'failed' as const, code: 'INVALID_REPLY_RECORD'}} : {})});
           }
           return;
         }

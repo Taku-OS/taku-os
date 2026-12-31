@@ -1,7 +1,7 @@
 /**
  * One Codex or Claude Code session from a paired environment (Option A layout, Direction A
  * details). On the phone it is the `TakuStewardSession` root of StewardSessionActivity (its own
- * light window, see SessionRoot.tsx).
+ * window in the system's light or dark, see SessionRoot.tsx).
  * Everything shown is the bridge's session; the composer sends the next message with the Model /
  * Reasoning / Speed picked in its sheet.
  */
@@ -17,14 +17,15 @@ import {
 import {Icon, ProviderMark, ProviderTile, type IconName} from './icons';
 import {pickImage, type PickedImage} from './native.ts';
 import {
-  ago, approvalMeta, cleanTitle, clock, deliveryNote, elapsed, liveSteps, modelPillLabel, sessionKey, statusColor, statusLabel, DELIVERY_NOTE_MS,
+  ago, approvalMeta, cleanTitle, clock, deliveryNote, elapsed, liveSteps, modelPillLabel, sessionKey, statusLabel, DELIVERY_NOTE_MS,
 } from './presentation.ts';
 import {actionError, settledUndo, SPRING, UndoBar, useNow, type UndoMessage} from './SessionCards';
 import {allowSessionLabel, DeclineSheet, DiffSheet, ModelSheet, InWindowSheets} from './SessionSheets';
 import {StewardMarkdown} from './StewardMarkdown';
 import {steward, useSteward} from './store.ts';
 import {approvalClass, effectiveMode, isBusy, type ModelChoice, type QueuedMessage} from './runtime.ts';
-import {DiffNumbers, IconButton, Notice, PillButton, ink, type, ui} from './ui';
+import {DiffNumbers, IconButton, Notice, PillButton, ink, statusDot, type, ui} from './ui';
+import {pick, stewardStyles} from './palette.ts';
 import {useTakuFonts} from '../theme/useTakuFonts';
 
 const idPattern = /^[A-Za-z0-9._:@-]{1,160}$/;
@@ -33,22 +34,21 @@ function Backdrop() {
   return <Svg style={StyleSheet.absoluteFill} preserveAspectRatio="none" viewBox="0 0 100 100">
     <Defs>
       <LinearGradient id="steward-bg" x1="0" y1="0" x2="0" y2="1">
-        <Stop offset="0" stopColor="#A8BDE2"/><Stop offset="0.45" stopColor="#C9D4E6"/><Stop offset="1" stopColor="#E6E9EF"/>
+        <Stop offset="0" stopColor={sky.top}/><Stop offset="0.45" stopColor={sky.middle}/><Stop offset="1" stopColor={sky.bottom}/>
       </LinearGradient>
     </Defs>
     <Rect x="0" y="0" width="100" height="100" fill="url(#steward-bg)"/>
   </Svg>;
 }
 
-/** The A-version light canvas; the session window's theme starts on the same #C6D3E8. */
-export const SESSION_CANVAS = '#C6D3E8';
+const sky = stewardStyles(() => pick({top: ['#A8BDE2', '#232E42'], middle: ['#C9D4E6', '#181C24'], bottom: ['#E6E9EF', '#121316']}));
 
 export function StewardSessionScreen({computerId, sessionId, openDiff, onBack}: {
   computerId: string; sessionId: string; openDiff: boolean; onBack: () => void;
 }) {
   const [fonts, fontError] = useTakuFonts();
   const valid = idPattern.test(computerId) && idPattern.test(sessionId);
-  return <View style={{flex: 1, backgroundColor: SESSION_CANVAS}}>
+  return <View style={{flex: 1, backgroundColor: ink.canvas}}>
     <Backdrop/>
     {!fonts && !fontError ? <ActivityIndicator style={{flex: 1}} color={ink.secondary}/>
       : valid ? <InWindowSheets.Provider value={true}>
@@ -182,24 +182,24 @@ function Session({computerId, sessionId, openDiff, goBack}: {computerId: string;
   return <View style={{flex: 1, paddingTop: insets.top, paddingBottom: insets.bottom}}>
     <View onLayout={e => setHeadBottom(e.nativeEvent.layout.y + e.nativeEvent.layout.height)}>
       <Header title={title} subtitle={[settled ? 'Settled' : statusLabel(session.status), session.project, name].filter(Boolean).join(' · ')} onBack={goBack}
-        provider={session.provider} dot={settled ? ink.tertiary : statusColor(session.status)}
+        provider={session.provider} dot={settled ? ink.tertiary : statusDot(session.status)}
         onTitle={() => setMenu(m => m === 'title' ? null : 'title')} onMore={() => setMenu(m => m === 'more' ? null : 'more')}/>
     </View>
     <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{flexGrow: 0}} contentContainerStyle={styles.chips}>
       {session.branch ? <View style={styles.chip}><Icon name="branch" size={14} color={ink.muted} strokeWidth={2}/>
-        <Text style={type(12.5, 'mono', '#3D423D', 1.2)}>{session.branch}</Text></View> : null}
+        <Text style={type(12.5, 'mono', ink.chipText, 1.2)}>{session.branch}</Text></View> : null}
       {session.worktree ? <View style={styles.chip}><Icon name="layers" size={14} color={ink.muted} strokeWidth={2}/>
-        <Text style={type(13, 'regular', '#3D423D', 1.2)}>Worktree</Text></View> : null}
+        <Text style={type(13, 'regular', ink.chipText, 1.2)}>Worktree</Text></View> : null}
       {session.prUrl ? <Pressable accessibilityRole="link" accessibilityLabel={`Open ${session.prLabel || 'pull request'}`}
         onPress={() => { void Linking.openURL(session.prUrl).catch(() => {}); }} style={styles.chip}>
         <Icon name="arrowUpRight" size={14} color={ink.muted} strokeWidth={2}/>
-        <Text style={type(13, 'regular', '#3D423D', 1.2)}>{session.prLabel || 'Pull request'}</Text>
+        <Text style={type(13, 'regular', ink.chipText, 1.2)}>{session.prLabel || 'Pull request'}</Text>
       </Pressable> : null}
       {/* The permission mode is always visible; tapping it opens the sheet where it switches. */}
       <Pressable accessibilityRole="button" accessibilityLabel={`Permissions: ${permissionModeLabel(mode)}. Change`} onPress={() => setModelOpen(true)}
         style={[styles.chip, permissionModeKind(mode) === 'auto' && styles.chipAuto]}>
         <Icon name="shield" size={14} color={permissionModeKind(mode) === 'auto' ? ink.okInk : ink.muted} strokeWidth={2}/>
-        <Text style={type(13, 'regular', permissionModeKind(mode) === 'auto' ? ink.okInk : '#3D423D', 1.2)}>
+        <Text style={type(13, 'regular', permissionModeKind(mode) === 'auto' ? ink.okInk : ink.chipText, 1.2)}>
           {permissionModeLabel(mode)}{grant?.labels.length && !grant.all ? ` · ${grant.labels.length === 1 ? grant.labels[0] : `${grant.labels.length} allowed`}` : ''}
         </Text>
       </Pressable>
@@ -228,14 +228,14 @@ function Session({computerId, sessionId, openDiff, goBack}: {computerId: string;
         {images.map((image, index) => <View key={index}>
           <Image source={{uri: `data:${image.mime};base64,${image.data}`}} style={styles.thumb}/>
           <Pressable accessibilityLabel="Remove photo" onPress={() => setImages(current => current.filter((_, i) => i !== index))} style={styles.thumbRemove}>
-            <Icon name="close" size={12} color="#FFFFFF" strokeWidth={2.4}/>
+            <Icon name="close" size={12} color={ink.onInverse} strokeWidth={2.4}/>
           </Pressable>
         </View>)}
       </ScrollView> : null}
       <TextInput ref={input} value={draft} onChangeText={setDraft} placeholder="" multiline
         style={[type(16, 'regular', ink.primary, 1.4), styles.input]} accessibilityLabel="Message"/>
       <View style={[ui.row, {gap: 4}]}>
-        <IconButton icon="plus" label="Add a photo" size={40} fill="rgba(18,20,18,0.05)" onPress={() => { void addImage(); }}/>
+        <IconButton icon="plus" label="Add a photo" size={40} fill={ink.control} onPress={() => { void addImage(); }}/>
         <Pressable accessibilityRole="button" accessibilityLabel={`Model ${modelLabel}`} onPress={() => setModelOpen(true)} style={styles.modelPill}>
           <ProviderMark provider={session.provider} size={16}/>
           <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}
@@ -245,11 +245,11 @@ function Session({computerId, sessionId, openDiff, goBack}: {computerId: string;
           <Icon name="chevronDown" size={14} color={ink.muted}/>
         </Pressable>
         <View style={{flex: 1}}/>
-        {running && !canSend ? <IconButton icon="stop" label="Stop" size={40} fill="#1B1B1B" color="#FFFFFF" onPress={() => { void stop(); }}/>
+        {running && !canSend ? <IconButton icon="stop" label="Stop" size={40} fill={ink.inverse} color={ink.onInverse} onPress={() => { void stop(); }}/>
           : <Pressable accessibilityRole="button" accessibilityLabel={isBusy(session) ? 'Send now, steering or queued' : 'Send'}
             disabled={!canSend || busy === 'send'} onPress={() => { void send(); }}
-            style={[styles.send, canSend && {backgroundColor: '#1B1B1B'}]}>
-            {busy === 'send' ? <ActivityIndicator size="small" color="#FFFFFF"/> : <Icon name="arrowUp" size={20} color={canSend ? '#FFFFFF' : '#6B7276'} strokeWidth={2}/>}
+            style={[styles.send, canSend && {backgroundColor: ink.inverse}]}>
+            {busy === 'send' ? <ActivityIndicator size="small" color={ink.onInverse}/> : <Icon name="arrowUp" size={20} color={canSend ? ink.onInverse : ink.sendGlyph} strokeWidth={2}/>}
           </Pressable>}
       </View>
       {error ? <Text style={[type(13, 'regular', ink.del, 1.35), {paddingHorizontal: 4, paddingTop: 6}]}>{error}</Text> : null}
@@ -270,7 +270,7 @@ function Session({computerId, sessionId, openDiff, goBack}: {computerId: string;
             <Icon name="folder" size={14} color={ink.muted}/>
             <Text style={type(12, 'regular', ink.muted, 1.3)}>{`${session.worktree ? 'Worktree' : 'Folder'}${name ? ` on ${name}` : ''}`}</Text>
           </View>
-          <Text selectable style={[type(12, 'mono', '#2C3440', 1.45), {marginTop: 3}]}>{path}</Text>
+          <Text selectable style={[type(12, 'mono', ink.codeText, 1.45), {marginTop: 3}]}>{path}</Text>
         </View>
         <MenuItem icon="copy" label="Copy path" onPress={() => { setMenu(null); void Clipboard.setStringAsync(path); }}/>
         <View style={styles.menuDivider}/>
@@ -359,9 +359,9 @@ function MenuItem({icon, label, onPress, trailing, quiet}: {
   icon: 'copy' | 'refresh' | 'file' | 'arrowUpRight' | 'stop' | 'diff' | 'pencil' | 'branch' | 'archive' | 'restore';
   label: string; onPress: () => void; trailing?: React.ReactNode; quiet?: boolean;
 }) {
-  return <Pressable accessibilityRole="menuitem" onPress={onPress} style={({pressed}) => [styles.menuItem, pressed && {backgroundColor: 'rgba(0,0,0,0.045)'}]}>
-    <Icon name={icon} size={19} color={quiet ? '#77716A' : ink.secondary}/>
-    <Text style={[type(15, 'regular', quiet ? '#5A4F45' : ink.primary, 1.3), {flex: 1}]}>{label}</Text>
+  return <Pressable accessibilityRole="menuitem" onPress={onPress} style={({pressed}) => [styles.menuItem, pressed && {backgroundColor: ink.pressed}]}>
+    <Icon name={icon} size={19} color={quiet ? ink.quietIcon : ink.secondary}/>
+    <Text style={[type(15, 'regular', quiet ? ink.quietText : ink.primary, 1.3), {flex: 1}]}>{label}</Text>
     {trailing}
   </Pressable>;
 }
@@ -371,10 +371,10 @@ function Header({title, subtitle, onBack, provider, dot, onTitle, onMore}: {
   onTitle?: () => void; onMore?: () => void;
 }) {
   return <View style={styles.head}>
-    <IconButton icon="arrowLeft" label="Back" fill="rgba(255,255,255,0.72)" onPress={onBack}/>
+    <IconButton icon="arrowLeft" label="Back" fill={ink.glassControl} onPress={onBack}/>
     {provider ? <ProviderMark provider={provider} size={28}/> : null}
     <Pressable accessibilityRole="button" accessibilityLabel={`${title}. Show the full title`} disabled={!onTitle} onPress={onTitle}
-      style={({pressed}) => [styles.title, pressed && {backgroundColor: 'rgba(255,255,255,0.35)'}]}>
+      style={({pressed}) => [styles.title, pressed && {backgroundColor: ink.glassPressed}]}>
       <Text numberOfLines={2} style={type(15.75, 'medium', ink.primary, 1.22)}>{title}</Text>
       {subtitle ? <View style={[ui.row, {gap: 6, marginTop: 2}]}>
         {dot ? <View style={{width: 7, height: 7, borderRadius: 3.5, backgroundColor: dot}}/> : null}
@@ -417,7 +417,7 @@ function MessageView({message, provider, withChanges, onReviewDiff}: {
           <DiffNumbers added={stat.added} removed={stat.removed} size={12.5}/>
         </View>
         {files.slice(0, 6).map(file => <View key={file.path} style={[ui.row, {gap: 8, minHeight: 30, paddingHorizontal: 14}]}>
-          <Text numberOfLines={1} ellipsizeMode="head" style={[type(12.5, 'mono', '#2C3440', 1.3), {flex: 1}]}>{file.path}</Text>
+          <Text numberOfLines={1} ellipsizeMode="head" style={[type(12.5, 'mono', ink.codeText, 1.3), {flex: 1}]}>{file.path}</Text>
           <DiffNumbers added={file.added} removed={file.removed} size={12}/>
         </View>)}
         {files.length > 6 ? <Text style={[type(12.5, 'regular', ink.muted, 1.3), {paddingHorizontal: 14, paddingBottom: 4}]}>{`${files.length - 6} more`}</Text> : null}
@@ -444,9 +444,9 @@ function ApprovalCard({approval, busy, onDecide, onDecline}: {
         <Icon name="shield" size={16} color={ink.orangeInk}/>
         <Text style={type(12.5, 'medium', ink.orangeInk, 1.3)}>{approval.desktopOnly ? 'Confirm on desktop' : approval.title || 'Wants to run a command'}</Text>
       </View>
-      {approval.command ? <Text selectable style={[type(13, 'mono', '#2A2622', 1.5), {marginTop: 6}]}>{approval.command}</Text> : null}
-      {approvalMeta(approval) ? <Text style={[type(12, 'mono', 'rgba(0,0,0,0.5)', 1.4), {marginTop: 6}]}>{approvalMeta(approval)}</Text> : null}
-      {approval.detail ? <Text style={[type(12.5, 'regular', 'rgba(0,0,0,0.52)', 1.4), {marginTop: 6}]}>{approval.detail}</Text> : null}
+      {approval.command ? <Text selectable style={[type(13, 'mono', ink.askText, 1.5), {marginTop: 6}]}>{approval.command}</Text> : null}
+      {approvalMeta(approval) ? <Text style={[type(12, 'mono', ink.note, 1.4), {marginTop: 6}]}>{approvalMeta(approval)}</Text> : null}
+      {approval.detail ? <Text style={[type(12.5, 'regular', ink.note, 1.4), {marginTop: 6}]}>{approval.detail}</Text> : null}
     </View>
     <View style={[ui.row, {gap: 8, marginTop: 12}]}>
       <PillButton label="Decline" variant="secondary" disabled={!!busy} onPress={onDecline} style={{flex: 1}}/>
@@ -530,14 +530,14 @@ function QuestionCard({question, busy, onAnswer}: {question: PendingQuestion; bu
         <Icon name="question" size={16} color={ink.orangeInk}/>
         <Text style={type(12.5, 'medium', ink.orangeInk, 1.3)}>{question.multiSelect ? 'Asks · choose any' : 'Asks'}</Text>
       </View>
-      <Text style={[type(15, 'regular', '#2A2622', 1.4), {marginTop: 6}]}>{question.text}</Text>
+      <Text style={[type(15, 'regular', ink.askText, 1.4), {marginTop: 6}]}>{question.text}</Text>
     </View>
     {question.options.map(option => {
       const on = picked.includes(option.id);
       return <Pressable key={option.id} accessibilityRole={question.multiSelect ? 'checkbox' : 'radio'} accessibilityState={{checked: on}}
         onPress={() => toggle(option.id)} style={[styles.option, on && styles.optionOn]}>
         <View style={[question.multiSelect ? styles.checkbox : styles.radio, on && styles.markOn]}>
-          {on ? <Icon name="check" size={12} color="#FFFFFF" strokeWidth={2.6}/> : null}
+          {on ? <Icon name="check" size={12} color={ink.onInverse} strokeWidth={2.6}/> : null}
         </View>
         <View style={{flex: 1}}>
           <Text style={type(15, 'regular', ink.primary, 1.35)}>{option.label}</Text>
@@ -552,50 +552,50 @@ function QuestionCard({question, busy, onAnswer}: {question: PendingQuestion; bu
   </View>;
 }
 
-const styles = StyleSheet.create({
+const styles = stewardStyles(() => StyleSheet.create({
   head: {flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 58, paddingTop: 4, paddingBottom: 4, paddingLeft: 12, paddingRight: 6},
   title: {flex: 1, minWidth: 0, paddingHorizontal: 4, paddingVertical: 3, borderRadius: 12},
   titleCard: {position: 'absolute', left: 12, right: 12, paddingTop: 16, paddingHorizontal: 16, paddingBottom: 14, borderRadius: 24,
-    backgroundColor: 'rgba(255,255,255,0.985)', shadowColor: '#14202D', shadowOpacity: 0.24, shadowRadius: 24, shadowOffset: {width: 0, height: 12}, elevation: 12},
-  titleField: {marginTop: 10, minHeight: 72, maxHeight: 140, paddingHorizontal: 14, paddingVertical: 12, borderRadius: 16, backgroundColor: '#F1F3F6',
+    backgroundColor: ink.popover, shadowColor: '#14202D', shadowOpacity: 0.24, shadowRadius: 24, shadowOffset: {width: 0, height: 12}, elevation: 12},
+  titleField: {marginTop: 10, minHeight: 72, maxHeight: 140, paddingHorizontal: 14, paddingVertical: 12, borderRadius: 16, backgroundColor: ink.field,
     textAlignVertical: 'top'},
   path: {paddingTop: 8, paddingHorizontal: 12, paddingBottom: 6},
-  menuDivider: {height: 1, marginVertical: 4, marginHorizontal: 10, backgroundColor: 'rgba(0,0,0,0.06)'},
+  menuDivider: {height: 1, marginVertical: 4, marginHorizontal: 10, backgroundColor: ink.chip},
   chips: {flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 16, paddingTop: 2, paddingBottom: 8},
-  chip: {flexDirection: 'row', alignItems: 'center', gap: 5, height: 32, paddingLeft: 9, paddingRight: 10, borderRadius: 16, backgroundColor: 'rgba(255,255,255,0.62)'},
-  chipAuto: {backgroundColor: 'rgba(226,240,230,0.9)'},
+  chip: {flexDirection: 'row', alignItems: 'center', gap: 5, height: 32, paddingLeft: 9, paddingRight: 10, borderRadius: 16, backgroundColor: ink.glassChip},
+  chipAuto: {backgroundColor: ink.autoFill},
   system: {textAlign: 'center', marginTop: 14, marginHorizontal: 12},
-  steps: {marginTop: 14, paddingVertical: 8, paddingHorizontal: 12, borderRadius: 18, backgroundColor: 'rgba(255,255,255,0.55)',
-    borderWidth: 1, borderColor: 'rgba(255,255,255,0.6)'},
+  steps: {marginTop: 14, paddingVertical: 8, paddingHorizontal: 12, borderRadius: 18, backgroundColor: ink.glassSoft,
+    borderWidth: 1, borderColor: ink.stepEdge},
   stepIcon: {width: 20, height: 20, alignItems: 'center', justifyContent: 'center'},
-  queued: {flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 36, paddingHorizontal: 12, borderRadius: 14, backgroundColor: 'rgba(18,20,18,0.05)'},
-  queuedFailed: {backgroundColor: '#FBEAE7'},
+  queued: {flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 36, paddingHorizontal: 12, borderRadius: 14, backgroundColor: ink.control},
+  queuedFailed: {backgroundColor: ink.errorFill},
   feed: {paddingHorizontal: 16, paddingTop: 4, paddingBottom: 24},
   userBubble: {alignSelf: 'flex-end', maxWidth: '86%', marginTop: 6, paddingHorizontal: 16, paddingVertical: 12, borderRadius: 22, borderBottomRightRadius: 6,
-    backgroundColor: 'rgba(255,255,255,0.82)'},
+    backgroundColor: ink.glassHigh},
   userTime: {alignSelf: 'flex-end', marginTop: 6, marginRight: 6},
-  messageImage: {width: 132, height: 132, borderRadius: 14, backgroundColor: 'rgba(0,0,0,0.06)'},
-  agentCard: {marginTop: 8, padding: 16, borderRadius: 24, backgroundColor: 'rgba(255,255,255,0.74)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.7)'},
-  changes: {marginTop: 6, borderRadius: 18, backgroundColor: 'rgba(232,237,244,0.8)', overflow: 'hidden'},
+  messageImage: {width: 132, height: 132, borderRadius: 14, backgroundColor: ink.chip},
+  agentCard: {marginTop: 8, padding: 16, borderRadius: 24, backgroundColor: ink.glass, borderWidth: 1, borderColor: ink.glassEdge},
+  changes: {marginTop: 6, borderRadius: 18, backgroundColor: ink.changesFill, overflow: 'hidden'},
   tests: {flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 6, paddingHorizontal: 14, paddingVertical: 10,
-    borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: 'rgba(0,0,0,0.08)'},
+    borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: ink.edge},
   ask: {paddingHorizontal: 14, paddingVertical: 12, borderRadius: 16, backgroundColor: ink.askFill},
-  option: {flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 8, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 14, backgroundColor: 'rgba(0,0,0,0.04)'},
-  optionOn: {backgroundColor: 'rgba(0,0,0,0.08)'},
-  radio: {width: 20, height: 20, borderRadius: 10, borderWidth: 1.5, borderColor: 'rgba(0,0,0,0.32)', alignItems: 'center', justifyContent: 'center'},
-  checkbox: {width: 20, height: 20, borderRadius: 6, borderWidth: 1.5, borderColor: 'rgba(0,0,0,0.32)', alignItems: 'center', justifyContent: 'center'},
-  markOn: {backgroundColor: '#1B1B1B', borderColor: '#1B1B1B'},
-  note: {marginTop: 10, minHeight: 44, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 14, backgroundColor: 'rgba(0,0,0,0.04)'},
+  option: {flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 8, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 14, backgroundColor: ink.washLight},
+  optionOn: {backgroundColor: ink.edge},
+  radio: {width: 20, height: 20, borderRadius: 10, borderWidth: 1.5, borderColor: ink.faint, alignItems: 'center', justifyContent: 'center'},
+  checkbox: {width: 20, height: 20, borderRadius: 6, borderWidth: 1.5, borderColor: ink.faint, alignItems: 'center', justifyContent: 'center'},
+  markOn: {backgroundColor: ink.inverse, borderColor: ink.inverse},
+  note: {marginTop: 10, minHeight: 44, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 14, backgroundColor: ink.washLight},
   dock: {marginHorizontal: 12, marginBottom: 8, paddingTop: 10, paddingBottom: 8, paddingLeft: 12, paddingRight: 10, borderRadius: 28,
-    backgroundColor: 'rgba(255,255,255,0.9)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.9)',
+    backgroundColor: ink.dock, borderWidth: 1, borderColor: ink.dock,
     shadowColor: '#283E60', shadowOpacity: 0.18, shadowRadius: 24, shadowOffset: {width: 0, height: 10}, elevation: 6},
   input: {minHeight: 44, maxHeight: 140, paddingHorizontal: 4, paddingTop: 8, paddingBottom: 10},
-  thumb: {width: 56, height: 56, borderRadius: 12, backgroundColor: 'rgba(0,0,0,0.06)'},
-  thumbRemove: {position: 'absolute', top: -6, right: -6, width: 22, height: 22, borderRadius: 11, backgroundColor: '#1B1B1B', alignItems: 'center', justifyContent: 'center'},
+  thumb: {width: 56, height: 56, borderRadius: 12, backgroundColor: ink.chip},
+  thumbRemove: {position: 'absolute', top: -6, right: -6, width: 22, height: 22, borderRadius: 11, backgroundColor: ink.inverse, alignItems: 'center', justifyContent: 'center'},
   modelPill: {flexDirection: 'row', alignItems: 'center', gap: 6, height: 40, paddingLeft: 9, paddingRight: 10, borderRadius: 20,
-    backgroundColor: 'rgba(18,20,18,0.05)', flexShrink: 1, minWidth: 0},
-  send: {width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(18,20,18,0.08)'},
-  menu: {position: 'absolute', right: 10, width: 262, padding: 6, borderRadius: 22, backgroundColor: 'rgba(255,255,255,0.985)',
+    backgroundColor: ink.control, flexShrink: 1, minWidth: 0},
+  send: {width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: ink.sendIdle},
+  menu: {position: 'absolute', right: 10, width: 262, padding: 6, borderRadius: 22, backgroundColor: ink.popover,
     shadowColor: '#14202D', shadowOpacity: 0.24, shadowRadius: 24, shadowOffset: {width: 0, height: 12}, elevation: 12},
   menuItem: {flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 46, paddingHorizontal: 12, borderRadius: 14},
-});
+}));

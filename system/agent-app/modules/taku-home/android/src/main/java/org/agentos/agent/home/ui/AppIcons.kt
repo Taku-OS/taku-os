@@ -14,11 +14,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Shape
@@ -39,22 +42,32 @@ import org.agentos.agent.home.apps.HomeWebApps
 import org.agentos.agent.home.apps.LaunchableApp
 import org.agentos.agent.home.apps.Slot
 
-/** Icon bitmap rendered off the main thread and cached by [AppCatalog]. */
+/** An app's icon as [AppCatalog] renders it; a [glyph] has no color of its own. */
+@Immutable
+internal data class AppIconArt(val bitmap: ImageBitmap, val glyph: Boolean)
+
+/** Icon rendered off the main thread and cached by [AppCatalog]. */
 @Composable
-fun rememberAppIcon(key: String, size: Dp): ImageBitmap? {
+private fun rememberAppIcon(key: String, size: Dp): AppIconArt? {
   val context = LocalContext.current
   val px = with(LocalDensity.current) { size.roundToPx() }
-  val icon by produceState<ImageBitmap?>(null, key, px) {
+  val icon by produceState<AppIconArt?>(null, key, px) {
     val catalog = AppCatalog.get(context)
     // A saved layout can compose before LauncherApps finishes loading. Observe the
     // app entry so that an initial miss is retried, including folder miniatures.
     catalog.apps.map { apps -> apps.firstOrNull { it.key == key } }
       .distinctUntilChanged()
       .collectLatest { app ->
-        value = if (app == null) null else withContext(Dispatchers.IO) { catalog.icon(key, px) }
+        value = if (app == null) null else withContext(Dispatchers.IO) { catalog.icon(key, px) }?.let { AppIconArt(it, app.monochrome) }
       }
   }
   return icon
+}
+
+/** Draws [art], a glyph in the [ink] that its ground asks for and any other icon in its own colors. */
+@Composable
+internal fun AppIconImage(art: AppIconArt, ink: Color, modifier: Modifier = Modifier) {
+  Image(art.bitmap, null, contentScale = ContentScale.Fit, colorFilter = if (art.glyph) ColorFilter.tint(ink) else null, modifier = modifier)
 }
 
 /** Corner radius of icon plates as a share of their size: Figma 338:3610's 18 dp on a 60 dp tile. */
@@ -68,7 +81,7 @@ fun iconShape(size: Dp): Shape = RoundedCornerShape(size * ICON_CORNER)
 
 /**
  * App icon in a rounded rectangle (Figma 338:3610). Core apps show their monochrome glyph
- * (#1B1B1B, a 48/60 viewport) on a Surface/600 glass plate with a 1 dp Surface/400 rim. Colorful
+ * ([TakuColors.icon], a 48/60 viewport) on a Surface/600 glass plate with a 1 dp Surface/400 rim. Colorful
  * icons (Taku and third-party apps) fill the whole rounded rectangle instead of a circle inside
  * the plate; this intentionally differs from the frame's 48 dp circles. Legacy, non-adaptive
  * icons keep their transparent corners over the glass.
@@ -83,7 +96,7 @@ fun AppIcon(app: LaunchableApp?, key: String, backdrop: Backdrop?, plate: Dp, mo
   GlassSurface(backdrop, modifier.size(plate).then(rim), shape = shape, fill = TakuTheme.colors.surfaceGlass) {
     if (icon != null) {
       val fit = if (glyph) Modifier.align(Alignment.Center).size(iconSize) else Modifier.matchParentSize()
-      Image(icon, null, contentScale = ContentScale.Fit, modifier = fit)
+      AppIconImage(icon, TakuTheme.colors.icon, fit)
     }
   }
 }
@@ -122,7 +135,7 @@ fun FolderIcon(folder: Slot.Folder, backdrop: Backdrop?, plate: Dp, modifier: Mo
       val x = if (i % 2 == 0) 14.dp else 43.5.dp
       val y = if (i < 2) 13.85.dp else 43.5.dp
       Box(Modifier.offset(x * k, y * k).size(mini).clip(iconShape(mini)).background(TakuTheme.colors.surfaceIcon)) {
-        if (icon != null) Image(icon, null, contentScale = ContentScale.Fit, modifier = Modifier.size(mini))
+        if (icon != null) AppIconImage(icon, TakuTheme.colors.iconOnMiniature, Modifier.size(mini))
       }
     }
   }

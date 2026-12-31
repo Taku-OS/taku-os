@@ -1,6 +1,7 @@
 package org.agentos.assistant
 
 import android.content.Context
+import android.content.SharedPreferences
 import java.io.IOException
 import java.security.MessageDigest
 import java.time.ZonedDateTime
@@ -10,13 +11,15 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** The account credential stays behind this fixed Worker operation table. */
-internal class TakuRelayControl private constructor(context: Context) {
-    private val auth = TakuAuthManager.get(context)
-    private val client = TakuAccountClient.HttpClient()
-    private val staging = context.resources.getBoolean(R.bool.taku_relay_staging)
+internal class TakuRelayControl(
+    private val auth: TakuAuthManager,
+    private val client: TakuAccountClient.HttpClient,
+    private val staging: Boolean,
+    private val journal: SharedPreferences,
+) {
     private val origin = if (staging) TakuAccountClient.RELAY_STAGING_WORKER_URL else TakuAccountClient.DEFAULT_WORKER_URL
-    private val journal = context.getSharedPreferences("relay-client-keys", Context.MODE_PRIVATE)
     private val revocations = Executors.newSingleThreadExecutor { Thread(it, "taku-relay-revocations") }
+    private val jobs = NativeProviderJobs("taku-relay", 4, 2)
 
     init { auth.setRelayLifecycle(::retire, ::activate) }
 
@@ -52,19 +55,71 @@ internal class TakuRelayControl private constructor(context: Context) {
         }
     }
 
-    private fun execute(operation: String, args: JSONObject, internal: Boolean): JSONObject {
+    /** A checked operation, bound to the account signed in when it was requested. */
+    private class Request(val operation: String, val route: Route, val args: JSONObject, val account: TakuAccountStore.Session?)
+
+    /** Checks everything that needs no network, so a caller hears about it at once. */
+    private fun admit(operation: String, args: JSONObject, internal: Boolean): Request {
         if (!internal && operation in privateOperations) throw IOException("UNSUPPORTED_ACTION")
         val route = route(operation, args)
         val account = auth.relaySession()
-        if (operation == "status") return JSONObject().put("signedIn", account != null)
-            .put("environment", if (staging) "staging" else "production").apply {
-                if (internal && account != null) put("generation", account.relayGeneration).put("scope", scope(account))
+        if (operation !in accountFree) {
+            val lease = account ?: throw IOException("ERR_NOT_SIGNED_IN")
+            if ((route.method != "GET" || operation == "pairing/inspect" || args.has("generation")) && args.opt("generation") != lease.relayGeneration) {
+                throw IOException("ERR_SESSION_REPLACED")
             }
-        if (operation == "regions") return response(operation, client.relay(origin, route.method, route.path, null, null))
-        val lease = account ?: throw IOException("ERR_NOT_SIGNED_IN")
-        if ((route.method != "GET" || operation == "pairing/inspect" || args.has("generation")) && args.opt("generation") != lease.relayGeneration) {
+        }
+        return Request(operation, route, args, account)
+    }
+
+    private fun status(account: TakuAccountStore.Session?) = JSONObject().put("signedIn", account != null)
+        .put("environment", if (staging) "staging" else "production")
+
+    private fun gateway(operation: String, args: JSONObject): JSONObject {
+        val request = admit(operation, args, internal = true)
+        if (operation != "status") return send(request)
+        return status(request.account).apply {
+            request.account?.let { put("generation", it.relayGeneration).put("scope", scope(it)) }
+        }
+    }
+
+    /**
+     * Runs on the provider's Binder threads, so it never waits for the network: choosing the phone's
+     * route, refreshing the token and the request itself run on a worker, and [uid] polls its ticket.
+     */
+    internal fun openAccess(uid: Int, method: String, input: JSONObject): JSONObject {
+        if (NativeProviderJobs.handles(method)) return delivered(jobs.call(uid, method, input, null, false, null))
+        val operation = method.removePrefix("taku_relay/")
+        // Open-access calls bind to the account active when this operation starts.
+        val generation = auth.relaySession()?.relayGeneration
+        if (input.has("generation")) throw IOException("UNSUPPORTED_PARAMETER")
+        if (operation.startsWith("pairing/") || operations[operation]?.method in setOf("POST", "PATCH", "DELETE")) {
+            input.put("generation", generation ?: throw IOException("ERR_NOT_SIGNED_IN"))
+        }
+        val request = admit(operation, input, internal = false)
+        if (operation == "status") return status(request.account)
+        return jobs.call(uid, method, input, null, false) {
+            JSONObject().put("result", send(request)).apply {
+                if (operation !in accountFree) put("generation", request.account?.relayGeneration)
+            }
+        }
+    }
+
+    /** A finished result outlives its request by minutes, but not the account it was read from. */
+    private fun delivered(ticket: JSONObject): JSONObject {
+        val result = ticket.optJSONObject("result") ?: return ticket
+        if (ticket.has("generation") && ticket.getString("generation") != auth.relaySession()?.relayGeneration) {
             throw IOException("ERR_SESSION_REPLACED")
         }
+        return result
+    }
+
+    private fun send(request: Request): JSONObject {
+        val operation = request.operation
+        val route = request.route
+        val args = request.args
+        if (operation == "regions") return response(operation, client.relay(origin, route.method, route.path, null, null))
+        val lease = request.account ?: throw IOException("ERR_NOT_SIGNED_IN")
         fun current() = auth.relaySession()?.relayGeneration
         val credentials = mutableListOf<String>()
         val reply = authorized(lease.relayGeneration, ::current, auth::getValidAccessToken) { bearer ->
@@ -100,6 +155,7 @@ internal class TakuRelayControl private constructor(context: Context) {
     companion object {
         private val uuid = Regex("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
         private val base64url = Regex("[A-Za-z0-9_-]{43}")
+        private val accountFree = setOf("status", "regions")
         private val privateOperations = setOf("client-keys/register", "session-bootstrap")
         private val operations = mapOf(
             "status" to Operation("GET", ""),
@@ -118,27 +174,22 @@ internal class TakuRelayControl private constructor(context: Context) {
         )
         @Volatile private var instance: TakuRelayControl? = null
         private fun get(context: Context) = instance ?: synchronized(this) {
-            instance ?: TakuRelayControl(context.applicationContext).also { instance = it }
+            instance ?: context.applicationContext.let {
+                TakuRelayControl(TakuAuthManager.get(it), TakuAccountClient.HttpClient(),
+                    it.resources.getBoolean(R.bool.taku_relay_staging),
+                    it.getSharedPreferences("relay-client-keys", Context.MODE_PRIVATE))
+            }.also { instance = it }
         }
         fun install(context: Context) { get(context) }
 
         fun gateway(context: Context, input: JSONObject): JSONObject {
             if (input.keys().asSequence().any { it != "operation" && it != "args" }) throw IOException("UNSUPPORTED_PARAMETER")
-            return get(context).execute(input.getString("operation"), input.getJSONObject("args"), true)
+            return get(context).gateway(input.getString("operation"), input.getJSONObject("args"))
         }
 
         @JvmStatic
-        fun openAccess(context: Context, method: String, input: JSONObject): JSONObject {
-            val operation = method.removePrefix("taku_relay/")
-            val control = get(context)
-            // Open-access calls bind to the account active when this operation starts.
-            val generation = control.auth.relaySession()?.relayGeneration
-            if (input.has("generation")) throw IOException("UNSUPPORTED_PARAMETER")
-            if (operation.startsWith("pairing/") || operations[operation]?.method in setOf("POST", "PATCH", "DELETE")) {
-                input.put("generation", generation ?: throw IOException("ERR_NOT_SIGNED_IN"))
-            }
-            return control.execute(operation, input, false)
-        }
+        fun openAccess(context: Context, uid: Int, method: String, input: JSONObject): JSONObject =
+            get(context).openAccess(uid, method, input)
 
         internal fun authorized(
             generation: String,
@@ -164,7 +215,7 @@ internal class TakuRelayControl private constructor(context: Context) {
 
         internal fun route(operation: String, input: JSONObject): Route {
             val spec = operations[operation] ?: throw IOException("UNSUPPORTED_ACTION")
-            val fields = spec.fields + if (operation !in setOf("status", "regions")) setOf("generation") else emptySet()
+            val fields = spec.fields + if (operation !in accountFree) setOf("generation") else emptySet()
             if (input.keys().asSequence().any { it !in fields }) throw IOException("UNSUPPORTED_PARAMETER")
             var path = "/relay/v1/${spec.path}"
             val body = JSONObject()

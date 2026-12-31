@@ -30,7 +30,7 @@ public final class RecorderBridgeTest {
             check(OffDevicePolicy.contained(alias),"Contained " + alias);
         check(!OffDevicePolicy.contained("recorder_fake"),"No prefix trust");
         JSONObject schema=RecorderBridge.definition().getJSONObject("inputSchema"), fields=schema.getJSONObject("properties");
-        check(!schema.getBoolean("additionalProperties")&&fields.getJSONObject("action").getJSONArray("enum").length()==7,"Public schema");
+        check(!schema.getBoolean("additionalProperties")&&fields.getJSONObject("action").getJSONArray("enum").length()==11,"Public schema");
         check(fields.getJSONObject("maxDurationSeconds").getInt("default")==300&&fields.getJSONObject("maxDurationSeconds").getInt("maximum")==3600,"Bounded duration");
         response(new JSONObject().put("items",new JSONArray()));
         JSONObject list=args("list").put("query","memo").put("includeTrashed",true);
@@ -82,6 +82,21 @@ public final class RecorderBridgeTest {
         fails("RECORDER_SAVE_PENDING",()->RecorderBridge.prepareApproval(args("stop")));
         check(RecorderBridge.prepareApproval(args("stop").put("sessionId","session-1")).details().toString().contains("Retry"),
                 "Ask mode retries only the named pending recording without opening the mic");
+        check(RecorderBridge.observation(args("playback_status")),"Playback status is read-only");
+        for(String action:new String[]{"play","pause","stop_playback"}) check(!RecorderBridge.observation(args(action)) && !RecorderBridge.requiresApproval(args(action)),"Playback uses ordinary write policy");
+        response(new JSONObject().put("state","playing").put("recordingId",42).put("positionMs",100));
+        check(RecorderBridge.prepareApproval(args("pause")).details().toString().contains("Pause"),"Pause approval");
+        check(RecorderBridge.prepareApproval(args("stop_playback")).details().toString().contains("Stop"),"Stop playback approval");
+        response(new JSONObject().put("state","preparing").put("recordingId",42));
+        check(RecorderBridge.prepareApproval(args("stop_playback")).details().toString().contains("Stop"),"Stop while preparing");
+        response(new JSONObject().put("state","playing").put("recordingId",42));
+        JSONObject playing = RecorderBridge.control(args("play").put("recordingId",42));
+        check(playing.getString("state").equals("playing") && MemoryBridge.plays == 1
+                && MemoryBridge.command[7].equals("operation/status")
+                && new JSONObject(MemoryBridge.command[9]).getString("operationId").equals("play-1"),
+                "Play submits once and waits for the same ticket");
+        response(new JSONObject().put("state","idle"));fails("NO_ACTIVE_PLAYBACK",()->RecorderBridge.prepareApproval(args("play")));
+        for(Object pos:new Object[]{-1,1.5,"12",JSONObject.NULL}) fails("INVALID_POSITION",()->RecorderBridge.control(args("play").put("recordingId",42).put("positionMs",pos)));
         for (String code : new String[]{"MICROPHONE_PERMISSION_DENIED","RECORDING_ALREADY_ACTIVE","RECORDING_NOT_FOUND","RECORDER_UPDATE_NOT_VERIFIED","RECORDER_CONFIRMATION_REQUIRED"}) {
             MemoryBridge.result=new JSONObject().put("ok",false).put("code",code);
             fails(code,()->RecorderBridge.control(args("start").put("title","Memo").put("maxDurationSeconds",60),confirm));
@@ -108,7 +123,15 @@ public final class RecorderBridgeTest {
 final class MemoryBridge {
     static String[] command; static JSONObject result;
     static String command(String... args) { command=args;return "reply"; }
-    static JSONObject contentResult(String output) { return result; }
+    static int plays;
+    static JSONObject contentResult(String output) {
+        if ("play".equals(command[7])) {
+            if (++plays != 1) throw new AssertionError("Duplicate play request");
+            return new JSONObject().put("ok", true).put("result",
+                    new JSONObject().put("pending", true).put("operationId", "play-1"));
+        }
+        return result;
+    }
 }
 final class PhoneAppCatalog { static int currentUser() { return 10; } }
 final class PhoneNativeTools { static JSONObject string(int max) { return new JSONObject().put("type","string").put("maxLength",max); } }

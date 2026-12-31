@@ -1,0 +1,5 @@
+<resources>
+  <color name="taku_home_canvas">#FF1B1B1B</color>
+  <color name="taku_steward_canvas">#FF16191F</color>
+  <bool name="taku_steward_dark_bar_icons">false</bool>
+</resources>

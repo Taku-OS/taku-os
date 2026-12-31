@@ -55,9 +55,20 @@ public final class DeviceSettingsBridgeTest {
         check(DeviceSettingsBridge.approvalDetails(new JSONObject().put("action", "set_connectivity").put("airplaneMode", true)).toString().contains("unsupported"), "Airplane write limitation visible");
         JSONObject definition = DeviceSettingsBridge.definition(), schema = definition.getJSONObject("inputSchema"), fields = schema.getJSONObject("properties");
         check(definition.getString("name").equals("device_settings") && !schema.getBoolean("additionalProperties"), "Schema identity");
-        check(fields.getJSONObject("action").getJSONArray("enum").length() == 5 && fields.getJSONObject("section").getJSONArray("enum").length() == 7, "Complete action and section schema");
+        check(fields.getJSONObject("action").getJSONArray("enum").length() == 6 && fields.getJSONObject("section").getJSONArray("enum").length() == 8, "Complete action and section schema");
         check(fields.getJSONObject("brightness").getInt("maximum") == 255 && fields.getJSONObject("screenTimeoutMs").getInt("minimum") == 15000, "Schema ranges");
         check(definition.getString("description").contains("SELinux") && definition.getString("description").contains("SETTINGS_WRITE_UNSUPPORTED"), "Authoritative path and platform limits documented");
+        for (String mode : new String[]{"normal", "vibrate", "silent"}) {
+            JSONObject input = new JSONObject().put("action", "set_ringer_mode").put("ringerMode", mode);
+            check(DeviceSettingsBridge.requiresApproval(input) == mode.equals("silent"), "Silent requires notice; other modes follow conversation policy");
+            MemoryBridge.result = new JSONObject().put("ok", true).put("result", new JSONObject().put("sound", new JSONObject().put("ringerMode", "normal")));
+            String detail = DeviceSettingsBridge.approvalDetails(input).toString();
+            check(detail.contains("normal") && detail.contains(mode) && detail.contains("Requested"), "Ringer approval current and requested values");
+            DeviceSettingsBridge.control(input);
+            check(MemoryBridge.command[7].equals("sound/set"), "Ringer writes routed to sound/set");
+        }
+        fails("INVALID_RINGER_MODE", () -> DeviceSettingsBridge.control(new JSONObject().put("action", "set_ringer_mode").put("ringerMode", 1)));
+        fails("INVALID_ARGUMENT", () -> DeviceSettingsBridge.control(new JSONObject().put("action", "set_ringer_mode").put("ringerMode", "normal").put("mode", "none")));
         fails("SETTINGS_ACTION_UNSUPPORTED", () -> DeviceSettingsBridge.control(null));
         fails("SETTINGS_ACTION_UNSUPPORTED", () -> DeviceSettingsBridge.control(new JSONObject().put("action", "unknown")));
         fails("INVALID_ARGUMENT", () -> DeviceSettingsBridge.control(new JSONObject().put("action", "status").put("wifi", false)));

@@ -20,10 +20,18 @@ internal class AgentViews {
         private val replies = HashMap<String, MainReplySession>()
         private val liveThreads = HashSet<String>()
 
+        /**
+         * The runtime marks a thread it never stores as ephemeral: title and memory organizer runs
+         * (MemoryGen). Their input is the organizer's evidence and their output its raw JSON, so
+         * they get no view, no checkpoint and no row in the conversation list.
+         */
+        private fun conversation(thread: JSONObject) = !thread.optBoolean("ephemeral")
+
         @JvmStatic
         @Throws(Exception::class)
         fun save(thread: JSONObject) {
             synchronized(AgentViews::class.java) {
+                if (!conversation(thread)) return
                 val id = thread.getString("id")
                 val raw = project(JSONObject(thread.toString()))
                 if (id in liveThreads) AgentSessionReducer.retainActiveTurns(raw, rawThreads[id])
@@ -34,9 +42,8 @@ internal class AgentViews {
                 }
                 AgentSessionReducer.retainReasoningTiming(raw, previous)
                 rawThreads[id] = raw
-                val session = replies.getOrPut(id) { MainReplySession(id, null) }
+                val session = replies.getOrPut(id) { MainReplySession(id) }
                 val view = session.project(raw, previous, true)
-                if (!session.hasContract() && previous != null) retainReplies(view, previous)
                 threads[id] = view
                 events.publish(id, "session/snapshot", JSONObject().put("thread", view))
                 checkpoint(view)
@@ -47,6 +54,7 @@ internal class AgentViews {
         @Throws(Exception::class)
         fun saveMetadata(metadata: JSONObject) {
             synchronized(AgentViews::class.java) {
+                if (!conversation(metadata)) return
                 val bounded = AgentViewProjection.mergeMetadata(null, metadata)
                 val id = bounded.getString("id")
                 val raw = rawThreads[id]
@@ -227,23 +235,18 @@ internal class AgentViews {
 
         @JvmStatic
         @JvmOverloads
-        fun prepareReply(id: String, contract: JSONObject?, enabled: Boolean, provided: JSONArray? = null) {
+        fun prepareReply(id: String, enabled: Boolean, provided: JSONArray? = null) {
             synchronized(AgentViews::class.java) {
-                if (contract != null) {
-                    val session = replies.getOrPut(id) { MainReplySession(id, contract) }
-                    session.install(contract)
-                    session.prepare(enabled, provided)
-                    val raw = rawThreads[id]
-                    if (raw != null) {
-                        val previous = threads[id]
-                        val view = session.project(raw, previous, true)
-                        threads[id] = view
-                        if (view.toString() != previous?.toString()) {
-                            events.publish(id, "session/snapshot", JSONObject().put("thread", view))
-                            checkpoint(view)
-                        }
-                    }
-                } else replies[id]?.prepare(enabled)
+                val session = replies.getOrPut(id) { MainReplySession(id) }
+                session.prepare(enabled, provided)
+                val raw = rawThreads[id] ?: return
+                val previous = threads[id]
+                val view = session.project(raw, previous, true)
+                threads[id] = view
+                if (view.toString() != previous?.toString()) {
+                    events.publish(id, "session/snapshot", JSONObject().put("thread", view))
+                    checkpoint(view)
+                }
             }
         }
 
@@ -261,26 +264,6 @@ internal class AgentViews {
             for (change in session.refresh()) events.publish(id, "session/reply", change)
             checkpoint(view)
         }
-
-        private fun retainReplies(view: JSONObject, previous: JSONObject) {
-            val turns = view.getJSONArray("turns")
-            val old = previous.optJSONArray("turns") ?: return
-            for (i in 0 until turns.length()) {
-                val turn = turns.getJSONObject(i)
-                val retained = MainReplyStream.find(old, turn.getString("id"))?.optJSONObject("mainReplies") ?: continue
-                turn.put("mainReplies", retained)
-                val items = turn.getJSONArray("items")
-                for (id in MainReplyStream.keys(retained)) {
-                    val reply = retained.getJSONObject(id)
-                    val sourceIds = reply.getJSONObject("provenance").getJSONArray("sourceItemIds")
-                    for (j in 0 until sourceIds.length()) MainReplyStream.find(items, sourceIds.getString(j))?.let {
-                        it.put("text", if (j == 0) reply.getString("readableText") else "").put("replyId", id)
-                        it.remove("content")
-                    }
-                }
-            }
-        }
-
 
         @JvmStatic
         fun memoryToolDelivered(thread: String, turn: String, records: JSONArray) {

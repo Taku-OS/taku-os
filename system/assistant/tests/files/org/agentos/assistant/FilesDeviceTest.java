@@ -23,7 +23,8 @@ public final class FilesDeviceTest {
     private static void check(boolean value, String message) { checks++; if (!value) throw new AssertionError(message); }
     private static final class Resolver extends ContentResolver {
         final List<Object[]> rows = new ArrayList<>();
-        boolean denied, unavailable, moveOnUpdate;
+        boolean denied, unavailable, moveOnUpdate, appendExtension;
+        int deleted;
         int closed;
         ContentValues update;
         @Override public Cursor query(Uri uri, String[] columns, Bundle args, CancellationSignal signal) {
@@ -61,11 +62,45 @@ public final class FilesDeviceTest {
                 }
                 if (!Arrays.equals(expected, new String[]{(String)row[9], row[0].toString(), row[10].toString(), row[7].toString()})) return 0;
                 update = values;
-                row[7] = values.get("is_trashed");
+                if (values.containsKey("is_trashed")) row[7] = values.get("is_trashed");
+                else {
+                    row[1] = values.get("_display_name");
+                    row[2] = values.get("relative_path");
+                    row[3] = values.get("mime_type");
+                }
                 row[10] = (long) row[10] + 1;
                 return 1;
             }
             return 0;
+        }
+        @Override public int update(Uri uri, ContentValues values, String selection, String[] args) {
+            check("is_pending=1 AND is_trashed=0".equals(selection) && args == null, "Only publish our pending row");
+            check(uri.toString().startsWith("content://media/external/file/") || uri.toString().startsWith("content://media/external_primary/file/"), "MediaStore owns all writes");
+            update = values;
+            for (Object[] row : rows) if (((long) row[0]) == ContentUris.parseId(uri)) {
+                if (values.containsKey("_display_name")) row[1] = values.get("_display_name");
+                if (values.containsKey("relative_path")) row[2] = values.get("relative_path");
+                if (values.containsKey("mime_type")) row[3] = values.get("mime_type");
+                if (values.containsKey("is_pending")) row[8] = values.get("is_pending");
+                if (appendExtension) row[1] = row[1] + ".csv";
+            }
+            return 1;
+        }
+        @Override public Uri insert(Uri uri, ContentValues values) {
+            check(uri.toString().equals("content://media/external_primary/file"), "Pending copy uses writable Files primary collection");
+            check(values.get("is_pending").equals(1), "Pending before streaming");
+            add(100, (String) values.get("_display_name"), (String) values.get("relative_path"), (String) values.get("mime_type"), 0, 0, 1);
+            return ContentUris.withAppendedId(uri, 100);
+        }
+        @Override public java.io.OutputStream openOutputStream(Uri uri) {
+            check(uri.toString().equals("content://media/external_primary/file/100"), "Copy writes through its inserted MediaStore URI");
+            return new java.io.ByteArrayOutputStream() {
+                @Override public void close() { for (Object[] row : rows) if (row[0].equals(100L)) row[4] = (long) size(); }
+            };
+        }
+        @Override public int delete(Uri uri, String selection, String[] args) {
+            check(uri.toString().equals("content://media/external_primary/file/100"), "Cleanup only the inserted row");
+            deleted++; rows.removeIf(row -> row[0].equals(100L)); return 1;
         }
         @Override public InputStream openInputStream(Uri uri) {
             check(uri.toString().equals("content://media/external/file/1"), "Bytes from MediaStore by ID");
@@ -78,7 +113,7 @@ public final class FilesDeviceTest {
 
     public static void main(String[] args) throws Exception {
         Resolver resolver = new Resolver(); var device = new FilesStore.Device(resolver);
-        resolver.add(1, "Note.txt", "download/", "text/plain", 1, 0, 0);
+        resolver.add(1, "Note.txt", "Download/", "text/plain", 1, 0, 0);
         resolver.add(2, "Book.pdf", "Documents/", "application/pdf", 20, 1, 0);
         resolver.add(3, "Pending.txt", "Download/", "text/plain", 10, 0, 1);
         resolver.add(4, "Private.txt", "Android/data/", "text/plain", 10, 0, 0);
@@ -111,6 +146,22 @@ public final class FilesDeviceTest {
             check(resolver.update == null, "No write to moved item");
         }
         check(resolver.closed >= 8, "Cursors closed after reads");
+        resolver.rows.get(0)[7] = 0;
+        resolver.rows.get(0)[2] = "Download/";
+        try { FilesStore.call(device, "rename", new JSONObject().put("fileId", 1).put("newName", "stale.csv")); throw new AssertionError("Expected concurrent rename conflict"); }
+        catch (IllegalStateException expected) { check("FILE_UPDATE_NOT_VERIFIED".equals(expected.getMessage()) && resolver.update == null, "Rename respects the selected generation"); }
+        resolver.moveOnUpdate = false;
+        resolver.rows.get(0)[2] = "Download/";
+        JSONObject renamed = FilesStore.call(device, "rename", new JSONObject().put("fileId", 1).put("newName", "Renamed.csv"));
+        check(renamed.getString("displayName").equals("Renamed.csv") && resolver.update.get("mime_type").equals("text/csv"), "Extension change updates MIME for MediaProvider");
+        JSONObject moved = FilesStore.call(device, "move", new JSONObject().put("fileId", 1).put("targetPath", "Documents/Work"));
+        check(moved.getString("relativePath").equals("Documents/Work/") && moved.getString("displayName").equals("Renamed.csv"), "Move normalizes folder and defaults name");
+        JSONObject copied = FilesStore.call(device, "copy", new JSONObject().put("fileId", 1).put("targetPath", "Download/Archive/"));
+        check(copied.getLong("fileId") == 100 && copied.getLong("sourceFileId") == 1 && copied.getLong("sizeBytes") == 1, "Real adapter copy verifies authoritative row");
+        resolver.rows.removeIf(row -> row[0].equals(100L)); resolver.appendExtension = true;
+        try { FilesStore.call(device, "copy", new JSONObject().put("fileId", 1).put("targetPath", "Download/Archive/")); throw new AssertionError("Expected verification failure"); }
+        catch (IllegalStateException expected) { check(expected.getMessage().equals("FILE_UPDATE_NOT_VERIFIED") && resolver.deleted == 1, "MediaProvider extension mismatch removes published copy"); }
+        resolver.appendExtension = false;
         resolver.denied = true;
         try { FilesStore.call(device, "list", new JSONObject()); throw new AssertionError("Expected denial"); }
         catch (SecurityException expected) { check(expected.getMessage().equals("FILES_PERMISSION_DENIED"), "Permission failure sanitized"); }

@@ -61,6 +61,7 @@ public final class ProactiveEventSourcesTest {
             locationArrival(new File(root, "arrival"));
             calendar(new File(root, "calendar"));
             subagent(new File(root, "subagent"));
+            delegated(new File(root,"delegated"));
             memoryNudge(new File(root, "nudge"));
             connector(new File(root, "connector"));
             unauthorized(new File(root, "unauthorized"));
@@ -224,6 +225,47 @@ public final class ProactiveEventSourcesTest {
         ProactiveEventJobs.write(new File(directory, "state.json"), new JSONObject().put("id", id).put("state", "completed").put("message", message).toString());
         if (result != null) ProactiveEventJobs.write(new File(directory, "result.txt"), result);
         return directory;
+    }
+
+    static void delegated(File root)throws Exception{
+        String id="1764720000001";
+        var dir=taskDirectory(root,id,B,null,"private output","private result");
+        File request=new File(dir,"request.json"),done=new File(dir,"done");
+        var state=new JSONObject().put("id",id).put("updatedAt",now()).put("state","completed");
+        ProactiveEventJobs.write(new File(dir,"state.json"),state.toString());
+        ProactiveEventJobs.write(done,"completed");
+        check(ProactiveEventSources.delegated(dir)==null,"ordinary chats are not Memory handoffs");
+        JSONObject r=new JSONObject().put("id",id).put("conversationId",B).put("memoryId","record")
+                .put("prompt","private input").put("createdAt",now()-1000);
+        ProactiveEventJobs.write(request,r.toString());
+        ProactiveEventJobs.write(new File(dir,"state.json"),state.put("updatedAt",0).toString());
+        check(ProactiveEventSources.delegated(dir)==null,"damaged completion cannot hide other handoffs");
+        ProactiveEventJobs.write(new File(dir,"state.json"),state.put("updatedAt",now()).toString());
+        var dto=ProactiveEventSources.delegated(dir);
+        check(dto.length()==5 && dto.getString("memoryId").equals("record") && !dto.toString().contains("private"),
+                "only terminal metadata");
+        ProactiveEventJobs.write(request,r.put("eventWake",new JSONObject()).toString());
+        check(ProactiveEventSources.delegated(dir)==null,"no wake echo");
+        r.remove("eventWake");
+        ProactiveEventJobs.write(request,r.put("memoryNudge",12).toString());
+        check(ProactiveEventSources.delegated(dir)==null,"ambiguous handoff");
+        r.remove("memoryId");
+        ProactiveEventJobs.write(request,r.toString());
+        check(ProactiveEventSources.delegated(dir).getLong("memoryNudge")==12,"delegated reminder");
+        File retired=new File(dir,"notification-retired.json");
+        ProactiveEventJobs.write(retired,r.toString());
+        check(ProactiveEventSources.delegated(dir)==null,"retired completion");
+        Files.delete(retired.toPath());
+        var threads=new File(root,"thread-availability");
+        threads.mkdirs();
+        File marker=new File(threads,B+".json");
+        ProactiveEventJobs.write(marker,new JSONObject().put("threadId",B).put("state","archived").toString());
+        check(ProactiveEventSources.delegated(dir)==null,"archived thread");
+        Files.delete(marker.toPath());
+        ProactiveEventJobs.write(done,"failed");
+        check(ProactiveEventSources.delegated(dir)==null,"mismatched status");
+        Files.delete(done.toPath());
+        check(ProactiveEventSources.delegated(dir)==null,"not durable yet");
     }
 
     static void subagent(File root) throws Exception {

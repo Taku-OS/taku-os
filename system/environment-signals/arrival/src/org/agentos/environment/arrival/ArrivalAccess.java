@@ -15,6 +15,9 @@ import org.json.JSONObject;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 import static org.agentos.environment.arrival.ArrivalStore.Owner;
 
@@ -25,6 +28,11 @@ final class ArrivalAccess {
 
     enum Verdict { ALLOWED, DENIED, UNAVAILABLE }
 
+    // Binder propagates a receiver's main-thread policy across calls. The permission
+    // service needs a local socket to check the broker. Use a bounded worker and
+    // never treat an unavailable verdict as a grant.
+    private final ThreadPoolExecutor checks = new ThreadPoolExecutor(
+            1, 1, 0, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(1));
     private final Context context;
     private final PackageManager packages;
 
@@ -55,6 +63,14 @@ final class ArrivalAccess {
         }
     }
 
+    boolean trusted(int uid) {
+        if (uid == 0 || uid == Process.SYSTEM_UID || uid == Process.SHELL_UID || uid == Process.myUid()) return true;
+        try {
+            return uid == packages.getPackageUid("org.agentos.assistant",0)
+                    && packages.checkSignatures(uid, Process.SYSTEM_UID) == PackageManager.SIGNATURE_MATCH;
+        } catch (PackageManager.NameNotFoundException missing) { return false; }
+    }
+
     Verdict check(Owner owner) {
         if (owner == null) return Verdict.DENIED;
         if (owner.packageName().isEmpty() || packages.checkSignatures("android", owner.packageName())
@@ -62,11 +78,21 @@ final class ArrivalAccess {
         if (!hasBackgroundLocation(owner.packageName())) return Verdict.DENIED;
         try {
             JSONObject request = new JSONObject().put("uid", owner.uid()).put("scope", "taku.control");
-            Bundle response = context.getContentResolver().call(PERMISSIONS, "check", request.toString(), null);
+            var check = checks.submit(() ->
+                    context.getContentResolver().call(PERMISSIONS, "check", request.toString(), null));
+            Bundle response;
+            try {
+                response = check.get(3, TimeUnit.SECONDS);
+            } finally {
+                check.cancel(true);
+            }
             if (response == null) return Verdict.UNAVAILABLE;
             JSONObject result = new JSONObject(response.getString("result", "{}"));
             if (!result.optBoolean("ok")) return Verdict.UNAVAILABLE;
             return result.getBoolean("allowed") ? Verdict.ALLOWED : Verdict.DENIED;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return Verdict.UNAVAILABLE;
         } catch (Exception unavailable) {
             return Verdict.UNAVAILABLE;
         }

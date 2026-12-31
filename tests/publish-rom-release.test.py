@@ -618,6 +618,99 @@ class PublishRomReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(MOD.ReleasePublishError, "No release-signing.json matching"):
                 MOD.select_release_signing_json(receipt_dir, build="20261223030303", expected_ota_sha256="c" * 64, expected_ota_bytes=999)
 
+    def test_cloudfront_tokay_emulator_and_gsi_release_packaging(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            build = "20261229083000"
+            ota_path = base / f"TakuOS-1.4.5-tokay-{build}-full.zip"
+            _build_synthetic_full_ota(
+                ota_path,
+                build=build,
+                partitions=MOD.PARTIAL_AB_PARTITIONS,
+                partial_update=True,
+                security_patch="2026-12-01",
+                firmware_baseline="CP3A.261005.005",
+            )
+            ota_sha = MOD.sha256_file(ota_path)
+            ota_bytes = ota_path.stat().st_size
+
+            cf_full_url = f"https://download.taku.ai/releases/taku-os/tokay/{build}/TakuOS-1.4.5-tokay-{build}-full.zip"
+            cf_emu_url = f"https://download.taku.ai/releases/taku-os/emu64a/{build}/TakuOS-emulator-arm64-{build}-images.tar.gz"
+            cf_gsi_base = f"https://download.taku.ai/releases/taku-os/gsi_arm64/{build}"
+            emu_sha = "1" * 64
+            emu_bytes = 2356010985
+
+            dsu_dir = base / "dsu"
+            dsu_dir.mkdir()
+            dsu_manifest = dsu_dir / "dsu-manifest.json"
+            # Exact schema produced by image/gsi/package-dsu.py (taku.gsi-dsu/1 with filename-keyed files dict)
+            dsu_manifest.write_text(json.dumps({
+                "schema": "taku.gsi-dsu/1",
+                "product": "lineage_taku_gsi_arm64",
+                "abi": "arm64-v8a",
+                "buildNumber": build,
+                "system": {"filesystem": "ext4", "convertedFromSparse": True, "bytes": 4841938944, "sha256": "4" * 64},
+                "files": {
+                    f"taku-gsi-arm64-{build}.system.img.gz": {"bytes": 2625063216, "sha256": "2" * 64},
+                    f"taku-gsi-arm64-{build}-dsu.zip": {"bytes": 2625063432, "sha256": "3" * 64},
+                },
+            }), encoding="utf-8")
+            (dsu_dir / "SHA256SUMS").write_text(f"{'2' * 64}  taku-gsi-arm64-{build}.system.img.gz\n", encoding="utf-8")
+
+            packaged = MOD.package_release(
+                full_url=cf_full_url,
+                full_bytes=ota_bytes,
+                full_sha256=ota_sha,
+                version="1.4.5",
+                output_dir=base / "out",
+                repo="Taku-OS/taku-os",
+                source_commit="a" * 40,
+                local_full_zip=ota_path,
+                verify_full_sha256=True,
+                emulator_arm64_url=cf_emu_url,
+                emulator_arm64_bytes=emu_bytes,
+                emulator_arm64_sha256=emu_sha,
+                gsi_dsu_manifest=dsu_manifest,
+                gsi_base_url=cf_gsi_base,
+            )
+            manifest = packaged["manifest"]
+            self.assertEqual(manifest["fullOta"]["url"], cf_full_url)
+            self.assertEqual(manifest["emulator"]["arm64"]["url"], cf_emu_url)
+            self.assertEqual(manifest["emulator"]["arm64"]["sha256"], emu_sha)
+            self.assertTrue(manifest["verification"]["emulatorImagePublished"])
+            self.assertEqual(manifest["gsi"]["arm64"]["dsuZip"]["url"], f"{cf_gsi_base}/taku-gsi-arm64-{build}-dsu.zip")
+
+            staged_names = {p.name for p in MOD.stage_release_assets(packaged, prerelease=False)}
+            self.assertIn("latest.json", staged_names)
+            self.assertIn("TakuOS-tokay-recovery.zip", staged_names)
+            self.assertIn("TakuOS-emulator-arm64-images.tar.gz.sha256", staged_names)
+            self.assertIn("dsu-manifest.json", staged_names)
+            self.assertIn("SHA256SUMS", staged_names)
+
+            notes = Path(packaged["notesPath"]).read_text(encoding="utf-8")
+            self.assertIn(cf_full_url, notes)
+            self.assertIn(cf_emu_url, notes)
+            self.assertIn(f"{cf_gsi_base}/taku-gsi-arm64-{build}-dsu.zip", notes)
+
+            # Reject mismatched version/build or non-allowlisted hosts
+            for bad_url in (
+                f"https://download.taku.ai/releases/taku-os/tokay/{build}/TakuOS-1.4.5-tokay-20261228000000-full.zip",
+                f"https://evil.example.com/releases/taku-os/tokay/{build}/TakuOS-1.4.5-tokay-{build}-full.zip",
+                f"https://download.taku.ai/releases/taku-os/tokay/{build}/TakuOS-1.4.5-tokay-{build}-full.zip?x=1",
+            ):
+                with self.subTest(bad_url=bad_url), self.assertRaises(MOD.ReleasePublishError):
+                    MOD.validate_full_ota_url(bad_url)
+            with self.assertRaisesRegex(MOD.ReleasePublishError, "Full OTA URL version"):
+                MOD.package_release(
+                    full_url=cf_full_url,
+                    full_bytes=ota_bytes,
+                    full_sha256=ota_sha,
+                    version="1.4.6",
+                    output_dir=base / "bad-ver",
+                    repo="Taku-OS/taku-os",
+                    local_full_zip=ota_path,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
