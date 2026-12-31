@@ -1,5 +1,6 @@
 package org.agentos.agent.home.assistant
 
+import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -8,9 +9,10 @@ import org.json.JSONObject
 
 /**
  * One step a Live model takes on the screen (Taku Audio's `ScreenAction`). [seenAt] is when the newest picture the
- * model can have gone by was taken (elapsed realtime), 0 when that is not known.
+ * model can have gone by was taken, 0 when nobody can say: such a step is refused. From [deadline] on Taku Audio has
+ * told the model that nothing came of it, so nothing may. Both are elapsed realtime.
  */
-internal class LiveScreenRequest(val callId: String, val action: String, val args: JSONObject, val seenAt: Long)
+internal class LiveScreenRequest(val callId: String, val action: String, val args: JSONObject, val seenAt: Long, val deadline: Long)
 
 /** The phone's screen for a Live call. It alone decides whether a step is allowed, right before it lands. */
 internal interface LiveScreenPort {
@@ -20,16 +22,24 @@ internal interface LiveScreenPort {
   fun blocked(): String?
   /** Attends to the screen for [watcher] while a call shares it; null when nobody does any more. */
   fun watch(watcher: Watcher?)
+  /** What a step that arrives now is meant for. */
+  fun aim(): LiveScreenAim
   /**
-   * Carries out [request] once, or returns why it did not. [allowed] is the call's own say: it is asked together
-   * with the phone's rules before anything is read, after every wait, and right before the step lands.
+   * Whether [request], meant for [aim] and still waiting, outlives the window or page that has just come in front:
+   * only what is typed into the field that the model's own tap opened there.
    */
-  suspend fun perform(request: LiveScreenRequest, allowed: () -> Boolean): String?
+  fun follows(request: LiveScreenRequest, aim: LiveScreenAim): Boolean
+  /**
+   * Carries out [request], meant for [aim], once, or returns why it did not. [barred] is the call's own reason
+   * against it: it is asked together with the phone's rules before anything is read, after every wait, and right
+   * before the step lands.
+   */
+  suspend fun perform(request: LiveScreenRequest, aim: LiveScreenAim, barred: () -> String?): String?
   /** Takes every mark off the screen at once. */
   fun clearMarks()
 
   interface Watcher {
-    /** Another window or page is in front. Marks belong to the old one; every step checks itself what it still fits. */
+    /** Another window or page is in front. Marks and waiting steps belong to the old one. */
     fun switched()
     /** The picture scrolled or turned: places in it are no longer where the model saw them. */
     fun moved()
@@ -51,27 +61,34 @@ internal class LiveScreenActions(
   private val permitted: () -> Boolean,
   private val reply: (callId: String, problem: String?) -> Unit,
 ) {
-  private class Permit { @Volatile var valid = true }
+  /** [aim] is bound when the step arrives. [valid] ends for good once the screen it was permitted on is withdrawn or changed. */
+  private class Step(val request: LiveScreenRequest, val aim: LiveScreenAim) { @Volatile var valid = true }
 
-  private val waiting = ArrayDeque<LiveScreenRequest>()
-  private var running: LiveScreenRequest? = null
+  private val waiting = ArrayDeque<Step>()
+  private var running: Step? = null
   private var job: Job? = null
-  private var permit = Permit()
 
   fun offer(request: LiveScreenRequest) {
-    if (!permitted()) return reply(request.callId, NOT_SHARED)
+    val step = Step(request, port.aim())
+    barred(step)?.let { return reply(request.callId, it) }
     if (waiting.size >= MAX_WAITING) return reply(request.callId, "too many steps are waiting")
-    waiting.addLast(request)
+    waiting.addLast(step)
     if (job?.isActive != true) job = scope.launch { work() }
+  }
+
+  /** The call's own reason against [step] at this moment. */
+  private fun barred(step: Step): String? = when {
+    !step.valid || !permitted() -> NOT_SHARED
+    SystemClock.elapsedRealtime() >= step.request.deadline -> EXPIRED
+    else -> null
   }
 
   private suspend fun work() {
     while (true) {
       val next = waiting.removeFirstOrNull() ?: return
-      val own = permit
       running = next
-      val problem = if (!permitted()) NOT_SHARED else try {
-        port.perform(next) { own.valid && permitted() }
+      val problem = barred(next) ?: try {
+        port.perform(next.request, next.aim) { barred(next) }
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (failure: Exception) {
@@ -80,51 +97,51 @@ internal class LiveScreenActions(
       }
       if (running !== next) return
       running = null
-      reply(next.callId, problem)
+      reply(next.request.callId, problem)
     }
   }
 
-  /** The provider gave up on [callId]: it does not happen any more, and nobody is told. */
+  /** The provider or Taku Audio gave up on [callId]: it does not happen any more, and nobody is told. */
   fun cancel(callId: String) {
-    waiting.removeAll { it.callId == callId }
-    if (running?.callId != callId) return
+    waiting.removeAll { it.request.callId == callId }
+    if (running?.request?.callId != callId) return
     stopRunning()
     if (waiting.isNotEmpty()) job = scope.launch { work() }
   }
 
-  fun switched() = port.clearMarks()
+  /** The step under way checks itself whether it still fits, as it may be the tap that did this; see [LiveScreenPort.follows] for the rest. */
+  fun switched() = drop(SCREEN_CHANGED) { !port.follows(it.request, it.aim) }
 
-  /** The step under way checks itself whether it still fits; the ones behind it and the marks do not survive this. */
+  /** Places in the picture are no longer where they were, for every step but the one under way. */
   fun moved() = drop(SCREEN_CHANGED)
 
   /** The screen is withdrawn or the user took over: nothing begun before this moment lands after it. */
   fun revoke(reason: String = NOT_SHARED) {
     val stopped = stopRunning()
     drop(reason)
-    stopped?.let { reply(it.callId, reason) }
+    stopped?.let { reply(it.request.callId, reason) }
   }
 
-  private fun stopRunning(): LiveScreenRequest? {
-    permit.valid = false
-    permit = Permit()
-    val stopped = running
+  private fun stopRunning(): Step? {
+    val stopped = running?.also { it.valid = false }
     running = null
     job?.cancel()
     job = null
     return stopped
   }
 
-  private fun drop(reason: String) {
-    val dropped = waiting.toList()
-    waiting.clear()
+  private fun drop(reason: String, which: (Step) -> Boolean = { true }) {
+    val dropped = waiting.filter(which).onEach { it.valid = false }
+    waiting.removeAll(dropped)
     port.clearMarks()
-    dropped.forEach { reply(it.callId, reason) }
+    dropped.forEach { reply(it.request.callId, reason) }
   }
 
   companion object {
     const val NOT_SHARED = "the screen is not shared right now"
     const val SCREEN_CHANGED = "the screen changed, look at it again first"
     const val TAKEN_OVER = "the user is using the screen themselves"
+    const val EXPIRED = "this came too late"
     private const val MAX_WAITING = 16
   }
 }

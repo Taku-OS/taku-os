@@ -21,7 +21,9 @@ internal class Harness : AudioDriver.Sink {
     /** Runs on the worker while a picture is being taken. */
     @Volatile var whileTaking: () -> Unit = {}
     @Volatile var lockedReads = true
+    /** What the screen shows. The mirror takes it anew each time, as of [takenAt]. */
     @Volatile var picture: ScreenPicture? = ScreenPicture(16, 32, ByteArray(16 * 32 * 4) { 90 }, 0)
+    @Volatile var takenAt: () -> Long = { SystemClock.now }
     @Volatile var screens = 0
     @Volatile var opens = 0
     @Volatile var cancels = 0
@@ -33,7 +35,7 @@ internal class Harness : AudioDriver.Sink {
         override fun close() {}
     }
     val phone = LivePhone({ speech }, { screens++; opens++; object : LiveScreenSource {
-        override fun latest() = picture.also { whileTaking() }
+        override fun latest() = picture?.let { ScreenPicture(it.width, it.height, it.rgba, takenAt()) }.also { whileTaking() }
         override fun close() { screens-- }
     } }, { onAsk(); blocked }, { lockedReads }, null)
     lateinit var driver: LiveConversationDriver
@@ -55,7 +57,8 @@ internal class Harness : AudioDriver.Sink {
         check(done.await(5, java.util.concurrent.TimeUnit.SECONDS)) { "the worker is stuck; $failures" }
     }
     fun speak() = onWorker { listener.localSpeechStarted() }
-    fun quiet() = onWorker { io.setSpeech(false) }
+    /** The user is done speaking, which has taken a moment. */
+    fun quiet() { SystemClock.now += 1_000; onWorker { io.setSpeech(false) }; settle() }
     fun until(what: String, condition: () -> Boolean) {
         // A condition on an event that has not arrived yet does not hold yet.
         repeat(500) { if(try { condition() } catch(_: NoSuchElementException) { false }) return; Thread.sleep(10) }

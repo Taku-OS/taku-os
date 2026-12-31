@@ -316,7 +316,7 @@ internal abstract class LiveConversationDriver(
             if(hearing) io.capture()
             tick(now)
             for((id, call) in calls) if(call.expire()) {
-                if(call.delivered && call.event is LiveAudioEvent.Tool) emit(LiveAudioEvent.ToolCancelled(id, "timeout"))
+                if(call.delivered) emit(LiveAudioEvent.ToolCancelled(id, "timeout"))
                 finishCall(id, call, TIMED_OUT)
             }
         }
@@ -534,7 +534,7 @@ internal abstract class LiveConversationDriver(
     /**
      * The model takes [step] on the screen, going by a picture it was sent under [LiveScreenShare.grant] [seen];
      * [from] as in [callAgent] and [seenAt] as in [LiveAudioEvent.ScreenAction]. Whoever opened the call decides,
-     * and answers in time or not at all.
+     * and answers in time or not at all: after that it is told to stop.
      */
     protected fun callScreen(id: String, step: LiveScreenStep, from: Turn?, seen: Long, seenAt: Long) {
         if(!acceptCall(id)) return
@@ -542,11 +542,13 @@ internal abstract class LiveConversationDriver(
             !request.screenActions -> "This phone cannot be operated or drawn on in this call."
             !screen.visible() -> NOT_SHARED
             screen.grant != seen -> "The screen was not in view all the time since the last picture."
+            seenAt <= 0 -> "Nobody can say how old the last picture is."
             else -> null
         }
         if(refusal != null) return sendResult(id, step.action, MossWireProtocol.toolError(refusal))
-        val event = LiveAudioEvent.ScreenAction(id, step.action, step.args.toString(), from?.id.orEmpty(), seenAt)
-        calls[id] = Call(from, step.action, event, SystemClock.elapsedRealtime() + SCREEN_ACTION_MS).also { it.delivered = true }
+        val deadline = SystemClock.elapsedRealtime() + SCREEN_ACTION_MS
+        val event = LiveAudioEvent.ScreenAction(id, step.action, step.args.toString(), from?.id.orEmpty(), seenAt, deadline)
+        calls[id] = Call(from, step.action, event, deadline).also { it.delivered = true }
         // The user can withdraw the screen from another thread since the questions above.
         if(stopped.get() || sink.liveIf(event) { screen.holds(seen) }) return
         calls.remove(id)

@@ -12,23 +12,38 @@ import kotlinx.coroutines.delay
 
 /**
  * Types into the focused field through the accessibility input connection, next to the user's own keyboard. Nothing
- * here reads what a field contains, and a password field gets nothing.
+ * here reads what a field contains, and a password field gets nothing. Main thread. [started] hears that another field
+ * of an app takes the input, and [ended] that none has it any more.
  */
 @RequiresApi(33)
-internal class ScreenKeyboard(service: AccessibilityService) : InputMethod(service) {
-  /**
-   * Main thread. Returns why nothing was typed, or null. A tap starts a field's input a moment later, so this waits
-   * for it; [refusal] is asked after that, right before the text goes in.
-   */
-  suspend fun perform(move: LiveScreenMove.Keyboard, refusal: () -> String?): String? {
-    val started = SystemClock.elapsedRealtime()
-    while (!currentInputStarted || currentInputConnection == null) {
-      if (SystemClock.elapsedRealtime() - started > FOCUS_MS) return NO_FIELD
-      delay(50)
-    }
-    refusal()?.let { return it }
-    val field = currentInputEditorInfo ?: return NO_FIELD
-    val connection = currentInputConnection ?: return NO_FIELD
+internal class ScreenKeyboard(service: AccessibilityService, private val started: (pkg: String?) -> Unit, private val ended: () -> Unit) : InputMethod(service) {
+  /** What tells one field from another when an app only says that its input starts over. */
+  private var known: List<Any?>? = null
+
+  override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
+    super.onStartInput(attribute, restarting)
+    val field = listOf(attribute.packageName, attribute.fieldId, attribute.inputType)
+    if (restarting && field == known) return
+    known = field
+    started(attribute.packageName)
+  }
+
+  override fun onFinishInput() {
+    super.onFinishInput()
+    known = null
+    ended()
+  }
+
+  /** Waits for the field that a tap opens, whose input starts a moment later: as long as [coming] says that it may. */
+  suspend fun awaitField(coming: () -> Boolean) {
+    val from = SystemClock.elapsedRealtime()
+    while ((coming() || !currentInputStarted || currentInputConnection == null) && SystemClock.elapsedRealtime() - from <= FOCUS_MS) delay(50)
+  }
+
+  /** Returns why nothing was typed, or null. Whether it may be is settled before, without a wait in between. */
+  fun perform(move: LiveScreenMove.Keyboard): String? {
+    val field = currentInputEditorInfo?.takeIf { currentInputStarted } ?: return LiveScreenGuard.NO_FIELD
+    val connection = currentInputConnection ?: return LiveScreenGuard.NO_FIELD
     if (isPassword(field.inputType)) return LiveScreenGuard.CREDENTIALS
     when (move) {
       is LiveScreenMove.Type ->
@@ -68,7 +83,6 @@ internal class ScreenKeyboard(service: AccessibilityService) : InputMethod(servi
   companion object {
     /** Opening a search page can take this long before its field has the focus. */
     private const val FOCUS_MS = 2_500L
-    private const val NO_FIELD = "no text field is focused, tap one first"
     private val MODIFIER_KEYS = mapOf(KeyEvent.META_SHIFT_ON to KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.META_CTRL_ON to KeyEvent.KEYCODE_CTRL_LEFT)
     private val NAMED_KEYS = mapOf("enter" to KeyEvent.KEYCODE_ENTER, "backspace" to KeyEvent.KEYCODE_DEL, "forward_delete" to KeyEvent.KEYCODE_FORWARD_DEL,
       "tab" to KeyEvent.KEYCODE_TAB, "up" to KeyEvent.KEYCODE_DPAD_UP, "down" to KeyEvent.KEYCODE_DPAD_DOWN, "left" to KeyEvent.KEYCODE_DPAD_LEFT,

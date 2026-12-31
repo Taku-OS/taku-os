@@ -53,15 +53,14 @@ internal object HomeAssistantAccess {
   private val EVERY_USER = setOf(0, 1000)
 
   /**
-   * Whether [caller] may read or operate the Live call of [owner]. Trusted callers may, in the call's own Android
-   * user; any other app only a call that was started for itself. What belongs to no call, such as why the last one
-   * failed, is for trusted callers alone. No Permission Center grant changes any of this.
+   * Whether [caller] may read or operate the Live call of [owner], or with no call start one. Trusted callers may, in
+   * the call's own Android user, which without a call is that of this app ([ownUid]); any other app only a call that
+   * was started for itself. No Permission Center grant changes any of this.
    */
-  fun ownsLive(caller: Caller, owner: LiveOwner?): Boolean = when {
-    owner == null -> caller.trusted
+  fun ownsLive(caller: Caller, owner: LiveOwner?, ownUid: Int): Boolean = when {
     caller.uid in EVERY_USER -> true
-    caller.userId != owner.userId -> false
-    else -> caller.trusted || caller.uid == owner.uid
+    caller.userId != (owner?.userId ?: (ownUid / PER_USER)) -> false
+    else -> caller.trusted || caller.uid == owner?.uid
   }
 
   /**
@@ -70,14 +69,13 @@ internal object HomeAssistantAccess {
    */
   fun liveRefusal(method: String, params: JSONObject?, caller: Caller, owner: LiveOwner?, ownUid: Int): String? {
     if (!method.startsWith("assistant/live-") || method == LiveWake.METHOD) return null
-    if (method == "assistant/live-start" && caller.trusted && owner == null) return null
-    if (!ownsLive(caller, owner) || !caller.trusted && params?.opt("sessionId") != owner?.sessionId) return "PERMISSION_DENIED"
+    if (!ownsLive(caller, owner, ownUid) || !caller.trusted && params?.opt("sessionId") != owner?.sessionId) return "PERMISSION_DENIED"
     return if (method == "assistant/live-confirm" && params?.opt("approved") == true && caller.uid != ownUid) "USER_CONFIRMATION_REQUIRED" else null
   }
 
   /** [state] without the Live call when it is not [caller]'s to see. */
-  fun withoutForeignLive(state: JSONObject, caller: Caller, owner: LiveOwner?): JSONObject =
-    if (!state.has("liveTalk") || ownsLive(caller, owner)) state else state.put("liveTalk", JSONObject.NULL)
+  fun withoutForeignLive(state: JSONObject, caller: Caller, owner: LiveOwner?, ownUid: Int): JSONObject =
+    if (!state.has("liveTalk") || ownsLive(caller, owner, ownUid)) state else state.put("liveTalk", JSONObject.NULL)
 
   private val UI_FIELDS = listOf(
     "entry", "expansionRequest", "islandRequest", "islandHost", "listeningHeaderHost", "sending", "abandoned",

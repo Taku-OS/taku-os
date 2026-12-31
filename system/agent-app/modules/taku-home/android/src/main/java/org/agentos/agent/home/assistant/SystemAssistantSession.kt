@@ -88,7 +88,8 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
       menuVoiceHold = false
       return
     }
-    if (SystemAssistantEntry.physicalPowerPress(args)) {
+    val powerPress = SystemAssistantEntry.physicalPowerPress(args, flags)
+    if (powerPress) {
       val action = AssistantSession.get(ctx).sideKeyAction()
       if (action != LiveSideKey.Action.Text) {
         // A call needs neither this page nor its screenshot, and the app in front stays there.
@@ -113,7 +114,6 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
       }
       AssistantSession.get(ctx).beginCharacterInvocation(characterInvocation, route == SystemAssistantEntry.Route.NavDoubleTap)
       val capturedAt = SystemClock.elapsedRealtime()
-      val autoScreenshot = SystemAssistantEntry.physicalPowerPress(args)
       // Named before the UI can open: a message sent before this invocation's capture reaches the
       // gateway names it too, so the gateway sends it as plain text instead of reading the
       // previous invocation's screenshot.
@@ -122,7 +122,7 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
       IO.execute {
         if (version != generation || !DeviceSetup.isReady(ctx)) return@execute
         try {
-          val result = try { gateway("assistInvocation", begin(capturedAt, autoScreenshot, invocationId)) }
+          val result = try { gateway("assistInvocation", begin(capturedAt, autoScreenshot = powerPress, invocationId)) }
           catch (rejected: IllegalStateException) {
             // A gateway without the one-shot grant (#57) or invocation IDs answers INVALID_ARGUMENT
             // to the field; the screenshot is still worth delivering, the user can attach it themselves.

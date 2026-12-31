@@ -204,11 +204,15 @@ private fun qwenSeesTheScreenOnDemand() {
     call.sentence("Hello"); call.answer("Hello."); harness.settle()
     check(call.count("input_image_buffer.append") == 0 && harness.screens == 0) { "no picture unless it is shared" }
     harness.driver.live(LiveAudioCommand.SetVideo("screen")); harness.until("sharing") { harness.all<LiveAudioEvent.Video>().last().active }
+    // Nothing has moved for a while: the picture is as old as the screen it shows.
+    val takenAt = SystemClock.now - 700; harness.takenAt = { takenAt }
     call.sentence("Tap the button"); check(call.count("input_image_buffer.append") == 1)
     call.answer("", LiveTextModel.SCREEN to JSONObject("""{"action":"tap","point":[500,250]}"""))
     harness.until("the step") { harness.all<LiveAudioEvent.ScreenAction>().size == 1 }
     val step = harness.all<LiveAudioEvent.ScreenAction>().single()
     check(JSONObject(step.args).let { it.getInt("x") == 500 && it.getInt("y") == 250 && it.getInt("width") == 1000 })
+    check(step.seenAt == takenAt) { "sending a picture makes it no newer: ${step.seenAt}, taken at $takenAt" }
+    harness.takenAt = { SystemClock.now }
     val asked = call.count("response.create")
     harness.driver.live(LiveAudioCommand.ToolResult(step.callId, """{"state":"done"}""")); harness.settle()
     check(call.count("response.create") == asked) { "the screen is still moving" }

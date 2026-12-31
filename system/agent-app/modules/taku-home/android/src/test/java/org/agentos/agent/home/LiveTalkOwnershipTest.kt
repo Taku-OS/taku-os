@@ -1,10 +1,21 @@
 package org.agentos.agent.home
 
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.database.Cursor
+import android.net.Uri
+import android.os.Bundle
+import android.os.Looper
 import android.provider.Settings
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancel
+import org.agentos.agent.home.assistant.AgentGateway
+import org.agentos.agent.home.assistant.AssistantSession
 import org.agentos.agent.home.assistant.HomeAssistantAccess
 import org.agentos.agent.home.assistant.HomeAssistantAccess.Caller
 import org.agentos.agent.home.assistant.HomeAssistantAccess.LiveOwner
 import org.agentos.agent.home.assistant.HomeAssistantProvider
+import org.agentos.agent.home.assistant.LiveTalk
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -14,8 +25,13 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowBinder
+import org.robolectric.util.ReflectionHelpers
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** A Live call is its owner's: no scope lets another app see it, operate it or approve a task in it. */
 @RunWith(RobolectricTestRunner::class)
@@ -56,6 +72,75 @@ class LiveTalkOwnershipTest {
     assertNull(refusal("assistant/live-get", Caller(0, trusted = true), LiveOwner(1_010_050, "s1")))
   }
 
+  @Test fun theFirstCallToo() {
+    assertNull(refusal("assistant/live-start", taku, owner = null))
+    for (method in methods) assertEquals("$method from another user", "PERMISSION_DENIED", refusal(method, Caller(1_010_050, trusted = true), owner = null))
+    for (uid in listOf(0, 1000)) assertNull("uid $uid acts for every user", refusal("assistant/live-start", Caller(uid, trusted = true), owner = null))
+    val state = JSONObject().put("liveTalk", JSONObject().put("error", "MIC_LOST"))
+    assertTrue(HomeAssistantAccess.withoutForeignLive(state, Caller(1_010_050, trusted = true), null, own).isNull("liveTalk"))
+  }
+
+  /** What a caller reads is decided where it is read, not before the wait for the saved draft. */
+  @Test fun aCallThatBeginsWhileTheDraftIsReadIsNotShownToAnotherUser() {
+    val app = RuntimeEnvironment.getApplication()
+    val provider = Robolectric.setupContentProvider(HomeAssistantProvider::class.java, "org.agentos.agent.home-assistant")
+    Robolectric.setupContentProvider(SlowGateway::class.java, AgentGateway.AUTHORITY)
+    val session = AssistantSession.get(app)
+    val other = 1_010_050
+    shadowOf(app.packageManager).apply {
+      getInternalMutablePackageInfo(app.packageName).signatures = arrayOf(android.content.pm.Signature("01"))
+      setPackagesForUid(other, app.packageName)
+    }
+    try {
+      for ((uid, visible) in listOf(other to false, 1000 to true)) {
+        SlowGateway.reading = CountDownLatch(1); SlowGateway.answer = CountDownLatch(1)
+        var reply: JSONObject? = null
+        val caller = Thread {
+          ShadowBinder.setCallingUid(uid)
+          reply = JSONObject(provider.call("assistant/get", null, null).getString("result")!!)
+        }.apply { start() }
+        await { check(caller.isAlive) { "answered without the draft: $reply" }; SlowGateway.reading.count == 0L }
+        val live = ReflectionHelpers.getField<LiveTalk>(session, "live")
+        live.begin("chat-$uid")
+        SlowGateway.answer.countDown()
+        await { !caller.isAlive }
+        assertTrue("$reply", reply!!.getBoolean("ok"))
+        val shown = reply!!.getJSONObject("result")
+        assertEquals("uid $uid: $shown", visible, !shown.isNull("liveTalk"))
+        if (visible) assertEquals("chat-$uid", shown.getJSONObject("liveTalk").getString("threadId"))
+        live.close()
+      }
+    } finally {
+      ShadowBinder.reset()
+      ReflectionHelpers.getField<CoroutineScope>(session, "scope").cancel()
+      ReflectionHelpers.setStaticField(AssistantSession::class.java, "instance", null)
+    }
+  }
+
+  private fun await(condition: () -> Boolean) {
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+    while (!condition()) {
+      check(System.nanoTime() < deadline) { "never happened" }
+      shadowOf(Looper.getMainLooper()).idle()
+      Thread.sleep(1)
+    }
+  }
+
+  /** The Agent gateway, answering the read of a draft only when told to. */
+  class SlowGateway : ContentProvider() {
+    override fun onCreate() = true
+    override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
+      if (method == "composer/read") { reading.countDown(); answer.await(5, TimeUnit.SECONDS) }
+      return Bundle().apply { putString("result", """{"ok":false,"code":"UNAVAILABLE"}""") }
+    }
+    override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = null
+    override fun getType(uri: Uri): String? = null
+    override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
+    override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
+    companion object { @Volatile var reading = CountDownLatch(0); @Volatile var answer = CountDownLatch(0) }
+  }
+
   @Test fun onlyTheCallsOwnScreenApprovesATask() {
     assertNull(refusal("assistant/live-confirm", taku, approved = true))
     assertEquals("USER_CONFIRMATION_REQUIRED", refusal("assistant/live-confirm", shell, approved = true))
@@ -64,9 +149,9 @@ class LiveTalkOwnershipTest {
 
   @Test fun theStateOfTheSessionLeavesOutAForeignCall() {
     fun state() = JSONObject().put("draft", "hello").put("liveTalk", JSONObject().put("sessionId", "s1"))
-    assertTrue(HomeAssistantAccess.withoutForeignLive(state(), app, call).run { isNull("liveTalk") && getString("draft") == "hello" })
-    assertTrue("why the last call failed", HomeAssistantAccess.withoutForeignLive(state(), app, null).isNull("liveTalk"))
-    assertFalse(HomeAssistantAccess.withoutForeignLive(state(), shell, call).isNull("liveTalk"))
+    assertTrue(HomeAssistantAccess.withoutForeignLive(state(), app, call, own).run { isNull("liveTalk") && getString("draft") == "hello" })
+    assertTrue("why the last call failed", HomeAssistantAccess.withoutForeignLive(state(), app, null, own).isNull("liveTalk"))
+    assertFalse(HomeAssistantAccess.withoutForeignLive(state(), shell, call, own).isNull("liveTalk"))
   }
 
   @Test fun aGrantFromThePermissionCenterDoesNotOpenTheProvider() {

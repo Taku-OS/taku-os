@@ -158,7 +158,7 @@ Check recording permission with `cmd appops get org.agentos.audio RECORD_AUDIO` 
 Live Talk works like a phone call: it is connecting, in the call, or ended. Locking the phone or
 turning off the screen never ends or pauses a connected Live Talk. The Keyguard Action Gate
 (D3) blocks phone actions and private task details until unlock, video is masked, and the locked
-capsule contains no captions, private history or task details and offers Stop only. Android must
+capsule contains no captions, private history or task details and offers only mute and hang up. Android must
 allow the normal microphone foreground-service promotion; a refused promotion on the first
 connection yields `FOREGROUND_REQUIRED`. No alternate service-start or permission bypass is used.
 Without working AEC the session runs in turn-taking, as when unlocked.
@@ -192,8 +192,8 @@ Muting stops microphone upload while keeping playback and the connection active.
 `live-set-video` requires a nonempty `sessionId` and `source` (`none` or `screen`); starting
 `screen` requires an unlocked device. Screen sharing always starts off, for every provider and
 every connection: only the user turns it on (the session's video button or `live-set-video`).
-The model can turn sharing off, mute, or stop Live Talk directly via `taku_agent` (subject to
-the Keyguard Action Gate). Video works only with a model that has `screenShare` (`VIDEO_UNSUPPORTED`
+The model can turn sharing off or stop Live Talk directly via `taku_agent` (subject to
+the Keyguard Action Gate). It cannot mute or unmute: the microphone is the user's alone. Video works only with a model that has `screenShare` (`VIDEO_UNSUPPORTED`
 otherwise, or when that connection has no video stream). Read `result.liveTalk.video`
 (`source`, `active`, `masked`, `reason`, `phase`): `phase` is `off`, `switching`, `active`, `paused`,
 `masked` or `error`; `masked:true` with `DEVICE_LOCKED` or `FLAG_SECURE` means frames are withheld for

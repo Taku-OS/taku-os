@@ -3,6 +3,7 @@ package org.agentos.agent.home.assistant
 
 import android.content.Context
 import kotlinx.coroutines.*
+import android.os.SystemClock
 import org.agentos.agent.home.ScreenState
 import org.agentos.audio.AudioClient
 import org.json.JSONObject
@@ -17,10 +18,14 @@ private class FakeScreen : LiveScreenPort {
   var gate: CompletableDeferred<Unit>? = null
   /** Steps whose last check still allowed them. */
   val landed = mutableListOf<String>()
-  override suspend fun perform(request: LiveScreenRequest, allowed: () -> Boolean): String? {
+  /** Whether the phone finds that the model's own tap opened the window now in front. */
+  var opened = false
+  override fun aim() = LiveScreenAim(1, "com.example.shop", null)
+  override fun follows(request: LiveScreenRequest, aim: LiveScreenAim) = opened && request.action == "text"
+  override suspend fun perform(request: LiveScreenRequest, aim: LiveScreenAim, barred: () -> String?): String? {
     performed.add(request)
     gate?.await()
-    if (!allowed()) return LiveScreenActions.NOT_SHARED
+    barred()?.let { return it }
     landed.add(request.callId)
     return if (request.action == "tap") null else "no such place"
   }
@@ -30,8 +35,8 @@ private class FakeScreen : LiveScreenPort {
 
 private fun live(value: JSONObject) = AudioClient.latest.listener.event(JSONObject().put("type", "event").put("data",
   JSONObject().put("sessionId", "engine").put("kind", "Live").put("live", value)).toString())
-private fun step(call: String, action: String = "tap") = live(JSONObject().put("kind", "ScreenAction").put("callId", call).put("action", action)
-  .put("args", JSONObject().put("x", 1).toString()).put("seenAt", 42))
+private fun step(call: String, action: String = "tap", deadline: Long = SystemClock.now + 20_000) = live(JSONObject().put("kind", "ScreenAction").put("callId", call).put("action", action)
+  .put("args", JSONObject().put("x", 1).toString()).put("seenAt", 42).put("deadline", deadline))
 private fun video(active: Boolean, masked: Boolean = false, source: String = "screen", reason: String = "") = live(JSONObject().put("kind", "Video")
   .put("source", source).put("active", active).put("masked", masked).put("reason", reason).put("phase", if (active) "active" else if (masked) "masked" else "off"))
 private fun replies(call: String) = AudioClient.latest.calls.filter { it.method == "audio.live.tool" && it.params.getString("callId") == call }
@@ -39,7 +44,9 @@ private fun replies(call: String) = AudioClient.latest.calls.filter { it.method 
 
 private class ScreenFixture(val screen: FakeScreen = FakeScreen(), var screenshots: Boolean = true, provider: String = "skydive") {
   val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-  val talk = LiveTalk(Context(), scope, LiveTalkDelivery(), {}, {}, assistScreenshotsEnabled = { screenshots }, screen = screen)
+  val published = mutableListOf<LiveTalkSnapshot>()
+  val delivery = LiveTalkDelivery()
+  val talk = LiveTalk(Context(), scope, delivery, { published += it }, {}, assistScreenshotsEnabled = { screenshots }, screen = screen)
   init {
     android.media.AudioManager.currentMode = android.media.AudioManager.RINGER_MODE_VIBRATE
     ScreenState.isUsable = true
@@ -107,8 +114,6 @@ fun main() = runBlocking {
 
     val gate = CompletableDeferred<Unit>(); screen.gate = gate
     step("m1"); step("m2")
-    screen.watcher!!.switched()
-    check(replies("m2").isEmpty()) { "another window leaves it to each step whether it still fits" }
     screen.watcher!!.moved()
     check(replies("m2").single().getString("message") == LiveScreenActions.SCREEN_CHANGED && replies("m1").isEmpty())
     step("m3"); live(JSONObject().put("kind", "ToolCancelled").put("callId", "m3")); live(JSONObject().put("kind", "ToolCancelled").put("callId", "m1"))
@@ -116,6 +121,57 @@ fun main() = runBlocking {
     check(replies("m3").isEmpty() && replies("m1").isEmpty() && screen.landed.none { it.startsWith("m") }) { "a cancelled step happened" }
     step("m4"); check(replies("m4").single().getString("state") == "done")
     println("PASS screen: hand, mask, share off, lock, reconnect, scroll and cancel each stop what was begun")
+
+    // Another window: what waits was meant for the old one. Only text may follow the model's own tap.
+    for (opened in listOf(false, true)) {
+      val tap = CompletableDeferred<Unit>(); screen.gate = tap; screen.opened = opened
+      val name = "w$opened"; val before = screen.cleared
+      step("$name-tap"); step("$name-text", "text"); step("$name-back", "back")
+      screen.watcher!!.switched()
+      check(screen.cleared > before) { "marks of the old window stayed" }
+      check(replies("$name-back").single().getString("message") == LiveScreenActions.SCREEN_CHANGED)
+      check(replies("$name-text").size == if (opened) 0 else 1) { "$name: ${replies("$name-text")}" }
+      tap.complete(Unit); screen.gate = null
+      check(screen.landed.filter { it.startsWith(name) } == listOf("$name-tap") + if (opened) listOf("$name-text") else emptyList()) { "$name: ${screen.landed}" }
+    }
+    println("PASS screen: another window voids every waiting step at once, except text for the field the model's own tap opened")
+
+    // Taku Audio stops waiting at the deadline. A step is refused from then on, wherever it has got to.
+    val late = CompletableDeferred<Unit>(); screen.gate = late
+    val deadline = SystemClock.now + 20_000
+    step("t1", deadline = deadline); step("t2", deadline = deadline); step("t3", deadline = deadline + 1)
+    SystemClock.now = deadline
+    late.complete(Unit); screen.gate = null
+    check(screen.landed.filter { it.startsWith("t") } == listOf("t3") && screen.performed.none { it.callId == "t2" }) { "${screen.landed}" }
+    for (id in listOf("t1", "t2")) check(replies(id).single().getString("message") == LiveScreenActions.EXPIRED)
+    step("t4", deadline = SystemClock.now); step("t5", deadline = 0)
+    check(screen.landed.none { it == "t4" || it == "t5" } && replies("t5").single().getString("state") == "failed")
+    println("PASS screen: a step that is overdue when it starts, after a wait or on arrival never lands")
+
+    // Whoever notices the lock first: here a finished answer, a task the model asks for and the poll.
+    val noticed = listOf<Pair<String, () -> Unit>>(
+      "announce" to { live(JSONObject().put("kind", "Playback").put("responseId", "r").put("state", "stopped")) },
+      "tool" to { live(JSONObject().put("kind", "Tool").put("callId", "lt").put("itemId", "i-other").put("action", "submit").put("text", "x").put("args", "{}").put("evidence", "speech")) },
+      "poll" to { call.talk.refreshLock() },
+    )
+    for ((name, notice) in noticed) {
+      live(JSONObject().put("kind", "Tool").put("callId", "ask-$name").put("itemId", "i-$name").put("action", "submit").put("text", "Text Anna").put("args", "{}").put("evidence", "speech"))
+      val asked = call.talk.snapshot!!.pendingConfirmation!!.id
+      val hold = CompletableDeferred<Unit>(); screen.gate = hold
+      step("lock-$name")
+      val marks = screen.cleared; val from = call.published.size
+      ScreenState.isUsable = false
+      notice()
+      val locked = call.published.drop(from).filter { it.lockScreenMode }
+      check(locked.isNotEmpty() && locked.all { it.pendingConfirmation == null && !it.screenOperable }) { "$name: published as locked before everything was withdrawn" }
+      check(screen.cleared > marks && replies("lock-$name").single().getString("message") == LiveScreenGuard.LOCKED) { "$name: ${replies("lock-$name")}" }
+      check(replies("ask-$name").single().getString("code") == "UNLOCK_REQUIRED") { "$name: ${replies("ask-$name")}" }
+      ScreenState.isUsable = true; call.talk.refreshLock()
+      hold.complete(Unit); screen.gate = null
+      check(screen.landed.none { it == "lock-$name" }) { "$name: landed after the unlock" }
+      check(runCatching { call.talk.answerConfirmation(asked, true) }.isFailure && call.delivery.submitted.isEmpty()) { "$name: approved after the unlock" }
+    }
+    println("PASS screen: the lock withdraws steps, marks and the task waiting for approval, whoever notices it first")
 
     call.screenshots = false; step("s1")
     check(replies("s1").single().getString("state") == "failed") { "assistant screenshots were turned off meanwhile" }

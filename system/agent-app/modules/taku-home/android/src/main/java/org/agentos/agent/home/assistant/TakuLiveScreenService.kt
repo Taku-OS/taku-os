@@ -71,7 +71,8 @@ internal class TakuLiveScreenService : AccessibilityService() {
     override fun onDisplayChanged(display: Int) { if (display == Display.DEFAULT_DISPLAY) measure() }
   }
 
-  override fun onCreateInputMethod(): InputMethod = ScreenKeyboard(this)
+  override fun onCreateInputMethod(): InputMethod =
+    ScreenKeyboard(this, { pkg -> guard.fieldStarted(pkg, SystemClock.elapsedRealtime()) }, { guard.fieldEnded() })
 
   override fun onServiceConnected() {
     super.onServiceConnected()
@@ -146,7 +147,7 @@ internal class TakuLiveScreenService : AccessibilityService() {
     lastRows = rows
     val locate = guard.scrolled(at)
     // A field scrolls along with what is typed into it; what follows for that field still fits.
-    if (event.className == "android.widget.EditText") watcher?.switched() else watcher?.moved()
+    if (event.className == "android.widget.EditText") clear() else watcher?.moved()
     val kept = AccessibilityEvent(event)
     reader.launch {
       val box = runCatching { kept.source?.let { node -> Rect().also(node::getBoundsInScreen) } }.getOrNull()
@@ -180,35 +181,51 @@ internal class TakuLiveScreenService : AccessibilityService() {
     return (0 until list.length()).mapTo(HashSet()) { list.getString(it) }
   }
 
-  private suspend fun carryOut(request: LiveScreenRequest, allowed: () -> Boolean): String? = withContext(Dispatchers.Main.immediate) {
+  private fun aim(): LiveScreenAim { followFocus(SystemClock.elapsedRealtime()); return guard.aim }
+
+  private suspend fun carryOut(request: LiveScreenRequest, aim: LiveScreenAim, barred: () -> String?): String? = withContext(Dispatchers.Main.immediate) {
     val size = measure()
     val move = try { LiveScreenMove.parse(request.action, request.args, size.x, size.y) }
       catch (invalid: IllegalArgumentException) { return@withContext invalid.message }
     val places = (move as? LiveScreenMove.Aimed)?.at
     fun refusal(): String? {
-      if (instance !== this@TakuLiveScreenService || !allowed()) return LiveScreenActions.NOT_SHARED
+      if (instance !== this@TakuLiveScreenService) return LiveScreenActions.NOT_SHARED
+      barred()?.let { return it }
       followFocus(SystemClock.elapsedRealtime())
       measure()
-      return withheld() ?: guard.stale(request.seenAt, places) ?: (move as? LiveScreenMove.Touch)?.let(::covered)
+      return withheld() ?: guard.stale(aim, request.seenAt, places, typed = move is LiveScreenMove.Keyboard) ?: (move as? LiveScreenMove.Touch)?.let(::covered)
     }
     // Taking marks away touches nothing the model would have to have seen.
-    if (move == LiveScreenMove.ClearMarks) return@withContext if (allowed()) { clear(); null } else LiveScreenActions.NOT_SHARED
-    (refusal() ?: unseen() ?: refusal())?.let { return@withContext it }
-    if (move is LiveScreenMove.Draw) return@withContext draw(move)
-    guard.stepBegins(SystemClock.elapsedRealtime())
-    try { land(move, ::refusal) } finally { guard.stepEnded(SystemClock.elapsedRealtime()) }
+    if (move == LiveScreenMove.ClearMarks) return@withContext barred() ?: run { clear(); null }
+    refusal()?.let { return@withContext it }
+    if (move is LiveScreenMove.Keyboard) return@withContext type(move, aim, request.seenAt, ::refusal)
+    (unseen() ?: refusal())?.let { return@withContext it }
+    when (move) {
+      is LiveScreenMove.Touch -> gesture(move)
+      is LiveScreenMove.Draw -> draw(move)
+      else -> { guard.leadsNowhere(); go(move) }
+    }
   }
 
-  private suspend fun land(move: LiveScreenMove, refusal: () -> String?): String? {
-    val keyboard = inputMethod as? ScreenKeyboard
-    return when (move) {
-      is LiveScreenMove.Touch -> gesture(move)
-      is LiveScreenMove.Keyboard -> if (keyboard == null) "this phone cannot type" else keyboard.perform(move, refusal)
-      LiveScreenMove.Back -> global(GLOBAL_ACTION_BACK)
-      LiveScreenMove.Home -> global(GLOBAL_ACTION_HOME)
-      is LiveScreenMove.OpenApp -> open(move.name)
-      is LiveScreenMove.Draw, LiveScreenMove.ClearMarks -> null
-    }
+  /** The field is looked for first, so that everything asked about the page is asked about the one that gets the text. */
+  private suspend fun type(move: LiveScreenMove.Keyboard, aim: LiveScreenAim, seenAt: Long, refusal: () -> String?): String? {
+    val keyboard = inputMethod as? ScreenKeyboard ?: return "this phone cannot type"
+    keyboard.awaitField { guard.fieldComing(seenAt, SystemClock.elapsedRealtime()) }
+    refusal()?.let { return it }
+    val area = inputArea()
+    (unseen() ?: refusal() ?: guard.typing(aim, seenAt, area) ?: keyboard.perform(move))?.let { return it }
+    if (move is LiveScreenMove.Key && move.name == "tab") {
+      val now = SystemClock.elapsedRealtime()
+      guard.leads(null, now); guard.led(now)
+    } else guard.typed()
+    return null
+  }
+
+  private fun go(move: LiveScreenMove): String? = when (move) {
+    LiveScreenMove.Back -> global(GLOBAL_ACTION_BACK)
+    LiveScreenMove.Home -> global(GLOBAL_ACTION_HOME)
+    is LiveScreenMove.OpenApp -> open(move.name)
+    else -> null
   }
 
   /** Why the window in front may not be read or operated for what is in it. Asks the window itself, so this waits. */
@@ -224,12 +241,22 @@ internal class TakuLiveScreenService : AccessibilityService() {
     }
     // Asked each time: a page can show its password field without opening a window. An app that hangs answers the
     // question later than anybody waits for it.
-    val reading = reader.async { runCatching { hasPassword(SystemClock.elapsedRealtime() + READ_MS) }.getOrNull() }
-    return when (withTimeoutOrNull(READ_MS) { reading.await() }) {
+    return when (read { hasPassword(SystemClock.elapsedRealtime() + READ_MS) }) {
       true -> LiveScreenGuard.CREDENTIALS
       false -> null
       null -> UNREADABLE
     }
+  }
+
+  /** Asks an app; null when it does not answer in time. */
+  private suspend fun <T : Any> read(question: () -> T?): T? {
+    val reading = reader.async { runCatching(question).getOrNull() }
+    return withTimeoutOrNull(READ_MS) { reading.await() }
+  }
+
+  /** Where the field with the input is. */
+  private suspend fun inputArea(): ScreenArea? = read {
+    findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let { node -> Rect().also(node::getBoundsInScreen) }?.let { ScreenArea(it.left, it.top, it.right, it.bottom) }
   }
 
   /** Whether [window] forbids pictures of itself; null when Android would not say. The picture itself is not looked at. */
@@ -303,13 +330,14 @@ internal class TakuLiveScreenService : AccessibilityService() {
       }
       builder.addStroke(GestureDescription.StrokeDescription(path, stroke.startMs, stroke.durationMs))
     }
-    val landed = suspendCancellableCoroutine { reply ->
+    touch.tapped?.let { guard.leads(it, SystemClock.elapsedRealtime()) } ?: guard.leadsNowhere()
+    val landed = try { suspendCancellableCoroutine { reply ->
       val callback = object : GestureResultCallback() {
         override fun onCompleted(description: GestureDescription) { if (reply.isActive) reply.resume(true) }
         override fun onCancelled(description: GestureDescription) { if (reply.isActive) reply.resume(false) }
       }
       if (!dispatchGesture(builder.build(), callback, main) && reply.isActive) reply.resume(false)
-    }
+    } } finally { guard.led(SystemClock.elapsedRealtime()) }
     return if (landed) null else "the gesture was interrupted"
   }
 
@@ -340,8 +368,11 @@ internal class TakuLiveScreenService : AccessibilityService() {
       this.watcher = watcher
       instance?.attend(watcher != null)
     }
-    override suspend fun perform(request: LiveScreenRequest, allowed: () -> Boolean): String? =
-      instance.let { if (it == null) LiveScreenGuard.SERVICE_OFF else it.carryOut(request, allowed) }
+    override fun aim() = instance?.aim() ?: LiveScreenAim(null, null, null)
+    override fun follows(request: LiveScreenRequest, aim: LiveScreenAim) =
+      LiveScreenMove.types(request.action) && instance?.guard?.mayFollow(aim, request.seenAt) == true
+    override suspend fun perform(request: LiveScreenRequest, aim: LiveScreenAim, barred: () -> String?): String? =
+      instance.let { if (it == null) LiveScreenGuard.SERVICE_OFF else it.carryOut(request, aim, barred) }
     override fun clearMarks() { instance?.clear() }
   }
 }

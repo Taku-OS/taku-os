@@ -115,16 +115,23 @@ object SystemAssistantEntry {
   /** `AssistUtils.INVOCATION_TYPE_POWER_BUTTON_LONG_PRESS`. */
   const val POWER_BUTTON_LONG_PRESS = 6
 
+  /** Who may show the assistant session, as Android records it; an app sets the arguments but never these. */
+  private const val SOURCES = VoiceInteractionSession.SHOW_SOURCE_ASSIST_GESTURE or VoiceInteractionSession.SHOW_SOURCE_APPLICATION or
+    VoiceInteractionSession.SHOW_SOURCE_ACTIVITY or VoiceInteractionSession.SHOW_SOURCE_PUSH_TO_TALK or
+    VoiceInteractionSession.SHOW_SOURCE_NOTIFICATION or VoiceInteractionSession.SHOW_SOURCE_AUTOMOTIVE_SYSTEM_UI
+
   /**
-   * The user really held the power key. Only the system's power-button invocation type says so:
-   * `cmd voiceinteraction show`, Agent, suggestions, navigation gestures and unknown launches never do.
+   * The user really held the power key: SystemUI alone shows the session as an assist gesture, and names this key.
+   * The invocation type by itself proves nothing, as any app in front can pass it to `Activity.showAssist()`.
+   * `cmd voiceinteraction show`, Agent, suggestions, navigation gestures and unknown launches are no press either.
    * It alone starts or ends a Live call ([LiveSideKey]), and grants the first message that moment's screenshot.
    */
-  fun physicalPowerPress(args: android.os.Bundle?): Boolean =
-    physicalPowerPress(args?.getString(TRIGGER), args?.getInt(INVOCATION_TYPE, -1) ?: -1, args?.containsKey(SUGGESTION_TOKEN) == true)
+  fun physicalPowerPress(args: Bundle?, flags: Int): Boolean =
+    physicalPowerPress(args?.getString(TRIGGER), args?.getInt(INVOCATION_TYPE, -1) ?: -1, flags, args?.containsKey(SUGGESTION_TOKEN) == true)
 
-  fun physicalPowerPress(trigger: String?, invocationType: Int, suggestion: Boolean = false): Boolean =
-    trigger.isNullOrEmpty() && !suggestion && invocationType == POWER_BUTTON_LONG_PRESS
+  fun physicalPowerPress(trigger: String?, invocationType: Int, flags: Int, suggestion: Boolean = false): Boolean =
+    trigger.isNullOrEmpty() && !suggestion && invocationType == POWER_BUTTON_LONG_PRESS &&
+      flags and SOURCES == VoiceInteractionSession.SHOW_SOURCE_ASSIST_GESTURE
 
   fun routeFor(trigger: String?): Route = when (trigger) {
     "nav_handle_long_press" -> Route.NavHold

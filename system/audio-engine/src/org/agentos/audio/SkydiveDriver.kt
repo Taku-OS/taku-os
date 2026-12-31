@@ -49,8 +49,8 @@ internal class SkydiveDriver(
      * the user spoke, [revision], the last correction the service knew of, and [view], what the model saw.
      */
     private class Batch(val updates: ArrayDeque<JSONObject>, val turn: Turn?, val revision: Long, val view: Long, val arrivedAt: Long) {
-        /** Wall time of the picture that the command being carried out was decided on. */
-        var decidedAt = arrivedAt
+        /** What the command being carried out was decided on; null when it names no picture that was sent. */
+        var picture: Sent? = null
         val receipts = JSONArray()
         /** Commands whose outcome is not known yet. */
         val waiting = HashSet<String>()
@@ -66,6 +66,11 @@ internal class SkydiveDriver(
     /** Text the service has not accepted yet. [revision] is the correction it carries, or null for the phone's own. */
     private class Unaccepted(val sentAt: Long, val revision: Long?)
     private class Look(val x: Int, val y: Int, val until: Long)
+    /**
+     * One picture the service was sent, at [capturedAt] on the clock it names pictures by. The same picture is sent
+     * again while nothing moves: [sentAt] then tells what the model has heard by, [takenAt] how old the picture is.
+     */
+    private class Sent(val capturedAt: Long, val sentAt: Long, val takenAt: Long, val epoch: Long)
     /**
      * Whether media flows on one connection. Its callbacks [change] that at once; the worker [follow]s in turn. Until it
      * has, and also when media flows again meanwhile, nothing is [flowing]: what the worker still believes is out of date.
@@ -110,21 +115,21 @@ internal class SkydiveDriver(
     private val unaccepted = LinkedHashMap<String, Unaccepted>()
     /** Counts what the user said over or after a plan. Commands from before the latest one are void. */
     private var revision = 0L
-    /** Wall time from which a decision can have taken the latest correction into account. */
+    /** From when on a decision can have taken the latest correction into account. */
     private var correctedAt = 0L
     /** What the phone has to say, held back while the user waits for an answer of their own. */
     private val reports = ArrayDeque<String>()
     private var answeredTurn: Turn? = null
     private var askedAt = 0L
     private var lastAnswerAt = 0L
-    /** Wall time of the last thing that changed the screen, or of the moment it came into view. */
+    /** When the last step that can have changed the screen was done. */
     private var screenChangedAt = 0L
-    /** Wall time since which the model sees this screen: shared without a break and of this size. */
-    private var inViewSince = 0L
     /** WebRTC reads the clock once when it starts and counts on from there; this is that reading. */
     private var clockApart = 0L
     private val startedUs = awakeNs() / 1000
-    private var firstFrameAt = 0L
+    private val sent = ArrayDeque<Sent>()
+    /** Words handed over to be drawn, by call, until it is known whether they were. */
+    private val labels = HashMap<String, String>()
 
     /** Numbers the views of the screen on this connection: one permission and one size each. */
     @Volatile private var epoch = 0L
@@ -150,9 +155,9 @@ internal class SkydiveDriver(
         media = MediaFlow(); channelOpen = false; created = false
         batches.clear(); receipts.clear(); underWay.clear(); acting = null; waitUntil = 0; checking = false
         unaccepted.clear(); reports.clear(); answeredTurn = null; correctedAt = 0
-        epoch = 0; shown = 0; lastPicture = null; look = null; inViewSince = 0; toldSize = null
+        epoch = 0; shown = 0; lastPicture = null; look = null; toldSize = null; sent.clear(); labels.clear()
         commands = SkydiveCommands(1, 1)
-        screenChangedAt = wallMs()
+        screenChangedAt = 0
         clockApart = wallMs() - awakeNs() / 1_000_000
         val opened = peer()
         transport = opened
@@ -272,7 +277,7 @@ internal class SkydiveDriver(
         append(text, revision)
         askedAt = SystemClock.elapsedRealtime()
         // The picture an answer refers to can be the last one from before the text.
-        correctedAt = wallMs() - FRAME_MS
+        correctedAt = askedAt - FRAME_MS
     }
 
     /** The user is speaking, or has asked something that nothing answered yet. */
@@ -324,11 +329,11 @@ internal class SkydiveDriver(
                 // What arrives before a correction was accepted was decided without it.
                 val known = unaccepted.values.firstNotNullOfOrNull { it.revision }?.minus(1) ?: revision
                 if(known == revision) { answeredTurn = input; lastAnswerAt = SystemClock.elapsedRealtime() }
-                batches.addLast(Batch(batch, input, known, view(), wallMs()))
+                batches.addLast(Batch(batch, input, known, view(), SystemClock.elapsedRealtime()))
                 carryOut()
             }
             "input.accepted" -> unaccepted.remove(event.optString("client_event_id"))
-            "annotations.clear" -> if(request.screenActions && view() != 0L) callScreen("clear-${UUID.randomUUID()}", commands.clearMarks(), input, grant, SystemClock.elapsedRealtime())
+            "annotations.clear" -> if(request.screenActions && view() != 0L) callScreen("clear-${UUID.randomUUID()}", commands.clearMarks(), input, grant, sent.last().takenAt)
             "computer.label.updated" -> (SkydiveCommands.displayText(event) ?: event.optJSONObject("label")?.let(SkydiveCommands::displayText))?.let(::show)
         }
     }
@@ -345,7 +350,10 @@ internal class SkydiveDriver(
 
     /** Words for the screen reach the user even when nothing can be drawn on it. */
     private fun show(text: String) {
-        if(request.screenActions && view() != 0L) callScreen("label-${UUID.randomUUID()}", commands.label(text), input, grant, SystemClock.elapsedRealtime()) else say(text.take(SkydiveCommands.MAX_SPOKEN), input)
+        if(!request.screenActions || view() == 0L) return say(text.take(SkydiveCommands.MAX_SPOKEN), input)
+        val id = "label-${UUID.randomUUID()}"
+        labels[id] = text
+        callScreen(id, commands.label(text), input, grant, sent.last().takenAt)
     }
 
     override fun tick(now: Long) {
@@ -363,7 +371,7 @@ internal class SkydiveDriver(
     private fun carryOut() {
         while(true) {
             sendReceipts()
-            if(acting != null || wallMs() < waitUntil) return
+            if(acting != null || SystemClock.elapsedRealtime() < waitUntil) return
             val batch = next() ?: return
             val update = batch.updates.removeFirst()
             val id = update.optString("command_id")
@@ -411,8 +419,9 @@ internal class SkydiveDriver(
      */
     override fun answerInterrupted() {
         revision++
-        correctedAt = wallMs()
+        correctedAt = SystemClock.elapsedRealtime()
         waitUntil = 0
+        labels.clear()
         for(id in underWay.keys.toList()) if(withdrawCall(TASK_CALL + id)) conclude(id, OVERTAKEN)
     }
 
@@ -420,16 +429,17 @@ internal class SkydiveDriver(
     private fun refusal(update: JSONObject, command: JSONObject, batch: Batch): String? {
         if(checking) return "the service was still checking"
         val taken = update.optLong("input_video_capture_ntp_ms")
-        val decidedAt = if(taken > 0) phoneTime(taken - NTP_EPOCH_MS) else batch.arrivedAt - USUAL_DELAY_MS
-        batch.decidedAt = decidedAt
-        if(batch.revision != revision || decidedAt < correctedAt) return OVERTAKEN
+        val picture = if(taken > 0) named(taken - NTP_EPOCH_MS) else null
+        batch.picture = picture
+        // What names no picture and arrives right after the user spoke was still planned before.
+        if(batch.revision != revision || (picture?.sentAt ?: (batch.arrivedAt - PLANNED_WITHIN_MS)) < correctedAt) return OVERTAKEN
         if(commands.independent(command)) return null
         if(batch.broken) return "an earlier command did not work"
-        if(taken > 0 && decidedAt < inViewSince) return SCREEN_CHANGED
+        if(taken > 0 && picture?.epoch != epoch) return SCREEN_CHANGED
         if(!commands.aimed(command)) return null
         unseen(batch)?.let { return it }
-        if(taken <= 0) return "it came without the time of the picture"
-        return if(decidedAt < screenChangedAt || decidedAt < wallMs() - AIMED_WITHIN_MS) SCREEN_CHANGED else null
+        if(picture == null) return NO_PICTURE
+        return if(picture.takenAt < screenChangedAt || picture.sentAt < SystemClock.elapsedRealtime() - AIMED_WITHIN_MS) SCREEN_CHANGED else null
     }
 
     /** The view the model has a picture of and that is still there, or 0. */
@@ -443,22 +453,22 @@ internal class SkydiveDriver(
     }
 
     /**
-     * WebRTC's clock stands still while the phone sleeps and ignores corrections; this is the same moment on
-     * the phone's clock. The model cannot have seen a picture before the first one or from the future, so a
-     * time that cannot be right is replaced by a likely one.
+     * The picture the service names by the time it was [captured], or null when none was sent then. WebRTC's clock
+     * stands still while the phone sleeps and ignores corrections, so the names are compared on that clock. A time
+     * from before the first picture, from the future or from a pause is no picture's: it is not replaced by a guess.
      */
-    private fun phoneTime(captured: Long): Long {
-        val now = wallMs()
-        val possible = firstFrameAt - CLOCK_SLACK_MS..now + CLOCK_SLACK_MS
-        return listOf(captured + (now - awakeNs() / 1_000_000 - clockApart), captured).firstOrNull { it in possible } ?: (now - USUAL_DELAY_MS)
+    private fun named(captured: Long): Sent? {
+        val at = captured - clockApart
+        return sent.lastOrNull { it.capturedAt <= at + CLOCK_SLACK_MS }?.takeIf { at < it.capturedAt + FRAME_MS }
     }
 
     private fun perform(id: String, command: SkydiveCommand, batch: Batch) {
         when(command) {
             is SkydiveCommand.Step -> {
                 unseen(batch)?.let { throw SkydiveRejected(it) }
+                val picture = batch.picture ?: throw SkydiveRejected(NO_PICTURE)
                 acting = id; batch.acted = true
-                callScreen(id, command.step, batch.turn, grant, SystemClock.elapsedRealtime() - (wallMs() - batch.decidedAt).coerceAtLeast(0))
+                callScreen(id, command.step, batch.turn, grant, picture.takenAt)
             }
             is SkydiveCommand.Say -> { say(command.text, batch.turn); conclude(id) }
             is SkydiveCommand.Task -> {
@@ -472,7 +482,7 @@ internal class SkydiveDriver(
                 lastFrameAt = 0
                 conclude(id)
             }
-            is SkydiveCommand.Wait -> { waitUntil = wallMs() + command.millis; conclude(id) }
+            is SkydiveCommand.Wait -> { waitUntil = SystemClock.elapsedRealtime() + command.millis; conclude(id) }
             SkydiveCommand.Nothing -> conclude(id)
             SkydiveCommand.Hangup -> { callAgent(TASK_CALL + id, JSONObject().put("action", "stop"), batch.turn); conclude(id) }
         }
@@ -491,10 +501,11 @@ internal class SkydiveDriver(
     }
 
     override fun sendResult(callId: String, action: String, result: JSONObject) {
+        val done = result.optString("state") == "done"
+        labels.remove(callId)?.let { text -> return if(done) Unit else say(text.take(SkydiveCommands.MAX_SPOKEN), input) }
         if(callId == acting) {
             acting = null
-            val done = result.optString("state") == "done"
-            if(done && action !in MARKS) screenChangedAt = wallMs()
+            if(done && action !in MARKS) screenChangedAt = SystemClock.elapsedRealtime()
             if(!done) commands.discardDrag()
             return conclude(callId, if(done) null else result.optString("message").ifBlank { "the phone did not do it" })
         }
@@ -524,11 +535,16 @@ internal class SkydiveDriver(
         // Also when nothing moved: the service judges commands by the time of the newest picture.
         val pixels = shareMemory(lastPixels)
         // It can also lock while the picture is being prepared.
-        val sent = screen.send(picture) {
-            val result = video.publish(FrameHandle(++frameId, epoch, picture.width, picture.height, 0, awakeNs(), pixels.memory) { pixels.release() })
-            if(result == SendResult.ACCEPTED) shown = epoch
+        val permitted = screen.send(picture) {
+            val capturedNs = awakeNs()
+            val result = video.publish(FrameHandle(++frameId, epoch, picture.width, picture.height, 0, capturedNs, pixels.memory) { pixels.release() })
+            if(result == SendResult.ACCEPTED) {
+                shown = epoch
+                sent.addLast(Sent(capturedNs / 1_000_000, now, picture.takenAt, epoch))
+                if(sent.size > MAX_SENT) sent.removeFirst()
+            }
         }
-        if(!sent) { pixels.release(); withdraw(video) }
+        if(!permitted) { pixels.release(); withdraw(video) }
     }
 
     private fun stillInView() = screen.visible() && screen.grant == grant
@@ -539,8 +555,6 @@ internal class SkydiveDriver(
         grant = screen.grant; shown = 0
         commands = SkydiveCommands(picture.width, picture.height)
         look = null
-        inViewSince = wallMs(); screenChangedAt = inViewSince
-        if(epoch == 1L) firstFrameAt = inViewSince
         return true
     }
 
@@ -557,13 +571,17 @@ internal class SkydiveDriver(
         const val FRAME_MS = 500L
         /** How soon a lock or a protected app takes the screen away from the model. */
         const val CHECK_MS = 100L
-        const val CLOCK_SLACK_MS = 1_000L
-        const val USUAL_DELAY_MS = 1_000L
+        /** How far the service's time for a picture can be ahead of it: both clocks are read and rounded separately. */
+        const val CLOCK_SLACK_MS = 100L
+        /** From the model's decision to the arrival of its command. */
+        const val PLANNED_WITHIN_MS = 1_000L
         /** The model decided on what it saw at most this long ago. */
         const val AIMED_WITHIN_MS = 8_000L
         const val NTP_EPOCH_MS = 2_208_988_800_000L
         const val MAX_RECEIPTS = 512
         const val MAX_BATCHES = 32
+        /** Pictures of the last half minute, much longer than a command may take. */
+        const val MAX_SENT = 64
         const val MAX_EARLIER = 6_000
         /** Input the service has not accepted by then is lost, and the connection with it. */
         const val ACCEPT_MS = 10_000L
@@ -577,6 +595,7 @@ internal class SkydiveDriver(
         const val OVERTAKEN = "the user said something else"
         const val NOT_SHARED = "the screen is not shared right now"
         const val SCREEN_CHANGED = "the screen has changed since that picture"
+        const val NO_PICTURE = "it names no picture that was sent"
         const val TASK_CALL = "skydive-"
         /** Starts what the phone itself reports; the instructions the broker sends say so. */
         const val PHONE = "[Taku]"

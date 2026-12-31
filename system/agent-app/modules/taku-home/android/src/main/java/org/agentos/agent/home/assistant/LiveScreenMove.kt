@@ -20,6 +20,8 @@ internal sealed interface LiveScreenMove {
 
   data class Touch(val strokes: List<ScreenStroke>) : Aimed {
     override val at get() = strokes.map { it.x to it.y }.distinct()
+    /** The one place it touches without moving on it, which can give a field the input. */
+    val tapped get() = at.singleOrNull()?.takeIf { strokes.all { it.x == it.toX && it.y == it.toY } }
   }
   class Draw(val mark: LiveInkMark, val erase: Boolean) : Aimed {
     override val at get() = mark.points.map { (x, y) -> x.roundToInt() to y.roundToInt() }
@@ -51,6 +53,11 @@ internal sealed interface LiveScreenMove {
     private val ZOOMS = mapOf("small" to 1.6, "medium" to 2.5, "large" to 4.0)
     private val EDITS = setOf("select_all", "copy", "cut", "paste", "undo", "redo")
     private val KEYS = setOf("enter", "backspace", "forward_delete", "tab", "up", "down", "left", "right", "home", "end")
+
+    private val TYPES = setOf("text", "edit", "key")
+
+    /** Whether [action] goes to whatever field has the input, rather than to a place or the phone. */
+    fun types(action: String) = action in TYPES
 
     fun parse(action: String, args: JSONObject, width: Int, height: Int): LiveScreenMove {
       require(width > 0 && height > 0) { "the screen is off" }

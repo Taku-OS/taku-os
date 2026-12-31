@@ -21,6 +21,13 @@ private class Share {
 
 private fun picture(value: Int = 90) = ScreenPicture(16, 32, ByteArray(16 * 32 * 4) { value.toByte() }, 0)
 
+private fun onlyATimeThatCanBeRightCounts() {
+    val ms = 1_000_000L
+    check(ScreenPicture.takenAt(4_000 * ms, 5_000 * ms, 90_000) == 89_000L) { "a second ago, whatever each clock says" }
+    check(ScreenPicture.takenAt(4_999 * ms + 1, 5_000 * ms, 90_000) == 89_999L) { "never newer than it is" }
+    for(stamp in listOf(0L, -1L, 5_000 * ms + 1)) check(ScreenPicture.takenAt(stamp, 5_000 * ms, 90_000) == 0L) { "$stamp" }
+}
+
 private fun nothingFromBeforeALockIsLeft() {
     val share = Share().sharing()
     val first = share.mirrors.single().apply { newest = picture() }
@@ -114,6 +121,6 @@ private fun aPermissionHoldsUntilAnythingChanges() {
 }
 
 fun main() {
-    runTests(::theEndLetsGoOfTheCaptureInAnyCase, ::aPermissionHoldsUntilAnythingChanges, ::theChoiceHoldsAtOnce, ::nothingIsCapturedWithoutAConnection, ::nothingFromBeforeALockIsLeft, ::aLockDuringTheCaptureCounts, ::protectedWindowsAreFoundInThePicture, ::aSourceThatFailsEndsOnlyTheSharing)
-    println("PASS LiveScreenShareTest: one permission per capture, nothing kept across a lock, checked before and after capture and before sending, the user's choice at once, nothing without a connection, always let go at the end")
+    runTests(::theEndLetsGoOfTheCaptureInAnyCase, ::aPermissionHoldsUntilAnythingChanges, ::theChoiceHoldsAtOnce, ::nothingIsCapturedWithoutAConnection, ::nothingFromBeforeALockIsLeft, ::aLockDuringTheCaptureCounts, ::protectedWindowsAreFoundInThePicture, ::aSourceThatFailsEndsOnlyTheSharing, ::onlyATimeThatCanBeRightCounts)
+    println("PASS LiveScreenShareTest: one permission per capture, nothing kept across a lock, checked before and after capture and before sending, the user's choice at once, nothing without a connection, always let go at the end, the real age of a picture or none")
 }

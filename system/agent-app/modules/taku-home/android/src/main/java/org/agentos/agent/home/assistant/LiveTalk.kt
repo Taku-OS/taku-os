@@ -1343,7 +1343,7 @@ internal class LiveTalk(
         toolReply(s, call, "notSent", "Only the user can turn on screen sharing, with the share button. You can only turn it off (videoSource none).", "USER_ONLY")
       // Phone actions always require unlocking. Private reads have their own opt-in.
       LiveVoiceAnswer.lockedGate(locked(), action, videoSource) != null -> {
-        if (!s.view.lockScreenMode) update(s) { it.copy(lockScreenMode = true) }
+        followLock(s)
         toolReply(s, call, "blocked", UNLOCK_MESSAGE, "UNLOCK_REQUIRED")
       }
       (action == "status" || action == "history") && privateReadsBlocked() ->
@@ -1742,7 +1742,7 @@ internal class LiveTalk(
     if (call.isBlank() || !s.calls.add("${s.view.generation}:$call")) return
     s.stepLinks[call] = s.link
     val steps = s.steps ?: return stepReply(s, call, LiveScreenActions.NOT_SHARED)
-    steps.offer(LiveScreenRequest(call, value.optString("action"), args0(value), value.optLong("seenAt")))
+    steps.offer(LiveScreenRequest(call, value.optString("action"), args0(value), value.optLong("seenAt"), value.optLong("deadline")))
   }
 
   private fun stepReply(s: Session, call: String, problem: String?) {
@@ -1893,7 +1893,7 @@ internal class LiveTalk(
 
   private fun refuseLocked(s: Session, command: Command) {
     if (s.command === command) s.command = null
-    if (!s.view.lockScreenMode) update(s) { it.copy(lockScreenMode = true) }
+    followLock(s)
     if (command.target === s.task || command.action == "submit") showTask(s, s.task, s.task?.state ?: "blocked", "UNLOCK_REQUIRED")
     commandReply(s, command, "blocked", UNLOCK_MESSAGE, "UNLOCK_REQUIRED")
   }
@@ -1902,19 +1902,21 @@ internal class LiveTalk(
   private fun pendingKey(status: JSONObject, state: String): String? =
     if (state != "needs_user") null else (status.opt("pendingKey") as? String)?.takeIf { it.isNotBlank() && it.length <= 128 }
 
+  /** Follows the lock state (polled by Home). */
+  fun refreshLock() { session?.let(::followLock) }
+
   /**
-   * Follows the lock state (polled by Home). On a change the snapshot updates and the model learns
-   * the restricted mode as silent context; after unlocking, results held back are announced.
+   * Whether the phone is locked, and the only writer of [LiveTalkSnapshot.lockScreenMode]: whoever notices a change
+   * first, all of it happens here. What the model began on the screen, its marks and a task waiting for approval are
+   * gone before anybody sees the call as locked, so that nothing is left to land or to approve after an unlock. The
+   * model learns the restricted mode as silent context; after unlocking, results held back are announced.
    */
-  fun refreshLock() {
-    val s = session?.takeIf { it.view.open } ?: return
+  private fun followLock(s: Session): Boolean {
     val locked = locked()
-    if (s.view.lockScreenMode == locked) return
-    if (locked) {
-      s.steps?.revoke(LiveScreenGuard.LOCKED)
-      settleConfirmation(s, "blocked", UNLOCK_MESSAGE, "UNLOCK_REQUIRED")
-    }
+    if (session !== s || !s.view.open || s.view.lockScreenMode == locked) return locked
+    if (locked) s.steps?.revoke(LiveScreenGuard.LOCKED)
     followScreen(s)
+    if (locked) settleConfirmation(s, "blocked", UNLOCK_MESSAGE, "UNLOCK_REQUIRED")
     update(s) { it.copy(lockScreenMode = locked) }
     noteLock(s)
     if (!locked) {
@@ -1924,6 +1926,7 @@ internal class LiveTalk(
       // Tasks last read while locked are read again now, so their full outcome follows at once.
       if ((listOfNotNull(s.task) + s.background).any { it.withheld }) ensureWork(s, immediate = true)
     }
+    return locked
   }
 
   private fun noteLock(s: Session) {
@@ -2375,12 +2378,11 @@ internal class LiveTalk(
   }
 
   private fun maybeAnnounce(s: Session) {
+    val locked = followLock(s)
     val engine = s.engineId ?: return
     if (session !== s || !s.connected || s.view.speech || s.awaitingResponse || s.view.playback == "speaking" ||
       s.command != null || s.announcement != null) return
     // The session's own task first; then a background task's outcome, each announced once.
-    val locked = locked()
-    if (s.view.lockScreenMode != locked) update(s) { it.copy(lockScreenMode = locked) }
     // While locked, a result is spoken in full only when locked reads are allowed and the gateway gave its
     // content; otherwise a notice without it, once, and the result follows after unlock. Unlocked, a result
     // read without its content waits for the next read.

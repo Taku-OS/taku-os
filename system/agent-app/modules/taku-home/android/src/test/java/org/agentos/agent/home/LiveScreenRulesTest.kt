@@ -4,6 +4,7 @@ import org.agentos.agent.home.assistant.LiveAppName
 import org.agentos.agent.home.assistant.LiveInkBoard
 import org.agentos.agent.home.assistant.LiveInkMark
 import org.agentos.agent.home.assistant.LiveScreenActions
+import org.agentos.agent.home.assistant.LiveScreenAim
 import org.agentos.agent.home.assistant.LiveScreenGuard
 import org.agentos.agent.home.assistant.LiveScreenMove
 import org.agentos.agent.home.assistant.ScreenArea
@@ -49,45 +50,117 @@ class LiveScreenRulesTest {
     assertNull(guard.front())
   }
 
+  /** Why a step aimed at a place, or with null at the phone, may not land; it arrived just now unless [aim] says when. */
+  private fun stale(seenAt: Long, at: List<Pair<Int, Int>>?, aim: LiveScreenAim = guard.aim) = guard.stale(aim, seenAt, at)
+
+  /** Why [aim]'s text may not be typed now. */
+  private fun typing(seenAt: Long, aim: LiveScreenAim, area: ScreenArea? = null) = guard.stale(aim, seenAt, typed = true) ?: guard.typing(aim, seenAt, area)
+
+  private fun tap(at: Long, place: Pair<Int, Int> = 100 to 100) { guard.leads(place, at); guard.led(at + 50) }
+
   @Test fun aStepNeedsThePictureItWasDecidedOn() {
     inFront(1, "com.example.shop", 1_000)
-    assertEquals("no picture yet", LiveScreenActions.SCREEN_CHANGED, guard.stale(0, place))
-    assertNull(guard.stale(2_000, place))
-    guard.focus(2, 3_000)
-    assertEquals(LiveScreenActions.SCREEN_CHANGED, guard.stale(2_000, place))
-    assertNull(guard.stale(4_000, place))
+    assertNull(stale(2_000, place))
+    for (at in listOf(place, null)) assertEquals("nobody can say when the picture was taken", LiveScreenActions.SCREEN_CHANGED, stale(0, at))
+    val before = guard.aim
+    inFront(2, "com.example.shop", 3_000)
+    for (at in listOf(place, null)) assertEquals("not even Back is meant for another window", LiveScreenActions.SCREEN_CHANGED, stale(2_000, at))
+    assertNull(stale(4_000, place))
+    assertEquals("it arrived for the old window", LiveScreenActions.SCREEN_CHANGED, stale(4_000, place, before))
     guard.redrawn(5_000)
-    assertEquals(LiveScreenActions.SCREEN_CHANGED, guard.stale(4_000, place))
+    assertEquals(LiveScreenActions.SCREEN_CHANGED, stale(4_000, place))
     assertFalse("the first size is no change", guard.resized(1080, 2400, 5_500))
     assertTrue(guard.resized(2400, 1080, 6_000))
-    assertEquals(LiveScreenActions.SCREEN_CHANGED, guard.stale(5_500, null))
+    assertEquals(LiveScreenActions.SCREEN_CHANGED, stale(5_500, null))
     guard.touched(7_000)
-    assertEquals(LiveScreenActions.TAKEN_OVER, guard.stale(6_500, place))
-    assertEquals(LiveScreenActions.TAKEN_OVER, guard.stale(6_500, null))
-    assertNull(guard.stale(8_000, place))
+    assertEquals(LiveScreenActions.TAKEN_OVER, stale(6_500, place))
+    assertEquals(LiveScreenActions.TAKEN_OVER, stale(6_500, null))
+    assertNull(stale(8_000, place))
   }
 
   @Test fun aScrollSpoilsOnlyThePlacesItMoved() {
     inFront(1, "com.example.shop", 1_000)
     val area = guard.scrolled(3_000)
-    assertEquals("not yet known where", LiveScreenActions.SCREEN_CHANGED, guard.stale(2_000, place))
+    assertEquals("not yet known where", LiveScreenActions.SCREEN_CHANGED, stale(2_000, place))
     area(ScreenArea(0, 500, 1080, 2000))
-    assertNull(guard.stale(2_000, place))
-    assertEquals(LiveScreenActions.SCREEN_CHANGED, guard.stale(2_000, listOf(100 to 100, 100 to 600)))
-    assertNull(guard.stale(4_000, listOf(100 to 600)))
+    assertNull(stale(2_000, place))
+    assertEquals(LiveScreenActions.SCREEN_CHANGED, stale(2_000, listOf(100 to 100, 100 to 600)))
+    assertNull(stale(4_000, listOf(100 to 600)))
   }
 
-  @Test fun whatIsTypedMayFollowIntoTheWindowItsOwnTapOpened() {
+  @Test fun whatIsTypedMayFollowIntoThePageItsOwnTapOpened() {
     inFront(1, "com.example.shop", 1_000)
-    guard.stepBegins(3_000)
+    val aim = guard.aim
+    tap(3_000)
+    assertTrue("the field is still on its way", guard.fieldComing(2_000, 3_100))
     guard.focus(2, 3_050)
-    guard.stepEnded(3_100)
-    assertNull("tap a search box, then type", guard.stale(2_000, null))
-    guard.stepBegins(3_200); guard.stepEnded(3_300)
-    assertNull("then press Enter", guard.stale(2_000, null))
-    assertEquals("places of the old window are gone", LiveScreenActions.SCREEN_CHANGED, guard.stale(2_000, place))
-    guard.focus(3, 9_000)
-    assertEquals("a window nobody asked for", LiveScreenActions.SCREEN_CHANGED, guard.stale(2_000, null))
+    assertTrue("nobody has said yet whose window it is", guard.mayFollow(aim, 2_000))
+    assertEquals(LiveScreenActions.SCREEN_CHANGED, typing(2_000, aim))
+    guard.opened(2, "com.example.shop")
+    // Opening a window is announced twice, once for the focus and once for the page.
+    guard.redrawn(3_120)
+    assertEquals("its field has no input yet", LiveScreenGuard.NO_FIELD, typing(2_000, aim))
+    guard.fieldStarted("com.example.shop", 3_200)
+    assertFalse(guard.fieldComing(2_000, 3_210))
+    assertNull("tap a search box, then type", typing(2_000, aim))
+    guard.typed()
+    assertNull("then press Enter", typing(2_000, aim))
+    for (at in listOf(place, null)) assertEquals("everything else belongs to the old page", LiveScreenActions.SCREEN_CHANGED, stale(2_000, at, aim))
+    guard.fieldStarted("com.example.shop", 3_400)
+    assertEquals("the app went on to another field", LiveScreenActions.SCREEN_CHANGED, typing(2_000, aim))
+  }
+
+  @Test fun aWindowSoonAfterAStepIsNotForThatReasonTheSteps() {
+    fun afterTap(happens: () -> Unit): String? {
+      inFront(1, "com.example.chat", 1_000)
+      guard.fieldStarted("com.example.chat", 1_100)
+      val aim = guard.aim
+      tap(3_000)
+      happens()
+      guard.fieldStarted(guard.owner, 3_300)
+      assertFalse(guard.mayFollow(aim, 2_000) && typing(2_000, aim) == null)
+      return typing(2_000, aim)
+    }
+    assertEquals("another app came in front", LiveScreenActions.SCREEN_CHANGED, afterTap { inFront(2, "com.example.bank", 3_100) })
+    assertEquals("a second window of the app", LiveScreenActions.SCREEN_CHANGED, afterTap { inFront(3, "com.example.chat", 3_100); inFront(4, "com.example.chat", 3_200) })
+    assertEquals("much later", LiveScreenActions.SCREEN_CHANGED, afterTap { inFront(5, "com.example.chat", 9_000) })
+    assertEquals("Back or an app opened since", LiveScreenActions.SCREEN_CHANGED, afterTap { guard.leadsNowhere(); inFront(7, "com.example.chat", 3_100) })
+    assertEquals("the user's own touch", LiveScreenActions.TAKEN_OVER, afterTap { guard.touched(3_060); inFront(6, "com.example.chat", 3_100) })
+    assertEquals("the input of another app", LiveScreenActions.SCREEN_CHANGED, run {
+      inFront(8, "com.example.chat", 10_000); val aim = guard.aim
+      tap(12_000); inFront(9, "com.example.chat", 12_100); guard.fieldStarted("com.example.bank", 12_200)
+      typing(11_000, aim)
+    })
+  }
+
+  @Test fun textGoesOnlyIntoTheFieldTheModelMeant() {
+    inFront(1, "com.example.chat", 1_000)
+    assertEquals(LiveScreenGuard.NO_FIELD, typing(2_000, guard.aim))
+    guard.fieldStarted("com.example.chat", 1_500)
+    val aim = guard.aim
+    assertNull("the field in the picture", typing(2_000, aim))
+    guard.fieldStarted("com.example.chat", 2_500)
+    assertEquals("the app moved the input while the text waited", LiveScreenActions.SCREEN_CHANGED, typing(2_000, aim))
+    assertEquals("nor has the model seen it there", LiveScreenActions.SCREEN_CHANGED, typing(2_000, guard.aim))
+    assertNull(typing(3_000, guard.aim))
+
+    // A tap without a new field: into the one that has the input, or beside it.
+    tap(4_000)
+    assertTrue(guard.fieldComing(3_000, 4_200))
+    assertFalse(guard.fieldComing(3_000, 4_500))
+    assertNull(typing(3_000, guard.aim, ScreenArea(0, 0, 500, 200)))
+    assertEquals(LiveScreenActions.SCREEN_CHANGED, typing(3_000, guard.aim, ScreenArea(0, 300, 500, 500)))
+    assertEquals(LiveScreenActions.SCREEN_CHANGED, typing(3_000, guard.aim, null))
+    guard.fieldStarted("com.example.chat", 4_600)
+    assertNull(typing(3_000, guard.aim))
+    guard.typed()
+    // Tab goes on to the next field, and only then.
+    guard.leads(null, 5_000); guard.led(5_000)
+    assertEquals(LiveScreenActions.SCREEN_CHANGED, typing(3_000, guard.aim, ScreenArea(0, 0, 500, 200)))
+    guard.fieldStarted("com.example.chat", 5_050)
+    assertNull(typing(3_000, guard.aim))
+    guard.redrawn(5_100)
+    assertEquals("a key opens no page for what follows", LiveScreenActions.SCREEN_CHANGED, typing(3_000, guard.aim))
   }
 
   private fun args(vararg fields: Pair<String, Any>) = JSONObject(mapOf("width" to 540, "height" to 1200, *fields))
@@ -98,8 +171,10 @@ class LiveScreenRulesTest {
   @Test fun placesOfThePictureLandOnTheDisplay() {
     val tap = parse("tap", "x" to 10, "y" to 20, "count" to 2) as LiveScreenMove.Touch
     assertEquals(listOf(21 to 41), tap.at)
+    assertEquals(21 to 41, tap.tapped)
     assertEquals(2, tap.strokes.size)
     assertEquals(ScreenStroke(1, 1, 1079, 2399, 0, 300), (parse("swipe", "x" to 0, "y" to 0, "toX" to 539, "toY" to 1199) as LiveScreenMove.Touch).strokes.single())
+    assertNull("a swipe gives no field the input", (parse("swipe", "x" to 0, "y" to 0, "toX" to 539, "toY" to 1199) as LiveScreenMove.Touch).tapped)
     val zoom = (parse("zoom", "x" to 270, "y" to 600, "in" to true) as LiveScreenMove.Touch).strokes
     assertTrue(zoom.size == 2 && zoom.all { (x, y, toX, toY) -> x in 0..1079 && toX in 0..1079 && y in 0..2399 && toY in 0..2399 })
     refused("tap", "x" to 540, "y" to 20)

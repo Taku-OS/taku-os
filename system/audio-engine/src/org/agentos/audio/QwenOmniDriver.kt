@@ -171,13 +171,12 @@ internal class QwenOmniDriver(
 
     /** The service takes a picture only together with sound. */
     private fun attachPicture() {
-        val takenAt = SystemClock.elapsedRealtime()
         val picture = screen.picture() ?: return
         val image = jpeg(picture)
         val fields = JSONObject().put("image", Base64.encodeToString(image, 0, image.size, Base64.NO_WRAP))
         // The screen may have been locked while the picture was encoded.
         if(!screen.send(picture) { send("input_image_buffer.append", fields) }) return
-        pictured = true; seen = screen.grant; seenAt = takenAt
+        pictured = true; seen = screen.grant; seenAt = picture.takenAt
     }
 
     override fun tick(now: Long) {
@@ -192,7 +191,7 @@ internal class QwenOmniDriver(
      * say gets an answer of its own, so that nothing in it can pass for the user's wish.
      */
     private fun proceed() {
-        val now = android.os.SystemClock.elapsedRealtime()
+        val now = SystemClock.elapsedRealtime()
         if(!connected || asked || turns.talking || now < settledAt || question == null && !again && messages.isEmpty()) return
         val asker = question
         val sent = if(asker == null && again) emptyList() else messages.filter { (it.from != null) == (asker != null) }
@@ -318,7 +317,7 @@ internal class QwenOmniDriver(
     override fun sendResult(callId: String, action: String, result: JSONObject) {
         if(action == "stop") return
         // What a tap did is only on the screen once it has stopped moving.
-        if(result.optString("state") == "done") settledAt = android.os.SystemClock.elapsedRealtime() + SETTLE_MS
+        if(result.optString("state") == "done") settledAt = SystemClock.elapsedRealtime() + SETTLE_MS
         sendText("Result of your call ${action.ifBlank { callId }}. Go on with the user's request, or tell the user what came of it:\n" +
             MossWireProtocol.untrusted("task_result", result.toString()), from = null)
     }

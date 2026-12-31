@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.agentos.audio
 
-/** One picture of the screen, tightly packed RGBA. [takenAt] is `elapsedRealtime` milliseconds. */
+/**
+ * One picture of the screen, tightly packed RGBA. [takenAt] is when the screen looked like that, in `elapsedRealtime`
+ * milliseconds; 0 when nobody can say.
+ */
 internal class ScreenPicture(val width: Int, val height: Int, val rgba: ByteArray, val takenAt: Long) {
     init { require(rgba.size == width * height * 4) }
 
@@ -35,7 +38,16 @@ internal class ScreenPicture(val width: Int, val height: Int, val rgba: ByteArra
         return target
     }
 
-    private companion object { const val PROBE_STEP = 4 }
+    companion object {
+        private const val PROBE_STEP = 4
+
+        /**
+         * [takenAt] of a picture the system stamped with [stampNs], read at [awakeNs] on the same clock
+         * (`System.nanoTime`) and at [elapsedMs]. A stamp that cannot be right is not replaced by a guess.
+         */
+        fun takenAt(stampNs: Long, awakeNs: Long, elapsedMs: Long): Long =
+            if(stampNs <= 0 || stampNs > awakeNs) 0 else maxOf(0, elapsedMs - (awakeNs - stampNs + 999_999) / 1_000_000)
+    }
 }
 
 /** Where pictures of the screen come from while they may be taken. Used by one worker thread. */

@@ -52,16 +52,17 @@ class HomeAssistantProvider : ContentProvider() {
     // past clearing the identity, Binder names this app.
     val caller = HomeAssistantAccess.Caller(callerUid, TakuCallerAccess.isTrusted(appCtx, callerUid))
     val showContent = scope == HomeAssistantAccess.ROOT || caller.trusted
-    var liveOwner: HomeAssistantAccess.LiveOwner? = null
+    val ownUid = android.os.Process.myUid()
     /** Main thread, right before [session] is used: the call can change until then. */
     fun admit(session: AssistantSession) {
-      liveOwner = session.liveOwner
-      when (val refusal = HomeAssistantAccess.liveRefusal(method, parsed, caller, liveOwner, android.os.Process.myUid())) {
+      when (val refusal = HomeAssistantAccess.liveRefusal(method, parsed, caller, session.liveOwner, ownUid)) {
         null -> Unit
         "USER_CONFIRMATION_REQUIRED" -> throw AssistantException(refusal, "The user approves this task in the Live call's own screen")
         else -> throw AssistantException(refusal, "This Live call belongs to another app")
       }
     }
+    /** Main thread, last of all: whose the call is and what it says are one reading, whatever was waited for before. */
+    fun state(session: AssistantSession): JSONObject = HomeAssistantAccess.withoutForeignLive(session.toJson(), caller, session.liveOwner, ownUid)
     val identity = Binder.clearCallingIdentity()
     try {
       val ctx = context ?: throw AssistantException("UNAVAILABLE", "provider not attached")
@@ -110,7 +111,7 @@ class HomeAssistantProvider : ContentProvider() {
                 "assistant/live-text" -> session.sendLiveText(p.requiredString("sessionId"), p.requiredString("text"))
                 else -> try { session.readDraftProjection() } catch (_: GatewayException) { }
               }
-              session.toJson()
+              state(session)
             }
           }
         }
@@ -212,9 +213,9 @@ class HomeAssistantProvider : ContentProvider() {
           "assistant/character-cancel" -> session.cancelCharacter(p.characterRequestId(extras))
           else -> throw AssistantException("UNKNOWN_METHOD", "unknown method $method")
         }
-        session.toJson()
+        state(session)
       }
-      val visible = if (showContent) HomeAssistantAccess.withoutForeignLive(result, caller, liveOwner) else HomeAssistantAccess.uiState(result)
+      val visible = if (showContent) result else HomeAssistantAccess.uiState(result)
       out.putString("result", JSONObject().put("ok", true).put("result", visible).toString())
     } catch (e: AssistantException) {
       out.putString("result", JSONObject().put("ok", false).put("code", e.code).put("message", e.message).toString())
