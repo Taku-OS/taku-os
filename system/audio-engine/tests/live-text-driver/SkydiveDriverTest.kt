@@ -18,6 +18,7 @@ private class Peer(val log: MutableList<String>) : WebRtcPeerTransport {
     val frames = CopyOnWriteArrayList<FrameHandle>()
     val closed = CopyOnWriteArrayList<CloseReason>()
     @Volatile var permitted = 0L
+    @Volatile var permits = 0
     @Volatile var active = false
     @Volatile var heard = 0
     @Volatile var remote: String? = null
@@ -27,7 +28,7 @@ private class Peer(val log: MutableList<String>) : WebRtcPeerTransport {
         override fun setActive(active: Boolean) { this@Peer.active = active; log += "active:$active" }
     }
     override val video = object : VideoTrackPublisher {
-        override fun permit(epoch: Long) { permitted = epoch }
+        override fun permit(epoch: Long) { permitted = epoch; permits++ }
         override fun publish(frame: FrameHandle): SendResult {
             // As the real gate: refused after a withdrawal. Any other epoch is a mistake of the driver.
             if(permitted == 0L) { frame.release(); return SendResult.STALE }
@@ -72,8 +73,8 @@ private class Call(profile: AudioRequest = Harness.request("skydive"), val outco
 }
 
 fun main() {
-    runTests(::readyNeedsMediaChannelAndSession, ::firstWordsFollowTheConnection, ::aCallWithoutAnyPicture, ::commandsHappenOnce, ::screenStepsGoToTheCaller, ::speakingOverStopsEverything, ::tasksNeedTheUser, ::aTaskIsReportedOnlyOnceItIsTakenOn, ::whatTheUserAskedIsUsedUp, ::anAnswerAfterTheDeadlineIsRefused, ::theUsersChoiceDecidesTheSharing, ::hangingUpLetsGoOfTheScreen, ::noStepFollowsAWithdrawal, ::choicesAndStepsNeverWaitForEachOther, ::aFalteringConnectionWithdrawsTheScreen, ::notesNeverRideOnTheUsersWords, ::nothingHappensOnAnUnseenScreen, ::correctionsVoidWhatWasPlannedBefore, ::aCloserLookIsOnlyInTheVideo, ::mutedCallsHearTheUserAfterwards, ::oldPicturesAreNeverSent, ::theScreenIsWithheldWhenLocked, ::noEncoderStillMeansAVoiceCall, ::failuresAreNotRepeatedBlindly, ::oneBudgetForReconnects, ::commandsAreReadStrictly)
-    println("PASS SkydiveDriverTest: ready gate, first words after connect, voice without a picture, one receipt per command, caller-run steps, interruption, ownership, tasks reported when taken on, corrections, a closer look, late microphone, lock, the newest choice to share, nothing done on a screen not seen again yet, late answers refused, no step after a withdrawal, nothing shown while the connection falters, notes apart from the user's words, no codec, error classes, reconnect budget")
+    runTests(::readyNeedsMediaChannelAndSession, ::firstWordsFollowTheConnection, ::aCallWithoutAnyPicture, ::commandsHappenOnce, ::screenStepsGoToTheCaller, ::speakingOverStopsEverything, ::tasksNeedTheUser, ::aTaskIsReportedOnlyOnceItIsTakenOn, ::whatTheUserAskedIsUsedUp, ::anAnswerAfterTheDeadlineIsRefused, ::theUsersChoiceDecidesTheSharing, ::hangingUpLetsGoOfTheScreen, ::noStepFollowsAWithdrawal, ::choicesAndStepsNeverWaitForEachOther, ::aFalteringConnectionWithdrawsTheScreen, ::nothingIsPermittedOnceTheConnectionFaltered, ::noStepFollowsAFalteringConnection, ::notesNeverRideOnTheUsersWords, ::nothingHappensOnAnUnseenScreen, ::correctionsVoidWhatWasPlannedBefore, ::aCloserLookIsOnlyInTheVideo, ::mutedCallsHearTheUserAfterwards, ::oldPicturesAreNeverSent, ::theScreenIsWithheldWhenLocked, ::noEncoderStillMeansAVoiceCall, ::failuresAreNotRepeatedBlindly, ::oneBudgetForReconnects, ::commandsAreReadStrictly)
+    println("PASS SkydiveDriverTest: ready gate, first words after connect, voice without a picture, one receipt per command, caller-run steps, interruption, ownership, tasks reported when taken on, corrections, a closer look, late microphone, lock, the newest choice to share, nothing done on a screen not seen again yet, late answers refused, no step after a withdrawal, nothing shown while the connection falters nor permitted before the worker hears of it, notes apart from the user's words, no codec, error classes, reconnect budget")
 }
 
 private fun readyNeedsMediaChannelAndSession() {
@@ -435,6 +436,58 @@ private fun aFalteringConnectionWithdrawsTheScreen() {
     call.driver.live(LiveAudioCommand.SetVideo("none")); call.peer.events.onIceState(IceState.CONNECTED); SystemClock.now += 1_000; harness.settle()
     check(harness.screens == 0 && call.peer.frames.size == sent && harness.all<LiveAudioEvent.Video>().last().source == "none")
     call.end()
+}
+
+/** Tells of a change as the transport does, on its own thread and while the worker is busy; it must not have to wait for the worker. */
+private fun Peer.report(vararg states: IceState) = Thread { states.forEach(events::onIceState) }.apply { isDaemon = true; start(); join(5_000); check(!isAlive) { "the connection waits for the worker" } }
+
+private fun nothingIsPermittedOnceTheConnectionFaltered() {
+    // Each moment on the way to the first picture; the worker cannot have heard of the change before that picture is done.
+    val moments = mapOf<String, (Call, () -> Unit) -> Unit>(
+        "asked before the picture" to { call, falter -> call.harness.atQuestion(1, falter) },
+        "taking the picture" to { call, falter -> call.harness.whileTaking = { call.harness.whileTaking = {}; falter() } },
+        "asked last before the permission" to { call, falter -> call.harness.atQuestion(2, falter) },
+        "preparing the pixels" to { call, falter -> call.whilePreparing = { call.whilePreparing = {}; falter() } },
+        "asked last before the frame" to { call, falter -> call.harness.atQuestion(3, falter) })
+    for((moment, at) in moments) for(states in listOf(arrayOf(IceState.DISCONNECTED), arrayOf(IceState.DISCONNECTED, IceState.CONNECTED))) {
+        val case = "$moment, ${states.last()}"
+        Harness.reset()
+        val call = Call(Harness.request("skydive", screenActions = true, video = "screen"), prepare = { it.picture = null }).ready(); val harness = call.harness; val peer = call.peer
+        harness.settle(); val told = peer.texts().size; val opened = harness.opens
+        var permits = -1
+        at(call) { peer.report(*states); permits = peer.permits; check(peer.permitted == 0L) { "$case: void at once" } }
+        harness.picture = ScreenPicture(16, 32, ByteArray(16 * 32 * 4) { 90 }, 0); SystemClock.now += 600
+        harness.until(case) { permits >= 0 }; harness.settle()
+        check(peer.permits == permits && peer.permitted == 0L) { "$case: permitted again" }
+        check(peer.frames.isEmpty() && call.released == call.pixels.size) { "$case: a picture was sent" }
+        check(peer.texts().size == told) { "$case: the model was told ${peer.texts().drop(told)}" }
+        if(states.size == 1) { check(harness.screens == 0) { "$case: still capturing" }; peer.report(IceState.CONNECTED) }
+        harness.until("a new source") { harness.opens == opened + 1 }
+        SystemClock.now += 600; harness.until("the first frame") { peer.frames.isNotEmpty() }
+        check(peer.permits == permits + 1 && harness.failures.isEmpty()) { case }
+        harness.until("the size") { peer.texts().any { "16 by 32" in it } }
+        call.end()
+    }
+}
+/** Runs [action] when the worker asks for the [number]th time from now whether the screen may be shown. */
+private fun Harness.atQuestion(number: Int, action: () -> Unit) { var asked = 0; onAsk = { if(++asked == number) action() } }
+
+private fun noStepFollowsAFalteringConnection() {
+    val outcomes = (1..8).map { moment ->
+        Harness.reset()
+        val call = Call(Harness.request("skydive", screenActions = true, video = "screen")).ready(); val harness = call.harness
+        fun steps() = harness.all<LiveAudioEvent.ScreenAction>().size
+        SystemClock.now += 600; harness.until("a frame") { call.peer.frames.isNotEmpty() }; harness.settle()
+        var before = -1
+        harness.atQuestion(moment) { call.peer.report(IceState.DISCONNECTED, IceState.CONNECTED); before = steps() }
+        call.peer.type("m", "typed words")
+        harness.until("the outcome at $moment") { call.peer.receipts().isNotEmpty() || steps() == 1 }
+        harness.settle()
+        check(before < 0 || steps() == before) { "a step after the connection faltered, at $moment" }
+        call.end()
+        steps()
+    }
+    check(outcomes.toSet() == setOf(0, 1)) { "both outcomes were tried: $outcomes" }
 }
 
 private fun notesNeverRideOnTheUsersWords() {

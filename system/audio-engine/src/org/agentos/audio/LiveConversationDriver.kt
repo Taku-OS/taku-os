@@ -105,7 +105,7 @@ internal abstract class LiveConversationDriver(
     protected var input: Turn? = null
         private set
     protected val capabilities: Set<LiveCapability> = AudioProfiles.live(request.profileId)?.capabilities.orEmpty()
-    protected val screen = LiveScreenShare(phone.screen, { if(privacy.deviceLocked()) "DEVICE_LOCKED" else phone.screenBlocked() }, ::emit,
+    protected val screen = LiveScreenShare(phone.screen, { if(privacy.deviceLocked()) "DEVICE_LOCKED" else phone.screenBlocked() }, ::emit, ::reachable,
         sharing = request.video == "screen" && LiveCapability.SCREEN_SHARE in capabilities)
     protected val isMuted get() = muted.get()
 
@@ -129,6 +129,8 @@ internal abstract class LiveConversationDriver(
     protected open fun audioBacklog(): Long = 0L
     /** The connection may take microphone audio from now on, or no longer (muted, on any thread). */
     protected open fun listening(active: Boolean) {}
+    /** Whether the connection carries the screen this very moment, for a model whose connection falters without ending. Asked by the worker. */
+    protected open fun reachable() = true
     /** The user stopped sharing the screen: pictures already on their way are void. Called on any thread. */
     protected open fun screenWithdrawn() {}
     /** Ready again or for the first time, before anything else is sent. */

@@ -60,6 +60,8 @@ internal class LiveScreenShare(
     private val open: () -> LiveScreenSource,
     private val blocked: () -> String?,
     private val emit: (LiveAudioEvent) -> Unit,
+    /** Whether the connection still is what [connected] last said, which it can cease to be before the worker hears of it. */
+    private val reachable: () -> Boolean = { true },
     sharing: Boolean = false,
 ) {
     /** Compared by identity: sharing again is a new choice, also if nobody noticed that it had stopped. */
@@ -103,7 +105,7 @@ internal class LiveScreenShare(
             served = current
             if(ended) report(LiveAudioEvent.Video("none", false))
         }
-        if(!current.sharing || !connected) return false
+        if(!current.sharing || !connected || !reachable()) return false
         val barred = blocked()
         if(barred != null) letGo() else if(source == null) try { source = open() } catch(error: Exception) { fail(error); return false }
         val reason = barred ?: if(protected) "FLAG_SECURE" else null
@@ -131,11 +133,12 @@ internal class LiveScreenShare(
     }
 
     /**
-     * Whether what was permitted as [seen] still is: the same [grant], and no newer choice of the user. The last
-     * question before anything leaves the phone or is done on it. It takes no lock, because it is asked under the
-     * one that keeps [choose] away meanwhile: [sending] for a picture, the runtime's own for a step.
+     * Whether what was permitted as [seen] still is: the same [grant], no newer choice of the user, and a
+     * connection that has not faltered. The last question before anything leaves the phone or is done on it. It takes
+     * no lock, because it is asked under the one that keeps [choose] away meanwhile: [sending] for a picture, the
+     * runtime's own for a step.
      */
-    fun holds(seen: Long) = grant != 0L && grant == seen && choice === served
+    fun holds(seen: Long) = grant != 0L && grant == seen && choice === served && reachable()
 
     /**
      * Lets go of the capture, whatever the user has chosen, and ends the sharing for a [reason] other than that

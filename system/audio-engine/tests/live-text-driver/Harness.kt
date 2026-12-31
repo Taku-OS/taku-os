@@ -18,6 +18,8 @@ internal class Harness : AudioDriver.Sink {
     @Volatile var blocked: String? = null
     /** Runs on the worker each time it asks whether the screen may be shown. */
     @Volatile var onAsk: () -> Unit = {}
+    /** Runs on the worker while a picture is being taken. */
+    @Volatile var whileTaking: () -> Unit = {}
     @Volatile var lockedReads = true
     @Volatile var picture: ScreenPicture? = ScreenPicture(16, 32, ByteArray(16 * 32 * 4) { 90 }, 0)
     @Volatile var screens = 0
@@ -31,7 +33,7 @@ internal class Harness : AudioDriver.Sink {
         override fun close() {}
     }
     val phone = LivePhone({ speech }, { screens++; opens++; object : LiveScreenSource {
-        override fun latest() = picture
+        override fun latest() = picture.also { whileTaking() }
         override fun close() { screens-- }
     } }, { onAsk(); blocked }, { lockedReads }, null)
     lateinit var driver: LiveConversationDriver

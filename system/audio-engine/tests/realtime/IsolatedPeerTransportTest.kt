@@ -117,6 +117,9 @@ private fun framesNeedTheCurrentPermission() {
     video.permit(2); video.revoke(1)
     check(video.publish(frame(5, 2)) == SendResult.ACCEPTED) { "a late withdrawal of an old epoch changes nothing" }
     check(released == listOf(1L, 3L, 2L, 4L)) { "$released" }
+    rig.transport.close(CloseReason.CONNECTION_LOST)
+    video.permit(3)
+    check(video.publish(frame(6, 3)) == SendResult.STALE && rig.media.videoEpoch == FrameGate.NONE) { "nothing is permitted once the peer has ended, and asking is no mistake" }
 }
 
 private fun theSpecSurvivesTheProcessBoundary() {

@@ -64,12 +64,33 @@ internal class SkydiveDriver(
     /** Text the service has not accepted yet. [revision] is the correction it carries, or null for the phone's own. */
     private class Unaccepted(val sentAt: Long, val revision: Long?)
     private class Look(val x: Int, val y: Int, val until: Long)
+    /**
+     * Whether media flows on one connection. Its callbacks [change] that at once; the worker [follow]s in turn. Until it
+     * has, and also when media flows again meanwhile, nothing is [flowing]: what the worker still believes is out of date.
+     */
+    private class MediaFlow {
+        /** Compared by identity: flowing again is a new stretch. */
+        class Stretch(val flows: Boolean)
+
+        @Volatile private var latest = Stretch(false)
+        /** The stretch the worker acts on. */
+        private var followed = latest
+        /** Asked by the worker only. */
+        val flowing get() = followed.flows && followed === latest
+
+        /** The new stretch, or null when nothing changed. Once this has returned, nothing starts [whileFlowing] under the old one. */
+        @Synchronized fun change(flows: Boolean): Stretch? = if(flows == latest.flows) null else Stretch(flows).also { latest = it }
+        fun follow(stretch: Stretch) { followed = stretch }
+        /** Does [action] unless media stopped flowing, which cannot happen in the middle of it. */
+        @Synchronized fun whileFlowing(action: () -> Unit): Boolean = flowing.also { if(it) action() }
+    }
 
     @Volatile private var transport: WebRtcPeerTransport? = null
     @Volatile private var pending: SkydiveExchange? = null
     /** False once the device turned out to have no encoder for the service's codec: the call is then voice only. */
     private var videoPossible = true
-    private var iceConnected = false
+    /** One per connection, so that a peer already replaced changes nothing here. */
+    private var media = MediaFlow()
     private var channelOpen = false
     private var created = false
 
@@ -124,7 +145,7 @@ internal class SkydiveDriver(
     override val answering get() = batches.isNotEmpty() || reports.isNotEmpty()
 
     override fun connect() {
-        iceConnected = false; channelOpen = false; created = false
+        media = MediaFlow(); channelOpen = false; created = false
         batches.clear(); receipts.clear(); underWay.clear(); acting = null; waitUntil = 0; checking = false
         unaccepted.clear(); reports.clear(); answeredTurn = null; correctedAt = 0
         epoch = 0; shown = 0; lastPicture = null; look = null; inViewSince = 0; toldSize = null
@@ -136,24 +157,22 @@ internal class SkydiveDriver(
         opened.prepare(PeerSpec(
             audio = PeerSpec.AudioSpec(sampleRate = 16_000, receive = true),
             video = if(videoPossible) PeerSpec.VideoSpec(listOf(PeerSpec.Codec("H264", mapOf("packetization-mode" to "1")))) else null,
-            channel = PeerSpec.ChannelSpec("", ordered = true, negotiatedId = 0)), Events(connection, opened))
+            channel = PeerSpec.ChannelSpec("", ordered = true, negotiatedId = 0)), Events(connection, opened, media))
         opened.createOffer(OFFER_MS)
     }
 
     /** Hands every callback of one peer to the worker; those of a peer already replaced find nothing to do. */
-    private inner class Events(private val owner: Long, private val from: WebRtcPeerTransport) : PeerEvents {
+    private inner class Events(private val owner: Long, private val from: WebRtcPeerTransport, private val media: MediaFlow) : PeerEvents {
         private fun on(bytes: Int = 0, action: () -> Unit) = post(owner, bytes) { if(transport === from) action() }
         override fun onLocalOffer(sdp: String) = on { offer(owner, from, sdp) }
-        override fun onIceState(state: IceState) {
-            // At once, for a picture that is being prepared meanwhile.
-            if(state != IceState.CONNECTED) from.video.revoke(epoch)
-            on { mediaFlows(state == IceState.CONNECTED) }
-        }
+        /** Takes effect at once, for whatever the worker is preparing meanwhile. */
+        private fun change(flows: Boolean) = media.change(flows)?.also { if(!flows) from.video.revoke(epoch) }
+        override fun onIceState(state: IceState) { change(state == IceState.CONNECTED)?.let { stretch -> on { mediaChanged(stretch) } } }
         override fun onChannelOpen() = on { channelOpen = true; readyWhenComplete() }
         override fun onData(message: DataFrame) = on(message.bytes.size) { if(!message.binary) receive(message.text) }
         override fun onStats(stats: PeerStats) = Unit
         override fun onAudioStarved(starvedMs: Long) { Log.w("AudioLive", "provider=skydive audioStarved ms=$starvedMs") }
-        override fun onClosed(reason: CloseReason, detail: String?) = on { peerClosed(reason) }
+        override fun onClosed(reason: CloseReason, detail: String?) { change(false); on { peerClosed(reason) } }
     }
 
     private fun offer(owner: Long, from: WebRtcPeerTransport, sdp: String) {
@@ -200,17 +219,18 @@ internal class SkydiveDriver(
      * The connection can falter and recover by itself. Until it has, nobody sees the screen: the capture ends, and the
      * model is to be sent a picture under a new permission before it may act again.
      */
-    private fun mediaFlows(flows: Boolean) {
-        if(flows == iceConnected) return
-        iceConnected = flows
+    private fun mediaChanged(stretch: MediaFlow.Stretch) {
+        media.follow(stretch)
         if(!connected) return readyWhenComplete()
-        screen.connected(flows)
-        if(!flows) transport?.video?.let(::withdraw)
+        screen.connected(stretch.flows)
+        if(!stretch.flows) transport?.video?.let(::withdraw)
     }
+
+    override fun reachable() = media.flowing
 
     /** Media can flow, and the service has said that the session exists. Either alone loses the first words. */
     private fun readyWhenComplete() {
-        if(connected || !iceConnected || !channelOpen || !created) return
+        if(connected || !media.flowing || !channelOpen || !created) return
         ready()
     }
 
@@ -261,15 +281,17 @@ internal class SkydiveDriver(
      */
     private fun report(now: Long) {
         val size = lastPicture?.let { it.width to it.height }
-        if(!iceConnected || reports.isEmpty() && size == toldSize || userWaits(now) || input != null && now - lastAnswerAt < ANSWER_PAUSE_MS) return
-        releaseInput()
+        if(!media.flowing || reports.isEmpty() && size == toldSize || userWaits(now) || input != null && now - lastAnswerAt < ANSWER_PAUSE_MS) return
         if(size != toldSize) {
+            if(!tell((if(size == null) "The screen is not shared any more. You cannot see it now."
+                else "You see the screen now, ${size.first} by ${size.second} image pixels.") + " Do not answer this.")) return
             toldSize = size
-            append("$PHONE " + (if(size == null) "The screen is not shared any more. You cannot see it now."
-                else "You see the screen now, ${size.first} by ${size.second} image pixels.") + " Do not answer this.", null)
         }
-        while(reports.isNotEmpty()) append("$PHONE ${reports.removeFirst()}", null)
+        while(reports.isNotEmpty()) { if(!tell(reports.first())) return; reports.removeFirst() }
     }
+
+    /** False when the connection falters: nothing was sent then, and the user's request still stands. */
+    private fun tell(text: String) = media.whileFlowing { append("$PHONE $text", null); releaseInput() }
 
     private fun receive(message: String) {
         val event = runCatching { JSONObject(message) }.getOrElse { throw AudioFailure("PROVIDER_PROTOCOL_ERROR", "Live provider sent an unreadable event") }
@@ -487,7 +509,8 @@ internal class SkydiveDriver(
         lastFrameAt = now
         // The screen can lock while its picture is being taken.
         val picture = screen.picture() ?: return if(lastPicture != null && !stillInView()) withdraw(video) else Unit
-        if(lastPicture?.let { it.width == picture.width && it.height == picture.height } != true || screen.grant != grant) comeIntoView(video, picture)
+        val sameView = lastPicture?.let { it.width == picture.width && it.height == picture.height } == true && screen.grant == grant
+        if(!sameView && !comeIntoView(video, picture)) return withdraw(video)
         val looking = look?.takeIf { now < it.until }
         if(picture !== lastPicture || looking !== lastLook) lastPixels = (looking?.let { SkydiveLens.over(picture, it.x, it.y) } ?: picture).i420()
         lastPicture = picture; lastLook = looking
@@ -503,13 +526,15 @@ internal class SkydiveDriver(
 
     private fun stillInView() = screen.visible() && screen.grant == grant
 
-    private fun comeIntoView(video: VideoTrackPublisher, picture: ScreenPicture) {
-        video.permit(++epoch)
+    /** Numbers a new view and permits its pictures; false when the connection has faltered since [picture] was taken. */
+    private fun comeIntoView(video: VideoTrackPublisher, picture: ScreenPicture): Boolean {
+        if(!media.whileFlowing { video.permit(++epoch) }) return false
         grant = screen.grant; shown = 0
         commands = SkydiveCommands(picture.width, picture.height)
         look = null
         inViewSince = wallMs(); screenChangedAt = inViewSince
         if(epoch == 1L) firstFrameAt = inViewSince
+        return true
     }
 
     private fun withdraw(video: VideoTrackPublisher) {

@@ -3,7 +3,7 @@ package org.agentos.audio.realtime
 
 /** Sends frames under a permission that can be withdrawn. Pixels stay in memory the frame refers to. */
 interface VideoTrackPublisher {
-    /** Permits frames captured under [epoch] and no other. Epochs only grow. */
+    /** Permits frames captured under [epoch] and no other. Epochs only grow. Without effect once the peer has ended. */
     fun permit(epoch: Long)
     fun publish(frame: FrameHandle): SendResult
     /** Withdraws the permission: frames up to and including [epoch] are never encoded after this returns. */
@@ -41,6 +41,8 @@ class FrameGate(private val media: SharedMedia, private val deliver: (FrameHandl
     private var inFlight: FrameHandle? = null
 
     override fun permit(epoch: Long) = synchronized(lock) {
+        // The peer can end on another thread before whoever drives it hears of that.
+        if(highest == ENDED) return@synchronized
         require(epoch > highest) { "Epoch $epoch was already used" }
         highest = epoch
         media.videoEpoch = epoch
@@ -69,9 +71,13 @@ class FrameGate(private val media: SharedMedia, private val deliver: (FrameHandl
     }
 
     fun close() {
-        revoke(Long.MAX_VALUE)
+        revoke(ENDED)
         synchronized(lock) { inFlight.also { inFlight = null } }?.release()
     }
 
-    companion object { const val NONE = 0L }
+    companion object {
+        const val NONE = 0L
+        /** Above every epoch, so nothing can be permitted after it. */
+        private const val ENDED = Long.MAX_VALUE
+    }
 }
