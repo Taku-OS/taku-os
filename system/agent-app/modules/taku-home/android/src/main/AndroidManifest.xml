@@ -75,6 +75,13 @@
       android:exported="true" android:permission="android.permission.BIND_SPEECH_RECOGNITION">
       <intent-filter><action android:name="android.speech.RecognitionService" /></intent-filter>
     </service>
+    <!-- What a Live model does on the screen the user shares with it. The user turns it on in Android's accessibility settings. -->
+    <service android:name="org.agentos.agent.home.assistant.TakuLiveScreenService"
+      android:enabled="@bool/live_screen_service_supported" android:label="@string/live_screen_service_label"
+      android:exported="true" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+      <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
+      <meta-data android:name="android.accessibilityservice" android:resource="@xml/taku_live_screen_service" />
+    </service>
     <activity android:name="org.agentos.agent.home.assistant.AssistantOverlayActivity"
       android:exported="true" android:launchMode="singleTop" android:excludeFromRecents="true"
       android:taskAffinity="org.agentos.agent.assistant" android:screenOrientation="portrait"

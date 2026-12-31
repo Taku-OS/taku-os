@@ -322,6 +322,13 @@ is true and `wake.state` is `off` (on, not started in this boot) or the read fai
 listening resumes after the first unlock after boot. With Hey Taku off nothing is started. A failure
 is only logged. The setting itself (`configureWake`, `wakeControl`) belongs to Taku Audio.
 
+## Side key calls
+
+A physical long press of the power key (`invocation_type` 6, no gesture trigger, no capture token) starts the same kind of
+call without a chat, or hangs up the open one. Android prepares and shows the assistant session once per press; what the press
+does is settled when it is prepared and done once when it is shown. Unlike a wake call it has no capture, plays the start cue
+in the app, and needs its first foreground promotion: a refusal closes it with `FOREGROUND_REQUIRED`.
+
 ## Yelp candidates and WhatsApp polls
 
 Call these methods on `content://org.agentos.agent.home-assistant`.

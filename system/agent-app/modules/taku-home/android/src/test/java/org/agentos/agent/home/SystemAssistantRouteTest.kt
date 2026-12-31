@@ -53,18 +53,19 @@ class SystemAssistantRouteTest {
     assertTrue(tap.navGesture)
   }
 
-  @Test fun onlyThePowerKeyArmsTheFirstMessageScreenshot() {
+  @Test fun onlyAHeldPowerKeyIsAPhysicalPress() {
     val power = SystemAssistantEntry.POWER_BUTTON_LONG_PRESS
-    assertTrue(SystemAssistantEntry.autoScreenshot(null, power))
-    assertTrue(SystemAssistantEntry.autoScreenshot("", power))
-    // `cmd voiceinteraction show`, Agent and unknown launches open the same overlay without it.
-    assertFalse(SystemAssistantEntry.autoScreenshot(null, -1))
-    assertFalse(SystemAssistantEntry.autoScreenshot(null, 0))
-    assertFalse(SystemAssistantEntry.autoScreenshot("something_new", power))
+    assertTrue(SystemAssistantEntry.physicalPowerPress(null, power))
+    assertTrue(SystemAssistantEntry.physicalPowerPress("", power))
+    // A capture suggestion, `cmd voiceinteraction show`, Agent and unknown launches are nobody's hand on the key.
+    assertFalse(SystemAssistantEntry.physicalPowerPress(null, power, suggestion = true))
+    assertFalse(SystemAssistantEntry.physicalPowerPress(null, -1))
+    assertFalse(SystemAssistantEntry.physicalPowerPress(null, 0))
+    assertFalse(SystemAssistantEntry.physicalPowerPress("something_new", power))
     // Navigation-handle gestures report INVOCATION_TYPE_GESTURE (1) with their trigger.
-    assertFalse(SystemAssistantEntry.autoScreenshot("nav_handle_long_press", 1))
-    assertFalse(SystemAssistantEntry.autoScreenshot("nav_handle_double_tap", 1))
-    assertFalse(SystemAssistantEntry.autoScreenshot("nav_handle_long_press", power))
-    assertFalse(SystemAssistantEntry.autoScreenshot("nav_handle_double_tap", power))
+    assertFalse(SystemAssistantEntry.physicalPowerPress("nav_handle_long_press", 1))
+    assertFalse(SystemAssistantEntry.physicalPowerPress("nav_handle_double_tap", 1))
+    assertFalse(SystemAssistantEntry.physicalPowerPress("nav_handle_long_press", power))
+    assertFalse(SystemAssistantEntry.physicalPowerPress("nav_handle_double_tap", power))
   }
 }

@@ -48,8 +48,20 @@ class HomeAssistantProvider : ContentProvider() {
       out.putString("result", JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Assistant access denied by App Permission Center").toString())
       return out
     }
-    // Only trusted callers or an authenticated system gesture reach the shared session.
-    val showContent = scope == HomeAssistantAccess.ROOT || TakuCallerAccess.isTrusted(appCtx, callerUid)
+    // Only trusted callers or an authenticated system gesture reach the shared session. Who called is settled here:
+    // past clearing the identity, Binder names this app.
+    val caller = HomeAssistantAccess.Caller(callerUid, TakuCallerAccess.isTrusted(appCtx, callerUid))
+    val showContent = scope == HomeAssistantAccess.ROOT || caller.trusted
+    var liveOwner: HomeAssistantAccess.LiveOwner? = null
+    /** Main thread, right before [session] is used: the call can change until then. */
+    fun admit(session: AssistantSession) {
+      liveOwner = session.liveOwner
+      when (val refusal = HomeAssistantAccess.liveRefusal(method, parsed, caller, liveOwner, android.os.Process.myUid())) {
+        null -> Unit
+        "USER_CONFIRMATION_REQUIRED" -> throw AssistantException(refusal, "The user approves this task in the Live call's own screen")
+        else -> throw AssistantException(refusal, "This Live call belongs to another app")
+      }
+    }
     val identity = Binder.clearCallingIdentity()
     try {
       val ctx = context ?: throw AssistantException("UNAVAILABLE", "provider not attached")
@@ -78,6 +90,7 @@ class HomeAssistantProvider : ContentProvider() {
         runBlocking {
           withContext(Dispatchers.Main.immediate) {
             val session = AssistantSession.get(ctx)
+            admit(session)
             if (characterRequest) {
               val label = p.characterRequestLabel(extras)
               when (val outcome = session.requestCharacterTryOn(label)) {
@@ -118,6 +131,7 @@ class HomeAssistantProvider : ContentProvider() {
             .put("speech", chat.speech.value?.let { JSONObject(it.snapshot()) } ?: JSONObject.NULL)
         }
         val session = AssistantSession.get(ctx)
+        admit(session)
         // The full chat hands a running turn to the island when the user leaves it, and takes it
         // back when it shows the conversation again (BUG-0027).
         when (method) {
@@ -143,10 +157,12 @@ class HomeAssistantProvider : ContentProvider() {
           "gesture/event" -> session.gestureEvent(p)
           "gesture/activate" -> session.activateHold(p.getString("id"))
           "assistant/voice-continue" -> session.keepTalking()
-          "assistant/live-start" -> session.startLiveTalk(p.optionalString("threadId").orEmpty())
+          "assistant/live-start" -> session.startLiveTalk(p.optionalString("threadId").orEmpty(), callerUid)
           "assistant/live-stop" -> session.stopLiveTalk(p.optionalString("threadId"), p.optionalString("sessionId"))
           "assistant/live-toggle-mic" -> session.toggleLiveMic(p.optionalString("threadId"))
           "assistant/live-set-video" -> session.setLiveVideo(p.requiredString("sessionId"), p.requiredString("source"))
+          "assistant/live-confirm" -> session.answerLiveConfirmation(p.requiredString("sessionId"), p.requiredString("confirmationId"),
+            p.opt("approved") as? Boolean ?: throw AssistantException("INVALID_ARGUMENT", "approved must be a boolean"))
           "assistant/live-get" -> Unit
           "assistant/live-set-mic" -> session.setLiveMic(p.requiredString("sessionId"), p.opt("muted") as? Boolean
             ?: throw AssistantException("INVALID_ARGUMENT", "muted must be a boolean"))
@@ -198,7 +214,7 @@ class HomeAssistantProvider : ContentProvider() {
         }
         session.toJson()
       }
-      val visible = if (showContent) result else HomeAssistantAccess.uiState(result)
+      val visible = if (showContent) HomeAssistantAccess.withoutForeignLive(result, caller, liveOwner) else HomeAssistantAccess.uiState(result)
       out.putString("result", JSONObject().put("ok", true).put("result", visible).toString())
     } catch (e: AssistantException) {
       out.putString("result", JSONObject().put("ok", false).put("code", e.code).put("message", e.message).toString())

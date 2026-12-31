@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Host-only: LiveTalk reconnect budget, video intent, live-text replies, async task results, user-request gating and Hey Taku wake calls.
+# Host-only: LiveTalk reconnect budget, video intent, live-text replies, async task results, user-request gating, tasks approved on the screen, screen steps, and Hey Taku and side key calls.
 set -euo pipefail
 MODULE=$(cd "$(dirname "$0")/.." && pwd)
 ROOT=$(cd "$MODULE/../../../.." && pwd)
@@ -21,6 +21,9 @@ compile_jvm "$OUT/classes" "$JSON_JAR:$COROUTINES" \
   "$MODULE/android/src/main/java/org/agentos/agent/home/assistant/LiveHistoryContext.kt" \
   "$MODULE/android/src/main/java/org/agentos/agent/home/assistant/LiveVoiceAnswer.kt" \
   "$MODULE/android/src/main/java/org/agentos/agent/home/assistant/LiveWake.kt" \
+  "$MODULE/android/src/main/java/org/agentos/agent/home/assistant/LiveScreenActions.kt" \
+  "$MODULE/android/src/main/java/org/agentos/agent/home/assistant/LiveScreenGuard.kt" \
+  "$MODULE/android/src/main/java/org/agentos/agent/home/assistant/LiveSideKey.kt" \
   "$MODULE/tests/live-talk/LiveTalkLockedTest.kt" \
   "$MODULE/tests/live-talk/LiveTalkTest.kt" \
   "$MODULE/tests/live-talk/LiveTalkReportingTest.kt" \
@@ -37,7 +40,10 @@ compile_jvm "$OUT/classes" "$JSON_JAR:$COROUTINES" \
   "$MODULE/tests/live-talk/LiveTalkUserRequestTest.kt" \
   "$MODULE/tests/live-talk/LiveWakeTest.kt" \
   "$MODULE/tests/live-talk/LiveTalkCallModelTest.kt" \
-  "$MODULE/tests/live-talk/LiveTalkProfileTest.kt"
+  "$MODULE/tests/live-talk/LiveTalkProfileTest.kt" \
+  "$MODULE/tests/live-talk/LiveTalkSpokenRequestTest.kt" \
+  "$MODULE/tests/live-talk/LiveTalkScreenTest.kt" \
+  "$MODULE/tests/live-talk/LiveTalkSideKeyTest.kt"
 "$JDK/bin/java" -cp "$OUT/classes:$JSON_JAR:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveTalkTestKt
 "$JDK/bin/java" -cp "$OUT/classes:$JSON_JAR:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveTalkReportingTestKt
 "$JDK/bin/java" -cp "$OUT/classes:$JSON_JAR:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveTalkInterleavingTestKt
@@ -55,6 +61,9 @@ compile_jvm "$OUT/classes" "$JSON_JAR:$COROUTINES" \
 "$JDK/bin/java" -cp "$OUT/classes:$JSON_JAR:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveWakeTestKt
 "$JDK/bin/java" -cp "$OUT/classes:$JSON_JAR:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveTalkCallModelTestKt
 "$JDK/bin/java" -cp "$OUT/classes:$JSON_JAR:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveTalkProfileTestKt
+"$JDK/bin/java" -cp "$OUT/classes:$JSON_JAR:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveTalkSpokenRequestTestKt
+"$JDK/bin/java" -cp "$OUT/classes:$JSON_JAR:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveTalkScreenTestKt
+"$JDK/bin/java" -cp "$OUT/classes:$JSON_JAR:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveTalkSideKeyTestKt
 # CON509-M3: the real Grok driver feeding the real LiveTalk, against the Audio Engine's socket/media fakes.
 AUDIO="$ROOT/system/audio-engine"
 rm -rf "$OUT/chain-classes"; mkdir -p "$OUT/chain-classes"

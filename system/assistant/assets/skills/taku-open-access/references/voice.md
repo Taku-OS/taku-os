@@ -134,6 +134,7 @@ taku_call "$A" assistant/live-toggle-mic
 taku_call "$A" assistant/live-set-mic '{"sessionId":"SESSION_ID","muted":true}'
 taku_call "$A" assistant/live-set-video '{"sessionId":"SESSION_ID","source":"screen"}'
 taku_call "$A" assistant/live-text '{"sessionId":"SESSION_ID","text":"Describe what is on screen"}'
+taku_call "$A" assistant/live-confirm '{"sessionId":"SESSION_ID","confirmationId":"ID","approved":false}'
 taku_call "$A" assistant/live-get
 taku_call "$A" assistant/live-open '{"sessionId":"SESSION_ID"}'
 taku_call "$A" assistant/live-stop
@@ -171,6 +172,15 @@ stops and binds (including `ACTION_PROMOTE_LIVE`) require the signature permissi
 foreground start. Shell/root audio protocol calls keep the existing protected CLI
 bridge. A raw `am start-foreground-service` is not a replacement for `live-start`.
 
+Holding the side key starts a call without a chat, over whatever app is in front; holding it again hangs up, also on
+the lock screen, where it starts none. Only the key itself does this: `cmd voiceinteraction show`, `system/open` and
+`system/capture` never start or end a call. While no call can start (no microphone access, no Taku Audio, other
+voice input), and when a call it started is refused at once, the key opens the text assistant instead.
+If Android refuses the microphone foreground service, `error` is `FOREGROUND_REQUIRED`.
+
+These methods act on the call of the app and Android user it was started for. Trusted callers of the same Android user may
+use them too; any other app gets `PERMISSION_DENIED`, whatever App Permission Center grants it, and sees no `liveTalk`.
+
 `live-start` accepts the visible chat's `threadId`. Pass `""` for a new chat.
 The first successful connection binds a new chat to a conversation. Read the assigned
 `threadId` from `result.liveTalk` and use that ID for subsequent operations. An
@@ -190,12 +200,24 @@ otherwise, or when that connection has no video stream). Read `result.liveTalk.v
 privacy, `NETWORK_THROTTLED` (`phase:"paused"`) means video paused for a slow network while audio
 continues, and a refused request reports `phase:"error"` with its error code as `reason`. Screen
 sharing dynamically resizes on orientation/resolution changes (such as full-screen landscape games).
+With `capabilities.act` the model may tap, swipe, zoom, type, use Back and Home and open apps on the shared main
+screen, and with `annotate` draw on it. This needs **Taku Live** turned on in Android's accessibility settings
+(`org.agentos.agent.home.assistant.TakuLiveScreenService`, Android 14 or later) before the call starts, assistant screenshots allowed and the
+screen shared. Both are false while the phone is locked or the window in front is protected: SystemUI, permission, install and
+credential windows, Taku's own pages, sensitive and blocked apps, or an app the phone cannot name. Password fields and secure windows refuse every
+step. A step whose picture is out of date (another window, a scroll, a rotation) fails and is never repeated by the
+phone. Touching the screen, locking or ending the share drops the waiting steps and the marks.
 `live-text` sends typed text (1–12,000 chars) to an active, unmuted Live Talk session and returns only
 after Taku Audio accepted it; otherwise it fails with the engine's code (`INVALID_PARAMS`,
 `SESSION_CHANGED`, `TIMEOUT`, or `LIVE_CONNECTING` while connecting or reconnecting: send the text
 again once `connection.phase` is `connected`). Call it off the main thread.
+`live-confirm` answers `result.liveTalk.pendingConfirmation` (`{id, action, text, taskId}`, else null): a task that a model
+without `inputTranscript` heard the user ask for. `text` is the model's wording and goes to the Agent exactly as shown once the user approves
+it in the call's own screen. `approved:true` from any other caller returns `USER_CONFIRMATION_REQUIRED`;
+`approved:false` declines it. It leaves when a newer request replaces it, the phone locks, the call reconnects or the
+model stops waiting; an older ID then returns `CONFIRMATION_CHANGED`.
 `live-open` opens the unlocked call in chat. Pass the current `result.liveTalk.sessionId`
-from `live-get`. For a Hey Taku call this creates the conversation if needed, even before
+from `live-get`. For a Hey Taku or side key call this creates the conversation if needed, even before
 speech. A simultaneous first utterance and tap share one `threadId`. On `THREAD_UNAVAILABLE`
 the call continues. Retry with the same ID. `DEVICE_LOCKED` requires unlocking first.
 `SESSION_CHANGED` means the call ended, changed, or has no eligible conversation.
@@ -204,8 +226,8 @@ A missing or non-string ID returns `INVALID_ARGUMENT`.
 `live-get` returns the same snapshot without changing anything, including `result.liveTalk.connection`
 (`phase`, `attempt`, `maxAttempts`, `rttMs`, `quality`, `uploadQueueBytes`, and `timings`), `error`, and `lastError`
 (retained across `closed`). `connection.timings` is the breakdown of the latest connect attempt, kept after a
-failure and after close: `entry` (`chat`, `keep_talking`, `reconnect`,
-`unmute`), `ok`, `failure`, app stages `createThreadMs`, `preConnectMs`,
+failure and after close: `entry` (`chat`, `keep_talking`, `wake`, `side_key`,
+`engine_reconnect`), `ok`, `failure`, app stages `createThreadMs`, `preConnectMs`,
 `bindAndCapsMs`, `spareClient`, `configRefreshMs`, `configCacheHit`, engine stages `credentialMs`, `dnsMs`, `tcpMs`,
 `tlsMs`, `wsUpgradeMs`, `connectionReused`, `attachRttMs`, `configureRttMs`, `updateRttMs`, `resumeRejected`,
 `attempts`, `audioIoStartMs`, `routeMs`, `recordAecMs`, `trackMs`, `audioParallel`, `audioWaitMs`, `videoStartMs`,
@@ -299,13 +321,13 @@ same notice.
 `assistant/get` and Live Talk actions return the same `result.liveTalk` shown by the GUI.
 It is null before the first session. Read `sessionId`, `threadId`, `sequence`, `generation`,
 `lifecycle`, `provider`, `connectedAt`, `capabilities`, `endReason`, `muted`, `capturing`, `speech`, `playback`, `input`, `output`, `transcript` (`[{id,role,text,final,at}]`),
-`levels`, `task`, `error`, `remediation`, `setup`, `duplex`, and `degradedReason`. `provider` is the effective
+`levels`, `task`, `error`, `remediation`, `pendingConfirmation`, `setup`, `duplex`, and `degradedReason`. `provider` is the effective
 `profileId` returned by the Audio Engine (`skydive`, `qwen-omni`, `moss-live`, `gemini-live`, `fal-grok` or `local`). It is null until the engine
 accepts the open request for that connection. `capabilities` has the booleans `screenShare`, `snapshot`, `observeNodes`,
 `act`, `annotate`, `delegate`, `interrupt` and `inputTranscript`: what this call can do right now, which is what the model supports
-less what the phone does not allow at the moment. While locked, `screenShare`, `snapshot` and `delegate` are false; in
-`turn-taking`, `interrupt` is false. `observeNodes`, `act` and `annotate` are always false for now, and so is
-`delegate` for a model without `inputTranscript`, because a task needs words the phone has seen. `screenShare` stays true while assistant
+less what the phone does not allow at the moment. While locked, all but `interrupt` and `inputTranscript` are false; in
+`turn-taking`, `interrupt` is false. `observeNodes`, `act` and `annotate` are true only while the shared screen may be operated.
+With `delegate` but not `inputTranscript`, each task waits in `pendingConfirmation` for the user's approval. `screenShare` stays true while assistant
 screenshots are turned off: asking to share then fails with `SCREENSHOTS_OFF`. Decide by `capabilities`, not by the provider's name. `liveTalkDisclosure` names the
 provider while that connection is in use and explains the selection otherwise.
 Lifecycle values are `connecting`, `active`, and `closed` (every provider reconnects inside the Audio Engine and runs continuously in background and while locked; `connectedAt` is the wall-clock epoch ms when the call first connected and persists across reconnects). In-call mute (`live-set-mic`) stops user microphone upload only while keeping the call connection and AI speech playback alive. Calls auto-hangup after 10 minutes of inactivity (`endReason:"idle_timeout"`), or close with `endReason:"call_interrupted"` if the engine exhausts reconnect retries, or `endReason:"connect_failed"` if opening failed before connecting.

@@ -43,8 +43,8 @@ fun main() = runBlocking {
     check(LiveCapabilities().json().keySet() == LiveCapability.entries.mapTo(HashSet()) { it.id })
     val conversation = setOf("delegate", "inputTranscript", "interrupt")
     for ((provider, expected) in mapOf(
-      // Skydive never tells the words, and a task without them is refused, so it is not offered either.
-      "skydive" to setOf("interrupt", "screenShare"),
+      // Skydive never tells the words; the user approves its tasks on the screen instead.
+      "skydive" to setOf("delegate", "interrupt", "screenShare"),
       "qwen-omni" to conversation + "screenShare",
       "moss-live" to conversation + "screenShare" + "snapshot",
       "gemini-live" to conversation, "fal-grok" to conversation, "local" to conversation,
@@ -65,7 +65,11 @@ fun main() = runBlocking {
       check(can(talk.snapshot!!) == expected) { "$provider unlocked again" }
       talk.close()
     }
-    check(AudioProfiles.live.none { "act" in can(LiveTalkSnapshot("s", null, it)) }) { "no model operates the phone before calls are opened for it" }
+    check(AudioProfiles.live.none { "act" in can(LiveTalkSnapshot("s", null, it)) }) { "no model operates a phone that carries nothing out" }
+    val operable = AudioProfiles.live.associateWith { can(LiveTalkSnapshot("s", null, it, screenOperable = true)) }
+    for (profile in AudioProfiles.liveProfiles) for (ability in listOf(LiveCapability.ACT, LiveCapability.ANNOTATE, LiveCapability.OBSERVE_NODES))
+      check((ability.id in operable.getValue(profile.id)) == (ability in profile.capabilities)) { "${profile.id} ${ability.id}" }
+    check(AudioProfiles.live.none { "act" in can(LiveTalkSnapshot("s", null, it, screenOperable = true, lockScreenMode = true)) }) { "nor a locked one" }
     println("PASS capabilities: the model's own, less the lock screen, turn-taking and what Taku does not carry out")
 
     check(LiveTalk.DISCLOSURES.keys == AudioProfiles.live) { "every model says what it sends" }
