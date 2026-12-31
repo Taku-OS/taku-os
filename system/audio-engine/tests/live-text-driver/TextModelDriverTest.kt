@@ -14,11 +14,11 @@ private val VOICE = ByteArray(LiveSpeechTurns.BLOCK_BYTES).also { pcm ->
 }
 private val SILENCE = ByteArray(LiveSpeechTurns.BLOCK_BYTES)
 
-private class Omni(request: AudioRequest = Harness.request("qwen-omni")) {
+private class Omni(request: AudioRequest = Harness.request("qwen-omni"), endpoint: OmniEndpoint = QwenEndpoint()) {
     val client = OkHttpClient.Builder().build()
     val harness = Harness()
     @Volatile var encoding: () -> Unit = {}
-    val driver = QwenOmniDriver(Harness.context(), request, harness.phone, client, { encoding(); byteArrayOf(1, 2, 3) })
+    val driver = QwenOmniDriver(Harness.context(), request, harness.phone, client, { encoding(); byteArrayOf(1, 2, 3) }, endpoint)
     private var items = 0
     private var committed = 0
     init { EngineConfig.credential = "test-fixture"; harness.driver = driver; driver.start(harness) }
@@ -107,7 +107,7 @@ private class Local(val model: Model = Model(), request: AudioRequest = Harness.
 
 fun main() {
     runTests(::qwenIsReadyOnlyWhenConfigured, ::qwenAnswersSentencesOfTheUser, ::qwenKeepsTheFirstWords, ::qwenStopsWhenSpokenOver, ::qwenToolsWaitForTheWords,
-        ::qwenActsOnlyInAnswerToTheUser, ::qwenTreatsOneAnswerAsOne, ::notesStayApartFromTheUsersWords, ::qwenSeesTheScreenOnDemand, ::qwenNeverSendsAPictureFromBeforeALock, ::mutedCallsHearTheUserAfterwards, ::qwenErrorsAreToldApart, ::qwenHostsAreFixed, ::manyRoundsKeepTheConversationSmall,
+        ::qwenActsOnlyInAnswerToTheUser, ::qwenTreatsOneAnswerAsOne, ::notesStayApartFromTheUsersWords, ::qwenSeesTheScreenOnDemand, ::aCallThatEndsBeforeItsSocketOpensNone, ::qwenNeverSendsAPictureFromBeforeALock, ::mutedCallsHearTheUserAfterwards, ::qwenErrorsAreToldApart, ::qwenHostsAreFixed, ::manyRoundsKeepTheConversationSmall,
         ::localAnswersTurnByTurn, ::localStopsWhenSpokenOver, ::localToolsAndTheirRefusal, ::localActsOnlyInAnswerToTheUser, ::localAnswersOnTheLockScreen, ::localAsksAgainWithinOneBudget, ::localNeverSaysTheSameTwice, ::localBrokenAnswersShareOneBudget, ::localWaitingRestoresNoBudget, ::localForgetsWhatWasSaidBeforeAMute, ::localErrorsAreToldApart, ::stepsAreReadStrictly, ::sentencesAreFound,
         ::noOtherServiceIsInvolved)
     println("PASS TextModelDriverTest: Qwen setup gate, sentences, first words, interruption, transcripts before tools, tools only for the user, all calls of an answer by one picture and asker, notes apart, pictures on demand and never old, late microphone, error classes, bounded context; local turns, cancel, tools, lock screen, one budget for errors and broken answers that waiting does not restore, no words from before a mute or an outage")
@@ -197,6 +197,25 @@ private fun qwenToolsWaitForTheWords() {
     check(harness.all<LiveAudioEvent.Tool>().size == 1) { "a task result cannot start a task" }
     call.end()
 }
+
+/** The key is replaced while a call is still reading the old one: no connection is opened with it any more. */
+private fun aCallThatEndsBeforeItsSocketOpensNone() {
+    Harness.reset()
+    val reading = java.util.concurrent.CountDownLatch(1); val read = java.util.concurrent.CountDownLatch(1)
+    val call = Omni(endpoint = object : OmniEndpoint {
+        override fun request(): okhttp3.Request { reading.countDown(); read.awaitUninterruptibly(); return okhttp3.Request.Builder().url("https://box.lan/v1").build() }
+        override fun cancel() {}
+    })
+    check(reading.await(5, java.util.concurrent.TimeUnit.SECONDS))
+    call.driver.close(); read.countDown()
+    call.harness.until("release") { call.harness.released }
+    check(call.client.sockets.isEmpty()) { "a connection with a withdrawn key" }
+
+    Harness.reset()
+    val open = Omni().ready()
+    open.end(); check(open.socket.cancelled) { "an open connection is closed with the call" }
+}
+private fun java.util.concurrent.CountDownLatch.awaitUninterruptibly() { while(true) try { return await() } catch(_: InterruptedException) { } }
 
 private fun qwenSeesTheScreenOnDemand() {
     Harness.reset()

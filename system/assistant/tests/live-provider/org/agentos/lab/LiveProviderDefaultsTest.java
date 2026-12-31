@@ -110,9 +110,9 @@ public final class LiveProviderDefaultsTest {
 
     // The key of the user's own server is only ever used with the address it was saved for.
     String home = "https://192.168.1.20/v1", other = "https://192.168.1.21/v1";
-    JSONObject saveLocal = new JSONObject().put("action", "saveLocalKey");
-    for (String[] wrong : new String[][] {{"server-key", null}, {"", home}, {"two words", home}, {"schl\u00fcssel", home}, {"\u5bc6\u94a5", home}}) {
-      try { byok.localControl(saveLocal.put("key", wrong[0]), wrong[1]); throw new AssertionError("accepted a key that cannot be used"); }
+    check(ByokProviders.localKey(" any-text+of/the=operator ").equals("any-text+of/the=operator"), "whatever a header can carry");
+    for (String wrong : new String[] {"", "two words", "schl\u00fcssel", "\u5bc6\u94a5"}) {
+      try { ByokProviders.localKey(wrong); throw new AssertionError("accepted a key that cannot be used"); }
       catch (AudioConfigFailure refused) { check(refused.code.equals("INVALID_ARGUMENT"), "local key: " + refused.code); }
     }
     write(dir, "local-live.json", new JSONObject().put("key", "local-fixture-key-9876").put("endpoint", home).toString());
@@ -122,15 +122,13 @@ public final class LiveProviderDefaultsTest {
     check(byok.localCredential(new JSONObject().put("endpoint", home)).getString("key").equals("local-fixture-key-9876"), "the key for its own address");
     check(byok.localCredential(new JSONObject().put("endpoint", other)).isNull("key") && !byok.localKeySettings(other).getBoolean("configured")
       && !byok.localKeySettings(null).getBoolean("configured"), "no key for another address");
-    byok.localMoved(home);
-    check(byok.localKeySettings(home).getBoolean("configured"), "the same address keeps it");
-    byok.localMoved(other);
-    check(!new File(dir, "local-live.json").exists(), "a moved server leaves no key behind");
+    byok.removeLocalKey();
+    check(!new File(dir, "local-live.json").exists(), "nothing is left behind");
     write(dir, "local-live.json", "{\"key\":\"nobody-knows-whose\"}");
     check(byok.localKeySettings(home).getString("error").equals("KEY_UNREADABLE"), "a key without an address is not used");
     try { byok.localCredential(new JSONObject().put("endpoint", home)); throw new AssertionError("used a key without an address"); }
     catch (AudioConfigFailure refused) { check(refused.code.equals("PROVIDER_NOT_CONFIGURED"), "unreadable server key"); }
-    byok.localControl(new JSONObject().put("action", "removeLocalKey"), home);
+    byok.removeLocalKey();
     check(!byok.localKeySettings(home).getBoolean("configured") && byok.localKeySettings(home).isNull("error"), "removed server key");
 
     write(dir, "moss.json", "{\"key\":42}");

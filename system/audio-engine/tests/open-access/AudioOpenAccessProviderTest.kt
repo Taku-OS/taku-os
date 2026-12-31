@@ -135,15 +135,20 @@ fun main() {
     check(profiles.mapValues { it.value.getString("account") } == mapOf("skydive" to "chatgpt", "qwen-omni" to "qwen", "moss-live" to "moss",
         "gemini-live" to "gemini", "fal-grok" to "fal", "local" to "local")) { "what a settings page offers for a model that is not ready" }
     fun localKey(answer: JSONObject) = answer.getJSONObject("result").getJSONObject("live").getJSONObject("local").getJSONObject("key").getBoolean("configured")
-    val savedLocalKey = call(2000, action("saveLocalKey", "key" to "fixture"))
-    check(localKey(savedLocalKey) && !savedLocalKey.toString().contains("fixture") && EngineConfig.requests.last().keySet() == setOf("op", "action", "key"))
+    val savedLocalKey = call(2000, action("saveLocalKey", "key" to "fixture", "expectedEndpoint" to "https://10.0.0.1"))
+    check(localKey(savedLocalKey) && !savedLocalKey.toString().contains("fixture") && EngineConfig.requests.last().keySet() == setOf("op", "action", "key", "expectedEndpoint"))
+    // The server got another address since the key was typed: the Broker's refusal keeps its name.
+    EngineConfig.refusal = "SERVER_CHANGED"
+    check(call(2000, action("saveLocalKey", "key" to "fixture", "expectedEndpoint" to "https://10.0.0.1")).let { it.getString("code") == "SERVER_CHANGED" && !it.toString().contains("fixture") })
+    EngineConfig.refusal = null
     check(!localKey(call(2000, action("removeLocalKey"))))
-    check(!AudioSettingsCommand.SaveQwenKey("secret", null).toString().contains("secret") && !AudioSettingsCommand.SaveLocalKey("secret").toString().contains("secret"))
+    check(!AudioSettingsCommand.SaveQwenKey("secret", null).toString().contains("secret") && !AudioSettingsCommand.SaveLocalKey("secret", "https://10.0.0.1").toString().contains("secret"))
     for (arg in listOf(action("saveQwenKey"), action("saveQwenKey", "key" to "k", "extra" to 1), action("saveLocalEndpoint", "endpoint" to "https://10.0.0.1"),
-        action("removeQwenKey", "key" to "k"), action("saveLocalKey", "key" to "k", "endpoint" to "https://10.0.0.1"))) check(call(2000, arg).getString("code") == "INVALID_ARGUMENT") { arg }
+        action("removeQwenKey", "key" to "k"), action("saveLocalKey", "key" to "k"), action("saveLocalKey", "key" to "k", "endpoint" to "https://10.0.0.1"),
+        action("saveLocalKey", "key" to "k", "expectedEndpoint" to JSONObject.NULL))) check(call(2000, arg).getString("code") == "INVALID_ARGUMENT") { arg }
     val writesBefore = EngineConfig.requests.size
     for (arg in listOf(action("saveQwenKey", "key" to "k"), action("removeQwenKey"), action("saveLocalEndpoint", "endpoint" to "https://10.0.0.1", "model" to "m"), action("removeLocalEndpoint"),
-        action("saveLocalKey", "key" to "k"), action("removeLocalKey")))
+        action("saveLocalKey", "key" to "k", "expectedEndpoint" to "https://10.0.0.1"), action("removeLocalKey")))
         check(call(thirdParty, arg).getString("code") == "PERMISSION_DENIED") { "a granted app changed where the user is heard: $arg" }
     check(EngineConfig.requests.size == writesBefore)
     check(live.isNull("error") && !live.has("skydiveAuthorization") && AudioSettings.skydiveAuthorization(JSONObject().put("live", JSONObject().put("skydiveAuthorization", "a:1"))) == "a:1" &&
@@ -155,6 +160,10 @@ fun main() {
     check(AudioSettings.endedLive(state("a:1"), state("a:1")) == unconfigured && AudioSettings.endedLive(null, state("a:1")) == unconfigured)
     check(AudioSettings.endedLive(state("a:1"), state("a:2")) == unconfigured + "skydive") { "another sign-in ends the call, though it is as good" }
     check(AudioSettings.endedLive(state("a:1"), state(JSONObject.NULL, signedIn = false)) == unconfigured + "skydive")
+    // The masked key and the address look the same; only the Broker's number tells that they were changed.
+    fun server(revision: Long) = state("a:1").apply { getJSONObject("live").put("localRevision", revision).getJSONObject("local").put("configured", true) }
+    check("local" !in AudioSettings.endedLive(server(3), server(3)) && "local" !in AudioSettings.endedLive(null, server(3)))
+    check("local" in AudioSettings.endedLive(server(3), server(4))) { "another key or address ends the call, however alike it looks" }
     EngineConfig.provider = "future-live"
     call(2000, action("read")).getJSONObject("result").getJSONObject("live").let { check(it.getString("profileId") == "future-live" && it.getString("error") == "UNSUPPORTED_PROFILE") { "$it" } }
     check(AudioSettings.failure("UNSUPPORTED_PROFILE").code == "UNSUPPORTED_PROFILE")

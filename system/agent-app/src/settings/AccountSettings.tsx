@@ -2,7 +2,7 @@ import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {AppState, Linking, View} from 'react-native';
 import {Button, ListGroup, ListRow, SkeletonRow, TextField, space} from '../design-system';
 import {holdSecureScreen} from '../native/agent';
-import type {AudioKeyAction} from '../native/deviceSettings';
+import type {AudioKeyAction, AudioKeyFields} from '../native/deviceSettings';
 import {agyView, type AgyStatus} from '../model/agyGemini';
 import {accountFailure} from './accountErrors';
 import {currentProblem, problemIn, signInLine, type AccountStatus, type SignInProblem} from './chatGptSignIn';
@@ -331,7 +331,8 @@ export function AgyGeminiAccount({onChanged}: {onChanged?: () => void}) {
 type AudioKeysSnapshot = {fal: AudioKey; live: LiveSettings;
   dictation?: Record<string, {isDefault?: boolean; backends?: {profileId: string; available: boolean}[]}>};
 
-type VoiceKey = {id: 'fal' | 'gemini' | 'moss' | 'qwen' | 'local'; name: string; note: string; key: AudioKey; save: AudioKeyAction; remove: string};
+type VoiceKey = {id: 'fal' | 'gemini' | 'moss' | 'qwen' | 'local'; name: string; note: string; key: AudioKey; save: AudioKeyAction; remove: string; fields?: AudioKeyFields};
+const serverChanged = (problem: unknown) => (problem as {code?: string} | null)?.code === 'SERVER_CHANGED';
 const isInvalid = (problem: unknown) => (problem as {code?: string} | null)?.code === 'INVALID_ARGUMENT';
 
 /**
@@ -373,8 +374,12 @@ export function AudioKeys({preferred}: {preferred?: string}) {
   const add = (entry: VoiceKey) => {
     let offer: ReturnType<typeof whisperDictationOffer> = null;
     overlay.present(<VoiceKeyDialog entry={entry}
-      onSubmit={async (fieldId, workspace) => {
-        const next = await device.audioKey<AudioKeysSnapshot>(fieldId, entry.save, workspace);
+      onSubmit={async (fieldId, fields) => {
+        const next = await device.audioKey<AudioKeysSnapshot>(fieldId, entry.save, fields).catch(async problem => {
+          // The page still shows the address the key was typed for: let it show the one of now.
+          if (serverChanged(problem)) await device.audio<AudioKeysSnapshot>({action: 'read'}).then(setSnapshot, () => undefined);
+          throw problem;
+        });
         setSnapshot(next);
         offer = entry.id === 'fal' ? whisperDictationOffer(next) : null;
         toast(t('keySaved'));
@@ -396,7 +401,8 @@ export function AudioKeys({preferred}: {preferred?: string}) {
   if (local) rows.push({id: 'local', row: <ListRow key="local-server" label={t('localServer')} note={local.endpoint ?? t('localServerNote')}
     value={local.model ?? t('addKey')} onPress={editServer} />});
   // A key belongs to an address, so there is none to add before the server is saved.
-  if (local?.configured) rows.push(keyRow({id: 'local', name: t('localServerKey'), note: t('localServerKeyNote'), key: local.key, save: 'saveLocalKey', remove: 'removeLocalKey'}));
+  if (local?.configured && local.endpoint) rows.push(keyRow({id: 'local', name: t('localServerKey'), note: t('localServerKeyNote'), key: local.key, save: 'saveLocalKey', remove: 'removeLocalKey',
+    fields: {expectedEndpoint: local.endpoint}}));
   return <ListGroup title={t('voice')}>
     {!snapshot ? (unavailable ? <ListRow type="info" label={t('featureUnavailable')} /> : <SkeletonRow />) : null}
     {rows.sort((a, b) => Number(b.id === preferred) - Number(a.id === preferred)).map(({row}) => row)}
@@ -404,14 +410,14 @@ export function AudioKeys({preferred}: {preferred?: string}) {
 }
 
 /** A new voice key; Qwen's may belong to a Model Studio workspace, whose ID goes with it. */
-function VoiceKeyDialog({entry, onSubmit, onSaved}: {entry: VoiceKey; onSubmit: (fieldId: string, workspace?: string) => Promise<void>; onSaved: () => void}) {
+function VoiceKeyDialog({entry, onSubmit, onSaved}: {entry: VoiceKey; onSubmit: (fieldId: string, fields: AudioKeyFields) => Promise<void>; onSaved: () => void}) {
   const {t} = useSettings();
   const [workspace, setWorkspace] = useState('');
   const qwen = entry.id === 'qwen';
   return <SecretDialog title={t('keyActions', {name: entry.name})} placeholder={t('keyFieldPlaceholder')} confirmLabel={t('save')}
-    errorText={problem => isInvalid(problem) ? t(qwen ? 'qwenKeyInvalid' : 'voiceKeyInvalid') : null}
+    errorText={problem => serverChanged(problem) ? t('localServerChanged') : isInvalid(problem) ? t(qwen ? 'qwenKeyInvalid' : 'voiceKeyInvalid') : null}
     footer={qwen ? <DialogField><TextField label={t('qwenWorkspace')} value={workspace} onChangeText={setWorkspace} autoCapitalize="none" autoCorrect={false} /></DialogField> : null}
-    onSubmit={(_field, fieldId) => onSubmit(fieldId, workspace.trim() || undefined)} onSaved={onSaved} />;
+    onSubmit={(_field, fieldId) => onSubmit(fieldId, qwen && workspace.trim() ? {workspace: workspace.trim()} : entry.fields ?? {})} onSaved={onSaved} />;
 }
 
 /** The user's own model server: its address and the model it runs. Taku Audio decides which addresses are allowed. */

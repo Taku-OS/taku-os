@@ -145,11 +145,12 @@ async function openKeys(t, preferred, live = {}) {
     local: {configured: false, endpoint: null, model: null, key: none}, ...live}};
   const answer = async request => {
     phone.requests.push(request);
-    if (phone.refusal) throw Object.assign(new Error('refused'), {code: phone.refusal});
+    const code = typeof phone.refusal === 'function' ? phone.refusal(request) : phone.refusal;
+    if (code) throw Object.assign(new Error('refused'), {code});
     return {fal: none, live: phone.live};
   };
   Object.assign(runtime, {hooks: [], dirty: false, dialog: null, audio: answer,
-    audioKey: (fieldId, action, workspace) => answer({fieldId, action, workspace})});
+    audioKey: (fieldId, action, fields) => answer({fieldId, action, ...fields})});
   /** Renders [component] with its own hooks, as far as it settles. */
   const mount = (component, props) => {
     const view = {hooks: [], tree: null};
@@ -183,7 +184,7 @@ test('the Qwen key goes with its workspace, and only when one was typed', async 
   nodes(dialog.tree.props.footer).find(node => node.type === 'TextField').props.onChangeText(' ws-1 ');
   await dialog.settle();
   await dialog.tree.props.onSubmit(null, 'field-1');
-  assert.deepEqual(phone.requests, [{fieldId: 'field-1', action: 'saveQwenKey', workspace: undefined}, {fieldId: 'field-1', action: 'saveQwenKey', workspace: 'ws-1'}]);
+  assert.deepEqual(phone.requests, [{fieldId: 'field-1', action: 'saveQwenKey'}, {fieldId: 'field-1', action: 'saveQwenKey', workspace: 'ws-1'}]);
   assert.equal(dialog.tree.props.errorText(Object.assign(new Error(), {code: 'INVALID_ARGUMENT'})), 'qwenKeyInvalid');
   const other = await phone.dialog('mossKey');
   assert.equal(other.tree.props.footer, null);
@@ -219,4 +220,23 @@ test('a model server is saved, shown and deleted, and only a saved one takes a k
   edit.find('deleteKey').props.onPress();
   runtime.dialog.props.onConfirm();
   assert.deepEqual(phone.requests.at(-1), {action: 'removeLocalEndpoint'});
+});
+
+test('a model server key is saved for the address the user saw', async t => {
+  const none = {configured: false, masked: null, error: null};
+  const server = endpoint => ({configured: true, endpoint, model: 'm', key: none});
+  const phone = await openKeys(t, 'local', {local: server('https://studio.lan/v1')});
+  const dialog = await phone.dialog('localServerKey');
+  // The address changes elsewhere while the key is being typed.
+  phone.live = {...phone.live, local: server('https://studio.lan/v2')};
+  phone.refusal = request => request.action === 'saveLocalKey' ? 'SERVER_CHANGED' : null;
+  await assert.rejects(dialog.tree.props.onSubmit(null, 'field-1'), {code: 'SERVER_CHANGED'});
+  assert.deepEqual(phone.requests, [{fieldId: 'field-1', action: 'saveLocalKey', expectedEndpoint: 'https://studio.lan/v1'}, {action: 'read'}]);
+  assert.equal(dialog.tree.props.errorText(Object.assign(new Error(), {code: 'SERVER_CHANGED'})), 'localServerChanged');
+  await phone.settle();
+  assert.equal(phone.row('localServer').note, 'https://studio.lan/v2');
+  phone.refusal = null;
+  const again = await phone.dialog('localServerKey');
+  await again.tree.props.onSubmit(null, 'field-2');
+  assert.deepEqual(phone.requests.at(-1), {fieldId: 'field-2', action: 'saveLocalKey', expectedEndpoint: 'https://studio.lan/v2'});
 });

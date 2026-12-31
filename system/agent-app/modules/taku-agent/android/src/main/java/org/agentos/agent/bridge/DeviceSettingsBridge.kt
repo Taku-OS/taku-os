@@ -51,15 +51,14 @@ internal object DeviceSettingsBridge {
   }
 
   /**
-   * `{action, key}` for Taku Audio with the key read from the field; the bytes are wiped afterwards. [workspace]
-   * goes with a key that belongs to one; Taku Audio refuses it for any other action.
+   * `{action, key}` for Taku Audio with the key read from the field; the bytes are wiped afterwards. [fields] say
+   * what the key belongs to and are no secret; Taku Audio refuses any that [action] does not take.
    */
-  fun callWithKey(context: Context, action: String, key: ByteArray, workspace: String?): String {
+  fun callWithKey(context: Context, action: String, key: ByteArray, fields: Map<String, String>): String {
     if (action !in SECRET_ACTIONS) throw IOException("INVALID_ARGUMENT")
     try {
       if (key.isEmpty()) throw IOException("SECRET_EMPTY")
-      val request = JSONObject().put("action", action).put("key", String(key, Charsets.UTF_8))
-      if (workspace != null) request.put("workspace", workspace)
+      val request = JSONObject(fields).put("action", action).put("key", String(key, Charsets.UTF_8))
       val response = context.contentResolver.call(Uri.parse(providers.getValue("audio")), "settings", request.toString(), null)
         ?: throw IOException("FEATURE_UNAVAILABLE")
       return response.getString("result") ?: throw IOException("CONFIG_UNAVAILABLE")

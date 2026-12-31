@@ -340,7 +340,7 @@ Each `arg` is a JSON object with exactly the fields for its action.
 | `removeQwenKey` | None. |
 | `saveLocalEndpoint` | `endpoint` and `model` of the user's own model server: `https` or `wss` in their own network, `http` only for `localhost` and `127.0.0.1`. |
 | `removeLocalEndpoint` | None. Removes the server and its key. |
-| `saveLocalKey` | `key` for that server, if it asks for one. Another address needs its own key. |
+| `saveLocalKey` | `key` for that server, if it asks for one, and `expectedEndpoint`, the address it is for as `live.local.endpoint` reads. Fails with `SERVER_CHANGED` if the server has another address by now. |
 | `removeLocalKey` | None. |
 | `setAudioEnabled` | `enabled`, a JSON boolean. |
 | `configureReading` | `language`, `voiceId`, and `speed`. |

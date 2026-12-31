@@ -951,7 +951,7 @@ class TakuAgentModule : Module() {
       DeviceSettingsBridge.call(context, target, arg)
     }.runOnQueue(appContext.backgroundCoroutineScope)
 
-    AsyncFunction("deviceSettingsKey") { fieldId: String, action: String, workspace: String?, promise: Promise ->
+    AsyncFunction("deviceSettingsKey") { fieldId: String, action: String, fields: Map<String, String>, promise: Promise ->
       val context = appContext.reactContext
       if (context == null) { promise.reject("NATIVE_UNAVAILABLE", "Agent UI is not ready", null); return@AsyncFunction }
       if (action !in DeviceSettingsBridge.SECRET_ACTIONS) { promise.reject("INVALID_ARGUMENT", "Unsupported key action", null); return@AsyncFunction }
@@ -960,7 +960,7 @@ class TakuAgentModule : Module() {
       }
       appContext.backgroundCoroutineScope.launch {
         try {
-          val envelope = DeviceSettingsBridge.callWithKey(context, action, bytes, workspace)
+          val envelope = DeviceSettingsBridge.callWithKey(context, action, bytes, fields)
           if (JSONObject(envelope).optBoolean("ok")) mainHandler.post { SecretFields.clear(fieldId) }
           promise.resolve(envelope)
         } catch (error: Exception) {

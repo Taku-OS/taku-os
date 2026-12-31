@@ -130,9 +130,10 @@ internal sealed class AudioSettingsCommand {
         override val isUserPrivacy get() = true
     }
     object RemoveLocalEndpoint : AudioSettingsCommand() { override val isUserPrivacy get() = true }
-    class SaveLocalKey(private val key: String) : AudioSettingsCommand() {
+    /** [expectedEndpoint] is the address the user typed the key for; the Broker refuses it once the server has another. */
+    class SaveLocalKey(private val key: String, private val expectedEndpoint: String) : AudioSettingsCommand() {
         override val isCredential get() = true
-        internal fun addKey(request: JSONObject) { request.put("key", key) }
+        internal fun addKey(request: JSONObject) { request.put("key", key).put("expectedEndpoint", expectedEndpoint) }
         override fun toString() = "SaveLocalKey([redacted])"
     }
     object RemoveLocalKey : AudioSettingsCommand() { override val isCredential get() = true }
@@ -174,7 +175,8 @@ internal object AudioSettings {
             val action = string(request, "action")
             val fields = when (action) {
                 "read", "removeFalKey", "removeLiveKey", "removeMossKey", "removeQwenKey", "removeLocalEndpoint", "removeLocalKey" -> setOf("action")
-                "saveFalKey", "saveLiveKey", "saveMossKey", "saveLocalKey" -> setOf("action", "key")
+                "saveFalKey", "saveLiveKey", "saveMossKey" -> setOf("action", "key")
+                "saveLocalKey" -> setOf("action", "key", "expectedEndpoint")
                 "saveQwenKey" -> setOf("action", "key") + if (request.has("workspace")) setOf("workspace") else emptySet()
                 "saveLocalEndpoint" -> setOf("action", "endpoint", "model")
                 "selectFalModel" -> setOf("action", "model")
@@ -204,7 +206,7 @@ internal object AudioSettings {
                 "removeQwenKey" -> AudioSettingsCommand.RemoveQwenKey
                 "saveLocalEndpoint" -> AudioSettingsCommand.SaveLocalEndpoint(string(request, "endpoint"), string(request, "model"))
                 "removeLocalEndpoint" -> AudioSettingsCommand.RemoveLocalEndpoint
-                "saveLocalKey" -> AudioSettingsCommand.SaveLocalKey(string(request, "key"))
+                "saveLocalKey" -> AudioSettingsCommand.SaveLocalKey(string(request, "key"), string(request, "expectedEndpoint"))
                 "removeLocalKey" -> AudioSettingsCommand.RemoveLocalKey
                 "selectLiveProvider" -> AudioSettingsCommand.SelectLiveProvider(AudioProfiles.live(string(request, "profileId")) ?: invalid())
                 "setAudioEnabled" -> AudioSettingsCommand.SetAudioEnabled(request.opt("enabled") as? Boolean ?: invalid())
@@ -260,6 +262,7 @@ internal object AudioSettings {
         "UNSUPPORTED_PROFILE" -> AudioSettingsFailure(code, "This version does not know the selected Live Talk model. Select one again in Taku Audio")
         "SETTINGS_UNREADABLE" -> AudioSettingsFailure(code, "Saved audio settings cannot be read. Select them again in Taku Audio")
         "UNSUPPORTED_LANGUAGE" -> AudioSettingsFailure(code, "The recognition language is not supported. Select Chinese or English")
+        "SERVER_CHANGED" -> AudioSettingsFailure(code, "The address of the model server has changed. Check it and save the key again")
         "SETTINGS_NOT_SAVED" -> AudioSettingsFailure(code, "Could not confirm settings were saved. Refresh to check the current state")
         else -> AudioSettingsFailure("CONFIG_UNAVAILABLE", "Audio configuration service temporarily unavailable. Refresh and retry")
     }
@@ -365,6 +368,9 @@ internal object AudioSettings {
     /** The ChatGPT sign-in a Skydive call is bound to, as the Broker names it; null while there is none. */
     fun skydiveAuthorization(snapshot: JSONObject?): String? = snapshot?.optJSONObject("live")?.opt("skydiveAuthorization") as? String
 
+    /** Counts the changes of the user's own model server and of its key, as the Broker does; 0 without a snapshot. */
+    fun localRevision(snapshot: JSONObject?): Long = snapshot?.optJSONObject("live")?.optLong("localRevision") ?: 0
+
     /** Whether the key, login or address [profile] needs is there. */
     fun liveConfigured(snapshot: JSONObject?, profile: LiveProfile): Boolean {
         val live = snapshot?.optJSONObject("live")
@@ -377,11 +383,13 @@ internal object AudioSettings {
 
     /**
      * The Live models whose calls cannot go on once [current] has become [next]: the key, login or address is
-     * gone, or Skydive's sign-in is another one. A call never changes accounts, however good the new one is.
+     * gone, Skydive's sign-in is another one, or the user's own server or its key was changed, however alike it looks.
+     * A call never changes accounts, however good the new one is.
      */
     fun endedLive(current: JSONObject?, next: JSONObject): Set<String> =
         AudioProfiles.liveProfiles.filterNot { liveConfigured(next, it) }.mapTo(HashSet()) { it.id }.apply {
             if (current != null && skydiveAuthorization(current) != skydiveAuthorization(next)) add(AudioProfiles.LIVE_SKYDIVE)
+            if (current != null && localRevision(current) != localRevision(next)) add(AudioProfiles.LIVE_LOCAL)
         }
 
     private val WAKE_FIELDS = setOf("enabled", "allowWhenLocked")

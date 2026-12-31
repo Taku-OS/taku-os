@@ -57,6 +57,20 @@ fun main() {
     check(server.heads.size == 2 && server.heads.all { Regex("(?im)^authorization: Bearer server-key$").containsMatchIn(it) } && reads == 1) { "the saved key, read once for the connection" }
     check(code { LocalEndpoint(server.address, "m", { throw AudioFailure("PROVIDER_NOT_CONFIGURED", "unreadable") }).model().check() } == "PROVIDER_NOT_CONFIGURED")
   }
+  // Its key was replaced or its address changed: what is under way is cancelled, and nothing is asked any more.
+  val silent = ServerSocket(0, 8, InetAddress.getLoopbackAddress())
+  LocalEndpoint("http://127.0.0.1:${silent.localPort}/v1", "m", { "old-key" }).model().let { model ->
+    val ended = java.util.concurrent.LinkedBlockingQueue<String>()
+    Thread { ended += code { model.ask(QUESTION).use { it.read { } } } ?: "answered" }.start()
+    val asked = silent.accept()
+    check(asked.getInputStream().bufferedReader().readLine().startsWith("POST ")) { "a request under way" }
+    model.close()
+    check(ended.poll(5, java.util.concurrent.TimeUnit.SECONDS) == "IO") { "cancelled at once" }
+    silent.soTimeout = 300
+    check(code { model.check() } == "IO" && code { model.ask(QUESTION).use { it.read { } } } == "IO")
+    check(runCatching { silent.accept() }.exceptionOrNull() is java.net.SocketTimeoutException) { "asked again with a key that was withdrawn" }
+  }
+  silent.close()
   for((status, expected) in listOf(401 to "PROVIDER_AUTH_FAILED", 429 to "PROVIDER_RATE_LIMITED", 404 to "PROVIDER_REJECTED", 503 to "IO"))
     ChatServer { http(status, "no") }.use { check(code { read(it) } == expected) { "$status" } }
   ChatServer { http(500, """{"error":{"message":"tools param requires --jinja flag"}}""") }.use { server ->
@@ -83,6 +97,6 @@ fun main() {
   }
   check(LocalEndpoint("wss://box.lan/v1/realtime", "m", { "server-key" }).realtimeRequest().request().header("Authorization") == "Bearer server-key")
   check(!LocalEndpoint("https://10.0.0.1/v1", "m").isRealtime && !LocalEndpoint("http://localhost/v1", "m").isRealtime)
-  println("PASS LocalEndpointTest: own-network addresses only and no cloud metadata, over TLS unless on the phone itself, checked again when resolved, no redirect, a key only when one is saved, bounded answers, error classes")
+  println("PASS LocalEndpointTest: own-network addresses only and no cloud metadata, over TLS unless on the phone itself, checked again when resolved, no redirect, a key only when one is saved, bounded answers, nothing after its end, error classes")
   kotlin.system.exitProcess(0)
 }

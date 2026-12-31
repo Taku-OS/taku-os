@@ -62,13 +62,14 @@ class AudioEngineService : Service(), LiveVideoHost {
         val saved=config?.optJSONObject("live")?.optJSONObject("local")
         val model=saved?.optString("model").orEmpty()
         val address=saved?.optString("endpoint").orEmpty()
-        val server=LocalEndpoint(address,model,{ localKey(address) })
+        val revision=AudioSettings.localRevision(config)
+        val server=LocalEndpoint(address,model,{ localKey(address,revision) })
         if(server.isRealtime)return QwenOmniDriver(this,request,livePhone(),server.realtimeClient,MirroredScreen::jpeg,server.realtimeRequest())
         return LocalCustomDriver(this,request,livePhone(),model,server::model,{ words,failed -> ZipformerEars(ModelResources.root(this),request.language,words,failed) })
     }
-    /** The key saved for the user's own server at [address], if it needs one. */
-    private fun localKey(address: String): String? = try {
-        EngineConfig.control(JSONObject().put("op","localCredential").put("endpoint",address)).run { if(isNull("key")) null else getString("key") }
+    /** The key saved for the user's own server at [address], if it needs one; refused once anything has changed since [revision]. */
+    private fun localKey(address: String,revision: Long): String? = try {
+        EngineConfig.control(JSONObject().put("op","localCredential").put("endpoint",address).put("revision",revision)).run { if(isNull("key")) null else getString("key") }
     } catch(failure: AudioFailure) { throw failure }
     catch(_: Exception) { throw AudioFailure("CONFIG_UNAVAILABLE","Voice configuration is temporarily unavailable") }
     /** The voice and speed the user reads with in [language]. */

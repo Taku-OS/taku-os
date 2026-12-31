@@ -17,8 +17,11 @@ class EngineConfig {
         /** The broker's `wake` setting, defaults off and allowed when locked. */
         @Volatile var wakeEnabled = false
         @Volatile var wakeWhenLocked = true
+        /** The Broker refuses the next requests with this code. */
+        @Volatile var refusal: String? = null
         @Synchronized fun control(request: JSONObject): JSONObject {
             requests.add(JSONObject(request.toString()))
+            refusal?.let { throw AudioFailure(it, "refused") }
             if (request.optString("action") == "selectLiveProvider") provider = request.getString("profileId")
             if (request.optString("action") == "configureLiveTalk") allowLockedReads = request.getBoolean("allowLockedReads")
             if (request.optString("action") == "configureWake") {

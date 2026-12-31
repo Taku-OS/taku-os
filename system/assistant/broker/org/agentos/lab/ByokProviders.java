@@ -163,35 +163,22 @@ final class ByokProviders {
         if (notifyAudio) AudioConfigBridge.credentialsChanged();
     }
 
-    /**
-     * Key of the user's own model server, for one that asks for it. It is saved with the address it is for
-     * ([endpoint], null while there is none) and is never sent to another.
-     */
-    synchronized void localControl(JSONObject request, String endpoint) throws Exception {
-        switch (request.getString("action")) {
-            case "saveLocalKey": {
-                if (endpoint == null) throw new AudioConfigFailure("INVALID_ARGUMENT", "Save the address of your model server first");
-                String key;
-                try { key = validate(request.getString("key")); }
-                catch (IOException invalid) { throw new AudioConfigFailure("INVALID_ARGUMENT", "Enter one complete API key"); }
-                // The server's own operator chose it, so unlike a provider's key it can be any text; a header cannot.
-                if (key.chars().anyMatch(c -> c > 0x7e)) throw new AudioConfigFailure("INVALID_ARGUMENT", "The API key has characters that cannot be sent");
-                store(LOCAL_FILE, new JSONObject().put("key", key).put("endpoint", endpoint));
-                break;
-            }
-            case "removeLocalKey":
-                if (!Files.deleteIfExists(new File(directory, LOCAL_FILE).toPath())) return;
-                break;
-            default: throw new AudioConfigFailure("UNSUPPORTED_OPERATION", "Unknown model server settings operation");
-        }
-        if (notifyAudio) AudioConfigBridge.credentialsChanged();
+    /** [value] as a key for the user's own model server. Its operator chose it, so it can be any text that a header can carry. */
+    static String localKey(String value) throws AudioConfigFailure {
+        String key;
+        try { key = validate(value); }
+        catch (IOException invalid) { throw new AudioConfigFailure("INVALID_ARGUMENT", "Enter one complete API key"); }
+        if (key.chars().anyMatch(c -> c > 0x7e)) throw new AudioConfigFailure("INVALID_ARGUMENT", "The API key has characters that cannot be sent");
+        return key;
     }
 
-    /** Deletes the model server's key once [endpoint] is not the address it was saved for. */
-    synchronized void localMoved(String endpoint) throws Exception {
-        JSONObject saved = readable(LOCAL_FILE);
-        if (saved != null && !saved.optString("endpoint").equals(endpoint)) Files.deleteIfExists(new File(directory, LOCAL_FILE).toPath());
-    }
+    /**
+     * Saves the key of the user's own model server with the address it is for; it is never sent to another. Only
+     * AudioConfigBridge changes this file, under its own monitor and together with the address.
+     */
+    void saveLocalKey(String key, String endpoint) throws Exception { store(LOCAL_FILE, new JSONObject().put("key", key).put("endpoint", endpoint)); }
+
+    void removeLocalKey() throws Exception { Files.deleteIfExists(new File(directory, LOCAL_FILE).toPath()); }
 
     /** What was saved for [endpoint]: null when that is nothing, and no key at all when nobody can tell whose it is. */
     private static JSONObject forEndpoint(JSONObject saved, String endpoint) {
@@ -384,7 +371,7 @@ final class ByokProviders {
         return new JSONObject().put("key", key).put("workspace", workspace(saved));
     }
 
-    /** Used by the signed Audio Engine for the user's own model server; `key` is null when that address needs none. */
+    /** The key of the user's own model server, which AudioConfigBridge.localCredential hands to the engine; `key` is null when that address needs none. */
     JSONObject localCredential(JSONObject request) throws Exception {
         requireVoiceEnabled();
         String key;

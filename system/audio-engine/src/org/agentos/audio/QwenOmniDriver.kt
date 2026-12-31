@@ -62,7 +62,9 @@ internal class QwenOmniDriver(
     /** Text to be answered; [from] is null when the phone itself has something to say. */
     private class Message(val text: String, val from: Turn?)
 
-    @Volatile private var socket: WebSocket? = null
+    private var socket: WebSocket? = null
+    /** Guards [socket]: a call that ends on another thread meanwhile either closes the new one or prevents it. */
+    private val opening = Any()
     private var accepted = false
     private val messages = ArrayDeque<Message>()
     private val exchanges = ArrayDeque<Exchange>()
@@ -116,7 +118,8 @@ internal class QwenOmniDriver(
         // A new connection knows nothing of the call so far.
         forgotten = true
         val owner = connection
-        socket = client.newWebSocket(endpoint.request(), object : WebSocketListener() {
+        val request = endpoint.request()
+        val listener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) = post(owner) { emit(LiveAudioEvent.Connection("handshaking")) }
             override fun onMessage(webSocket: WebSocket, text: String) = post(owner, text.length) { receive(text) }
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -129,18 +132,19 @@ internal class QwenOmniDriver(
                 in 400..499 -> "PROVIDER_REJECTED"
                 else -> "NETWORK_FAILED"
             })
-        })
+        }
+        synchronized(opening) { if(current()) socket = client.newWebSocket(request, listener) }
     }
 
     override fun disconnect() {
         endpoint.cancel()
-        socket.also { socket = null }?.run { close(1000, null); cancel() }
+        synchronized(opening) { socket.also { socket = null } }?.run { close(1000, null); cancel() }
     }
 
     private fun refused(message: String) = PAYMENT.any { message.contains(it, ignoreCase = true) }
 
     private fun send(type: String, fields: JSONObject = JSONObject()) {
-        val ws = socket ?: throw AudioFailure("NETWORK_FAILED", "Live Talk is not connected")
+        val ws = synchronized(opening) { socket } ?: throw AudioFailure("NETWORK_FAILED", "Live Talk is not connected")
         if(ws.queueSize() > MAX_QUEUED_BYTES || !ws.send(fields.put("type", type).toString())) throw AudioFailure("NETWORK_FAILED", "Live Talk could not send input")
     }
 
@@ -150,7 +154,7 @@ internal class QwenOmniDriver(
         .put("content", JSONArray().put(JSONObject().put("type", "input_text").put("text", text)))))
 
     override fun sendAudio(bytes: ByteArray, count: Int): Boolean { turns.feed(bytes, count); return true }
-    override fun audioBacklog() = socket?.queueSize() ?: 0L
+    override fun audioBacklog() = synchronized(opening) { socket }?.queueSize() ?: 0L
     override fun listening(active: Boolean) { if(!active) post { stopListening() } }
     override fun openingWords() = turns.begin()
     override fun voiceDetected() = Unit

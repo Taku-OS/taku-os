@@ -20,7 +20,8 @@ open class WebSocket {
   var queued = 0L
   fun queueSize() = queued
   fun close(code: Int, message: String?) = true
-  fun cancel() {}
+  @Volatile var cancelled = false
+  fun cancel() { cancelled = true }
 }
 open class WebSocketListener {
   open fun onOpen(ws: WebSocket, response: Response) {}

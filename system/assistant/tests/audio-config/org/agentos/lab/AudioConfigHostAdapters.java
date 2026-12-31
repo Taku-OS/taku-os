@@ -20,7 +20,11 @@ final class SystemAi {
   static boolean audioEnabled = true;
   static JSONObject config() { configReads++; return new JSONObject().put("enabled", true).put("audioEnabled", audioEnabled)
     .put("revision", 1).put("apps", new JSONObject()); }
-  static void save(File file, JSONObject value) throws Exception { Files.writeString(file.toPath(), value.toString()); }
+  /** Replaced whole, as the real one does: it is read without the lock it is written under. */
+  static void save(File file, JSONObject value) throws Exception {
+    File next = new File(file.getPath() + ".tmp"); Files.writeString(next.toPath(), value.toString());
+    Files.move(next.toPath(), file.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+  }
   static void control(JSONObject request) { throw new AssertionError("unrelated policy write"); }
 }
 final class TaskBroker { static String read(File file) throws Exception { return Files.readString(file.toPath()); } }

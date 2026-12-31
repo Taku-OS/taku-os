@@ -55,7 +55,9 @@ internal class LocalEndpoint(address: String, private val modelName: String, pri
 
     fun model(): LocalModel = object : LocalModel {
         private val key by lazy(credential)
-        private val calls = java.util.Collections.synchronizedSet(HashSet<Call>())
+        /** Also the lock that [closed] is decided under: a request is either cancelled by [close] or never made. */
+        private val calls = HashSet<Call>()
+        private var closed = false
 
         private fun call(path: String, body: JSONObject?): Call {
             val chat = base.newBuilder().apply {
@@ -63,7 +65,7 @@ internal class LocalEndpoint(address: String, private val modelName: String, pri
                 addPathSegments(path)
             }.build()
             return client.newCall(Request.Builder().url(chat).apply { body?.let { post(it.toString().toRequestBody("application/json".toMediaType())) } }.authorized(key).build())
-                .also { calls += it }
+                .also { synchronized(calls) { if(closed) throw IOException("The call to the model server has ended"); calls += it } }
         }
 
         override fun check() = call("models", null).run {
@@ -82,11 +84,11 @@ internal class LocalEndpoint(address: String, private val modelName: String, pri
                     if(request.has("tools") && response.code in REFUSES_TOOLS && "tool" in response.peekBody(MAX_ERROR_BYTES).string()) throw LocalToolsRefused()
                     parts(response.checked().body!!.source(), part)
                 }
-                override fun close() { call.cancel(); calls -= call }
+                override fun close() { call.cancel(); synchronized(calls) { calls -= call } }
             }
         }
 
-        override fun close() { synchronized(calls) { calls.toList() }.forEach(Call::cancel) }
+        override fun close() { synchronized(calls) { closed = true; calls.toList() }.forEach(Call::cancel) }
     }
 
     private fun parts(source: BufferedSource, part: (JSONObject) -> Unit) {

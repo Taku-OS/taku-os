@@ -266,23 +266,59 @@ final class AudioConfigBridge {
   current.put("liveProfileId",profileId).put("revision",current.getLong("revision")+1);
   SystemAi.save(new File(SystemAi.ROOT,"audio-settings.json"),current);changed();
  }
- /** Saves or, with null, removes the user's own model server; same root monitor and revision rule as above. */
- private static synchronized void writeLocalEndpoint(JSONObject endpoint)throws Exception {
+ /**
+  * Counts the changes of the address of the user's own model server and of its key. A call to it belongs to one
+  * number, also when what follows looks like what was there before: the masked key does not tell two keys apart.
+  */
+ private static final String LOCAL_REVISION="liveLocalRevision";
+ private static long localRevision(JSONObject audio){return audio.optLong(LOCAL_REVISION);}
+ /**
+  * The only way to change the user's own model server or its key: address, key and [LOCAL_REVISION] in one transaction
+  * under the monitor of every audio-settings.json write. The number is saved before the key is touched, so should
+  * anything fail in between, no call goes on with a key that was to be replaced.
+  */
+ private static synchronized void changeLocal(JSONObject request)throws Exception {
   JSONObject current;
   try {current=audioSettings();current.getLong("revision");current.getJSONObject("profiles");}
   catch(Exception unreadable){throw new AudioConfigFailure("SETTINGS_UNREADABLE","Saved voice settings cannot be read; no configuration was changed");}
-  if(endpoint==null){if(current.remove(LocalLiveEndpoint.KEY)==null)return;}
-  else if(endpoint.toString().equals(String.valueOf(current.opt(LocalLiveEndpoint.KEY))))return;
-  else current.put(LocalLiveEndpoint.KEY,endpoint);
+  String address=localEndpoint(current),key=null;
+  boolean anotherServer=false;
+  String action=request.getString("action");
+  switch(action){
+   case "saveLocalEndpoint":{
+    JSONObject endpoint=LocalLiveEndpoint.checked(request.getString("endpoint"),request.getString("model"));
+    if(endpoint.toString().equals(String.valueOf(current.opt(LocalLiveEndpoint.KEY))))return;
+    current.put(LocalLiveEndpoint.KEY,endpoint);
+    anotherServer=!endpoint.getString("endpoint").equals(address);address=endpoint.getString("endpoint");break;
+   }
+   case "removeLocalEndpoint":if(current.remove(LocalLiveEndpoint.KEY)==null)return;anotherServer=true;address=null;break;
+   case "saveLocalKey":
+    // The key was typed for the server the user was looking at. It never goes to one that took its place meanwhile.
+    if(!request.getString("expectedEndpoint").equals(address))throw new AudioConfigFailure("SERVER_CHANGED","The address of the model server has changed; the key was not saved");
+    key=ByokProviders.localKey(request.getString("key"));break;
+   case "removeLocalKey":if(!NativeBridge.byok.hasKeyFile(ByokProviders.LOCAL_FILE))return;break;
+   default:throw new AudioConfigFailure("UNSUPPORTED_OPERATION","Unknown model server settings operation");
+  }
+  if(anotherServer||action.endsWith("LocalKey"))current.put(LOCAL_REVISION,localRevision(current)+1);
   current.put("revision",current.getLong("revision")+1);
-  SystemAi.save(new File(SystemAi.ROOT,"audio-settings.json"),current);changed();
+  SystemAi.save(new File(SystemAi.ROOT,"audio-settings.json"),current);
+  try {
+   if(key!=null)NativeBridge.byok.saveLocalKey(key,address);
+   else if(anotherServer||action.equals("removeLocalKey"))NativeBridge.byok.removeLocalKey();
+  } finally {changed();}
  }
- /** What the engine subscribes to. Unlike [settingsSnapshot] it names the sign-in a Skydive call is bound to. */
+ /** The key for the call that was opened under [revision][LOCAL_REVISION], or a refusal once anything about it changed. */
+ static synchronized JSONObject localCredential(JSONObject request)throws Exception {
+  if(request.getLong("revision")!=localRevision(audioSettings()))throw new AudioConfigFailure("PROVIDER_NOT_CONFIGURED","The model server or its key has changed");
+  return NativeBridge.byok.localCredential(request);
+ }
+ /** What the engine subscribes to. Unlike [settingsSnapshot] it names what a Skydive or a local call is bound to. */
  private static JSONObject snapshot()throws Exception {
   JSONObject c=SystemAi.config(),reading=audioSettings();
   JSONObject fal=NativeBridge.byok.falSettings();
   String authorization=SkydiveHandshake.SYSTEM.authorization();
-  JSONObject live=liveSettings(reading,fal).put("skydiveAuthorization",authorization==null?JSONObject.NULL:authorization);
+  JSONObject live=liveSettings(reading,fal).put("skydiveAuthorization",authorization==null?JSONObject.NULL:authorization)
+   .put("localRevision",localRevision(reading));
   return new JSONObject().put("enabled",c.optBoolean("enabled")).put("audioEnabled",c.optBoolean("audioEnabled",true))
    .put("textTranslationConfigured",!MagpieSettings.binding("org.agentos.audio","text").isBlank()).put("systemRevision",c.optLong("revision")).put("audioRevision",reading.getLong("revision")).put("reading",reading.getJSONObject("profiles")).put("dictation",dictation(reading)).put("apps",consumers(c.getJSONObject("apps")))
    .put("fal",fal).put("live",live).put("wake",wakeSettings(reading));
@@ -305,12 +341,7 @@ final class AudioConfigBridge {
     case "saveLiveKey","removeLiveKey":NativeBridge.byok.liveControl(request);break;
     case "saveMossKey","removeMossKey":NativeBridge.byok.mossControl(request);break;
     case "saveQwenKey","removeQwenKey":NativeBridge.byok.qwenControl(request);break;
-    case "saveLocalEndpoint":{
-     JSONObject endpoint=LocalLiveEndpoint.checked(request.getString("endpoint"),request.getString("model"));
-     writeLocalEndpoint(endpoint);NativeBridge.byok.localMoved(endpoint.getString("endpoint"));break;
-    }
-    case "removeLocalEndpoint":writeLocalEndpoint(null);NativeBridge.byok.localMoved(null);break;
-    case "saveLocalKey","removeLocalKey":NativeBridge.byok.localControl(request,localEndpoint(audioSettings()));break;
+    case "saveLocalEndpoint","removeLocalEndpoint","saveLocalKey","removeLocalKey":changeLocal(request);break;
     case "selectLiveProvider":selectLiveProvider(request.getString("profileId"));break;
     case "configureLiveTalk":configureLiveTalk(request.getBoolean("allowLockedReads"));break;
     case "configureWake":configureWake(request);break;
@@ -333,7 +364,8 @@ final class AudioConfigBridge {
   String action=request.getString("action");
   Set<String> fields=switch(action){
    case "read","removeFalKey","removeLiveKey","removeMossKey","removeQwenKey","removeLocalEndpoint","removeLocalKey"->Set.of("op","action");
-   case "saveFalKey","saveLiveKey","saveMossKey","saveLocalKey"->Set.of("op","action","key");
+   case "saveFalKey","saveLiveKey","saveMossKey"->Set.of("op","action","key");
+   case "saveLocalKey"->Set.of("op","action","key","expectedEndpoint");
    // The Model Studio workspace is part of the address, not a secret, and optional.
    case "saveQwenKey"->request.has("workspace")?Set.of("op","action","key","workspace"):Set.of("op","action","key");
    case "saveLocalEndpoint"->Set.of("op","action","endpoint","model");
@@ -428,6 +460,7 @@ final class AudioConfigBridge {
    case "INVALID_SDP"->"The session could not be negotiated";
    case "SETTINGS_UNREADABLE"->"Saved voice settings cannot be read. Select them again in Taku Audio";
    case "SETTINGS_NOT_SAVED"->"Voice settings could not be saved";
+   case "SERVER_CHANGED"->"The address of the model server has changed. Check it and save the key again";
    case "TEXT_TRANSLATION_FAILED"->"Text translation did not complete";
    case "CONFIG_UNAVAILABLE"->"Voice configuration is temporarily unavailable";
    case "INVALID_ARGUMENT"->"Invalid voice settings parameters. Check the language, voice, speed, or key";
@@ -468,7 +501,7 @@ final class AudioConfigBridge {
       case "liveCredential"->NativeBridge.byok.liveCredential();
       case "mossCredential"->NativeBridge.byok.mossCredential();
       case "qwenCredential"->NativeBridge.byok.qwenCredential();
-      case "localCredential"->NativeBridge.byok.localCredential(message);
+      case "localCredential"->localCredential(message);
       case "prepareTranslation"->AudioTextTranslation.prepare();
       case "translate"->AudioTextTranslation.translate(message);
       case "configureReading","resetReading"->configureReading(message);

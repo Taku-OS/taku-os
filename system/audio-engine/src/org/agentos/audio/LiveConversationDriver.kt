@@ -198,7 +198,8 @@ internal abstract class LiveConversationDriver(
         worker?.interrupt()
     }
 
-    private fun current() = !stopped.get() && connection == generation.get()
+    /** Whether the connection the worker is opening or using is still wanted. */
+    protected fun current() = !stopped.get() && connection == generation.get()
     private fun captureAllowed() = !muted.get() && current()
     private fun playbackAllowed() = current()
 
