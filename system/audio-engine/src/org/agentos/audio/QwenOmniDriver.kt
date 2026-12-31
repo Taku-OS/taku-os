@@ -77,6 +77,8 @@ internal class QwenOmniDriver(
     /** The answer failed and is asked for again, with nothing added. */
     private var again = false
     private var pictured = false
+    /** The permission the newest picture the model has was sent under. */
+    private var seen = 0L
     private var askedAt = 0L
     private var asked = false
     private var begun = false
@@ -107,7 +109,7 @@ internal class QwenOmniDriver(
     override fun connect() {
         accepted = false
         messages.clear(); exchanges.clear(); committed.clear(); unheard.clear(); calls.clear(); turns.reset()
-        speaking = null; question = null; answers = null; again = false; pictured = false; asked = false; begun = false; overtaken = false; failures = 0; settledAt = 0
+        speaking = null; question = null; answers = null; again = false; pictured = false; seen = 0; asked = false; begun = false; overtaken = false; failures = 0; settledAt = 0
         // A new connection knows nothing of the call so far.
         forgotten = true
         val owner = connection
@@ -168,10 +170,10 @@ internal class QwenOmniDriver(
     private fun attachPicture() {
         val picture = screen.picture() ?: return
         val image = jpeg(picture)
+        val fields = JSONObject().put("image", Base64.encodeToString(image, 0, image.size, Base64.NO_WRAP))
         // The screen may have been locked while the picture was encoded.
-        if(!screen.maySend(picture)) return
-        send("input_image_buffer.append", JSONObject().put("image", Base64.encodeToString(image, 0, image.size, Base64.NO_WRAP)))
-        pictured = true
+        if(!screen.send(picture) { send("input_image_buffer.append", fields) }) return
+        pictured = true; seen = screen.grant
     }
 
     override fun tick(now: Long) {
@@ -274,7 +276,7 @@ internal class QwenOmniDriver(
             when {
                 args == null -> sendResult(call.id, "", MossWireProtocol.toolError("Invalid Live tool arguments."))
                 call.name == LiveTextModel.AGENT -> callAgent(call.id, args, answers)
-                call.name == LiveTextModel.SCREEN && offersScreen -> try { callScreen(call.id, LiveTextModel.step(args), answers) }
+                call.name == LiveTextModel.SCREEN && offersScreen -> try { callScreen(call.id, LiveTextModel.step(args), answers, seen) }
                     catch(error: IllegalArgumentException) { sendResult(call.id, "", MossWireProtocol.toolError(error.message ?: "Invalid step.")) }
                 else -> sendResult(call.id, "", MossWireProtocol.toolError("Unsupported Live tool."))
             }

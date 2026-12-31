@@ -47,10 +47,26 @@ internal abstract class LiveConversationDriver(
      * known, if the model ever tells them; [said] are those words, null when it was only a noise.
      */
     protected class Turn(val id: String) { var final = false; var ended = false; var said: LiveHistoryTurn? = null }
-    private class Call(val turn: Turn?, val action: String, val event: LiveAudioEvent, val deadline: Long) {
-        val result = AtomicReference<String?>()
+    /**
+     * Ends once, by whichever comes first: an answer before [deadline] (0 = none), the deadline, or the end of the
+     * connection. The clock is read under the lock that the end is decided under, so an answer is never late.
+     */
+    private class Call(val turn: Turn?, val action: String, val event: LiveAudioEvent, private val deadline: Long) {
+        private val result = AtomicReference<String?>()
+        @Volatile private var withdrawn = false
         var delivered = false
-        val pending get() = result.get() == null
+        val pending get() = !withdrawn && result.get() == null
+        private val overdue get() = pending && deadline != 0L && SystemClock.elapsedRealtime() >= deadline
+
+        /** As [MossWireProtocol.acceptToolResult]; from [deadline] on refused, also before anybody called [expire]. */
+        @Synchronized fun answer(value: String): String? {
+            if(withdrawn || overdue) throw AudioFailure("SESSION_CHANGED", "The provider tool call is no longer active")
+            return MossWireProtocol.acceptToolResult(result, value)
+        }
+        /** Whether the call has timed out just now. */
+        @Synchronized fun expire(): Boolean = overdue.also { if(it) withdrawn = true }
+        /** Whether the call was open until now. */
+        @Synchronized fun retire(): Boolean = pending.also { withdrawn = true }
     }
 
     private val stopped = AtomicBoolean()
@@ -88,7 +104,9 @@ internal abstract class LiveConversationDriver(
     /** The user's latest words, until something else is sent to a model that does not tell what it answers. */
     protected var input: Turn? = null
         private set
-    protected val screen = LiveScreenShare(phone.screen, { if(privacy.deviceLocked()) "DEVICE_LOCKED" else phone.screenBlocked() }, ::emit)
+    protected val capabilities: Set<LiveCapability> = AudioProfiles.live(request.profileId)?.capabilities.orEmpty()
+    protected val screen = LiveScreenShare(phone.screen, { if(privacy.deviceLocked()) "DEVICE_LOCKED" else phone.screenBlocked() }, ::emit,
+        sharing = request.video == "screen" && LiveCapability.SCREEN_SHARE in capabilities)
     protected val isMuted get() = muted.get()
 
     protected val io: LiveAudioIo = LiveAudioIo(context, failure, stopped, ::captureAllowed, object : LiveAudioIo.Listener {
@@ -109,8 +127,10 @@ internal abstract class LiveConversationDriver(
     /** Sends captured 16 kHz PCM16; false when it was not taken. */
     protected abstract fun sendAudio(bytes: ByteArray, count: Int): Boolean
     protected open fun audioBacklog(): Long = 0L
-    /** The connection may take microphone audio from now on, or no longer (muted). */
+    /** The connection may take microphone audio from now on, or no longer (muted, on any thread). */
     protected open fun listening(active: Boolean) {}
+    /** The user stopped sharing the screen: pictures already on their way are void. Called on any thread. */
+    protected open fun screenWithdrawn() {}
     /** Ready again or for the first time, before anything else is sent. */
     protected open fun introduce() {}
     /** The words after "Hey Taku" follow as the first audio. */
@@ -121,8 +141,10 @@ internal abstract class LiveConversationDriver(
     protected abstract fun sendResult(callId: String, action: String, result: JSONObject)
     /** The model is still answering; nothing else may be asked meanwhile. */
     protected abstract val answering: Boolean
-    /** The user still waits for the answer to a request that a lost connection interrupted, and it will be made again. */
+    /** A request was not answered to its end, whether or not it will be made again. Its outage is not over. */
     protected open val owesAnswer: Boolean get() = false
+    /** The user waits for an answer of which nothing was heard yet. A lost connection makes the request again. */
+    protected open val awaitsAnswer: Boolean get() = false
     /** The user spoke or typed over the answer. */
     protected open fun answerInterrupted() {}
     /** Regular work while connected, about every 10 ms. */
@@ -148,20 +170,20 @@ internal abstract class LiveConversationDriver(
         if(command is LiveAudioCommand.ContextNote) return post(ANY) { note(command.text) }
         if(command is LiveAudioCommand.SetVideo) {
             if(LiveCapability.SCREEN_SHARE !in capabilities) throw AudioFailure("UNSUPPORTED_PROFILE", "This Live Talk model cannot see the screen")
-            return post(ANY) { screen.set(command.source == "screen") }
+            screen.choose(command.source == "screen")
+            if(!screen.shared) screenWithdrawn()
+            return post(ANY) { screen.visible() }
         }
         if(command is LiveAudioCommand.RequestKeyframe) return
         if(!connected) throw AudioFailure("LIVE_CONNECTING", "Wait for Live Talk to connect")
         if(command is LiveAudioCommand.ToolResult) {
             val call = calls[command.callId] ?: throw AudioFailure("SESSION_CHANGED", "The provider tool call is no longer active")
-            val accepted = MossWireProtocol.acceptToolResult(call.result, command.result) ?: return
+            val accepted = call.answer(command.result) ?: return
             post { finishCall(command.callId, call, JSONObject(accepted)) }
             return MossWireProtocol.checkToolResult(command.result)
         }
         post { handle(command) }
     }
-
-    protected val capabilities: Set<LiveCapability> = AudioProfiles.live(request.profileId)?.capabilities.orEmpty()
 
     override fun finish() { finishing.set(true); close() }
     override fun close() {
@@ -221,8 +243,9 @@ internal abstract class LiveConversationDriver(
 
     private fun dropConnection() {
         connected = false; connectDeadline = 0
+        screen.connected(false)
         silence()
-        for((id, call) in calls) if(call.delivered && call.pending) emit(LiveAudioEvent.ToolCancelled(id, "retired"))
+        for((id, call) in calls) if(call.retire() && call.delivered) emit(LiveAudioEvent.ToolCancelled(id, "retired"))
         calls.clear(); answered.clear()
         // The next connection is told what was said before. What it makes of that is nobody's request.
         input = null
@@ -288,14 +311,14 @@ internal abstract class LiveConversationDriver(
         } else {
             if(hearing) io.capture()
             tick(now)
-            for((id, call) in calls) if(call.pending && call.deadline in 1..now && call.result.compareAndSet(null, TIMED_OUT.toString())) {
+            for((id, call) in calls) if(call.expire()) {
                 if(call.delivered && call.event is LiveAudioEvent.Tool) emit(LiveAudioEvent.ToolCancelled(id, "timeout"))
                 finishCall(id, call, TIMED_OUT)
             }
         }
         playSpeech()
         if(connected) io.play()
-        if(link is LiveLink.State.Rotating || link is LiveLink.State.Retrying || link is LiveLink.State.Unsettled) advance(LiveLink.Input.Tick(now, quiet(), owesAnswer))
+        if(link is LiveLink.State.Rotating || link is LiveLink.State.Retrying || link is LiveLink.State.Unsettled) advance(LiveLink.Input.Tick(now, quiet(), unheard = awaitsAnswer, coming = answering))
     }
 
     /** Nobody is talking and nothing is on its way. */
@@ -320,9 +343,9 @@ internal abstract class LiveConversationDriver(
         emit(LiveAudioEvent.Connection("connected"))
         cue(cuePolicy.connected())
         introduce()
+        screen.connected(true)
         if(opened) return
         opened = true
-        if(request.video == "screen" && LiveCapability.SCREEN_SHARE in capabilities) screen.set(true)
         val first = opening.take()
         if(first !is LiveOpening.Action.Preroll) return sendText(LiveGreeting.instructions(), from = null)
         if(!captureAllowed()) return
@@ -340,8 +363,8 @@ internal abstract class LiveConversationDriver(
         hearing = io.capturing && !muted.get()
     }
 
-    /** The interrupted request was answered to its end. */
-    protected fun answeredFully() = advance(LiveLink.Input.Answered)
+    /** A request was answered to its end, or the user has given it up. */
+    protected fun outageOver() = advance(LiveLink.Input.Answered)
 
     private fun muteChanged() {
         val silent = muted.get()
@@ -491,12 +514,16 @@ internal abstract class LiveConversationDriver(
     /** Takes back a call nobody has been told about yet; false when it is too late for that. */
     protected fun withdrawCall(id: String): Boolean = calls[id]?.takeUnless { it.delivered }?.let { calls.remove(id) } != null
 
-    /** The model takes [step] on the screen; [from] as in [callAgent]. Whoever opened the call decides, and answers in time or not at all. */
-    protected fun callScreen(id: String, step: LiveScreenStep, from: Turn?) {
+    /**
+     * The model takes [step] on the screen, going by a picture it was sent under [LiveScreenShare.grant] [seen];
+     * [from] as in [callAgent]. Whoever opened the call decides, and answers in time or not at all.
+     */
+    protected fun callScreen(id: String, step: LiveScreenStep, from: Turn?, seen: Long) {
         if(!acceptCall(id)) return
         val refusal = when {
             !request.screenActions -> "This phone cannot be operated or drawn on in this call."
             !screen.visible() -> "The screen is not shared right now."
+            screen.grant != seen -> "The screen was not in view all the time since the last picture."
             else -> null
         }
         if(refusal != null) return sendResult(id, step.action, MossWireProtocol.toolError(refusal))

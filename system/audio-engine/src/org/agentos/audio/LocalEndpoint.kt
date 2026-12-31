@@ -29,7 +29,7 @@ import java.util.concurrent.TimeUnit
 internal class LocalEndpoint(address: String, private val modelName: String, lookup: (String) -> List<InetAddress> = Dns.SYSTEM::lookup) {
     private val realtime = address.trim().startsWith("wss://", ignoreCase = true)
     private val base: HttpUrl = address.trim().let { if(realtime) "https" + it.drop(3) else it }.toHttpUrlOrNull()
-        ?.takeIf { it.username.isEmpty() && it.password.isEmpty() && it.query == null && modelName.isNotBlank() && (it.isHttps || it.host in ON_THIS_PHONE) }
+        ?.takeIf { it.username.isEmpty() && it.password.isEmpty() && it.query == null && modelName.isNotBlank() && (it.isHttps || it.host in ON_THIS_PHONE) && !farLiteral(it.host) }
         ?.let { url -> url.newBuilder().encodedPath(url.encodedPath.removeSuffix("/chat/completions").ifEmpty { "/" }).build() }
         ?: throw AudioFailure("PROVIDER_NOT_CONFIGURED", "Enter the address of your model server again in Taku Audio")
     /** Speaks the realtime protocol over TLS; any other address is a chat server asked turn by turn. */
@@ -122,13 +122,22 @@ internal class LocalEndpoint(address: String, private val modelName: String, loo
         private val REFUSES_TOOLS = setOf(400, 422, 500, 501)
         private val ON_THIS_PHONE = setOf("localhost", "127.0.0.1")
 
+        /**
+         * Inside the unique local range, but served by a cloud to its own machines: AWS (instances and pods), Google
+         * Cloud, Oracle Cloud and Scaleway. LocalLiveEndpoint in the broker holds the same list.
+         */
+        private val CLOUD_METADATA = listOf("fd00:ec2::254", "fd00:ec2::23", "fd20:ce::254", "fd00:c1::a9fe:a9fe", "fd00:42::42").map(InetAddress::getByName)
+
+        /** An address, not a name, that may not be used. OkHttp connects to an address without asking [Dns]. */
+        private fun farLiteral(host: String) = (':' in host || host.all { it.isDigit() || it == '.' }) &&
+            !runCatching { near(InetAddress.getByName(host)) }.getOrDefault(false)
+
+        /** 100.64/10 is left out: carriers share it, and Alibaba Cloud serves its metadata there. */
         fun near(address: InetAddress): Boolean {
             // Link-local addresses belong to devices that were given none, and to the metadata services of clouds.
             if(address.isLinkLocalAddress || address.isMulticastAddress || address.isAnyLocalAddress) return false
-            val bytes = address.address.map { it.toInt() and 255 }
             return address.isLoopbackAddress || address.isSiteLocalAddress ||
-                // Unique local IPv6 addresses, and the range Tailscale and similar networks use.
-                (if(address is Inet6Address) bytes[0] and 0xfe == 0xfc else bytes[0] == 100 && bytes[1] in 64..127)
+                address is Inet6Address && address.address[0].toInt() and 0xfe == 0xfc && address !in CLOUD_METADATA
         }
     }
 }

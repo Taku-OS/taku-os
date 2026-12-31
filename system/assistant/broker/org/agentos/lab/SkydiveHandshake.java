@@ -22,8 +22,8 @@ import org.json.*;
  *
  * A call belongs to one sign-in. The engine learns its {@link #authorization} when the call opens and
  * presents it with every offer, reconnects included; it stops being valid when the account changes or is
- * signed out, also if that happens while the service is still answering. Whether the phone is locked plays
- * no part in it.
+ * signed out, also if that happens while the service is still answering or the tokens are being renewed.
+ * Signing in again is a new sign-in, whoever it is. Whether the phone is locked plays no part in it.
  */
 final class SkydiveHandshake {
     /** Asks the owner of the account file to rotate its tokens. Success alone does not prove it did. */
@@ -49,6 +49,7 @@ final class SkydiveHandshake {
     private final Refresher refresher;
     private final Service service;
     private final LongSupplier clock;
+    /** By authorization, so that nobody waits for the refresh of another sign-in. */
     private final Map<String, CompletableFuture<Void>> refreshes = new ConcurrentHashMap<>();
     /** No authorization outlives this process, which sees every change of the account. */
     private final String issuer = UUID.randomUUID().toString();
@@ -59,30 +60,45 @@ final class SkydiveHandshake {
         this.account = account; this.owner = owner; this.refresher = refresher; this.service = service; this.clock = clock;
     }
 
-    private record Credentials(String token, String accountId, String user, long expiresAt, long refreshedAt) {
-        /** Rotated tokens name the same person and workspace; anything else is another sign-in. */
-        String identity() { return new JSONArray().put(accountId).put(user).toString(); }
-        boolean sameAccount(Credentials other) { return identity().equals(other.identity()); }
+    private record Credentials(String token, String accountId, String user, long authenticatedAt, long expiresAt, long refreshedAt) {
+        /** Rotated tokens name the same person, workspace and time of signing in (OpenID Connect Core 12.2); anything else is another sign-in. */
+        String identity() { return new JSONArray().put(accountId).put(user).put(authenticatedAt).toString(); }
         boolean due(long now) {
             return expiresAt > 0 ? expiresAt - now < REFRESH_BEFORE_MS : now - refreshedAt > STALE_REFRESH_MS;
         }
     }
 
+    /** Credentials together with the sign-in they belong to. */
+    private record SignIn(Credentials credentials, String authorization) { }
+
     /** Whether the system holds a usable ChatGPT sign-in, whatever route the assistant itself uses. */
-    boolean signedIn() {
-        try { credentials(); return true; } catch (Exception unavailable) { return false; }
-    }
+    boolean signedIn() { return current() != null; }
 
     /** Names the current sign-in without saying whose it is, or null while there is none. Signing in again gives a new one. */
-    synchronized String authorization() {
-        String now = null;
-        try { now = credentials().identity(); } catch (AudioConfigFailure signedOut) { /* Nobody. */ }
-        if (!Objects.equals(now, signedIn)) { signedIn = now; signIns++; }
-        return now == null ? null : issuer + ":" + signIns;
+    String authorization() {
+        SignIn now = current();
+        return now == null ? null : now.authorization();
     }
 
-    private void confirm(String authorization) throws AudioConfigFailure {
-        if (!authorization.equals(authorization())) throw failure("ACCOUNT_CHANGED");
+    /** Codex completed a sign-in: a new one, also when the same person signed out and in before anybody read the file. */
+    synchronized void signedInAgain() { signIns++; }
+
+    /** The saved sign-in, or null. The only way to the account file, so whoever reads it notices a change for everybody. */
+    private synchronized SignIn current() {
+        Credentials now = null;
+        try { now = credentials(); }
+        catch (JSONException unfinished) { return null; /* Codex rewrites the file in place: half a file is no sign-out. */ }
+        catch (Exception signedOut) { /* Nobody. */ }
+        String identity = now == null ? null : now.identity();
+        if (!Objects.equals(identity, signedIn)) { signedIn = identity; signIns++; }
+        return now == null ? null : new SignIn(now, issuer + ":" + signIns);
+    }
+
+    /** The credentials saved now, if they still are those of the sign-in [authorization] names. */
+    private Credentials confirmed(String authorization) throws AudioConfigFailure {
+        SignIn now = current();
+        if (now == null || !now.authorization().equals(authorization)) throw failure("ACCOUNT_CHANGED");
+        return now.credentials();
     }
 
     JSONObject exchange(JSONObject request) throws Exception {
@@ -90,17 +106,16 @@ final class SkydiveHandshake {
         if (!(request.opt("authorization") instanceof String authorization)) throw failure("INVALID_ARGUMENT");
         byte[] body = payload(request, offer).toString().getBytes(StandardCharsets.UTF_8);
         long deadline = clock.getAsLong() + DEADLINE_MS;
-        Credentials credentials = credentials();
-        // After the read: these are the credentials of the sign-in that is confirmed here, or of none.
-        confirm(authorization);
-        if (credentials.due(clock.getAsLong())) credentials = refreshed(credentials);
-        Reply reply = post(credentials, body, deadline);
-        if (reply.status() == 401) reply = post(refreshed(credentials), body, deadline);
-        confirm(authorization);
+        if (!signedIn()) throw failure("LOGIN_REQUIRED");
+        Credentials credentials = confirmed(authorization);
+        if (credentials.due(clock.getAsLong())) credentials = refreshed(credentials, authorization);
+        Reply reply = post(credentials, authorization, body, deadline);
+        if (reply.status() == 401) reply = post(refreshed(credentials, authorization), authorization, body, deadline);
+        confirmed(authorization);
         return new JSONObject().put("answerSdp", answer(reply));
     }
 
-    private Reply post(Credentials credentials, byte[] body, long deadline) throws AudioConfigFailure {
+    private Reply post(Credentials credentials, String authorization, byte[] body, long deadline) throws AudioConfigFailure {
         Map<String, String> headers = new LinkedHashMap<>();
         headers.put("Authorization", "Bearer " + credentials.token());
         headers.put("originator", "taku_live");
@@ -110,6 +125,8 @@ final class SkydiveHandshake {
         headers.put("Content-Type", "application/json");
         long left = deadline - clock.getAsLong();
         if (left <= 0) throw failure("NETWORK_ERROR");
+        // The last thing before anything is sent.
+        confirmed(authorization);
         try { return service.post(headers, body, left); }
         catch (IOException unreachable) { throw failure("NETWORK_ERROR"); }
     }
@@ -128,38 +145,36 @@ final class SkydiveHandshake {
         return sdp(sdp);
     }
 
-    /** Refreshes once for every caller waiting on the same account, then trusts only what the file says. */
-    private Credentials refreshed(Credentials stale) throws Exception {
+    /** Refreshes once for every caller of the same sign-in, then trusts only what the file says. */
+    private Credentials refreshed(Credentials stale, String authorization) throws Exception {
         CompletableFuture<Void> mine = new CompletableFuture<>();
-        CompletableFuture<Void> running = refreshes.putIfAbsent(stale.accountId(), mine);
+        CompletableFuture<Void> running = refreshes.putIfAbsent(authorization, mine);
         if (running == null) {
             try {
-                if (rotated(stale) == null) refresher.refresh();
+                if (rotated(stale, authorization) == null) refresher.refresh();
             } catch (Exception failed) { /* The file decides below, for this caller and those waiting. */ }
-            finally { refreshes.remove(stale.accountId(), mine); mine.complete(null); }
+            finally { refreshes.remove(authorization, mine); mine.complete(null); }
         } else running.join();
-        Credentials next = rotated(stale);
+        Credentials next = rotated(stale, authorization);
         if (next == null) throw failure("REFRESH_FAILED");
         return next;
     }
 
-    /** The credentials now saved for the same account, or null while they are still [stale]. */
-    private Credentials rotated(Credentials stale) throws AudioConfigFailure {
-        Credentials next = credentials();
-        if (!next.sameAccount(stale)) throw failure("ACCOUNT_CHANGED");
+    /** The credentials now saved for the same sign-in, or null while they are still [stale]. */
+    private Credentials rotated(Credentials stale, String authorization) throws AudioConfigFailure {
+        Credentials next = confirmed(authorization);
         return next.token().equals(stale.token()) ? null : next;
     }
 
-    private Credentials credentials() throws AudioConfigFailure {
-        try {
-            JSONObject auth = new JSONObject(readAccount());
-            if (!"chatgpt".equals(auth.opt("auth_mode"))) throw new IOException("Not a ChatGPT sign-in");
-            JSONObject tokens = auth.getJSONObject("tokens");
-            String token = header(tokens.get("access_token"));
-            String accountId = tokens.isNull("account_id") ? "" : header(tokens.get("account_id"));
-            JSONObject claims = claims(token);
-            return new Credentials(token, accountId, claims.optString("sub"), claims.optLong("exp") * 1000, refreshedAt(auth.opt("last_refresh")));
-        } catch (Exception unusable) { throw failure("LOGIN_REQUIRED"); }
+    private Credentials credentials() throws IOException, JSONException {
+        JSONObject auth = new JSONObject(readAccount());
+        if (!"chatgpt".equals(auth.opt("auth_mode"))) throw new IOException("Not a ChatGPT sign-in");
+        JSONObject tokens = auth.getJSONObject("tokens");
+        String token = header(tokens.get("access_token"));
+        String accountId = tokens.isNull("account_id") ? "" : header(tokens.get("account_id"));
+        JSONObject claims = claims(token);
+        return new Credentials(token, accountId, claims.optString("sub"),
+                claims(tokens.optString("id_token")).optLong("auth_time"), claims.optLong("exp") * 1000, refreshedAt(auth.opt("last_refresh")));
     }
 
     private String readAccount() throws IOException {

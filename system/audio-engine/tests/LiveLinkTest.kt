@@ -95,12 +95,13 @@ fun main() {
     step(State.Unsettled(5, 70_000), Input.Lost("NETWORK_FAILED", 40_000), State.Ended("NETWORK_FAILED"), Effect.End("NETWORK_FAILED"))
     step(again, Input.Lost("PROVIDER_REJECTED", 12_500), State.Ended("PROVIDER_REJECTED"), Effect.End("PROVIDER_REJECTED"))
     step(again, Input.Answered, State.Connected)
-    step(again, Input.Tick(69_999, quiet = false, unanswered = true), again)
-    step(again, Input.Tick(70_000, quiet = false, unanswered = true), State.Ended("NETWORK_FAILED"), Effect.End("NETWORK_FAILED"))
+    step(again, Input.Tick(69_999, quiet = false, unheard = true, coming = true), again)
+    step(again, Input.Tick(70_000, quiet = false, coming = true), again)
+    step(again, Input.Tick(70_000, quiet = false, unheard = true, coming = true), State.Ended("NETWORK_FAILED"), Effect.End("NETWORK_FAILED"))
     step(again, Input.Tick(70_000, quiet = true), State.Connected)
     step(again, Input.ProviderClosing(true, 0), again)
     step(State.Connected, Input.Answered, State.Connected)
-    println("PASS LiveLink unsettled: a request that keeps failing shares one budget, which only its answer restores")
+    println("PASS LiveLink unsettled: a request that keeps failing shares one budget, which only a whole answer restores")
 
     // Ended absorbs everything.
     val ended = State.Ended("X")

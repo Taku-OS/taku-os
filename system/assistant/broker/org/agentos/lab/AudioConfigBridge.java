@@ -168,6 +168,11 @@ final class AudioConfigBridge {
    return refusal;
   }
  }
+ /** Codex reported something about its account ([method] starts with "account/"), which is also Skydive's. */
+ static void accountEvent(String method,JSONObject params){
+  if(method.equals("account/login/completed")&&params!=null&&params.optBoolean("success"))SkydiveHandshake.SYSTEM.signedInAgain();
+  changed();
+ }
  private static String answer(JSONObject result)throws JSONException{return new JSONObject().put("ok",true).put("result",result)+"\n";}
  private static String refusal(String operation,Exception error)throws JSONException {
   String code=failureCode(operation,error);

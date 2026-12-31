@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.agentos.lab;
 
+import java.net.InetAddress;
 import java.net.URI;
+import java.net.UnknownHostException;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import org.json.*;
@@ -16,6 +19,12 @@ final class LocalLiveEndpoint {
     /** The only hosts that may be asked in plain HTTP: the phone itself. */
     private static final List<String> ON_THIS_PHONE = List.of("localhost", "127.0.0.1");
     private static final List<String> NEAR = List.of(".local", ".lan", ".home", ".home.arpa", ".internal", ".ts.net");
+
+    /**
+     * Inside the unique local range, but served by a cloud to its own machines: AWS (instances and pods), Google
+     * Cloud, Oracle Cloud and Scaleway. LocalEndpoint in the engine holds the same list.
+     */
+    private static final List<String> CLOUD_METADATA = List.of("fd00:ec2::254", "fd00:ec2::23", "fd20:ce::254", "fd00:c1::a9fe:a9fe", "fd00:42::42");
 
     private LocalLiveEndpoint() { }
 
@@ -46,16 +55,25 @@ final class LocalLiveEndpoint {
     private static boolean near(String host) {
         if (host.startsWith("[")) {
             String address = host.substring(1, host.length() - 1);
-            return address.equals("::1") || address.matches("f[cd][0-9a-f]{2}:.*");
+            return address.equals("::1") || address.matches("f[cd][0-9a-f]{2}:.*") && !metadata(address);
         }
         if (host.matches("[0-9.]+")) {
             if (!host.matches("([0-9]{1,3}\\.){3}[0-9]{1,3}")) return false;
             String[] parts = host.split("\\.");
             int first = Integer.parseInt(parts[0]), second = Integer.parseInt(parts[1]);
             for (String part : parts) if (Integer.parseInt(part) > 255) return false;
-            return first == 10 || first == 127 || first == 172 && second >= 16 && second <= 31 || first == 192 && second == 168
-                    || first == 100 && second >= 64 && second <= 127;
+            // Not 100.64/10: carriers share it, and Alibaba Cloud serves its metadata there.
+            return first == 10 || first == 127 || first == 172 && second >= 16 && second <= 31 || first == 192 && second == 168;
         }
         return !host.contains(".") || NEAR.stream().anyMatch(host::endsWith);
+    }
+
+    /** Compared as bytes: one IPv6 address can be written in many ways. Nothing with a colon is ever looked up. */
+    private static boolean metadata(String address) {
+        try {
+            byte[] bytes = InetAddress.getByName(address).getAddress();
+            for (String known : CLOUD_METADATA) if (Arrays.equals(bytes, InetAddress.getByName(known).getAddress())) return true;
+            return false;
+        } catch (UnknownHostException unreadable) { return true; }
     }
 }

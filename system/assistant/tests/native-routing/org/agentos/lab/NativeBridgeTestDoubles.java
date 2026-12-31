@@ -488,6 +488,7 @@ final class ImeReplies { static JSONObject control(JSONObject input,int uid) { r
 final class AudioConfigBridge {
     static void start() { throw new AssertionError("Audio service is outside this routing test"); }
     static void changed() { }
+    static void accountEvent(String method, JSONObject params) { }
 }
 final class AppPermissionPolicy {
     static boolean isRootSocketAllowed(int uid) { throw new AssertionError("App permissions are outside this routing test"); }

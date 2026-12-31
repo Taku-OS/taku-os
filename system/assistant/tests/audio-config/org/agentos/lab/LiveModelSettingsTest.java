@@ -47,14 +47,17 @@ public final class LiveModelSettingsTest {
     long revision = saved().getLong("revision");
     settings(server("https://192.168.1.20:18082/v1", "qwen3-vl-2b"));
     check(saved().getLong("revision") == revision, "the same server again is no change");
-    for (String near : new String[] {"https://10.0.0.2:8080", "https://mac.local/v1", "wss://box.lan/realtime", "https://studio:1234/v1", "https://100.64.0.9", "https://[fd12::1]/v1",
+    for (String near : new String[] {"https://10.0.0.2:8080", "https://mac.local/v1", "wss://box.lan/realtime", "https://studio:1234/v1", "https://[fd12::1]/v1", "https://[fd00:ec2:1::254]/v1",
         "http://127.0.0.1:8080/v1", "http://localhost:8080/v1", "https://[::1]/v1"})
       check(settings(server(near, "m")).getJSONObject("live").getJSONObject("local").getString("endpoint").equals(near), "near: " + near);
     for (String wrong : new String[] {"", "192.168.1.20", "https://api.openai.com/v1", "https://8.8.8.8/v1", "https://172.32.0.1", "https://user:secret@192.168.1.20/v1",
         "https://192.168.1.20/v1?key=secret", "https://192.168.1.20/v1#x", "ftp://192.168.1.20", "ws://192.168.1.20", "https://sk-secret.local/v1", "https://192.168.1.999",
         // Plain HTTP beyond the phone itself, and addresses that are nobody's server at home.
         "http://192.168.1.20/v1", "http://mac.local/v1", "http://127.0.0.2/v1", "http://[::1]/v1", "ws://127.0.0.1/v1", "https://169.254.169.254/v1", "https://169.254.1.1/v1", "https://[fe80::1]/v1",
-        "https://0.0.0.0/v1", "https://[::]/v1", "https://224.0.0.251/v1", "https://[ff02::fb]/v1"})
+        "https://0.0.0.0/v1", "https://[::]/v1", "https://224.0.0.251/v1", "https://[ff02::fb]/v1",
+        // Shared by carriers, and where clouds describe their own machines.
+        "https://100.64.0.9", "https://100.100.100.200/latest", "https://100.127.255.254/v1", "https://[fd00:ec2::254]/v1", "https://[FD00:0EC2:0:0:0:0:0:0254]/v1",
+        "https://[fd00:ec2::23]/v1", "https://[fd20:ce::254]/v1", "https://[fd00:c1::a9fe:a9fe]/v1", "https://[fd00:42::42]/v1"})
       check(refused(server(wrong, "m")).equals("INVALID_ARGUMENT"), "refused: " + wrong);
     for (String wrong : new String[] {"", "two words", "sk-secret", "a".repeat(200)}) check(refused(server("https://192.168.1.20/v1", wrong)).equals("INVALID_ARGUMENT"), "model: " + wrong);
     check(refused(server("https://192.168.1.20/v1", "m").put("key", "secret")).equals("INVALID_ARGUMENT"), "no key travels with an address");

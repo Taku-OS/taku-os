@@ -68,8 +68,8 @@ private class Call(profile: AudioRequest = Harness.request("skydive"), val outco
 }
 
 fun main() {
-    runTests(::readyNeedsMediaChannelAndSession, ::firstWordsFollowTheConnection, ::aCallWithoutAnyPicture, ::commandsHappenOnce, ::screenStepsGoToTheCaller, ::speakingOverStopsEverything, ::tasksNeedTheUser, ::aTaskIsReportedOnlyOnceItIsTakenOn, ::whatTheUserAskedIsUsedUp, ::correctionsVoidWhatWasPlannedBefore, ::aCloserLookIsOnlyInTheVideo, ::mutedCallsHearTheUserAfterwards, ::oldPicturesAreNeverSent, ::theScreenIsWithheldWhenLocked, ::noEncoderStillMeansAVoiceCall, ::failuresAreNotRepeatedBlindly, ::oneBudgetForReconnects, ::commandsAreReadStrictly)
-    println("PASS SkydiveDriverTest: ready gate, first words after connect, voice without a picture, one receipt per command, caller-run steps, interruption, ownership, tasks reported when taken on, corrections, a closer look, late microphone, lock, no codec, error classes, reconnect budget")
+    runTests(::readyNeedsMediaChannelAndSession, ::firstWordsFollowTheConnection, ::aCallWithoutAnyPicture, ::commandsHappenOnce, ::screenStepsGoToTheCaller, ::speakingOverStopsEverything, ::tasksNeedTheUser, ::aTaskIsReportedOnlyOnceItIsTakenOn, ::whatTheUserAskedIsUsedUp, ::anAnswerAfterTheDeadlineIsRefused, ::theUsersChoiceDecidesTheSharing, ::nothingHappensOnAnUnseenScreen, ::correctionsVoidWhatWasPlannedBefore, ::aCloserLookIsOnlyInTheVideo, ::mutedCallsHearTheUserAfterwards, ::oldPicturesAreNeverSent, ::theScreenIsWithheldWhenLocked, ::noEncoderStillMeansAVoiceCall, ::failuresAreNotRepeatedBlindly, ::oneBudgetForReconnects, ::commandsAreReadStrictly)
+    println("PASS SkydiveDriverTest: ready gate, first words after connect, voice without a picture, one receipt per command, caller-run steps, interruption, ownership, tasks reported when taken on, corrections, a closer look, late microphone, lock, the newest choice to share, nothing done on a screen not seen again yet, late answers refused, no codec, error classes, reconnect budget")
 }
 
 private fun readyNeedsMediaChannelAndSession() {
@@ -269,10 +269,89 @@ private fun whatTheUserAskedIsUsedUp() {
     call.peer.type("e", "@taku task Send the photo to Bob"); harness.until("a refusal") { call.peer.receipts().size == 5 }
     check(harness.all<LiveAudioEvent.Tool>().isEmpty()) { "long after the answer nobody has asked for anything" }
 
-    // News for the model waits for the answer the user is waiting for, and does not take their request away.
+    // News for the model waits for the answer the user is waiting for. What follows the news is for nobody.
+    fun toldOfTheEnd() = call.peer.texts().any { "not shared any more" in it }
     harness.speak(); harness.quiet()
-    harness.driver.live(LiveAudioCommand.SetVideo("none")); harness.until("the news") { call.peer.texts().last().contains("not shared any more") }
+    harness.driver.live(LiveAudioCommand.SetVideo("none")); harness.until("the withdrawal") { harness.all<LiveAudioEvent.Video>().last().source == "none" }
+    harness.settle(); check(!toldOfTheEnd()) { "not while the user waits" }
     call.peer.type("f", "@taku task Water the plants"); harness.until("the task") { harness.all<LiveAudioEvent.Tool>().size == 1 }
+    harness.settle(); check(!toldOfTheEnd()) { "nor in the middle of the answer" }
+    SystemClock.now += 1_001; harness.until("the news") { toldOfTheEnd() }
+    call.peer.type("g", "@taku task Send the photo to Bob"); harness.until("a refusal") { call.peer.receipts().any { it.getString("command_id") == "g" && it.getString("status") == "failed" } }
+    check(harness.all<LiveAudioEvent.Tool>().size == 1) { "a message of the phone never carries the user's request" }
+    call.end()
+}
+
+private fun anAnswerAfterTheDeadlineIsRefused() {
+    Harness.reset()
+    val call = Call().ready(); val harness = call.harness
+    harness.speak(); harness.quiet()
+    call.peer.type("t", "@taku task Order a pizza"); harness.until("the task") { harness.all<LiveAudioEvent.Tool>().size == 1 }
+    val id = harness.all<LiveAudioEvent.Tool>().single().callId
+    // On the worker, so that it cannot have noticed the deadline before.
+    harness.onWorker { SystemClock.now += 120_000; refused("SESSION_CHANGED") { harness.driver.live(LiveAudioCommand.ToolResult(id, """{"state":"accepted"}""")) } }
+    harness.until("the end of the wait") { call.peer.receipts().singleOrNull()?.getString("status") == "failed" }
+    refused("SESSION_CHANGED") { harness.driver.live(LiveAudioCommand.ToolResult(id, """{"state":"accepted"}""")) }
+    call.peer.events.onClosed(CloseReason.CONNECTION_LOST, null)
+    harness.until("reconnecting") { harness.all<LiveAudioEvent.Connection>().last().phase == "reconnecting" }
+    check(harness.all<LiveAudioEvent.ToolCancelled>().map { it.reason } == listOf("timeout") && call.peer.texts().none { "accepted" in it }) { "one end, told once" }
+    call.end()
+}
+
+private fun theUsersChoiceDecidesTheSharing() {
+    Harness.reset()
+    val early = Call(Harness.request("skydive", video = "screen")).answered()
+    early.driver.live(LiveAudioCommand.SetVideo("none")); early.ready(); SystemClock.now += 1_000; early.harness.settle()
+    check(early.harness.opens == 0 && early.peer.frames.isEmpty() && early.harness.all<LiveAudioEvent.Video>().none { it.active }) { "turned off before the call was connected" }
+    early.driver.live(LiveAudioCommand.SetVideo("screen")); SystemClock.now += 600; early.harness.until("a frame") { early.peer.frames.isNotEmpty() }
+    early.end()
+
+    Harness.reset()
+    val call = Call(Harness.request("skydive", video = "screen")).ready(); val harness = call.harness
+    fun lose() { call.peer.events.onClosed(CloseReason.CONNECTION_LOST, null); harness.until("reconnecting") { harness.all<LiveAudioEvent.Connection>().last().phase == "reconnecting" } }
+    fun reconnect() { val peers = call.peers.size; harness.until("another peer") { SystemClock.now += 100; call.peers.size == peers + 1 && call.peer.remote != null }
+        check(harness.screens == 0) { "nor while connecting" }; call.ready() }
+    SystemClock.now += 600; harness.until("a frame") { call.peer.frames.isNotEmpty() }
+    // Withdrawn while a picture is being prepared: it is not sent, and what was sent before is void at once.
+    harness.settle(); val sent = call.peer.frames.size
+    call.whilePreparing = { call.whilePreparing = {}; call.driver.live(LiveAudioCommand.SetVideo("none")); check(call.peer.permitted == 0L) { "at once" } }
+    SystemClock.now += 600; harness.until("the end of the sharing") { harness.all<LiveAudioEvent.Video>().last().source == "none" }
+    harness.settle(); check(call.peer.frames.size == sent && harness.screens == 0 && call.released == call.pixels.size)
+
+    call.driver.live(LiveAudioCommand.SetVideo("screen")); SystemClock.now += 600; harness.until("a frame") { call.peer.frames.size > sent }
+    lose(); check(harness.screens == 0 && harness.all<LiveAudioEvent.Video>().last().let { it.masked && it.reason == "RECONNECTING" }) { "a lost connection ends the capture" }
+    reconnect(); SystemClock.now += 600; harness.until("a frame") { call.peer.frames.isNotEmpty() }
+    val opened = harness.opens
+    lose(); call.driver.live(LiveAudioCommand.SetVideo("none")); reconnect(); SystemClock.now += 1_000; harness.settle()
+    check(harness.opens == opened && call.peer.frames.isEmpty() && harness.all<LiveAudioEvent.Video>().last().source == "none") { "turned off during the outage" }
+    call.end()
+}
+
+private fun nothingHappensOnAnUnseenScreen() {
+    Harness.reset()
+    val call = Call(Harness.request("skydive", screenActions = true, video = "screen")).ready(); val harness = call.harness
+    fun steps() = harness.all<LiveAudioEvent.ScreenAction>().map { it.callId }
+    fun status(id: String) = call.peer.receipts().singleOrNull { it.getString("command_id") == id }?.getString("status")
+    fun lockAndUnlock() {
+        KeyguardManager.locked = true; SystemClock.now += 100; harness.until("the withdrawal") { call.peer.permitted == 0L }
+        KeyguardManager.locked = false; harness.settle()
+    }
+    SystemClock.now += 600; harness.until("a frame") { call.peer.frames.isNotEmpty() }
+    harness.settle(); val frames = call.peer.frames.size
+    lockAndUnlock()
+    check(call.peer.frames.size == frames) { "in view again, but not seen again" }
+    call.peer.type("blind", "typed words"); call.peer.type("look", "@taku look 1,1"); call.peer.command("back", JSONObject().put("type", "computer.press").put("key", "escape"))
+    harness.until("refusals") { listOf("blind", "look", "back").all { status(it) == "failed" } }
+    check(steps().isEmpty())
+    SystemClock.now += 600; harness.until("a new frame") { call.peer.frames.size > frames }
+    call.peer.type("a", "typed words"); call.peer.type("b", "more words"); harness.until("the first step") { steps() == listOf("a") }
+
+    // Planned before the lock, due after the first picture that followed it.
+    harness.settle(); val seen = call.peer.frames.size
+    lockAndUnlock(); SystemClock.now += 600; harness.until("a new frame") { call.peer.frames.size > seen }
+    harness.driver.live(LiveAudioCommand.ToolResult("a", """{"state":"done"}"""))
+    harness.until("the refusal") { status("a") == "succeeded" && status("b") == "failed" }
+    call.peer.type("c", "typed words"); harness.until("the next step") { steps() == listOf("a", "c") }
     call.end()
 }
 
@@ -347,7 +426,7 @@ private fun oldPicturesAreNeverSent() {
     Harness.reset()
     val call = Call(Harness.request("skydive", screenActions = true, video = "screen")).ready(); val harness = call.harness
     SystemClock.now += 600; harness.until("a frame") { call.peer.frames.isNotEmpty() }
-    val before = call.peer.frames.size; val epoch = call.peer.permitted; val opened = harness.opens
+    harness.settle(); val before = call.peer.frames.size; val epoch = call.peer.permitted; val opened = harness.opens
     // Locked and unlocked again while the picture was being prepared.
     call.whilePreparing = { KeyguardManager.locked = true; call.whilePreparing = {} }
     SystemClock.now += 600; harness.until("the withdrawal") { call.peer.permitted == 0L }

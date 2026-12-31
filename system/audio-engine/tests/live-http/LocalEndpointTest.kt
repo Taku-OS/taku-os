@@ -42,6 +42,7 @@ fun main() {
     val before = server.heads.size
     LocalEndpoint("http://localhost:${server.socket.localPort}/v1", "m") { listOf(InetAddress.getByName("93.184.216.34"), InetAddress.getLoopbackAddress()) }.model().check()
     check(server.heads.size == before + 1) { "only the near address is used" }
+    for(metadata in listOf("100.100.100.200", "fd00:ec2::254")) check(runCatching { LocalEndpoint("https://box.lan/v1", "m") { listOf(InetAddress.getByName(metadata)) }.model().check() }.exceptionOrNull() is java.net.UnknownHostException) { "a name that leads to $metadata" }
     check(code { LocalEndpoint("http://localhost:${server.socket.localPort}/v1", "m") { listOf(InetAddress.getByName("192.168.1.9")) }.model().check() } == "IO") { "plain HTTP never leaves the phone" }
   }
   ChatServer { models }.use { target ->
@@ -60,17 +61,20 @@ fun main() {
   val gone = ChatServer { "" }.also { it.close() }
   check(code { LocalEndpoint(gone.address, "m").model().check() } == "IO")
 
-  for((address, near) in listOf("10.1.2.3" to true, "192.168.1.9" to true, "172.16.0.1" to true, "127.0.0.1" to true, "100.64.0.1" to true, "fd00::1" to true, "::1" to true,
+  for((address, near) in listOf("10.1.2.3" to true, "192.168.1.9" to true, "172.16.0.1" to true, "127.0.0.1" to true, "fd00::1" to true, "fd12:ec2::254" to true, "::1" to true,
+    "100.64.0.1" to false, "100.100.100.200" to false, "100.127.255.254" to false, "::ffff:100.100.100.200" to false,
+    "fd00:ec2::254" to false, "fd00:ec2:0:0::0254" to false, "fd00:ec2::23" to false, "fd20:ce::254" to false, "fd00:c1::a9fe:a9fe" to false, "fd00:42::42" to false,
     "8.8.8.8" to false, "172.32.0.1" to false, "100.128.0.1" to false, "2001:4860:4860::8888" to false,
     "169.254.1.1" to false, "169.254.169.254" to false, "fe80::1" to false, "224.0.0.251" to false, "ff02::fb" to false, "0.0.0.0" to false, "::" to false)) check(LocalEndpoint.near(InetAddress.getByName(address)) == near) { address }
   for(bad in listOf("", "box", "ftp://10.0.0.1/", "http://user:pw@10.0.0.1/", "http://10.0.0.1/?key=x",
-    "https://user:pw@10.0.0.1/", "http://10.0.0.1/v1", "http://box.lan/v1", "http://[::1]/v1")) check(code { LocalEndpoint(bad, "m") } == "PROVIDER_NOT_CONFIGURED") { bad }
+    "https://user:pw@10.0.0.1/", "http://10.0.0.1/v1", "http://box.lan/v1", "http://[::1]/v1",
+    "https://100.100.100.200/v1", "https://100.64.0.1/v1", "https://169.254.169.254/v1", "https://8.8.8.8/v1", "wss://[fd00:ec2::254]/v1", "https://[fd00:0ec2:0::0254]/v1")) check(code { LocalEndpoint(bad, "m") } == "PROVIDER_NOT_CONFIGURED") { bad }
   check(code { LocalEndpoint("https://10.0.0.1/v1", "") } == "PROVIDER_NOT_CONFIGURED")
   LocalEndpoint("wss://box.lan/v1/realtime", "my model").let { endpoint ->
     val request = endpoint.realtimeRequest().request()
     check(endpoint.isRealtime && request.url.isHttps && request.url.queryParameter("model") == "my model" && request.headers.size == 0) { "TLS, the model and nothing else" }
   }
   check(!LocalEndpoint("https://10.0.0.1/v1", "m").isRealtime && !LocalEndpoint("http://localhost/v1", "m").isRealtime)
-  println("PASS LocalEndpointTest: own-network addresses only, over TLS unless on the phone itself, checked again when resolved, no redirect, no credential, bounded answers, error classes")
+  println("PASS LocalEndpointTest: own-network addresses only and no cloud metadata, over TLS unless on the phone itself, checked again when resolved, no redirect, no credential, bounded answers, error classes")
   kotlin.system.exitProcess(0)
 }

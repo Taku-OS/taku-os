@@ -12,8 +12,9 @@ package org.agentos.audio
  * driver with backoff for [RETRY_BUDGET_MS] while the audio route and the foreground service stay
  * up. When the budget runs out the call ends with [NETWORK_FAILED].
  *
- * Reaching the server again does not end an outage while the request it interrupted is still unanswered
- * ([State.Unsettled]): a server that accepts connections and fails every request gets one budget, not many.
+ * Reaching the server again does not end an outage while the answer it interrupted is incomplete
+ * ([State.Unsettled]): a server that accepts connections and fails every request, or breaks off every answer,
+ * gets one budget, not many.
  */
 internal object LiveLink {
     sealed interface State {
@@ -26,21 +27,24 @@ internal object LiveLink {
         data class Retrying(val attempt: Int, val retryAt: Long, val budgetEnd: Long) : State
         /** Replacement connection [attempt] in flight (0 is a provider rotation). */
         data class Reconnecting(val attempt: Int, val budgetEnd: Long) : State
-        /** Connected again after [attempt] tries, but the interrupted request must still be answered by [budgetEnd]. */
+        /** Connected again after [attempt] tries, but no answer was completed since. The next loss goes on with the same [budgetEnd]. */
         data class Unsettled(val attempt: Int, val budgetEnd: Long) : State
         data class Ended(val code: String) : State
     }
 
     sealed interface Input {
-        /** [unanswered]: the user still waits for the answer to a request made before the connection was lost. */
+        /** [unanswered]: the answer that was under way when the connection was lost is not complete. */
         data class Ready(val now: Long, val unanswered: Boolean = false) : Input
-        /** A request was answered completely. */
+        /** A request was answered completely, or the user gave up the one that was not. */
         data object Answered : Input
         data class ProviderClosing(val reconnect: Boolean, val now: Long, val deadline: Long? = null) : Input
         /** The socket closed or failed, a send was refused, or a connect timed out. */
         data class Lost(val code: String, val now: Long) : Input
-        /** Worker heartbeat; [quiet] means nobody is speaking and nothing is pending. [unanswered] as in [Ready]. */
-        data class Tick(val now: Long, val quiet: Boolean, val unanswered: Boolean = false) : Input
+        /**
+         * Worker heartbeat; [quiet] means nobody is speaking and nothing is pending. [unheard]: the user waits for
+         * an answer of which nothing was heard yet. [coming]: an answer is under way.
+         */
+        data class Tick(val now: Long, val quiet: Boolean, val unheard: Boolean = false, val coming: Boolean = false) : Input
     }
 
     sealed interface Effect {
@@ -99,8 +103,14 @@ internal object LiveLink {
                 is State.Rotating -> if(input.quiet || input.now >= state.deadline) rotate(input.now) else same(state)
                 is State.Retrying -> if(input.now >= state.retryAt)
                     State.Reconnecting(state.attempt, state.budgetEnd) to listOf(Effect.Reconnect(state.attempt)) else same(state)
-                // The deadline is for the interrupted request. Once the user has given it up, the outage is simply over.
-                is State.Unsettled -> if(input.now < state.budgetEnd) same(state) else if(input.unanswered) end(NETWORK_FAILED) else State.Connected to emptyList()
+                is State.Unsettled -> when {
+                    input.now < state.budgetEnd -> same(state)
+                    input.unheard -> end(NETWORK_FAILED)
+                    // It is being spoken: not cut off, but it restores nothing before its end either.
+                    input.coming -> same(state)
+                    // The answer was broken off and is not asked for again: nothing is left to wait for.
+                    else -> State.Connected to emptyList()
+                }
                 else -> same(state)
             }
             is Input.Lost -> lost(state, input)

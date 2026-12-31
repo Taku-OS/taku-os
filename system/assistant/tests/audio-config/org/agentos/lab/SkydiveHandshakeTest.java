@@ -28,8 +28,9 @@ public final class SkydiveHandshakeTest {
     String payload = new JSONObject().put("exp", NOW / 1000 + minutesLeft * 60).put("sub", "user-1").put("jti", name).toString();
     return "e30." + Base64.getUrlEncoder().withoutPadding().encodeToString(payload.getBytes(StandardCharsets.UTF_8)) + ".fixture-signature";
   }
-  static void signIn(String mode, String token, String accountId) throws Exception {
-    JSONObject tokens = new JSONObject().put("access_token", token).put("id_token", "fixture-id-token").put("refresh_token", "fixture-refresh-token");
+  static void signIn(String mode, String token, String accountId) throws Exception { signIn(mode, token, accountId, "fixture-id-token"); }
+  static void signIn(String mode, String token, String accountId, String idToken) throws Exception {
+    JSONObject tokens = new JSONObject().put("access_token", token).put("id_token", idToken).put("refresh_token", "fixture-refresh-token");
     if (accountId != null) tokens.put("account_id", accountId);
     Files.deleteIfExists(account);
     Files.writeString(account, new JSONObject().put("auth_mode", mode).put("tokens", tokens).put("last_refresh", "2026-12-30T00:00:00Z").toString());
@@ -250,6 +251,36 @@ public final class SkydiveHandshakeTest {
     }
   }
 
+  /** Signed out and in again as the same person while a token was being renewed: those credentials are not for this call. */
+  static void sameAccountSignedInAgain() throws Exception {
+    String earlier = "e30." + Base64.getUrlEncoder().withoutPadding().encodeToString("{\"auth_time\":100}".getBytes(StandardCharsets.UTF_8)) + ".s";
+    String later = "e30." + Base64.getUrlEncoder().withoutPadding().encodeToString("{\"auth_time\":200}".getBytes(StandardCharsets.UTF_8)) + ".s";
+    // Renewed ahead of time, and after a 401.
+    for (int minutesLeft : new int[] {4, 60}) for (String how : new String[] {"read while signed out", "reported by Codex", "told by the token"}) {
+      Service service = new Service(status(401), ok());
+      SkydiveHandshake skydive = handshake(service);
+      signIn("chatgpt", token("old", minutesLeft), "account-1", earlier);
+      NativeBridge.codex = (method, params) -> {
+        Files.delete(account);
+        if (how.startsWith("read")) check(!skydive.signedIn(), "signed out");
+        signIn("chatgpt", token("new", 60), "account-1", how.startsWith("told") ? later : earlier);
+        if (how.startsWith("reported")) skydive.signedInAgain();
+        return new JSONObject();
+      };
+      check(code(skydive, request()).equals("ACCOUNT_CHANGED"), how);
+      check(service.headers.stream().noneMatch(sent -> sent.get("Authorization").contains(token("new", 60))) && service.headers.size() == (minutesLeft == 60 ? 1 : 0), "nothing of the new sign-in is sent: " + how);
+      codexUnused();
+      Service next = new Service(ok());
+      check(code(handshake(next), request()).equals("ok"), "a new call uses it");
+    }
+    // A sign-in that Codex renews keeps its time; a file it is still writing is no sign-out.
+    SkydiveHandshake skydive = handshake(new Service(ok()));
+    signIn("chatgpt", token("a", 60), "account-1", earlier);
+    String call = skydive.authorization(), whole = Files.readString(account);
+    Files.writeString(account, whole.substring(0, 40)); check(skydive.authorization() == null, "unreadable for now");
+    signIn("chatgpt", token("b", 60), "account-1", earlier); check(call.equals(skydive.authorization()), "still the same sign-in");
+  }
+
   /** The bridge in front: who may ask, when, and that the assistant's own route plays no part. */
   static void bridge() throws Exception {
     codexUnused();
@@ -302,9 +333,9 @@ public final class SkydiveHandshakeTest {
     PrintStream out = System.out, err = System.err;
     ByteArrayOutputStream logged = new ByteArrayOutputStream();
     System.setOut(new PrintStream(logged, true)); System.setErr(new PrintStream(logged, true));
-    try { requestShape(); refusedInput(); accountFile(); refresh(); concurrentRefresh(); upstream(); oneSignInPerCall(); bridge(); }
+    try { requestShape(); refusedInput(); accountFile(); refresh(); concurrentRefresh(); upstream(); oneSignInPerCall(); sameAccountSignedInAgain(); bridge(); }
     finally { System.setOut(out); System.setErr(err); Files.deleteIfExists(account); Files.deleteIfExists(directory); }
     check(logged.size() == 0, "the handshake logs nothing");
-    out.println("PASS SkydiveHandshakeTest: fixed request, account file checks, one shared Codex refresh, single 401 retry, one sign-in per call, engine-only access, Magpie untouched, nothing logged");
+    out.println("PASS SkydiveHandshakeTest: fixed request, account file checks, one shared Codex refresh, single 401 retry, one sign-in per call also across a renewal, engine-only access, Magpie untouched, nothing logged");
   }
 }

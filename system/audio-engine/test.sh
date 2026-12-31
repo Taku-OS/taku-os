@@ -69,13 +69,14 @@ part_live_text() {
   LIVE_TEXT=system/audio-engine/src/org/agentos/audio
   "$KOTLINC" system/audio-engine/tests/live-driver/fakes/*.kt system/audio-engine/tests/live-driver-basic/fakes/Base64.kt system/audio-engine/tests/live-text-driver/*.kt \
     system/audio-engine/contract/org/agentos/audio/*.kt \
-    $LIVE_TEXT/{LiveConversationDriver,LiveSpeech,LiveScreenShare,LiveScreenStep,LiveSecureMask,LiveTextModel,LiveSpeechTurns,SkydiveDriver,SkydiveCommands,SkydiveLens,SkydiveSignaling,QwenOmniDriver,LocalCustomDriver,LiveModelServer}.kt \
+    $LIVE_TEXT/{LiveConversationDriver,LiveSpeech,LiveScreenShare,LiveScreenStep,LiveSecureMask,LiveTextModel,LiveSpeechTurns,SkydiveDriver,SkydiveCommands,SkydiveLens,SkydiveSignaling,QwenOmniDriver,LocalCustomDriver,ZipformerEars,LiveModelServer}.kt \
     $LIVE_TEXT/{MossWireProtocol,LiveDevicePrivacy,LiveLink,LiveConnectCuePolicy,LiveDuplex,WakePolicy,LiveGreeting}.kt \
     $LIVE_TEXT/realtime/{WebRtcPeerTransport,ExternalAudio,VideoTrackPublisher}.kt \
     -classpath "$JSON_JAR" -include-runtime -jvm-target 17 -nowarn -d $TESTS/live-text.jar
   "$JDK/bin/java" -cp $TESTS/live-text.jar:"$JSON_JAR" org.agentos.audio.SkydiveDriverTestKt
   "$JDK/bin/java" -cp $TESTS/live-text.jar:"$JSON_JAR" org.agentos.audio.TextModelDriverTestKt
   "$JDK/bin/java" -cp $TESTS/live-text.jar:"$JSON_JAR" org.agentos.audio.LiveScreenShareTestKt
+  "$JDK/bin/java" -cp $TESTS/live-text.jar:"$JSON_JAR" org.agentos.audio.ZipformerEarsTestKt
   python3 system/audio-engine/network/prepare.py
   LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-engine/out/network/okio-jvm-3.6.0.jar:$JSON_JAR"
   "$KOTLINC" system/audio-engine/tests/live-http/LocalEndpointTest.kt system/audio-engine/contract/org/agentos/audio/AudioContract.kt $LIVE_TEXT/{LocalEndpoint,LiveModelServer}.kt \

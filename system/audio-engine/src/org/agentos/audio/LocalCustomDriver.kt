@@ -7,10 +7,14 @@ import org.json.JSONObject
 import java.io.Closeable
 import java.io.IOException
 import java.util.ArrayDeque
+import java.util.concurrent.atomic.AtomicLong
 
 /** Speech recognition on the phone. */
 internal interface LiveEars : Closeable {
-    fun hear(pcm: ByteArray, count: Int)
+    /** Takes 16 kHz PCM16. Words are only ever made of the sound of one [recording], and reported with its number. */
+    fun hear(recording: Long, pcm: ByteArray, count: Int)
+    /** Drops the sound not listened to yet. From any thread. */
+    fun forget()
 }
 
 /**
@@ -19,8 +23,9 @@ internal interface LiveEars : Closeable {
  * not duplex: speaking over an answer cancels its request.
  *
  * The server keeps nothing, so a request that a lost connection swallowed is made again, within the one
- * budget of that outage ([owesAnswer]). Once any of its answer was spoken it is not: the user would hear
- * the beginning twice, and can ask again themselves.
+ * budget of that outage ([awaitsAnswer]). Once any of its answer was spoken it is not: the user would hear
+ * the beginning twice, and can ask again themselves. The outage still ends only with a whole answer or when
+ * the user interrupts ([owesAnswer]): a server that breaks off every answer gets no new budget for each.
  */
 internal class LocalCustomDriver(
     context: Context,
@@ -28,7 +33,7 @@ internal class LocalCustomDriver(
     phone: LivePhone,
     private val modelName: String,
     private val model: () -> LocalModel,
-    private val ears: ((String, Boolean) -> Unit, (String) -> Unit) -> LiveEars,
+    private val ears: ((Long, String, Boolean) -> Unit, (String) -> Unit) -> LiveEars,
     private val background: (() -> Unit) -> Unit = { Thread(it, "audio-local-model").start() },
 ) : LiveConversationDriver(context, request, "local", phone, CONNECT_TIMEOUT_MS) {
     private class Asked { @Volatile var answer: LocalModel.Answer? = null; @Volatile var cancelled = false
@@ -39,6 +44,8 @@ internal class LocalCustomDriver(
 
     @Volatile private var server: LocalModel? = null
     @Volatile private var hearing: LiveEars? = null
+    /** Numbers the recordings. A mute and a lost connection end one, and with it whatever is still made of its sound. */
+    private val recording = AtomicLong()
     @Volatile private var asked: Asked? = null
     private var asks = 0
     private var reply: LiveOutputTurn? = null
@@ -50,6 +57,8 @@ internal class LocalCustomDriver(
     private val told = ArrayDeque<Prompt>()
     /** What the request under way asks, until some of its answer was spoken. */
     private var unanswered = emptyList<Prompt>()
+    /** A request was made and its answer has not come to its end. */
+    private var incomplete = false
     /** Whom the request under way is for. What the model does in it counts as asked for by nobody else. */
     private var answers: Turn? = null
     /** Turned off for the rest of the call by a server that does not know functions: it can still talk. */
@@ -57,14 +66,15 @@ internal class LocalCustomDriver(
 
     override val transcribes = true
     override val answering get() = asked != null || question != null || told.isNotEmpty()
-    override val owesAnswer get() = question != null || told.isNotEmpty() || unanswered.isNotEmpty()
+    override val owesAnswer get() = incomplete || question != null || told.isNotEmpty()
+    override val awaitsAnswer get() = unanswered.isNotEmpty() || asked == null && (question != null || told.isNotEmpty())
 
     override fun connect() {
         val owner = connection
         reply = null; sentence.setLength(0); tools.clear()
         for(prompt in unanswered.asReversed()) if(prompt.from != null) question = prompt else told.addFirst(prompt)
         unanswered = emptyList()
-        if(hearing == null) hearing = ears({ text, final -> post(ANY) { heardWords(text, final) } }, { code -> post(ANY) { throw AudioFailure(code, "The phone cannot listen") } })
+        if(hearing == null) hearing = ears({ from, text, final -> post { if(from == recording.get()) heardWords(text, final) } }, { code -> post(ANY) { throw AudioFailure(code, "The phone cannot listen") } })
         val opened = model().also { server = it }
         background {
             val failure = failureOf { opened.check() }
@@ -78,13 +88,23 @@ internal class LocalCustomDriver(
         catch(_: org.json.JSONException) { AudioFailure("PROVIDER_PROTOCOL_ERROR", "The model server sent an unreadable answer") }
 
     override fun disconnect() {
+        newRecording()
         asked.also { asked = null }?.cancel()
         server.also { server = null }?.close()
     }
 
     override fun released() { hearing?.close(); hearing = null }
 
-    override fun sendAudio(bytes: ByteArray, count: Int): Boolean { hearing?.hear(bytes, count); return true }
+    /** Also when the microphone opens again: a block read just before the mute may have come after it. */
+    override fun listening(active: Boolean) {
+        newRecording()
+        // A sentence cut off by the mute button was not meant for the model.
+        if(!active) post { if(input?.final == false) releaseInput() }
+    }
+
+    private fun newRecording() { recording.incrementAndGet(); hearing?.forget() }
+
+    override fun sendAudio(bytes: ByteArray, count: Int): Boolean { hearing?.hear(recording.get(), bytes, count); return true }
 
     private fun heardWords(text: String, final: Boolean) {
         if(!connected || isMuted) return
@@ -104,7 +124,8 @@ internal class LocalCustomDriver(
 
     override fun answerInterrupted() {
         asked.also { asked = null }?.cancel()
-        reply = null; sentence.setLength(0); tools.clear(); unanswered = emptyList(); question = null
+        reply = null; sentence.setLength(0); tools.clear(); unanswered = emptyList(); question = null; incomplete = false
+        outageOver()
     }
 
     override fun tick(now: Long) = proceed()
@@ -114,7 +135,7 @@ internal class LocalCustomDriver(
         if(!connected || asked != null || question == null && told.isEmpty()) return
         val prompts = question?.let(::listOf) ?: told.toList().also { told.clear() }
         question = null
-        unanswered = prompts; answers = prompts.first().from
+        unanswered = prompts; incomplete = true; answers = prompts.first().from
         val current = Asked().also { asked = it }
         asks++
         val messages = JSONArray().put(message("system", LiveTextModel.instructions(screen = false)))
@@ -175,8 +196,8 @@ internal class LocalCustomDriver(
     }
 
     private fun complete() {
-        asked = null; unanswered = emptyList()
-        answeredFully()
+        asked = null; unanswered = emptyList(); incomplete = false
+        outageOver()
         val rest = sentence.toString()
         if(reply != null || rest.isNotBlank()) say(reply ?: newReply(answers), rest, last = true)
         reply = null; sentence.setLength(0)

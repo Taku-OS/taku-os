@@ -50,44 +50,67 @@ internal interface LiveScreenSource : AutoCloseable {
  * The user's choice to share the screen, and what may leave the phone right now. A call does not depend on
  * it: while the screen is not shared, locked or protected there is no picture and the voice goes on.
  *
- * This is the only guard between the screen and a model. While the screen is withheld nothing is captured,
- * and what was captured before is gone: each permission ([grant]) starts with a new source, so a picture
- * can only be one taken under the permission it is sent under.
+ * This is the only guard between the screen and a model. While the screen is withheld, or no connection could
+ * take it, nothing is captured, and what was captured before is gone: each permission ([grant]) starts with a
+ * new source, so a picture can only be one taken under the permission it is sent under.
+ *
+ * Everything but [choose] and [shared] belongs to one worker thread.
  */
 internal class LiveScreenShare(
     private val open: () -> LiveScreenSource,
     private val blocked: () -> String?,
     private val emit: (LiveAudioEvent) -> Unit,
+    sharing: Boolean = false,
 ) {
+    /** Compared by identity: sharing again is a new choice, also if nobody noticed that it had stopped. */
+    private class Choice(val sharing: Boolean)
+
+    /** Held while a picture is handed over, so that none is once [choose] has returned. */
+    private val sending = Any()
+    @Volatile private var choice = Choice(sharing)
+    /** The choice that [source] and [grant] belong to. */
+    private var served = choice
+    private var connected = false
+    private var grants = 0L
     private var source: LiveScreenSource? = null
     private var reported: LiveAudioEvent.Video? = null
     private var protected = false
     private var offered: ScreenPicture? = null
 
     /** The user is sharing, though the picture may be withheld at the moment. */
-    var shared = false
-        private set
-    /** Counts the times the screen came into view. Whatever was read off it under an earlier number is void. */
+    val shared get() = choice.sharing
+    /** Numbers the times the screen came into view; 0 while it is not. Whatever was read off it under another number is void. */
     var grant = 0L
         private set
 
+    /** The user's choice, from any thread. It holds from now on, also before there is a connection. */
+    fun choose(sharing: Boolean) = synchronized(sending) { if(sharing != choice.sharing) choice = Choice(sharing) }
+
+    /** The connection can take pictures from now on, or was lost. */
+    fun connected(active: Boolean) {
+        connected = active
+        if(active) { visible(); return }
+        letGo()
+        if(served.sharing && reported != null) report(LiveAudioEvent.Video("screen", false, masked = true, reason = "RECONNECTING"))
+    }
+
     /** Whether the model may see the screen and act on it now. Asks the lock screen and the app policy again. */
     fun visible(): Boolean {
-        if(!shared) return false
+        val current = choice
+        if(current !== served) {
+            val ended = served.sharing && !current.sharing
+            letGo()
+            served = current
+            if(ended) report(LiveAudioEvent.Video("none", false))
+        }
+        if(!current.sharing || !connected) return false
         val barred = blocked()
         if(barred != null) letGo() else if(source == null) try { source = open() } catch(error: Exception) { fail(error); return false }
         val reason = barred ?: if(protected) "FLAG_SECURE" else null
-        if(reason != null) offered = null
-        else if(reported?.active != true) grant++
+        if(reason != null) { offered = null; grant = 0 }
+        else if(grant == 0L) grant = ++grants
         report(LiveAudioEvent.Video("screen", reason == null, masked = reason != null, reason = reason.orEmpty()))
         return reason == null
-    }
-
-    fun set(sharing: Boolean) {
-        if(sharing == shared) return
-        if(!sharing) return stop()
-        shared = true
-        visible()
     }
 
     /** The newest picture that may leave the phone; null while there is none. */
@@ -101,19 +124,24 @@ internal class LiveScreenShare(
         return picture.takeIf { visible() && source === current }.also { offered = it }
     }
 
-    /** Whether [picture] may still be sent, after the time it took to encode it. */
-    fun maySend(picture: ScreenPicture): Boolean = visible() && offered === picture
+    /** Lets [deliver] send [picture] if it still may be, after the time it took to encode it. */
+    fun send(picture: ScreenPicture, deliver: () -> Unit): Boolean {
+        if(!visible() || offered !== picture) return false
+        return synchronized(sending) { (choice === served).also { if(it) deliver() } }
+    }
 
+    /** Ends the sharing for a [reason] other than the user's choice. */
     fun stop(reason: String = "") {
         if(!shared) return
-        shared = false
+        choose(false)
+        served = choice
         letGo()
         report(LiveAudioEvent.Video("none", false, reason = reason))
     }
 
     private fun letGo() {
         source.also { source = null }?.let { runCatching(it::close) }
-        offered = null; protected = false
+        offered = null; protected = false; grant = 0
     }
 
     private fun fail(error: Exception) = stop((error as? AudioFailure)?.code ?: "CAPTURE_FAILED")

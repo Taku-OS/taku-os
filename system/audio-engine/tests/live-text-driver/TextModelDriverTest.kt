@@ -89,11 +89,15 @@ private class Model : LocalModel {
 
 private class Local(val model: Model = Model(), request: AudioRequest = Harness.request("local")) {
     val harness = Harness()
-    lateinit var words: (String, Boolean) -> Unit
+    lateinit var told: (Long, String, Boolean) -> Unit
     @Volatile var ears = 0
+    @Volatile var forgotten = 0
     @Volatile var heard = 0
     val driver = LocalCustomDriver(Harness.context(), request, harness.phone, "my-model", { model },
-        { told, _ -> words = told; ears++; object : LiveEars { override fun hear(pcm: ByteArray, count: Int) { heard += count }; override fun close() { ears-- } } })
+        { words, _ -> told = words; ears++; object : LiveEars { override fun hear(recording: Long, pcm: ByteArray, count: Int) { heard += count }
+            override fun forget() { forgotten++ }; override fun close() { ears-- } } })
+    val recording get() = (LocalCustomDriver::class.java.getDeclaredField("recording").apply { isAccessible = true }.get(driver) as java.util.concurrent.atomic.AtomicLong).get()
+    fun words(text: String, final: Boolean) = told(recording, text, final)
     init { harness.driver = driver; driver.start(harness) }
     fun greeted() = apply { harness.until("the greeting") { model.asked.size == 1 }; model.words("Hi."); model.done(); harness.until("speech") { harness.said.isNotEmpty() }
         harness.until("the end of the reply") { harness.all<LiveAudioEvent.Output>().any { it.final } } }
@@ -104,9 +108,9 @@ private class Local(val model: Model = Model(), request: AudioRequest = Harness.
 fun main() {
     runTests(::qwenIsReadyOnlyWhenConfigured, ::qwenAnswersSentencesOfTheUser, ::qwenKeepsTheFirstWords, ::qwenStopsWhenSpokenOver, ::qwenToolsWaitForTheWords,
         ::qwenActsOnlyInAnswerToTheUser, ::qwenSeesTheScreenOnDemand, ::qwenNeverSendsAPictureFromBeforeALock, ::mutedCallsHearTheUserAfterwards, ::qwenErrorsAreToldApart, ::qwenHostsAreFixed, ::manyRoundsKeepTheConversationSmall,
-        ::localAnswersTurnByTurn, ::localStopsWhenSpokenOver, ::localToolsAndTheirRefusal, ::localActsOnlyInAnswerToTheUser, ::localAnswersOnTheLockScreen, ::localAsksAgainWithinOneBudget, ::localNeverSaysTheSameTwice, ::localErrorsAreToldApart, ::stepsAreReadStrictly, ::sentencesAreFound,
+        ::localAnswersTurnByTurn, ::localStopsWhenSpokenOver, ::localToolsAndTheirRefusal, ::localActsOnlyInAnswerToTheUser, ::localAnswersOnTheLockScreen, ::localAsksAgainWithinOneBudget, ::localNeverSaysTheSameTwice, ::localBrokenAnswersShareOneBudget, ::localForgetsWhatWasSaidBeforeAMute, ::localErrorsAreToldApart, ::stepsAreReadStrictly, ::sentencesAreFound,
         ::noOtherServiceIsInvolved)
-    println("PASS TextModelDriverTest: Qwen setup gate, sentences, first words, interruption, transcripts before tools, tools only for the user, pictures on demand and never old, late microphone, error classes, bounded context; local turns, cancel, tools, lock screen, one budget for errors")
+    println("PASS TextModelDriverTest: Qwen setup gate, sentences, first words, interruption, transcripts before tools, tools only for the user, pictures on demand and never old, late microphone, error classes, bounded context; local turns, cancel, tools, lock screen, one budget for errors and broken answers, no words from before a mute or an outage")
 }
 
 private fun qwenIsReadyOnlyWhenConfigured() {
@@ -270,6 +274,17 @@ private fun qwenNeverSendsAPictureFromBeforeALock() {
     harness.blocked = null; SystemClock.now += 300; harness.until("the screen again") { harness.opens == opened + 1 }
     call.sentence("And now?"); check(call.count("input_image_buffer.append") == before + 1)
     call.end()
+
+    // Decided on a picture from before the lock: nobody has seen what is there now.
+    Harness.reset()
+    val late = Omni(Harness.request("qwen-omni", screenActions = true, video = "screen")).greeted(); val phone = late.harness
+    late.sentence("Tap the button")
+    phone.blocked = "DEVICE_LOCKED"; SystemClock.now += 300; phone.until("the mask") { phone.all<LiveAudioEvent.Video>().last().masked }
+    phone.blocked = null; SystemClock.now += 300; phone.until("the screen again") { phone.all<LiveAudioEvent.Video>().last().active }
+    late.answer("", LiveTextModel.SCREEN to JSONObject("""{"action":"tap","point":[1,1]}"""))
+    phone.until("a refusal") { late.texts().any { "not in view all the time" in it } }
+    check(phone.all<LiveAudioEvent.ScreenAction>().isEmpty())
+    late.end()
 }
 
 private fun mutedCallsHearTheUserAfterwards() {
@@ -473,6 +488,73 @@ private fun localNeverSaysTheSameTwice() {
     SystemClock.now += 2 * LiveLink.RETRY_BUDGET_MS; harness.settle()
     check(call.model.asked.size == 2 && harness.failures.isEmpty()) { "part of the answer was spoken: it is not asked for again" }
     call.words("Go on", true); harness.until("the next question") { call.model.asked.size == 3 }
+    call.end()
+}
+
+private fun localBrokenAnswersShareOneBudget() {
+    fun broken(): Pair<Local, Long> {
+        Harness.reset()
+        val call = Local().greeted()
+        call.words("Tell me a story", true); call.harness.until("the question") { call.model.asked.size == 2 }
+        val began = SystemClock.now
+        call.model.lines += IOException("HTTP 503"); call.harness.until("another try") { SystemClock.now += 100; call.model.asked.size == 3 }
+        call.model.words("Once upon a time. There"); call.harness.until("the beginning") { call.harness.said.last() == "Once upon a time." }
+        return call to began
+    }
+
+    // The beginning of an answer is no answer: what fails next fails within the same minute.
+    broken().let { (call, began) ->
+        val harness = call.harness
+        call.model.lines += IOException("broken off")
+        harness.until("reconnecting") { harness.all<LiveAudioEvent.Connection>().last().phase == "reconnecting" }
+        harness.until("the connection") { SystemClock.now += 100; harness.all<LiveAudioEvent.Connection>().last().phase == "connected" }; harness.settle()
+        check(call.model.asked.size == 3) { "not asked again" }
+        harness.driver.live(LiveAudioCommand.Result("o", harness.all<LiveAudioEvent.Input>().last().itemId, "Done"))
+        harness.until("the news") { call.model.asked.size == 4 }
+        var tries = 0
+        while(!harness.released) {
+            val asked = call.model.asked.size
+            call.model.lines += IOException("HTTP 503"); tries++
+            harness.until("another try or the end") { SystemClock.now += 100; harness.released || call.model.asked.size == asked + 1 }
+        }
+        // Two of the six tries this minute has room for were used up before the news.
+        check(harness.failures == listOf("NETWORK_FAILED") && tries == 4 && SystemClock.now - began <= LiveLink.RETRY_BUDGET_MS) { "$tries tries, ${SystemClock.now - began} ms" }
+    }
+    // An answer that is being spoken is not cut off when the minute is over, but there is no other minute if it breaks.
+    broken().let { (call, _) ->
+        SystemClock.now += LiveLink.RETRY_BUDGET_MS; call.harness.settle()
+        check(call.harness.failures.isEmpty()) { "it is still coming" }
+        call.model.lines += IOException("broken off"); call.harness.until("the end") { call.harness.failures == listOf("NETWORK_FAILED") }
+    }
+    // Its end restores the minute, and so does the user who does not want it any more.
+    for(finish in listOf<(Local) -> Unit>({ it.model.done(); it.harness.until("the end") { it.harness.all<LiveAudioEvent.Output>().last().final }; it.words("And then?", true) },
+        { it.words("Something else", true) })) broken().let { (call, _) ->
+        finish(call); call.harness.until("the question") { call.model.asked.size == 4 }
+        SystemClock.now += LiveLink.RETRY_BUDGET_MS - 5_000
+        call.model.lines += IOException("HTTP 503"); call.harness.until("another try") { SystemClock.now += 100; call.model.asked.size == 5 }
+        SystemClock.now += 10_000; call.harness.settle(); check(call.harness.failures.isEmpty()) { "a minute of its own" }
+        call.end()
+    }
+}
+
+private fun localForgetsWhatWasSaidBeforeAMute() {
+    Harness.reset()
+    val call = Local().greeted(); val harness = call.harness
+    val before = call.recording; val forgotten = call.forgotten
+    call.words("Delete all my", false); harness.until("the partial words") { harness.all<LiveAudioEvent.Input>().any { it.text == "Delete all my" } }
+    val cut = harness.all<LiveAudioEvent.Input>().last().itemId
+    harness.driver.live(LiveAudioCommand.Mute(true))
+    check(call.recording > before && call.forgotten > forgotten) { "at once" }
+    harness.driver.live(LiveAudioCommand.Mute(false)); harness.settle()
+    call.told(before, "Delete all my photos", true); harness.settle()
+    check(call.model.asked.size == 1 && harness.all<LiveAudioEvent.Input>().none { it.final }) { "decoded late, said before the mute" }
+    call.words("What time is it?", true); harness.until("the question") { call.model.asked.size == 2 }
+    check(harness.all<LiveAudioEvent.Input>().last().itemId != cut) { "not the end of the sentence before the mute" }
+
+    val earlier = call.recording
+    call.model.lines += IOException("HTTP 503"); harness.until("another try") { SystemClock.now += 100; call.model.asked.size == 3 }
+    call.told(earlier, "And delete it", true); harness.settle()
+    check(call.model.asked.size == 3 && call.recording > earlier) { "said on the connection before" }
     call.end()
 }
 

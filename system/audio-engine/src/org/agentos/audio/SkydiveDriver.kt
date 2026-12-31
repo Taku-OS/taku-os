@@ -46,9 +46,9 @@ internal class SkydiveDriver(
     /**
      * One delivery of commands. Its receipts go back together, once every command has an outcome. The service
      * does not say what it answers, so that is settled on arrival: [turn], unless something else was sent since
-     * the user spoke, and [revision], the last correction the service knew of.
+     * the user spoke, [revision], the last correction the service knew of, and [view], what the model saw.
      */
-    private class Batch(val updates: ArrayDeque<JSONObject>, val turn: Turn?, val revision: Long, val arrivedAt: Long) {
+    private class Batch(val updates: ArrayDeque<JSONObject>, val turn: Turn?, val revision: Long, val view: Long, val arrivedAt: Long) {
         val receipts = JSONArray()
         /** Commands whose outcome is not known yet. */
         val waiting = HashSet<String>()
@@ -103,7 +103,11 @@ internal class SkydiveDriver(
     private val startedUs = awakeNs() / 1000
     private var firstFrameAt = 0L
 
-    private var epoch = 0L
+    /** Numbers the views of the screen on this connection: one permission and one size each. */
+    @Volatile private var epoch = 0L
+    /** The epoch the model was sent a picture of, 0 before the first one. [view] tells whether it still counts. */
+    private var shown = 0L
+    /** The permission [epoch] stands for. */
     private var grant = 0L
     private var frameId = 0L
     private var lastFrameAt = 0L
@@ -114,7 +118,7 @@ internal class SkydiveDriver(
     private var look: Look? = null
     private var lastLook: Look? = null
     /** The size the model was told, or null while it was told that it sees nothing. */
-    private var shownSize: Pair<Int, Int>? = null
+    private var toldSize: Pair<Int, Int>? = null
 
     override val transcribes = false
     override val answering get() = batches.isNotEmpty() || reports.isNotEmpty()
@@ -123,10 +127,8 @@ internal class SkydiveDriver(
         iceConnected = false; channelOpen = false; created = false
         batches.clear(); receipts.clear(); underWay.clear(); acting = null; waitUntil = 0; checking = false
         unaccepted.clear(); reports.clear(); answeredTurn = null; correctedAt = 0
-        epoch = 0; lastPicture = null; look = null; inViewSince = 0
-        val picture = if(videoPossible) screen.picture() else null
-        shownSize = picture?.let { it.width to it.height }
-        commands = SkydiveCommands(picture?.width ?: 1, picture?.height ?: 1)
+        epoch = 0; shown = 0; lastPicture = null; look = null; inViewSince = 0; toldSize = null
+        commands = SkydiveCommands(1, 1)
         screenChangedAt = wallMs()
         clockApart = wallMs() - awakeNs() / 1_000_000
         val opened = peer()
@@ -152,7 +154,8 @@ internal class SkydiveDriver(
 
     private fun offer(owner: Long, from: WebRtcPeerTransport, sdp: String) {
         val operation = exchange(JSONObject().put("authorization", authorization).put("offerSdp", sdp)
-            .put("display", shownSize?.let { (width, height) -> JSONObject().put("width", width).put("height", height) } ?: JSONObject())
+            // Nothing is captured before the connection is ready; a message tells the model when it sees the screen.
+            .put("display", JSONObject())
             .put("abilities", JSONObject().put("speech", true).put("delegate", true).put("act", request.screenActions).put("annotate", request.screenActions))
             .put("replies", if(request.screenActions) "overlay" else "none"))
         pending = operation
@@ -196,13 +199,13 @@ internal class SkydiveDriver(
     }
 
     override fun introduce() {
-        if(shownSize != null && !screen.visible()) tell(null)
-        earlier(MAX_EARLIER)?.let { inform("Earlier in this conversation, for your information only. Do not answer this:\n" + MossWireProtocol.untrusted("context", it)) }
+        earlier(MAX_EARLIER)?.let { sendText("Earlier in this conversation, for your information only. Do not answer this:\n" + MossWireProtocol.untrusted("context", it), from = null) }
     }
 
     override fun listening(active: Boolean) { transport?.audio?.setActive(active) }
     override fun sendAudio(bytes: ByteArray, count: Int) = transport?.audio?.write(bytes, count) == true
     override fun audioBacklog() = transport?.audio?.backlogBytes() ?: 0L
+    override fun screenWithdrawn() { transport?.video?.revoke(epoch) }
 
     /** Returns the id under which the service refers to this event. */
     private fun send(type: String, fields: JSONObject): String {
@@ -229,22 +232,23 @@ internal class SkydiveDriver(
         correctedAt = wallMs() - FRAME_MS
     }
 
-    /** Something the model has to know at once and need not answer. */
-    private fun inform(text: String) {
-        append("$PHONE $text", null)
-        if(!userWaits(SystemClock.elapsedRealtime())) releaseInput()
-    }
-
     /** The user is speaking, or has asked something that nothing answered yet. */
     private fun userWaits(now: Long) = io.speaking || input != null && input !== answeredTurn && now - askedAt < ANSWER_WITHIN_MS
 
     /**
-     * Sends what the phone has to say when no answer to the user is on its way. From then on commands may answer
-     * the phone, and the service would not say so: none of them counts as asked for by the user any more.
+     * Sends what the phone has to say, once no answer to the user is on its way. From then on commands may answer
+     * the phone, and the service would not say so: none of them counts as asked for by the user any more. This is
+     * the only way for the phone's own words to the model.
      */
     private fun report(now: Long) {
-        if(reports.isEmpty() || userWaits(now) || input != null && now - lastAnswerAt < ANSWER_PAUSE_MS) return
+        val size = lastPicture?.let { it.width to it.height }
+        if(reports.isEmpty() && size == toldSize || userWaits(now) || input != null && now - lastAnswerAt < ANSWER_PAUSE_MS) return
         releaseInput()
+        if(size != toldSize) {
+            toldSize = size
+            append("$PHONE " + (if(size == null) "The screen is not shared any more. You cannot see it now."
+                else "You see the screen now, ${size.first} by ${size.second} image pixels.") + " Do not answer this.", null)
+        }
         while(reports.isNotEmpty()) append("$PHONE ${reports.removeFirst()}", null)
     }
 
@@ -274,11 +278,11 @@ internal class SkydiveDriver(
                 // What arrives before a correction was accepted was decided without it.
                 val known = unaccepted.values.firstNotNullOfOrNull { it.revision }?.minus(1) ?: revision
                 if(known == revision) { answeredTurn = input; lastAnswerAt = SystemClock.elapsedRealtime() }
-                batches.addLast(Batch(batch, input, known, wallMs()))
+                batches.addLast(Batch(batch, input, known, view(), wallMs()))
                 carryOut()
             }
             "input.accepted" -> unaccepted.remove(event.optString("client_event_id"))
-            "annotations.clear" -> if(request.screenActions && screen.visible()) callScreen("clear-${UUID.randomUUID()}", commands.clearMarks(), input)
+            "annotations.clear" -> if(request.screenActions && view() != 0L) callScreen("clear-${UUID.randomUUID()}", commands.clearMarks(), input, grant)
             "computer.label.updated" -> (SkydiveCommands.displayText(event) ?: event.optJSONObject("label")?.let(SkydiveCommands::displayText))?.let(::show)
         }
     }
@@ -295,7 +299,7 @@ internal class SkydiveDriver(
 
     /** Words for the screen reach the user even when nothing can be drawn on it. */
     private fun show(text: String) {
-        if(request.screenActions && screen.visible()) callScreen("label-${UUID.randomUUID()}", commands.label(text), input) else say(text.take(SkydiveCommands.MAX_SPOKEN), input)
+        if(request.screenActions && view() != 0L) callScreen("label-${UUID.randomUUID()}", commands.label(text), input, grant) else say(text.take(SkydiveCommands.MAX_SPOKEN), input)
     }
 
     override fun tick(now: Long) {
@@ -375,9 +379,19 @@ internal class SkydiveDriver(
         if(batch.broken) return "an earlier command did not work"
         if(taken > 0 && decidedAt < inViewSince) return SCREEN_CHANGED
         if(!commands.aimed(command)) return null
-        if(!screen.visible()) return NOT_SHARED
+        unseen(batch)?.let { return it }
         if(taken <= 0) return "it came without the time of the picture"
         return if(decidedAt < screenChangedAt || decidedAt < wallMs() - AIMED_WITHIN_MS) SCREEN_CHANGED else null
+    }
+
+    /** The view the model has a picture of and that is still there, or 0. */
+    private fun view(): Long = if(stillInView()) shown else 0
+
+    /** Why [batch] must not touch or examine the screen, or null: the model has to have decided on the view it has now. */
+    private fun unseen(batch: Batch): String? = when {
+        !screen.visible() -> NOT_SHARED
+        batch.view == 0L || batch.view != view() -> SCREEN_CHANGED
+        else -> null
     }
 
     /**
@@ -393,14 +407,19 @@ internal class SkydiveDriver(
 
     private fun perform(id: String, command: SkydiveCommand, batch: Batch) {
         when(command) {
-            is SkydiveCommand.Step -> { acting = id; batch.acted = true; callScreen(id, command.step, batch.turn) }
+            is SkydiveCommand.Step -> {
+                unseen(batch)?.let { throw SkydiveRejected(it) }
+                acting = id; batch.acted = true
+                callScreen(id, command.step, batch.turn, grant)
+            }
             is SkydiveCommand.Say -> { say(command.text, batch.turn); conclude(id) }
             is SkydiveCommand.Task -> {
                 // Nothing is done yet: the receipt waits for what Taku Agent, or the user it asks, decides.
                 batch.acted = true
                 callAgent(TASK_CALL + id, JSONObject().put("action", "submit").put("text", command.prompt), batch.turn, MossWireProtocol.ASYNC_TOOL_MS)
             }
-            is SkydiveCommand.Look -> if(!screen.visible()) conclude(id, NOT_SHARED) else {
+            is SkydiveCommand.Look -> {
+                unseen(batch)?.let { throw SkydiveRejected(it) }
                 look = Look(command.x, command.y, SystemClock.elapsedRealtime() + LOOK_MS)
                 lastFrameAt = 0
                 conclude(id)
@@ -437,7 +456,7 @@ internal class SkydiveDriver(
         sendText("Answer of the background agent to your last request:\n" + MossWireProtocol.untrusted("task_result", result.toString()), from = null)
     }
 
-    /** Sends the screen while it may be seen, and tells the model when that changes. */
+    /** Sends the screen while it may be seen. */
     private fun publish(now: Long) {
         val video = transport?.video ?: return
         if(!videoPossible) return screen.stop("VIDEO_UNSUPPORTED")
@@ -449,23 +468,26 @@ internal class SkydiveDriver(
         lastFrameAt = now
         // The screen can lock while its picture is being taken.
         val picture = screen.picture() ?: return if(lastPicture != null && !stillInView()) withdraw(video) else Unit
-        if(lastPicture?.let { it.width == picture.width && it.height == picture.height } != true || screen.grant != grant) comeIntoView(video)
+        if(lastPicture?.let { it.width == picture.width && it.height == picture.height } != true || screen.grant != grant) comeIntoView(video, picture)
         val looking = look?.takeIf { now < it.until }
         if(picture !== lastPicture || looking !== lastLook) lastPixels = (looking?.let { SkydiveLens.over(picture, it.x, it.y) } ?: picture).i420()
         lastPicture = picture; lastLook = looking
-        tell(picture.width to picture.height)
         // Also when nothing moved: the service judges commands by the time of the newest picture.
         val pixels = shareMemory(lastPixels)
         // It can also lock while the picture is being prepared.
-        if(!screen.maySend(picture)) { pixels.release(); return withdraw(video) }
-        video.publish(FrameHandle(++frameId, epoch, picture.width, picture.height, 0, awakeNs(), pixels.memory) { pixels.release() })
+        val sent = screen.send(picture) {
+            val result = video.publish(FrameHandle(++frameId, epoch, picture.width, picture.height, 0, awakeNs(), pixels.memory) { pixels.release() })
+            if(result == SendResult.ACCEPTED) shown = epoch
+        }
+        if(!sent) { pixels.release(); withdraw(video) }
     }
 
     private fun stillInView() = screen.visible() && screen.grant == grant
 
-    private fun comeIntoView(video: VideoTrackPublisher) {
+    private fun comeIntoView(video: VideoTrackPublisher, picture: ScreenPicture) {
         video.permit(++epoch)
-        grant = screen.grant
+        grant = screen.grant; shown = 0
+        commands = SkydiveCommands(picture.width, picture.height)
         look = null
         inViewSince = wallMs(); screenChangedAt = inViewSince
         if(epoch == 1L) firstFrameAt = inViewSince
@@ -473,16 +495,8 @@ internal class SkydiveDriver(
 
     private fun withdraw(video: VideoTrackPublisher) {
         video.revoke(epoch)
+        shown = 0
         lastPicture = null; lastPixels = ByteArray(0); look = null
-        tell(null)
-    }
-
-    private fun tell(size: Pair<Int, Int>?) {
-        if(size == shownSize) return
-        shownSize = size
-        if(size != null) commands = SkydiveCommands(size.first, size.second)
-        inform((if(size == null) "The screen is not shared any more. You cannot see it now."
-            else "You see the screen now, ${size.first} by ${size.second} image pixels.") + " Do not answer this.")
     }
 
     private companion object {
