@@ -42,6 +42,16 @@ Dictation `Level` events report microphone PCM RMS loudness normalized from -60 
 
 The key and selected model stay in the existing root credential store. Public settings cannot retrieve the runtime key; its private engine channel and session access remain separate. The launcher and settings passed offline GUI/Agent checks on an isolated copy of the existing Android 17/API 37 AVD, including invalid-request preservation, corrupt-file recovery, and retained key/model/reading data across APK replacement. These checks do not certify cloud authorization, translation quality, physical calls, or a new ROM build.
 
+## Realtime peer transport
+
+`org.agentos.audio.realtime` is a WebRTC transport that no Live driver uses yet. It knows media, ICE and data channels, and no provider: SDP exchange, channel messages and readiness belong to the driver that will use it. `LiveRtcBinding.transport(context)` returns a `WebRtcPeerTransport` for one connection. The native library (WebRTC 150.7871.10) and `RtcPeer` run only in the private `org.agentos.audio:live_rtc` process, on one thread. When that process dies, the owner gets `onClosed(WORKER_DIED)` once, and the engine and Taku Agent keep running.
+
+- **Microphone.** The engine's recorder stays the only one. It writes 16 kHz PCM16 to `transport.audio`, a one-second ring in shared memory. WebRTC's `JavaAudioDeviceModule` runs with `setAudioRecordEnabled(false)`, so it creates no `AudioRecord`; its `AudioBufferCallback` fills each 10 ms buffer from the ring and keeps the time. Missing PCM is sent as silence, counted in `PeerStats.starvedFrames`, and reported after 500 ms through `onAudioStarved`. Call `setActive(true)` only after `CONNECTED`.
+- **Speaker.** The peer never opens an output. Remote audio can be negotiated but is not delivered yet.
+- **Video.** Frames are I420 in shared memory, one in flight, and carry an epoch. `revoke(epoch)` stops queued frames in both processes at once; a frame already in the encoder may still be sent. If the device encodes none of the requested codecs the peer closes with `VIDEO_CODEC_UNAVAILABLE`.
+
+`network/webrtc/` pins the AAR and its notices. `build.sh` runs `verify-webrtc.sh`, because the library aborts its process if `JniZero.init()` is missing from the APK. On an isolated emulator with the engine and `tests/build.sh` APKs installed and Taku Agent running, `tests/realtime-device.py --serial emulator-N` checks what a second peer hears, then kills the worker.
+
 ## Build and checks
 
 Use JDK 17+, Android SDK platform/build-tools 36, and a Kotlin JVM compiler (`TAKU_KOTLINC` selects it). Existing local compiler/dependency caches are reusable.

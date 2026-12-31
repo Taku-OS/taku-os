@@ -129,7 +129,17 @@ part_open_access() {
   "$JDK/bin/java" -cp $TESTS/open-access.jar:"$JSON_JAR" org.agentos.audio.AudioOpenAccessProviderTestKt
 }
 
-[ $# -gt 0 ] || set -- runtime wire wake route http moss-driver basic-driver policies translation open-access
+part_realtime() {
+  # Peer transport: the shared PCM ring and its pacing, one end per session (worker death included), video
+  # permissions, and the limits of where native WebRTC may be used. Device proof is tests/realtime-device.py.
+  python3 system/audio-engine/tests/RealtimeBoundaryTest.py
+  "$KOTLINC" system/audio-engine/src/org/agentos/audio/realtime/{ExternalAudio,IsolatedPeerTransport,VideoTrackPublisher,WebRtcPeerTransport}.kt \
+    system/audio-engine/tests/realtime/*.kt -classpath "$JSON_JAR" -include-runtime -jvm-target 17 -d $TESTS/realtime.jar
+  "$JDK/bin/java" -cp $TESTS/realtime.jar:"$JSON_JAR" org.agentos.audio.realtime.ExternalAudioTestKt
+  "$JDK/bin/java" -cp $TESTS/realtime.jar:"$JSON_JAR" org.agentos.audio.realtime.IsolatedPeerTransportTestKt
+}
+
+[ $# -gt 0 ] || set -- runtime wire wake route http moss-driver basic-driver policies translation open-access realtime
 for part in "$@"; do
   declare -F "part_${part//-/_}" >/dev/null || { echo "Unknown audio engine test part: $part" >&2; exit 2; }
 done

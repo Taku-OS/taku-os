@@ -7,6 +7,8 @@
  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
  <uses-permission android:name="android.permission.START_FOREGROUND_SERVICES_FROM_BACKGROUND"/>
  <uses-permission android:name="android.permission.INTERNET"/>
+ <!-- WebRTC follows network changes in the :live_rtc process. -->
+ <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
  <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
@@ -46,5 +48,8 @@
   <service android:name=".TranslationOverlayService" android:foregroundServiceType="specialUse" android:exported="true" android:permission="org.agentos.audio.USE_AUDIO">
    <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="persistent translation floating window entry"/>
   </service>
+  <!-- Hosts the native WebRTC peer, so its crash ends one call and not this engine. Only this app binds
+       it; it is never started, never in the foreground, and opens no recorder or player. -->
+  <service android:name=".realtime.LiveRtcService" android:process=":live_rtc" android:exported="false"/>
  </application>
 </manifest>
