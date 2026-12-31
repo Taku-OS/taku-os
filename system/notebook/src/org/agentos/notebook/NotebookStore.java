@@ -51,7 +51,7 @@ public final class NotebookStore {
     static final String SOURCE_LINKED = "linked";
     static final String SOURCE_NOT_FOUND = "not_found";
     static final String SOURCE_UNAVAILABLE = "unavailable";
-    static final int MAX_PAGE_SIZE = 50;
+    public static final int MAX_PAGE_SIZE = 50;
     static final List<DefaultList> DEFAULT_LISTS = List.of(
             new DefaultList(INBOX_ID, "Temporary",
                     "Keep saved items here when none of the other lists fit.", "Inbox"),
@@ -747,6 +747,13 @@ public final class NotebookStore {
                     phrase.isEmpty() && sourceFilter.isEmpty() ? null
                             : entry -> matchesRecallPhrase(entry, phrase) && matchesSource(entry, sourceFilter));
         });
+    }
+
+    /** Saved items since {@code from}, newest first; a null {@code kind} covers screenshots and notes. */
+    public List<Entry> recent(String kind, long from, int limit, int offset) throws IOException {
+        requirePage(limit, offset);
+        return withCatalog(catalog -> catalog.entries(null, from, null, "e.saved_at DESC", limit, offset,
+                kind == null ? null : entry -> entry.kind.equals(kind)));
     }
 
     private static boolean matchesSource(Entry entry, String source) {

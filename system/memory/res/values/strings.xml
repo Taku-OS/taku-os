@@ -23,7 +23,7 @@
  <string name="decision_off">New invitation checks are off.</string>
  <string name="decision_ready">Ready for new invitations.</string>
  <string name="decision_access">Allow notification access</string>
- <string name="decision_access_help">Allow Taku Memory in system settings, then choose one source.</string>
+ <string name="decision_access_help">Allow Memory in system settings, then choose one source.</string>
  <string name="decision_no_plan">No shared plans to check. No model call needed.</string>
  <string name="decision_plan_help">Set the times here and allow use to check incoming invitations.</string>
  <string name="decision_quota">Daily budget reached. No further checks today.</string>
@@ -209,7 +209,7 @@
  <string name="model_consent">Choosing a model does not send requests. Queued text is sent only after you separately enable model analysis. Unsent drafts and account credentials are excluded.</string>
  <string name="use_model">Use model</string>
  <string name="catalog_invalid">Invalid model catalog</string>
- <string name="app_name">Taku Memory</string>
+ <string name="app_name">Memory</string>
  <string name="tab_memory">Memories</string>
  <string name="tab_suggestions">Suggestions</string>
  <string name="tab_settings">Settings</string>
@@ -385,7 +385,7 @@
  <integer name="token_unit">1000</integer>
  <string name="nudges">Speak up first (experimental)</string>
  <string name="nudges_summary">A bedtime brief after nightly organizing, and a short note when a new notification touches something remembered. Uses the model set in Settings › Agent › Feature models.</string>
- <string name="nudges_consent">Taku Memory will send your user card at night, and a new notification with the few remembered lines it touches, to the organizing model set in Settings › Agent › Feature models, then show a notification when there is something worth saying. At most 8 message notes a day. You can turn this off at any time.</string>
+ <string name="nudges_consent">Memory will send your user card at night, and a new notification with the few remembered lines it touches, to the organizing model set in Settings › Agent › Feature models, then show a notification when there is something worth saying. At most 8 message notes a day. You can turn this off at any time.</string>
  <string name="nudges_recent">Reminders Taku brought up</string>
  <string name="nudge_kind_evening">Bedtime brief</string>
  <string name="nudge_kind_message">About a new message</string>
@@ -448,7 +448,7 @@
  <string name="invitation_cards">Schedule conflicts on Home</string>
  <string name="invitation_cards_help">Show overlapping times from the selected app and shared plans. Open a card to check the memory or draft a reply. Nothing is sent automatically.</string>
  <string name="invitation_cards_update">Update Taku Home to display schedule conflicts.</string>
- <string name="invitation_cards_access">Allow Taku Memory to read notifications in Android settings.</string>
+ <string name="invitation_cards_access">Allow Memory to read notifications in Android settings.</string>
  <string name="invitation_cards_source">Choose an app under Compare invitations above.</string>
  <string name="invitation_cards_missing">The selected app is unavailable. Enable it or choose another app above.</string>
  <string name="invitation_cards_plan">No shared plans to compare yet. Ask Taku to remember a plan in chat, confirm its start and end times, and allow use.</string>
@@ -482,7 +482,7 @@
  <string name="invitation_active">Compare with shared plans</string>
  <string name="invitation_consent">Allow Taku to send new notification text from this app to your selected AI to check for invitations that overlap your shared plans? This uses model quota. Comparison does not turn on capture, save notification text, change your calendar or send replies.</string>
  <string name="plan_edit_hint">Check the plan and its times together.</string>
- <string name="library_screenshots">Taku Memory screenshots</string>
+ <string name="library_screenshots">Memory screenshots</string>
  <string name="tab_saved">Saved</string>
  <string name="saved_subtitle">Your notes, screenshots and original links</string>
  <string name="new_note">New note</string>
@@ -508,4 +508,23 @@
  <string name="transfer_failed">Transfer stopped. The original library is still on this device. Repair missing originals before retrying.</string>
  <string name="transfer_retry">Retry transfer</string>
  <string name="notes_unavailable">Note excerpts are hidden until Saved is available again.</string>
+ <string name="open_menu">Open menu</string>
+ <string name="close_menu">Close menu</string>
+ <string name="search">Search</string>
+ <string name="timeline">Timeline</string>
+ <string name="timeline_all">All</string>
+ <string name="timeline_notes">Notes</string>
+ <string name="timeline_seen">Seen</string>
+ <string name="timeline_chats">Chats</string>
+ <string name="timeline_empty">Nothing here yet</string>
+ <string name="today_digest">Today</string>
+ <string name="digest_title">“%1$s”</string>
+ <string name="digest_separator">", "</string>
+ <string name="digest_more">%1$s and %3$d more</string>
+ <string name="digest_saved">Saved %1$s</string>
+ <string name="digest_noted">Noted %1$s</string>
+ <string name="digest_seen">Seen %1$s</string>
+ <string name="digest_empty">Nothing recorded today</string>
+ <plurals name="digest_total"><item quantity="one">%1$d item</item><item quantity="other">%1$d items</item></plurals>
+ <plurals name="digest_chats"><item quantity="one">%1$d message with Taku</item><item quantity="other">%1$d messages with Taku</item></plurals>
 </resources>

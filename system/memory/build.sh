@@ -44,7 +44,7 @@ compile_jvm out/classes "$ANDROID_JAR:$MARKDOWN_CP:out/ort/classes.jar" \
   ../notebook/src/org/agentos/notebook/*.java ../ai/client/org/agentos/ai/{AiClient,NotebookSocialSource}.java \
   ../design-system/android/src/org/agentos/design/*.kt ../design-system/android/glass/org/agentos/design/glass/*.kt \
   ../design-system/generated/android/src/org/agentos/design/*.kt out/generated/org/agentos/notebook/R.java \
-  out/generated/org/agentos/memory/R.java out/generated/org/agentos/memory/BuildFlags.java $(ls src/org/agentos/memory/*.java | grep -v '/BuildFlags.java$') ../surfaces/contract/org/agentos/surfaces/*.java ../surfaces/wire/org/agentos/surfaces/*.java ../surfaces/client/org/agentos/surfaces/client/*.java
+  out/generated/org/agentos/memory/R.java out/generated/org/agentos/memory/BuildFlags.java $(ls src/org/agentos/memory/*.{java,kt} | grep -v '/BuildFlags.java$') ../surfaces/contract/org/agentos/surfaces/*.java ../surfaces/wire/org/agentos/surfaces/*.java ../surfaces/client/org/agentos/surfaces/client/*.java
 "$JDK/bin/jar" --create --file out/classes.jar -C out/classes .
 JAVA_HOME="$JDK" "$TOOLS/d8" --min-api 36 --lib "$ANDROID_JAR" --output out/dex out/classes.jar "${MARKDOWN_JARS[@]}" out/ort/classes.jar "$KOTLIN_LIB/kotlin-stdlib.jar"
 cp out/resources.apk out/unsigned.apk

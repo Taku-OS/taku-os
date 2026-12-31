@@ -1,5 +1,11 @@
 # Taku Memory 0.19.0
 
+## Timeline
+
+Memory opens on the timeline: today at a glance, filters (All, Saved, Notes, Seen, Chats) and cards by day, read from the saved library and the memory store, in Android's light or dark mode. The top-left button or a right swipe opens the drawer with Memories, Saved, Saved memories, Suggestions and Settings. The search button opens the combined search in Memories.
+
+`MemoryActivity` keeps its `page` extra (`saved`, `explicit`, `settings`, `sources`, `decisions`) and adds `memory` for the previous list; without it the timeline opens. Agents read the same data: saves and notes through `queryEntries` on `content://org.agentos.notebook`, captures and conversations through `browse` on `content://org.agentos.memory.open-access` once Agent queries are allowed in Settings.
+
 ## Event sources
 
 In **Settings → Event sources**, select one occurrence in the next seven days. It appears here by default. Optionally request a reminder 15 minutes before it starts. Android may defer delivery. A local or default calendar alert takes priority. Email-only reminders do not. If a task proposal for that occurrence is already visible, Memory skips its own alert. A blocked alert can retry while the meeting is still upcoming. A moved, cancelled, hidden or declined event drops out on revalidation. Select the new occurrence to follow it.

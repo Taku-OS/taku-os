@@ -1005,6 +1005,20 @@ final class MemoryStore extends SQLiteOpenHelper {
   try(Cursor c=getReadableDatabase().query("memories",null,where.toString(),selection,null,null,"last_seen DESC,id DESC",page)){while(c.moveToNext()){JSONObject o=row(c);o.put("text",visible(o.optString("title"),o.optString("head"),o.optString("body")));a.put(o);}}
   return new JSONObject().put("items",a).put("total",count);
  }
+ /** Records last seen since {@code from}, newest first: Taku conversation turns, screen captures, or both when null. */
+ synchronized JSONArray recent(Boolean chats,long from,int limit,int offset)throws Exception{
+  prune();
+  String kind=chats==null?"":chats?" AND source='"+ChatTurn.SOURCE+"'":" AND source<>'"+ChatTurn.SOURCE+"'";
+  JSONArray rows=new JSONArray();
+  try(Cursor c=getReadableDatabase().query("memories",null,"last_seen>=?"+kind,new String[]{Long.toString(from)},
+          null,null,"last_seen DESC,id DESC",offset+","+limit)){
+   while(c.moveToNext()){
+    JSONObject record=row(c);
+    rows.put(record.put("text",visible(record.optString("title"),record.optString("head"),record.optString("body"))));
+   }
+  }
+  return rows;
+ }
  synchronized List<String> recordedSources(){pruneExpired();List<String> result=new ArrayList<>();try(Cursor c=getReadableDatabase().rawQuery("SELECT DISTINCT source FROM memories ORDER BY source",null)){while(c.moveToNext())result.add(c.getString(0));}return result;}
  synchronized JSONArray suggestionRecords()throws Exception{pruneExpired();JSONArray a=new JSONArray();try(Cursor c=getReadableDatabase().rawQuery("SELECT * FROM memories WHERE task_id<>'' OR suggested_at>0 ORDER BY last_seen DESC,id DESC LIMIT 1000",null)){while(c.moveToNext())a.put(row(c));}return a;}
  // Keep the old version in local management. An edit may make the new revision

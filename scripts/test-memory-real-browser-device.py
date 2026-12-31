@@ -66,11 +66,11 @@ if args.phase=='capture':
   save('scenarios.json',results);print('Captured actual Firefox page: '+document,flush=True)
  save('capture-result.json',{'passed':True,'scenarios':results,'directDatabaseSeeding':False,'fixtureAppUsed':False,'modelRequests':0,'analysisBatchAttempts':attempts})
  # Leave observation active only until the first native screenshot, so its status is genuine.
- connect();call('configure',{'enabled':True});sh('am','start','-n','org.agentos.memory/.MemoryActivity');time.sleep(1);shot('memory-real-home')
+ connect();call('configure',{'enabled':True});sh('am','start','-n','org.agentos.memory/.MemoryActivity','--es','page','memory');time.sleep(1);shot('memory-real-home')
  print('Three public browsing scenarios captured; home screenshot shows actual running observation.',flush=True)
 elif args.phase=='ui':
  data=load('capture-result.json');assert data['passed'];call('configure',{'enabled':False})
- sh('am','start','-n','org.agentos.memory/.MemoryActivity');time.sleep(.5)
+ sh('am','start','-n','org.agentos.memory/.MemoryActivity','--es','page','memory');time.sleep(.5)
  tree=ui()
  if any(n.get('content-desc')=='返回' for n in tree.iter('node')):tap('返回')
  tap('记忆');tree=ui();assert any(n.get('content-desc')=='Taku Logo' for n in tree.iter('node'))
