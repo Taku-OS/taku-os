@@ -10,6 +10,7 @@ import java.security.MessageDigest;
 final class ByokProviders {
     static final String GEMINI_FILE = "gemini-live.json";
     static final String MOSS_FILE = "moss.json";
+    static final String QWEN_FILE = "qwen.json";
     private final File directory, magpie;
     private final String management;
     private final boolean notifyAudio;
@@ -138,6 +139,41 @@ final class ByokProviders {
         if (notifyAudio) AudioConfigBridge.credentialsChanged();
     }
 
+    /** Qwen Omni key (Alibaba Cloud Model Studio), with the workspace whose host serves it when the user named one. */
+    synchronized void qwenControl(JSONObject request) throws Exception {
+        switch (request.getString("action")) {
+            case "saveQwenKey": {
+                JSONObject saved = new JSONObject();
+                try { saved.put("key", validate(request.getString("key"))); }
+                catch (IOException invalid) { throw new AudioConfigFailure("INVALID_ARGUMENT", "Enter one complete Qwen API key"); }
+                String workspace = request.optString("workspace").trim();
+                if (!workspace.isEmpty()) {
+                    if (!isWorkspace(workspace)) throw new AudioConfigFailure("INVALID_ARGUMENT", "Enter the Model Studio workspace ID only");
+                    saved.put("workspace", workspace);
+                }
+                store(QWEN_FILE, saved);
+                break;
+            }
+            case "removeQwenKey":
+                if (!Files.deleteIfExists(new File(directory, QWEN_FILE).toPath())) return;
+                break;
+            default: throw new AudioConfigFailure("UNSUPPORTED_OPERATION", "Unknown Qwen settings operation");
+        }
+        if (notifyAudio) AudioConfigBridge.credentialsChanged();
+    }
+
+    /** One host label. A key pasted here would travel in the clear as part of a host name. */
+    private static boolean isWorkspace(String value) {
+        return value.matches("[a-z0-9][a-z0-9-]{1,61}[a-z0-9]") && !value.startsWith("sk-");
+    }
+
+    private String qwenWorkspace() {
+        try {
+            String value = new JSONObject(new String(Files.readAllBytes(new File(directory, QWEN_FILE).toPath()), StandardCharsets.UTF_8)).optString("workspace");
+            return isWorkspace(value) ? value : null;
+        } catch (Exception unavailable) { return null; }
+    }
+
     private String savedKey(String name) throws Exception {
         File file = new File(directory, name);
         if (!file.exists()) return null;
@@ -162,6 +198,11 @@ final class ByokProviders {
 
     JSONObject mossSettings() throws JSONException { return keySettings(MOSS_FILE); }
 
+    JSONObject qwenSettings() throws JSONException {
+        String workspace = qwenWorkspace();
+        return keySettings(QWEN_FILE).put("workspace", workspace == null ? JSONObject.NULL : workspace);
+    }
+
     /** Only for the verified Settings view. Never include the result in a settings snapshot. */
     synchronized String displayKey(JSONObject request) throws Exception {
         String provider = request.getString("provider");
@@ -169,6 +210,7 @@ final class ByokProviders {
             case "fal" -> savedKey("fal.json");
             case "gemini" -> savedGeminiKey();
             case "moss" -> savedKey(MOSS_FILE);
+            case "qwen" -> savedKey(QWEN_FILE);
             case "openrouter" -> validate(findKey(request.getString("id"), request.getString("ref")));
             default -> null;
         };
@@ -273,6 +315,17 @@ final class ByokProviders {
         catch (Exception unreadable) { key = null; }
         if (key == null) throw new AudioConfigFailure("PROVIDER_NOT_CONFIGURED", "Add or save your MOSS API key again in Taku Audio");
         return new JSONObject().put("key", key);
+    }
+
+    /** Used by the signed Audio Engine for Qwen Omni sessions. */
+    JSONObject qwenCredential() throws Exception {
+        requireVoiceEnabled();
+        String key;
+        try { key = savedKey(QWEN_FILE); }
+        catch (Exception unreadable) { key = null; }
+        if (key == null) throw new AudioConfigFailure("PROVIDER_NOT_CONFIGURED", "Add or save your Qwen API key again in Taku Audio");
+        String workspace = qwenWorkspace();
+        return new JSONObject().put("key", key).put("workspace", workspace == null ? JSONObject.NULL : workspace);
     }
 
     private static void requireVoiceEnabled() throws Exception {

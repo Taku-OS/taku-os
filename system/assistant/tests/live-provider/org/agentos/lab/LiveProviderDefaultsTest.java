@@ -31,7 +31,7 @@ public final class LiveProviderDefaultsTest {
       String label = String.join("+", keys[0], keys[1], keys[2]);
       check(AudioConfigBridge.defaultLiveProfile(byok).equals(keys[3]), "default for keys " + label);
       check(AudioConfigBridge.liveProfileId(new JSONObject(), byok).equals(keys[3]), "no explicit choice follows the default for " + label);
-      for (String chosen : new String[] {"fal-grok", "gemini-live", "moss-live"})
+      for (String chosen : new String[] {"fal-grok", "gemini-live", "moss-live", "skydive", "qwen-omni", "local"})
         check(AudioConfigBridge.liveProfileId(new JSONObject().put("liveProfileId", chosen), byok).equals(chosen), "explicit " + chosen + " wins for " + label);
     }
 
@@ -68,6 +68,22 @@ public final class LiveProviderDefaultsTest {
     check(AudioConfigBridge.verifiedClient(10187, new String[]{ui, "other"}, true) == null, "shared UID");
     check(AudioConfigBridge.verifiedClient(10187, new String[]{"other"}, true) == null, "other signed app");
     check(byok.geminiSettings().getBoolean("configured"), "Gemini key independent of MOSS");
+
+    // Qwen: the key is masked, its workspace is shown, and neither the default nor other providers follow it.
+    write(dir, "qwen.json", "{\"key\":\"qwen-fixture-key-wxyz\",\"workspace\":\"ws-fixture\"}");
+    JSONObject qwen = byok.qwenSettings();
+    check(qwen.getBoolean("configured") && qwen.getString("masked").equals("•••• wxyz") && qwen.getString("workspace").equals("ws-fixture")
+      && !qwen.toString().contains("qwen-fixture-key"), "masked Qwen key: " + qwen);
+    check("qwen-fixture-key-wxyz".equals(byok.displayKey(new JSONObject().put("provider", "qwen").put("masked", qwen.getString("masked")))), "native display of the Qwen key");
+    write(dir, "qwen.json", "{\"key\":\"qwen-fixture-key-wxyz\",\"workspace\":\"sk-pasted-in-the-wrong-field\"}");
+    check(byok.qwenSettings().isNull("workspace"), "a key in the workspace field never becomes a host name");
+    for (String workspace : new String[] {"sk-pasted-in-the-wrong-field", "a.b", "UPPER", "x"}) {
+      try { byok.qwenControl(new JSONObject().put("action", "saveQwenKey").put("key", "qwen-fixture-key-wxyz").put("workspace", workspace)); throw new AssertionError("workspace " + workspace); }
+      catch (AudioConfigFailure refused) { check(refused.code.equals("INVALID_ARGUMENT"), "workspace " + workspace); }
+    }
+    byok.qwenControl(new JSONObject().put("action", "removeQwenKey"));
+    check(!byok.qwenSettings().getBoolean("configured"), "removed Qwen key");
+    check(AudioConfigBridge.defaultLiveProfile(byok).equals("moss-live"), "Qwen never changes the default");
 
     write(dir, "moss.json", "{\"key\":42}");
     JSONObject unreadable = byok.mossSettings();

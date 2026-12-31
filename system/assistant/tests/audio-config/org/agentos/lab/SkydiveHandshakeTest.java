@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.agentos.lab;
+
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Instant;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+import org.json.*;
+
+/**
+ * The Skydive handshake against a temporary account file, a scripted service and the shared Codex
+ * double. Every token is a fixture made here; nothing leaves the host.
+ */
+public final class SkydiveHandshakeTest {
+  static final String OFFER = "v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n", ANSWER = OFFER.replace("- 1 1", "- 2 2");
+  static final long NOW = Instant.parse("2026-12-31T00:00:00Z").toEpochMilli();
+  static final int AUDIO_UID = 10123;
+  static Path account;
+  static int owner;
+
+  static void check(boolean value, String label) { if (!value) throw new AssertionError(label); }
+
+  static String token(String name, long minutesLeft) {
+    String payload = new JSONObject().put("exp", NOW / 1000 + minutesLeft * 60).put("sub", name).toString();
+    return "e30." + Base64.getUrlEncoder().withoutPadding().encodeToString(payload.getBytes(StandardCharsets.UTF_8)) + ".fixture-signature";
+  }
+  static void signIn(String mode, String token, String accountId) throws Exception {
+    JSONObject tokens = new JSONObject().put("access_token", token).put("id_token", "fixture-id-token").put("refresh_token", "fixture-refresh-token");
+    if (accountId != null) tokens.put("account_id", accountId);
+    Files.deleteIfExists(account);
+    Files.writeString(account, new JSONObject().put("auth_mode", mode).put("tokens", tokens).put("last_refresh", "2026-12-30T00:00:00Z").toString());
+    Files.setPosixFilePermissions(account, PosixFilePermissions.fromString("rw-------"));
+  }
+
+  /** Records what would be sent, and answers from a script (the last answer repeats). */
+  static final class Service implements SkydiveHandshake.Service {
+    final List<Map<String, String>> headers = Collections.synchronizedList(new ArrayList<>());
+    final List<String> bodies = Collections.synchronizedList(new ArrayList<>());
+    final Deque<SkydiveHandshake.Reply> replies = new ArrayDeque<>();
+    boolean unreachable;
+    Service(SkydiveHandshake.Reply... replies) { this.replies.addAll(List.of(replies)); }
+    @Override public synchronized SkydiveHandshake.Reply post(Map<String, String> sent, byte[] body, long deadlineMs) throws IOException {
+      headers.add(sent); bodies.add(new String(body, StandardCharsets.UTF_8));
+      if (unreachable) throw new IOException("upstream detail that must not be reported");
+      return replies.size() > 1 ? replies.poll() : replies.peek();
+    }
+  }
+  static SkydiveHandshake.Reply ok() {
+    return new SkydiveHandshake.Reply(200, new JSONObject().put("transport", new JSONObject().put("sdp", ANSWER)).toString().getBytes(StandardCharsets.UTF_8));
+  }
+  static SkydiveHandshake.Reply status(int code) { return new SkydiveHandshake.Reply(code, "upstream detail that must not be reported".getBytes(StandardCharsets.UTF_8)); }
+  static SkydiveHandshake handshake(Service service) {
+    return new SkydiveHandshake(account, owner, () -> NativeBridge.askCodex("account/read", new JSONObject().put("refreshToken", true)), service, () -> NOW);
+  }
+  static JSONObject request() { return new JSONObject().put("op", "exchangeSkydiveOffer").put("offerSdp", OFFER).put("goal", "").put("effort", "medium")
+    .put("display", new JSONObject()).put("abilities", new JSONObject().put("speech", true)).put("replies", "none"); }
+  static String code(SkydiveHandshake handshake, JSONObject request) throws Exception {
+    try { handshake.exchange(request); } catch (AudioConfigFailure failure) {
+      check(!failure.getMessage().contains("upstream detail"), "upstream text is never reported");
+      return failure.code;
+    }
+    return "ok";
+  }
+  static AtomicInteger codexRotates(String next, String accountId) {
+    AtomicInteger calls = new AtomicInteger();
+    NativeBridge.codex = (method, params) -> {
+      check(method.equals("account/read") && params.length() == 1 && params.getBoolean("refreshToken"), "refresh is Codex's own account/read: " + method + params);
+      calls.incrementAndGet();
+      Thread.sleep(60);
+      if (next != null) signIn("chatgpt", next, accountId);
+      return new JSONObject();
+    };
+    return calls;
+  }
+  static void codexUnused() { NativeBridge.codex = (method, params) -> { throw new AssertionError("no refresh expected"); }; }
+
+  static void requestShape() throws Exception {
+    codexUnused();
+    signIn("chatgpt", token("a", 60), "account-1");
+    Service service = new Service(ok());
+    check(handshake(service).exchange(request().put("goal", "Say hello")).getString("answerSdp").equals(ANSWER), "the answer is returned");
+    Map<String, String> headers = service.headers.get(0);
+    check(headers.keySet().equals(Set.of("Authorization", "originator", "chatgpt-account-id", "User-Agent", "OAI-Client-Version", "Content-Type")), "headers: " + headers.keySet());
+    check(headers.get("Authorization").equals("Bearer " + token("a", 60)) && headers.get("chatgpt-account-id").equals("account-1"), "the system account is used");
+    String sent = service.bodies.get(0);
+    check(!sent.contains("fixture-id-token") && !sent.contains("fixture-refresh-token") && !sent.contains(token("a", 60)), "no token in the body");
+    JSONObject body = new JSONObject(sent), session = body.getJSONObject("session"), transport = body.getJSONObject("transport");
+    check(session.getString("type").equals("skydive") && transport.getString("type").equals("webrtc") && transport.getInt("dcid") == 0
+      && transport.getString("sdp").equals(OFFER), "body: " + body);
+    check(session.getJSONArray("input").getJSONObject(0).getJSONArray("content").getJSONObject(0).getString("text").equals("Say hello"), "the goal is a user turn");
+    check(!session.getJSONObject("computer").has("drawing") && session.getString("context").contains("not shared"), "no screen, no drawing");
+    signIn("chatgpt", token("a", 60), null);
+    check(handshake(service).exchange(request()).has("answerSdp") && !service.headers.get(1).containsKey("chatgpt-account-id"), "an account without an id sends none");
+    handshake(service).exchange(request().put("display", new JSONObject().put("width", 336).put("height", 720)).put("replies", "overlay")
+      .put("abilities", new JSONObject().put("act", true).put("annotate", true).put("delegate", true).put("speech", true)));
+    String context = new JSONObject(service.bodies.get(2)).getJSONObject("session").getString("context");
+    check(context.contains("336 by 720") && context.contains("@taku task") && context.contains("computer.ink"), "granted abilities are described");
+  }
+
+  static void refusedInput() throws Exception {
+    codexUnused();
+    signIn("chatgpt", token("a", 60), "account-1");
+    Service service = new Service(ok());
+    for (Object sdp : new Object[] {"", "hello", "v=0\r\n", 7, OFFER + "\u0000", OFFER + "a=" + "x".repeat(SkydiveHandshake.MAX_SDP_CHARS)})
+      check(code(handshake(service), request().put("offerSdp", sdp)).equals("INVALID_SDP"), "offer refused");
+    for (String field : new String[] {"url", "headers", "endpoint", "context"})
+      check(code(handshake(service), request().put(field, "https://example.com")).equals("INVALID_ARGUMENT"), "caller-chosen " + field);
+    check(code(handshake(service), request().put("effort", "xhigh")).equals("INVALID_ARGUMENT"), "effort");
+    check(code(handshake(service), request().put("replies", "anything")).equals("INVALID_ARGUMENT"), "replies");
+    check(code(handshake(service), request().put("abilities", new JSONObject().put("root", true))).equals("INVALID_ARGUMENT"), "abilities");
+    check(code(handshake(service), request().put("display", new JSONObject().put("width", 1))).equals("INVALID_ARGUMENT"), "display");
+    check(service.headers.isEmpty(), "nothing refused here reaches the service");
+  }
+
+  static void accountFile() throws Exception {
+    codexUnused();
+    Service service = new Service(ok());
+    signIn("chatgpt", token("a", 60), "account-1");
+    check(handshake(service).signedIn(), "a private ChatGPT account file is a sign-in");
+    check(!new SkydiveHandshake(account, owner + 1, () -> { }, service, () -> NOW).signedIn(), "another owner");
+    for (String mode : new String[] {"rw-r-----", "rw----r--", "rw--w----", "rwx------"}) {
+      Files.setPosixFilePermissions(account, PosixFilePermissions.fromString(mode));
+      check(!handshake(service).signedIn() && code(handshake(service), request()).equals("LOGIN_REQUIRED"), "permissions " + mode);
+    }
+    signIn("chatgpt", token("a", 60), "account-1");
+    Path real = account.resolveSibling("real.json");
+    Files.move(account, real); Files.createSymbolicLink(account, real);
+    check(!handshake(service).signedIn() && code(handshake(service), request()).equals("LOGIN_REQUIRED"), "a symbolic link");
+    Files.delete(account); Files.delete(real);
+    check(code(handshake(service), request()).equals("LOGIN_REQUIRED"), "no file");
+    signIn("apikey", token("a", 60), "account-1");
+    check(!handshake(service).signedIn(), "an API key is not a ChatGPT sign-in");
+    signIn("chatgpt", "two\r\nlines", "account-1");
+    check(!handshake(service).signedIn(), "a token that is not one header value");
+    signIn("chatgpt", token("a", 60), "account\r\n-1");
+    check(!handshake(service).signedIn(), "an account id that is not one header value");
+    check(service.headers.isEmpty(), "none of these reach the service");
+  }
+
+  static void refresh() throws Exception {
+    // Less than five minutes left: refreshed first, then sent once with the new token.
+    signIn("chatgpt", token("old", 4), "account-1");
+    AtomicInteger calls = codexRotates(token("new", 60), "account-1");
+    Service service = new Service(ok());
+    check(code(handshake(service), request()).equals("ok") && calls.get() == 1 && service.headers.size() == 1, "one refresh, one request");
+    check(service.headers.get(0).get("Authorization").equals("Bearer " + token("new", 60)), "the rotated token is sent");
+
+    // A 401 is retried exactly once.
+    signIn("chatgpt", token("old", 60), "account-1");
+    calls = codexRotates(token("new", 60), "account-1");
+    service = new Service(status(401), ok());
+    check(code(handshake(service), request()).equals("ok") && calls.get() == 1 && service.headers.size() == 2, "one retry after a 401");
+    signIn("chatgpt", token("old", 60), "account-1");
+    calls = codexRotates(token("new", 60), "account-1");
+    service = new Service(status(401));
+    check(code(handshake(service), request()).equals("LOGIN_REQUIRED") && calls.get() == 1 && service.headers.size() == 2, "a second 401 ends it");
+
+    // Codex answering without rotating, failing, or switching accounts is never taken for a refresh.
+    signIn("chatgpt", token("old", 60), "account-1");
+    codexRotates(null, null);
+    service = new Service(status(401));
+    check(code(handshake(service), request()).equals("REFRESH_FAILED") && service.headers.size() == 1, "an unchanged token");
+    NativeBridge.codex = (method, params) -> { throw new IOException("runtime detail"); };
+    check(code(handshake(service), request()).equals("REFRESH_FAILED"), "a failed refresh");
+    codexRotates(token("other", 60), "account-2");
+    check(code(handshake(service), request()).equals("LOGIN_REQUIRED") && service.headers.size() == 3, "another account is not used in this session");
+
+    // A token that does not say when it ends goes by the last refresh.
+    signIn("chatgpt", "opaque-token", "account-1");
+    codexUnused();
+    service = new Service(ok());
+    check(code(handshake(service), request()).equals("ok"), "refreshed yesterday");
+    JSONObject old = new JSONObject(Files.readString(account)).put("last_refresh", "2026-12-20T00:00:00Z");
+    Files.writeString(account, old.toString());
+    calls = codexRotates("opaque-token-2", "account-1");
+    check(code(handshake(service), request()).equals("ok") && calls.get() == 1, "refreshed eleven days ago");
+  }
+
+  static void concurrentRefresh() throws Exception {
+    signIn("chatgpt", token("old", 1), "account-1");
+    AtomicInteger calls = codexRotates(token("new", 60), "account-1");
+    Service service = new Service(ok());
+    SkydiveHandshake shared = handshake(service);
+    ExecutorService pool = Executors.newFixedThreadPool(8);
+    List<Future<String>> results = new ArrayList<>();
+    CountDownLatch start = new CountDownLatch(1);
+    for (int i = 0; i < 8; i++) results.add(pool.submit(() -> { start.await(); return code(shared, request()); }));
+    start.countDown();
+    for (Future<String> result : results) check(result.get(10, TimeUnit.SECONDS).equals("ok"), "every caller connects");
+    pool.shutdown();
+    check(calls.get() == 1, "one refresh for all: " + calls.get());
+    check(service.headers.stream().allMatch(sent -> sent.get("Authorization").equals("Bearer " + token("new", 60))), "all with the new token");
+  }
+
+  static void upstream() throws Exception {
+    codexUnused();
+    signIn("chatgpt", token("a", 60), "account-1");
+    Object[][] outcomes = {{403, "FORBIDDEN"}, {429, "RATE_LIMITED"}, {500, "NETWORK_ERROR"}, {302, "INVALID_SDP"}, {400, "INVALID_SDP"}, {200, "INVALID_SDP"}};
+    for (Object[] outcome : outcomes) {
+      Service service = new Service(status((Integer) outcome[0]));
+      check(code(handshake(service), request()).equals(outcome[1]) && service.headers.size() == 1, "HTTP " + outcome[0] + " is not retried");
+    }
+    Service offline = new Service(ok()); offline.unreachable = true;
+    check(code(handshake(offline), request()).equals("NETWORK_ERROR") && offline.headers.size() == 1, "no network is not retried");
+  }
+
+  /** The bridge in front: who may ask, when, and that the assistant's own route plays no part. */
+  static void bridge() throws Exception {
+    codexUnused();
+    signIn("chatgpt", token("a", 60), "account-1");
+    Service service = new Service(ok());
+    SkydiveHandshake skydive = handshake(service);
+    // The assistant runs on Magpie: its route file exists, and neither it nor the account file is written.
+    Path connection = SystemAi.ROOT.toPath().resolve("connection.json");
+    Files.writeString(connection, "{\"provider\":\"magpie\",\"requires_openai_auth\":false}");
+    String route = Files.readString(connection), signIn = Files.readString(account);
+    check(new JSONObject(AudioConfigBridge.handshake(AUDIO_UID, "org.agentos.audio", request(), skydive)).getString("code").equals("FORBIDDEN"), "Skydive is not selected yet");
+    AudioConfigBridge.settings(new JSONObject().put("op", "settings").put("action", "selectLiveProvider").put("profileId", "skydive"));
+    JSONObject connected = new JSONObject(AudioConfigBridge.handshake(AUDIO_UID, "org.agentos.audio", request(), skydive));
+    check(connected.getBoolean("ok") && connected.getJSONObject("result").getString("answerSdp").equals(ANSWER) && connected.getJSONObject("result").length() == 1, "the engine connects");
+    check(Files.readString(connection).equals(route) && Files.readString(account).equals(signIn), "the Magpie route and the account stay as they were");
+    int sent = service.headers.size();
+    Object[][] callers = {{AUDIO_UID, AudioConfigBridge.AGENT_UI_PACKAGE}, {AUDIO_UID, null}, {AUDIO_UID, "com.example.app"}, {110123, "org.agentos.audio"}, {-1, "org.agentos.audio"}};
+    for (Object[] caller : callers)
+      check(new JSONObject(AudioConfigBridge.handshake((Integer) caller[0], (String) caller[1], request(), skydive)).getString("code").equals("FORBIDDEN"), "caller " + Arrays.toString(caller));
+    check(AudioConfigBridge.verifiedClient(AUDIO_UID, new String[] {"org.agentos.audio"}, false) == null, "a package of that name without the platform signature");
+    check(AudioConfigBridge.verifiedClient(AUDIO_UID, new String[] {"org.agentos.audio", "other"}, true) == null, "a shared uid");
+    SystemAi.audioEnabled = false;
+    check(new JSONObject(AudioConfigBridge.handshake(AUDIO_UID, "org.agentos.audio", request(), skydive)).getString("code").equals("FORBIDDEN"), "voice is paused");
+    SystemAi.audioEnabled = true;
+    check(service.headers.size() == sent, "no refused caller reaches the service");
+    try { AudioConfigBridge.settings(new JSONObject().put("op", "settings").put("action", "exchangeSkydiveOffer")); throw new AssertionError("settings must not exchange"); }
+    catch (AudioConfigFailure refused) { check(refused.code.equals("UNSUPPORTED_OPERATION"), "the settings API has no handshake"); }
+    JSONObject live = AudioConfigBridge.settings(new JSONObject().put("op", "settings").put("action", "read")).getJSONObject("live");
+    check(live.get("chatgptLiveSignedIn").equals(false) && live.get("configured").equals(false), "settings report the system account, absent on this host");
+  }
+
+  public static void main(String[] args) throws Exception {
+    Path directory = Files.createTempDirectory("skydive-handshake-");
+    account = directory.resolve("auth.json");
+    owner = (Integer) Files.getAttribute(directory, "unix:uid");
+    PrintStream out = System.out, err = System.err;
+    ByteArrayOutputStream logged = new ByteArrayOutputStream();
+    System.setOut(new PrintStream(logged, true)); System.setErr(new PrintStream(logged, true));
+    try { requestShape(); refusedInput(); accountFile(); refresh(); concurrentRefresh(); upstream(); bridge(); }
+    finally { System.setOut(out); System.setErr(err); Files.deleteIfExists(account); Files.deleteIfExists(directory); }
+    check(logged.size() == 0, "the handshake logs nothing");
+    out.println("PASS SkydiveHandshakeTest: fixed request, account file checks, one shared Codex refresh, single 401 retry, engine-only access, Magpie untouched, nothing logged");
+  }
+}

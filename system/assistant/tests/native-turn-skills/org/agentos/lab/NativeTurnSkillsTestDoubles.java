@@ -155,6 +155,7 @@ final class DedicatedScreensOnDevice {
     static DedicatedScreensOnDevice shared() { return new DedicatedScreensOnDevice(); }
     boolean agentAdmitted(String thread) { return true; }
 }
+final class AudioConfigBridge { static void changed() { } }
 final class SystemAi {
     static void requireEnabled() {}
     static JSONObject config() { return new JSONObject().put("revision", 1); }

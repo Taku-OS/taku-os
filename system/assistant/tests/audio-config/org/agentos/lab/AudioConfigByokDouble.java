@@ -7,17 +7,21 @@ import org.json.JSONObject;
 final class ByokProviders {
   static final String GEMINI_FILE = "gemini-live.json";
   static final String MOSS_FILE = "moss.json";
+  static final String QWEN_FILE = "qwen.json";
   final java.util.Set<String> keys = new java.util.HashSet<>();
   boolean hasKeyFile(String name) { return keys.contains(name); }
   JSONObject falSettings() { return configured("fal.json"); }
   JSONObject geminiSettings() { return configured(GEMINI_FILE); }
   JSONObject mossSettings() { return configured(MOSS_FILE); }
+  JSONObject qwenSettings() { return configured(QWEN_FILE); }
   private JSONObject configured(String name) { return new JSONObject().put("configured", keys.contains(name)); }
   JSONObject falControl(JSONObject request) { throw new AssertionError("unrelated credential write"); }
   void liveControl(JSONObject request) { throw new AssertionError("unrelated credential write"); }
   void mossControl(JSONObject request) { throw new AssertionError("unrelated credential write"); }
+  void qwenControl(JSONObject request) { throw new AssertionError("unrelated credential write"); }
   JSONObject falCredential() { throw new AssertionError("credential read"); }
   JSONObject liveCredential() { throw new AssertionError("credential read"); }
   JSONObject mossCredential() { throw new AssertionError("credential read"); }
+  JSONObject qwenCredential() { throw new AssertionError("credential read"); }
   String displayKey(JSONObject request) { throw new AssertionError("credential display"); }
 }

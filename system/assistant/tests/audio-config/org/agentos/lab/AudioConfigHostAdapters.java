@@ -24,7 +24,13 @@ final class SystemAi {
   static void control(JSONObject request) { throw new AssertionError("unrelated policy write"); }
 }
 final class TaskBroker { static String read(File file) throws Exception { return Files.readString(file.toPath()); } }
-final class NativeBridge { static final ByokProviders byok = new ByokProviders(); }
+final class NativeBridge {
+  interface Codex { JSONObject ask(String method, JSONObject params) throws Exception; }
+  static final ByokProviders byok = new ByokProviders();
+  /** The shared Codex app-server; a test that expects a call to it installs one. */
+  static volatile Codex codex = (method, params) -> { throw new AssertionError("unexpected Codex call " + method); };
+  static JSONObject askCodex(String method, JSONObject params) throws Exception { return codex.ask(method, params); }
+}
 final class MagpieSettings {
   static String binding(String app, String type) { return ""; }
 }
