@@ -496,10 +496,13 @@ def integration_snapshot(base,profile):
         repaired=old.replace(anchor,anchor+b'    privapp_allowlist: "org.agentos.memory.xml",\n')
         if (ROOT/'system/memory/Android.bp').read_bytes()!=repaired:
             raise SystemExit('Memory module repair includes unrelated changes')
-        if digest(ROOT/'system/memory/org.agentos.memory.xml')!='d95554c2ddf45f91ea2431edd100c232d774ac330b35fc6f4331e5d7deb2e3c0':
+        # The frozen H APK predates calendar observation. Keep its original DUMP-only input.
+        policy=ROOT/'image/legacy/taku-memory-privapp-v1.xml'
+        if policy.is_symlink() or digest(policy)!='d95554c2ddf45f91ea2431edd100c232d774ac330b35fc6f4331e5d7deb2e3c0':
             raise SystemExit('Reviewed Memory DUMP permission policy differs')
         return _derive_snapshot(base,MEMORY_PERMISSION_OVERLAYS,MEMORY_PERMISSION_ADDITIONS,
-                                profile='taku-branding-v1',content_overrides={'system/memory/Android.bp':repaired})
+                                profile='taku-branding-v1',content_overrides={'system/memory/Android.bp':repaired,
+                                'system/memory/org.agentos.memory.xml':policy})
     if profile=='taku-branding-system-ext-v1':
         # This repairs one failed, reviewed runtime candidate. Neither arbitrary
         # product overlays nor fresh working-tree runtime inputs are accepted.

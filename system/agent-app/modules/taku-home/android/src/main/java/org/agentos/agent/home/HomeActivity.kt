@@ -362,7 +362,6 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
   override fun onResume() {
     super.onResume()
     FeedRepository.get(this).onHomeResume()
-    pool.host?.onHostResume(this, this)
     org.agentos.agent.home.onboarding.OnboardingRepository.get(this).setForeground(true)
     // Invalidation is only a hint; a resume reads the revision again.
     PanelDirectory.get(this).refresh()
@@ -393,6 +392,16 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
         Log.w("TakuWake", "Hey Taku listener not resumed (${e.javaClass.simpleName})")
       }
     }
+  }
+
+  /**
+   * React Native's dialogs and system bars go to the activity that resumed its host last. Chat and Home
+   * may both be resumed: when the process starts anew with the translucent chat open, Home comes up behind
+   * it, after it. So Home takes the host only once it is the page the user is on.
+   */
+  override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+    super.onTopResumedActivityChanged(isTopResumedActivity)
+    if (isTopResumedActivity) pool.host?.onHostResume(this, this)
   }
 
   override fun onPause() {

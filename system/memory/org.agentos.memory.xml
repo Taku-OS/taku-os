@@ -2,5 +2,7 @@
 <permissions>
     <privapp-permissions package="org.agentos.memory">
         <permission name="android.permission.DUMP"/>
+        <!-- Revoke selected events when Assistant loses calendar access. -->
+        <permission name="android.permission.WATCH_APPOPS"/>
     </privapp-permissions>
 </permissions>
