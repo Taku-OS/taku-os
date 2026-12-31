@@ -123,7 +123,7 @@
     "system/audio-engine/src/org/agentos/audio/QwenOmniDriver.kt": "b4fd18d8856b05ad14789675c433ce28acbed6f2dbc0fd51ec299378bf5803e3",
     "system/audio-engine/src/org/agentos/audio/RouteGate.kt": "8577320f60b2394e5b788a2a4bc6990e2495d40df2242830ef02cdd5ef2c833a",
     "system/audio-engine/src/org/agentos/audio/SkydiveCommands.kt": "b0f3e62013d00a275cefeb00ae40f985a33bd357f301a7b4572ab4200b701d8b",
-    "system/audio-engine/src/org/agentos/audio/SkydiveDriver.kt": "16515dc1a7d261e3e18cf14e24f9bef9e4f9c3faf258a35b40af1cefb2e6efcf",
+    "system/audio-engine/src/org/agentos/audio/SkydiveDriver.kt": "09f088e1b99cf28ad0148621e8d308aafe890155290e8579e2a60e7ac25aefc4",
     "system/audio-engine/src/org/agentos/audio/SkydiveLens.kt": "2bdb5a858f57eae4422f712f212318d8e8d7894b1e1a39c9ba3e54a6493fd45e",
     "system/audio-engine/src/org/agentos/audio/SkydiveSignaling.kt": "a4c6458bd81f581429a6dd76b6299f59fd98f8776ba6625cf9e3f299f6c17dcd",
     "system/audio-engine/src/org/agentos/audio/StreamingPlayback.kt": "890b8e5a72ecaaaf64281872895f6a447a16cc1f087ce5b364e85716ef42bb31",
@@ -161,13 +161,13 @@
   "assets": [
     {
       "path": "system/audio-engine/prebuilt/TakuAudioEngine.apk",
-      "sha256": "64e882b03ffb06f77b7deb58d4eface0e407cb20be4961fde737548356877b5c",
+      "sha256": "d3af3676e3a1adbd9b817a59c8615cf30caff2fef4591e5396e4e585d9c8a6db",
       "bytes": 47647126
     },
     {
       "path": "system/audio-engine/prebuilt/audio-bridge.jar",
-      "sha256": "6a3f64ae98fd24c919516a3cd92a026aeea77910b7592bb24b554ed8cc48e649",
-      "bytes": 1815684
+      "sha256": "20097c04cd4e5b381e63811bdcababaaab93d9b34026254c6d30d330e7bd546a",
+      "bytes": 1815694
     },
     {
       "path": "system/audio-engine/prebuilt/models/asr/README.md",
@@ -2158,7 +2158,7 @@
     "assets/licenses/silero-vad-LICENSE": "2e63e9a38b6e8fc0c7bc37ce174caca1862870856c6daf5697cfb785e925520b",
     "assets/licenses/webrtc/webrtc-NOTICES.md": "d1f9382c6878ac024155fd6d44a5977329108bb8b0a01cea40e4a2f1d7de252e",
     "assets/licenses/webrtc/webrtc-sdk-LICENSE.txt": "e6b282fe6c0fb353928923470457f31b44cbab203effd60c0cde4a5bb96c8aec",
-    "classes.dex": "59bff688a92761a69af2ea313765d75d99cd0397838d3c960f53e7f1fded3c61",
+    "classes.dex": "edc05c5abbad9da053206973ea10ba20827e0e6dcc37fe1ecf9b3b793235715f",
     "lib/arm64-v8a/libonnxruntime.so": "33847ad43bffe204699fd4a27f7f3603452a8cdaf2f9a44983a0bc31ffcf2da1",
     "lib/arm64-v8a/libsherpa-onnx-c-api.so": "c85e2382e2ca12b0513826be926eaccfea896b4cbf568182e287671ba526f80d",
     "lib/arm64-v8a/libsherpa-onnx-cxx-api.so": "5eabb2bcf5a8af66aeab37431c09fab4a9c65cdebf02bd7e50f8c589044bd70e",
