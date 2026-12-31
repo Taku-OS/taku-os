@@ -17,11 +17,8 @@ internal data class AudioFalSettings(
     val models: List<AudioFalModel>,
     val error: AudioFalError?
 )
-internal enum class AudioLiveProvider(val profileId: String) {
-    GROK(AudioProfiles.LIVE_GROK),
-    GEMINI(AudioProfiles.LIVE_GEMINI),
-    MOSS(AudioProfiles.LIVE_MOSS)
-}
+/** The user's own model server: an address in their own network and a model name, neither of them secret. */
+internal data class AudioLocalModelSettings(val configured: Boolean, val endpoint: String?, val model: String?)
 internal enum class AudioGeminiError { KEY_UNREADABLE }
 internal data class AudioGeminiSettings(val configured: Boolean, val masked: String?, val error: AudioGeminiError?)
 /**
@@ -29,8 +26,10 @@ internal data class AudioGeminiSettings(val configured: Boolean, val masked: Str
  * aloud. The Broker stores it (`liveTalk.allowLockedReads` in `audio-settings.json`, on when unset) and always
  * publishes a boolean; a snapshot without one reads as not allowed (see [AudioSettings.allowLockedReads]).
  */
-internal data class AudioLiveSettings(val provider: AudioLiveProvider, val configured: Boolean, val gemini: AudioGeminiSettings,
-    val moss: AudioGeminiSettings = AudioGeminiSettings(false, null, null), val allowLockedReads: Boolean)
+internal data class AudioLiveSettings(val profile: LiveProfile, val configured: Boolean, val gemini: AudioGeminiSettings,
+    val moss: AudioGeminiSettings, val qwen: AudioGeminiSettings, val qwenWorkspace: String?, val local: AudioLocalModelSettings,
+    /** Whether this phone holds a ChatGPT login that Skydive can use, whatever the main assistant runs on. */
+    val chatgptLiveSignedIn: Boolean, val configuredProfiles: Set<String>, val allowLockedReads: Boolean)
 /**
  * "Hey Taku": the saved setting (`wake` in `audio-settings.json`) and the engine's live runtime [state]
  * (`off`, `listening`, `paused`, `stopped`, `blocked`) with [blockedReason] when blocked.
@@ -59,12 +58,16 @@ internal data class AudioSettingsSnapshot(
             .put("fal", JSONObject().put("configured", fal.configured).put("masked", fal.masked ?: JSONObject.NULL)
                 .put("model", fal.model).put("models", models).put("realtimeAvailable", false)
                 .put("error", fal.error?.name ?: JSONObject.NULL))
-            .put("live", JSONObject().put("configured", live.configured).put("profileId", live.provider.profileId)
+            .put("live", JSONObject().put("configured", live.configured).put("profileId", live.profile.id)
                 .put("allowLockedReads", live.allowLockedReads)
-                .put("gemini", JSONObject().put("configured", live.gemini.configured)
-                    .put("masked", live.gemini.masked ?: JSONObject.NULL).put("error", live.gemini.error?.name ?: JSONObject.NULL))
-                .put("moss", JSONObject().put("configured", live.moss.configured)
-                    .put("masked", live.moss.masked ?: JSONObject.NULL).put("error", live.moss.error?.name ?: JSONObject.NULL)))
+                .put("gemini", key(live.gemini)).put("moss", key(live.moss))
+                .put("qwen", key(live.qwen).put("workspace", live.qwenWorkspace ?: JSONObject.NULL))
+                .put("local", JSONObject().put("configured", live.local.configured).put("endpoint", live.local.endpoint ?: JSONObject.NULL)
+                    .put("model", live.local.model ?: JSONObject.NULL))
+                .put("chatgptLiveSignedIn", live.chatgptLiveSignedIn)
+                .put("profiles", JSONArray().apply {
+                    for (profile in AudioProfiles.liveProfiles) put(profile.toJson().put("configured", profile.id in live.configuredProfiles))
+                }))
             .put("wake", JSONObject().put("enabled", wake.enabled).put("allowWhenLocked", wake.allowWhenLocked)
                 .put("state", wake.state).put("blockedReason", wake.blockedReason ?: JSONObject.NULL))
             // The on-phone reading voices, so a settings page can offer them for each `reading` language.
@@ -72,7 +75,14 @@ internal data class AudioSettingsSnapshot(
                 for (voice in VoiceCatalog.voices) put(JSONObject().put("id", voice.id).put("language", voice.language).put("label", voice.label))
             })
     }
+
+    private fun key(settings: AudioGeminiSettings) = JSONObject().put("configured", settings.configured)
+        .put("masked", settings.masked ?: JSONObject.NULL).put("error", settings.error?.name ?: JSONObject.NULL)
 }
+
+/** What a caller may know about a Live model before it opens a call. */
+internal fun LiveProfile.toJson(): JSONObject = JSONObject().put("profileId", id).put("modelId", modelId).put("endpointRef", endpointRef)
+    .put("processing", processing).put("capabilities", JSONArray(capabilities.sorted().map { it.id }))
 
 internal sealed class AudioSettingsCommand {
     /** Saves, replaces or removes a provider key: trusted callers only, never a Permission Center grant. */
@@ -104,7 +114,18 @@ internal sealed class AudioSettingsCommand {
         override fun toString() = "SaveMossKey([redacted])"
     }
     object RemoveMossKey : AudioSettingsCommand() { override val isCredential get() = true }
-    data class SelectLiveProvider(val provider: AudioLiveProvider) : AudioSettingsCommand() {
+    class SaveQwenKey(private val key: String, private val workspace: String?) : AudioSettingsCommand() {
+        override val isCredential get() = true
+        internal fun addKey(request: JSONObject) { request.put("key", key); workspace?.let { request.put("workspace", it) } }
+        override fun toString() = "SaveQwenKey([redacted])"
+    }
+    object RemoveQwenKey : AudioSettingsCommand() { override val isCredential get() = true }
+    /** Decides which computer hears the user once `local` is selected. */
+    data class SaveLocalEndpoint(val endpoint: String, val model: String) : AudioSettingsCommand() {
+        override val isUserPrivacy get() = true
+    }
+    object RemoveLocalEndpoint : AudioSettingsCommand()
+    data class SelectLiveProvider(val profile: LiveProfile) : AudioSettingsCommand() {
         override val isUserPrivacy get() = true
     }
     data class SetAudioEnabled(val enabled: Boolean) : AudioSettingsCommand()
@@ -141,8 +162,10 @@ internal object AudioSettings {
             if (tokens.nextClean() != '\u0000') invalid()
             val action = string(request, "action")
             val fields = when (action) {
-                "read", "removeFalKey", "removeLiveKey", "removeMossKey" -> setOf("action")
+                "read", "removeFalKey", "removeLiveKey", "removeMossKey", "removeQwenKey", "removeLocalEndpoint" -> setOf("action")
                 "saveFalKey", "saveLiveKey", "saveMossKey" -> setOf("action", "key")
+                "saveQwenKey" -> setOf("action", "key") + if (request.has("workspace")) setOf("workspace") else emptySet()
+                "saveLocalEndpoint" -> setOf("action", "endpoint", "model")
                 "selectFalModel" -> setOf("action", "model")
                 "selectLiveProvider" -> setOf("action", "profileId")
                 "setAudioEnabled" -> setOf("action", "enabled")
@@ -166,7 +189,11 @@ internal object AudioSettings {
                 "removeLiveKey" -> AudioSettingsCommand.RemoveLiveKey
                 "saveMossKey" -> AudioSettingsCommand.SaveMossKey(string(request, "key"))
                 "removeMossKey" -> AudioSettingsCommand.RemoveMossKey
-                "selectLiveProvider" -> AudioSettingsCommand.SelectLiveProvider(liveProvider(string(request, "profileId")) ?: invalid())
+                "saveQwenKey" -> AudioSettingsCommand.SaveQwenKey(string(request, "key"), if (request.has("workspace")) string(request, "workspace") else null)
+                "removeQwenKey" -> AudioSettingsCommand.RemoveQwenKey
+                "saveLocalEndpoint" -> AudioSettingsCommand.SaveLocalEndpoint(string(request, "endpoint"), string(request, "model"))
+                "removeLocalEndpoint" -> AudioSettingsCommand.RemoveLocalEndpoint
+                "selectLiveProvider" -> AudioSettingsCommand.SelectLiveProvider(AudioProfiles.live(string(request, "profileId")) ?: invalid())
                 "setAudioEnabled" -> AudioSettingsCommand.SetAudioEnabled(request.opt("enabled") as? Boolean ?: invalid())
                 "configureLiveTalk" -> AudioSettingsCommand.ConfigureLiveTalk(request.opt("allowLockedReads") as? Boolean ?: invalid())
                 "configureWake" -> AudioSettingsCommand.ConfigureWake(
@@ -233,7 +260,11 @@ internal object AudioSettings {
             AudioSettingsCommand.RemoveLiveKey -> put("action", "removeLiveKey")
             is AudioSettingsCommand.SaveMossKey -> { put("action", "saveMossKey"); command.addKey(this) }
             AudioSettingsCommand.RemoveMossKey -> put("action", "removeMossKey")
-            is AudioSettingsCommand.SelectLiveProvider -> put("action", "selectLiveProvider").put("profileId", command.provider.profileId)
+            is AudioSettingsCommand.SaveQwenKey -> { put("action", "saveQwenKey"); command.addKey(this) }
+            AudioSettingsCommand.RemoveQwenKey -> put("action", "removeQwenKey")
+            is AudioSettingsCommand.SaveLocalEndpoint -> put("action", "saveLocalEndpoint").put("endpoint", command.endpoint).put("model", command.model)
+            AudioSettingsCommand.RemoveLocalEndpoint -> put("action", "removeLocalEndpoint")
+            is AudioSettingsCommand.SelectLiveProvider -> put("action", "selectLiveProvider").put("profileId", command.profile.id)
             is AudioSettingsCommand.SetAudioEnabled -> put("action", "setAudioEnabled").put("enabled", command.enabled)
             is AudioSettingsCommand.ConfigureLiveTalk -> put("action", "configureLiveTalk").put("allowLockedReads", command.allowLockedReads)
             is AudioSettingsCommand.ConfigureWake -> {
@@ -279,14 +310,14 @@ internal object AudioSettings {
         val masked = if (fal.isNull("masked")) null else text(fal, "masked")
         val falError = if (fal.isNull("error")) null else AudioFalError.valueOf(text(fal, "error"))
         val live = value.getJSONObject("live")
-        val provider = liveProvider(text(live, "profileId")) ?: error("Invalid Live Talk provider")
-        val gemini = live.getJSONObject("gemini")
-        val geminiMasked = if (gemini.isNull("masked")) null else text(gemini, "masked")
-        val geminiError = if (gemini.isNull("error")) null else AudioGeminiError.valueOf(text(gemini, "error"))
-        val moss = live.optJSONObject("moss")
-        val mossSettings = if (moss == null) AudioGeminiSettings(false, null, null) else AudioGeminiSettings(boolean(moss, "configured"),
-            if (moss.isNull("masked")) null else text(moss, "masked"),
-            if (moss.isNull("error")) null else AudioGeminiError.valueOf(text(moss, "error")))
+        val profile = AudioProfiles.live(text(live, "profileId")) ?: error("Invalid Live Talk provider")
+        fun optional(objectValue: JSONObject, key: String) = if (objectValue.isNull(key)) null else text(objectValue, key)
+        fun key(name: String): AudioGeminiSettings {
+            val entry = live.optJSONObject(name) ?: return AudioGeminiSettings(false, null, null)
+            return AudioGeminiSettings(boolean(entry, "configured"), optional(entry, "masked"), optional(entry, "error")?.let(AudioGeminiError::valueOf))
+        }
+        val local = live.optJSONObject("local")?.let { AudioLocalModelSettings(boolean(it, "configured"), optional(it, "endpoint"), optional(it, "model")) }
+            ?: AudioLocalModelSettings(false, null, null)
         // The Broker always publishes a boolean; one that is missing reads as not allowed, and any other
         // value than a boolean is an unreadable state.
         val allowLockedReads = if (live.has("allowLockedReads")) boolean(live, "allowLockedReads") else false
@@ -297,8 +328,9 @@ internal object AudioSettings {
         return AudioSettingsSnapshot(boolean(value, "enabled"), boolean(value, "audioEnabled"),
             revision("systemRevision"), revision("audioRevision"), Collections.unmodifiableMap(reading),
             AudioFalSettings(boolean(fal, "configured"), masked, text(fal, "model"), Collections.unmodifiableList(models), falError),
-            AudioLiveSettings(provider, boolean(live, "configured"), AudioGeminiSettings(boolean(gemini, "configured"), geminiMasked, geminiError), mossSettings,
-                allowLockedReads),
+            AudioLiveSettings(profile, boolean(live, "configured"), key("gemini"), key("moss"), key("qwen"),
+                live.optJSONObject("qwen")?.let { optional(it, "workspace") }, local, live.opt("chatgptLiveSignedIn") == true,
+                AudioProfiles.liveProfiles.filter { liveConfigured(value, it) }.mapTo(HashSet()) { it.id }, allowLockedReads),
             DictationResolver(context).inspect(value),
             AudioWakeSettings(setting.enabled, setting.allowWhenLocked, status.state, status.blockedReason))
     }
@@ -312,10 +344,21 @@ internal object AudioSettings {
      */
     fun allowLockedReads(snapshot: JSONObject?): Boolean = snapshot?.optJSONObject("live")?.opt("allowLockedReads") == true
 
+    /** The Live model the user selected; null without a snapshot or when it names one this build does not know. */
+    fun liveProfile(snapshot: JSONObject?): LiveProfile? = AudioProfiles.live(snapshot?.optJSONObject("live")?.opt("profileId") as? String)
+
+    /** Whether the key, login or address [profile] needs is there. */
+    fun liveConfigured(snapshot: JSONObject?, profile: LiveProfile): Boolean {
+        val live = snapshot?.optJSONObject("live")
+        return when (profile.account) {
+            "fal" -> snapshot?.optJSONObject("fal")?.opt("configured") == true
+            "chatgpt" -> live?.opt("chatgptLiveSignedIn") == true
+            else -> live?.optJSONObject(profile.account)?.opt("configured") == true
+        }
+    }
+
     private val WAKE_FIELDS = setOf("enabled", "allowWhenLocked")
     private val WAKE_MODES = setOf("pause", "resume", "stop")
-
-    private fun liveProvider(profileId: String): AudioLiveProvider? = AudioLiveProvider.entries.firstOrNull { it.profileId == profileId }
 
     private fun string(request: JSONObject, key: String): String = request.opt(key) as? String ?: invalid()
     private fun invalid(): Nothing = throw failure("INVALID_ARGUMENT")

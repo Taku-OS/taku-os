@@ -10,7 +10,7 @@ object AudioParameters {
         val keys=when(method) {
             "audio.capabilities" -> setOf("purpose","language","settingsScope")
             "audio.legacy.acquire" -> emptySet()
-            "audio.session.open" -> setOf("purpose","language","profileId","voiceId","speed","requestKey","targetLanguage","targetPackage","output","originalAudio","outgoingProfileId","outgoingVoiceId","outgoingSpeed","interruptible","settingsScope","muted","history","video","startCue","promotion","wake","greet")
+            "audio.session.open" -> setOf("purpose","language","profileId","voiceId","speed","requestKey","targetLanguage","targetPackage","output","originalAudio","outgoingProfileId","outgoingVoiceId","outgoingSpeed","interruptible","settingsScope","muted","history","video","startCue","promotion","wake","greet","screenActions")
             "audio.session.append" -> setOf("sessionId","index","text")
             "audio.session.finish","audio.session.close","audio.session.status" -> setOf("sessionId")
             "audio.live.mute" -> setOf("sessionId","muted")
@@ -41,6 +41,7 @@ object AudioParameters {
             // The wakeId the engine gave Taku Agent for a "Hey Taku" hit: a UUID, used once by the call it opens.
             if(params.has("wake") && (purpose!="LIVE_TALK" || (params.opt("wake") as? String)?.matches(WAKE_ID)!=true))invalid("Wake applies only to Live Talk and must be a wake identifier")
             if(params.has("greet") && (purpose!="LIVE_TALK" || params.opt("greet") !is Boolean))invalid("Greet applies only to Live Talk and must be boolean")
+            if(params.has("screenActions") && (purpose!="LIVE_TALK" || params.opt("screenActions") !is Boolean))invalid("Screen actions apply only to Live Talk and must be boolean")
             if(params.has("history")) {
                 if(purpose!="LIVE_TALK")invalid("Conversation history applies only to Live Talk")
                 val history=params.optJSONArray("history") ?: invalid("History must be an array")
@@ -62,15 +63,16 @@ object AudioParameters {
             val media=purpose in listOf("MEDIA_TRANSLATE","CALL_TRANSLATE")
             val languages=if(media)listOf("zh-CN","en-US","ja-JP","ko-KR")else listOf("zh-CN","en-US")
             if(language !in languages)invalid("Select an available language")
-            val profile=if(purpose=="LIVE_TALK")AudioProfiles.LIVE_GROK else if(media)AudioProfiles.defaultMedia(falModel,call) else if(purpose=="SPEAK")"kokoro" else "zipformer"
-            val selected=string(params,"profileId",profile)
+            val profile=if(media)AudioProfiles.defaultMedia(falModel,call) else if(purpose=="SPEAK")"kokoro" else "zipformer"
+            // Live Talk names no default here: an open without a profile gets the one the user selected.
+            val selected=if(purpose=="LIVE_TALK" && !params.has("profileId"))null else string(params,"profileId",profile)
             val supportedProfiles = when {
                 media -> AudioProfiles.media
                 purpose == "DICTATION" -> AudioProfiles.dictation.keys
                 purpose == "LIVE_TALK" -> AudioProfiles.live
                 else -> setOf(profile)
             }
-            if(selected !in supportedProfiles)invalid("The model does not support this purpose")
+            if(selected!=null && selected !in supportedProfiles)invalid("The model does not support this purpose")
             if(selected=="fal-whisper" && (purpose !in listOf("DICTATION","MEDIA_TRANSLATE") || string(params,"output","CAPTIONS")!="CAPTIONS" || string(params,"voiceId","").isNotEmpty() || params.optDouble("speed",1.0)!=1.0))invalid("Whisper supports transcription or captions only, without voice or speed settings")
             if(purpose=="LIVE_TALK" && (string(params,"voiceId","").isNotEmpty() || params.optDouble("speed",1.0)!=1.0))invalid("Live Talk uses its configured voice")
             if(string(params,"voiceId","").length>128)invalid("Voice identifier is too long")

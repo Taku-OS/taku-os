@@ -4,7 +4,8 @@ package org.agentos.audio
 /** Device-independent session semantics. PCM and credentials stay behind the driver. */
 enum class AudioPhase { Preparing, Ready, Running, Draining, Stopping, Closed }
 data class AudioRequest @JvmOverloads constructor(val purpose: String = "DICTATION", val language: String = "zh-CN",
-    val profileId: String = if(purpose=="LIVE_TALK") AudioProfiles.LIVE_GROK else if(purpose=="LEGACY_REALTIME") "native-realtime" else if(purpose=="SPEAK") "kokoro" else if(purpose in listOf("MEDIA_TRANSLATE","CALL_TRANSLATE")) "fal-kotoba" else "zipformer", val voiceId: String = "", val speed: Float = 1f,
+    /** Empty for Live Talk means the model the user selected; the engine refuses any other name than that one. */
+    val profileId: String = if(purpose=="LIVE_TALK") "" else if(purpose=="LEGACY_REALTIME") "native-realtime" else if(purpose=="SPEAK") "kokoro" else if(purpose in listOf("MEDIA_TRANSLATE","CALL_TRANSLATE")) "fal-kotoba" else "zipformer", val voiceId: String = "", val speed: Float = 1f,
     val targetLanguage: String = "zh-CN", val targetPackage: String = "", val output: String = "CAPTIONS", val originalAudio: String = "KEEP",
     val outgoingProfileId: String = profileId, val outgoingVoiceId: String = "", val outgoingSpeed: Float = 1f,
     val interruptible: Boolean = false, val muted: Boolean = false, val history: List<LiveHistoryTurn> = emptyList(),
@@ -16,7 +17,12 @@ data class AudioRequest @JvmOverloads constructor(val purpose: String = "DICTATI
      */
     val wake: String? = null,
     /** Live Talk only: the model speaks first, once at the start of the session (never after a reconnect). */
-    val greet: Boolean = false)
+    val greet: Boolean = false,
+    /**
+     * Live Talk only: the caller carries out [LiveAudioEvent.ScreenAction] and answers each one. Without
+     * it no model is told that it can operate the phone or draw on it.
+     */
+    val screenActions: Boolean = false)
 
 data class AudioEvent(val sessionId: String, val sequence: Long, val phase: AudioPhase, val type: String,
     val text: String = "", val segment: Long = 0, val final: Boolean = false,
@@ -42,6 +48,13 @@ sealed interface LiveAudioEvent {
      * `status`, `history`, `video` (`videoSource:"none"` only), `mute` and `stop` arrive unowned.
      */
     data class Tool(val callId: String, val itemId: String, val action: String, val text: String, val args: String = "{}") : LiveAudioEvent
+    /**
+     * One step the model takes on the screen, for a caller that opened with [AudioRequest.screenActions].
+     * [args] is a JSON object; points count from the top left in a grid of `width` x `height` that spans
+     * the whole screen, whatever its real size. The caller decides whether the step is allowed, carries it
+     * out and answers with [LiveAudioCommand.ToolResult] (`state` `done` or `failed`, and `message`).
+     */
+    data class ScreenAction(val callId: String, val action: String, val args: String) : LiveAudioEvent
     data class Mic(val muted: Boolean) : LiveAudioEvent
     data class Speech(val active: Boolean) : LiveAudioEvent
     data class TaskResult(val offerId: String, val sent: Boolean) : LiveAudioEvent
@@ -144,12 +157,66 @@ interface AudioDriver {
     fun close()
 }
 
+/** What a Live Talk driver can do. What one call may do is less: the caller, the user and the lock screen narrow it. */
+enum class LiveCapability(val id: String) {
+    /** The model receives the shared screen. */
+    SCREEN_SHARE("screenShare"),
+    /** `audio.live.snapshot` hands out one still of the shared screen. */
+    SNAPSHOT("snapshot"),
+    /** The model is told the controls on the screen, not only its picture. */
+    OBSERVE_NODES("observeNodes"),
+    /** The model operates the phone through [LiveAudioEvent.ScreenAction]. */
+    ACT("act"),
+    /** The model draws on the screen through [LiveAudioEvent.ScreenAction]. */
+    ANNOTATE("annotate"),
+    /** The model hands work to Taku Agent. */
+    DELEGATE("delegate"),
+    /** Speaking over the model stops it. */
+    INTERRUPT("interrupt"),
+    /** The user's words come back as text ([LiveAudioEvent.Input]). */
+    INPUT_TRANSCRIPT("inputTranscript"),
+}
+
+/** One Live Talk model as the phone knows it. The only place that says what it is and what it can do. */
+class LiveProfile(
+    val id: String,
+    /** The provider's model name; empty when the user names it. */
+    val modelId: String,
+    /** Which service answers. A name, never an address. */
+    val endpointRef: String,
+    /** Whose login or key pays for it: the entry of the settings snapshot that says whether it is there. */
+    val account: String,
+    val capabilities: Set<LiveCapability>,
+    /** The phone reads the answers aloud itself, so the reading voices must be installed. */
+    val speaksOnPhone: Boolean = false,
+    /** The phone writes down the user's words itself, so the recognition model must be installed. */
+    val hearsOnPhone: Boolean = false,
+    val processing: String = "CLOUD_AUDIO",
+)
+
 /** Implemented cloud profiles and the voices exposed by this build. */
 object AudioProfiles {
     const val LIVE_GROK = "fal-grok"
     const val LIVE_GEMINI = "gemini-live"
     const val LIVE_MOSS = "moss-live"
-    val live = setOf(LIVE_GROK, LIVE_GEMINI, LIVE_MOSS)
+    const val LIVE_SKYDIVE = "skydive"
+    const val LIVE_QWEN = "qwen-omni"
+    const val LIVE_LOCAL = "local"
+    private val conversation = setOf(LiveCapability.DELEGATE, LiveCapability.INTERRUPT, LiveCapability.INPUT_TRANSCRIPT)
+    private val screen = setOf(LiveCapability.SCREEN_SHARE, LiveCapability.ACT, LiveCapability.ANNOTATE)
+    /** The broker saves only these ids; tests/LiveProfileRegistryTest.py keeps both lists the same. */
+    val liveProfiles = listOf(
+        // Skydive never says what it heard.
+        LiveProfile(LIVE_SKYDIVE, "skydive", "chatgpt-realtime", "chatgpt", screen + LiveCapability.DELEGATE + LiveCapability.INTERRUPT, speaksOnPhone = true),
+        LiveProfile(LIVE_QWEN, "qwen3.8-omni-flash-realtime", "dashscope-realtime", "qwen", conversation + screen, speaksOnPhone = true),
+        LiveProfile(LIVE_MOSS, "moss-live-1.0", "mosi-realtime", "moss", conversation + LiveCapability.SCREEN_SHARE + LiveCapability.SNAPSHOT),
+        LiveProfile(LIVE_GEMINI, "gemini-3.8-live", "google-live", "gemini", conversation),
+        LiveProfile(LIVE_GROK, "grok-voice", "fal-realtime", "fal", conversation),
+        LiveProfile(LIVE_LOCAL, "", "own-network", "local", conversation, speaksOnPhone = true, hearsOnPhone = true, processing = "OWN_NETWORK"),
+    )
+    val live = liveProfiles.mapTo(linkedSetOf()) { it.id }
+    /** The profile called [id], or null. An unknown one is refused, never replaced: each sends the user's voice somewhere else. */
+    fun live(id: String?): LiveProfile? = liveProfiles.firstOrNull { it.id == id }
     val dictation: Map<String,DictationBackend> = linkedMapOf(
         "zipformer" to DictationBackend("zipformer",listOf("zh-CN","en-US"),"LOCAL",true,false,null,5000),
         "fal-whisper" to DictationBackend("fal-whisper",listOf("zh-CN","en-US"),"CLOUD_AUDIO",false,true,60000,100000),

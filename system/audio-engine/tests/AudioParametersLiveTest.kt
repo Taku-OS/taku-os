@@ -44,6 +44,16 @@ fun main() {
     rejects("unknown initial video", "audio.session.open", JSONObject().put("purpose", "LIVE_TALK").put("video", "window"))
     rejects("camera initial video", "audio.session.open", JSONObject().put("purpose", "LIVE_TALK").put("video", "camera"))
     rejects("initial video outside Live Talk", "audio.session.open", JSONObject().put("purpose", "DICTATION").put("video", "screen"))
+    // Every registered model may be named, an unknown one never; without a name the engine takes the selected one.
+    for(profile in AudioProfiles.live) accepts("audio.session.open", JSONObject().put("purpose", "LIVE_TALK").put("profileId", profile))
+    accepts("audio.session.open", JSONObject().put("purpose", "LIVE_TALK"))
+    for(unknown in listOf("grok", "moss-live-2", "", "zipformer")) rejects("profile $unknown", "audio.session.open", JSONObject().put("purpose", "LIVE_TALK").put("profileId", unknown))
+    if(audioOpenParams(AudioRequest(purpose = "LIVE_TALK")).has("profileId")) throw AssertionError("a typed open names a model nobody chose")
+    val acting = audioOpenParams(AudioRequest(purpose = "LIVE_TALK", profileId = "skydive", screenActions = true))
+    if(acting.opt("screenActions") != true) throw AssertionError("typed open drops screenActions")
+    accepts("audio.session.open", acting)
+    rejects("screen actions outside Live Talk", "audio.session.open", JSONObject().put("purpose", "DICTATION").put("screenActions", true))
+    rejects("screen actions as text", "audio.session.open", JSONObject().put("purpose", "LIVE_TALK").put("screenActions", "true"))
     // CON373-R1-m1: live text is bounded at 12,000 characters everywhere.
     accepts("audio.live.text", JSONObject().put("sessionId", id).put("text", "x".repeat(12_000)))
     rejects("live text over 12,000", "audio.live.text", JSONObject().put("sessionId", id).put("text", "x".repeat(12_001)))

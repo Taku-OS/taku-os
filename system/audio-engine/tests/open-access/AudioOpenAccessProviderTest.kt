@@ -118,6 +118,33 @@ fun main() {
     check(!AudioSettings.allowLockedReads(null) && !AudioSettings.allowLockedReads(JSONObject()))
     println("PASS AudioOpenAccessProviderTest: configureLiveTalk stores allowLockedReads (default on) and is a taku.control setting an app may only turn off")
 
+    // The Live models: every registered one can be selected and is described; a saved one this build does not know is
+    // reported as unreadable, and a session finds no model to open rather than another one.
+    fun action(name: String, vararg fields: Pair<String, Any?>) = JSONObject().put("action", name).apply { fields.forEach { (k, v) -> put(k, v) } }.toString()
+    for (id in AudioProfiles.live) check(call(2000, select(id)).getJSONObject("result").getJSONObject("live").getString("profileId") == id) { id }
+    val live = call(2000, action("saveQwenKey", "key" to "fixture", "workspace" to "ws-1")).getJSONObject("result").getJSONObject("live")
+    check(EngineConfig.requests.last().keySet() == setOf("op", "action", "key", "workspace") && !live.toString().contains("fixture"))
+    val profiles = live.getJSONArray("profiles").let { list -> List(list.length(), list::getJSONObject) }.associateBy { it.getString("profileId") }
+    check(profiles.keys == AudioProfiles.live && live.getBoolean("chatgptLiveSignedIn"))
+    check(profiles.filterValues { it.getBoolean("configured") }.keys == setOf("skydive", "qwen-omni")) { "each model by its own login or key: $profiles" }
+    fun can(id: String) = profiles.getValue(id).getJSONArray("capabilities").let { list -> List(list.length(), list::getString) }.toSet()
+    check(can("skydive") == setOf("screenShare", "act", "annotate", "delegate", "interrupt")) { "Skydive never says what it heard" }
+    check(can("moss-live") == setOf("screenShare", "snapshot", "delegate", "interrupt", "inputTranscript"))
+    check(can("qwen-omni") == setOf("screenShare", "act", "annotate", "delegate", "interrupt", "inputTranscript"))
+    for (id in listOf("gemini-live", "fal-grok", "local")) check(can(id) == setOf("delegate", "interrupt", "inputTranscript")) { id }
+    check(!AudioSettingsCommand.SaveQwenKey("secret", null).toString().contains("secret"))
+    for (arg in listOf(action("saveQwenKey"), action("saveQwenKey", "key" to "k", "extra" to 1), action("saveLocalEndpoint", "endpoint" to "http://10.0.0.1"),
+        action("removeQwenKey", "key" to "k"))) check(call(2000, arg).getString("code") == "INVALID_ARGUMENT") { arg }
+    val writesBefore = EngineConfig.requests.size
+    for (arg in listOf(action("saveQwenKey", "key" to "k"), action("removeQwenKey"), action("saveLocalEndpoint", "endpoint" to "http://10.0.0.1", "model" to "m")))
+        check(call(thirdParty, arg).getString("code") == "PERMISSION_DENIED") { "a granted app changed where the user is heard: $arg" }
+    check(EngineConfig.requests.size == writesBefore)
+    EngineConfig.provider = "future-live"
+    check(call(2000, action("read")).getString("code") == "CONFIG_UNAVAILABLE")
+    check(AudioSettings.liveProfile(EngineConfig.control(JSONObject())) == null && AudioSettings.liveProfile(null) == null) { "an unknown model is no model" }
+    EngineConfig.provider = AudioProfiles.LIVE_MOSS
+    println("PASS AudioOpenAccessProviderTest: six Live models with their own capabilities and accounts; an unknown one is refused")
+
     // Hey Taku: the snapshot carries the setting and the engine's runtime state.
     fun wake(answer: JSONObject) = answer.getJSONObject("result").getJSONObject("wake")
     fun configureWake(vararg fields: Pair<String, Any?>) = JSONObject().put("action", "configureWake").apply { fields.forEach { (k, v) -> put(k, v) } }.toString()

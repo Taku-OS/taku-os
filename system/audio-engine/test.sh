@@ -62,6 +62,18 @@ part_http() {
   "$JDK/bin/java" -cp "$TESTS/live-http.jar:$LIVE_HTTP_CP" org.agentos.audio.LiveConnectHttpTestKt
 }
 
+part_live_text() {
+  # Models that the phone speaks for. The driver runs on its real worker against a synthetic peer.
+  LIVE_TEXT=system/audio-engine/src/org/agentos/audio
+  "$KOTLINC" system/audio-engine/tests/live-driver/fakes/*.kt system/audio-engine/tests/live-driver-basic/fakes/Base64.kt system/audio-engine/tests/live-text-driver/*.kt \
+    system/audio-engine/contract/org/agentos/audio/*.kt \
+    $LIVE_TEXT/{LiveConversationDriver,LiveSpeech,LiveScreenShare,LiveScreenStep,LiveSecureMask,SkydiveDriver,SkydiveCommands,SkydiveSignaling}.kt \
+    $LIVE_TEXT/{MossWireProtocol,LiveDevicePrivacy,LiveLink,LiveConnectCuePolicy,LiveDuplex,WakePolicy,LiveGreeting}.kt \
+    $LIVE_TEXT/realtime/{WebRtcPeerTransport,ExternalAudio,VideoTrackPublisher}.kt \
+    -classpath "$JSON_JAR" -include-runtime -jvm-target 17 -nowarn -d $TESTS/live-text.jar
+  "$JDK/bin/java" -cp $TESTS/live-text.jar:"$JSON_JAR" org.agentos.audio.SkydiveDriverTestKt
+}
+
 part_moss_driver() {
   # MossLiveDriver control flow against Android/socket/media fakes (CON-373 R1 regressions).
   "$KOTLINC" system/audio-engine/tests/live-driver/fakes/*.kt system/audio-engine/tests/live-driver/MossLiveDriverTest.kt system/audio-engine/tests/live-driver/MossLiveConnectTest.kt \
@@ -139,7 +151,7 @@ part_realtime() {
   "$JDK/bin/java" -cp $TESTS/realtime.jar:"$JSON_JAR" org.agentos.audio.realtime.IsolatedPeerTransportTestKt
 }
 
-[ $# -gt 0 ] || set -- runtime wire wake route http moss-driver basic-driver policies translation open-access realtime
+[ $# -gt 0 ] || set -- runtime wire wake route http moss-driver basic-driver live-text policies translation open-access realtime
 for part in "$@"; do
   declare -F "part_${part//-/_}" >/dev/null || { echo "Unknown audio engine test part: $part" >&2; exit 2; }
 done

@@ -10,6 +10,7 @@ class EngineConfig {
     companion object {
         val requests: MutableList<JSONObject> = java.util.Collections.synchronizedList(ArrayList<JSONObject>())
         @Volatile var provider = AudioProfiles.LIVE_MOSS
+        @Volatile var qwen = false
         /** Like the Broker: unset until configureLiveTalk stores it; the snapshot then publishes the default, true. */
         @Volatile var allowLockedReads: Boolean? = null
         /** The broker's `wake` setting, defaults off and allowed when locked. */
@@ -23,12 +24,16 @@ class EngineConfig {
                 if (request.has("enabled")) wakeEnabled = request.getBoolean("enabled")
                 if (request.has("allowWhenLocked")) wakeWhenLocked = request.getBoolean("allowWhenLocked")
             }
+            if (request.optString("action") == "saveQwenKey") qwen = true
+            if (request.optString("action") == "removeQwenKey") qwen = false
             return JSONObject().put("enabled", true).put("audioEnabled", true).put("systemRevision", 1).put("audioRevision", requests.size)
                 .put("reading", JSONObject()).put("dictation", JSONObject())
                 .put("fal", JSONObject().put("configured", false).put("masked", JSONObject.NULL).put("model", "m")
                     .put("models", JSONArray()).put("realtimeAvailable", false).put("error", JSONObject.NULL))
                 .put("live", JSONObject().put("profileId", provider).put("configured", true)
                     .put("gemini", JSONObject().put("configured", false).put("masked", JSONObject.NULL).put("error", JSONObject.NULL))
+                    .put("qwen", JSONObject().put("configured", qwen).put("masked", JSONObject.NULL).put("error", JSONObject.NULL).put("workspace", JSONObject.NULL))
+                    .put("chatgptLiveSignedIn", true)
                     .put("allowLockedReads", allowLockedReads ?: true))
                 .put("wake", JSONObject().put("enabled", wakeEnabled).put("allowWhenLocked", wakeWhenLocked))
         }
