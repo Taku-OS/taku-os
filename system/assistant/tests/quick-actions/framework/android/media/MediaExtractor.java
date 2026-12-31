@@ -10,5 +10,16 @@ public final class MediaExtractor {
     }
     public int getTrackCount(){return tracks.length;}
     public MediaFormat getTrackFormat(int i){return new MediaFormat(tracks[i]);}
+    public static byte[][] samples={};
+    private final java.util.List<Integer> selected=new java.util.ArrayList<>();
+    private int index;
+    public void selectTrack(int track){selected.add(track);}
+    public int getSampleTrackIndex(){return index<samples.length?selected.get(index%selected.size()):-1;}
+    public long getSampleSize(){return index<samples.length?samples[index].length:-1;}
+    public int readSampleData(java.nio.ByteBuffer buffer,int offset){
+        buffer.put(offset,samples[index]);
+        return samples[index].length;
+    }
+    public boolean advance(){return ++index<samples.length;}
     public void release(){onRelease.run();}
 }

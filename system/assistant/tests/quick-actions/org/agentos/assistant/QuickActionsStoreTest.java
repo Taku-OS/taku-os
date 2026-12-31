@@ -12,6 +12,9 @@ import android.os.PersistableBundle;
 import java.awt.image.BufferedImage;
 import java.io.*;
 import java.lang.reflect.Proxy;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -223,12 +226,30 @@ public final class QuickActionsStoreTest {
         }
         MediaMetadataRetriever.duration="1234";
         check(resolver.inserts==originalInserts,"Contradictory or missing metadata rejected before insertion");
-        for(String[] tracks:new String[][]{{},{"audio/aac"},{"video/avc","audio/aac"},{null},{"application/octet-stream"}}){
+        String meta="application/octet-stream", avc="video/avc";
+        for(String[] tracks:new String[][]{{},{"audio/aac"},{avc,"audio/aac"},{null},{meta},{avc,meta},
+                {avc,avc},{avc,avc,meta},{avc,meta,"AuDiO/opus"},{avc,"audio/aac",meta},
+                {avc,meta,null},{avc,"",meta},{avc,"text/plain",meta},{avc,"application/meta",meta},
+                {avc,meta,meta,meta},{"video/"},{"video/avc;audio=aac"}}){
             MediaExtractor.tracks=tracks;int before=resolver.deletes;
             fails("RECORDING_FINALIZE_FAILED",()->QuickActionsMedia.video(context,file,"Screen",100,30));
             check(resolver.updates==updates&&resolver.deletes==before+1,"Unknown or audible tracks never visible");
         }
-        MediaExtractor.tracks=new String[]{"video/avc"};
+        byte[] v1=ByteBuffer.allocate(28).order(ByteOrder.LITTLE_ENDIAN)
+                .put("#VV1NSC0PET1ME!#".getBytes(StandardCharsets.US_ASCII)).putInt(1).putLong(42).array();
+        byte[] v2=ByteBuffer.allocate(40).order(ByteOrder.LITTLE_ENDIAN)
+                .put("#VV1NSC0PET1ME2#".getBytes(StandardCharsets.US_ASCII)).putInt(2).putLong(0).putInt(1).putLong(42).array();
+        MediaExtractor.tracks=new String[]{meta,avc,meta};
+        for(byte[][] samples:new byte[][][]{{},{v1},{v1,v1},{v1,new byte[40]},{v2,java.util.Arrays.copyOf(v1,27)},{v1,v2,v1}}){
+            MediaExtractor.samples=samples;
+            int before=resolver.deletes;
+            fails("RECORDING_FINALIZE_FAILED",()->QuickActionsMedia.video(context,file,"Screen",100,30));
+            check(resolver.updates==updates&&resolver.deletes==before+1,"Unrecognized metadata never visible");
+        }
+        MediaExtractor.samples=new byte[][]{v2,v1};
+        check(!QuickActionsMedia.video(context,file,"Screen",100,30).getBoolean("withAudio"),"Silent Android 16 recording");
+        updates=resolver.updates;
+        MediaExtractor.tracks=new String[]{avc};
         MediaMetadataRetriever.onClose=()->Thread.currentThread().interrupt();
         int before=resolver.inserts;
         fails("OPERATION_CANCELLED",()->QuickActionsMedia.video(context,file,"Screen",100,30));

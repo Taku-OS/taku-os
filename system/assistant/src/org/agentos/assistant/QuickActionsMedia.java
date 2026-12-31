@@ -16,6 +16,9 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.security.MessageDigest;
@@ -116,12 +119,43 @@ final class QuickActionsMedia {
         MediaExtractor extractor = new MediaExtractor();
         try {
             extractor.setDataSource(context, uri, null);
-            if (extractor.getTrackCount() != 1) throw new IOException("RECORDING_FINALIZE_FAILED");
-            String mime = extractor.getTrackFormat(0).getString(MediaFormat.KEY_MIME);
-            if (mime == null || !mime.matches("video/[a-zA-Z0-9.+_-]+")) throw new IOException("RECORDING_FINALIZE_FAILED");
+            int count = extractor.getTrackCount();
+            if (count != 1 && count != 3) throw new IOException("RECORDING_FINALIZE_FAILED");
+            int videos = 0;
+            for (int i = 0; i < count; i++) {
+                String mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME);
+                if (mime != null && mime.matches("video/[a-zA-Z0-9.+_-]+")) videos++;
+                else if ("application/octet-stream".equals(mime)) extractor.selectTrack(i);
+                else throw new IOException("RECORDING_FINALIZE_FAILED");
+            }
+            if (videos != 1) throw new IOException("RECORDING_FINALIZE_FAILED");
+            if (count == 3) verifyWinscopeTimestamps(extractor);
         } catch (RuntimeException invalid) {
             throw new IOException("RECORDING_FINALIZE_FAILED", invalid);
         } finally { extractor.release(); }
+    }
+    // Android 16 screenrecord writes one Winscope v1 and one v2 sample. The MIME
+    // alone is generic, so check both headers and their little-endian frame tables.
+    private static void verifyWinscopeTimestamps(MediaExtractor extractor) throws IOException {
+        int firstTrack = extractor.getSampleTrackIndex();
+        int v1Frames = 0, v2Frames = 0;
+        for (int i = 0; i < 2; i++) {
+            long size = extractor.getSampleSize();
+            if (size < 20 || size > 1024 * 1024 || (i == 1 && extractor.getSampleTrackIndex() == firstTrack))
+                throw new IOException("RECORDING_FINALIZE_FAILED");
+            ByteBuffer sample = ByteBuffer.allocate((int) size).order(ByteOrder.LITTLE_ENDIAN);
+            if (extractor.readSampleData(sample, 0) != size) throw new IOException("RECORDING_FINALIZE_FAILED");
+            String header = new String(sample.array(), 0, 16, StandardCharsets.US_ASCII);
+            if ("#VV1NSC0PET1ME!#".equals(header)) {
+                v1Frames = sample.getInt(16);
+                if (v1Frames <= 0 || size != 20 + 8L * v1Frames) throw new IOException("RECORDING_FINALIZE_FAILED");
+            } else if ("#VV1NSC0PET1ME2#".equals(header) && size >= 32 && sample.getInt(16) == 2) {
+                v2Frames = sample.getInt(28);
+                if (v2Frames <= 0 || size != 32 + 8L * v2Frames) throw new IOException("RECORDING_FINALIZE_FAILED");
+            } else throw new IOException("RECORDING_FINALIZE_FAILED");
+            if (extractor.advance() != (i == 0)) throw new IOException("RECORDING_FINALIZE_FAILED");
+        }
+        if (v1Frames != v2Frames) throw new IOException("RECORDING_FINALIZE_FAILED");
     }
     private static JSONObject publish(Context context, File file, byte[] png, String name, long now, int width, int height, long duration) throws Exception {
         ContentResolver resolver = context.getContentResolver();
