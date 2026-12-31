@@ -628,7 +628,7 @@ class NshGenUiHostViewTest {
     host.show(next, NshSurface.FEED, glass)
     settle()
     assertEquals("the card's own window has none, so its picture can lie on the window as that is", CardGround(dark = false, argb = 0), CardGround.from(mounts.last().data))
-    assertEquals("the frame around the card has it already", View.GONE, veil.visibility)
+    assertEquals("the frame around the card has it already", View.INVISIBLE, veil.visibility)
 
     keepFrameTime()
     attach()
@@ -790,7 +790,7 @@ class NshGenUiHostViewTest {
     assertSurfaceUntouched()
   }
   private fun assertUnveiled(why: String) {
-    assertEquals(why, View.GONE, veil.visibility)
+    assertEquals(why, View.INVISIBLE, veil.visibility)
     assertSurfaceUntouched()
   }
   private fun assertSurfaceUntouched() {
@@ -1536,7 +1536,7 @@ class NshGenUiHostViewTest {
   private val pictures get() = sent.filter { it.what == InlineRenderContract.MSG_PICTURE }
 
   /** The render service answering the request for the picture of the mounted card, all of it in [color]. */
-  private fun picture(color: Int) = reply(InlineRenderContract.MSG_PICTURE) {
+  private fun picture(color: Int) = reply(InlineRenderContract.MSG_PICTURE, pictures.last()) {
     putBoolean("ok", true)
     putParcelable("picture", Bitmap.createBitmap(40, 30, Bitmap.Config.ARGB_8888).apply { eraseColor(color) })
   }

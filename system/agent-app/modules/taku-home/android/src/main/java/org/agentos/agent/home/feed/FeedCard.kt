@@ -1,5 +1,8 @@
 package org.agentos.agent.home.feed
 
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -94,6 +97,31 @@ data class FeedCard(
   val actions: Map<String, CardAction>,
   val json: JSONObject,
 ) {
+  /**
+   * A reminder's TSX and pin can both contain arbitrary wall-clock text. Until a new publication
+   * arrives, show the actual local start and qualify the original summary with its source zone.
+   * Project a copy only: changing back must restore the original project and placement.
+   */
+  internal fun forDeviceZone(zone: ZoneId): FeedCard {
+    if (!id.startsWith("rec.connector.google-calendar.")) return this
+    val from = json.optString("displayTimeZone")
+    if (from.isBlank() || from == zone.id) return this
+    val start = json.optLong("eventStartMillis").takeIf { it in 1..253402300799999L }
+    val local = start?.let { Instant.ofEpochMilli(it).atZone(zone).format(DateTimeFormatter.ofPattern("MMM d HH:mm")) }
+    val text = listOfNotNull(local?.let { "$it · ${zone.id}" }, "[$from] $summary").joinToString("\n")
+    val display = JSONObject(json.toString())
+      .put("summary", text)
+      .put("ui", JSONObject().put("catalog", NSH_CATALOG).put("body", SUMMARY_BODY))
+      .put("layout", JSONObject().put("span", "full").put("surface", "card"))
+    display.getJSONObject("pin").apply {
+      put("label", app.take(24))
+      put("detail", local ?: from.take(32))
+      remove("value")
+    }
+    return copy(summary = text, span = CardSpan.FULL, surface = CardSurface.CARD,
+      pin = pin.copy(label = app.take(24), detail = local ?: from.take(32), value = null), json = display)
+  }
+
   fun expired(now: Long) = expiresAt != null && expiresAt <= now
 
   /**

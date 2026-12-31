@@ -24,6 +24,10 @@ final class FeedAgentOnDevice {
                 return PhoneGenUi.build(presentationRef, project);
             }
 
+            @Override public JSONObject files(JSONObject project) throws Exception {
+                return PhoneGenUi.projectFiles(project);
+            }
+
             @Override public JSONObject library() throws Exception {
                 return PhoneGenUi.library();
             }

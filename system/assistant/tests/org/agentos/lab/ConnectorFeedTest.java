@@ -272,6 +272,10 @@ public final class ConnectorFeedTest {
                     .put("declarations", "export declare function TakuListRow(props: TakuListRowProps): JSX.Element;")));
         }
 
+        @Override public JSONObject files(JSONObject project) throws Exception {
+            return sources.get(Integer.parseInt(project.getString("projectId").substring(5)) - 1).getJSONObject("files");
+        }
+
         @Override public JSONObject build(String presentationRef, JSONObject project) throws Exception {
             if (!failure.isEmpty()) throw new ConnectorFeed.Refused("COMPILE_FAILED", failure);
             building.run();
@@ -2022,6 +2026,22 @@ public final class ConnectorFeedTest {
             // In San Juan the event is at 23:39 the day before, and the card says so.
             JSONObject there = rig.agent.tool(thread, card("google-calendar:evt_sync", 0.9, "Design sync, Today 11:39 PM").put("startsAt", "2026-12-31T03:39:00Z").put("expiresAt", start + ConnectorFeed.HOUR));
             check(there.getBoolean("shown") && rig.cards.tend(account).length() == 0, "published where 03:39Z is 11:39 PM: " + there);
+
+            JSONObject published = rig.feed.cards.get(there.getString("cardId"));
+            check(published.getString("displayTimeZone").equals("America/Puerto_Rico") && published.getLong("eventStartMillis") == start,
+                    "Home can show the local time while a new design is pending");
+            JSONObject cancelled = card("google-calendar:evt_cancel", 0.9, "Cancelled");
+            JSONObject files = cancelled.getJSONObject("project").getJSONObject("files");
+            String template = files.getString("App.tsx");
+            files.put("App.tsx", template.replace("{params.actions.done.label}", "\"Open calendar event\""));
+            check(rig.agent.tool(thread, cancelled).optString("code").equals("INVALID_CARD"), "a fixed Open button cannot dismiss");
+            JSONObject reused = rig.projects.build("feed:old", cancelled.getJSONObject("project"));
+            check(rig.agent.tool(thread, new JSONObject(cancelled.toString()).put("project", reused)).optString("code").equals("INVALID_CARD"),
+                    "an already compiled Open template cannot silently dismiss either");
+            files.put("App.tsx", template.replace("done", "open"));
+            JSONObject actions = cancelled.getJSONObject("actions");
+            actions.put("open", actions.remove("done"));
+            check(rig.agent.tool(thread, cancelled).optString("code").equals("INVALID_CARD"), "open cannot be reassigned to dismiss");
 
             // The phone lands in Shanghai. Nothing restarts.
             rig.zone[0] = ZONE;

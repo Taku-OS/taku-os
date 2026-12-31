@@ -59,6 +59,10 @@ final class ConnectorFeed {
          */
         JSONObject build(String presentationRef, JSONObject project) throws Exception;
 
+        default JSONObject files(JSONObject project) throws Exception {
+            throw new Refused("INVALID_CARD", "Cannot verify this calendar template. Supply project.files with a bound dismissal label.");
+        }
+
         /**
          * What a card can be written with, as {@code genui/capabilities} tells every conversation: the NSH
          * version, the approved modules, and taku-ui with its guide and its declarations.
@@ -269,7 +273,13 @@ final class ConnectorFeed {
                 throw new Rejected("INVALID_CARD", "actions." + id + ": a reply-email card replies in its own item's app (" + app + ")");
         }
         String cardId = PREFIX + app + "." + digest(key);
-        return new Draft(key, app, cardId, stateValue, envelope(cardId, appName(app), "bolt", args, window, now), window, now, null,
+        JSONObject card = envelope(cardId, appName(app), "bolt", args, window, now);
+        if (app.equals("google-calendar")) {
+            card.put("displayTimeZone", zone.get().getId());
+            long start = args.has("startsAt") ? time(args.opt("startsAt"), "startsAt") : existing == null ? 0 : existing.optLong("startsAt");
+            if (start > 0) card.put("eventStartMillis", start);
+        }
+        return new Draft(key, app, cardId, stateValue, card, window, now, null,
                 Map.of(key, existing == null ? 0L : existing.optLong("revision")));
     }
 
@@ -399,12 +409,37 @@ final class ConnectorFeed {
         JSONObject ui = body(drawn, args);
         synchronized (this) {
             Draft draft = checks.run();
+            if (!draft.card().optString("displayTimeZone").equals(drawn.card().optString("displayTimeZone")))
+                throw new Rejected("STALE_TURN", "device time zone changed while compiling; read local times again and republish");
             if (!draft.basis().equals(drawn.basis()))
                 throw new Rejected("STALE_TURN", "what this card is about was changed, retracted or removed by the user while it was compiled; nothing was published. Read items and judge again");
             if (draft.card().put("ui", ui).toString().length() > MAX_CARD_CHARS)
                 throw new Rejected("CARD_TOO_LARGE", "the card is larger than " + MAX_CARD_CHARS + " characters");
             tracking.record(draft);
             return place(draft);
+        }
+    }
+
+    /** A template for opening an event must not silently turn its Open button into a dismissal. */
+    private void checkDismissals(JSONObject actions, JSONObject project) throws Exception {
+        JSONObject files = project.optJSONObject("files");
+        for (String id : keys(actions)) {
+            JSONObject action = actions.getJSONObject(id);
+            if (!"dismiss".equals(action.getJSONObject("intent").optString("type"))) continue;
+            String label = action.getString("label").strip().toLowerCase(Locale.ROOT);
+            if (id.toLowerCase(Locale.ROOT).matches("(open|view).*") || label.matches("(open|view|打开|查看).*"))
+                throw new Rejected("INVALID_CARD", "Use a distinct dismiss ID and dismissal label, not an Open action on a cancelled event.");
+            if (files == null) files = projects.files(project);
+            Pattern binding = Pattern.compile("\\bactions\\s*\\??(?:\\.\\s*" + Pattern.quote(id)
+                    + "|\\.?\\[\\s*['\"]" + Pattern.quote(id) + "['\"]\\s*\\])\\s*\\??\\.\\s*label\\b");
+            boolean bound = false;
+            for (String name : keys(files)) {
+                String source = files.optString(name);
+                if (binding.matcher(source).find()) bound = true;
+                for (Matcher used = ACTION_ID.matcher(source); used.find(); )
+                    if (!actions.has(used.group(1))) throw new Rejected("INVALID_CARD", "This calendar template uses an undeclared action; supply a new project.");
+            }
+            if (!bound) throw new Rejected("INVALID_CARD", "Supply a calendar project with the button label bound to params.actions." + id + ".label, not a fixed template label.");
         }
     }
 
@@ -416,6 +451,7 @@ final class ConnectorFeed {
         String presentationRef = "feed:" + draft.cardId();
         JSONObject built;
         try {
+            if (draft.app().equals("google-calendar")) checkDismissals(draft.card().getJSONObject("actions"), source);
             built = projects.build(presentationRef, source);
         } catch (Refused refused) {
             throw new Rejected(refused.code, refused.getMessage());

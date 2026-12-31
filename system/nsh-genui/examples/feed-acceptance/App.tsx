@@ -4,13 +4,15 @@ import { TakuButton, TakuCard, TakuSegmented, TakuSurface } from "taku-ui";
 interface Params {
   title?: string;
   choice?: string;
+  state?: { choice?: string };
   options?: { id: string; label: string }[];
   confirm?: string;
 }
 
 function App() {
   const params = (host.params as Params | undefined) ?? {};
-  const choice = signal<string>(params.choice ?? "");
+  const saved = params.state?.choice;
+  const choice = signal<string>(saved && params.options?.some(item => item.id === saved) ? saved : params.choice ?? "");
   const error = signal<string>("");
   host.call("taku.ready", { state: { title: params.title ?? "", choice: choice() }, operations: [] });
   const choose = (id: string) => {

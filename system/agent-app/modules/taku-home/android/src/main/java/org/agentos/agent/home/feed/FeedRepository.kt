@@ -1,6 +1,7 @@
 package org.agentos.agent.home.feed
 
 import android.content.Context
+import java.time.ZoneId
 import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
@@ -320,7 +321,7 @@ class FeedRepository internal constructor(
   }
 
   fun card(id: String): FeedCard? = synchronized(lock) {
-    (published[id] ?: loaded[id])?.takeUnless { id.startsWith(MemoryFeed.PREFIX) && it.expired(clock()) }
+    (published[id] ?: loaded[id])?.takeUnless { id.startsWith(MemoryFeed.PREFIX) && it.expired(clock()) }?.forDeviceZone(ZoneId.systemDefault())
   }
 
   fun isRemoved(id: String): Boolean = synchronized(lock) { id in preferences.removed }
@@ -837,7 +838,8 @@ class FeedRepository internal constructor(
     // One card per id: an Agent card shadows a source card with the same id that a later page
     // brought in (publishing only rejects ids already loaded). Rows are keyed by id.
     val all = (published.values + loaded.values.filter { it.id !in published }).filterNot { it.expired(now) }
-    val presentation = projectFeedCards(all, preferences, leaving)
+    val zone = ZoneId.systemDefault()
+    val presentation = projectFeedCards(all.map { it.forDeviceZone(zone) }, preferences, leaving)
     return FeedState(presentation.cards, presentation.pins, presentation.leaving, HashMap(heights), HashMap(widths),
       loading || memoryLoading, sources.all { it.id in exhausted },
       error ?: if (memoryError) "MEMORY_UNAVAILABLE" else null, revision)

@@ -1,5 +1,10 @@
 # Taku Home feed contract (`taku.feed-card/1`)
 
+Google Calendar automatic reminders may carry `displayTimeZone` (IANA) and `eventStartMillis` (epoch milliseconds).
+While the device zone differs, Home and `feed/list` show the local start when known and mark the previous summary
+with its publication zone. The pin follows the local time. This temporary display preserves the original publication,
+actions and project until the Feed agent republishes or the device returns to the previous zone.
+
 The feed is one pipeline with replaceable sources:
 
 ```text

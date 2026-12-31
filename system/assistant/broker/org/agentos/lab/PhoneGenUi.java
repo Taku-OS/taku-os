@@ -240,6 +240,12 @@ final class PhoneGenUi {
         return build;
     }
 
+    static JSONObject projectFiles(JSONObject project) throws Exception {
+        JSONObject ref = new JSONObject().put("projectId", project.getString("projectId"))
+                .put("projectRevision", project.getLong("projectRevision"));
+        return result(callOpenAccess("genui/projects/get", ref)).getJSONObject("files");
+    }
+
     /** {@link ConnectorFeed.Projects#library} on the phone: what the {@code genui} tool's capabilities action answers. */
     static JSONObject library() throws Exception {
         return result(callOpenAccess("genui/capabilities", new JSONObject()));

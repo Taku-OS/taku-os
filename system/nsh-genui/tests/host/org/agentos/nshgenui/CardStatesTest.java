@@ -198,9 +198,23 @@ public final class CardStatesTest {
         check(restored(new CardStates(directory, NEVER), REF, "proj-1") == -1, "the project starts afresh");
     }
 
+    private static void legacyFeedChoices(File directory) {
+        CardStates store = new CardStates(directory, NEVER);
+        store.save("feed:trip", "trip", 1, 1, new JSONObject().put("choice", "B"));
+        JSONArray options = new JSONArray().put(new JSONObject().put("id", "A"));
+        JSONObject initial = new JSONObject().put("choice", "A").put("options", options);
+        JSONObject removed = new JSONObject(initial.toString());
+        store.restore("feed:trip", "trip", removed);
+        check(removed.getString("choice").equals("A"), "a removed option cannot be selected");
+        options.put(new JSONObject().put("id", "B"));
+        store.restore("feed:trip", "trip", initial);
+        check(initial.getString("choice").equals("B"), "pinned legacy selector resumes the user's choice");
+    }
+
     public static void main(String[] args) throws Exception {
         Path root = Files.createTempDirectory("taku-card-states");
         try {
+            legacyFeedChoices(root.resolve("legacy").toFile());
             theNextSessionSeesWhatIsNotWrittenYet(root.resolve("1").toFile());
             aNewProcessReadsWhatWasFlushed(root.resolve("2").toFile());
             aLaterReportIsWrittenToo(root.resolve("3").toFile());

@@ -58,6 +58,15 @@ internal class CardStates @JvmOverloads constructor(private val directory: File,
         if (record.optString("projectId") != projectId) return null
         val state = record.optJSONObject("state")?.takeIf { it.length() > 0 } ?: return null
         params.put("state", state)
+        // Published Feed selectors predating params.state read only the top-level initial choice.
+        // Never project other state into params, or restore a choice removed by the publisher.
+        if (presentationRef.startsWith("feed:") && given.isEmpty() && params.has("choice")) {
+            val choice = state.opt("choice") as? String
+            val options = params.optJSONArray("options")
+            if (choice != null && options != null && (0 until options.length()).any { options.optJSONObject(it)?.opt("id") == choice }) {
+                params.put("choice", choice)
+            }
+        }
         return Saved(record.optLong("stateRevision", 0L), state)
     }
 

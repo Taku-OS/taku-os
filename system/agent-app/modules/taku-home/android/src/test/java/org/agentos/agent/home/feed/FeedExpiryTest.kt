@@ -54,6 +54,22 @@ class FeedExpiryTest {
     assertEquals("and the next one at its own time", listOf("stays"), shown())
   }
 
+  @Test fun calendarMovesImmediatelyEvenIfTheAgentIsOffline() {
+    val original = FeedCard.parse(JSONObject("""
+      {"schema":"taku.feed-card/1","id":"rec.connector.google-calendar.test","source":{"id":"agent","app":"Calendar"},
+       "displayTimeZone":"Asia/Shanghai","eventStartMillis":1798688340000,"summary":"Sync 11:39",
+       "pin":{"label":"11:39","value":"11:39","icon":{"kind":"pixel","glyph":"bolt"}},
+       "ui":{"catalog":"taku-nsh-1","project":{"projectId":"p","projectRevision":1,"artifactKey":"a"}}}
+    """))
+    val local = original.forDeviceZone(java.time.ZoneId.of("Europe/Paris"))
+    assertTrue(local.summary.startsWith("Dec 31 04:39 · Europe/Paris"))
+    assertTrue(local.summary.contains("[Asia/Shanghai] Sync 11:39"))
+    assertEquals("Dec 31 04:39", local.pin.detail)
+    assertEquals(null, local.pin.value)
+    assertEquals("summary", local.json.getJSONObject("ui").getString("body"))
+    assertNotNull(original.forDeviceZone(java.time.ZoneId.of("Asia/Shanghai")).body)
+  }
+
   @Test fun aPinGoesWithItsCard() {
     publish("gate", 30_000, pinned = true)
     assertEquals(listOf("gate"), pins())

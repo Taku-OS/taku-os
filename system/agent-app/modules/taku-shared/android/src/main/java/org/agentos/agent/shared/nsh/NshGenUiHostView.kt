@@ -322,7 +322,8 @@ class NshGenUiHostView(context: Context) : FrameLayout(context) {
     isClickable = false
     isFocusable = false
     importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-    visibility = GONE
+    // A pre-draw visibility change must not need another layout pass.
+    visibility = INVISIBLE
     layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
   }
 
@@ -728,7 +729,7 @@ class NshGenUiHostView(context: Context) : FrameLayout(context) {
   private fun showVeil() {
     val draws = if (veilCovers) Color.alpha(veilGround) != 0 || Color.alpha(holeGround) != 0 && !opening.isEmpty || scenery != null || picture != null
     else picture != null && !opening.contains(0, 0, width, height)
-    veil.visibility = if (draws) VISIBLE else GONE
+    veil.visibility = if (draws) VISIBLE else INVISIBLE
     veil.invalidate()
     postInvalidateOnAnimation()
   }
@@ -1190,8 +1191,8 @@ class NshGenUiHostView(context: Context) : FrameLayout(context) {
 
   private fun send(messenger: Messenger, what: Int, fill: Bundle.() -> Unit): Boolean {
     val message = Message.obtain(null, what).apply {
-      // The session keeps the messenger it was mounted with; nothing else is answered.
-      if (what == MSG_MOUNT) replyTo = replyMessenger
+      // Picture replies go to the request's messenger, not the mount's event channel.
+      if (what == MSG_MOUNT || what == MSG_PICTURE) replyTo = replyMessenger
       data = Bundle().apply(fill)
     }
     return runCatching { messenger.send(message) }.onFailure { Log.w(TAG, "message $what was not sent: ${it.message}") }.isSuccess
