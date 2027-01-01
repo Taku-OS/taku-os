@@ -1,5 +1,6 @@
 package org.agentos.notebook;
 
+import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -7,7 +8,8 @@ import java.util.regex.Pattern;
 /**
  * The one pipeline for text entering either library: identity, phone and bank card numbers are masked, credentials are
  * refused. Matching runs on a normalized copy, so full-width digits, separators and zero-width characters do not hide a
- * number, and the rest of the user's text is returned exactly as written.
+ * number, and the rest of the user's text is returned exactly as written. Links are taken apart and decoded first, so that
+ * neither a parameter name nor a percent escape hides what they carry.
  */
 public final class SensitiveText {
     public static final String MASK = "(number omitted)";
@@ -19,8 +21,14 @@ public final class SensitiveText {
             + "[0-9]){9}(?![0-9A-Za-z])|(?<![0-9A-Za-z])\\+[1-9](?:[ ()\\-.]{0,3}[0-9]){7,14}(?![0-9A-Za-z])");
     private static final String CREDENTIAL_NAME = "(?:access_token|refresh_token|id_token|auth_token|token|jwt|auth|auth_?key|access_?key|api_?key"
             + "|signature|sig|session(?:_?id)?|sid|password|passwd|pwd|secret|client_secret|ticket|x-amz-signature|x-amz-security-token|x-goog-signature)";
-    /** In a link the parameter name alone is enough, however short the value. */
-    private static final Pattern LINK_CREDENTIAL = Pattern.compile("(?i)[?&#;]" + CREDENTIAL_NAME + "=[^&\\s#]");
+    /** A parameter name alone is enough, however short the value. */
+    private static final Pattern CREDENTIAL = Pattern.compile("(?i)" + CREDENTIAL_NAME);
+    private static final Pattern WORD = Pattern.compile("[^\\s<>\"。、「」『』【】《》]+");
+    /** A scheme, www, a bare domain with a path, or the parameters of a relative link. */
+    private static final Pattern LINK = Pattern.compile(
+            "(?i)://|www\\.|[a-z0-9-]\\.[a-z]{2,24}(?::[0-9]{1,5})?[/?#]|[?&#;][^=\\s?&#;]{1,64}=");
+    private static final Pattern ENCODED = Pattern.compile("%[0-9A-Fa-f]{2}");
+    private static final int MAX_LAYERS = 3;
     private static final Pattern SECRET = Pattern.compile(
             "\\beyJ[A-Za-z0-9_-]{5,}\\.[A-Za-z0-9_-]{5,}\\.[A-Za-z0-9_-]{5,}"
             + "|(?i:\\bbearer\\s+[a-z0-9._~+/=-]{16,})"
@@ -28,7 +36,7 @@ public final class SensitiveText {
             + "|\\bgh[pousr]_[A-Za-z0-9]{30,}|\\bgithub_pat_[A-Za-z0-9_]{30,}|\\bxox[abprs]-[A-Za-z0-9-]{10,}|\\bG-[0-9]{6}\\b"
             + "|-----BEGIN [A-Z ]*PRIVATE KEY-----"
             + "|(?i:\\b(?:api[_ -]?key|(?:access|refresh|auth|secret)[_ -]?(?:token|key)|client[_ -]?secret)\\b[\"']?\\s*(?:[:=]|is)\\s*[\"']?[a-z0-9._~+/=-]{12,})"
-            + "|(?i:[?&#;]" + CREDENTIAL_NAME + "=[^&\\s#]{6,})"
+            + "|(?i:[?&#;]" + CREDENTIAL_NAME + "=[^&\\s#])"
             + "|(?i:\\b[a-z][a-z0-9+.-]*://[^/\\s:@]+:[^/\\s@]+@)"
             + "|(?i:(?:\\b(?:password|passcode|passphrase|passwd|pwd|pin code)\\b|密码|密碼|口令)\\s*(?:是|为|為|[:=]|\\bis\\b)\\s*[^\\s,。,;]{3,})"
             + "|(?i:(?:验证码|驗證碼|校验码|校驗碼|动态码|動態碼|动态密码|認証コード|確認コード|verification code|security code|authentication code|login code|one-time (?:code|password)|\\botp\\b)[^0-9\\n]{0,16}[0-9][0-9 -]{2,8}[0-9])"
@@ -85,13 +93,24 @@ public final class SensitiveText {
         return sum % 10 == 0;
     }
 
-    public static String mask(String raw) {
-        if (raw == null || raw.chars().noneMatch(Character::isDigit)) return raw == null ? "" : raw;
+    /** @param masked the text with every number hidden; only worth keeping when there is no credential */
+    public record Inspection(String masked, boolean credential, boolean number) {}
+
+    private record Found(boolean credential, boolean number) {}
+
+    /** The only check. Everything below is a choice of what to do with its answer. */
+    public static Inspection inspect(String raw) { return inspect(raw, false); }
+
+    /** @param link the whole text is one link, whatever it looks like */
+    private static Inspection inspect(String raw, boolean link) {
+        if (raw == null || raw.isEmpty()) return new Inspection("", false, false);
         Plain plain = normalize(raw);
         boolean[] hidden = new boolean[plain.text.length()];
-        hide(IDENTITY, plain.text, hidden, SensitiveText::identity);
-        hide(CARD, plain.text, hidden, SensitiveText::card);
-        hide(PHONE, plain.text, hidden, match -> true);
+        boolean credential = SECRET.matcher(plain.text).find();
+        hideNumbers(plain.text, hidden);
+        if (link) credential |= link(plain.text, 0, plain.text.length(), 0, hidden).credential;
+        else for (Matcher word = WORD.matcher(plain.text); word.find();)
+            if (LINK.matcher(word.group()).find()) credential |= link(plain.text, word.start(), word.end(), 0, hidden).credential;
         StringBuilder result = new StringBuilder(raw.length());
         int copied = 0;
         for (int i = 0; i < hidden.length; i++) {
@@ -102,7 +121,72 @@ public final class SensitiveText {
             copied = plain.to[end];
             i = end;
         }
-        return copied == 0 ? raw : result.append(raw, copied, raw.length()).toString();
+        return new Inspection(copied == 0 ? raw : result.append(raw, copied, raw.length()).toString(), credential, copied > 0);
+    }
+
+    /**
+     * Path segments, parameter names, values and fragments, each on its own, so an escaped delimiter cannot join or split
+     * them. A value is checked like a link again, which covers redirects.
+     * @param layer how often this text has been decoded already
+     * @param hidden receives the pieces that hold a number once decoded; null inside a decoded piece
+     */
+    private static Found link(String text, int start, int end, int layer, boolean[] hidden) {
+        boolean credential = false, number = false;
+        for (int from = start; from < end;) {
+            int to = from;
+            while (to < end && "/?&;#=".indexOf(text.charAt(to)) < 0) to++;
+            String piece = text.substring(from, to);
+            // A value may itself begin with a slash or hold another "=".
+            boolean valued = to + 1 < end && text.charAt(to) == '=' && "&;#".indexOf(text.charAt(to + 1)) < 0;
+            if (valued && CREDENTIAL.matcher(decodedName(piece)).matches()) credential = true;
+            if (ENCODED.matcher(piece).find()) {
+                // Nobody escapes an honest link this often. What cannot be read to the end is not accepted.
+                if (layer == MAX_LAYERS) return new Found(true, number);
+                String decoded = normalize(decode(piece)).text;
+                boolean[] inside = new boolean[decoded.length()];
+                hideNumbers(decoded, inside);
+                Found deeper = link(decoded, 0, decoded.length(), layer + 1, null);
+                credential |= SECRET.matcher(decoded).find() || deeper.credential;
+                if (deeper.number || anyOf(inside)) {
+                    number = true;
+                    if (hidden != null) java.util.Arrays.fill(hidden, from, to, true);
+                }
+            }
+            from = to + 1;
+        }
+        return new Found(credential, number);
+    }
+
+    private static boolean anyOf(boolean[] flags) {
+        for (boolean flag : flags) if (flag) return true;
+        return false;
+    }
+
+    private static String decodedName(String name) {
+        for (int layer = 0; layer < MAX_LAYERS && ENCODED.matcher(name).find(); layer++) name = normalize(decode(name)).text;
+        return name;
+    }
+
+    /** Percent escapes as UTF-8. A plus stays a plus: it may begin a phone number. A stray percent sign stays as it is. */
+    private static String decode(String text) {
+        var bytes = new java.io.ByteArrayOutputStream();
+        for (int i = 0; i < text.length();) {
+            if (ENCODED.matcher(text).region(i, text.length()).lookingAt()) {
+                bytes.write(Integer.parseInt(text, i + 1, i + 3, 16));
+                i += 3;
+            } else {
+                int next = text.offsetByCodePoints(i, 1);
+                bytes.writeBytes(text.substring(i, next).getBytes(StandardCharsets.UTF_8));
+                i = next;
+            }
+        }
+        return bytes.toString(StandardCharsets.UTF_8);
+    }
+
+    private static void hideNumbers(String text, boolean[] hidden) {
+        hide(IDENTITY, text, hidden, SensitiveText::identity);
+        hide(CARD, text, hidden, SensitiveText::card);
+        hide(PHONE, text, hidden, match -> true);
     }
 
     private static void hide(Pattern pattern, String text, boolean[] hidden, java.util.function.Predicate<String> valid) {
@@ -110,35 +194,38 @@ public final class SensitiveText {
             if (valid.test(match.group())) java.util.Arrays.fill(hidden, match.start(), match.end(), true);
     }
 
-    public static boolean hasNumber(String raw) { return raw != null && !mask(raw).equals(raw); }
+    public static String mask(String raw) { return inspect(raw).masked; }
+
+    public static boolean hasNumber(String raw) { return inspect(raw).number; }
 
     /** A password, one-time code, token or key is present. Nothing around it is worth keeping. */
-    public static boolean secret(String raw) {
-        return raw != null && !raw.isEmpty() && SECRET.matcher(normalize(raw).text).find();
-    }
+    public static boolean secret(String raw) { return inspect(raw).credential; }
 
     /** For text someone asked to save: masked, or refused as a whole. */
     public static String accept(String raw) {
-        if (secret(raw)) throw new IllegalArgumentException(REJECTED);
-        return mask(raw);
+        Inspection found = inspect(raw);
+        if (found.credential) throw new IllegalArgumentException(REJECTED);
+        return found.masked;
     }
 
     /** For text found automatically: masked, or replaced as a whole when it holds a credential. */
-    public static String acceptFound(String raw, String instead) { return secret(raw) ? instead : mask(raw); }
-
-    private static boolean credentialLink(String url) {
-        // A percent sign that starts no valid escape stays as it is.
-        String decoded = android.net.Uri.decode(url);
-        return secret(url) || secret(decoded) || LINK_CREDENTIAL.matcher(normalize(url).text).find()
-                || LINK_CREDENTIAL.matcher(normalize(decoded).text).find();
+    public static String acceptFound(String raw, String instead) {
+        Inspection found = inspect(raw);
+        return found.credential ? instead : found.masked;
     }
 
-    /** For a link someone asked to save: refused when it carries a credential. */
+    /** A link with a hole in it leads nowhere, so a number is treated like a credential here. */
+    private static boolean personal(String url) {
+        Inspection found = inspect(url, true);
+        return found.credential || found.number;
+    }
+
+    /** For a link someone asked to save: refused when it carries a credential or a personal number. */
     public static String acceptLink(String url) {
-        if (url != null && credentialLink(url)) throw new IllegalArgumentException(REJECTED);
+        if (personal(url)) throw new IllegalArgumentException(REJECTED);
         return url;
     }
 
-    /** For a link found automatically: one that carries a credential is left out, the item itself stays. */
-    public static String acceptUrl(String url) { return url == null || credentialLink(url) ? null : url; }
+    /** For a link found automatically: one that carries either is left out, the item itself stays. */
+    public static String acceptUrl(String url) { return url == null || personal(url) ? null : url; }
 }

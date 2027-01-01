@@ -38,6 +38,58 @@ public final class SensitiveTextTest {
                 "https://www.xiaohongshu.com/explore/65a1?xsec_token=ABcdEFghij&xsec_source=pc"}) kept(text);
     }
 
+    private static String layers(String text, int count) {
+        for (int i = 0; i < count; i++) {
+            var escaped = new StringBuilder();
+            for (byte value : text.getBytes(java.nio.charset.StandardCharsets.UTF_8)) escaped.append(String.format("%%%02X", value));
+            text = escaped.toString();
+        }
+        return text;
+    }
+
+    private static void refusedLink(String url) {
+        assertNull(url, SensitiveText.acceptUrl(url));
+        assertEquals(SensitiveText.REJECTED,
+                assertThrows(url, IllegalArgumentException.class, () -> SensitiveText.acceptLink(url)).getMessage());
+    }
+
+    @Test public void aCredentialParameterIsRefusedHoweverItIsWritten() {
+        for (String link : new String[]{"https://a.test/cb?token=x", "https://a.test/cb?%74oken=x", "https://a.test/#access_token=x",
+                "https://a.test/cb?sig=/x", "https://a.test/go?next=https%3A%2F%2Fb.test%2Fcb%3Ftoken%3Dx",
+                "https://a.test/go?next=" + layers("https://b.test/cb?token=x", 2), "https://a.test/go?next=token%3Dx",
+                "https://a.test/cb?ＴＯＫＥＮ＝x", "www.a.test/cb?sid=1", "a.test/cb?pwd=1", "/cb?a=1&auth=2"}) {
+            refusedLink(link);
+            assertTrue(link, SensitiveText.secret("看这个 " + link + " 就行"));
+        }
+        for (String link : new String[]{"https://a.test/cb?token=", "https://a.test/cb?token=&page=2", "https://a.test/token/list",
+                "https://www.xiaohongshu.com/explore/65a1?xsec_token=x", "https://a.test/%E4%BD%A0%E5%A5%BD?q=50%25%20off"}) {
+            assertEquals(link, SensitiveText.acceptLink(link));
+            kept("看这个 " + link + " 就行");
+        }
+    }
+
+    @Test public void threeLayersAreReadAndAFourthIsRefused() {
+        String start = "https://a.test/go?q=";
+        assertEquals(start + layers("hi", 3), SensitiveText.acceptLink(start + layers("hi", 3)));
+        refusedLink(start + layers("hi", 4));
+        assertTrue(SensitiveText.secret("见 " + start + layers("hi", 4)));
+        refusedLink(start + layers("token=x", 3));
+    }
+
+    @Test public void numbersInsideLinksAreHidden() {
+        assertEquals("见 https://a.test/pay?card=" + SensitiveText.MASK + "&x=1",
+                SensitiveText.mask("见 https://a.test/pay?card=4111111111111111&x=1"));
+        for (String value : new String[]{"%2B8613812345678", layers("13812345678", 2), layers("11010519491231002X", 1),
+                layers("4111 1111 1111 1111", 3)}) {
+            assertEquals("见 https://a.test/u?to=" + SensitiveText.MASK + "&x=1 吧",
+                    SensitiveText.mask("见 https://a.test/u?to=" + value + "&x=1 吧"));
+            assertTrue(SensitiveText.hasNumber("a.test/u/" + value));
+            refusedLink("https://a.test/u/" + value);
+        }
+        refusedLink("https://a.test/pay?card=4111111111111111");
+        kept("https://a.test/pay?card=4111111111111112");
+    }
+
     @Test public void credentialsAreRefused() {
         for (String text : new String[]{"密码是 hunter2!", "Password: hunter2", "您的验证码为 482913，5 分钟内有效",
                 "482913 is your verification code", "Authorization: Bearer abcdefghijklmnop1234",

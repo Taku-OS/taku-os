@@ -14,7 +14,9 @@ written unprotected. While the phone is locked every content method, query, type
 answer. An image descriptor opened earlier stops reading when the phone locks.
 
 Text with a password, verification code, token or private key is refused (`SENSITIVE_CONTENT_REJECTED`). Identity,
-bank card and phone numbers are masked.
+bank card and phone numbers are masked. Links are checked piece by piece, decoded up to three times: a credential
+parameter with any value is refused, and so is a link that is still escaped after that. A source link that carries a
+number is refused as a whole.
 
 | Method | Arguments | Result |
 | --- | --- | --- |
