@@ -104,6 +104,9 @@ public final class NativeBridgeFamilyRoutingTest {
                 NativeBridge.calls.put(999,late);int cleaned=registry.gone.size();
                 NativeBridge.complete(new JSONObject().put("id",999).put("result",new JSONObject()));
                 check(registry.gone.size()==cleaned&&store.query(id(1),"").getString("target").equals("delete"),"a late raw archive reply cannot perform cleanup or alter current intent");
+                NativeBridge.Call back=new NativeBridge.Call("thread/unarchive",new JSONObject().put("threadId",id(7)));NativeBridge.enqueue(back);
+                check(back.result.get().getString("target").equals("restore")&&store.pending(id(7)),"a native restore goes through the same guard, never straight to the runtime");
+                cycle(store);
                 ignore.set(true);
                 for(int n=60;n<63;n++)store.submit(id(n),"delete");store.dispatch();
                 until(()->store.activeAttempts()==0,"three unanswered real RPCs release all execution positions");

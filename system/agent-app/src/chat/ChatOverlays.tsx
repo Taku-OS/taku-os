@@ -2,14 +2,14 @@
  * Shared Chat Polish surfaces: the glass action menu (3-1-2, 3-2-2), centred dialogs (1-2 rename,
  * 3-3 delete) and the 40 dp pill buttons they and the panel detail (3-2-1) use.
  */
-import React, {useState, type ReactNode} from 'react';
+import React, {useEffect, useState, type ReactNode} from 'react';
 import {useGlassBackdropFrame} from './GlassBackdrop';
-import {ActivityIndicator, KeyboardAvoidingView, Modal, Pressable, StyleSheet, Text, TextInput, View, type StyleProp, type ViewStyle} from 'react-native';
+import {ActivityIndicator, Animated, KeyboardAvoidingView, Modal, Pressable, StyleSheet, Text, TextInput, View, type StyleProp, type ViewStyle} from 'react-native';
 import {ChromeIcon, type ChromeIconName} from './ChromeIcon';
 import {GlassRim} from './ChatSurfaces';
 import {FloatingControlGlass, TakuThemeProvider} from '../design-system';
 import {StatusBar} from 'expo-status-bar';
-import {chatColors, chatType, getChatAppearance, themedStyles} from './chatTheme';
+import {chatColors, chatMotion, chatType, getChatAppearance, themedStyles} from './chatTheme';
 import {chatText} from './chatText';
 import {containsChinese} from '../theme';
 
@@ -19,7 +19,8 @@ type Language = 'en' | 'zh';
 export type MenuItem = {key: string; label: string; icon?: ChromeIconName; destructive?: boolean; dividerBefore?: boolean; disabled?: boolean; selected?: boolean; onPress: () => void};
 
 /** The glass menu's corners (Rounded/3xl); its backdrop blur follows them. */
-const MENU_RADIUS = 24;
+export const MENU_RADIUS = 24;
+export const MENU_WIDTH = 182;
 
 /**
  * 182 dp glass card, 8 dp padding, 24 dp corners; 20 dp icon + Body/lg rows, a Surface/200 rule
@@ -72,35 +73,51 @@ export function PageHeader({top, title, left, right, children}: {
 
 export type PillVariant = 'secondary' | 'primary' | 'destructive';
 
-/** Figma "Medium" button: 40 dp pill; Surface/200 (secondary), Main/Surface/Default (primary), red text (destructive). */
+/**
+ * Figma "Medium" button: 40 dp pill; Surface/200 (secondary), Main/Surface/Default (primary), red text (destructive).
+ * [busy], its label gives way to a spinner. Android's grows from nothing: a label gone at once would leave the button empty meanwhile.
+ */
 export function PillButton({label, variant = 'secondary', icon, iconSize = 20, busy, disabled, onPress, style, testID}: {
   label: string; variant?: PillVariant; icon?: ChromeIconName; iconSize?: number; busy?: boolean; disabled?: boolean; onPress: () => void;
   style?: StyleProp<ViewStyle>; testID?: string;
 }) {
   const primary = variant === 'primary';
   const color = primary ? chatColors.pillText : variant === 'destructive' ? chatColors.destructive : chatColors.textPrimary;
+  const content = <>
+    {icon && <ChromeIcon name={icon} size={iconSize} color={color}/>}
+    <Text numberOfLines={1} style={[chatType.bodyLg(containsChinese(label)), {color}]}>{label}</Text>
+  </>;
   return <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{disabled: !!disabled || !!busy, busy: !!busy}}
     disabled={disabled || busy} onPress={onPress}
     style={({pressed}) => [styles.pill, primary && styles.pillPrimary, pressed && styles.pillPressed, (disabled || busy) && styles.disabled, style]}>
     {!primary && <GlassRim radius={20}/>}
-    {busy ? <ActivityIndicator size="small" color={color}/> : <>
-      {icon && <ChromeIcon name={icon} size={iconSize} color={color}/>}
-      <Text numberOfLines={1} style={[chatType.bodyLg(containsChinese(label)), {color}]}>{label}</Text>
-    </>}
+    {busy ? <><FadingOut style={styles.pillContent}>{content}</FadingOut><ActivityIndicator size="small" color={color} style={StyleSheet.absoluteFill}/></> : content}
   </Pressable>;
 }
 
-/** 1-2 / 3-3: a 332 dp glass card with 40 dp corners over the Content/800 scrim. */
-export function ChatDialog({title, children, onClose, testID}: {title: string; children: ReactNode; onClose: () => void; testID?: string}) {
+/** What gives way to something else, from the moment it is put here. */
+function FadingOut({children, style}: {children: ReactNode; style: StyleProp<ViewStyle>}) {
+  const [shown] = useState(() => new Animated.Value(1));
+  useEffect(() => { Animated.timing(shown, {toValue: 0, duration: chatMotion.colorMs, useNativeDriver: true}).start(); }, [shown]);
+  return <Animated.View style={[style, {opacity: shown}]}>{children}</Animated.View>;
+}
+
+/** 1-2 / 3-3: a 332 dp glass card with 40 dp corners. */
+function DialogCard({title, children, testID}: {title: string; children: ReactNode; testID?: string}) {
+  return <View testID={testID} accessibilityViewIsModal style={styles.dialog}>
+    <View pointerEvents="none" style={styles.dialogGlass}/>
+    <GlassRim radius={40}/>
+    <Text accessibilityRole="header" style={[chatType.bodyLgMedium(containsChinese(title)), styles.primary, styles.dialogTitle]}>{title}</Text>
+    <View style={styles.dialogBody}>{children}</View>
+  </View>;
+}
+
+/** Puts a dialog's card over the Content/800 scrim, in a window of its own. */
+function DialogWindow({title, children, onClose}: {title: string; children: ReactNode; onClose: () => void}) {
   return <Modal transparent animationType="fade" statusBarTranslucent navigationBarTranslucent onRequestClose={onClose}>
     <KeyboardAvoidingView behavior="padding" style={styles.scrim}>
       <Pressable style={StyleSheet.absoluteFill} accessibilityLabel={title} onPress={onClose}/>
-      <View testID={testID} accessibilityViewIsModal style={styles.dialog}>
-        <View pointerEvents="none" style={styles.dialogGlass}/>
-        <GlassRim radius={40}/>
-        <Text accessibilityRole="header" style={[chatType.bodyLgMedium(containsChinese(title)), styles.primary, styles.dialogTitle]}>{title}</Text>
-        <View style={styles.dialogBody}>{children}</View>
-      </View>
+      {children}
     </KeyboardAvoidingView>
   </Modal>;
 }
@@ -116,7 +133,7 @@ export function RenameDialog({title, label, initial, language, busy, error, onCa
   const t = chatText(language);
   const [value, setValue] = useState(initial);
   const valid = !!value.trim() && value.trim().length <= 120;
-  return <ChatDialog title={title} onClose={onCancel} testID="rename-dialog">
+  return <DialogWindow title={title} onClose={onCancel}><DialogCard title={title} testID="rename-dialog">
     <TextInput testID="rename-input" value={value} onChangeText={setValue} autoFocus selectTextOnFocus maxLength={120} accessibilityLabel={label}
       editable={!busy} returnKeyType="done" onSubmitEditing={() => { if (valid) onConfirm(value.trim()); }}
       style={[chatType.bodyLg(containsChinese(value)), styles.field]} placeholderTextColor={chatColors.placeholder}/>
@@ -125,24 +142,50 @@ export function RenameDialog({title, label, initial, language, busy, error, onCa
       <PillButton label={t('cancel')} onPress={onCancel} style={styles.grow}/>
       <PillButton testID="rename-confirm" label={t('confirm')} variant="primary" busy={busy} disabled={!valid} onPress={() => onConfirm(value.trim())} style={styles.grow}/>
     </DialogActions>
-  </ChatDialog>;
+  </DialogCard></DialogWindow>;
+}
+
+/** What is done sooner shows no sign of waiting: a spinner that only flashes reads as something else. */
+const WAIT_SHOWN_MS = 300;
+
+/** Whether to show that something [busy] takes a while. Once [leaving], what shows it stays as it is. */
+function useWaiting(busy: boolean, leaving: boolean): boolean {
+  const [waiting, setWaiting] = useState(false);
+  if (waiting && !busy && !leaving) setWaiting(false);
+  useEffect(() => {
+    if (!busy || leaving) return;
+    const timer = setTimeout(() => setWaiting(true), WAIT_SHOWN_MS);
+    return () => clearTimeout(timer);
+  }, [busy, leaving]);
+  return waiting;
+}
+
+type DeleteCardProps = {
+  title: string; name: string; body: string; language: Language; busy: boolean; error: string; confirmLabel?: string;
+  /** The card is fading out. */
+  leaving?: boolean;
+  onCancel: () => void; onConfirm: () => void;
+};
+
+/** [DeleteCard] in a window of its own. */
+export function DeleteDialog(props: DeleteCardProps) {
+  return <DialogWindow title={props.title} onClose={props.onCancel}><DeleteCard {...props}/></DialogWindow>;
 }
 
 /** Figma 3-3: "<name> panel" in Surface/900, then the warning in Surface/700; Cancel and a red Delete. */
-export function DeleteDialog({title, name, body, language, busy, error, confirmLabel, onCancel, onConfirm}: {
-  title: string; name: string; body: string; language: Language; busy: boolean; error: string; confirmLabel?: string; onCancel: () => void; onConfirm: () => void;
-}) {
+export function DeleteCard({title, name, body, language, busy, error, confirmLabel, leaving = false, onCancel, onConfirm}: DeleteCardProps) {
   const t = chatText(language);
-  return <ChatDialog title={title} onClose={onCancel} testID="delete-dialog">
+  const waiting = useWaiting(busy, leaving);
+  return <DialogCard title={title} testID="delete-dialog">
     <Text style={[chatType.bodyLg(language === 'zh' || containsChinese(name)), styles.secondary]}>
       <Text style={styles.primary}>{name} </Text>{body}
     </Text>
     {!!error && <Text accessibilityLiveRegion="polite" style={[chatType.bodyMd(language === 'zh'), styles.error]}>{error}</Text>}
     <DialogActions>
       <PillButton label={t('cancel')} onPress={onCancel} style={styles.grow}/>
-      <PillButton testID="delete-confirm" label={confirmLabel ?? t('panelDelete')} variant="destructive" busy={busy} onPress={onConfirm} style={styles.grow}/>
+      <PillButton testID="delete-confirm" label={confirmLabel ?? t('panelDelete')} variant="destructive" busy={waiting} onPress={() => { if (!busy) onConfirm(); }} style={styles.grow}/>
     </DialogActions>
-  </ChatDialog>;
+  </DialogCard>;
 }
 
 const styles = themedStyles(() => StyleSheet.create({
@@ -150,12 +193,13 @@ const styles = themedStyles(() => StyleSheet.create({
   header: {position: 'absolute', left: 0, right: 0, top: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16},
   headerTitle: {position: 'absolute', left: 72, right: 72, textAlign: 'center'},
   headerSpacer: {width: 40, height: 40},
-  menu: {width: 182, padding: 8, gap: 4, borderRadius: MENU_RADIUS, backgroundColor: chatColors.glass, overflow: 'hidden'},
+  menu: {width: MENU_WIDTH, padding: 8, gap: 4, borderRadius: MENU_RADIUS, backgroundColor: chatColors.glass, overflow: 'hidden'},
   menuRow: {flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 8, paddingVertical: 8, borderRadius: 9999},
   divider: {height: 1, backgroundColor: chatColors.fillControl},
   iconSpace: {width: 20, height: 20},
   pill: {height: 40, flexDirection: 'row', gap: 4, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16, borderRadius: 9999,
     backgroundColor: chatColors.fillControl},
+  pillContent: {flexDirection: 'row', gap: 4, alignItems: 'center', flexShrink: 1},
   pillPrimary: {backgroundColor: chatColors.pill},
   pillPressed: {opacity: 0.75},
   scrim: {flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: chatColors.scrim, padding: 24},

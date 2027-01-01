@@ -38,7 +38,8 @@ export function sameThreads(a: readonly ThreadSummary[] | null, b: readonly Thre
     if (x === y) continue;
     if (x.id !== y.id || x.title !== y.title || x.preview !== y.preview || x.updatedAt !== y.updatedAt
       || x.lastUserText !== y.lastUserText || x.lastReplyText !== y.lastReplyText
-      || x.activityAt !== y.activityAt || x.unread !== y.unread || x.working !== y.working) {
+      || x.activityAt !== y.activityAt || x.unread !== y.unread || x.working !== y.working
+      || x.pinnedToTop !== y.pinnedToTop) {
       return false;
     }
   }

@@ -17,6 +17,7 @@ AGENT = 'system_ext/app/TakuAgent/TakuAgent.apk'
 ARM64_ONLY = {
     'taku-appkit-native-tools': 'system_ext/bin/taku-app-kit',
     'TakuInputMethod': 'system_ext/app/TakuInputMethod',
+    'TakuNshGenUi': 'system_ext/app/TakuNshGenUi',
     'TakuAudioEngine': 'system_ext/priv-app/TakuAudioEngine',
     'taku-magpie-runtime': 'system_ext/bin/magpie-runtime',
     'taku-codex-runtime': 'system_ext/bin/codex-aarch64-unknown-linux-musl',

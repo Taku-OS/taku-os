@@ -2727,6 +2727,12 @@ public final class DedicatedScreensTest {
             check(admissions.turnStarted(session(1)) == WorkspaceAdmissions.TurnStart.ADMITTED,"explicit fresh turn after return is admitted");
             check(!registry.describe(session(1)).getBoolean("resumeRequired")&&admissions.pending(session(1))==1,"only actual fresh started clears resume state, while pending response is still tracked");
             admissions.response(3,true);check(admissions.pending(session(1))==0,"both start acknowledgments retire admission exactly once");
+            WorkspaceAdmissions.Ticket next=admissions.queue("thread/queue/start",session(1));admissions.beforeSend(8,next);admissions.response(8,true);
+            check(admissions.pending(session(1))==1,"a queued task told to run counts until its turn is seen");
+            check(admissions.turnStarted(session(1)) == WorkspaceAdmissions.TurnStart.ADMITTED&&admissions.pending(session(1))==0,"and its turn is the one that was admitted");
+            WorkspaceAdmissions.Ticket added=admissions.queue("thread/queue/add",session(1));admissions.beforeSend(9,added);
+            check(admissions.pending(session(1))==1,"adding to the queue counts while it is under way");
+            admissions.response(9,true);check(admissions.pending(session(1))==0,"and starts nothing by itself");
             WorkspaceAdmissions.Ticket uncertain=admissions.queue("turn/steer",session(1));admissions.beforeSend(4,uncertain);admissions.failedBeforeSend(uncertain);
             check(admissions.pending(session(1))==1,"uncertain socket write remains outstanding for handoff proof");
             admissions.response(4,false);check(admissions.pending(session(1))==0,"definite RPC rejection releases pending proof");
