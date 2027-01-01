@@ -56,7 +56,7 @@ Permissions`):
   (`allowRootInYolo`) is retired: the snapshot always reports `false`, and
   `setMode` with `allowRootInYolo:true` returns `ROOT_FOR_ALL_UNSUPPORTED`.
   Memory and its saved library answer `DEVICE_LOCKED` while the phone is locked. `lockStatus`, an empty `context`,
-  `explicitRevokeAll` and a `configure` that only turns things off still work.
+  `explicitRevokeAll` and a Memory `configure` that only turns off its switches (`enabled`, `takuChats`, `analysisEnabled`, `queryEnabled`, `proactive`, `nudges`, `feedCards`, `feedDescribe`, `agentBoard`, `agentProfile`) still work.
   Global settings mutations (`Memory` `configure`, `SystemAi` `configure`, Fal
   and Gemini Live key changes) remain restricted to the trusted system/Agent/GUI
   plane in every mode.

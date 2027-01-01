@@ -592,4 +592,304 @@ public final class MemoryStorageTest {
         assertFalse(controls.configure(new JSONObject()).getBoolean("autoOrganize"));
         assertEquals(0, controls.call("reminders", new JSONObject(), false).getJSONArray("nearby").length());
     }
+
+    private void locked(boolean locked) {
+        Shadows.shadowOf(context.getSystemService(KeyguardManager.class)).setKeyguardLocked(locked);
+        if (locked) return;
+        context.sendBroadcast(new android.content.Intent(android.content.Intent.ACTION_USER_PRESENT));
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+    }
+
+    private static void drain() throws Exception {
+        for (int i = 0; i < 3; i++) {
+            Proactive.io.submit(() -> { }).get();
+            ProactiveNotice.FEED.submit(() -> { }).get();
+        }
+    }
+
+    @Test public void aLockedPhoneTakesOnlySwitches() throws Exception {
+        MemoryStore store = store();
+        locked(true);
+        for (String other : List.of("sources", "retentionDays", "invitationCards", "unknown"))
+            assertNull(other, MemoryOpenAccessProvider.whileLocked(store, "configure", new JSONObject().put("queryEnabled", false).put(other, false)));
+        assertNull(MemoryOpenAccessProvider.whileLocked(store, "configure", new JSONObject().put("queryEnabled", true)));
+        assertNull(MemoryOpenAccessProvider.whileLocked(store, "configure", new JSONObject()));
+        assertTrue("a refused request changes nothing", store.prefs.getBoolean("queryEnabled", false));
+        for (String key : List.of("agentBoard", "agentProfile")) {
+            assertNotNull(MemoryOpenAccessProvider.whileLocked(store, "configure", new JSONObject().put(key, false)));
+            assertFalse("off at once: " + key, store.prefs.getBoolean(key, true));
+        }
+    }
+
+    @Test public void theFirstReadingAfterTheUnlockSettlesTheWithdrawal() throws Exception {
+        MemoryStore store = store();
+        store.explicitAction("explicitSave", new JSONObject().put("operationId", "1").put("text", "订酒店喜欢安静的房间"), true);
+        assertEquals(1, store.agentQuery("search", new JSONObject().put("query", "安静")).getJSONArray("items").length());
+        Shadows.shadowOf(context.getSystemService(KeyguardManager.class)).setKeyguardLocked(true);
+        store.withdraw(new JSONObject().put("queryEnabled", false));
+        Shadows.shadowOf(context.getSystemService(KeyguardManager.class)).setKeyguardLocked(false);
+        assertTrue(store.prefs.contains("withdrawn"));
+        assertThrows(SecurityException.class, () -> store.agentQuery("search", new JSONObject().put("query", "安静")));
+        assertFalse(store.prefs.contains("withdrawn"));
+        assertFalse(store.explicit.shared());
+        // Switched on again afterwards, it stays on.
+        store.withdraw(new JSONObject().put("queryEnabled", false));
+        store.configure(new JSONObject().put("queryEnabled", true));
+        store.getReadableDatabase();
+        assertTrue(store.granted("queryEnabled"));
+    }
+
+    @Test public void aWithdrawalThatCannotBeSettledIsKeptAndNothingIsRead() throws Exception {
+        MemoryStore store = store();
+        store.prefs.edit().putString("withdrawn", "{\"queryEnabled\":false,\"sources\":false}").commit();
+        for (int i = 0; i < 2; i++)
+            assertEquals("MEMORY_WITHDRAWAL_FAILED", assertThrows(IllegalStateException.class,
+                    () -> store.agentQuery("board", new JSONObject())).getMessage());
+        assertTrue(store.prefs.contains("withdrawn"));
+        store.prefs.edit().putString("withdrawn", "{\"queryEnabled\":false}").commit();
+        assertThrows(SecurityException.class, () -> store.agentQuery("board", new JSONObject()));
+        assertFalse(store.prefs.contains("withdrawn"));
+    }
+
+    @Test public void whatIsReadWhilePermissionIsWithdrawnIsNotReturned() throws Exception {
+        MemoryStore store = store();
+        assertEquals("read", store.withGrant("queryEnabled", () -> "read"));
+        for (String key : List.of("queryEnabled", "agentBoard", "agentProfile")) {
+            assertThrows(key, SecurityException.class, () -> store.withGrant("queryEnabled", () -> {
+                store.configure(new JSONObject().put(key, false));
+                store.configure(new JSONObject().put(key, true));
+                return "read";
+            }));
+        }
+        assertThrows(SecurityException.class, () -> store.withCurrentGrants(() -> store.explicitAction("explicitRevokeAll", new JSONObject(), false)));
+        assertThrows(LibraryAccess.LockedException.class, () -> store.withGrant("queryEnabled", () -> {
+            locked(true);
+            return "read";
+        }));
+    }
+
+    @Test public void leavingOutForAgentOpensNothing() throws Exception {
+        MemoryStore store = store();
+        store.saveBoard(store.now() - 1000, new JSONObject().put("active", new JSONArray().put(new JSONObject()
+                .put("name", "秋季展览").put("state", "布展中"))).put("done", new JSONArray()));
+        store.saveProfile(store.now() - 1000, new JSONObject().put("people", new JSONArray()).put("me", new JSONArray()
+                .put(new JSONObject().put("item", "不吃香菜").put("kind", "habit"))));
+        MemoryStore.instance = store;
+        assertTrue(store.query("board", new JSONObject(), false).toString().contains("秋季展览"));
+        assertTrue(store.agentQuery("board", new JSONObject()).toString().contains("秋季展览"));
+        store.configure(new JSONObject().put("agentBoard", false).put("agentProfile", false));
+        var open = Robolectric.buildContentProvider(MemoryOpenAccessProvider.class).create().get();
+        for (JSONObject request : List.of(new JSONObject(), new JSONObject().put("forAgent", false), new JSONObject().put("forAgent", true)))
+            for (String method : List.of("board", "profile")) {
+                assertEquals("", store.agentQuery(method, request).getString("text"));
+                JSONObject answer = new JSONObject(open.call(method, request.toString(), null).getString("result"));
+                assertTrue(answer.toString(), answer.getBoolean("ok"));
+                assertEquals(method, "", answer.getJSONObject("result").getString("text"));
+            }
+        assertTrue("the phone's own page still shows it", store.query("board", new JSONObject(), false).toString().contains("秋季展览"));
+    }
+
+    @Test public void aSourceDeletedAndRestoredAtOnceStillTakesPermissionWithIt() throws Exception {
+        MemoryStore store = store();
+        NotebookStore notes = new NotebookStore(context);
+        var note = notes.saveNote(new JSONObject().put("title", "酒店").put("summary", "远离电梯的安静房间"));
+        var library = new PersonalLibrary(store);
+        JSONObject request = new JSONObject().put("noteId", note.id).put("noteRevision", 1).put("text", "远离电梯");
+        String id = library.excerpt(request.put("operationId", "one"), true).getString("id");
+        assertEquals(1, store.agentQuery("search", new JSONObject().put("query", "电梯")).getJSONArray("items").length());
+        notes.removeEntries(List.of(note.id));
+        notes.restoreEntries(List.of(note.id));
+        assertEquals(0, store.agentQuery("search", new JSONObject().put("query", "电梯")).getJSONArray("items").length());
+        JSONObject kept = store.explicit.get(id, true, true);
+        assertFalse(kept.getBoolean("allowUse"));
+        assertFalse("the source itself is back", kept.getBoolean("sourceRemoved"));
+        // Allowed again by the user, and an excerpt taken only now: both count from the deletions so far.
+        store.explicitAction("explicitManage", new JSONObject().put("id", id).put("revision", kept.getInt("revision"))
+                .put("action", "use").put("allowUse", true), true);
+        String later = library.excerpt(request.put("operationId", "two"), true).getString("id");
+        notes.saveNote(new JSONObject().put("title", "别的变化"));
+        store.agentQuery("search", new JSONObject().put("query", "电梯"));
+        for (String current : List.of(id, later)) assertTrue(store.explicit.get(current, true, true).getBoolean("allowUse"));
+    }
+
+    @Test public void clearingWhileABriefIsWrittenCancelsIt() throws Exception {
+        MemoryStore store = store();
+        store.configure(new JSONObject().put("nudges", true));
+        OutgoingGate before = OutgoingGate.reminder(store, "evening", null);
+        store.clearCaptures();
+        assertEquals(OutgoingGate.Verdict.CANCELLED, before.check());
+        assertEquals(-1, ProactiveNotice.deliver(context, store, "evening", "明天", "交房租", "", "", store.now(), null, before));
+        assertEquals(0, count(store, "nudges"));
+        long id = ProactiveNotice.deliver(context, store, "evening", "明天", "交房租", "", "", store.now(), null,
+                OutgoingGate.reminder(store, "evening", null));
+        drain();
+        var shown = Shadows.shadowOf(context.getSystemService(android.app.NotificationManager.class));
+        assertEquals(1, shown.size());
+        assertTrue(store.hasNudge(id));
+    }
+
+    @Test public void theGateAnswersEachReasonAndNeverThrowsForALock() throws Exception {
+        MemoryStore store = store();
+        store.configure(new JSONObject().put("nudges", true).put("feedCards", true));
+        long id = store.saveNudge("evening", "明天", "交房租", "", "", store.now());
+        OutgoingGate gate = OutgoingGate.reminder(store, "evening", null).saved(id);
+        assertEquals(OutgoingGate.Verdict.SEND, gate.onHome().check());
+        store.configure(new JSONObject().put("feedCards", false));
+        assertEquals(OutgoingGate.Verdict.CANCELLED, gate.onHome().check());
+        assertEquals(OutgoingGate.Verdict.SEND, gate.check());
+        locked(true);
+        assertEquals(OutgoingGate.Verdict.LOCKED, gate.check());
+        assertEquals(OutgoingGate.Verdict.LOCKED, OutgoingGate.event(store).check());
+        locked(false);
+        for (String key : List.of("nudges", "enabled")) {
+            store.configure(new JSONObject().put(key, false));
+            assertEquals(key, OutgoingGate.Verdict.CANCELLED, gate.check());
+            assertEquals("an event needs no reminder switch", OutgoingGate.Verdict.SEND, OutgoingGate.event(store).check());
+            store.configure(new JSONObject().put(key, true));
+        }
+        yesterday(gate);
+        assertEquals("a brief about tomorrow is not sent the day after", OutgoingGate.Verdict.CANCELLED, gate.check());
+        assertEquals("one already shown stays", OutgoingGate.Verdict.SEND, gate.standing());
+        store.discardNudge(id);
+        assertEquals(OutgoingGate.Verdict.CANCELLED, gate.standing());
+    }
+
+    private static void yesterday(OutgoingGate gate) throws Exception {
+        var evening = OutgoingGate.class.getDeclaredField("evening");
+        evening.setAccessible(true);
+        evening.set(gate, java.time.LocalDate.now().minusDays(1));
+    }
+
+    @Test public void aReminderWaitsForTheUnlockAndIsShownOnce() throws Exception {
+        MemoryStore store = store();
+        store.configure(new JSONObject().put("nudges", true));
+        var shown = Shadows.shadowOf(context.getSystemService(android.app.NotificationManager.class));
+        long id = store.saveNudge("message", "老周", "回老周人数", "", "", store.now());
+        var sends = new java.util.concurrent.atomic.AtomicInteger();
+        var display = new ProactiveNotice.Display(context, store, id, OutgoingGate.reminder(store, "message", null).saved(id));
+        locked(true);
+        Proactive.io.submit(() -> display.publish(Proactive.io, sends::incrementAndGet)).get();
+        assertEquals(0, sends.get());
+        // Written while locked: nothing is saved yet, and nothing is lost.
+        assertEquals(-1, ProactiveNotice.deliver(context, store, "message", "小林", "带羽毛球", "", "", 1, null,
+                OutgoingGate.event(store)));
+        locked(false);
+        drain();
+        assertEquals(1, sends.get());
+        assertTrue(store.hasNudge(id));
+        assertEquals(2, count(store, "nudges"));
+        locked(true);
+        locked(false);
+        drain();
+        assertEquals(1, sends.get());
+        assertEquals(1, shown.size());
+    }
+
+    /** Home, which can have the phone locked while it takes a card. */
+    public static final class Home extends android.content.ContentProvider {
+        static final List<String> CALLS = new java.util.concurrent.CopyOnWriteArrayList<>();
+        static Runnable onPublish = () -> { };
+        @Override public boolean onCreate() { return true; }
+        @Override public Bundle call(String method, String arg, Bundle extras) {
+            CALLS.add(method);
+            if (method.equals("feed/publish") || method.equals("publish")) onPublish.run();
+            Bundle answer = new Bundle();
+            answer.putString("result", "{\"ok\":true,\"result\":{}}");
+            return answer;
+        }
+        @Override public Cursor query(android.net.Uri u, String[] p, String s, String[] a, String o) { return null; }
+        @Override public String getType(android.net.Uri u) { return null; }
+        @Override public android.net.Uri insert(android.net.Uri u, ContentValues v) { return null; }
+        @Override public int delete(android.net.Uri u, String s, String[] a) { return 0; }
+        @Override public int update(android.net.Uri u, ContentValues v, String s, String[] a) { return 0; }
+    }
+
+    private static void answering(String authority, Runnable onPublish) {
+        Home.CALLS.clear();
+        Home.onPublish = onPublish;
+        org.robolectric.shadows.ShadowContentResolver.registerProviderInternal(authority, new Home());
+    }
+
+    private void feed(MemoryStore store, long id, OutgoingGate gate) throws Exception {
+        ProactiveNotice.FEED.submit(() -> LibraryAccess.attempt(context, ProactiveNotice.FEED, () -> ProactiveNotice.feed(
+                context, store, id, "evening", "明天", "交房租", store.now(), null, gate))).get();
+    }
+
+    @Test public void aCardIsSentOnceHoweverTheLockFalls() throws Exception {
+        MemoryStore store = store();
+        store.configure(new JSONObject().put("nudges", true).put("feedCards", true));
+        long id = store.saveNudge("evening", "明天", "交房租", "", "", store.now());
+        OutgoingGate gate = OutgoingGate.reminder(store, "evening", null).saved(id).onHome();
+        answering(FeedCards.AUTHORITY, () -> Shadows.shadowOf(context.getSystemService(KeyguardManager.class)).setKeyguardLocked(true));
+        locked(true);
+        feed(store, id, gate);
+        assertEquals("nothing leaves a locked phone", List.of(), Home.CALLS);
+        locked(false);
+        ProactiveNotice.FEED.submit(() -> { }).get();
+        assertEquals(List.of("feed/publish"), Home.CALLS);
+        locked(false);
+        drain();
+        assertEquals("locked during the call: settled after the unlock, never sent again", List.of("feed/publish"), Home.CALLS);
+        assertEquals("memory.brief." + id, store.nudge(id).getString("card"));
+        assertTrue(ProactiveNotice.expiringCards(store).has("memory.brief." + id));
+    }
+
+    @Test public void aCardPublishedWhileItsReminderIsClearedComesDown() throws Exception {
+        MemoryStore store = store();
+        store.configure(new JSONObject().put("nudges", true).put("feedCards", true));
+        long id = store.saveNudge("evening", "明天", "交房租", "", "", store.now());
+        answering(FeedCards.AUTHORITY, () -> {
+            try { store.clearCaptures(); } catch (Exception failure) { throw new AssertionError(failure); }
+        });
+        feed(store, id, OutgoingGate.reminder(store, "evening", null).saved(id).onHome());
+        drain();
+        assertEquals("feed/publish", Home.CALLS.get(0));
+        assertTrue(Home.CALLS.toString(), Home.CALLS.contains("feed/retract"));
+        assertEquals(1, Home.CALLS.stream().filter("feed/publish"::equals).count());
+        assertEquals(0, ProactiveNotice.expiringCards(store).length());
+    }
+
+    private static void events() throws Exception {
+        var queue = EventSourceClient.class.getDeclaredField("IO");
+        queue.setAccessible(true);
+        for (int i = 0; i < 2; i++) ((java.util.concurrent.ExecutorService) queue.get(null)).submit(() -> { }).get();
+    }
+
+    @Test public void aCancelledNotificationEndsItsTicket() throws Exception {
+        MemoryStore store = store();
+        answering(EventSourceClient.PROVIDER.getAuthority(), () -> { });
+        var ticket = store.invitations.posted("key", SOURCE, store.now(), false);
+        OutgoingGate gate = OutgoingGate.event(store);
+        store.clearCaptures();
+        EventSourceClient.publish(context, "notification", new JSONObject(), gate,
+                answer -> store.invitations.accepted(ticket, answer, "x"), () -> store.invitations.cancelled(ticket));
+        events();
+        assertEquals(List.of(), Home.CALLS);
+        assertEquals("never an ordinary reminder", InvitationConflicts.Route.STALE, ticket.outcome.get());
+        assertFalse(ticket.mayRemind());
+    }
+
+    @Test public void anEventHeldBackByTheLockIsSentOnceAfterIt() throws Exception {
+        MemoryStore store = store();
+        answering(EventSourceClient.PROVIDER.getAuthority(), () -> { });
+        var answers = new java.util.concurrent.LinkedBlockingQueue<JSONObject>();
+        OutgoingGate gate = OutgoingGate.event(store);
+        locked(true);
+        EventSourceClient.publish(context, "notification", new JSONObject(), gate, answers::add, null);
+        events();
+        assertEquals(0, Home.CALLS.size() + answers.size());
+        locked(false);
+        events();
+        assertEquals(List.of("publish"), Home.CALLS);
+        assertTrue(answers.take().getBoolean("ok"));
+        // The phone locks during the call: the outcome is known or not, but the event is not repeated.
+        Home.onPublish = () -> { throw new IllegalStateException(LibraryAccess.LOCKED); };
+        EventSourceClient.publish(context, "notification", new JSONObject(), gate, answers::add, null);
+        events();
+        locked(true);
+        locked(false);
+        events();
+        assertEquals(List.of("publish", "publish"), Home.CALLS);
+        assertEquals(0, answers.take().length());
+    }
 }

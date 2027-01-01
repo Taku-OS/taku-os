@@ -541,6 +541,13 @@ final class InvitationConflicts {
         }
     }
 
+    /** The notification may not be passed on at all any more, so it does not become an ordinary reminder either. */
+    synchronized void cancelled(Ticket ticket){
+        if(reservations.get(ticket.key)!=ticket)return;
+        retire(ticket.key,ticket.observedAt);
+        store.decisions.signal();
+    }
+
     synchronized void rejected(Ticket ticket){
         if(ticket.retirement!=null && retiredVersions.get(ticket.key)==ticket.retirement
                 && ticket.retirement.version==null)retiredVersions.remove(ticket.key);

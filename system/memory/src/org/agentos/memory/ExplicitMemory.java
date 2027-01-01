@@ -27,7 +27,7 @@ final class ExplicitMemory {
     private static final String TABLE = "explicit_memory";
     private static final String COLUMNS = "id,revision,body,allowed,source,created,modified";
     private static final String SELECT = "SELECT " + COLUMNS + ScheduleMemory.TIME_COLUMNS
-            + ",note_id,note_revision,source_kind,source_state,category,image,source_ref,source_label FROM " + ScheduleMemory.WITH_TIME
+            + ",note_id,note_revision,source_kind,source_state,category,image,source_ref,source_label,note_removals FROM " + ScheduleMemory.WITH_TIME
             + " LEFT JOIN note_evidence ON explicit_id=id";
     private final MemoryStore store;
     private long lastCatalog = -1;
@@ -41,9 +41,12 @@ final class ExplicitMemory {
         return notesAvailable ? "" : " AND " + id + " NOT IN (SELECT explicit_id FROM note_evidence WHERE " + FROM_NOTEBOOK + ")";
     }
 
-    /** Where an excerpt was taken from: a saved item or an automatic record, the version the user saw, and what kind of item it was. */
-    record Note(String id, int revision, String kind) {}
-    private record Link(String note, int revision, int state) {}
+    /**
+     * Where an excerpt was taken from: a saved item or an automatic record, the version the user saw, what kind of item it
+     * was, and how often it had been deleted by then.
+     */
+    record Note(String id, int revision, String kind, int removals) {}
+    private record Link(String note, int revision, int state, int removals) {}
 
     /** Optional details of an entry. They describe it and never widen who may read it. */
     record Details(String category, String image, String sourceRef, String sourceLabel) {
@@ -85,34 +88,41 @@ final class ExplicitMemory {
     }
 
     // A link authorizes a specific excerpt of a particular revision. A later edit of the source is only
-    // reported, never copied in. Once the source is deleted the excerpt stops being available.
+    // reported, never copied in. Once the source is deleted the excerpt stops being available, and restoring the source
+    // does not bring that permission back, however quickly it follows.
     void reconcileNotes() {
         long generation = NotebookStore.generation();
         if (notesAvailable && generation == lastCatalog) return;
         var links = new java.util.HashMap<String,Link>();
         SQLiteDatabase db = store.getWritableDatabase();
-        try (Cursor rows = db.rawQuery("SELECT explicit_id,note_id,note_revision,source_state FROM note_evidence WHERE " + FROM_NOTEBOOK,null)) {
-            while (rows.moveToNext()) links.put(rows.getString(0),new Link(rows.getString(1),rows.getInt(2),rows.getInt(3)));
+        try (Cursor rows = db.rawQuery("SELECT explicit_id,note_id,note_revision,source_state,note_removals FROM note_evidence WHERE " + FROM_NOTEBOOK,null)) {
+            while (rows.moveToNext()) links.put(rows.getString(0),new Link(rows.getString(1),rows.getInt(2),rows.getInt(3),rows.getInt(4)));
         }
-        var states = new java.util.HashMap<String,Integer>();
+        var changes = new java.util.HashMap<String,Link>();
         if (!links.isEmpty()) {
             try {
-                var current = new NotebookStore(store.context).noteRevisions(
+                var current = new NotebookStore(store.context).noteStates(
                         links.values().stream().map(Link::note).distinct().toList());
                 links.forEach((id, link) -> {
-                    Integer revision = current.get(link.note);
-                    int state = revision == null ? SOURCE_REMOVED : revision == link.revision ? SOURCE_CURRENT : SOURCE_MODIFIED;
-                    if (state != link.state) states.put(id, state);
+                    var source = current.get(link.note);
+                    int state = !source.present() ? SOURCE_REMOVED : source.revision() == link.revision ? SOURCE_CURRENT : SOURCE_MODIFIED;
+                    Link now = new Link(link.note, link.revision, state, source.removals());
+                    if (!now.equals(link)) changes.put(id, now);
                 });
             } catch (java.io.IOException error) {
                 notesAvailable = false;
                 return; // Leave the generation unconsumed for the next read.
             }
         }
-        if (!states.isEmpty()) {
+        if (!changes.isEmpty()) {
             db.beginTransaction();
             try {
-                for (var change : states.entrySet()) sourceBecame(db, change.getKey(), change.getValue(), true);
+                changes.forEach((id, now) -> {
+                    Link known = links.get(id);
+                    sourceBecame(db, id, now.state);
+                    db.execSQL("UPDATE note_evidence SET note_removals=? WHERE explicit_id=?", new Object[]{now.removals,id});
+                    if (now.removals > known.removals || now.state == SOURCE_REMOVED && known.state != SOURCE_REMOVED) withdraw(db, id);
+                });
                 db.setTransactionSuccessful();
             } finally { db.endTransaction(); }
             store.changed();
@@ -121,9 +131,11 @@ final class ExplicitMemory {
         lastCatalog = generation;
     }
 
-    private void sourceBecame(SQLiteDatabase db, String id, int state, boolean withdraw) {
+    private static void sourceBecame(SQLiteDatabase db, String id, int state) {
         db.execSQL("UPDATE note_evidence SET source_state=? WHERE explicit_id=?", new Object[]{state,id});
-        if (state != SOURCE_REMOVED || !withdraw) return;
+    }
+
+    private void withdraw(SQLiteDatabase db, String id) {
         db.execSQL("UPDATE explicit_memory SET allowed=0,modified=?,revision=revision+1 WHERE id=?",
                 new Object[]{store.now(),id});
         store.markRevoked();
@@ -132,7 +144,7 @@ final class ExplicitMemory {
     /** A record was edited or put back: its excerpts say whether they still match it. Runs in the record's transaction. */
     void captureAt(SQLiteDatabase db, String record, int revision) {
         for (var link : excerptsOf(db, record).entrySet())
-            sourceBecame(db, link.getKey(), link.getValue() == revision ? SOURCE_CURRENT : SOURCE_MODIFIED, false);
+            sourceBecame(db, link.getKey(), link.getValue() == revision ? SOURCE_CURRENT : SOURCE_MODIFIED);
     }
 
     /**
@@ -140,7 +152,10 @@ final class ExplicitMemory {
      * clearing every record only end the link: what the user chose to keep stays. A null {@code record} means every record.
      */
     void captureGone(SQLiteDatabase db, String record, boolean withdraw) {
-        for (String id : excerptsOf(db, record).keySet()) sourceBecame(db, id, SOURCE_REMOVED, withdraw);
+        for (String id : excerptsOf(db, record).keySet()) {
+            sourceBecame(db, id, SOURCE_REMOVED);
+            if (withdraw) withdraw(db, id);
+        }
     }
 
     private static java.util.Map<String,Integer> excerptsOf(SQLiteDatabase db, String record) {
@@ -341,8 +356,8 @@ final class ExplicitMemory {
             details.into(values);
             db.insertOrThrow(TABLE, null, values);
             if (slot != null) ScheduleMemory.attach(db,id,slot);
-            if (note != null) db.execSQL("INSERT INTO note_evidence(explicit_id,note_id,note_revision,source_kind) VALUES(?,?,?,?)",
-                    new Object[]{id,note.id,note.revision,note.kind});
+            if (note != null) db.execSQL("INSERT INTO note_evidence(explicit_id,note_id,note_revision,source_kind,note_removals) VALUES(?,?,?,?,?)",
+                    new Object[]{id,note.id,note.revision,note.kind,note.removals});
             receipt = get(id, true, false).put("created", true);
             db.setTransactionSuccessful();
         } finally {
@@ -354,7 +369,7 @@ final class ExplicitMemory {
         return receipt;
     }
 
-    private static Note link(Cursor c) { return c.isNull(10)?null:new Note(c.getString(10),c.getInt(11),c.getString(12)); }
+    private static Note link(Cursor c) { return c.isNull(10)?null:new Note(c.getString(10),c.getInt(11),c.getString(12),c.getInt(18)); }
 
     private JSONObject item(Cursor c, boolean includeText) throws Exception {
         JSONObject o = new JSONObject().put("id", c.getString(0)).put("revision", c.getInt(1))
@@ -496,6 +511,7 @@ final class ExplicitMemory {
             db.execSQL("UPDATE explicit_memory SET allowed=0,revision=revision+1,modified=? WHERE allowed=1",
                     new Object[]{store.now()});
             if (revoked > 0) store.markRevoked();
+            store.grantsChanged();
             db.setTransactionSuccessful();
         } finally {
             db.endTransaction();

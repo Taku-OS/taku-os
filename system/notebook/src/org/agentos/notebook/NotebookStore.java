@@ -84,6 +84,7 @@ public final class NotebookStore {
     private static final Pattern FILING_EXAMPLE_WHITESPACE = Pattern.compile("[\\p{Cc}\\s]+");
     private static final String METADATA = "entry.json";
     static final String PLAIN_IMAGE = "original";
+    static final String CHANGED_DURING_CHECK = "NOTEBOOK_CHANGED_DURING_CHECK";
     /** How long a deleted entry can still be restored. */
     public static final long UNDO_MS = 24 * 60 * 60_000L;
     private static final String PENDING_PREFIX = ".pending-";
@@ -676,15 +677,24 @@ public final class NotebookStore {
     private static volatile long catalogGeneration;
     public static long generation() { return catalogGeneration; }
 
-    public java.util.Map<String,Integer> noteRevisions(List<String> ids) throws IOException {
-        return withCatalog(catalog -> catalog.noteRevisions(ids));
+    /** @param removals how often the entry has been deleted so far, whether or not it was restored */
+    public record NoteState(boolean present, int revision, int removals) {}
+
+    /** One state for each of these entries, all from the same moment. */
+    public java.util.Map<String,NoteState> noteStates(List<String> ids) throws IOException {
+        return withCatalog(catalog -> catalog.noteStates(ids));
     }
 
     private void notifyEntryChanges(List<String> ids, boolean listCountsChanged) {
-        catalogGeneration++;
         List<Uri> changed = new ArrayList<>();
         for (String id : ids) changed.add(ENTRIES_URI.buildUpon().appendPath(id).build());
         if (listCountsChanged) changed.add(LISTS_URI);
+        notifyChanges(changed);
+    }
+
+    /** Every write to the catalog ends here, under the store lock. */
+    private void notifyChanges(List<Uri> changed) {
+        catalogGeneration++;
         context.getContentResolver().notifyChange(changed, null, 0);
     }
 
@@ -816,7 +826,7 @@ public final class NotebookStore {
 
     @FunctionalInterface
     public interface ExcerptWriter<T> {
-        T save(Entry current) throws Exception;
+        T save(Entry current, int removals) throws Exception;
     }
 
     // Callers acquire the owning MemoryStore first. Notebook writers never acquire
@@ -825,7 +835,7 @@ public final class NotebookStore {
         synchronized (STORE_LOCK) {
             Entry current = get(id);
             if (current == null || current.revision != revision) throw new IllegalArgumentException("NOTE_CHANGED");
-            return writer.save(current);
+            return writer.save(current, withCatalog(catalog -> catalog.removals(id, cipher)));
         }
     }
 
@@ -865,7 +875,7 @@ public final class NotebookStore {
             requireUniqueListName(catalog, requestedName, null);
             String id = "list-" + UUID.randomUUID();
             catalog.insertList(id, requestedName, requestedRule);
-            context.getContentResolver().notifyChange(LISTS_URI, null, 0);
+            notifyChanges(List.of(LISTS_URI));
             return catalog.getList(id);
         });
     }
@@ -881,9 +891,7 @@ public final class NotebookStore {
                     : SensitiveText.accept(checkedText(rule, MAX_RULE_LENGTH, true, "INVALID_LIST_RULE"));
             requireUniqueListName(catalog, nextName, id);
             catalog.updateList(id, nextName, nextRule);
-            List<Uri> changed = nextName.equals(current.name) ? List.of(LISTS_URI)
-                    : List.of(LISTS_URI, ENTRIES_URI);
-            context.getContentResolver().notifyChange(changed, null, 0);
+            notifyChanges(nextName.equals(current.name) ? List.of(LISTS_URI) : List.of(LISTS_URI, ENTRIES_URI));
             return catalog.getList(id);
         });
     }
@@ -895,8 +903,7 @@ public final class NotebookStore {
         withCatalog(catalog -> {
             requireList(catalog, id);
             catalog.removeList(id);
-            catalogGeneration++;
-            context.getContentResolver().notifyChange(List.of(LISTS_URI, ENTRIES_URI), null, 0);
+            notifyChanges(List.of(LISTS_URI, ENTRIES_URI));
             return null;
         });
     }
@@ -909,7 +916,7 @@ public final class NotebookStore {
             if (ids.size() != current.size() || !new HashSet<>(ids).equals(new HashSet<>(current)))
                 throw new IllegalArgumentException("INVALID_LIST_ORDER");
             catalog.orderLists(ids);
-            context.getContentResolver().notifyChange(LISTS_URI, null, 0);
+            notifyChanges(List.of(LISTS_URI));
             return catalog.lists();
         });
     }
@@ -930,7 +937,11 @@ public final class NotebookStore {
 
     /** Nightly: looks again at what automatic filing could not place. */
     public void reviewInbox() throws IOException {
-        if (NotebookSettings.filing(context) && withCatalog(NotebookCatalog::reviewInbox)) NotebookFilingJob.schedule(context);
+        if (NotebookSettings.filing(context) && withCatalog(catalog -> {
+            boolean offered = catalog.reviewInbox();
+            if (offered) catalogGeneration++;
+            return offered;
+        })) NotebookFilingJob.schedule(context);
     }
 
     /** @param description replaces the note when not null, including with an empty one; it excludes appending */
@@ -994,6 +1005,8 @@ public final class NotebookStore {
     private List<Entry> softDelete(NotebookCatalog catalog, List<String> ids) throws IOException {
         List<Entry> entries = requireEntries(catalog, ids);
         catalog.markDeleted(ids, System.currentTimeMillis());
+        // Before anything below can fail: what was read from the old state must stop counting as current.
+        catalogGeneration++;
         purge(catalog);
         SealedImage.close(ids);
         for (Entry entry : entries) context.revokeUriPermission(entry.imageUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -1029,7 +1042,9 @@ public final class NotebookStore {
     }
 
     private void purge(NotebookCatalog catalog) {
-        for (String id : catalog.purge(System.currentTimeMillis() - UNDO_MS)) cleanFolder(new File(directory, id));
+        List<String> purged = catalog.purge(System.currentTimeMillis() - UNDO_MS);
+        if (!purged.isEmpty()) catalogGeneration++;
+        for (String id : purged) cleanFolder(new File(directory, id));
     }
 
     private static void putManualList(NotebookCatalog catalog, String listId, ContentValues values)
@@ -1191,7 +1206,7 @@ public final class NotebookStore {
 
     public JSONObject transferStatus(boolean retry) throws JSONException {
         var state = NotebookTransfer.start(context, directory, retry);
-        return new JSONObject().put("state", state.state()).put("error", state.error());
+        return new JSONObject().put("state", state.state()).put("error", state.error()).put("oldCopy", state.oldCopy());
     }
 
     static String digest(byte[] content) { return hex(sha256().digest(content)); }
@@ -1215,15 +1230,26 @@ public final class NotebookStore {
         LibraryAccess.onLock(context, () -> withdrawImages(context));
     }
 
-    /** Whether everything in the encrypted library, deleted images still in their undo period included, can be read back. */
-    void verifyTransferred() throws IOException {
-        // Reading every image takes a while, so it does not hold the store lock.
+    /** @param manifest what the old package says its library holds; returns only if this library holds all of it, readable */
+    void requireAll(byte[] manifest) throws IOException {
+        // Reading every image takes a while, so it does not hold the store lock. A change meanwhile voids the check.
+        long generation = catalogGeneration;
         NotebookCatalog opened = withCatalog(catalog -> catalog);
+        LibraryCipher key = cipher.fromDisk();
         try {
-            opened.verifyImages(directory);
+            JSONObject old = new JSONObject(new String(manifest, StandardCharsets.UTF_8));
+            opened.requireAll(directory, key, old.getJSONArray("entries"), old.getJSONArray("lists"));
+        } catch (JSONException cutOff) {
+            throw new IOException("NOTEBOOK_MANIFEST_UNAVAILABLE", cutOff);
         } catch (SQLiteException failure) {
             throw new IOException("NOTEBOOK_UNAVAILABLE", failure);
+        } finally {
+            key.clear();
         }
+        withCatalog(catalog -> {
+            if (catalog != opened || generation != catalogGeneration) throw new IOException(CHANGED_DURING_CHECK);
+            return null;
+        });
     }
 
     private static NotebookCatalog openCatalog(Context context, File directory, boolean strictImages) throws IOException {

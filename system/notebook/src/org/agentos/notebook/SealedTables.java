@@ -116,13 +116,29 @@ public final class SealedTables {
     }
 
     /** Reads a sealed text column of every stored row, those hidden by a soft deletion included. */
-    public Cursor stored(SQLiteDatabase database, String name, String column) { return stored(database, name, column, "", "1"); }
-
-    /** @param others plain columns to return after it */
-    Cursor stored(SQLiteDatabase database, String name, String column, String others, String where) {
+    public Cursor stored(SQLiteDatabase database, String name, String column) {
         Table table = tables.stream().filter(known -> known.name.equals(name)).findFirst().orElseThrow();
-        return database.rawQuery("SELECT " + opened(table, column) + (others.isEmpty() ? "" : "," + others)
-                + " FROM " + name + SUFFIX + " WHERE " + where, null);
+        return database.rawQuery("SELECT " + opened(table, column) + " FROM " + name + SUFFIX, null);
+    }
+
+    /** Opens every sealed value of every stored row with the given key, without SQL functions or their cache in between. */
+    void verifyStored(SQLiteDatabase database, LibraryCipher key) {
+        for (Table table : tables) {
+            List<String> sealed = new ArrayList<>(table.text);
+            sealed.addAll(table.blobs);
+            try (Cursor rows = database.rawQuery("SELECT " + String.join(",", table.key) + "," + String.join(",", sealed)
+                    + " FROM " + table.name + SUFFIX, null)) {
+                while (rows.moveToNext()) {
+                    StringBuilder row = new StringBuilder();
+                    for (int i = 0; i < table.key.size(); i++) row.append(rows.getString(i)).append(':');
+                    for (int i = 0; i < sealed.size(); i++) {
+                        int column = table.key.size() + i;
+                        if (!rows.isNull(column))
+                            key.open(library + "|" + table.name + "|" + sealed.get(i) + "|" + row, rows.getBlob(column));
+                    }
+                }
+            }
+        }
     }
 
     private String opened(Table table, String column) {

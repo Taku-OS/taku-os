@@ -98,7 +98,7 @@ public final class ObservationService extends AccessibilityService {
  }
  static void suggest(JSONArray ids){ObservationService s=current;if(s!=null&&ids.length()>0)s.main.post(()->{try{String id=ids.getString(ids.length()-1);s.offer(id,s.store.read(id,false).getInt("revision"));}catch(Exception ignored){}});}
  void offer(String id,int revision){
-  try{JSONObject r=store.read(id,false);if(!eligible(r.getString("source"))||!store.prefs.getBoolean("analysisEnabled",false)||!store.prefs.getBoolean("proactive",true)||!store.prefs.getBoolean("queryEnabled",false)||r.getInt("revision")!=revision||!r.getString("model").equals(store.effectiveModel())||!connected||SystemClock.elapsedRealtime()-lastOffer<60000||!r.getString("task_id").isEmpty())return;
+  try{JSONObject r=store.read(id,false);if(!eligible(r.getString("source"))||!store.granted("analysisEnabled")||!store.granted("proactive")||!store.granted("queryEnabled")||r.getInt("revision")!=revision||!r.getString("model").equals(store.effectiveModel())||!connected||SystemClock.elapsedRealtime()-lastOffer<60000||!r.getString("task_id").isEmpty())return;
    MemoryCopy copy=new MemoryCopy(this);withdrawAll();surfaces.publish(SurfaceSpec.hint(id,revision,copy.suggestionTitle(r),copy.suggestionSummary(r),new SurfaceSpec.Action("accept",copy.action(r),true)).withTtlMs(300000));visibleId=id;lastOffer=SystemClock.elapsedRealtime();
   }catch(Exception ignored){}
  }

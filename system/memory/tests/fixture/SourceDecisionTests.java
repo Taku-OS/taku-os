@@ -110,7 +110,7 @@ final class SourceDecisionTests implements SourceDecisions.Port {
         synchronized(store){
             plan=store.explicit.manual("source-plan","A project meeting",true,plans);
             hidden=store.explicit.manual("private-plan","Private meeting",false,plans);
-            excerpt=store.explicit.excerpt("source-note","Bring the draft",true,new ExplicitMemory.Note(noteId,1,"knowledge"),"Draft",ExplicitMemory.Details.NONE,true);
+            excerpt=store.explicit.excerpt("source-note","Bring the draft",true,new ExplicitMemory.Note(noteId,1,"knowledge",0),"Draft",ExplicitMemory.Details.NONE,true);
         }
         check(!row(key).has("plan"),"matching times alone never merge");
         check(sources.references(one).getJSONArray("plans").length()==1,"only active grants");
@@ -136,7 +136,7 @@ final class SourceDecisionTests implements SourceDecisions.Port {
         NotebookStore.change(library);
         synchronized(store){
             for(int i=1;i<=33;i++)store.explicit.excerpt("more-"+i,"Other note "+i,true,
-                    new ExplicitMemory.Note(String.format(java.util.Locale.ROOT,"%064x",i),1,"knowledge"),"Other",ExplicitMemory.Details.NONE,true);
+                    new ExplicitMemory.Note(String.format(java.util.Locale.ROOT,"%064x",i),1,"knowledge",0),"Other",ExplicitMemory.Details.NONE,true);
             store.getWritableDatabase().execSQL("UPDATE explicit_memory SET modified=modified-100000 WHERE id=?",
                     new Object[]{excerpt.getString("id")});
         }

@@ -45,7 +45,7 @@ Taku 记忆现在包含原 Notebook 的收藏、截图、笔记、来源链接�
 
 从抽屉打开「保存的记忆」，或执行 `adb shell am start -n org.agentos.memory/.MemoryActivity --es page explicit`。在手机上手动添加时默认允许助手使用，可以关闭。每条可以修改、允许使用、停止使用或忘记。忘记会删除记忆正文，保留防止旧请求重放所需的标识。原始聊天和已发送的回答仍在聊天应用中。记忆的保留期限只清理自动记录和由它派生的内容，不会删除这些条目。
 
-两个库都用手机安全硬件里的密钥加密（AES-256-GCM），密钥只在解锁后可用。硬件不支持时拒绝写入，不会改存明文。旧版明文库在首次解锁后另建加密库，逐条核对后一次替换，中途断电会重来。锁屏后所有读取返回 `DEVICE_LOCKED`。密码、验证码和令牌不会保存，证件号、银行卡号和手机号会遮盖。删除的屏幕记录、对话和收藏在 24 小时内可以恢复，之后彻底清除。截图里的文字没有本地识别，因此截图在交给模型归类前不做敏感内容检查。
+两个库都用手机安全硬件里的密钥加密（AES-256-GCM），密钥只在解锁后可用。硬件不支持时拒绝写入，不会改存明文。旧版明文库在首次解锁后另建加密库，逐条核对后一次替换，中途断电会重来。锁屏后所有读取返回 `DEVICE_LOCKED`。锁屏时只能关闭开关和撤回授权，当场生效，解锁后第一次读取前补完。密码、验证码和令牌不会保存，证件号、银行卡号和手机号会遮盖，链接会逐层解码后再检查。删除的屏幕记录、对话和收藏在 24 小时内可以恢复，之后彻底清除。截图里的文字没有本地识别，因此截图在交给模型归类前不做敏感内容检查。
 
 摘录保留保存时的原文。原笔记改动后会标明来源已修改，原笔记删除后停止使用。
 
@@ -75,7 +75,7 @@ Taku 记忆现在包含原 Notebook 的收藏、截图、笔记、来源链接�
 
 用 `bash system/memory/tests/home-conflicts/run.sh emulator-5594` 在隔离模拟器上运行 Home 组合回归。脚本用项目已有的 SDK、Kotlin 编译器和开发签名，把实际 Feed 代码编入独立的测试 APK。测试检查显示层状态、旧数据迁移、联动撤回、迟到的响应、重试、置顶、过期和移除后重启。将示例序列号替换为实际模拟器序列号。要联调通知监听器，请在未安装正式 Home 或 Feed 替身的隔离模拟器上追加 `--live-feed`，由测试包提供首页 Feed 的实际地址。
 
-普通提醒跟踪每条 Android 通知的版本，未参与日程比对的应用也能在通知移除或替换后取消排队任务。同一版本重发时，原任务等回执确认后继续一次。没有可比对的日程、比对模型变更或短期防重放记录到期，都不会单独取消普通提醒。撤销来源权限会使原任务永久失效，重新授权仅对新采集生效。系统提示、Android 通知和首页卡片在发布前复核资格，发现发布期间失效时请求撤回。
+普通提醒跟踪每条 Android 通知的版本，未参与日程比对的应用也能在通知移除或替换后取消排队任务。同一版本重发时，原任务等回执确认后继续一次。没有可比对的日程、比对模型变更或短期防重放记录到期，都不会单独取消普通提醒。撤销来源权限会使原任务永久失效，重新授权仅对新采集生效。系统提示、Android 通知和首页卡片在发布前复核资格，发现发布期间失效时请求撤回。清空自动记录会取消正在生成和排队的提醒。锁屏时还没发出的提醒等解锁后再发，已经发出的不会重发，睡前提醒过了当天就不再发。
 
 先安装同一版本、同一开发签名的 Memory。Home 组合回归通过真实跨进程回调读取快照，并模拟冷启动、重置、部分过期和草稿交接期间撤权。Ask Taku 草稿只预填含时区的卡片摘要。测试用 Assistant 的请求校验和草稿存储代码写入测试包私有目录，再从新进程核对文本和版本。会话创建和聊天网关传输由测试控制，不发送消息。
 
@@ -312,7 +312,7 @@ Taku 首页（`system/agent-app/modules/taku-home`，Vela 的 `vela/TAKU-new-UI`
 - **界面语言**：新增的设置、看板和用户卡页面使用与 0.6.0 相同的中英文资源；看板和用户卡的内容是整理模型写的中文，不随界面语言翻译。
 - **构建开关**：模拟时刻（`testNow`）、指定时刻整理（`maintain {now}`）、单独重建用户卡（`buildProfile`）只在 `TAKU_DEBUG_HOOKS=1` 的调试构建里存在，且只允许 root；正式构建拒绝这些参数。正式构建必须打包向量模型。
 
-新增接口（签名调用方，需开启 Agent 查询）：`board`、`profile`（`forAgent` + `text` 时按消息挑选）、`agenda`。本应用或受控 root：`maintain`、`clearDerived`、`deleteBoardItem {part,name}`、`deleteProfileItem {kind: me|person|note, item, note}`；Broker 内部：`genInput`、`genResult`。Broker 的记忆网关另有 `organizeModels`（整理模型列表）；`board`、`profile` 的结果带 `revokedAt`。
+新增接口（签名调用方，需开启 Agent 查询）：`board`、`profile`（按 `text` 里的消息挑选）、`agenda`。本应用或受控 root：`maintain`、`clearDerived`、`deleteBoardItem {part,name}`、`deleteProfileItem {kind: me|person|note, item, note}`；Broker 内部：`genInput`、`genResult`。Broker 的记忆网关另有 `organizeModels`（整理模型列表）；`board`、`profile` 的结果带 `revokedAt`。
 
 向量依赖：`system/memory/vector-dependencies.json` 固定 ONNX Runtime Android 1.29.0 AAR 与 hotchpotch/bekko-embedding-v1-a8m 的 `onnx/model.onnx`（约 130MB，多语言，MIT）和 `tokenizer.json` 的地址和 SHA-256，`scripts/prepare-memory-vectors.py` 下载校验到忽略的 `system/memory/downloads/`，并为 `Android.bp` 准备 `downloads/assets/embed/`：模型原样存放，分词表由 `system/memory/tools/tokenizer_bin.py` 转成手机端直接映射的 `tokenizer.bin`（约 9MB），两者都不压缩。`build.sh`（含 `npm run build:android`）首次构建会自动运行它，之后只校验，分词表只在 `tokenizer.json` 或转换脚本变了时才重新转换，`build.sh` 直接复制转好的表；旧版的 `downloads/assets/bge/` 会被删掉，以免 ROM 构建把旧模型一起打进去；ROM 构建前需先运行一次。`Android.bp` 的 `TakuMemory` 必须保留 `use_embedded_native_libs: true`（否则 Soong 会丢掉 AAR 里的 `libonnxruntime.so` / `libonnxruntime4j_jni.so`），清单也不能写 `extractNativeLibs="true"`；`system/memory/test-host.sh` 在主机上校验这一打包契约，并验证缺原生库时召回降级为纯关键词、进程不崩。也可用 `TAKU_ORT_AAR`、`TAKU_EMBED_DIR` 指定别处的依赖。APK 约 152MB，主要是模型和 ONNX Runtime；首次加载时模型复制一份到应用存储（约 130MB，ONNX Runtime 要真实文件），应用更新后（大小或安装时间变了）重新复制；分词表不压缩存放，直接从 APK 映射，不再复制（映射不了时退回复制）。
 

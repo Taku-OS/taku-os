@@ -36,9 +36,9 @@ final class PersonalLibrary {
         } catch (java.io.IOException unavailable) {
             result.put("saved", new JSONArray()).put("savedAvailable", false);
         }
-        synchronized(memory){
+        synchronized(memory){ return memory.withCurrentGrants(()->{
             memory.prune();
-            boolean enabled=memory.prefs.getBoolean("queryEnabled",false);
+            boolean enabled=memory.granted("queryEnabled");
             boolean shared=memory.explicit.shared();
             result.put("memoryScope",enabled?"all_authorized":shared?"shared_only":"disabled");
             JSONArray items=new JSONArray();
@@ -49,7 +49,7 @@ final class PersonalLibrary {
             }
             if (!memory.explicit.notesAvailable()) result.put("noteEvidenceAvailable", false);
             return result.put("memories",items);
-        }
+        }); }
     }
 
     static String normalized(String text) {
@@ -68,13 +68,13 @@ final class PersonalLibrary {
                 String text = record.optString("lines").isEmpty() ? record.getString("text") : memory.fullText(record.getString("lines"));
                 requireQuote(quote, record.optString("title"), record.optString("head"), text);
                 return memory.explicit.excerpt(operation, quote, allow, new ExplicitMemory.Note(record.getString("id"),
-                        record.getInt("revision"), ExplicitMemory.CAPTURE), record.optString("title"), details, !local);
+                        record.getInt("revision"), ExplicitMemory.CAPTURE, 0), record.optString("title"), details, !local);
             }
             String id=request.getString("noteId");
             int revision=request.getInt("noteRevision");
-            return notebook.withCurrentNote(id, revision, item -> {
+            return notebook.withCurrentNote(id, revision, (item, removals) -> {
                 requireQuote(quote, item.summary, item.title, item.description, item.originalText);
-                return memory.explicit.excerpt(operation, quote, allow, new ExplicitMemory.Note(id, revision, item.kind),
+                return memory.explicit.excerpt(operation, quote, allow, new ExplicitMemory.Note(id, revision, item.kind, removals),
                         item.title, details, !local);
             });
         }
@@ -82,10 +82,9 @@ final class PersonalLibrary {
 
     /** The automatic record an excerpt is taken from, at the version the user saw. The Agent reaches only records it may read. */
     private JSONObject capture(String id,int revision,boolean local)throws Exception{
-        if(!local && !memory.prefs.getBoolean("queryEnabled",false))throw new SecurityException("Agent memory queries are disabled");
         // A record the user has had forgotten is refused here, as it is in every other reading the Agent makes.
-        if(!local)id=memory.readAny(id,false).getString("id");
-        JSONObject record=memory.read(id,false);
+        JSONObject record=local?memory.read(id,false)
+                :memory.withGrant("queryEnabled",()->memory.read(memory.readAny(id,false).getString("id"),false));
         if(record.getInt("revision")!=revision)throw new IllegalStateException("NOTE_CHANGED");
         return record;
     }

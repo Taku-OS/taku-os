@@ -56,6 +56,18 @@ public final class LibraryCipher {
         this.readable = readable;
     }
 
+    /**
+     * The key as the next start of the phone will find it: unwrapped from disk again, whatever this process still holds.
+     * A missing or unusable file is an error here and never a reason to issue a key. Clear it after use.
+     */
+    LibraryCipher fromDisk() {
+        LibraryAccess.requireReadable(readable);
+        if (!wrapped.isFile()) throw new IllegalStateException("LIBRARY_KEY_MISSING");
+        LibraryCipher stored = new LibraryCipher(wrapped.getParentFile(), keys, readable);
+        stored.key();
+        return stored;
+    }
+
     /** Drops the data key and every decrypted value. The next permitted use unwraps the key again. */
     public synchronized void clear() {
         data = index = null;

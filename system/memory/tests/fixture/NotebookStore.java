@@ -31,8 +31,12 @@ public final class NotebookStore {
     public void reviewInbox() {}
     public void purgeDeleted() {}
 
-    public Map<String,Integer> noteRevisions(List<String> ids) throws IOException {
+    public record NoteState(boolean present, int revision, int removals) {}
+
+    public Map<String,NoteState> noteStates(List<String> ids) throws IOException {
         if (revisions == null) throw new IOException("NOTEBOOK_UNAVAILABLE");
-        return revisions;
+        Map<String,NoteState> states = new java.util.HashMap<>();
+        for (String id : ids) states.put(id, new NoteState(revisions.containsKey(id), revisions.getOrDefault(id, 0), 0));
+        return states;
     }
 }

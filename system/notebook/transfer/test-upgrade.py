@@ -11,6 +11,8 @@ ROOT = Path(__file__).resolve().parents[3]
 SERIAL = os.environ["ANDROID_SERIAL"]
 SOURCE = "/data/user/0/org.agentos.notebook/no_backup/notebook"
 DEST = "/data/user/0/org.agentos.memory/no_backup"
+PREFERENCES = "/data/user/0/org.agentos.notebook/shared_prefs"
+DERIVED = ("notebook_resolved_places", "notebook_arrival_intents")
 IMAGE = "a" * 64
 
 
@@ -67,6 +69,10 @@ def main():
            "size_bytes,summary,list_id,description,saved_at) VALUES "
            f"('{IMAGE}','Screen','','Screenshot',1,'{digest}','image/png',{size},'','inbox','',1)")
     shell(f"cd {SOURCE}; sqlite3 catalog.db " + shlex.quote(sql))
+    # Places and arrival times the old app derived in plain text, next to settings that are not derived from anything.
+    shell(f"mkdir -p {PREFERENCES}; cd {PREFERENCES}; for name in {' '.join(DERIVED)} notebook_settings; do "
+          "echo '<map/>' > $name.xml; cp $name.xml $name.xml.bak; "
+          f"chown $(stat -c %u {SOURCE}/catalog.db) $name.xml $name.xml.bak; done; restorecon -RF .")
     install("system/notebook/out/transfer/TakuNotebookTransfer.apk")
     install("system/memory/out/TakuMemory.apk")
     for length, corrupt in [(120, False), (size, True), (size, False)]:
@@ -100,6 +106,10 @@ def main():
     assert rows[note["id"]]["summary"] == "Text survives" and rows[IMAGE]["hasImage"]
     assert shell(f"content read --uri content://org.agentos.notebook/images/{IMAGE} | sha256sum").split()[0] == digest
     assert gone(SOURCE), "The old plain library is gone"
+    assert call("transferStatus")["result"]["oldCopy"] == "", "No reason is left to keep the old library"
+    for name in DERIVED:
+        assert gone(f"{PREFERENCES}/{name}.xml") and gone(f"{PREFERENCES}/{name}.xml.bak"), "Derived plain text is gone"
+    assert shell(f"ls {PREFERENCES}/notebook_settings.xml"), "Settings stay with the old package"
     assert gone(f"{DEST}/notebook/{IMAGE}/original"), "No plain image is left in the new library"
     assert shell(f"sha256sum {DEST}/notebook/{IMAGE}/sealed").split()[0] != digest, "The installed image is encrypted"
     assert shell(f"grep -rlF 'Text survives' {DEST}/notebook || true") == "", "No plain text is left in the new library"

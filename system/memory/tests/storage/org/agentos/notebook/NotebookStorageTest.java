@@ -7,6 +7,7 @@ import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
 import android.security.keystore.KeyProperties;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
@@ -183,7 +184,7 @@ public final class NotebookStorageTest {
         assertNull(store.get(IMAGE));
         assertTrue(store.list().isEmpty());
         assertTrue(store.queryEntries("旅行", null, null, null, null, "newest", 10, 0).isEmpty());
-        assertTrue(store.noteRevisions(List.of(NOTE)).isEmpty());
+        assertEquals(new NotebookStore.NoteState(false, 0, 1), store.noteStates(List.of(NOTE)).get(NOTE));
         assertTrue(store.pendingAnalysisEntries(10).isEmpty());
         assertEquals(0, store.getList("mine").count);
         assertThrows(java.io.IOException.class, () -> store.readImage(IMAGE));
@@ -443,15 +444,194 @@ public final class NotebookStorageTest {
         assertArrayEquals(picture, store.readImage(id));
     }
 
-    /** The old package as Memory sees it: the protocol version, and every receipt it was given. */
-    public static final class OldPackage extends android.content.ContentProvider {
-        static int protocol;
-        static final List<String> RECEIPTS = new java.util.ArrayList<>();
+    /** The real old package in a directory of its own, answering under its own authority. */
+    private final File oldFiles = new File(context.getDataDir(), "old-package"), oldLibrary = new File(oldFiles, "notebook");
+    private LibraryTransfer oldPackage;
+
+    private android.content.SharedPreferences oldPreferences(String name) { return context.getSharedPreferences("old." + name, 0); }
+
+    private void installOldPackage(boolean done) throws Exception {
+        oldLibrary.mkdirs();
+        if (done) oldPreferences("library-transfer").edit().putBoolean("done", true).commit();
+        var info = new android.content.pm.ProviderInfo();
+        info.authority = "org.agentos.notebook.transfer";
+        info.packageName = "org.agentos.notebook";
+        info.name = LibraryTransfer.class.getName();
+        oldPackage = new LibraryTransfer();
+        oldPackage.attachInfo(new android.content.ContextWrapper(context) {
+            @Override public File getNoBackupFilesDir() { return oldFiles; }
+            @Override public android.content.SharedPreferences getSharedPreferences(String name, int mode) { return oldPreferences(name); }
+            @Override public boolean deleteSharedPreferences(String name) { return context.deleteSharedPreferences("old." + name); }
+        }, info);
+        Shadows.shadowOf(oldPackage).setCallingPackage("org.agentos.memory");
+        var packages = Shadows.shadowOf(context.getPackageManager());
+        for (String name : new String[]{"org.agentos.notebook", "org.agentos.memory"}) {
+            var installed = new android.content.pm.PackageInfo();
+            installed.packageName = name;
+            installed.signatures = new android.content.pm.Signature[]{new android.content.pm.Signature("00")};
+            installed.applicationInfo = new android.content.pm.ApplicationInfo();
+            installed.applicationInfo.packageName = name;
+            packages.installPackage(installed);
+        }
+        packages.addOrUpdateProvider(info);
+        org.robolectric.shadows.ShadowContentResolver.registerProviderInternal(info.authority, oldPackage);
+    }
+
+    private void copyToOldPackage() throws Exception {
+        try (var files = Files.walk(directory.toPath())) {
+            for (var file : files.filter(Files::isRegularFile).toList()) {
+                var copy = oldLibrary.toPath().resolve(directory.toPath().relativize(file));
+                Files.createDirectories(copy.getParent());
+                Files.copy(file, copy);
+            }
+        }
+    }
+
+    /** As after the first receipt: the encrypted library is in use and the old package still holds the plain one. */
+    private NotebookStore movedLibrary() throws Exception {
+        plainLibrary();
+        copyToOldPackage();
+        installOldPackage(true);
+        NotebookStore store = new NotebookStore(context);
+        store.list();
+        return store;
+    }
+
+    private static NotebookTransfer.Status transferStatus() throws Exception {
+        var status = NotebookTransfer.class.getDeclaredField("status");
+        status.setAccessible(true);
+        return (NotebookTransfer.Status) status.get(null);
+    }
+
+    private void stillKept(NotebookStore store, String reason) throws Exception {
+        NotebookTransfer.confirmSealed(context, store);
+        assertEquals(reason, transferStatus().oldCopy());
+        assertTrue(reason, new File(oldLibrary, IMAGE + "/original").isFile());
+        assertFalse(oldPackage.call("status", null, null).getBoolean("sealed"));
+    }
+
+    private void released(NotebookStore store) throws Exception {
+        NotebookTransfer.confirmSealed(context, store);
+        assertEquals("", transferStatus().oldCopy());
+        assertTrue(oldPackage.call("status", null, null).getBoolean("sealed"));
+        assertFalse(oldLibrary.exists());
+    }
+
+    private interface Change { void run(SQLiteDatabase database) throws Exception; }
+
+    private void edit(File library, Change change) throws Exception {
+        try (SQLiteDatabase db = SQLiteDatabase.openDatabase(new File(library, "catalog.db").getPath(), null, SQLiteDatabase.OPEN_READWRITE)) {
+            change.run(db);
+        }
+    }
+
+    @Test public void theOldCopyIsKeptWhileAnythingInTheNewLibraryCannotBeRead() throws Exception {
+        NotebookStore store = movedLibrary();
+        var image = new File(directory, IMAGE + "/sealed").toPath();
+        byte[] sealed = Files.readAllBytes(image), damaged = sealed.clone();
+        damaged[damaged.length - 1] ^= 1;
+        store.removeEntries(List.of(IMAGE));   // Still restorable, so it counts.
+        Files.write(image, damaged);
+        stillKept(store, "IMAGE_UNAVAILABLE");
+        Files.delete(image);
+        stillKept(store, "NOTEBOOK_ORIGINAL_INCOMPLETE");
+        Files.write(image, sealed);
+        edit(directory, db -> db.execSQL("UPDATE entries_sealed SET description=x'0102' WHERE id=?", new Object[]{NOTE}));
+        stillKept(store, "LIBRARY_CONTENT_DAMAGED");
+        edit(directory, db -> db.execSQL("UPDATE entries_sealed SET description=? WHERE id=?", new Object[]{
+                LibraryCipher.get(context).seal("catalog|entries|description|" + NOTE + ":", new byte[0]), NOTE}));
+        released(store);
+    }
+
+    @Test public void theKeyIsProvedFromDiskAndNotFromThisProcess() throws Exception {
+        NotebookStore store = movedLibrary();
+        File key = new File(context.getNoBackupFilesDir(), "library.key");
+        byte[] wrapped = Files.readAllBytes(key.toPath()), damaged = wrapped.clone();
+        damaged[damaged.length - 1] ^= 1;
+        Files.write(key.toPath(), damaged);
+        assertEquals("the key in memory still works", 2, store.list().size());
+        stillKept(store, "LIBRARY_KEY_UNAVAILABLE");
+        assertTrue(key.delete());
+        stillKept(store, "LIBRARY_KEY_MISSING");
+        assertFalse("checking never issues a key", key.exists());
+        Files.write(key.toPath(), wrapped);
+        released(store);
+    }
+
+    @Test public void everyOldEntryAndListIsAccountedFor() throws Exception {
+        NotebookStore store = movedLibrary();
+        String lost = "c".repeat(64);
+        edit(oldLibrary, db -> db.execSQL("INSERT INTO entries(id,title,source_package,source_label,captured_at,sha256,mime_type,size_bytes,"
+                + "summary,list_id,description,saved_at,kind) VALUES(?,'x','','Note',6,'','text/plain',0,'','inbox','',6,'knowledge')", new Object[]{lost}));
+        stillKept(store, "NOTEBOOK_ENTRY_NOT_TRANSFERRED");
+        edit(oldLibrary, db -> {
+            db.delete("entries", "id=?", new String[]{lost});
+            db.execSQL("INSERT INTO lists VALUES('lost','旅行','旅行','')");
+        });
+        stillKept(store, "NOTEBOOK_LIST_NOT_TRANSFERRED");
+        edit(oldLibrary, db -> db.delete("lists", "id='lost'", null));
+        // Gone for good, but by the user's own hand.
+        store.deleteList("mine");
+        store.removeEntries(List.of(IMAGE));
+        deletedAt(1);
+        store.purgeDeleted();
+        assertFalse(new File(directory, IMAGE).exists());
+        released(store);
+    }
+
+    @Test public void aDeletionWithoutARecordKeepsTheOldCopy() throws Exception {
+        NotebookStore store = movedLibrary();
+        edit(directory, db -> db.delete("entries_sealed", "id=?", new String[]{NOTE}));
+        stillKept(store, "NOTEBOOK_ENTRY_NOT_TRANSFERRED");
+    }
+
+    @Test public void aLockDuringTheCheckOnlyPostponesIt() throws Exception {
+        NotebookStore store = movedLibrary();
+        lock(true);
+        stillKept(store, "DEVICE_LOCKED");
+        lock(false);
+        screen(android.content.Intent.ACTION_USER_PRESENT);
+        for (int i = 0; i < 200 && oldLibrary.exists(); i++) Thread.sleep(20);
+        assertFalse(oldLibrary.exists());
+    }
+
+    private NotebookTransfer.Status importAgain() throws Exception {
+        restart();
+        var status = NotebookTransfer.class.getDeclaredField("status");
+        status.setAccessible(true);
+        status.set(null, null);
+        NotebookTransfer.start(context, directory, false);
+        for (int i = 0; i < 500 && transferStatus().state().equals("pending"); i++) Thread.sleep(20);
+        var worker = NotebookTransfer.class.getDeclaredField("WORKER");
+        worker.setAccessible(true);
+        ((java.util.concurrent.ExecutorService) worker.get(null)).submit(() -> { }).get();
+        return transferStatus();
+    }
+
+    @Test public void aLostLibraryIsMovedAgainAndNeverReplacedByAnEmptyOne() throws Exception {
+        movedLibrary();
+        restart();
+        for (String name : new String[]{"catalog.db", "catalog.db-journal"}) Files.deleteIfExists(new File(directory, name).toPath());
+        var moved = importAgain();
+        assertEquals("complete||", moved.state() + "|" + moved.error() + "|" + moved.oldCopy());
+        NotebookStore store = new NotebookStore(context);
+        assertEquals("绝密旅行计划😀", store.get(IMAGE).title);
+        assertEquals(2, store.list().size());
+        assertFalse(oldLibrary.exists());
+        // Now the old package has nothing left to move from.
+        restart();
+        assertTrue(new File(directory, "catalog.db").delete());
+        var lost = importAgain();
+        assertEquals("failed|NOTEBOOK_LIBRARY_MISSING", lost.state() + "|" + lost.error());
+        assertFalse(new File(directory, "catalog.db").exists());
+    }
+
+    /** A bridge from before the manifest, which answers that the move is done. */
+    public static final class Outdated extends android.content.ContentProvider {
         @Override public boolean onCreate() { return true; }
         @Override public Bundle call(String method, String arg, Bundle extras) {
-            if (!"status".equals(method)) RECEIPTS.add(method);
             Bundle result = new Bundle();
-            result.putInt("protocol", protocol);
+            result.putInt("protocol", 3);
             result.putBoolean("done", true);
             result.putBoolean("plainCopy", true);
             return result;
@@ -463,48 +643,98 @@ public final class NotebookStorageTest {
         @Override public int update(android.net.Uri u, android.content.ContentValues v, String s, String[] a) { return 0; }
     }
 
-    @Test public void theOldCopyIsReleasedOnlyOnceEveryImageHasBeenReadBack() throws Exception {
-        plainLibrary();
-        NotebookStore store = new NotebookStore(context);
-        store.removeEntries(List.of(NOTE));
-        var info = new android.content.pm.ProviderInfo();
-        info.authority = "org.agentos.notebook.transfer";
-        info.packageName = "org.agentos.notebook";
-        info.name = OldPackage.class.getName();
-        Shadows.shadowOf(context.getPackageManager()).addOrUpdateProvider(info);
-        org.robolectric.shadows.ShadowContentResolver.registerProviderInternal(info.authority,
-                Robolectric.buildContentProvider(OldPackage.class).create(info).get());
-        OldPackage.RECEIPTS.clear();
-        OldPackage.protocol = 2;
-        NotebookTransfer.confirmSealed(context, store);
-        assertEquals("an older bridge would delete on the first receipt", List.of(), OldPackage.RECEIPTS);
-        OldPackage.protocol = 3;
-        var image = new File(directory, IMAGE + "/sealed").toPath();
-        byte[] sealed = Files.readAllBytes(image), damaged = sealed.clone();
-        damaged[damaged.length - 1] ^= 1;
-        store.removeEntries(List.of(IMAGE));   // Still restorable, so it counts.
-        Files.write(image, damaged);
-        NotebookTransfer.confirmSealed(context, store);
-        Files.delete(image);
-        NotebookTransfer.confirmSealed(context, store);
-        assertEquals(List.of(), OldPackage.RECEIPTS);
-        Files.write(image, sealed);
-        NotebookTransfer.confirmSealed(context, store);
-        assertEquals(List.of("sealed"), OldPackage.RECEIPTS);
+    @Test public void aFinishedMoveWithoutALibraryIsAnErrorAndNotAnEmptyLibrary() throws Exception {
+        installOldPackage(true);
+        directory.delete();
+        assertEquals("NOTEBOOK_LIBRARY_MISSING", importAgain().error());
+        assertFalse(directory.exists());
+        org.robolectric.shadows.ShadowContentResolver.registerProviderInternal("org.agentos.notebook.transfer", new Outdated());
+        assertEquals("NOTEBOOK_BRIDGE_REQUIRED", importAgain().error());
+        assertFalse(directory.exists());
     }
 
-    @Test public void theOldPackageKeepsItsFilesUntilTheSecondReceipt() throws Exception {
+    private static String digestOf(ParcelFileDescriptor manifest) throws Exception {
+        try (var in = new ParcelFileDescriptor.AutoCloseInputStream(manifest)) { return NotebookStore.digest(in.readAllBytes()); }
+    }
+
+    private final android.net.Uri manifest = android.net.Uri.parse("content://org.agentos.notebook.transfer/manifest");
+
+    @Test public void theOldPackageDeletesOnlyAgainstItsOwnManifest() throws Exception {
         plainLibrary();
-        var old = Robolectric.buildContentProvider(LibraryTransfer.class).create().get();
-        Shadows.shadowOf(old).setCallingPackage("org.agentos.memory");
-        assertEquals(3, old.call("status", null, null).getInt("protocol"));
-        assertThrows(IllegalStateException.class, () -> old.call("sealed", null, null));
-        assertTrue(old.call("complete", null, null).getBoolean("done"));
-        assertTrue(new File(directory, IMAGE + "/original").isFile());
-        assertTrue(old.call("status", null, null).getBoolean("plainCopy"));
-        Bundle sealed = old.call("sealed", null, null);
-        assertTrue(sealed.getBoolean("sealed"));
-        assertFalse(sealed.getBoolean("plainCopy"));
-        assertFalse(directory.exists());
+        copyToOldPackage();
+        installOldPackage(false);
+        for (String name : new String[]{"notebook_resolved_places", "notebook_arrival_intents", "notebook_settings"})
+            oldPreferences(name).edit().putString(IMAGE, "外滩十八号").commit();
+        assertEquals(4, oldPackage.call("status", null, null).getInt("protocol"));
+        assertThrows(IllegalStateException.class, () -> oldPackage.call("sealed", "x", null));
+        assertEquals("外滩十八号", oldPreferences("notebook_resolved_places").getString(IMAGE, ""));
+        assertTrue(oldPackage.call("complete", null, null).getBoolean("done"));
+        for (String name : new String[]{"notebook_resolved_places", "notebook_arrival_intents"})
+            assertFalse(name, new File(context.getDataDir(), "shared_prefs/old." + name + ".xml").exists());
+        assertEquals("外滩十八号", oldPreferences("notebook_settings").getString(IMAGE, ""));
+        for (String digest : new String[]{null, "", "0".repeat(64)})
+            assertEquals("NOTEBOOK_MANIFEST_MISMATCH", assertThrows(IllegalStateException.class,
+                    () -> oldPackage.call("sealed", digest, null)).getMessage());
+        assertTrue("still readable after the first receipt", new File(oldLibrary, IMAGE + "/original").isFile());
+        String digest = digestOf(oldPackage.openFile(manifest, "r"));
+        assertFalse("nothing but the library itself is left behind", new File(oldFiles, "manifest-catalog").exists());
+        assertTrue(oldPackage.call("sealed", digest, null).getBoolean("sealed"));
+        assertFalse(oldLibrary.exists());
+        // An interrupted deletion is finished by the next call, whatever that is.
+        new File(oldLibrary, IMAGE).mkdirs();
+        Files.write(new File(oldLibrary, IMAGE + "/original").toPath(), picture);
+        assertFalse(oldPackage.call("status", null, null).getBoolean("plainCopy"));
+        assertThrows(java.io.FileNotFoundException.class, () -> oldPackage.openFile(manifest, "r"));
+    }
+
+    @Test public void theManifestCoversFoldersFromBeforeTheCatalogAndNeverShrinks() throws Exception {
+        installOldPackage(false);
+        File folder = new File(oldLibrary, IMAGE);
+        folder.mkdirs();
+        Files.writeString(new File(folder, "entry.json").toPath(), new JSONObject().put("id", IMAGE).put("sha256", "s").toString());
+        try (var in = new ParcelFileDescriptor.AutoCloseInputStream(oldPackage.openFile(manifest, "r"))) {
+            assertEquals(IMAGE, new JSONObject(new String(in.readAllBytes(), StandardCharsets.UTF_8))
+                    .getJSONArray("entries").getJSONObject(0).getString("id"));
+        }
+        Files.writeString(new File(folder, "entry.json").toPath(), "{");
+        assertThrows(java.io.FileNotFoundException.class, () -> oldPackage.openFile(manifest, "r"));
+        Files.write(new File(oldLibrary, "catalog.db").toPath(), new byte[5000]);
+        assertThrows(java.io.FileNotFoundException.class, () -> oldPackage.openFile(manifest, "r"));
+    }
+
+    @Test public void deletionsAreCountedAndEveryWriteMovesTheGeneration() throws Exception {
+        plainLibrary();
+        NotebookStore store = new NotebookStore(context);
+        store.list();
+        long[] last = {NotebookStore.generation()};
+        for (java.util.concurrent.Callable<?> write : List.<java.util.concurrent.Callable<?>>of(
+                () -> store.removeEntries(List.of(NOTE)), () -> store.restoreEntries(List.of(NOTE)),
+                () -> store.createList("新", ""), () -> store.updateList("mine", "旧", null),
+                () -> store.reorderLists(store.listLists().stream().map(list -> list.id).toList()),
+                () -> store.removeEntries(List.of(NOTE)), () -> store.restoreEntries(List.of(NOTE)))) {
+            write.call();
+            assertTrue(NotebookStore.generation() > last[0]);
+            last[0] = NotebookStore.generation();
+        }
+        assertEquals(new NotebookStore.NoteState(true, 1, 2), store.noteStates(List.of(NOTE)).get(NOTE));
+        edit(directory, db -> assertEquals("the record does not name the entry", 0,
+                android.database.DatabaseUtils.queryNumEntries(db, "entry_removals", "entry=?", new String[]{NOTE})));
+    }
+
+    @Test public void workRefusedByTheLockReturnsToItsOwnQueue() throws Exception {
+        var queue = java.util.concurrent.Executors.newSingleThreadExecutor(work -> new Thread(work, "own-queue"));
+        var threads = new java.util.concurrent.LinkedBlockingQueue<String>();
+        lock(true);
+        queue.execute(() -> LibraryAccess.attempt(context, queue, () -> {
+            threads.add(Thread.currentThread().getName());
+            LibraryAccess.require(context);
+        }));
+        queue.submit(() -> { }).get();
+        assertEquals(1, threads.size());
+        lock(false);
+        screen(android.content.Intent.ACTION_USER_PRESENT);
+        queue.submit(() -> { }).get();
+        assertEquals(List.of("own-queue", "own-queue"), List.copyOf(threads));
+        queue.shutdown();
     }
 }

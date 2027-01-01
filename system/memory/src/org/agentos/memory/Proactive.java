@@ -41,9 +41,9 @@ final class Proactive {
   if(!enabled(s))return;
   ZonedDateTime at=Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault());if(at.getHour()<20)return;
   String day=at.toLocalDate().toString();if(day.equals(s.kvGet("briefDay","")))return;s.kvSet("briefDay",day);
-  // What was deleted while the brief was being written must not come back in it.
-  long derived=s.derivedGen();
-  try{JSONObject r=evening(s,now,true);JSONObject out=r.optJSONObject("result");if(out!=null&&out.optBoolean("say")&&derived==s.derivedGen())ProactiveNotice.deliver(c,s,"evening",out.optString("title"),String.join("\n",strings(out.optJSONArray("items"))),"",r.optString("input"),now);}
+  // What was deleted or cleared while the brief was being written must not come back in it.
+  long derived=s.derivedGen();OutgoingGate gate=OutgoingGate.reminder(s,"evening",null);
+  try{JSONObject r=evening(s,now,true);JSONObject out=r.optJSONObject("result");if(out!=null&&out.optBoolean("say")&&derived==s.derivedGen())ProactiveNotice.deliver(c,s,"evening",out.optString("title"),String.join("\n",strings(out.optJSONArray("items"))),"",r.optString("input"),now,null,gate);}
   catch(Exception e){android.util.Log.w("TakuMemory","Bedtime reminder was not generated: "+org.agentos.notebook.LibraryAccess.code(e));}
  }
  static JSONObject evening(MemoryStore s,long now,boolean run)throws Exception{
@@ -70,10 +70,8 @@ final class Proactive {
   }
   // Only for workers outside the store monitor. The UI and event dispatcher
   // use continuations so that the receipt can still be processed.
-  boolean ready(MemoryStore s){
-   for(var receipt=pendingReceipt();receipt!=null;receipt=pendingReceipt())receipt.join();
-   return current(s);
-  }
+  boolean ready(MemoryStore s){awaitReceipt();return current(s);}
+  void awaitReceipt(){for(var receipt=pendingReceipt();receipt!=null;receipt=pendingReceipt())receipt.join();}
   boolean current(MemoryStore s){
    synchronized(s){return ticket.mayRemind() && currentRecord(s);}
   }
@@ -89,7 +87,7 @@ final class Proactive {
  }
  static void captured(Context c,MemoryStore s,String source,String title,String text,long now,String id,InvitationConflicts.Ticket ticket){
   if(!enabled(s)||text==null||text.trim().length()<6)return;
-  var capture=new Capture(s,source,id,ticket);
+  var capture=new Capture(s,source,id,ticket);var gate=OutgoingGate.reminder(s,"message",capture);
   ticket.outcome.thenAcceptAsync(destination->{
    try{
     if(destination!=InvitationConflicts.Route.MESSAGE || !capture.ready(s) || !budget(s,now))return;
@@ -102,7 +100,7 @@ final class Proactive {
     JSONObject checked=check(s,title,text,r.optJSONArray("lines"),out.getString("text"),capture);
     if(checked.optBoolean("mistake")){android.util.Log.i("TakuMemory","Proactive reminder review did not pass");return;}
     if(!capture.current(s))return;
-    ProactiveNotice.deliver(c,s,"message",title,out.getString("text"),anchor,r.getString("input"),now,new JSONObject().put("message",text.trim()).put("conflict",r.optBoolean("conflict")).put("request",r.optBoolean("request")).put("package",source),capture);
+    ProactiveNotice.deliver(c,s,"message",title,out.getString("text"),anchor,r.getString("input"),now,new JSONObject().put("message",text.trim()).put("conflict",r.optBoolean("conflict")).put("request",r.optBoolean("request")).put("package",source),gate);
    }catch(java.util.concurrent.CancellationException stale){ /* revoked while the model was queued */ }
    catch(Exception e){android.util.Log.w("TakuMemory","Proactive reminder did not complete: "+org.agentos.notebook.LibraryAccess.code(e));}
   },io);

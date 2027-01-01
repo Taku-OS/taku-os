@@ -94,8 +94,7 @@ public final class MemoryOpenAccessProvider extends ContentProvider {
    case "explicitRevokeAll":
     return store.withdrawEntries().put("revoked","afterUnlock");
    case "configure":
-    for(var keys=p.keys();keys.hasNext();)if(!Boolean.FALSE.equals(p.opt(keys.next())))return null;
-    return p.length()==0?null:store.withdraw(p);
+    return MemoryStore.switchesOff(p)?store.withdraw(p):null;
    default:return null;
   }
  }
@@ -152,7 +151,7 @@ public final class MemoryOpenAccessProvider extends ContentProvider {
    }
    if(MemoryStore.QUERY_METHODS.contains(method)){
     // This exported API must not inherit the app's own-UID exemption after clearCallingIdentity.
-    JSONObject r=MemoryStore.get(getContext()).query(method,p,true,true);
+    JSONObject r=MemoryStore.get(getContext()).query(method,p,true);
     Bundle b=new Bundle();b.putString("result",new JSONObject().put("ok",true).put("result",r).toString());return b;
    }
    if(method.equals("update")){

@@ -130,6 +130,19 @@ final class MemoryStore extends SQLiteOpenHelper {
  /** Only the first-party reader can use per-entry grants. An allow decision never
   * changes queryEnabled or expands access to old captures, profiles, or graphs. */
  synchronized JSONObject agentQuery(String method, JSONObject p) throws Exception {
+    return withCurrentGrants(() -> {
+        // Deleting a saved item never waits for this store. An answer that mentions its excerpt is read again.
+        for (int attempt = 0; attempt < SOURCE_ATTEMPTS; attempt++) {
+            long catalog = NotebookStore.generation();
+            JSONObject result = agentAnswer(method, p);
+            if (catalog == NotebookStore.generation()) return result;
+        }
+        throw new IllegalStateException("MEMORY_SOURCES_CHANGING");
+    });
+ }
+ private static final int SOURCE_ATTEMPTS = 3;
+
+ private JSONObject agentAnswer(String method, JSONObject p) throws Exception {
     JSONObject result = agentResult(method, p);
     if (!explicit.notesAvailable()) result.put("noteEvidenceAvailable", false);
     // Mark only first-party tool results, under the same lock as the read.
@@ -164,19 +177,22 @@ final class MemoryStore extends SQLiteOpenHelper {
         if (text.length() > 500) throw new IllegalArgumentException(context.getString(R.string.error_query_too_long));
         Recall.Scope window = scope(p);
         JSONArray items = immediate.search(text, window, limit);
-        if (prefs.getBoolean("queryEnabled", false) && items.length() < limit) {
+        if (granted("queryEnabled") && items.length() < limit) {
             JSONArray history = search(text, limit - items.length(), window, null);
             for (int i = 0; i < history.length(); i++) items.put(history.get(i));
         }
         return new JSONObject().put("items", items).put("revokedAt", revokedAt());
     }
-    return query(method, p, true, true);
+    return query(method, p, true);
  }
 
  /** Check the original grant and revision under the same lock as any requested correction. */
  synchronized JSONObject citation(JSONObject input) throws Exception {
     prune();
-    return immediate.citation(input);
+    return switch (input.getString("action")) {
+        case "checkMany", "check", "read" -> withCurrentGrants(() -> immediate.citation(input));
+        default -> immediate.citation(input);
+    };
  }
 
  synchronized JSONArray explicitPage(int limit) throws Exception {
@@ -213,13 +229,16 @@ final class MemoryStore extends SQLiteOpenHelper {
 
  /** Content reads share the same live switch across the signed and open Android APIs. */
  static final Set<String> QUERY_METHODS=Set.of("search","get","board","profile","agenda","nudges","graph","browse");
- synchronized JSONObject query(String method,JSONObject p,boolean requireEnabled,boolean managementView)throws Exception{
-  if(requireEnabled&&!prefs.getBoolean("queryEnabled",false))throw new SecurityException("Agent memory queries are disabled");
+ /** @param agent false only for the phone's own pages. The caller's identity decides it, never anything in the request. */
+ synchronized JSONObject query(String method,JSONObject p,boolean agent)throws Exception{
+  return agent?withGrant("queryEnabled",()->read(method,p,true)):read(method,p,false);
+ }
+ private JSONObject read(String method,JSONObject p,boolean agent)throws Exception{
   switch(method){
    case "search":return new JSONObject().put("items",search(p.optString("query"),p.optInt("limit",10),scope(p),null));
    case "get":return readAny(p.getString("id"),p.optBoolean("history",false),historical(p));
-   case "board":return (managementView&&!p.optBoolean("forAgent")?boardView():agentBoardView()).put("revokedAt",revokedAt());
-   case "profile":return (managementView&&!p.optBoolean("forAgent")?profileView():agentProfileFor(p.optString("text",""))).put("revokedAt",revokedAt());
+   case "board":return (agent?agentBoardView():boardView()).put("revokedAt",revokedAt());
+   case "profile":return (agent?agentProfileFor(p.optString("text","")):profileView()).put("revokedAt",revokedAt());
    case "agenda":return new JSONObject().put("items",Recall.agenda(this,Math.max(0,Math.min(14,p.optInt("days",3))),Math.max(1,Math.min(20,p.optInt("limit",15)))));
    case "nudges":return new JSONObject().put("items",nudges(now()-Math.max(1,Math.min(7,p.optInt("days",7)))*86400000L,Math.max(1,Math.min(30,p.optInt("limit",30)))));
    case "browse":return browse(p.optString("query"),p.optString("category"),p.optString("source"),p.optInt("limit",100),p.optInt("offset",0),false);
@@ -248,7 +267,42 @@ final class MemoryStore extends SQLiteOpenHelper {
   return grant!=null && reminderGrants.get(source)==grant;
  }
  private static final String WITHDRAWN="withdrawn",REVOKE_ENTRIES="explicitRevokeAll",CLEAR_HOME="clearHome";
- private static final List<String> SWITCHES=List.of("enabled","takuChats","analysisEnabled","queryEnabled","proactive","nudges","feedCards","feedDescribe");
+ private static final List<String> SWITCHES=List.of("enabled","takuChats","analysisEnabled","queryEnabled","proactive","nudges","feedCards","feedDescribe","agentBoard","agentProfile");
+ private static final Set<String> ON_BY_DEFAULT=Set.of("proactive","agentBoard","agentProfile");
+ // Guards every change of a switch. Held only to write settings, so switching off on a locked phone waits for no reader.
+ private final Object grantLock=new Object();
+ private volatile long grants;
+ void grantsChanged(){synchronized(grantLock){grants++;}}
+ private boolean on(String key){return prefs.getBoolean(key,ON_BY_DEFAULT.contains(key));}
+ @FunctionalInterface interface Work<T>{T run()throws Exception;}
+ /** Whether a switch is on, asked only once everything switched off while the phone was locked has taken effect. */
+ boolean granted(String key){
+  if(prefs.contains(WITHDRAWN))getWritableDatabase();
+  return on(key);
+ }
+ /** Every reading for the Agent. What was read under a permission that has since been withdrawn is never returned. */
+ <T> T withCurrentGrants(Work<T> work)throws Exception{
+  if(prefs.contains(WITHDRAWN))getWritableDatabase();
+  long before=grants;
+  T result=work.run();
+  LibraryAccess.require(context);
+  if(before!=grants)throw new SecurityException("MEMORY_GRANT_CHANGED");
+  return result;
+ }
+ <T> T withGrant(String key,Work<T> work)throws Exception{
+  return withCurrentGrants(()->{
+   if(!on(key))throw new SecurityException("Agent memory queries are disabled");
+   return work.run();
+  });
+ }
+ /** What a locked phone may still change: these switches, and only off. Anything else would wait for the library forever. */
+ static boolean switchesOff(JSONObject p){
+  for(Iterator<String> keys=p.keys();keys.hasNext();){
+   String key=keys.next();
+   if(!SWITCHES.contains(key)||!Boolean.FALSE.equals(p.opt(key)))return false;
+  }
+  return p.length()>0;
+ }
  /**
   * Switching things off on a locked phone. The switches change now. What needs the library is written down first, so it
   * survives the process, and is finished before the library answers anything else (finishWithdrawal).
@@ -256,7 +310,8 @@ final class MemoryStore extends SQLiteOpenHelper {
  JSONObject withdraw(JSONObject off)throws Exception{return withdraw(off,false);}
  JSONObject withdrawEntries()throws Exception{return withdraw(new JSONObject(),true);}
  private JSONObject withdraw(JSONObject off,boolean entries)throws Exception{
-  synchronized(SWITCHES){
+  if(!entries&&!switchesOff(off))throw new IllegalArgumentException("INVALID_ARGUMENT");
+  synchronized(grantLock){
    JSONObject waiting=new JSONObject(prefs.getString(WITHDRAWN,"{}"));
    for(Iterator<String> keys=off.keys();keys.hasNext();)waiting.put(keys.next(),false);
    if(entries)waiting.put(REVOKE_ENTRIES,true);
@@ -265,6 +320,7 @@ final class MemoryStore extends SQLiteOpenHelper {
    for(String key:SWITCHES)if(off.has(key)){e.putBoolean(key,false);home&=!key.equals("nudges")&&!key.equals("feedCards");}
    if(feedOn()&&!home)waiting.put(CLEAR_HOME,true);
    if(!e.putString(WITHDRAWN,waiting.toString()).putLong("generation",prefs.getLong("generation",0)+1).commit())throw new IllegalStateException("SETTINGS_NOT_SAVED");
+   grants++;
   }
   if(off.has("enabled")||off.has("takuChats"))tellBroker();
   LibraryAccess.whenReadable(context,this::getWritableDatabase);
@@ -288,13 +344,17 @@ final class MemoryStore extends SQLiteOpenHelper {
    }finally{d.endTransaction();}
    // The caller's own transaction may still be rolled back, and this with it. Then the next call does it again.
    if(nested)return;
-   try{if(off.length()>0)configure(off);}catch(Exception failure){failed("Withdrawal",failure);}
+   // Until this succeeds the record stays and the library answers nothing.
+   try{if(off.length()>0)configure(off);}
+   catch(Exception failure){throw new IllegalStateException("MEMORY_WITHDRAWAL_FAILED",failure);}
    if(home)ProactiveNotice.withdrawLater(context,this);
-   synchronized(SWITCHES){if(written.equals(prefs.getString(WITHDRAWN,null))&&!prefs.edit().remove(WITHDRAWN).commit())throw new IllegalStateException("SETTINGS_NOT_SAVED");}
+   synchronized(grantLock){if(written.equals(prefs.getString(WITHDRAWN,null))&&!prefs.edit().remove(WITHDRAWN).commit())throw new IllegalStateException("SETTINGS_NOT_SAVED");}
   }catch(JSONException damaged){throw new IllegalStateException("MEMORY_WITHDRAWAL_DAMAGED",damaged);}
   finally{withdrawing=false;}
  }
  synchronized JSONObject configure(JSONObject input)throws Exception{
+  // Settled first, or an older withdrawal would undo what is switched on now.
+  if(!withdrawing&&prefs.contains(WITHDRAWN))getWritableDatabase();
   SharedPreferences.Editor e=prefs.edit();boolean feedWas=feedOn(),chatsWere=chatsOn();lastPrune=0;   // Retention may have changed: prune before the next search.
   for(String key:SWITCHES)if(input.has(key))e.putBoolean(key,input.getBoolean(key));
   boolean cardChange=input.has("invitationCards") && input.getBoolean("invitationCards")!=conflictCards.enabled();
@@ -313,16 +373,19 @@ final class MemoryStore extends SQLiteOpenHelper {
   boolean decisionModelChange=input.has("organizeModel") && !organizeModel().equals(input.getString("organizeModel"));
   if(decisionModelChange)e.putLong("personalRevision",personal.revision()+1).remove("personalRoute");
   if(input.has("organizeModel")){String m=input.getString("organizeModel");if(m.length()>64||!m.matches("[A-Za-z0-9._-]*"))throw new IllegalArgumentException(context.getString(R.string.error_model_id_too_long));e.putString("organizeModel",m);}
-  if(input.has("agentBoard"))e.putBoolean("agentBoard",input.getBoolean("agentBoard"));
-  if(input.has("agentProfile"))e.putBoolean("agentProfile",input.getBoolean("agentProfile"));
   if(input.has("agendaFields")){if(!BuildFlags.DEBUG)throw new SecurityException(context.getString(R.string.error_debug_only));e.putBoolean("agendaFields",input.getBoolean("agendaFields"));}   // Replay comparison: omit due / stake / related.
   if(input.has("testNow")){if(!BuildFlags.DEBUG)throw new SecurityException(context.getString(R.string.error_debug_only));long t=input.getLong("testNow");if(t<0)throw new IllegalArgumentException(context.getString(R.string.error_invalid_test_time));e.putLong("testNow",t);}
   boolean revoke=input.has("analysisEnabled")||input.has("model")||input.has("followSystem")||input.has("sources");
   boolean withdrewRead=false;
   for(String key:List.of("queryEnabled","agentProfile","agentBoard"))
-   if(input.has(key) && !input.getBoolean(key) && prefs.getBoolean(key,!key.equals("queryEnabled"))) withdrewRead=true;
+   if(input.has(key) && !input.getBoolean(key) && on(key)) withdrewRead=true;
   if(revoke)e.putLong("analysisGeneration",prefs.getLong("analysisGeneration",0)+1);
-  e.putLong("generation",prefs.getLong("generation",0)+1);if(!e.commit())throw new IllegalStateException(context.getString(R.string.error_settings_not_saved));
+  synchronized(grantLock){
+   // The phone was locked and something switched off since this change was made. The withdrawal stands.
+   if(!withdrawing&&prefs.contains(WITHDRAWN))throw new IllegalStateException(LibraryAccess.LOCKED);
+   e.putLong("generation",prefs.getLong("generation",0)+1);if(!e.commit())throw new IllegalStateException(context.getString(R.string.error_settings_not_saved));
+   grants++;
+  }
   if(userName!=null)kvSet("userName",userName);
   if(decisionModelChange){
    invitations.invalidateComparison();
@@ -839,7 +902,7 @@ final class MemoryStore extends SQLiteOpenHelper {
  synchronized JSONObject boardView()throws Exception{long t=boardTime(now());JSONObject b=Privacy.cleanBoard(Privacy.suppressBoard(board(),suppressed("board")),today(),retentionCutoff());return new JSONObject().put("updated",t).put("text",Organizer.render(b)).put("board",b);}
  /** What the assistant receives: empty when the user turns the board off for the assistant. */
  synchronized JSONObject agentBoardView()throws Exception{
-  if(!prefs.getBoolean("agentBoard",true))return new JSONObject().put("updated",0).put("text","");
+  if(!granted("agentBoard"))return new JSONObject().put("updated",0).put("text","");
   JSONObject view=boardView(), board=view.getJSONObject("board");
   validity(now()).filter(board.optJSONArray("active"), "name", "state");
   return view.put("text",Organizer.render(board));
@@ -853,8 +916,9 @@ final class MemoryStore extends SQLiteOpenHelper {
  /** The whole card, for the user's own view. */
  synchronized JSONObject profileView()throws Exception{JSONObject p=profile();return new JSONObject().put("updated",profileTime(now())).put("text",Organizer.renderProfile(p)).put("profile",p);}
  /** What the assistant receives for one message: the short card plus what this message touches (see Recall.profileFor). */
- JSONObject agentProfileFor(String text)throws Exception{
-  if(!prefs.getBoolean("agentProfile",true))return new JSONObject().put("updated",0).put("text","");
+ JSONObject agentProfileFor(String text)throws Exception{return withCurrentGrants(()->cardForAgent(text));}
+ private JSONObject cardForAgent(String text)throws Exception{
+  if(!granted("agentProfile"))return new JSONObject().put("updated",0).put("text","");
   long started=android.os.SystemClock.elapsedRealtime(),now,t;JSONObject p;
   synchronized(this){now=now();t=profileTime(now);if(t==0&&!card.any())return new JSONObject().put("updated",0).put("text","");p=validity(now).currentProfile(profile());}
   String card=Recall.profileFor(this,p,text==null?"":text,t,now);
@@ -1138,7 +1202,7 @@ final class MemoryStore extends SQLiteOpenHelper {
  /** An explicit edit remains available while queries are off, but cannot return old evidence. */
  synchronized JSONObject updateFromOpenAccess(JSONObject p)throws Exception{
   JSONObject result=update(p.getString("id"),p.getInt("revision"),p.getString("title"),p.getString("body"));
-  return prefs.getBoolean("queryEnabled",false)?result:new JSONObject().put("id",result.getString("id")).put("revision",result.getInt("revision"));
+  return granted("queryEnabled")?result:new JSONObject().put("id",result.getString("id")).put("revision",result.getInt("revision"));
  }
  /** How long a deleted record can still be restored. */
  static final long UNDO_MS=NotebookStore.UNDO_MS;
@@ -1215,10 +1279,12 @@ final class MemoryStore extends SQLiteOpenHelper {
    reserveNodeIds(d);
    for(String table:new String[]{"revisions",STORED,"vectors","nodes","line_store","line_pairs","analysis_queue","boards","profiles2","gen_jobs","observation_copies","nudges"})d.delete(table,null,null);
    kvSetIn(d,"graphRedo","[]");
+   kvSetIn(d,"clearGeneration",""+(clearGeneration()+1));
    explicit.captureGone(d,null,false);
    invalidateDerived(0);markRevoked();
    d.setTransactionSuccessful();
   }finally{d.endTransaction();}
+  cleared=-1;
   recentPages.clear();pairCache.clear();reminders.lines=null;livePrompts.clear();reminderGrants.clear();
   Recall.resetVectors();invalidateGraph();changed();
   for(long id:shown)ProactiveNotice.settle(context,id);
@@ -1226,6 +1292,14 @@ final class MemoryStore extends SQLiteOpenHelper {
   ObservationService.policyChanged();
   if(chatsOn())tellBroker();
   return new JSONObject().put("removed",removed);
+ }
+ // Kept in memory because the notification listener reads it without waiting for the store.
+ private volatile long cleared=-1;
+ /** How often automatic records have been cleared. What was written from them before is not sent any more. */
+ long clearGeneration(){
+  long known=cleared;
+  if(known>=0)return known;
+  synchronized(this){return cleared=Long.parseLong(kvGet("clearGeneration","0"));}
  }
  enum Removal { FORGOTTEN, PROMOTED, EXPIRED }
  synchronized void forget(String id)throws Exception{remove(id,Removal.FORGOTTEN);}
@@ -1354,13 +1428,13 @@ final class MemoryStore extends SQLiteOpenHelper {
   JSONObject r;try{r=read(id,false);}catch(IllegalArgumentException gone){return false;}
   if(r.getInt("revision")!=revision||!sourceAllowed(r.getString("source")))return false;
   ContentValues v=new ContentValues();v.put("analysis",error.isEmpty()?"ready":"error");v.put("model",model);v.put("category",category);v.put("score",score);v.put("decision",decision);v.put("confidence",confidence);
-  boolean offer=error.isEmpty()&&actionable(decision)&&confidence>=.75&&prefs.getBoolean("proactive",true)&&prefs.getBoolean("queryEnabled",false);
+  boolean offer=error.isEmpty()&&actionable(decision)&&confidence>=.75&&granted("proactive")&&granted("queryEnabled");
   v.put("suggested_at",offer?System.currentTimeMillis():0);getWritableDatabase().update("memories",v,"id=? AND revision=?",new String[]{id,""+revision});changed();return offer;
  }
  synchronized JSONObject reserve(String id,int revision,String task)throws Exception{
   JSONObject r=read(id,false);if(!r.getString("task_id").isEmpty())return r;
   if(!task.matches("[0-9]{13,17}"))throw new IllegalArgumentException(context.getString(R.string.error_invalid_task_id));
-  if(!sourceAllowed(r.getString("source"))||!prefs.getBoolean("analysisEnabled",false)||!prefs.getBoolean("proactive",true)||!prefs.getBoolean("queryEnabled",false)||!r.getString("model").equals(effectiveModel())||r.getInt("revision")!=revision||!actionable(r.getString("decision"))||r.getDouble("confidence")<.75||r.getLong("suggested_at")==0||System.currentTimeMillis()-r.getLong("suggested_at")>300000)throw new IllegalStateException(context.getString(R.string.error_suggestion_expired));
+  if(!sourceAllowed(r.getString("source"))||!granted("analysisEnabled")||!granted("proactive")||!granted("queryEnabled")||!r.getString("model").equals(effectiveModel())||r.getInt("revision")!=revision||!actionable(r.getString("decision"))||r.getDouble("confidence")<.75||r.getLong("suggested_at")==0||System.currentTimeMillis()-r.getLong("suggested_at")>300000)throw new IllegalStateException(context.getString(R.string.error_suggestion_expired));
   ContentValues v=new ContentValues();v.put("task_id",task);v.put("task_state","reserved");getWritableDatabase().update("memories",v,"id=? AND task_id=''",new String[]{id});changed();return read(id,false);
  }
  synchronized void task(String id,String task,String state)throws Exception{requireId(id);ContentValues v=new ContentValues();v.put("task_state",bounded(state,80));
@@ -1421,7 +1495,7 @@ final class MemoryStore extends SQLiteOpenHelper {
  static boolean actionable(String kind){return kind.equals("organize")||kind.equals("summarize");}
  void requireId(String id){if(!id.matches("[a-f0-9-]{36}"))throw new IllegalArgumentException(context.getString(R.string.error_invalid_memory_id));}
  static JSONObject row(Cursor c)throws Exception{JSONObject o=new JSONObject();for(int i=0;i<c.getColumnCount();i++){if(Set.of("rowid","deleted_at").contains(c.getColumnName(i)))continue;switch(c.getType(i)){case Cursor.FIELD_TYPE_INTEGER:o.put(c.getColumnName(i),c.getLong(i));break;case Cursor.FIELD_TYPE_FLOAT:o.put(c.getColumnName(i),c.getDouble(i));break;default:o.put(c.getColumnName(i),c.isNull(i)?JSONObject.NULL:c.getString(i));}}return o;}
- private void background(Runnable work){systemSettingsWorker.execute(()->LibraryAccess.attempt(context,work));}
+ private void background(Runnable work){systemSettingsWorker.execute(()->LibraryAccess.attempt(context,systemSettingsWorker,work));}
  void requestAnalysis(){background(()->AnalysisJob.schedule(context));}
  void changed(){notification.run();}
 }

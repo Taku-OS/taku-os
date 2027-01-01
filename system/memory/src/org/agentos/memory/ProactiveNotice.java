@@ -11,30 +11,34 @@ final class ProactiveNotice {
   if(kind.equals("evening"))return title==null||title.isBlank()?c.getString(R.string.nudge_evening_title):c.getString(R.string.nudge_evening_prefix,title);
   return title==null||title.isBlank()?c.getString(R.string.nudge_kind_message):c.getString(R.string.nudge_message_title,title);
  }
- static long deliver(Context c,MemoryStore s,String kind,String title,String body,String anchor,String context,long now)throws Exception{return deliver(c,s,kind,title,body,anchor,context,now,null);}
- /** @param extra for message reminders: {message, conflict, request, package} of the notification that triggered it, used by the feed card. @return the reminder's id */
- static long deliver(Context c,MemoryStore s,String kind,String title,String body,String anchor,String context,long now,org.json.JSONObject extra)throws Exception{
-  return deliver(c,s,kind,title,body,anchor,context,now,extra,null);
- }
+ /**
+  * @param extra for message reminders: {message, conflict, request, package} of the notification that triggered it, used by the feed card
+  * @param gate made before the reminder was written
+  * @return the reminder's id, or -1 when there is none or not yet
+  */
  static long deliver(Context c,MemoryStore s,String kind,String title,String body,String anchor,String context,long now,
-                     org.json.JSONObject extra,Proactive.Capture capture)throws Exception{
+                     org.json.JSONObject extra,OutgoingGate gate){
   long id;
+  Runnable again=()->deliver(c,s,kind,title,body,anchor,context,now,extra,gate);
   synchronized(s){
-   if(capture!=null && (!capture.currentRecord(s) || !capture.ticket().claimMessage(()->{
-    try{deliver(c,s,kind,title,body,anchor,context,now,extra,capture);}
-    catch(Exception failure){android.util.Log.w("TakuMemory","Deferred reminder failed: "+LibraryAccess.code(failure));}
-   })))return -1;
+   switch(gate.check()){
+    case CANCELLED -> {return -1;}
+    case LOCKED -> {LibraryAccess.whenReadable(c,Proactive.io,again);return -1;}
+    case SEND -> { }
+   }
+   if(gate.capture()!=null && !gate.capture().ticket().claimMessage(()->LibraryAccess.attempt(c,Proactive.io,again)))return -1;
    id=s.saveNudge(kind,title==null?"":title,body,anchor,context,now);
   }
-  publishEvent(c,s,id,kind,title,body,anchor,now,capture);
+  OutgoingGate saved=gate.saved(id);
+  publishEvent(c,id,kind,title,body,anchor,now,saved);
   if(s.prefs.getBoolean("feedCards",false)){
-   Context app=c.getApplicationContext();
-   FEED.execute(()->feed(app,s,id,kind,title,body,now,extra,capture));
+   onFeed(c,app->feed(app,s,id,kind,title,body,now,extra,saved.onHome()));
   }
-  Display display=new Display(c,s,id,capture);
-  if(!display.current())return -1;
+  Display display=new Display(c,s,id,saved);
+  OutgoingGate.Verdict verdict=display.check();
+  if(verdict==OutgoingGate.Verdict.CANCELLED)return -1;
   String heading=heading(c,kind,title);
-  if(ObservationService.nudge(display,heading,body))return id;
+  if(verdict==OutgoingGate.Verdict.SEND && ObservationService.nudge(display,heading,body))return id;
   NotificationManager nm=c.getSystemService(NotificationManager.class);if(nm==null)return id;
   Notification notification=build(c,id,heading,body,true);
   display.publish(Proactive.io,()->nm.notify("nudge",(int)id,notification));
@@ -43,35 +47,49 @@ final class ProactiveNotice {
 
  // A queued hint and a notification built through system calls can both outlive
  // the message. Check at the last step, then reconcile a racing cancellation.
- record Display(Context context,MemoryStore store,long id,Proactive.Capture capture){
-  boolean current(){
-   if(store.hasNudge(id) && (capture==null || capture.current(store)))return true;
-   store.discardNudge(id);
+ record Display(Context context,MemoryStore store,long id,OutgoingGate gate){
+  OutgoingGate.Verdict check(){
+   OutgoingGate.Verdict verdict=gate.check();
+   if(verdict==OutgoingGate.Verdict.CANCELLED)withdraw();
+   return verdict;
+  }
+  private void withdraw(){
    settle(context,id);
-   return false;
+   LibraryAccess.attempt(context,Proactive.io,()->{if(gate.sourceWithdrawn())store.discardNudge(id);});
   }
   void publish(java.util.concurrent.Executor queue,Runnable send){
-   if(capture!=null && capture.defer(queue,()->publish(queue,send)))return;
-   if(!current())return;
-   try{send.run();}
-   finally{checkResult(queue);}
+   if(gate.defer(queue,()->publish(queue,send)))return;
+   switch(check()){
+    case LOCKED -> LibraryAccess.whenReadable(context,queue,()->publish(queue,send));
+    case CANCELLED -> { }
+    case SEND -> {
+     try{send.run();}
+     finally{reconcile(queue);}
+    }
+   }
   }
-  private void checkResult(java.util.concurrent.Executor queue){
-   if(capture!=null && !capture.defer(queue,()->checkResult(queue)))current();
+  /** It has been shown. From here it can only be taken down, never shown again. */
+  private void reconcile(java.util.concurrent.Executor queue){
+   if(gate.defer(queue,()->reconcile(queue)))return;
+   switch(gate.standing()){
+    case LOCKED -> LibraryAccess.whenReadable(context,queue,()->reconcile(queue));
+    case CANCELLED -> withdraw();
+    case SEND -> { }
+   }
   }
  }
  /**
   * The `memory_nudge` proactive event source: a reminder that just became due, as a structured summary keyed by its kind
   * and deduplicated by its stored id. The model context it was written from stays in Memory.
   */
- static void publishEvent(Context c,MemoryStore s,long id,String kind,String title,String body,String anchor,long now,Proactive.Capture capture){
+ static void publishEvent(Context c,long id,String kind,String title,String body,String anchor,long now,OutgoingGate gate){
+  Proactive.Capture capture=gate.capture();
   try{
    org.json.JSONObject fields=new org.json.JSONObject().put("nudgeId",id).put("kind",kind).put("title",title==null?"":title)
     .put("body",body==null?"":body.length()>4000?body.substring(0,4000):body).put("anchor",anchor==null?"":anchor).put("createdAt",now);
    if(capture!=null)capture.ticket().reminderObserved(capture,null);
-   EventSourceClient.publish(c,"memory_nudge",fields,
-           capture==null?null:receipt->capture.ticket().reminderObserved(capture,receipt),
-           capture,()->capture==null || capture.current(s));
+   EventSourceClient.publish(c,"memory_nudge",fields,gate,
+           capture==null?null:receipt->capture.ticket().reminderObserved(capture,receipt),null);
   }catch(Exception e){android.util.Log.w("TakuMemory","Reminder event not published: "+LibraryAccess.code(e));}
  }
  static Notification build(Context c,long id,String heading,String body,boolean ask){
@@ -97,49 +115,61 @@ final class ProactiveNotice {
   * Every card memory leaves on the feed is recorded in kv feedExpiring and
   * retracted when it expires or the user removes it: hidden cards still consume device storage.
   */
- static void feed(Context c,MemoryStore s,long id,String kind,String title,String body,long now,org.json.JSONObject extra,
-                  Proactive.Capture capture){
+ static void feed(Context c,MemoryStore s,long id,String kind,String title,String body,long now,org.json.JSONObject extra,OutgoingGate gate){
   String cardId=null;
+  boolean sent=false,published=false,evening=kind.equals("evening");
   try{
-   if(!allowed(s,id,capture))return;
+   if(!gate.require())return;
    readBack(c,s,now);sweep(c,s,now);
-   if(!allowed(s,id,capture))return;
-   boolean evening=kind.equals("evening");java.util.List<String> items=java.util.Arrays.asList(body.split("\n"));
+   java.util.List<String> items=java.util.Arrays.asList(body.split("\n"));
    String message=extra==null?"":extra.optString("message"),pkg=extra==null?"":extra.optString("package");
    FeedCards.MessageKind type = FeedCards.MessageKind.of(extra!=null&&extra.optBoolean("conflict"), extra!=null&&extra.optBoolean("request"));
    FeedCards.Design design=FeedCards.Design.of(s);
    org.json.JSONObject card=evening?FeedCards.evening(c,design,"memory.brief."+id,title,items,now):FeedCards.message(c,design,"memory.nudge."+id,title,message,body,type,pkg,now);
-   if(!readyToPublish(s,id,capture))return;
+   if(gate.capture()!=null)gate.capture().awaitReceipt();
+   // Written down first: whatever happens after the call, the card is known and comes down again.
    cardId=card.getString("id");
-   FeedCards.publish(c,card);
    expiring(s,cardId,card.getLong("expiresAt"));
-   synchronized(s){
-    if(!allowed(s,id,capture))return;
-    s.nudgeCard(id,cardId);
-   }
-   if(evening){   // Retract last night's brief only after the new one publishes; retain it if the new card is rejected.
-    String last=s.kvGet("feedBriefCard","");s.kvSet("feedBriefCard",cardId);
-    if(!last.isEmpty()&&!last.equals(cardId))try{FeedCards.retract(c,last);forget(s,last);}catch(FeedCards.Refused r){if(FeedCards.gone(r))forget(s,last);}catch(Exception later){}   // Keep failed retractions registered for another attempt at expiry.
-   }
-  }catch(FeedCards.Refused r){android.util.Log.w("TakuMemory",r.code.equals("FEED_FULL")?"Home cards are full; sending only a notification this time":"Home card was not published: "+r.getMessage());}
-  catch(Exception e){android.util.Log.w("TakuMemory","Home card was not published: "+LibraryAccess.code(e));}
-  finally{
-   // No store lock across Home IPC. A publish can succeed
-   // after the source was revoked, even if its acknowledgement was lost.
-   if(!readyToPublish(s,id,capture)){
-    if(cardId!=null)retractStale(c,s,cardId);
-    if(capture!=null&&!capture.current(s)){
-     settle(c,id);
-     s.discardNudge(id);
-    }
+   if(!gate.require()){forget(s,cardId);return;}
+   sent=true;
+   FeedCards.publish(c,card);
+   published=true;
+  }catch(FeedCards.Refused r){
+   String refused=cardId;
+   if(sent)LibraryAccess.attempt(c,FEED,()->forget(s,refused));
+   sent=false;
+   android.util.Log.w("TakuMemory",r.code.equals("FEED_FULL")?"Home cards are full; sending only a notification this time":"Home card was not published: "+r.getMessage());
+  }catch(Exception e){
+   // Nothing has left the phone yet, so the caller may start this again after the unlock.
+   if(!sent && LibraryAccess.refused(e))throw new IllegalStateException(LibraryAccess.LOCKED,e);
+   android.util.Log.w("TakuMemory","Home card was not published: "+LibraryAccess.code(e));
+  }finally{
+   if(sent){
+    String card=cardId;boolean known=published;
+    LibraryAccess.attempt(c,FEED,()->reconcileCard(c,s,id,card,known,evening,gate));
    }
   }
  }
- private static boolean readyToPublish(MemoryStore s,long id,Proactive.Capture capture){
-  return s.hasNudge(id) && (capture==null || capture.ready(s) && s.feedOn());
- }
- private static boolean allowed(MemoryStore s,long id,Proactive.Capture capture){
-  return s.hasNudge(id) && (capture==null || s.feedOn() && capture.current(s));
+ /**
+  * After a card has been handed to Home. A publish can succeed after the source was revoked, even if its acknowledgement
+  * was lost. No store lock across Home IPC. On a locked phone this waits for the unlock; the card is never sent twice.
+  */
+ private static void reconcileCard(Context c,MemoryStore s,long id,String card,boolean published,boolean evening,OutgoingGate gate){
+  if(gate.capture()!=null)gate.capture().awaitReceipt();
+  if(gate.requireStanding()){
+   if(!published)return;
+   s.nudgeCard(id,card);
+   if(!evening)return;
+   // Retract last night's brief only after the new one publishes; retain it if the new card is rejected.
+   String last=s.kvGet("feedBriefCard","");s.kvSet("feedBriefCard",card);
+   if(!last.isEmpty()&&!last.equals(card))try{FeedCards.retract(c,last);forget(s,last);}catch(FeedCards.Refused r){if(FeedCards.gone(r))forget(s,last);}catch(Exception later){}   // Keep failed retractions registered for another attempt at expiry.
+   return;
+  }
+  retractStale(c,s,card);
+  if(gate.sourceWithdrawn()){
+   settle(c,id);
+   s.discardNudge(id);
+  }
  }
  private static void retractStale(Context c,MemoryStore s,String card){
   try{
@@ -253,12 +283,24 @@ final class ProactiveNotice {
  static void undesign(Context c,MemoryStore s){
   FeedCards.Design design=FeedCards.Design.of(s);
   if(!toUndesign(s,design))return;
-  if(FeedCards.undesign(onHome(s,expiringCards(s)),design,(method,arg)->FeedCards.call(c,method,arg)))s.kvSet("feedUndesigned",""+design.generation());
+  OutgoingGate gate=OutgoingGate.home(s);
+  if(FeedCards.undesign(onHome(s,expiringCards(s)),design,(method,arg)->FeedCards.call(c,method,arg),card->gate.saved(nudgeOf(card)).standing()))
+   s.kvSet("feedUndesigned",""+design.generation());
+  else LibraryAccess.require(c);   // Cut short by the lock: the rest follows after the unlock.
  }
- static void undesignLater(Context c,MemoryStore s){Context app=c.getApplicationContext();FEED.execute(()->undesign(app,s));}
+ /** The reminder a card was made from; -1, which no reminder has, for anything else. */
+ private static long nudgeOf(String card){
+  String number=card.substring(card.lastIndexOf('.')+1);
+  return number.matches("[0-9]{1,18}")?Long.parseLong(number):-1;
+ }
+ private static void onFeed(Context c,java.util.function.Consumer<Context> work){
+  Context app=c.getApplicationContext();
+  FEED.execute(()->LibraryAccess.attempt(app,FEED,()->work.accept(app)));
+ }
+ static void undesignLater(Context c,MemoryStore s){onFeed(c,app->undesign(app,s));}
  static java.util.Set<String> keys(org.json.JSONObject o){java.util.Set<String> k=new java.util.TreeSet<>();for(java.util.Iterator<String> i=o.keys();i.hasNext();)k.add(i.next());return k;}
- static void sweepNow(Context c,MemoryStore s){Context app=c.getApplicationContext();FEED.execute(()->LibraryAccess.attempt(app,()->sweep(app,s,s.now())));}
- static void withdrawLater(Context c,MemoryStore s){Context app=c.getApplicationContext();FEED.execute(()->withdraw(app,s));}
+ static void sweepNow(Context c,MemoryStore s){onFeed(c,app->sweep(app,s,s.now()));}
+ static void withdrawLater(Context c,MemoryStore s){onFeed(c,app->withdraw(app,s));}
  /** The nightly pass: reads reactions and clears expired cards, or withdraws them all when the feed cards are off. */
  static void sweepLater(Context c,MemoryStore s,long now){tidyLater(c,s,now);}
  /** Set while a tidy pass is waiting on {@link #FEED}, so an unresponsive Home does not pile them up. */
@@ -277,8 +319,8 @@ final class ProactiveNotice {
   if(on)try{recent=s.nudgeCards(now-WINDOW).length()>0;}catch(Exception e){}
   if(on?!(expired||recent||plainToo):due.length()==0)return;
   if(!FeedCards.available(c)||!TIDY.compareAndSet(false,true))return;
-  Context app=c.getApplicationContext();boolean sweepToo=expired,readToo=recent;
-  FEED.execute(()->{try{if(!on)withdraw(app,s);else{if(readToo)readBack(app,s,now);if(sweepToo)sweep(app,s,now);undesign(app,s);}}finally{TIDY.set(false);}});
+  boolean sweepToo=expired,readToo=recent;
+  onFeed(c,app->{try{if(!on)withdraw(app,s);else{if(readToo)readBack(app,s,now);if(sweepToo)sweep(app,s,now);undesign(app,s);}}finally{TIDY.set(false);}});
  }
  static org.json.JSONObject expiringCards(MemoryStore s){try{return new org.json.JSONObject(s.kvGet("feedExpiring","{}"));}catch(org.json.JSONException e){return new org.json.JSONObject();}}
  static void expiring(MemoryStore s,String id,long until)throws org.json.JSONException{s.kvSet("feedExpiring",expiringCards(s).put(id,until).toString());}

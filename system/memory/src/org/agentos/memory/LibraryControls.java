@@ -31,17 +31,17 @@ final class LibraryControls {
 
     JSONObject call(String method, JSONObject p, boolean local) throws Exception {
         return switch (method) {
-            case "timeline" -> timeline(p, local || agentMayRead(), local);
+            case "timeline" -> read(local, recorded -> timeline(p, recorded, local));
             case "libraryRestore" -> restore(p);
             case "profileSet" -> p.has("key") ? memory.card.set(p.getString("key"), p.getString("value"), allowed(p, local))
-                    : new JSONObject().put("items", local || agentMayRead() ? memory.card.items(!local) : new JSONArray());
+                    : read(local, recorded -> new JSONObject().put("items", recorded ? memory.card.items(!local) : new JSONArray()));
             case "personAllow" -> {
                 if (p.getBoolean("allowed") && !local) throw new SecurityException("MEMORY_USER_CONFIRMATION_REQUIRED");
                 yield memory.card.allow(p.getString("name"), p.getBoolean("allowed"));
             }
             case "planImport" -> importPlans(p, local);
             case "clearCaptures" -> memory.clearCaptures();
-            case "reminders" -> reminders(local || agentMayRead());
+            case "reminders" -> read(local, recorded -> reminders(recorded, local));
             case "setup" -> {
                 if (!p.has("sources")) yield new JSONObject().put("needed", FirstSetup.needed(memory));
                 if (!local) throw new SecurityException("MEMORY_USER_CONFIRMATION_REQUIRED");
@@ -61,7 +61,11 @@ final class LibraryControls {
     }
 
     /** The switch that lets the Agent query memory covers these readings too. Saved items have never been behind it. */
-    private boolean agentMayRead() { return memory.prefs.getBoolean("queryEnabled", false); }
+    private JSONObject read(boolean local, Reading reading) throws Exception {
+        return local ? reading.of(true) : memory.withCurrentGrants(() -> reading.of(memory.granted("queryEnabled")));
+    }
+
+    private interface Reading { JSONObject of(boolean recorded) throws Exception; }
 
     private static boolean allowed(JSONObject p, boolean local) throws Exception {
         boolean allowed = p.optBoolean("allowUse", local);
@@ -189,12 +193,12 @@ final class LibraryControls {
         return new JSONObject().put("items", saved).put("skipped", skipped);
     }
 
-    private JSONObject reminders(boolean recorded) throws Exception {
+    private JSONObject reminders(boolean recorded, boolean local) throws Exception {
         JSONObject result = new JSONObject().put("recordsAvailable", recorded);
         if (recorded) result.put("conflicts", memory.conflictCards.snapshot());
         if (recorded) synchronized (memory) {
-            result.put("suggestions", memory.query("nudges", new JSONObject(), false, true).getJSONArray("items"))
-                    .put("ongoing", memory.query("agenda", new JSONObject(), false, true).getJSONArray("items"));
+            result.put("suggestions", memory.query("nudges", new JSONObject(), !local).getJSONArray("items"))
+                    .put("ongoing", memory.query("agenda", new JSONObject(), !local).getJSONArray("items"));
         }
         JSONArray nearby = new JSONArray();
         try {

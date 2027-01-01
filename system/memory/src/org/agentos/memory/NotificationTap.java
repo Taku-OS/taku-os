@@ -46,7 +46,7 @@ public final class NotificationTap extends NotificationListenerService {
    reserved=compare || capture;
    boolean home=compare && store.conflictCards.enabled() && store.conflictCards.supportedHome();
    var ticket=reserved?store.invitations.posted(sbn.getKey(),pkg,sbn.getPostTime(),compare,home,capture):null;
-   publishEvent(sbn,pkg,said,compare?ticket:null);
+   publishEvent(store,sbn,pkg,said,compare?ticket:null);
    if(!capture || ticket==null)return;
    long generation=store.prefs.getLong("generation",0);String label=said.title.isEmpty()?pkg:said.title,kept=said.body();
    io.execute(()->{
@@ -66,7 +66,7 @@ public final class NotificationTap extends NotificationListenerService {
   * packages, whose notifications an event-woken agent may itself have caused. The task service clips the text, keys the
   * event by package and deduplicates reposts; only bindings the user created receive it.
   */
- private void publishEvent(StatusBarNotification sbn,String pkg,Said said,InvitationConflicts.Ticket ticket){
+ private void publishEvent(MemoryStore store,StatusBarNotification sbn,String pkg,Said said,InvitationConflicts.Ticket ticket){
   if(pkg.startsWith("org.agentos.")||pkg.startsWith("org.taku.")||said.body().isEmpty())return;
   try{
    String app=pkg;try{app=getPackageManager().getApplicationLabel(getPackageManager().getApplicationInfo(pkg,0)).toString();}catch(Exception ignored){}
@@ -74,14 +74,12 @@ public final class NotificationTap extends NotificationListenerService {
     .put("text",MemoryStore.bounded(said.text,4000)).put("key",said.key).put("postedAt",sbn.getPostTime());
    if(said.conversation!=null)fields.put("conversation",said.conversation);
    if(said.group!=null)fields.put("group",said.group);
-   if(ticket==null)EventSourceClient.publish(this,"notification",fields);
-   else {
-    InvitationConflicts conflicts=MemoryStore.get(this).invitations;
-    EventSourceClient.publish(this,"notification",fields.put("compareSchedule",true),
-            receipt->conflicts.accepted(ticket,receipt,said.text));
-   }
+   OutgoingGate gate=OutgoingGate.event(store);
+   if(ticket==null)EventSourceClient.publish(this,"notification",fields,gate,null,null);
+   else EventSourceClient.publish(this,"notification",fields.put("compareSchedule",true),gate,
+            receipt->store.invitations.accepted(ticket,receipt,said.text),()->store.invitations.cancelled(ticket));
   }catch(Exception e){
-   if(ticket!=null)MemoryStore.get(this).invitations.rejected(ticket);
+   if(ticket!=null)store.invitations.rejected(ticket);
    android.util.Log.w("TakuMemory","Notification event not published: "+org.agentos.notebook.LibraryAccess.code(e));
   }
  }

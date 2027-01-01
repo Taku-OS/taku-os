@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteDatabase;
 import android.util.Log;
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -18,6 +19,9 @@ import java.util.Set;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 import org.agentos.ai.NotebookSocialSource;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 final class NotebookCatalog {
     static final int VERSION = 9;
@@ -78,6 +82,9 @@ final class NotebookCatalog {
                     created.execSQL("ALTER TABLE entries ADD COLUMN capture_key TEXT NOT NULL DEFAULT ''");
                     created.execSQL("CREATE UNIQUE INDEX entries_by_capture ON entries(capture_key)"
                             + " WHERE capture_key<>'' AND deleted_at IS NULL");
+                    // How often an entry or list was deleted, by keyed fingerprint. It outlives the row, so a restored
+                    // entry does not look as if it had never gone, and a purged one not as if the import had lost it.
+                    created.execSQL("CREATE TABLE entry_removals(entry TEXT PRIMARY KEY NOT NULL,times INTEGER NOT NULL)");
                     // Ciphertext differs on every write, so the comparison moves to the decrypted view below.
                     created.execSQL("DROP TRIGGER note_revision");
                 },
@@ -287,15 +294,18 @@ final class NotebookCatalog {
         }
     }
 
-    java.util.Map<String,Integer> noteRevisions(List<String> ids) {
-        var result = new HashMap<String,Integer>();
+    java.util.Map<String,NotebookStore.NoteState> noteStates(List<String> ids) {
+        var revisions = new HashMap<String,Integer>();
         for (int i=0; i<ids.size(); i+=500) {
             List<String> batch = ids.subList(i,Math.min(ids.size(),i+500));
             try (Cursor rows=database.rawQuery("SELECT id,revision FROM entries WHERE "
                     + idsClause("id",batch),batch.toArray(new String[0]))) {
-                while (rows.moveToNext()) result.put(rows.getString(0),rows.getInt(1));
+                while (rows.moveToNext()) revisions.put(rows.getString(0),rows.getInt(1));
             }
         }
+        var result = new HashMap<String,NotebookStore.NoteState>();
+        for (String id : ids) result.put(id,new NotebookStore.NoteState(
+                revisions.containsKey(id),revisions.getOrDefault(id,0),removals(id,cipher)));
         return result;
     }
 
@@ -432,7 +442,27 @@ final class NotebookCatalog {
 
     // Deleted rows are invisible through the view. The methods down to purge are the only ones that look past it.
     void markDeleted(List<String> ids, long at) {
-        for (String id : ids) database.execSQL("UPDATE entries_sealed SET deleted_at=? WHERE id=?", new Object[]{at, id});
+        database.beginTransaction();
+        try {
+            for (String id : ids) {
+                database.execSQL("UPDATE entries_sealed SET deleted_at=? WHERE id=?", new Object[]{at, id});
+                recordRemoval(id);
+            }
+            database.setTransactionSuccessful();
+        } finally {
+            database.endTransaction();
+        }
+    }
+
+    private void recordRemoval(String id) {
+        database.execSQL("INSERT INTO entry_removals(entry,times) VALUES(?,1)"
+                + " ON CONFLICT(entry) DO UPDATE SET times=times+1", new Object[]{cipher.blind(id)});
+    }
+
+    /** Deletions so far. Restoring or purging the entry does not lower it. */
+    int removals(String id, LibraryCipher key) {
+        return (int) android.database.DatabaseUtils.longForQuery(database,
+                "SELECT coalesce(max(times),0) FROM entry_removals WHERE entry=?", new String[]{key.blind(id)});
     }
 
     /** All or nothing, and only what was deleted after the cutoff. An entry saved again under the same capture key keeps its place. */
@@ -465,18 +495,37 @@ final class NotebookCatalog {
 
     boolean live(String id) { return stored(id) && !deleted(id); }
 
-    /** Every stored image, deleted ones still in their undo period included, opens and is the one that was saved. */
-    void verifyImages(File directory) throws IOException {
-        try (Cursor rows = sealed(cipher).stored(database, "entries", "sha256", "id,size_bytes",
-                "mime_type LIKE 'image/%' OR kind='screenshot'")) {
+    /**
+     * The library holds everything the manifest of the old one lists, and all of it can be read with the key on disk:
+     * every sealed column, and every image with its size and digest, deleted entries still in their undo period included.
+     * What the user has deleted here since the move is accounted for by the deletion record.
+     */
+    void requireAll(File directory, LibraryCipher key, JSONArray entries, JSONArray lists) throws IOException, JSONException {
+        sealed(cipher).verifyStored(database, key);
+        var digests = new HashMap<String, String>();
+        try (Cursor rows = database.rawQuery(
+                "SELECT id,sha256,size_bytes,mime_type LIKE 'image/%' OR kind='screenshot' FROM entries_sealed", null)) {
             while (rows.moveToNext()) {
-                String id = rows.getString(1);
+                String id = rows.getString(0);
+                String sha256 = new String(key.open("catalog|entries|sha256|" + id + ":", rows.getBlob(1)), StandardCharsets.UTF_8);
+                digests.put(id, sha256);
+                if (rows.getInt(3) == 0) continue;
                 File image = new File(new File(directory, id), SealedImage.NAME);
                 if (!image.isFile()) throw new IOException("NOTEBOOK_ORIGINAL_INCOMPLETE");
-                byte[] plain = SealedImage.read(cipher, image, id);
-                if (plain.length != rows.getLong(2) || !NotebookStore.digest(plain).equals(rows.getString(0)))
+                byte[] plain = SealedImage.read(key, image, id);
+                if (plain.length != rows.getLong(2) || !NotebookStore.digest(plain).equals(sha256))
                     throw new IOException("NOTEBOOK_ORIGINAL_INCOMPLETE");
             }
+        }
+        for (int i = 0; i < entries.length(); i++) {
+            JSONObject old = entries.getJSONObject(i);
+            if (!old.getString("sha256").equals(digests.get(old.getString("id"))) && removals(old.getString("id"), key) == 0)
+                throw new IOException("NOTEBOOK_ENTRY_NOT_TRANSFERRED");
+        }
+        for (int i = 0; i < lists.length(); i++) {
+            String id = lists.getString(i);
+            if (android.database.DatabaseUtils.longForQuery(database, "SELECT count(*) FROM lists_sealed WHERE id=?",
+                    new String[]{id}) == 0 && removals(id, key) == 0) throw new IOException("NOTEBOOK_LIST_NOT_TRANSFERRED");
         }
     }
 
@@ -497,6 +546,7 @@ final class NotebookCatalog {
             database.execSQL("UPDATE entries_sealed SET list_id=?,list_edited=0,filed_at=0 WHERE list_id=?",
                     new Object[]{NotebookStore.INBOX_ID, id});
             database.delete("lists", "id=?", new String[]{id});
+            recordRemoval(id);
             database.setTransactionSuccessful();
         } finally {
             database.endTransaction();

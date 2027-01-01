@@ -99,6 +99,7 @@ final class MemorySchema {
   // note_id and note_revision name the source and the version the excerpt was taken from.
   db.execSQL("ALTER TABLE note_evidence ADD COLUMN source_kind TEXT NOT NULL DEFAULT 'knowledge'");
   db.execSQL("ALTER TABLE note_evidence ADD COLUMN source_state INTEGER NOT NULL DEFAULT "+ExplicitMemory.SOURCE_CURRENT);
+  db.execSQL("ALTER TABLE note_evidence ADD COLUMN note_removals INTEGER NOT NULL DEFAULT 0");
   db.execSQL("CREATE TABLE person_grants(person_key TEXT PRIMARY KEY,allowed INTEGER NOT NULL)");
   db.execSQL("CREATE TABLE routine(key TEXT PRIMARY KEY,value TEXT NOT NULL,allowed INTEGER NOT NULL,learned INTEGER NOT NULL)");
  }
