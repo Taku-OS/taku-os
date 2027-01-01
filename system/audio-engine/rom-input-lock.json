@@ -123,7 +123,7 @@
     "system/audio-engine/src/org/agentos/audio/QwenOmniDriver.kt": "b4fd18d8856b05ad14789675c433ce28acbed6f2dbc0fd51ec299378bf5803e3",
     "system/audio-engine/src/org/agentos/audio/RouteGate.kt": "8577320f60b2394e5b788a2a4bc6990e2495d40df2242830ef02cdd5ef2c833a",
     "system/audio-engine/src/org/agentos/audio/SkydiveCommands.kt": "6e6c43ab6c3616464bd7079de4a731499cf3f99f025bb4fcbfc89c9d826ad98a",
-    "system/audio-engine/src/org/agentos/audio/SkydiveDriver.kt": "3358776fbcd5de0b1b11e822190c23a21cad4edacee6e6ef231ad52c07d2a376",
+    "system/audio-engine/src/org/agentos/audio/SkydiveDriver.kt": "9e9483f9dc730bf444a4272f49b3f7da247a16f9c9ec3c056ecd932eb7515a51",
     "system/audio-engine/src/org/agentos/audio/SkydiveLens.kt": "2bdb5a858f57eae4422f712f212318d8e8d7894b1e1a39c9ba3e54a6493fd45e",
     "system/audio-engine/src/org/agentos/audio/SkydiveSignaling.kt": "a4c6458bd81f581429a6dd76b6299f59fd98f8776ba6625cf9e3f299f6c17dcd",
     "system/audio-engine/src/org/agentos/audio/StreamingPlayback.kt": "890b8e5a72ecaaaf64281872895f6a447a16cc1f087ce5b364e85716ef42bb31",
@@ -155,14 +155,14 @@
     "system/audio-engine/src/org/agentos/audio/realtime/LiveRtcProtocol.kt": "3cd4b94f20cabb97a3599f9346d6ea526b698bc0e186747eca8fa083399b0471",
     "system/audio-engine/src/org/agentos/audio/realtime/LiveRtcService.kt": "f3bb837bf6501ed96acf540699e88ea8fcc23e4caa821949e963f4332bb17757",
     "system/audio-engine/src/org/agentos/audio/realtime/RtcPeer.kt": "6cf4cf91e9dcb0ead672bdce5a42704e18a0c6b8b6d9aa330158003f8a1583fb",
-    "system/audio-engine/src/org/agentos/audio/realtime/VideoTrackPublisher.kt": "1cea565a20bfc08ef9f8cf2d3d1493a7178c719c408d1da2f43954d14123979c",
+    "system/audio-engine/src/org/agentos/audio/realtime/VideoTrackPublisher.kt": "0c35b9f39525aa1668e2a2c7312d67f99b92b380d4b5e776db5f2713efce00f7",
     "system/audio-engine/src/org/agentos/audio/realtime/WebRtcPeerTransport.kt": "08541048e6af276a794d196e17a96ab163096ad71f64b8b93c10bec5f90996c6",
     "system/audio-engine/verify-rom.py": "4b780846d1e2d2e385a62c96403daed6803b8f7270cfa716fcdbcc2cb8e6f846"
   },
   "assets": [
     {
       "path": "system/audio-engine/prebuilt/TakuAudioEngine.apk",
-      "sha256": "bef3b23af8f37c13c2e6f64797188c038e14f368dc6c863b5bf840c4be8ee40e",
+      "sha256": "9dc78d2aade043ad4298650fc3d5d71eea58354ab0639c99fa09ac4a48ea6375",
       "bytes": 47663510
     },
     {
@@ -2159,7 +2159,7 @@
     "assets/licenses/silero-vad-LICENSE": "2e63e9a38b6e8fc0c7bc37ce174caca1862870856c6daf5697cfb785e925520b",
     "assets/licenses/webrtc/webrtc-NOTICES.md": "d1f9382c6878ac024155fd6d44a5977329108bb8b0a01cea40e4a2f1d7de252e",
     "assets/licenses/webrtc/webrtc-sdk-LICENSE.txt": "e6b282fe6c0fb353928923470457f31b44cbab203effd60c0cde4a5bb96c8aec",
-    "classes.dex": "cf05f1b19a44867308fa09abcf836096790b11e66e45127476694b6da9cf1c49",
+    "classes.dex": "7ccbfef076ccbb27b15566e0e74a5b22821c7bdbd63a41b7f3c7c943ad473595",
     "lib/arm64-v8a/libonnxruntime.so": "33847ad43bffe204699fd4a27f7f3603452a8cdaf2f9a44983a0bc31ffcf2da1",
     "lib/arm64-v8a/libsherpa-onnx-c-api.so": "c85e2382e2ca12b0513826be926eaccfea896b4cbf568182e287671ba526f80d",
     "lib/arm64-v8a/libsherpa-onnx-cxx-api.so": "5eabb2bcf5a8af66aeab37431c09fab4a9c65cdebf02bd7e50f8c589044bd70e",
