@@ -28,8 +28,9 @@ internal class SharedPixels(val memory: Any, val release: () -> Unit)
  * JSON on one data channel. The model never answers in sound. It types `@taku say …`, and the phone
  * speaks. Nor does it say what it heard, so a spoken request has no words here ([transcribes]).
  *
- * The call needs no picture. Without one the model is told that it sees nothing, and commands for the
- * screen are refused one by one while the conversation goes on.
+ * The call needs no picture of the screen. Without one the model is told that it sees nothing, and commands for the
+ * screen are refused one by one while the conversation goes on. The service answers only while video arrives, though,
+ * so a blank picture takes the place of the screen meanwhile ([publishBlank]).
  */
 internal class SkydiveDriver(
     context: Context,
@@ -41,7 +42,6 @@ internal class SkydiveDriver(
     private val shareMemory: (ByteArray) -> SharedPixels,
     private val exchange: (JSONObject) -> SkydiveExchange = ::BrokerSkydiveExchange,
     private val background: (() -> Unit) -> Unit = { Thread(it, "audio-skydive-offer").start() },
-    private val wallMs: () -> Long = System::currentTimeMillis,
     private val awakeNs: () -> Long = System::nanoTime,
 ) : LiveConversationDriver(context, request, "skydive", phone, CONNECT_TIMEOUT_MS) {
     /**
@@ -51,7 +51,9 @@ internal class SkydiveDriver(
      * the last picture sent by then.
      */
     private class Batch(val updates: ArrayDeque<JSONObject>, val turn: Turn?, val revision: Long, val view: Long, val newest: Long, val arrivedAt: Long) {
-        /** What the command being carried out was decided on; null when it names no picture that was sent. */
+        /** The time the command being carried out names, on the clock of [Sent.capturedAt]; null when it names none. */
+        var named: Long? = null
+        /** What that command was decided on; null when it names no picture that was sent. */
         var picture: Sent? = null
         val receipts = JSONArray()
         /** Commands whose outcome is not known yet. */
@@ -127,10 +129,12 @@ internal class SkydiveDriver(
     private var lastAnswerAt = 0L
     /** When the last step that can have changed the screen was done. */
     private var screenChangedAt = 0L
-    /** WebRTC reads the clock once when it starts and counts on from there; this is that reading. */
+    /** From [PeerEvents.onFrameClock]. Until the peer has told, no time names a picture. */
     private var clockApart = 0L
     private val startedUs = awakeNs() / 1000
     private val sent = ArrayDeque<Sent>()
+    /** When blank pictures were sent, on the same clock. They are no [sent] ones: nothing can be decided on them. */
+    private val blanks = ArrayDeque<Long>()
     /** Words handed over to be drawn, by call, until it is known whether they were. */
     private val labels = HashMap<String, String>()
 
@@ -138,12 +142,15 @@ internal class SkydiveDriver(
     @Volatile private var epoch = 0L
     /** The epoch the model was sent a picture of, 0 before the first one. [view] tells whether it still counts. */
     private var shown = 0L
+    /** Whether [epoch] permits the blank picture, and so nothing of the screen. */
+    private var blank = false
+    private var nextBlankAt = 0L
     /** When [epoch] came into view, on the clock the service names pictures by. */
     private var epochAt = 0L
     /** The permission [epoch] stands for. */
     private var grant = 0L
     /**
-     * The last picture the transport has accepted; one still being sent does not count, for no command can be about it yet.
+     * The last picture the transport has accepted, blank ones included; one still being sent does not count, for no command can be about it yet.
      * Also read as a message arrives, before its turn on the worker.
      */
     @Volatile private var frameId = 0L
@@ -157,6 +164,11 @@ internal class SkydiveDriver(
     /** The size the model was told, or null while it was told that it sees nothing. */
     private var toldSize: Pair<Int, Int>? = null
 
+    /** What the peer last said about its media, and when it was last asked. */
+    @Volatile private var stats: PeerStats? = null
+    private var sampledAt = 0L
+    @Volatile private var closedBy = CloseReason.REQUESTED
+
     override val transcribes = false
     override val answering get() = batches.isNotEmpty() || reports.isNotEmpty()
 
@@ -165,9 +177,11 @@ internal class SkydiveDriver(
         batches.clear(); receipts.clear(); underWay.clear(); acting = null; waitUntil = 0; checking = false
         unaccepted.clear(); reports.clear(); answeredTurn = null; correctedAt = 0
         epoch = 0; shown = 0; lastPicture = null; look = null; toldSize = null; sent.clear(); labels.clear()
+        blank = false; blanks.clear(); nextBlankAt = 0
+        stats = null; sampledAt = 0; closedBy = CloseReason.REQUESTED
         commands = SkydiveCommands(1, 1)
         screenChangedAt = 0
-        clockApart = wallMs() - awakeNs() / 1_000_000
+        clockApart = 0
         val opened = peer()
         transport = opened
         opened.prepare(PeerSpec(
@@ -180,13 +194,14 @@ internal class SkydiveDriver(
     /** Hands every callback of one peer to the worker; those of a peer already replaced find nothing to do. */
     private inner class Events(private val owner: Long, private val from: WebRtcPeerTransport, private val media: MediaFlow) : PeerEvents {
         private fun on(bytes: Int = 0, action: () -> Unit) = post(owner, bytes) { if(transport === from) action() }
+        override fun onFrameClock(apartMs: Long) = on { clockApart = apartMs }
         override fun onLocalOffer(sdp: String) = on { offer(owner, from, sdp) }
         /** Takes effect at once, for whatever the worker is preparing meanwhile. */
         private fun change(flows: Boolean) = media.change(flows)?.also { if(!flows) from.video.revoke(epoch) }
         override fun onIceState(state: IceState) { change(state == IceState.CONNECTED)?.let { stretch -> on { mediaChanged(stretch) } } }
         override fun onChannelOpen() = on { channelOpen = true; readyWhenComplete() }
         override fun onData(message: DataFrame) = frameId.let { seen -> on(message.bytes.size) { if(!message.binary) receive(message.text, seen) } }
-        override fun onStats(stats: PeerStats) = Unit
+        override fun onStats(stats: PeerStats) = on { this@SkydiveDriver.stats = stats }
         override fun onAudioStarved(starvedMs: Long) { Log.w("AudioLive", "provider=skydive audioStarved ms=$starvedMs") }
         override fun onClosed(reason: CloseReason, detail: String?) { change(false); on { peerClosed(reason) } }
     }
@@ -210,6 +225,7 @@ internal class SkydiveDriver(
     }
 
     private fun peerClosed(reason: CloseReason) {
+        closedBy = reason
         if(reason == CloseReason.VIDEO_CODEC_UNAVAILABLE && videoPossible) {
             // The voice does not depend on the picture.
             Log.w("AudioLive", "provider=skydive video=unavailable")
@@ -228,7 +244,12 @@ internal class SkydiveDriver(
 
     override fun disconnect() {
         pending?.close(); pending = null
-        transport.also { transport = null }?.close(CloseReason.REQUESTED)
+        val ended = transport.also { transport = null } ?: return
+        ended.close(CloseReason.REQUESTED)
+        // Tells a silent microphone or a stopped video from a service that does not answer.
+        Log.i("AudioLive", "provider=skydive connection ended reason=$closedBy " + (stats?.run {
+            "audioPacketsSent=$audioPacketsSent audioEnergy=$audioEnergy videoFramesSent=$videoFramesSent"
+        } ?: "media=unsampled"))
     }
 
     /**
@@ -372,6 +393,7 @@ internal class SkydiveDriver(
         if(io.speaking || io.catchingUp) askedAt = now
         // An answer is over at some point. What the model does long after it, the user did not ask for.
         if(input != null && !io.speaking && batches.isEmpty() && now - maxOf(askedAt, lastAnswerAt) >= ANSWER_WITHIN_MS) releaseInput()
+        if(now - sampledAt >= STATS_MS) { sampledAt = now; transport?.sampleStats() }
         publish(now)
         carryOut()
         report(now)
@@ -394,10 +416,10 @@ internal class SkydiveDriver(
             underWay[id]?.let { it += batch; continue }
             underWay[id] = mutableListOf(batch)
             val refusal = refusal(update, command, batch)
-            if(refusal != null) { conclude(id, refusal); continue }
+            if(refusal != null) { conclude(id, refusal, batch); continue }
             try { perform(id, commands.parse(command), batch) } catch(error: IllegalArgumentException) {
                 commands.discardDrag()
-                conclude(id, (error as? SkydiveRejected)?.message ?: "an unsupported or incomplete command")
+                conclude(id, (error as? SkydiveRejected)?.message ?: "an unsupported or incomplete command", batch)
             }
         }
     }
@@ -437,19 +459,33 @@ internal class SkydiveDriver(
 
     /** Why [command] must not happen now, or null. */
     private fun refusal(update: JSONObject, command: JSONObject, batch: Batch): String? {
-        if(checking) return "the service was still checking"
         val taken = update.optLong("input_video_capture_ntp_ms")
-        val picture = if(taken > 0) named(taken - NTP_EPOCH_MS, batch.newest) else null
-        batch.picture = picture
+        val at = if(taken > 0) taken - NTP_EPOCH_MS - clockApart else null
+        val picture = at?.let { named(it, batch.newest) }
+        batch.named = at; batch.picture = picture
+        if(checking) return "the service was still checking"
         // What names no picture and arrives right after the user spoke was still planned before.
         if(batch.revision != revision || (picture?.sentAt ?: (batch.arrivedAt - PLANNED_WITHIN_MS)) < correctedAt) return OVERTAKEN
         if(commands.independent(command)) return null
         if(batch.broken) return "an earlier command did not work"
-        if(taken > 0 && picture?.epoch != epoch) return SCREEN_CHANGED
+        if(at != null) when {
+            // Decided on the blank picture, so on nothing. That holds only while there still is nothing to see.
+            blankAt(at) -> if(lastPicture != null) return BEFORE_SHARING
+            picture == null -> if(!commands.opensApp(command)) return NOT_A_PICTURE
+            picture.epoch != epoch -> return OTHER_VIEW
+        }
+        if(picture == null && commands.opensApp(command)) {
+            // An app is opened by its name, wherever things are on the screen: the newest picture of this view will do.
+            batch.picture = sent.lastOrNull { it.id <= batch.newest && it.epoch == batch.view }
+        }
         if(!commands.aimed(command)) return null
         unseen(batch)?.let { return it }
         if(picture == null) return NO_PICTURE
-        return if(picture.takenAt < screenChangedAt || picture.takenAt < SystemClock.elapsedRealtime() - AIMED_WITHIN_MS) SCREEN_CHANGED else null
+        return when {
+            picture.takenAt < screenChangedAt -> CHANGED_SINCE
+            picture.takenAt < SystemClock.elapsedRealtime() - AIMED_WITHIN_MS -> TOO_OLD
+            else -> null
+        }
     }
 
     /** The view the model has a picture of and that is still there, or 0. */
@@ -458,23 +494,25 @@ internal class SkydiveDriver(
     /** Why [batch] must not touch or examine the screen, or null: the model has to have decided on the view it has now. */
     private fun unseen(batch: Batch): String? = when {
         !screen.visible() -> NOT_SHARED
-        batch.view == 0L || batch.view != view() -> SCREEN_CHANGED
+        batch.view == 0L || batch.view != view() -> NOT_SEEN
         else -> null
     }
 
     /**
-     * The picture the service names by the time it was [captured], or null when that is not certain. WebRTC's clock
-     * stands still while the phone sleeps and ignores corrections, so the names are compared on that clock. Up to
+     * The picture the service names by the time [at] which it was captured, or null when that is not certain. WebRTC's
+     * clock stands still while the phone sleeps and ignores corrections, so the names are compared on that clock. Up to
      * [newest] the service had been sent them; no later one can be meant. The very time names its picture, unless several
      * were sent with it, under whatever permission; one a little off does so only if a single picture is that close and
-     * was in view by then. It is not replaced by a guess.
+     * was in view by then. A time that can mean a blank picture names none. It is not replaced by a guess.
      */
-    private fun named(captured: Long, newest: Long): Sent? {
-        val at = captured - clockApart
+    private fun named(at: Long, newest: Long): Sent? {
+        if(blankAt(at)) return null
         val exact = sent.filter { it.capturedAt == at }
         if(exact.isNotEmpty()) return exact.singleOrNull()?.takeIf { it.id <= newest }
         return sent.singleOrNull { it.id <= newest && abs(it.capturedAt - at) <= CLOCK_SLACK_MS }?.takeIf { at >= it.epochAt }
     }
+
+    private fun blankAt(at: Long) = blanks.any { abs(it - at) <= CLOCK_SLACK_MS }
 
     private fun perform(id: String, command: SkydiveCommand, batch: Batch) {
         when(command) {
@@ -502,16 +540,26 @@ internal class SkydiveDriver(
         }
     }
 
-    /** Records the outcome of command [id]. The service ends the session over a receipt with any other field. */
-    private fun conclude(id: String, problem: String? = null) {
+    /**
+     * Records the outcome of command [id]. The service ends the session over a receipt with any other field. [problem] is
+     * only logged, so it never holds words of the user or the model. [batch] is given when it was refused here.
+     */
+    private fun conclude(id: String, problem: String? = null, batch: Batch? = null) {
         val receipt = JSONObject().put("command_id", id).put("status", if(problem == null) "succeeded" else "failed")
             .put("timestamp", awakeNs() / 1000 - startedUs)
         if(problem != null) {
             receipt.put("code", "execution_failed")
-            Log.i("AudioLive", "provider=skydive command refused: $problem")
+            Log.i("AudioLive", "provider=skydive command refused reason=\"$problem\"" + batch?.let(::times).orEmpty())
         }
         receipts[id] = receipt
         for(batch in underWay.remove(id).orEmpty()) { batch.waiting -= id; batch.take(receipt) }
+    }
+
+    /** The picture the command names beside those it can mean, all on WebRTC's clock. */
+    private fun times(batch: Batch): String {
+        val newest = sent.lastOrNull { it.id <= batch.newest }
+        val off = batch.named?.let { at -> (batch.picture ?: newest)?.let { at - it.capturedAt } }
+        return " namedAtMs=${batch.named} pictureAtMs=${batch.picture?.capturedAt} newestAtMs=${newest?.capturedAt} offMs=$off blank=${batch.named?.let(::blankAt) == true}"
     }
 
     override fun sendResult(callId: String, action: String, result: JSONObject) {
@@ -521,7 +569,7 @@ internal class SkydiveDriver(
             acting = null
             if(done && action !in MARKS) screenChangedAt = SystemClock.elapsedRealtime()
             if(!done) commands.discardDrag()
-            return conclude(callId, if(done) null else result.optString("message").ifBlank { "the phone did not do it" })
+            return conclude(callId, if(done) null else "the phone did not carry out $action")
         }
         if(!callId.startsWith(TASK_CALL) || action == "stop") return
         // The service allows a receipt no words, so what became of the task follows as text.
@@ -529,10 +577,39 @@ internal class SkydiveDriver(
         sendText("Answer of the background agent to your last request:\n" + MossWireProtocol.untrusted("task_result", result.toString()), from = null)
     }
 
-    /** Sends the screen while it may be seen. */
     private fun publish(now: Long) {
         val video = transport?.video ?: return
         if(!videoPossible) return screen.stop("VIDEO_UNSUPPORTED")
+        publishScreen(video, now)
+        if(lastPicture == null) publishBlank(video, now)
+    }
+
+    /**
+     * Keeps the video going while there is no picture of the screen: the service leaves the user's words unanswered,
+     * spoken or typed, until frames arrive. What goes out is always the same black and has never been near the screen.
+     * It has a permission of its own, so no picture of the screen still on its way can follow the withdrawal, and it
+     * shows the model nothing: [shown] and [lastPicture] stay empty.
+     */
+    private fun publishBlank(video: VideoTrackPublisher, now: Long) {
+        if(now < nextBlankAt) return
+        if(!blank) blank = media.whileFlowing { video.permit(++epoch) }
+        if(!blank) return
+        val pixels = shareMemory(BLANK)
+        val capturedNs = awakeNs()
+        val id = frameId + 1
+        val result = video.publish(FrameHandle(id, epoch, BLANK_WIDTH, BLANK_HEIGHT, 0, capturedNs, pixels.memory) { pixels.release() })
+        nextBlankAt = now + if(result == SendResult.ACCEPTED) BLANK_MS else CHECK_MS
+        if(result == SendResult.ACCEPTED) {
+            blanks.addLast(capturedNs / 1_000_000)
+            if(blanks.size > MAX_SENT) blanks.removeFirst()
+            frameId = id
+        }
+        // Whoever turned the sharing off voided the newest permission, whatever it was for.
+        if(result == SendResult.STALE) blank = false
+    }
+
+    /** Sends the screen while it may be seen. */
+    private fun publishScreen(video: VideoTrackPublisher, now: Long) {
         if(lastPicture != null && (!screen.shared || now - lastCheckAt >= CHECK_MS)) {
             lastCheckAt = now
             if(!stillInView()) return withdraw(video)
@@ -558,6 +635,9 @@ internal class SkydiveDriver(
                 sent.addLast(Sent(id, capturedNs / 1_000_000, now, picture.takenAt, epoch, epochAt))
                 if(sent.size > MAX_SENT) sent.removeFirst()
                 frameId = id
+            } else if(shown == 0L) {
+                // The last blank picture can still be on its way. The first of a view does not wait for the next turn.
+                lastFrameAt = now - FRAME_MS + CHECK_MS
             }
         }
         if(!permitted) { pixels.release(); withdraw(video) }
@@ -568,6 +648,7 @@ internal class SkydiveDriver(
     /** Numbers a new view and permits its pictures; false when the connection has faltered since [picture] was taken. */
     private fun comeIntoView(video: VideoTrackPublisher, picture: ScreenPicture): Boolean {
         if(!media.whileFlowing { video.permit(++epoch) }) return false
+        blank = false
         grant = screen.grant; shown = 0; epochAt = awakeNs() / 1_000_000
         commands = SkydiveCommands(picture.width, picture.height)
         look = null
@@ -577,6 +658,7 @@ internal class SkydiveDriver(
     private fun withdraw(video: VideoTrackPublisher) {
         video.revoke(epoch)
         shown = 0
+        blank = false; nextBlankAt = 0
         lastPicture = null; lastPixels = ByteArray(0); look = null
     }
 
@@ -585,6 +667,14 @@ internal class SkydiveDriver(
         const val CONNECT_TIMEOUT_MS = 30_000L
         const val OFFER_MS = 10_000L
         const val FRAME_MS = 500L
+        /** How often the blank picture goes out. */
+        const val BLANK_MS = 1_000L
+        /** Multiples of 16, as the phone's encoders want them. */
+        const val BLANK_WIDTH = 320
+        const val BLANK_HEIGHT = 176
+        /** Black in I420. */
+        val BLANK = ByteArray(FrameHandle.bytes(BLANK_WIDTH, BLANK_HEIGHT)) { if(it < BLANK_WIDTH * BLANK_HEIGHT) 16 else 128.toByte() }
+        const val STATS_MS = 5_000L
         /** How soon a lock or a protected app takes the screen away from the model. */
         const val CHECK_MS = 100L
         /** How far the service's time for a picture can be off: both clocks are read and rounded separately. */
@@ -610,7 +700,12 @@ internal class SkydiveDriver(
         val TAKEN_ON = setOf("accepted", "queued")
         const val OVERTAKEN = "the user said something else"
         const val NOT_SHARED = "the screen is not shared right now"
-        const val SCREEN_CHANGED = "the screen has changed since that picture"
+        const val NOT_A_PICTURE = "no picture was sent at the time it names"
+        const val OTHER_VIEW = "it names a picture from before the screen was withdrawn"
+        const val BEFORE_SHARING = "it was decided before the screen could be seen"
+        const val NOT_SEEN = "the model has not seen the screen since it came into view"
+        const val CHANGED_SINCE = "a step has changed the screen since that picture"
+        const val TOO_OLD = "that picture is too old to aim at"
         const val NO_PICTURE = "it names no picture that was sent"
         const val TASK_CALL = "skydive-"
         /** Starts what the phone itself reports; the instructions the broker sends say so. */

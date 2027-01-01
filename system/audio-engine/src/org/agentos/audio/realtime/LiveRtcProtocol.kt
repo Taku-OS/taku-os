@@ -24,6 +24,7 @@ internal object LiveRtcProtocol {
     const val STATS = 107
     const val AUDIO_STARVED = 108
     const val FAILED = 109
+    const val FRAME_CLOCK = 110
 
     const val SPEC = "spec"
     const val MEMORY = "memory"
@@ -37,6 +38,7 @@ internal object LiveRtcProtocol {
     const val HEIGHT = "height"
     const val ROTATION = "rotation"
     const val CAPTURED_AT_NS = "capturedAtNs"
+    const val APART_MS = "apartMs"
     const val STATE = "state"
     const val REASON = "reason"
     const val DETAIL = "detail"

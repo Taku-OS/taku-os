@@ -71,6 +71,7 @@ internal class RtcPeer(
 
     fun open() {
         PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions())
+        reply.send(LiveRtcProtocol.FRAME_CLOCK) { putLong(LiveRtcProtocol.APART_MS, frameClock.apartMs) }
         val device = injectedAudioDevice()
         val factory = try {
             PeerConnectionFactory.builder().setAudioDeviceModule(device)
@@ -286,5 +287,10 @@ internal class RtcPeer(
         override fun onRemoveStream(stream: MediaStream) = Unit
         override fun onDataChannel(channel: DataChannel) = Unit
         override fun onRenegotiationNeeded() = Unit
+    }
+
+    private companion object {
+        /** One for the process, read when its first peer starts WebRTC, like the native clock it stands for. */
+        val frameClock = FrameClock()
     }
 }

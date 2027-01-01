@@ -17,6 +17,7 @@ interface PeerWorker {
 
 /** What comes back. Calls arrive on the events thread. */
 interface PeerWorkerEvents {
+    fun onFrameClock(apartMs: Long)
     fun onLocalOffer(sdp: String)
     fun onIceState(state: IceState)
     fun onChannelOpen()
@@ -117,6 +118,7 @@ class IsolatedPeerTransport(
             if(synchronized(lock) { state != State.NEW && state != State.CLOSED }) events.deliver()
         }
 
+        override fun onFrameClock(apartMs: Long) = live { onFrameClock(apartMs) }
         override fun onLocalOffer(sdp: String) { if(advance(State.OFFERING, State.OFFERED)) events.onLocalOffer(sdp) }
         override fun onIceState(state: IceState) = live { onIceState(state) }
         override fun onChannelOpen() {

@@ -92,6 +92,7 @@ internal class LiveRtcBinding private constructor(
         val body = message.data.apply { classLoader = LiveRtcBinding::class.java.classLoader }
         when(message.what) {
             LiveRtcProtocol.PID -> pid = message.arg1
+            LiveRtcProtocol.FRAME_CLOCK -> events.onFrameClock(body.getLong(LiveRtcProtocol.APART_MS))
             LiveRtcProtocol.LOCAL_OFFER -> events.onLocalOffer(body.getString(LiveRtcProtocol.SDP)!!)
             LiveRtcProtocol.ICE_STATE -> events.onIceState(IceState.valueOf(body.getString(LiveRtcProtocol.STATE)!!))
             LiveRtcProtocol.CHANNEL_OPEN -> events.onChannelOpen()

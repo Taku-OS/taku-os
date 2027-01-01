@@ -50,6 +50,9 @@ internal class SkydiveCommands(val width: Int, val height: Int) {
     fun independent(command: JSONObject): Boolean = command.optString("type") == "computer.hangup" ||
         local(command).let { it != null && verb(it) in setOf("say", "task") }
 
+    /** Names an app and nothing on the screen. */
+    fun opensApp(command: JSONObject): Boolean = local(command)?.let(::verb) == "open"
+
     fun discardDrag() { dragStart = null }
 
     fun parse(command: JSONObject): SkydiveCommand {

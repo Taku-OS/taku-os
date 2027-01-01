@@ -20,6 +20,7 @@ private class FakeWorker(val back: PeerWorkerEvents) : PeerWorker {
 
 private class Heard : PeerEvents {
     val events = mutableListOf<String>()
+    override fun onFrameClock(apartMs: Long) { events += "clock:$apartMs" }
     override fun onLocalOffer(sdp: String) { events += "offer:$sdp" }
     override fun onIceState(state: IceState) { events += state.name }
     override fun onChannelOpen() { events += "open" }
@@ -122,6 +123,31 @@ private fun framesNeedTheCurrentPermission() {
     check(video.publish(frame(6, 3)) == SendResult.STALE && rig.media.videoEpoch == FrameGate.NONE) { "nothing is permitted once the peer has ended, and asking is no mistake" }
 }
 
+private fun aWithdrawnFrameNeverFollowsANewPermission() {
+    released.clear()
+    val rig = Rig().connected()
+    val video = rig.transport.video
+    video.permit(1); check(video.publish(frame(1, 1)) == SendResult.ACCEPTED)
+    // On its way to the worker, which compares its epoch with the shared one right before encoding.
+    video.revoke(1); video.permit(2)
+    check(rig.media.videoEpoch == 2L && rig.worker.frames.single().epoch == 1L) { "the new permission is not for the old frame" }
+    check(video.publish(frame(2, 1)) == SendResult.STALE && video.publish(frame(3, 2)) == SendResult.BACKPRESSURE)
+    rig.worker.back.onFrameReleased(1)
+    check(video.publish(frame(4, 2)) == SendResult.ACCEPTED)
+}
+
+private fun theClockIsReadOnceInAProcess() {
+    var wall = 1_700_000_000_000L; var awakeMs = 5_000L
+    val clock = FrameClock({ wall }, { awakeMs * 1_000_000 })
+    val apart = clock.apartMs
+    wall -= 2_790; awakeMs += 60_000
+    check(apart == 1_699_999_995_000L && clock.apartMs == apart) { "a corrected wall clock is not read again" }
+    check(FrameClock({ wall }, { awakeMs * 1_000_000 }).apartMs != apart) { "a new process reads it anew" }
+    val rig = Rig()
+    rig.transport.prepare(SPEC, rig.heard); rig.worker.back.onFrameClock(apart); rig.transport.createOffer(5_000); rig.worker.back.onLocalOffer("o")
+    check(rig.heard.events == listOf("clock:$apart", "offer:o")) { "${rig.heard.events}" }
+}
+
 private fun theSpecSurvivesTheProcessBoundary() {
     val spec = PeerSpec(PeerSpec.AudioSpec(receive = true), PeerSpec.VideoSpec(listOf(PeerSpec.Codec("H264", mapOf("packetization-mode" to "1")), PeerSpec.Codec("VP8")), screen = false),
         PeerSpec.ChannelSpec("events", ordered = false), listOf(PeerSpec.IceServer(listOf("stun:host:1"), "u", "c")), 100)
@@ -135,6 +161,8 @@ fun main() {
     aCallHungUpDuringItsSetupStartsNothing()
     channelMessagesAreBounded()
     framesNeedTheCurrentPermission()
+    aWithdrawnFrameNeverFollowsANewPermission()
+    theClockIsReadOnceInAProcess()
     theSpecSurvivesTheProcessBoundary()
-    println("IsolatedPeerTransportTest: 7 passed")
+    println("IsolatedPeerTransportTest: 9 passed")
 }

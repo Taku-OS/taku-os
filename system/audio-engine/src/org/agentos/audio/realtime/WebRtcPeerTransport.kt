@@ -26,6 +26,8 @@ interface WebRtcPeerTransport {
 
 /** Every callback runs on one thread, in order. Receivers hand the work on and return. */
 interface PeerEvents {
+    /** How far the clock that names frames to the far end is ahead of `System.nanoTime`. Comes before the offer. */
+    fun onFrameClock(apartMs: Long)
     fun onLocalOffer(sdp: String)
     fun onIceState(state: IceState)
     fun onChannelOpen()

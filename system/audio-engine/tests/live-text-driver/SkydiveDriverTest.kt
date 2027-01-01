@@ -9,16 +9,26 @@ import org.json.JSONObject
 import java.util.concurrent.CopyOnWriteArrayList
 
 /** One synthetic peer: records what the driver sends and lets a test play the service. */
-private class Peer(val log: MutableList<String>, val awaitWorker: () -> Unit) : WebRtcPeerTransport {
+private class Peer(val log: MutableList<String>, val process: FrameClock, val awaitWorker: () -> Unit) : WebRtcPeerTransport {
     lateinit var spec: PeerSpec
     lateinit var events: PeerEvents
     val sent = CopyOnWriteArrayList<JSONObject>()
     /** Whether the service confirms typed input by itself. */
     @Volatile var accepts = true
-    val frames = CopyOnWriteArrayList<FrameHandle>()
+    /** Everything that was sent as video, in order: pictures of the screen and blank ones. */
+    val footage = CopyOnWriteArrayList<FrameHandle>()
+    val frames get() = footage.filter { !it.isBlank }
+    val blanks get() = footage.filter { it.isBlank }
     val closed = CopyOnWriteArrayList<CloseReason>()
-    @Volatile var permitted = 0L
-    @Volatile var permits = 0
+    /** Every permission given, and the one that holds, 0 when none does. */
+    val epochs = CopyOnWriteArrayList<Long>()
+    @Volatile var allowed = 0L
+    private fun forBlanks(epoch: Long) = blanks.any { it.epoch == epoch }
+    /** The same for pictures of the screen only. */
+    val permitted get() = allowed.let { if(forBlanks(it)) 0L else it }
+    val permits get() = epochs.count { !forBlanks(it) }
+    @Volatile var stats = PeerStats(0, 0, 0, 0.0, 0)
+    @Volatile var samples = 0
     /** Runs while a frame is on its way, before the driver learns whether it was accepted. */
     @Volatile var whilePublishing: () -> Unit = {}
     @Volatile var active = false
@@ -30,22 +40,24 @@ private class Peer(val log: MutableList<String>, val awaitWorker: () -> Unit) : 
         override fun setActive(active: Boolean) { this@Peer.active = active; log += "active:$active" }
     }
     override val video = object : VideoTrackPublisher {
-        override fun permit(epoch: Long) { permitted = epoch; permits++ }
+        override fun permit(epoch: Long) { check(epoch > (epochs.lastOrNull() ?: 0L)) { "epochs only grow" }; epochs += epoch; allowed = epoch }
         override fun publish(frame: FrameHandle): SendResult {
             // As the real gate: refused after a withdrawal. Any other epoch is a mistake of the driver.
-            if(permitted == 0L) { frame.release(); return SendResult.STALE }
-            check(frame.epoch == permitted) { "a frame without permission" }; frames += frame; whilePublishing(); frame.release(); return SendResult.ACCEPTED
+            if(allowed == 0L) { frame.release(); return SendResult.STALE }
+            check(frame.epoch == allowed) { "a frame without permission" }
+            check(footage.none { it.epoch == frame.epoch && it.isBlank != frame.isBlank }) { "a permission is either for the screen or for nothing" }
+            footage += frame; if(!frame.isBlank) whilePublishing(); frame.release(); return SendResult.ACCEPTED
         }
-        override fun revoke(epoch: Long) { if(permitted <= epoch) permitted = 0 }
+        override fun revoke(epoch: Long) { if(allowed <= epoch) allowed = 0 }
     }
-    override fun prepare(spec: PeerSpec, events: PeerEvents) { this.spec = spec; this.events = events }
+    override fun prepare(spec: PeerSpec, events: PeerEvents) { this.spec = spec; this.events = events; events.onFrameClock(process.apartMs) }
     override fun createOffer(deadlineMs: Long) { events.onLocalOffer("offer-sdp") }
     override fun setAnswer(sdp: String) { remote = sdp }
     override fun send(message: DataFrame): SendResult { val event = JSONObject(message.text); sent += event; log += event.getString("type")
         if(accepts && event.getString("type") == "input.text.append") accept(event)
         return SendResult.ACCEPTED }
     fun accept(input: JSONObject) = say(JSONObject().put("type", "input.accepted").put("client_event_id", input.getString("event_id")).toString())
-    override fun sampleStats() {}
+    override fun sampleStats() { samples++; events.onStats(stats) }
     override fun close(reason: CloseReason) { closed += reason }
 
     fun say(event: String) = events.onData(DataFrame.text(event))
@@ -53,18 +65,21 @@ private class Peer(val log: MutableList<String>, val awaitWorker: () -> Unit) : 
     fun texts() = sent.filter { it.getString("type") == "input.text.append" }.map { it.getString("text") }
     fun receipts() = sent.filter { it.getString("type") == "computer.command.results" }.flatMap { event -> event.getJSONArray("results").let { list -> List(list.length(), list::getJSONObject) } }
     /** When the last picture was sent, once the driver knows that it was: no service answers one before that. */
-    private fun lastPicture() = frames.lastOrNull()?.sentAt?.also { awaitWorker() } ?: 0
-    /** The service names the picture a command was decided on by the time it was sent, 0 when there was none. */
+    private fun lastPicture() = footage.lastOrNull()?.sentAt?.also { awaitWorker() } ?: 0
+    /** The service names the picture a command was decided on, blank ones too, by the time it was sent, 0 when there was none. */
     fun command(id: String, command: JSONObject, sentAt: Long = lastPicture()) = say(JSONObject().put("type", "computer.commands").put("updates",
         JSONArray().put(update(id, command, sentAt))).toString())
     fun update(id: String, command: JSONObject, sentAt: Long): JSONObject = JSONObject().put("op", "ready").put("command_id", id).put("command", command)
-        .put("input_video_capture_ntp_ms", if(sentAt == 0L) 0 else WALL_MS + sentAt + 2_208_988_800_000L)
+        .put("input_video_capture_ntp_ms", if(sentAt == 0L) 0 else process.apartMs + sentAt + 2_208_988_800_000L)
     fun type(id: String, text: String) = command(id, JSONObject().put("type", "computer.text").put("text", text))
 }
 
 /** The phone's clocks, all driven by [SystemClock.now]. The one pictures are named by stands still while the phone sleeps. */
 private const val WALL_MS = 1_700_000_000_000L
 private val FrameHandle.sentAt get() = capturedAtNs / 1_000_000
+/** All that may be sent while the model sees nothing: 320 by 176, black, in I420. */
+private val BLANK = ByteArray(320 * 176 * 3 / 2) { if(it < 320 * 176) 16 else -128 }
+private val FrameHandle.isBlank get() = (pixels as ByteArray).contentEquals(BLANK).also { if(it) check(width == 320 && height == 176) }
 
 private class Call(profile: AudioRequest = Harness.request("skydive"), val outcome: () -> String = { "answer-sdp" }, start: (SkydiveDriver, Harness) -> Unit = SkydiveDriver::start, prepare: (Harness) -> Unit = {}) {
     val log = CopyOnWriteArrayList<String>()
@@ -76,8 +91,14 @@ private class Call(profile: AudioRequest = Harness.request("skydive"), val outco
     @Volatile var whilePreparing: () -> Unit = {}
     /** How long the phone has slept since the call began. */
     @Volatile var slept = 0L
-    val driver = SkydiveDriver(Harness.context(), profile, harness.phone, "sign-in-1", { Peer(log) { harness.onWorker {} }.also { peers += it } }, { bytes -> pixels += bytes; whilePreparing(); SharedPixels(bytes) { released++ } },
-        { offer -> offers += offer; object : SkydiveExchange { override fun answer() = outcome(); override fun close() {} } }, { it() }, { WALL_MS + SystemClock.now }, { (SystemClock.now - slept) * 1_000_000 })
+    /** How far the wall clock was set since the call began. */
+    @Volatile var wallSet = 0L
+    private fun startProcess() = FrameClock({ WALL_MS + SystemClock.now + wallSet }, { (SystemClock.now - slept) * 1_000_000 })
+    /** The process every peer runs in. It outlives a connection, and WebRTC reads the clock once in it. */
+    @Volatile var process = startProcess()
+    fun restartProcess() { process = startProcess() }
+    val driver = SkydiveDriver(Harness.context(), profile, harness.phone, "sign-in-1", { Peer(log, process) { harness.onWorker {} }.also { peers += it } }, { bytes -> pixels += bytes; if(!bytes.contentEquals(BLANK)) whilePreparing(); SharedPixels(bytes) { released++ } },
+        { offer -> offers += offer; object : SkydiveExchange { override fun answer() = outcome(); override fun close() {} } }, { it() }, { (SystemClock.now - slept) * 1_000_000 })
     val peer get() = peers.last()
     init { harness.driver = driver; start(driver, harness) }
     fun answered() = apply { harness.until("the answer") { peers.isNotEmpty() && peer.remote == "answer-sdp" } }
@@ -87,8 +108,8 @@ private class Call(profile: AudioRequest = Harness.request("skydive"), val outco
 }
 
 fun main() {
-    runTests(::readyNeedsMediaChannelAndSession, ::firstWordsFollowTheConnection, ::theWordsAfterHeyTakuCanAskForATask, ::aCallWithoutAnyPicture, ::commandsHappenOnce, ::screenStepsGoToTheCaller, ::speakingOverStopsEverything, ::tasksNeedTheUser, ::aTaskIsReportedOnlyOnceItIsTakenOn, ::whatTheUserAskedIsUsedUp, ::anAnswerAfterTheDeadlineIsRefused, ::theUsersChoiceDecidesTheSharing, ::hangingUpLetsGoOfTheScreen, ::noStepFollowsAWithdrawal, ::choicesAndStepsNeverWaitForEachOther, ::aFalteringConnectionWithdrawsTheScreen, ::nothingIsPermittedOnceTheConnectionFaltered, ::noStepFollowsAFalteringConnection, ::notesNeverRideOnTheUsersWords, ::nothingHappensOnAnUnseenScreen, ::correctionsVoidWhatWasPlannedBefore, ::aPictureKeepsItsAge, ::aTimeNamesOnePictureOrNone, ::aCloserLookIsOnlyInTheVideo, ::mutedCallsHearTheUserAfterwards, ::oldPicturesAreNeverSent, ::theScreenIsWithheldWhenLocked, ::noEncoderStillMeansAVoiceCall, ::failuresAreNotRepeatedBlindly, ::oneBudgetForReconnects, ::commandsAreReadStrictly)
-    println("PASS SkydiveDriverTest: ready gate, first words after connect, voice without a picture, one receipt per command, caller-run steps, interruption, ownership, tasks reported when taken on, corrections, a picture sent again keeps its age, a time names one picture or none, a closer look, late microphone, lock, the newest choice to share, nothing done on a screen not seen again yet, late answers refused, no step after a withdrawal, nothing shown while the connection falters nor permitted before the worker hears of it, notes apart from the user's words, no codec, error classes, reconnect budget")
+    runTests(::readyNeedsMediaChannelAndSession, ::firstWordsFollowTheConnection, ::theWordsAfterHeyTakuCanAskForATask, ::aCallWithoutAnyPicture, ::theVideoGoesOnWithoutTheScreen, ::theBlankPictureTakesTurnsWithTheScreen, ::aTimeCloseToABlankPictureNamesNone, ::aCorrectedWallClockChangesNothing, ::openingAnAppNeedsNoCertainPicture, ::theLogTellsWhyWithoutAnyWords, ::commandsHappenOnce, ::screenStepsGoToTheCaller, ::speakingOverStopsEverything, ::tasksNeedTheUser, ::aTaskIsReportedOnlyOnceItIsTakenOn, ::whatTheUserAskedIsUsedUp, ::anAnswerAfterTheDeadlineIsRefused, ::theUsersChoiceDecidesTheSharing, ::hangingUpLetsGoOfTheScreen, ::noStepFollowsAWithdrawal, ::choicesAndStepsNeverWaitForEachOther, ::aFalteringConnectionWithdrawsTheScreen, ::nothingIsPermittedOnceTheConnectionFaltered, ::noStepFollowsAFalteringConnection, ::notesNeverRideOnTheUsersWords, ::nothingHappensOnAnUnseenScreen, ::correctionsVoidWhatWasPlannedBefore, ::aPictureKeepsItsAge, ::aTimeNamesOnePictureOrNone, ::aCloserLookIsOnlyInTheVideo, ::mutedCallsHearTheUserAfterwards, ::oldPicturesAreNeverSent, ::theScreenIsWithheldWhenLocked, ::noEncoderStillMeansAVoiceCall, ::failuresAreNotRepeatedBlindly, ::oneBudgetForReconnects, ::commandsAreReadStrictly)
+    println("PASS SkydiveDriverTest: ready gate, first words after connect, voice without a picture, a blank picture while the screen is not seen, a corrected wall clock, apps opened by name, refusals and media in the log, one receipt per command, caller-run steps, interruption, ownership, tasks reported when taken on, corrections, a picture sent again keeps its age, a time names one picture or none, a closer look, late microphone, lock, the newest choice to share, nothing done on a screen not seen again yet, late answers refused, no step after a withdrawal, nothing shown while the connection falters nor permitted before the worker hears of it, notes apart from the user's words, no codec, error classes, reconnect budget")
 }
 
 private fun readyNeedsMediaChannelAndSession() {
@@ -188,6 +209,185 @@ private fun aCallWithoutAnyPicture() {
     call.peer.type("2", "@taku say Still here"); harness.until("speech while muted") { harness.said.last() == "Still here" }
     call.end()
     LiveAudioIo.captureUpload = false
+}
+
+private fun theVideoGoesOnWithoutTheScreen() {
+    // Never shared, locked, a protected app, and shared but without a first picture yet.
+    val reasons = mapOf<String, Pair<AudioRequest, (Harness) -> Unit>>(
+        "not shared" to (Harness.request("skydive", screenActions = true) to {}),
+        "locked" to (Harness.request("skydive", screenActions = true, video = "screen") to { KeyguardManager.locked = true }),
+        "a protected app" to (Harness.request("skydive", screenActions = true, video = "screen") to { it.blocked = "SENSITIVE_APP" }),
+        "no picture yet" to (Harness.request("skydive", screenActions = true, video = "screen") to { it.picture = null }))
+    for((reason, setup) in reasons) {
+        Harness.reset()
+        val call = Call(setup.first, prepare = setup.second).ready(); val harness = call.harness; val peer = call.peer
+        fun status(id: String) = peer.receipts().singleOrNull { it.getString("command_id") == id }?.getString("status")
+        harness.until("the first blank picture") { peer.blanks.size == 1 }
+        repeat(30) { SystemClock.now += 100; harness.settle() }
+        check(peer.blanks.map { it.sentAt } == listOf(100_000L, 101_000L, 102_000L, 103_000L)) { "$reason: ${peer.blanks.map { it.sentAt }}" }
+        check(peer.epochs.size == 1 && peer.frames.isEmpty() && call.released == call.pixels.size) { "$reason: one permission, and nothing of the screen" }
+        check(reason == "no picture yet" || harness.opens == 0) { "$reason: the screen is not even opened" }
+        check(harness.driver.hidden("sent").let { (it as Collection<*>).isEmpty() } && harness.driver.hidden("shown") == 0L && harness.driver.hidden("lastPicture") == null) { "$reason: a blank picture counts as none" }
+        // Each names the blank picture, and so nothing that anything could be done on.
+        val commands = mapOf("click" to """{"type":"computer.click","x":4,"y":8}""", "scroll" to """{"type":"computer.scroll","dy":-50}""",
+            "type" to """{"type":"computer.text","text":"typed words"}""", "back" to """{"type":"computer.press","key":"escape"}""",
+            "ink" to """{"type":"computer.ink","points":[[1,2],[3,4]]}""", "open" to """{"type":"computer.text","text":"@taku open Maps"}""",
+            "look" to """{"type":"computer.text","text":"@taku look 1,1"}""", "zoom" to """{"type":"computer.text","text":"@taku zoom in"}""")
+        for((id, command) in commands) { peer.command(id, JSONObject(command)); harness.until("$reason: a refusal of $id") { status(id) == "failed" } }
+        check(harness.all<LiveAudioEvent.ScreenAction>().isEmpty()) { "$reason: nothing is done or drawn" }
+        peer.type("say", "@taku say Hello"); harness.until("$reason: the voice") { status("say") == "succeeded" }
+        peer.say("""{"type":"computer.label.updated","text":"Over there"}"""); harness.until("$reason: the words") { harness.said == listOf("Hello", "Over there") }
+        check(peer.texts().none { "You see the screen" in it } && harness.failures.isEmpty()) { "$reason: ${peer.texts()}" }
+        call.end()
+    }
+}
+private fun LiveConversationDriver.hidden(name: String): Any? = SkydiveDriver::class.java.getDeclaredField(name).apply { isAccessible = true }.get(this)
+
+private fun theBlankPictureTakesTurnsWithTheScreen() {
+    Harness.reset()
+    val call = Call(Harness.request("skydive", screenActions = true)).ready(); val harness = call.harness; val peer = call.peer
+    fun status(id: String) = peer.receipts().singleOrNull { it.getString("command_id") == id }?.getString("status")
+    fun click(id: String, at: Long) = peer.command(id, JSONObject().put("type", "computer.click").put("x", 4).put("y", 8), at)
+    fun steps() = harness.all<LiveAudioEvent.ScreenAction>().map { it.callId }
+    harness.until("a blank picture") { peer.blanks.size == 1 }
+    val unseen = peer.blanks.last()
+
+    harness.driver.live(LiveAudioCommand.SetVideo("screen")); SystemClock.now += 500
+    harness.until("the screen") { peer.frames.size == 1 }
+    check(peer.frames.single().epoch > unseen.epoch && peer.blanks.size == 1) { "at once, under a new permission" }
+    harness.until("the size") { peer.texts().last().contains("You see the screen now, 16 by 32") }
+    // Decided on the blank picture, arrived after the screen's.
+    click("before", unseen.sentAt); harness.until("a refusal") { status("before") == "failed" }
+    peer.command("open", JSONObject().put("type", "computer.text").put("text", "@taku open Maps"), unseen.sentAt); harness.until("a refusal") { status("open") == "failed" }
+    SystemClock.now += 2_000; harness.settle(); check(peer.blanks.size == 1) { "not while the screen is seen" }
+    click("seen", peer.frames.last().sentAt); harness.until("the step") { steps() == listOf("seen") }
+    harness.driver.live(LiveAudioCommand.ToolResult("seen", """{"state":"failed","message":"no"}""")); harness.until("the receipt") { status("seen") != null }
+
+    // Each way to lose the screen: what was permitted is void, and the blank picture follows at once.
+    val ways = listOf<Pair<() -> Unit, () -> Unit>>(
+        { harness.driver.live(LiveAudioCommand.SetVideo("none")); check(peer.allowed == 0L) { "at once" } } to { harness.driver.live(LiveAudioCommand.SetVideo("screen")) },
+        { KeyguardManager.locked = true } to { KeyguardManager.locked = false },
+        { harness.blocked = "SENSITIVE_APP" } to { harness.blocked = null })
+    for((number, way) in ways.withIndex()) {
+        harness.settle(); val last = peer.frames.last(); val shown = peer.frames.size; val blanks = peer.blanks.size
+        harness.onWorker { way.first(); SystemClock.now += 100 }
+        harness.until("the blank picture $number") { peer.blanks.size == blanks + 1 }
+        check(peer.blanks.last().let { it.epoch > last.epoch && it.sentAt == SystemClock.now }) { "no second later" }
+        click("gone$number", last.sentAt); harness.until("a refusal") { status("gone$number") == "failed" }
+        harness.until("the end is told") { SystemClock.now += 100; peer.texts().last().contains("The screen is not shared any more. You cannot see it now.") }
+        SystemClock.now += 3_000; harness.settle()
+        check(peer.frames.size == shown && peer.footage.last().isBlank) { "nothing of the screen after the withdrawal" }
+        way.second(); SystemClock.now += 600; harness.until("the screen again") { peer.frames.size > shown }
+        check(peer.frames.last().epoch > peer.blanks.last().epoch)
+    }
+
+    // Turning the sharing off while the screen is locked voids the blank picture's permission too. It gets another.
+    KeyguardManager.locked = true; SystemClock.now += 100; harness.until("the blank picture") { peer.footage.last().isBlank }
+    harness.settle(); val blanks = peer.blanks.size
+    harness.driver.live(LiveAudioCommand.SetVideo("none"))
+    repeat(12) { SystemClock.now += 100; harness.settle() }
+    check(peer.blanks.size == blanks + 1 && peer.blanks[blanks].epoch > peer.blanks[blanks - 1].epoch) { "the video goes on" }
+    check(steps() == listOf("seen") && call.released == call.pixels.size && harness.failures.isEmpty())
+    call.end()
+}
+
+private fun aTimeCloseToABlankPictureNamesNone() {
+    Harness.reset()
+    val call = Call(Harness.request("skydive", screenActions = true, video = "screen")).ready(); val harness = call.harness; val peer = call.peer
+    fun status(id: String) = peer.receipts().singleOrNull { it.getString("command_id") == id }?.getString("status")
+    fun click(id: String, at: Long) = peer.command(id, JSONObject().put("type", "computer.click").put("x", 4).put("y", 8), at)
+    harness.until("the screen") { peer.frames.size == 1 }
+    harness.settle(); KeyguardManager.locked = true; SystemClock.now = 100_450; harness.until("the blank picture") { peer.blanks.size == 1 }
+    harness.settle(); KeyguardManager.locked = false; SystemClock.now = 100_500; harness.until("the screen again") { peer.frames.size == 2 }
+    for((number, at) in listOf(100_450L, 100_480L, 100_500L, 100_540L).withIndex()) { click("c$number", at); harness.until("a refusal of $at") { status("c$number") == "failed" } }
+    check(harness.all<LiveAudioEvent.ScreenAction>().isEmpty()) { "the model may have seen only black" }
+    SystemClock.now = 101_000; harness.until("the next picture") { peer.frames.size == 3 }
+    click("sure", 101_000); harness.until("the step") { harness.all<LiveAudioEvent.ScreenAction>().size == 1 }
+    call.end()
+}
+
+private fun aCorrectedWallClockChangesNothing() {
+    for(jump in listOf(-3_000L, 3_000L)) {
+        Harness.reset()
+        val call = Call(Harness.request("skydive", screenActions = true, video = "screen")).ready(); val harness = call.harness
+        fun steps() = harness.all<LiveAudioEvent.ScreenAction>()
+        fun works(id: String) {
+            SystemClock.now += 600; harness.settle()
+            val before = steps().size; val picture = call.peer.frames.last()
+            for((name, command) in listOf("click" to """{"type":"computer.click","x":4,"y":8}""", "ink" to """{"type":"computer.ink","points":[[1,2],[3,4]]}""",
+                "open" to """{"type":"computer.text","text":"@taku open Maps"}""").map { "$id-${it.first}" to it.second }) {
+                call.peer.command(name, JSONObject(command), picture.sentAt)
+                harness.until("$jump: the step $name") { steps().lastOrNull()?.callId == name }
+                check(steps().last().seenAt == picture.sentAt) { "the very picture" }
+                harness.driver.live(LiveAudioCommand.ToolResult(name, """{"state":"failed","message":"no"}""")); harness.until("the receipt") { call.peer.receipts().last().getString("command_id") == name }
+            }
+            check(steps().size == before + 3)
+        }
+        fun reconnect() {
+            val peers = call.peers.size
+            call.peer.events.onClosed(CloseReason.CONNECTION_LOST, null)
+            harness.until("another peer") { SystemClock.now += 100; call.peers.size == peers + 1 && call.peer.remote != null }
+            call.ready()
+        }
+        works("first")
+        // During a connection, and for every later one of the same process.
+        call.wallSet = jump; works("during"); reconnect(); works("after")
+        // WebRTC reads the clock again only when its process starts again.
+        call.restartProcess(); reconnect(); works("restarted")
+        check(call.peers.map { it.process.apartMs } == listOf(WALL_MS, WALL_MS, WALL_MS + jump)) { "$jump" }
+        call.end()
+    }
+}
+
+private fun openingAnAppNeedsNoCertainPicture() {
+    Harness.reset()
+    val call = Call(Harness.request("skydive", screenActions = true, video = "screen")).ready(); val harness = call.harness; val peer = call.peer
+    fun steps() = harness.all<LiveAudioEvent.ScreenAction>()
+    fun status(id: String) = peer.receipts().singleOrNull { it.getString("command_id") == id }?.getString("status")
+    SystemClock.now += 600; harness.settle(); val first = peer.frames.last()
+    // A time nobody can place, and none at all.
+    for((number, at) in listOf(first.sentAt + 2_790, 0L).withIndex()) {
+        peer.command("open$number", JSONObject().put("type", "computer.text").put("text", "@taku open Maps"), at)
+        harness.until("the step") { steps().size == number + 1 }
+        check(steps().last().let { it.action == "open_app" && it.seenAt == first.sentAt }) { "as old as the newest picture it can have gone by: ${steps().last()}" }
+        harness.driver.live(LiveAudioCommand.ToolResult("open$number", """{"state":"failed","message":"no"}""")); harness.until("the receipt") { status("open$number") != null }
+        for((id, command) in mapOf("click" to """{"type":"computer.click","x":4,"y":8}""", "ink" to """{"type":"computer.ink","points":[[1,2],[3,4]]}""",
+            "type" to """{"type":"computer.text","text":"typed words"}""")) {
+            peer.command("$id$number", JSONObject(command), at); harness.until("a refusal of $id") { status("$id$number") == "failed" }
+        }
+        check(steps().size == number + 1) { "whatever depends on the screen still needs its picture" }
+    }
+    // A picture of an earlier permission is certain, and void.
+    KeyguardManager.locked = true; SystemClock.now += 100; harness.until("the withdrawal") { peer.permitted == 0L }
+    peer.command("locked", JSONObject().put("type", "computer.text").put("text", "@taku open Maps"), first.sentAt + 2_790); harness.until("a refusal") { status("locked") == "failed" }
+    KeyguardManager.locked = false; SystemClock.now += 600; harness.until("the screen again") { peer.frames.last().epoch > first.epoch }
+    peer.command("old", JSONObject().put("type", "computer.text").put("text", "@taku open Maps"), first.sentAt); harness.until("a refusal") { status("old") == "failed" }
+    check(steps().size == 2)
+    call.end()
+}
+
+private fun theLogTellsWhyWithoutAnyWords() {
+    Harness.reset(); android.util.Log.lines.clear()
+    val call = Call(Harness.request("skydive", screenActions = true, video = "screen")).ready(); val harness = call.harness; val peer = call.peer
+    fun status(id: String) = peer.receipts().singleOrNull { it.getString("command_id") == id }?.getString("status")
+    fun lines(part: String) = android.util.Log.lines.toList().filter { part in it }
+    SystemClock.now += 600; harness.settle(); val at = peer.frames.last().sentAt
+    peer.command("late", JSONObject().put("type", "computer.text").put("text", "secret words"), at + 2_790); harness.until("a refusal") { status("late") == "failed" }
+    lines("command refused").single().let { check("reason=\"no picture was sent at the time it names\" namedAtMs=${at + 2_790} pictureAtMs=null newestAtMs=$at offMs=2790 blank=false" in it) { it } }
+    peer.command("open", JSONObject().put("type", "computer.text").put("text", "@taku open Secret App"), at); harness.until("the step") { harness.all<LiveAudioEvent.ScreenAction>().size == 1 }
+    harness.driver.live(LiveAudioCommand.ToolResult("open", """{"state":"failed","message":"there is no Secret App"}""")); harness.until("the receipt") { status("open") == "failed" }
+    check(lines("command refused").last().endsWith("reason=\"the phone did not carry out open_app\"")) { lines("command refused").last() }
+
+    harness.settle(); val asked = peer.samples; peer.stats = PeerStats(900, 3, 450, 1.25, 12)
+    repeat(100) { SystemClock.now += 100; harness.settle() }
+    check(peer.samples - asked == 2) { "every five seconds: ${peer.samples - asked}" }
+    peer.events.onClosed(CloseReason.CONNECTION_LOST, null)
+    harness.until("the end of the connection") { lines("connection ended").size == 1 }
+    check(lines("connection ended").single().endsWith("reason=CONNECTION_LOST audioPacketsSent=450 audioEnergy=1.25 videoFramesSent=12")) { lines("connection ended").single() }
+    harness.until("another peer") { SystemClock.now += 100; call.peers.size == 2 && call.peer.remote != null }
+    call.ready(); call.end()
+    check(lines("connection ended").last().let { "reason=REQUESTED" in it }) { "each connection has its own end" }
+    check(android.util.Log.lines.toList().none { it.contains("secret", ignoreCase = true) || "sign-in-1" in it }) { "no words, no sign-in" }
 }
 
 private fun commandsHappenOnce() {
@@ -856,7 +1056,8 @@ private fun noEncoderStillMeansAVoiceCall() {
     check(call.peer.spec.video == null)
     call.ready()
     call.harness.until("the reason") { call.harness.all<LiveAudioEvent.Video>().any { it.reason == "VIDEO_UNSUPPORTED" } }
-    check(call.harness.failures.isEmpty())
+    SystemClock.now += 2_000; call.harness.settle()
+    check(call.harness.failures.isEmpty() && call.peer.footage.isEmpty()) { "no blank picture either" }
     call.end()
 }
 

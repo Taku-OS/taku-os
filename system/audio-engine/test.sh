@@ -71,7 +71,7 @@ part_live_text() {
     system/audio-engine/contract/org/agentos/audio/*.kt \
     $LIVE_TEXT/{LiveConversationDriver,LiveSpeech,LiveScreenShare,LiveScreenStep,LiveSecureMask,LiveTextModel,LiveSpeechTurns,SkydiveDriver,SkydiveCommands,SkydiveLens,SkydiveSignaling,QwenOmniDriver,LocalCustomDriver,ZipformerEars,LiveModelServer}.kt \
     $LIVE_TEXT/{MossWireProtocol,LiveDevicePrivacy,LiveLink,LiveConnectCuePolicy,LiveDuplex,WakePolicy,LiveGreeting}.kt \
-    $LIVE_TEXT/realtime/{WebRtcPeerTransport,ExternalAudio,VideoTrackPublisher}.kt \
+    $LIVE_TEXT/realtime/{WebRtcPeerTransport,ExternalAudio,VideoTrackPublisher,FrameClock}.kt \
     -classpath "$JSON_JAR" -include-runtime -jvm-target 17 -nowarn -d $TESTS/live-text.jar
   "$JDK/bin/java" -cp $TESTS/live-text.jar:"$JSON_JAR" org.agentos.audio.SkydiveDriverTestKt
   "$JDK/bin/java" -cp $TESTS/live-text.jar:"$JSON_JAR" org.agentos.audio.TextModelDriverTestKt
@@ -155,7 +155,7 @@ part_realtime() {
   # Peer transport: the shared PCM ring and its pacing, one end per session (worker death included), video
   # permissions, and the limits of where native WebRTC may be used. Device proof is tests/realtime-device.py.
   python3 system/audio-engine/tests/RealtimeBoundaryTest.py
-  "$KOTLINC" system/audio-engine/src/org/agentos/audio/realtime/{BoundService,ExternalAudio,IsolatedPeerTransport,VideoTrackPublisher,WebRtcPeerTransport}.kt \
+  "$KOTLINC" system/audio-engine/src/org/agentos/audio/realtime/{BoundService,ExternalAudio,FrameClock,IsolatedPeerTransport,VideoTrackPublisher,WebRtcPeerTransport}.kt \
     system/audio-engine/tests/realtime/*.kt -classpath "$JSON_JAR" -include-runtime -jvm-target 17 -d $TESTS/realtime.jar
   "$JDK/bin/java" -cp $TESTS/realtime.jar:"$JSON_JAR" org.agentos.audio.realtime.ExternalAudioTestKt
   "$JDK/bin/java" -cp $TESTS/realtime.jar:"$JSON_JAR" org.agentos.audio.realtime.IsolatedPeerTransportTestKt

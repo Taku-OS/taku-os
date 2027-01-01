@@ -123,6 +123,7 @@ private class Session(context: Context, spec: PeerSpec) : PeerEvents {
 
     init { transport.prepare(spec, this) }
 
+    override fun onFrameClock(apartMs: Long) { received += apartMs }
     override fun onLocalOffer(sdp: String) { received += SessionDescription(SessionDescription.Type.OFFER, sdp) }
     override fun onIceState(state: IceState) { received += state }
     override fun onChannelOpen() { received += "open" }
