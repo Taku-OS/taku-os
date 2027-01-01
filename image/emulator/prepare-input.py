@@ -103,6 +103,10 @@ def main():
         if (root / 'adapters/multi-runtime/prepare-rom.py').is_file():
             acp = runpy.run_path(str(root / 'adapters/multi-runtime/prepare-rom.py'))
             acp['build_stage'](root, acp['native_inputs'](root))
+        if (root / 'system/nsh-genui/prepare-rom.py').is_file() and (root / 'system/nsh-genui/Android.bp').is_file():
+            nsh = runpy.run_path(str(root / 'system/nsh-genui/prepare-rom.py'))
+            nsh['stage'](root, assets)
+            nsh['validate_inputs'](root, assets)
         target = root / 'system/agent-app/out/TakuAgent.apk'
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(apk, target)

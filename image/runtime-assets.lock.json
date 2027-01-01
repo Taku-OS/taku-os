@@ -21,7 +21,31 @@
       "url": "https://github.com/longbridge/nsh/releases/download/v0.10.1/nsh-embed-android.zip",
       "sha256": "0ca6a19943dd2a2bbde5deb31962554875a0c6e41e157e8a350dc4931d68b888",
       "bytes": 168311038,
+      "aarSha256": "f1a69c0d214d829f7fd82abb95005749d04d8aa16dd5064d316915dba4555e95",
+      "aarBytes": 81744526,
       "license": "Apache-2.0"
+    },
+    {
+      "path": "system/nsh-genui/prebuilt/arm64-v8a/libtaku_nsh_compiler.so",
+      "url": "https://github.com/Taku-OS/taku-os/releases/download/nsh-compiler-v0.10.1-b799cb02/libtaku_nsh_compiler-v0.10.1-arm64-v8a.so",
+      "githubRelease": {
+        "repo": "Taku-OS/taku-os",
+        "tag": "nsh-compiler-v0.10.1-b799cb02",
+        "asset": "libtaku_nsh_compiler-v0.10.1-arm64-v8a.so"
+      },
+      "sha256": "36d667649221aae61c524a0866457ce325074e3c8e0b0073cdbbde62b4a51891",
+      "bytes": 37074328,
+      "license": "Apache-2.0",
+      "nshVersion": "0.10.1",
+      "nshGitRevision": "b799cb02bf7b01ffec81b2d2df6b42fee56f9b74",
+      "abi": "arm64-v8a",
+      "loadAlignment": 16384,
+      "sourceInputs": {
+        "system/nsh-genui/compiler-jni/Cargo.lock": "cb8fa6426939eed95229f548a802a0cd7ff93b55747c89a41e04ebdf8cf0bfe2",
+        "system/nsh-genui/compiler-jni/Cargo.toml": "48f939b36bc3fa08296720eac19d89b21cecd302620af61a734f52d5e31ad3f6",
+        "system/nsh-genui/compiler-jni/build-compiler.sh": "6aa551df03d6dd241eb926b47a1c666059fcf08f2793d565ebea7062864a7969",
+        "system/nsh-genui/compiler-jni/src/lib.rs": "77e8566eb715a4e98c41a9e90c8d6eb1a5dd1bb33e34d6b9c92cea7c9a459698"
+      }
     },
     {
       "path": "system/localapp-installer/downloads/apksig.jar",

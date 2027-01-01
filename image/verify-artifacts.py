@@ -78,8 +78,16 @@ def verify_nsh_genui(archive, platform_sha256):
                     raise SystemExit('Missing NSH GenUI component in APK: ' + desc.decode())
             if 'assets/taku-ui/index.tsx' not in apk.namelist():
                 raise SystemExit('Missing bundled taku-ui in NSH GenUI APK')
+            required_libs = ('lib/arm64-v8a/libnsh.so', 'lib/arm64-v8a/libtaku_nsh_compiler.so')
+            for lib in required_libs:
+                if lib not in apk.namelist():
+                    raise SystemExit('Missing NSH GenUI native library in APK: ' + lib)
+                info = apk.getinfo(lib)
+                if info.file_size <= 0 or info.compress_type != zipfile.ZIP_STORED:
+                    raise SystemExit('NSH GenUI native library must be stored uncompressed in APK: ' + lib)
         return {'apkSha256': hashlib.sha256(raw).hexdigest(),
-                'certificateSha256': hashlib.sha256(cert).hexdigest()}
+                'certificateSha256': hashlib.sha256(cert).hexdigest(),
+                'nativeLibraries': list(required_libs)}
     except (KeyError, OSError, zipfile.BadZipFile, core_gate['CoreViolation']) as error:
         raise SystemExit('Invalid NSH GenUI integration: ' + str(error))
 
