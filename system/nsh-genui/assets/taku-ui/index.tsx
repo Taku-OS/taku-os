@@ -7,13 +7,15 @@
  * draws, but for a number that turns, which is laid out anew with every frame so that what is beside it goes along.
  * Nothing that moves blocks a touch, and all of it holds still for a user who asks for less motion.
  */
-import { Canvas, cleanup, colorScheme, context, createAnimatedValue, createMotion, effect, host, Image, locale, Path2D, pixelRatio, reduceMotion, signal, Text, token, untracked, View } from "nsh";
+import { Canvas, cleanup, colorScheme, context, createAnimatedValue, createMotion, effect, host, Image, locale, Path2D, pixelRatio, reduceMotion, ShaderEffect, shadersAvailable, signal, Text, token, untracked, View } from "nsh";
 import type { AnimatedNode, AnimatedValue, CanvasRenderingContext2D, Easing, ImageAsset, JSX, MotionOptions, Signal, Tokens } from "nsh";
 import { Button, Checkbox, Dialog, Input, Progress, Slider, Switch, Tab, Tabs } from "nsh/base";
 import type { ProgressProps, SliderProps, SwitchProps } from "nsh/base";
 import { amount, percent, sized } from "./amounts";
 import brands from "./brands.json";
-import { dotSign } from "./dots";
+import coverColors from "./cover-colors.json";
+import { brightCoverDim, COVER_EFFECT, coverWash } from "./cover";
+import { dotKey, dotKeySign } from "./dots";
 import type { Dot, DotSign } from "./dots";
 import glyphs from "./icons.json";
 import lines from "./lines.json";
@@ -2330,7 +2332,14 @@ const GLYPH_ENTER_MS = 270;
 const GLYPH_DOT_SHARE = 0.75;
 
 export interface TakuDotGlyphProps {
-  name: TakuDotGlyphName;
+  /** One of the design's signs. */
+  name?: TakuDotGlyphName;
+  /**
+   * A sign there is no name for, in place of `name`: nine rows of nine characters, for one with a dot or a stroke in
+   * the middle, or ten of ten, for one with paired columns or a gap there; "#" is a dot and "." none. One plain
+   * silhouette, as the named ones are; a chart is not a sign.
+   */
+  rows?: string[];
   /** By default 40, to lead a pill; 32 in a row of hours, 64 beside a large number. */
   size?: number;
   /** By default the ink, and a charge's own color. */
@@ -2343,14 +2352,14 @@ export interface TakuDotGlyphProps {
 export function TakuDotGlyph(props: TakuDotGlyphProps): JSX.Element {
   const { fill } = inks();
   const size = () => sized(props.size, token("size-button-default"));
-  const change = createChange<TakuDotGlyphName | undefined>(() => props.name, undefined, GLYPH_ENTER_MS + GLYPH_STEP_MS * 18);
+  const change = createChange<string | undefined>(() => dotKey(props.name, props.rows), undefined, GLYPH_ENTER_MS + GLYPH_STEP_MS * 18);
   return (
     <Canvas
       // In a line of text it stands in the middle of it.
       style={{ width: size(), height: size(), verticalAlign: "middle" }}
       draw={(cx, { width }) => {
         const { from, to, clock } = change();
-        const [before, after] = [dotSign(from), dotSign(to)];
+        const [before, after] = [dotKeySign(from), dotKeySign(to)];
         const pitch = width / 10;
         const full = (pitch * GLYPH_DOT_SHARE) / 2;
         const place = (sign: DotSign, { x, y, height }: Dot, radius: number | AnimatedNode) => {
@@ -3223,6 +3232,87 @@ export function TakuCover(props: TakuCoverProps): JSX.Element {
       </If>
     </View>
   );
+}
+
+export interface TakuCoverTextProps {
+  /** The photograph, imported. */
+  image: ImageAsset;
+  /** What the picture shows, for a screen reader. */
+  accessibilityLabel?: string;
+  /** Optional six-digit tint override. By default the device samples the bottom of the original photo. */
+  shade?: string;
+  /** A small line above the title: where it is from, when. */
+  meta?: string;
+  title: string;
+  /** What follows the title, in up to two lines. */
+  detail?: string;
+  /** Its shape. By default four to three; `class="aspect-square"` for half the width. */
+  class?: string;
+  onPress?: () => void;
+}
+
+/** The copy of a cover takes this share of it until it is measured. */
+const COVER_COPY = 0.4;
+
+/**
+ * Words on a photograph: a headline, a place, a story. The picture is sharp above; toward the text it goes out of
+ * focus and takes a wash of its own hue. Only very bright photos receive any extra dimming.
+ */
+export function TakuCoverText(props: TakuCoverTextProps): JSX.Element {
+  const inside = InsideCard();
+  const height = signal(0);
+  const copy = signal(0);
+  const adaptive = shadersAvailable();
+  const wash = () => coverWash(props.shade, (coverColors as Record<string, string>)[props.image?.url]);
+  // Leave the color gradient anchored to the caption box. Blur only the last
+  // half of its approach, ending at the first line inside the top padding.
+  const stops = () => {
+    const measured = height() > 0 && copy() > 0;
+    const text = measured ? Math.min(1, copy() / height()) : COVER_COPY;
+    const ramp = Math.min(text, (1 - text) / 2);
+    const padding = measured ? Math.min(text, token("space-standard") / height()) : 0;
+    const caption = 1 - text;
+    const blurEnd = caption + padding;
+    const at = (share: number) => Math.round(share * 1000) / 10;
+    return {
+      from: at(caption - ramp),
+      text: at(caption),
+      blurStart: at(blurEnd - ramp / 2),
+      blurMiddle: at(blurEnd - ramp / 4),
+      blurEnd: at(blurEnd),
+    };
+  };
+  const layer = "absolute inset-(--space-none) size-full object-cover";
+  const cover = (
+    <View
+      class={`overflow-hidden ${inside ? "rounded-(--radius-medium-elements)" : "rounded-(--radius-cards-and-menus)"} bg-muted ${props.class ?? "aspect-4/3"}`}
+      onLayout={({ bounds }) => height.set(bounds.size.height)}
+    >
+      <ShaderEffect
+        class="absolute inset-(--space-none) size-full"
+        source={adaptive ? COVER_EFFECT : undefined}
+        uniforms={{ start: stops().from / 100, caption: stops().text / 100, dim: brightCoverDim(wash()) }}
+      >
+        <Image src={props.image} fadeDuration={0} class={layer} accessible role="image" accessibilityLabel={given(props.accessibilityLabel)} />
+        {/* The picture again, out of focus by 4 and then by 12, each let in by a mask: the text stands on the last. */}
+        <Image src={props.image} fadeDuration={0} blurRadius={token("blur-sm")} class={layer} style={{ maskImage: `linear-gradient(transparent ${stops().blurStart}%, black ${stops().blurMiddle}%)` }} />
+        <Image src={props.image} fadeDuration={0} blurRadius={token("blur-md")} class={layer} style={{ maskImage: `linear-gradient(transparent ${stops().blurMiddle}%, black ${stops().blurEnd}%)` }} />
+      </ShaderEffect>
+      {/* Once, over all of it: a wash on each blurred picture would show where they meet. */}
+      <View
+        testID="cover-wash"
+        class="absolute inset-(--space-none)"
+        style={{ backgroundImage: `linear-gradient(${faded(wash().color, 0)} ${stops().from}%, ${faded(wash().color, wash().text)} ${stops().text}%, ${faded(wash().color, wash().end)} 100%)` }}
+      />
+      <View class="absolute inset-x-(--space-none) bottom-(--space-none) gap-(--space-tight) p-(--space-standard)" onLayout={({ bounds }) => copy.set(bounds.size.height)}>
+        <If when={given(props.meta)}>{(meta) => <Text class="truncate text-sm font-medium text-labels-on-ink">{meta()}</Text>}</If>
+        <Text role="header" class="line-clamp-2 text-2xl font-medium text-labels-on-ink">{wording(props.title)}</Text>
+        <If when={given(props.detail)}>{(detail) => <Text class="line-clamp-2 text-sm text-labels-on-ink">{detail()}</Text>}</If>
+      </View>
+    </View>
+  );
+  // Only what can be called is pressed: a card may hand over anything.
+  return handler(props.onPress) ? <TakuPressable size="card" onPress={() => handler(props.onPress)?.()}>{cover}</TakuPressable> : cover;
 }
 
 /** How wide the label of a record is, as a share of it. */

@@ -480,7 +480,14 @@ export declare function TakuDotGrid(props: TakuDotGridProps): JSX.Element;
 /** After `quote` come the three charges, then other names for signs before them. */
 export type TakuDotGlyphName = "sun" | "partly-cloudy" | "cloud" | "rain" | "snow" | "bolt" | "wind" | "fog" | "moon" | "sunrise" | "sunset" | "sleep" | "heart" | "focus" | "humidity" | "leaf" | "flame" | "energy" | "lamp" | "air-conditioner" | "ball" | "golf" | "hockey" | "racing" | "trophy" | "run" | "walk" | "plane" | "train" | "car" | "pin" | "file" | "lock" | "quote" | "power-low" | "power-medium" | "power-high" | "clear" | "cloudy" | "storm" | "clear-night" | "activity" | "air-quality" | "heating" | "ball-sport" | "motor-racing" | "flight" | "transit" | "place" | "receipt" | "summary";
 export interface TakuDotGlyphProps {
-    name: TakuDotGlyphName;
+    /** One of the design's signs. */
+    name?: TakuDotGlyphName;
+    /**
+     * A sign there is no name for, in place of `name`: nine rows of nine characters, for one with a dot or a stroke in
+     * the middle, or ten of ten, for one with paired columns or a gap there; "#" is a dot and "." none. One plain
+     * silhouette, as the named ones are; a chart is not a sign.
+     */
+    rows?: string[];
     /** By default 40, to lead a pill; 32 in a row of hours, 64 beside a large number. */
     size?: number;
     /** By default the ink, and a charge's own color. */
@@ -665,3 +672,24 @@ export interface TakuCoverProps {
 }
 /** What music comes in: a sleeve with its record half out, or the record itself. */
 export declare function TakuCover(props: TakuCoverProps): JSX.Element;
+export interface TakuCoverTextProps {
+    /** The photograph, imported. */
+    image: ImageAsset;
+    /** What the picture shows, for a screen reader. */
+    accessibilityLabel?: string;
+    /** Optional six-digit tint override. By default the device samples the bottom of the original photo. */
+    shade?: string;
+    /** A small line above the title: where it is from, when. */
+    meta?: string;
+    title: string;
+    /** What follows the title, in up to two lines. */
+    detail?: string;
+    /** Its shape. By default four to three; `class="aspect-square"` for half the width. */
+    class?: string;
+    onPress?: () => void;
+}
+/**
+ * Words on a photograph: a headline, a place, a story. The picture is sharp above; toward the text it goes out of
+ * focus and takes a wash of its own hue. Only very bright photos receive any extra dimming.
+ */
+export declare function TakuCoverText(props: TakuCoverTextProps): JSX.Element;

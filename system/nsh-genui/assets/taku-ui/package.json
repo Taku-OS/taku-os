@@ -1,6 +1,6 @@
 {
   "name": "taku-ui",
-  "version": "3.5.1",
+  "version": "3.7.4",
   "main": "./index.tsx",
   "types": "./index.d.ts"
 }

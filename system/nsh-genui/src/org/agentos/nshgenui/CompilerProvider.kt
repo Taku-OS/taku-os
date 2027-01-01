@@ -279,6 +279,7 @@ class CompilerProvider : ContentProvider() {
             val propProblems = ArrayList<String>()
 
             // Write validated source files.
+            var hasCovers = false
             val keys = filesObj.keys()
             while (keys.hasNext()) {
                 val rawKey = keys.next()
@@ -300,6 +301,7 @@ class CompilerProvider : ContentProvider() {
                 val target = File(workRoot, rel)
                 target.parentFile?.mkdirs()
                 val normalized = JsxSourceNormalizer.normalize(rel, content)
+                if ("TakuCoverText" in normalized) hasCovers = true
                 propValidator.problems(rel, normalized)?.let(propProblems::add)
                 target.writeText(normalized, StandardCharsets.UTF_8)
             }
@@ -321,6 +323,14 @@ class CompilerProvider : ContentProvider() {
             for ((path, file) in assetFiles) {
                 requireReadOnlyFile(path, file)
                 assets.write(path, FileInputStream(file.fileDescriptor))
+            }
+
+            if (hasCovers) {
+                val colors = JSONObject()
+                for (path in assets.paths.sorted()) {
+                    CoverColors.sample(File(workRoot, path))?.let { colors.put("asset:/$path", it) }
+                }
+                File(takuDepsDir, "cover-colors.json").writeText(colors.toString())
             }
 
             val entryFile = File(workRoot, entryPath)
@@ -454,7 +464,7 @@ class CompilerProvider : ContentProvider() {
         /** In the extras of `bundle`: a Bundle of read-only [ParcelFileDescriptor]s. Taku Assistant's GenUiImages fills it. */
         private const val ASSET_FILES = "assetFiles"
         /** What a compiled project takes from the library: its source, the version it reports, its theme, glyphs and pictures. */
-        private val TAKU_UI_FILES = listOf("index.tsx", "amounts.ts", "rolling.ts", "dots.ts", "package.json", "tokens.json", "icons.json", "lines.json", "brands.json", "media/flight-sky.jpg", "media/plane.svg")
+        private val TAKU_UI_FILES = listOf("index.tsx", "amounts.ts", "rolling.ts", "dots.ts", "cover.ts", "cover-colors.json", "package.json", "tokens.json", "icons.json", "lines.json", "brands.json", "media/flight-sky.jpg", "media/plane.svg")
         private val ARTIFACT_KEY_RE = Regex("^[A-Za-z0-9._-]{8,128}$")
     }
 }

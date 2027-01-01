@@ -1,6 +1,6 @@
 import { host, Image, mount, signal, Text, View } from "nsh";
 import {
-  TakuAvatars, TakuBrandMark, TakuButton, TakuCard, TakuCheckRow, TakuCover, TakuDotGlyph, TakuDotTrend, TakuIcon, TakuListRow, TakuMetric, TakuPhotoStack, TakuProgress, TakuRangeScale, TakuRings, TakuSteps, TakuSurface, TakuWeekStrip,
+  TakuAvatars, TakuBrandMark, TakuButton, TakuCard, TakuCheckRow, TakuCover, TakuCoverText, TakuDotGlyph, TakuDotTrend, TakuIcon, TakuListRow, TakuMetric, TakuPhotoStack, TakuProgress, TakuRangeScale, TakuRings, TakuSteps, TakuSurface, TakuWeekStrip,
 } from "taku-ui";
 import beach from "./assets/beach.svg";
 import cover from "./assets/cover.svg";
@@ -9,6 +9,8 @@ import dusk from "./assets/dusk.svg";
 import meadow from "./assets/meadow.svg";
 import snow from "./assets/snow.svg";
 
+/** A sign the design has no name for, on its grid of nine by nine. */
+const GEM = ["....#....", "...###...", "..#####..", ".#######.", "#########", ".#######.", "..#####..", "...###...", "....#...."];
 const TASKS = ["Apply for a visa", "Prepare SIM card", "Pack the luggage"];
 const WEEK = ["S", "M", "T", "W", "T", "F", "S"].map((label, index) => ({ label, date: 8 + index, marked: index === 0 || index === 3 }));
 const MEETINGS: Record<number, string> = { 0: "Feed scope review", 3: "Design handoff" };
@@ -156,6 +158,14 @@ function App() {
           </View>
         </View>
         <TakuRangeScale value={80} />
+      </TakuCard>
+      <TakuCoverText image={dusk} shade="#3B3A6B" accessibilityLabel="The sun going down over the sea" meta="Lisbon" title="The last light on the Tagus"
+        detail="Sunset at 17:42, clear until midnight" onPress={act("open-story")} />
+      <TakuCard title="Stones" icon={<TakuIcon name="tag" />}>
+        <View class="flex-row items-center gap-3">
+          <TakuDotGlyph size={64} rows={GEM} />
+          <TakuMetric value={41} unit="carats" />
+        </View>
       </TakuCard>
     </TakuSurface>
   );

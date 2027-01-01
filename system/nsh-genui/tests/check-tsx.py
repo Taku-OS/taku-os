@@ -174,7 +174,8 @@ def main():
         problems = tools.failures(suite).strip()
         code, log = tools.run(suite, 'test')
         print(problems + '\n' + log if problems else log)
-        if problems or code:
+        # NSH can draw the children unchanged and pass layout tests after a shader compile error.
+        if problems or code or 'warn the shader of node' in log:
             failed.append('taku-ui tests')
         code, trace = tools.run(suite, 'test', '--trace', '--filter', BARS_TEST)
         bars = {} if code else bars_shown(trace)
