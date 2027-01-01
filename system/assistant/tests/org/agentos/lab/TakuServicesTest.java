@@ -2863,7 +2863,10 @@ public final class TakuServicesTest {
             tls.getOutputStream().write(("GET " + url.getFile() + " HTTP/1.1\r\nHost: " + url.getHost()
                     + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
             body = new java.io.BufferedInputStream(tls.getInputStream());
-            status = Integer.parseInt(readLine(body).split(" ")[1]);
+            // Cancelling the lease can end the TLS stream before a status line arrives.
+            String statusLine = readLine(body);
+            if (statusLine.isEmpty()) throw new java.io.EOFException("Connection closed before HTTP status");
+            status = Integer.parseInt(statusLine.split(" ")[1]);
             for (String header = readLine(body); !header.isEmpty(); header = readLine(body)) {
                 int colon = header.indexOf(':');
                 headers.put(header.substring(0, colon).trim().toLowerCase(Locale.ROOT), header.substring(colon + 1).trim());
