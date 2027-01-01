@@ -91,7 +91,10 @@ final class NotebookAnalysis {
             var allowed = new java.util.HashSet<>(candidates.keySet());
             allowed.add(NotebookStore.INBOX_ID);
             String prompt = prefix + new JSONArray(candidates.values());
+            // Each round is another request with the screenshot in it. The phone may have been locked since the last one.
+            LibraryAccess.require(context);
             JSONObject result = filingOnly ? ai.notebookFile(prompt, data) : ai.image(prompt, data);
+            LibraryAccess.require(context);
             if (filingOnly && !result.has("text")) return new Identification("", "", null, "");
             JSONObject response = imageResponse(result.getString("text"));
             var post = NotebookPostEvidence.from(response.optJSONObject("sourceEvidence"), platform);

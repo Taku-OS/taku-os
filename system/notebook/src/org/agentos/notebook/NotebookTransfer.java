@@ -25,18 +25,26 @@ final class NotebookTransfer {
         if (!"org.agentos.memory".equals(context.getPackageName())) return new Status("complete", "");
         status = new Status("pending", "");
         // Importing encrypts the library, which needs the key of an unlocked phone.
-        LibraryAccess.whenReadable(context, () -> WORKER.execute(() -> {
+        LibraryAccess.whenReadable(context, () -> importLater(context, target));
+        return status;
+    }
+
+    private static void importLater(Context context, File target) {
+        WORKER.execute(() -> {
             Status result;
+            NotebookStore store = new NotebookStore(context);
             try {
                 migrate(context, target);
-                new NotebookStore(context).openTransferredCatalog();
-                discardPlainSource(context);
+                store.openTransferredCatalog();
                 result = new Status("complete", "");
             } catch (IOException | RuntimeException e) {
+                // Every stage resumes and the old library is untouched, so this stays pending instead of failing.
                 if (LibraryAccess.refused(e)) {
-                    // Locked half way. Every stage resumes, so wait for the next unlock instead of failing.
-                    synchronized (NotebookTransfer.class) { status = null; }
-                    start(context, target, false);
+                    LibraryAccess.whenReadable(context, () -> importLater(context, target));
+                    return;
+                }
+                if (LibraryCipher.KEY_UNAVAILABLE.equals(e.getMessage())) {
+                    LibraryAccess.afterUnlock(context, () -> importLater(context, target));
                     return;
                 }
                 String reason = e.getMessage();
@@ -45,8 +53,8 @@ final class NotebookTransfer {
             }
             synchronized (NotebookTransfer.class) { status = result; }
             context.getContentResolver().notifyChange(NotebookStore.URI, null);
-        }));
-        return status;
+            if (result.state.equals("complete")) confirmSealed(context, store);
+        });
     }
 
     private static void migrate(Context context, File target) throws IOException {
@@ -73,7 +81,7 @@ final class NotebookTransfer {
             Files.deleteIfExists(pending.toPath());
             return;
         }
-        if (receipt.getInt("protocol") != 2) throw new IOException("NOTEBOOK_BRIDGE_REQUIRED");
+        if (receipt.getInt("protocol") != 3) throw new IOException("NOTEBOOK_BRIDGE_REQUIRED");
         if (pending.exists()) {
             // Crash between installation and acknowledgement. This directory has never
             // accepted writes. Rebuild its SQLite state from the still-frozen source.
@@ -100,17 +108,24 @@ final class NotebookTransfer {
         Files.delete(pending.toPath());
     }
 
-    /** Users who moved before the library was encrypted still have the old package's plain copy. */
-    private static void discardPlainSource(Context context) {
+    /**
+     * The second receipt, and the only one that lets the old package delete its plain copy: the encrypted library is the
+     * one in use and every image in it opens and matches. Anything less keeps the old copy, and the next start asks again.
+     * The library is already usable meanwhile; an entry purged during the check only postpones the receipt.
+     */
+    static void confirmSealed(Context context, NotebookStore store) {
         if (context.getPackageManager().resolveContentProvider(SOURCE.getAuthority(), 0) == null) return;
         var resolver = context.getContentResolver();
         try {
             var receipt = resolver.call(SOURCE, "status", null, null);
-            if (receipt != null && receipt.getBoolean("done") && receipt.getBoolean("plainCopy"))
-                resolver.call(SOURCE, "complete", null, null);
-        } catch (RuntimeException unavailable) {
-            // The encrypted library is already complete and in use, so the next start asks again.
-            android.util.Log.w("NotebookTransfer", "Old plain copy is still present", unavailable);
+            if (receipt == null || receipt.getInt("protocol") != 3 || !receipt.getBoolean("done")
+                    || !receipt.getBoolean("plainCopy")) return;
+            store.verifyTransferred();
+            resolver.call(SOURCE, "sealed", null, null);
+        } catch (IOException | RuntimeException unavailable) {
+            android.util.Log.w("NotebookTransfer", "Old plain copy is still present: " + LibraryAccess.code(unavailable));
+            if (LibraryAccess.refused(unavailable))
+                LibraryAccess.whenReadable(context, () -> WORKER.execute(() -> confirmSealed(context, store)));
         }
     }
 

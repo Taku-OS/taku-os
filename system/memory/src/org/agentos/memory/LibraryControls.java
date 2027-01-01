@@ -31,7 +31,7 @@ final class LibraryControls {
 
     JSONObject call(String method, JSONObject p, boolean local) throws Exception {
         return switch (method) {
-            case "timeline" -> timeline(p, local || agentMayRead());
+            case "timeline" -> timeline(p, local || agentMayRead(), local);
             case "libraryRestore" -> restore(p);
             case "profileSet" -> p.has("key") ? memory.card.set(p.getString("key"), p.getString("value"), allowed(p, local))
                     : new JSONObject().put("items", local || agentMayRead() ? memory.card.items(!local) : new JSONArray());
@@ -64,7 +64,7 @@ final class LibraryControls {
      * Newest first. {@code kind} and {@code source} are open sets: a reader shows a kind it does not know as plain text,
      * and {@code store} says where {@code id} is opened, so a new recorder needs no change here.
      */
-    private JSONObject timeline(JSONObject p, boolean recorded) throws Exception {
+    private JSONObject timeline(JSONObject p, boolean recorded, boolean local) throws Exception {
         int limit = Math.max(1, Math.min(MAX_PAGE, p.optInt("limit", 30))), offset = Math.max(0, p.optInt("offset", 0));
         if (offset + limit > MAX_DEPTH) throw new IllegalArgumentException("TIMELINE_PAGE_TOO_DEEP");
         String kind = p.optString("kind"), source = p.optString("source");
@@ -76,7 +76,7 @@ final class LibraryControls {
         } catch (IOException unavailable) {
             result.put("savedAvailable", false);
         }
-        if (recorded) rows.addAll(recorded(kind, source, from, to, offset + limit + 1));
+        if (recorded) rows.addAll(recorded(kind, source, from, to, offset + limit + 1, local));
         rows.sort(Comparator.comparingLong((JSONObject row) -> row.optLong("at")).reversed());
         JSONArray page = new JSONArray();
         for (int i = offset; i < Math.min(rows.size(), offset + limit); i++) page.put(rows.get(i));
@@ -84,7 +84,7 @@ final class LibraryControls {
         if (offset == 0 && p.optBoolean("today")) {
             long midnight = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli();
             JSONObject counts = new JSONObject();
-            List<JSONObject> today = recorded ? recorded("", "", midnight, Long.MAX_VALUE, MAX_DEPTH) : new ArrayList<>();
+            List<JSONObject> today = recorded ? recorded("", "", midnight, Long.MAX_VALUE, MAX_DEPTH, local) : new ArrayList<>();
             if (!result.has("savedAvailable")) today.addAll(saved("", "", midnight, Long.MAX_VALUE, MAX_DEPTH));
             for (JSONObject row : today) counts.put(row.getString("kind"), counts.optInt(row.getString("kind")) + 1);
             result.put("today", counts);
@@ -120,9 +120,9 @@ final class LibraryControls {
                         .put("at", entry.savedAt).put("hasImage", entry.hasImage()));
     }
 
-    private List<JSONObject> recorded(String kind, String source, long from, long to, int wanted) throws Exception {
+    private List<JSONObject> recorded(String kind, String source, long from, long to, int wanted, boolean local) throws Exception {
         return collect(wanted, kind, source, to, (limit, offset) -> {
-            JSONArray page = memory.recent(null, from, limit, offset);
+            JSONArray page = memory.recent(null, from, limit, offset, local);
             List<JSONObject> rows = new ArrayList<>();
             for (int i = 0; i < page.length(); i++) rows.add(page.getJSONObject(i));
             return rows;
@@ -131,7 +131,7 @@ final class LibraryControls {
             return new JSONObject().put("store", "memory").put("id", record.getString("id"))
                     .put("kind", app.equals(ChatTurn.SOURCE) ? "chat" : record.getString("page").equals("notification") ? "notification" : "screen")
                     .put("title", record.optString("title")).put("text", text.length() > EXCERPT ? text.substring(0, EXCERPT) : text)
-                    .put("source", app).put("sourceLabel", "").put("sourceRef", record.optString("ref"))
+                    .put("source", app).put("sourceLabel", "").put("sourceRef", record.getString("ref"))
                     .put("speaker", record.optString("speaker")).put("at", record.getLong("last_seen")).put("hasImage", false);
         });
     }

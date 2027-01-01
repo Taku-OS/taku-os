@@ -28,7 +28,9 @@ final class PersonalCard {
                         new Object[]{key, text, allowed ? 1 : 0});
             }
             changed();
-            return new JSONObject().put("items", items(false));
+            // Only what this call did: the other entries may be private.
+            return text.isEmpty() ? new JSONObject().put("key", key).put("removed", true)
+                    : new JSONObject().put("key", key).put("saved", true).put("allowed", allowed);
         }
     }
 

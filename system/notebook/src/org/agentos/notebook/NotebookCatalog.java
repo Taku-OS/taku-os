@@ -435,12 +435,14 @@ final class NotebookCatalog {
         for (String id : ids) database.execSQL("UPDATE entries_sealed SET deleted_at=? WHERE id=?", new Object[]{at, id});
     }
 
-    /** All or nothing. An entry saved again under the same capture key keeps its place. */
-    void restore(List<String> ids) throws IOException {
+    /** All or nothing, and only what was deleted after the cutoff. An entry saved again under the same capture key keeps its place. */
+    void restore(List<String> ids, long deletedAfter) throws IOException {
         database.beginTransaction();
         try {
             for (String id : ids) {
-                if (!deleted(id)) throw new IOException("ENTRY_NOT_RESTORABLE");
+                if (android.database.DatabaseUtils.longForQuery(database,
+                        "SELECT count(*) FROM entries_sealed WHERE id=? AND deleted_at>?",
+                        new String[]{id, Long.toString(deletedAfter)}) != 1) throw new IOException("ENTRY_NOT_RESTORABLE");
                 database.execSQL("UPDATE entries_sealed SET deleted_at=NULL WHERE id=?", new Object[]{id});
             }
             database.setTransactionSuccessful();
@@ -461,7 +463,22 @@ final class NotebookCatalog {
                 "SELECT count(*) FROM entries_sealed WHERE id=?", new String[]{id}) == 1;
     }
 
-    void discard(String id) { database.delete("entries_sealed", "id=?", new String[]{id}); }
+    boolean live(String id) { return stored(id) && !deleted(id); }
+
+    /** Every stored image, deleted ones still in their undo period included, opens and is the one that was saved. */
+    void verifyImages(File directory) throws IOException {
+        try (Cursor rows = sealed(cipher).stored(database, "entries", "sha256", "id,size_bytes",
+                "mime_type LIKE 'image/%' OR kind='screenshot'")) {
+            while (rows.moveToNext()) {
+                String id = rows.getString(1);
+                File image = new File(new File(directory, id), SealedImage.NAME);
+                if (!image.isFile()) throw new IOException("NOTEBOOK_ORIGINAL_INCOMPLETE");
+                byte[] plain = SealedImage.read(cipher, image, id);
+                if (plain.length != rows.getLong(2) || !NotebookStore.digest(plain).equals(rows.getString(0)))
+                    throw new IOException("NOTEBOOK_ORIGINAL_INCOMPLETE");
+            }
+        }
+    }
 
     List<String> purge(long deletedBefore) {
         List<String> ids = new ArrayList<>();

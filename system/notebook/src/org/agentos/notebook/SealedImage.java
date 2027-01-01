@@ -14,12 +14,20 @@ import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** An image in independently sealed blocks, so a reader can seek without a plain copy ever reaching the disk. */
 final class SealedImage {
     static final String NAME = "sealed";
     private static final int BLOCK = 64 * 1024, OVERHEAD = 29, HEADER = 8;
+    private static final Set<Reader> OPEN = ConcurrentHashMap.newKeySet();
     private static Handler reader;
+
+    /** Whether the entry an image belongs to may still be shown. */
+    @FunctionalInterface
+    interface Validity { boolean current() throws IOException; }
 
     private SealedImage() {}
 
@@ -72,27 +80,39 @@ final class SealedImage {
         return done;
     }
 
-    /** Every read asks the guard again: a descriptor handed out before the phone was locked stops working. */
+    /** Ends descriptors already handed out, for good: unlocking or restoring the entry does not revive them. */
+    static void close(Collection<String> ids) {
+        for (Reader open : OPEN) if (ids.contains(open.id)) open.ended = true;
+    }
+
+    static void closeAll() { for (Reader open : OPEN) open.ended = true; }
+
+    /** Every read asks again whether the phone is unlocked and the entry is still there. */
     static final class Reader extends ProxyFileDescriptorCallback {
         private final Context context;
         private final LibraryCipher cipher;
         private final RandomAccessFile file;
         private final String id;
         private final long size;
+        private final Validity validity;
+        private volatile boolean ended;
 
-        Reader(Context context, LibraryCipher cipher, File file, String id) throws IOException {
+        Reader(Context context, LibraryCipher cipher, File file, String id, Validity validity) throws IOException {
             this.context = context;
             this.cipher = cipher;
             this.id = id;
             this.file = new RandomAccessFile(file, "r");
+            this.validity = validity;
             size = this.file.readLong();
+            OPEN.add(this);
         }
 
         @Override public long onGetSize() { return size; }
 
         @Override public int onRead(long offset, int length, byte[] data) throws ErrnoException {
-            if (!LibraryAccess.readable(context)) throw new ErrnoException("read", OsConstants.EACCES);
             try {
+                if (ended || !LibraryAccess.readable(context) || !validity.current())
+                    throw new ErrnoException("read", OsConstants.EACCES);
                 return read(cipher, file, id, size, offset, data, length);
             } catch (LibraryAccess.LockedException locked) {
                 throw new ErrnoException("read", OsConstants.EACCES);
@@ -102,11 +122,13 @@ final class SealedImage {
         }
 
         @Override public void onRelease() {
+            OPEN.remove(this);
             try { file.close(); } catch (IOException ignored) { /* The descriptor is already gone. */ }
         }
     }
 
-    static ParcelFileDescriptor descriptor(Context context, LibraryCipher cipher, File file, String id) throws IOException {
+    static ParcelFileDescriptor descriptor(Context context, LibraryCipher cipher, File file, String id, Validity validity)
+            throws IOException {
         synchronized (SealedImage.class) {
             if (reader == null) {
                 var thread = new HandlerThread("library-images");
@@ -114,7 +136,13 @@ final class SealedImage {
                 reader = new Handler(thread.getLooper());
             }
         }
-        return context.getSystemService(StorageManager.class).openProxyFileDescriptor(
-                ParcelFileDescriptor.MODE_READ_ONLY, new Reader(context, cipher, file, id), reader);
+        Reader opened = new Reader(context, cipher, file, id, validity);
+        try {
+            return context.getSystemService(StorageManager.class).openProxyFileDescriptor(
+                    ParcelFileDescriptor.MODE_READ_ONLY, opened, reader);
+        } catch (IOException | RuntimeException refused) {
+            opened.onRelease();
+            throw refused;
+        }
     }
 }

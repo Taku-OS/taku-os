@@ -2,7 +2,6 @@ package org.agentos.notebook;
 
 import android.app.NotificationManager;
 import android.content.Context;
-import android.content.SharedPreferences;
 import android.location.LocationManager;
 import android.net.Uri;
 import android.os.RemoteException;
@@ -10,6 +9,7 @@ import android.util.Log;
 import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -37,8 +37,9 @@ final class NotebookArrivals {
                 .getBoolean(ENABLED, false);
     }
 
-    private static SharedPreferences resolutions(Context context) {
-        return SealedCache.open(context, "resolved_places", "notebook_resolved_places");
+    private static void remember(Context context, String id, JSONObject resolution) throws IOException {
+        if (!SealedCache.open(context, SealedCache.PLACES).put(id, resolution.toString(), Set.of()))
+            throw new IOException("PLACE_CACHE_UNAVAILABLE");
     }
 
     static JSONObject setEnabled(Context context, boolean value) throws IOException, JSONException {
@@ -83,7 +84,8 @@ final class NotebookArrivals {
 
     private static JSONObject cachedResolution(Context context, NotebookStore.Entry entry,
             NotebookArrivalIntent.Hint hint) {
-        return NotebookPlaceCache.read(SealedCache.get(context, resolutions(context), entry.id, "{}"), NotebookPlaces.key(hint));
+        String saved = SealedCache.open(context, SealedCache.PLACES).get(entry.id);
+        return saved == null ? null : NotebookPlaceCache.read(saved, NotebookPlaces.key(hint));
     }
 
     static void refresh(Context context) throws IOException, JSONException, InterruptedException {
@@ -104,7 +106,6 @@ final class NotebookArrivals {
         if (enabled(context)) {
             int lookups = 0;
             var cachedQueries = new LinkedHashMap<String, JSONObject>();
-            var resolved = resolutions(context);
             for (var entry : entries) {
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
                 if (targets.size() == WATCH_LIMIT) break;
@@ -131,18 +132,13 @@ final class NotebookArrivals {
                         cached.put("retry", System.currentTimeMillis() + retry);
                         Log.i(TAG, "Place lookup: " + resolution.status());
                     }
-                    if (!resolved.edit().putString(entry.id,
-                            SealedCache.seal(context, entry.id, cached.toString())).commit()) {
-                        throw new IOException("PLACE_CACHE_UNAVAILABLE");
-                    }
+                    remember(context, entry.id, cached);
                     context.getContentResolver().notifyChange(NotebookStore.ENTRIES_URI.buildUpon()
                             .appendPath(entry.id).build(), null, 0);
                 }
                 if (cached == null) continue;
                 cachedQueries.putIfAbsent(query, cached);
-                if (cachedResolution(context, entry, hint) == null) {
-                    resolved.edit().putString(entry.id, cached.toString()).apply();
-                }
+                if (cachedResolution(context, entry, hint) == null) remember(context, entry.id, cached);
                 var value = cached.optJSONObject("place");
                 if (value == null) continue;
                 var place = NotebookPlaces.Place.read(value);

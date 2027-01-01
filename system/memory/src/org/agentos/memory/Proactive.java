@@ -41,8 +41,10 @@ final class Proactive {
   if(!enabled(s))return;
   ZonedDateTime at=Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault());if(at.getHour()<20)return;
   String day=at.toLocalDate().toString();if(day.equals(s.kvGet("briefDay","")))return;s.kvSet("briefDay",day);
-  try{JSONObject r=evening(s,now,true);JSONObject out=r.optJSONObject("result");if(out!=null&&out.optBoolean("say"))ProactiveNotice.deliver(c,s,"evening",out.optString("title"),String.join("\n",strings(out.optJSONArray("items"))),"",r.optString("input"),now);}
-  catch(Exception e){android.util.Log.w("TakuMemory","Bedtime reminder was not generated",e);}
+  // What was deleted while the brief was being written must not come back in it.
+  long derived=s.derivedGen();
+  try{JSONObject r=evening(s,now,true);JSONObject out=r.optJSONObject("result");if(out!=null&&out.optBoolean("say")&&derived==s.derivedGen())ProactiveNotice.deliver(c,s,"evening",out.optString("title"),String.join("\n",strings(out.optJSONArray("items"))),"",r.optString("input"),now);}
+  catch(Exception e){android.util.Log.w("TakuMemory","Bedtime reminder was not generated: "+org.agentos.notebook.LibraryAccess.code(e));}
  }
  static JSONObject evening(MemoryStore s,long now,boolean run)throws Exception{
   String input=eveningInput(s,now);JSONObject r=new JSONObject().put("input",input);
@@ -98,11 +100,11 @@ final class Proactive {
     if(!out.optBoolean("speak")||out.optString("text").isBlank())return;
     if(!capture.current(s))return;
     JSONObject checked=check(s,title,text,r.optJSONArray("lines"),out.getString("text"),capture);
-    if(checked.optBoolean("mistake")){android.util.Log.i("TakuMemory","Proactive reminder review did not pass: "+checked.optString("reason"));return;}
+    if(checked.optBoolean("mistake")){android.util.Log.i("TakuMemory","Proactive reminder review did not pass");return;}
     if(!capture.current(s))return;
     ProactiveNotice.deliver(c,s,"message",title,out.getString("text"),anchor,r.getString("input"),now,new JSONObject().put("message",text.trim()).put("conflict",r.optBoolean("conflict")).put("request",r.optBoolean("request")).put("package",source),capture);
    }catch(java.util.concurrent.CancellationException stale){ /* revoked while the model was queued */ }
-   catch(Exception e){android.util.Log.w("TakuMemory","Proactive reminder did not complete",e);}
+   catch(Exception e){android.util.Log.w("TakuMemory","Proactive reminder did not complete: "+org.agentos.notebook.LibraryAccess.code(e));}
   },io);
  }
  static boolean budget(MemoryStore s,long now){

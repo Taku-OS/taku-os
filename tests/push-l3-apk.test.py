@@ -114,7 +114,12 @@ class DeploymentTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "User 10 requires"):
                 self.deploy(no_build=True)
             self.assertFalse(self.backup.exists())
-        self.bridge = "[org.agentos.notebook.transfer]:\nversionCode=53\nUser 10: installed=true hidden=false enabled=0"
+        # Up to 54 the bridge deleted the old library on the first receipt, before the encrypted copy was checked.
+        bridge = "[org.agentos.notebook.transfer]:\nversionCode={}\nUser 10: installed=true hidden=false enabled=0"
+        self.bridge = bridge.format(54)
+        with self.assertRaisesRegex(ValueError, "User 10 requires"):
+            tool.require_notebook_bridge(("fake-adb", "-s", self.serial))
+        self.bridge = bridge.format(55)
         tool.require_notebook_bridge(("fake-adb", "-s", self.serial))
 
     def test_notebook_version_defaults_to_installed(self):

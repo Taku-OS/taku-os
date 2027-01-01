@@ -9,5 +9,9 @@ final class ProactiveNotice {
  static void sweepLater(android.content.Context c,MemoryStore s,long now){}
  static void tidyLater(android.content.Context c,MemoryStore s,long now){}
  static void withdrawLater(android.content.Context c,MemoryStore s){}
+ static java.util.Set<String> onHome(MemoryStore s,org.json.JSONObject due){return java.util.Set.of();}
+ static org.json.JSONObject expiringCards(MemoryStore s){return new org.json.JSONObject();}
+ static void settle(android.content.Context c,long id){}
+ static void sweepNow(android.content.Context c,MemoryStore s){}
  static void undesignLater(android.content.Context c,MemoryStore s){}
 }

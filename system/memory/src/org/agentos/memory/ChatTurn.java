@@ -37,12 +37,12 @@ record ChatTurn(String key, String speaker, String text) {
     boolean user() { return speaker.equals("user"); }
     String page() { return "taku-chat:" + key + ":" + speaker; }
 
-    private static boolean refused(String text) {
+    static boolean refused(String text) {
         return SensitiveText.secret(text) || Privacy.SECRET.matcher(text).find() || SECRET.matcher(text).find();
     }
 
     static boolean sensitive(String text) {
-        return refused(text) || Privacy.CARD_NUMBER.matcher(text).find();
+        return refused(text) || SensitiveText.hasNumber(text);
     }
 
     String digest() throws Exception {

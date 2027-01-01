@@ -268,8 +268,11 @@ public final class NotebookStore {
 
     public void deleteNote(String id, int revision) throws IOException {
         requireEntryId(id);
-        withCatalog(catalog -> currentNote(catalog,id,revision));
-        removeEntries(List.of(id));
+        withCatalog(catalog -> {
+            currentNote(catalog, id, revision);
+            return softDelete(catalog, List.of(id));
+        });
+        NotebookArrivalJob.onEntryChanged(context);
     }
 
     public Entry updateNote(String id, int revision, JSONObject input) throws IOException {
@@ -288,7 +291,8 @@ public final class NotebookStore {
             values.put("title", SensitiveText.accept(note.title()));
             values.put("summary", SensitiveText.accept(note.summary()));
             if (note.sourceUrl().isEmpty()) values.putNull("source_url");
-            else values.put("source_url", note.sourceUrl());
+            // An edit of the text must not fail over a link saved before this check existed.
+            else if (!note.sourceUrl().equals(entry.sourceUrl)) values.put("source_url", SensitiveText.acceptLink(note.sourceUrl()));
             catalog.updateEntries(List.of(id), values);
             notifyEntryChanges(List.of(id), false);
             return catalog.getEntry(id);
@@ -304,8 +308,8 @@ public final class NotebookStore {
             long now = System.currentTimeMillis();
             String id = hex(sha256().digest(UUID.randomUUID().toString().getBytes(StandardCharsets.UTF_8)));
             Entry entry = new Entry(id, SensitiveText.accept(note.title()), list.name, "", "Note",
-                    note.sourceUrl().isEmpty() ? null : note.sourceUrl(), now, "", "text/plain", 0,
-                    SensitiveText.accept(note.summary()), list.id, note.description(), now, true, true,
+                    note.sourceUrl().isEmpty() ? null : SensitiveText.acceptLink(note.sourceUrl()), now, "", "text/plain", 0,
+                    SensitiveText.accept(note.summary()), list.id, SensitiveText.accept(note.description()), now, true, true,
                     "", 0,
                     ZoneId.systemDefault().getId(), false, "", note.kind(), 1);
             catalog.insertEntry(entry);
@@ -340,8 +344,8 @@ public final class NotebookStore {
         String resolvedTitle = label(title == null ? null : SensitiveText.accept(title), MAX_TITLE_LENGTH,
                 cleanBody.length() > 64 ? cleanBody.substring(0, 64) + "…" : cleanBody);
         String pkg = label(sourcePackage, 200, "");
-        String srcLabel = label(sourceLabel, 200, pkg.isEmpty() ? "Sidekick" : pkg);
-        String url = verifiedWebUrl(sourceUrl);
+        String srcLabel = foundLabel(sourceLabel, 200, pkg.isEmpty() ? "Sidekick" : pkg);
+        String url = SensitiveText.acceptUrl(verifiedWebUrl(sourceUrl));
         long now = System.currentTimeMillis();
         String idSeed = "note:" + now + ":" + UUID.randomUUID() + ":" + resolvedTitle + ":" + cleanBody;
         String id = hex(sha256().digest(idSeed.getBytes(StandardCharsets.UTF_8)));
@@ -460,7 +464,13 @@ public final class NotebookStore {
         return withCatalog(catalog -> {
             Entry previous = catalog.getEntry(id);
             if (previous != null) return previous;
-            if (catalog.deleted(id)) catalog.discard(id);
+            purge(catalog);
+            // Saving it again within the undo period undoes the deletion: the record, its image and its edits are all still here.
+            if (catalog.deleted(id)) {
+                catalog.restore(List.of(id), 0);
+                notifyEntryChanges(List.of(id), true);
+                return catalog.getEntry(id);
+            }
             if (capturedAt <= 0) throw new IOException("INVALID_CAPTURE_TIME");
 
             File folder = new File(directory, id);
@@ -501,11 +511,12 @@ public final class NotebookStore {
         String packageName = label(sourcePackage, 200, "");
         String url = SensitiveText.acceptUrl(verifiedWebUrl(sourceUrl));
         boolean automatic = NotebookSocialSource.byPackage(packageName) != null;
-        return new Entry(id, SensitiveText.mask(label(title, MAX_TITLE_LENGTH, "Screenshot")), list.name,
-                packageName, label(sourceLabel, 200, ""), url,
+        return new Entry(id, foundLabel(title, MAX_TITLE_LENGTH, "Screenshot"), list.name,
+                packageName, foundLabel(sourceLabel, 200, ""), url,
                 capturedAt, digest(image), bounds.outMimeType, image.length, "", list.id, "", savedAt,
                 false, false, automatic ? (url == null ? SOURCE_PENDING : SOURCE_LINKED) : "", 0,
-                automatic ? ZoneId.systemDefault().getId() : "", filingPending, automatic && url == null ? sourceEvidence : "",
+                automatic ? ZoneId.systemDefault().getId() : "", filingPending,
+                automatic && url == null ? SensitiveText.acceptFound(sourceEvidence, "") : "",
                 "screenshot", 1, "", "{}", NotebookArrivals.enabled(context));
     }
 
@@ -517,7 +528,7 @@ public final class NotebookStore {
             if (entry == null) return false;
             ContentValues values = new ContentValues();
             if (!details.title().isEmpty() && !entry.titleEdited && hasGenericTitle(entry)) {
-                values.put("title", SensitiveText.mask(label(details.title(), MAX_TITLE_LENGTH, entry.title)));
+                values.put("title", foundLabel(details.title(), MAX_TITLE_LENGTH, entry.title));
             }
             String filedListId = details.listId();
             boolean filed = entry.filingPending && !entry.listEdited && filedListId != null
@@ -527,11 +538,12 @@ public final class NotebookStore {
                 values.put("list_id", filedListId);
                 values.put("filing_pending", false);
             }
-            if (entry.summary.isEmpty() && !details.summary().isEmpty()) values.put("summary", SensitiveText.mask(details.summary()));
+            if (entry.summary.isEmpty() && !details.summary().isEmpty())
+                values.put("summary", SensitiveText.acceptFound(details.summary(), SensitiveText.MASK));
             if (entry.needsSourceEvidence() && !details.sourceEvidence().isEmpty()) {
                 try {
                     values.put("source_evidence", NotebookPostEvidence.withAccountRead(
-                            entry.sourceEvidence, details.sourceEvidence()));
+                            entry.sourceEvidence, SensitiveText.acceptFound(details.sourceEvidence(), "{}")));
                 } catch (JSONException invalid) {
                     throw new IOException("INVALID_SOURCE_EVIDENCE", invalid);
                 }
@@ -563,7 +575,7 @@ public final class NotebookStore {
             String source = sourceUrlFor(entry, url);
             if (source == null) throw new IOException("INVALID_SOURCE_URL");
             ContentValues values = new ContentValues();
-            values.put("source_url", source);
+            values.put("source_url", SensitiveText.acceptLink(source));
             catalog.updateEntries(List.of(id), values);
             notifyEntryChanges(List.of(id), false);
             return catalog.getEntry(id);
@@ -608,7 +620,11 @@ public final class NotebookStore {
         return updateSourceLookup(lookup, state, verifiedUrl, null);
     }
 
-    boolean updateSourceLookup(Entry lookup, String state, String verifiedUrl, JSONObject evidence) throws IOException {
+    boolean updateSourceLookup(Entry lookup, String found, String verifiedUrl, JSONObject evidence) throws IOException {
+        // A post reachable only through a link with a credential in it has no link worth keeping.
+        boolean unusable = SOURCE_LINKED.equals(found) && verifiedWebUrl(verifiedUrl) != null
+                && SensitiveText.acceptUrl(verifiedUrl) == null;
+        String state = unusable ? SOURCE_NOT_FOUND : found;
         NotebookSocialSource source = NotebookSocialSource.byPackage(lookup.sourcePackage);
         if (source == null) throw new IllegalArgumentException("INVALID_SOURCE_PACKAGE");
         ContentValues values = new ContentValues();
@@ -625,7 +641,7 @@ public final class NotebookStore {
         }
         return withCatalog(catalog -> {
             if (evidence != null) {
-                String sourceEvidence = evidence.toString();
+                String sourceEvidence = SensitiveText.acceptFound(evidence.toString(), "");
                 if (!NotebookPostEvidence.handle(sourceEvidence, source).isEmpty()) {
                     Entry current = catalog.getEntry(lookup.id);
                     if (current != null && current.sourceHandle.isEmpty()) {
@@ -842,9 +858,9 @@ public final class NotebookStore {
     }
 
     SavedList createList(String name, String rule) throws IOException {
-        String requestedName = checkedText(name, MAX_LIST_NAME_LENGTH, false, "INVALID_LIST_NAME");
-        String requestedRule = checkedText(rule == null ? "" : rule, MAX_RULE_LENGTH, true,
-                "INVALID_LIST_RULE");
+        String requestedName = SensitiveText.accept(checkedText(name, MAX_LIST_NAME_LENGTH, false, "INVALID_LIST_NAME"));
+        String requestedRule = SensitiveText.accept(checkedText(rule == null ? "" : rule, MAX_RULE_LENGTH, true,
+                "INVALID_LIST_RULE"));
         return withCatalog(catalog -> {
             requireUniqueListName(catalog, requestedName, null);
             String id = "list-" + UUID.randomUUID();
@@ -860,9 +876,9 @@ public final class NotebookStore {
         return withCatalog(catalog -> {
             SavedList current = requireList(catalog, id);
             String nextName = name == null ? current.name
-                    : checkedText(name, MAX_LIST_NAME_LENGTH, false, "INVALID_LIST_NAME");
+                    : SensitiveText.accept(checkedText(name, MAX_LIST_NAME_LENGTH, false, "INVALID_LIST_NAME"));
             String nextRule = rule == null ? current.rule
-                    : checkedText(rule, MAX_RULE_LENGTH, true, "INVALID_LIST_RULE");
+                    : SensitiveText.accept(checkedText(rule, MAX_RULE_LENGTH, true, "INVALID_LIST_RULE"));
             requireUniqueListName(catalog, nextName, id);
             catalog.updateList(id, nextName, nextRule);
             List<Uri> changed = nextName.equals(current.name) ? List.of(LISTS_URI)
@@ -969,23 +985,37 @@ public final class NotebookStore {
 
     public List<Entry> removeEntries(List<String> ids) throws IOException {
         List<String> batch = requireBatch(ids);
-        List<Entry> removed = withCatalog(catalog -> {
-            List<Entry> entries = requireEntries(catalog, batch);
-            catalog.markDeleted(batch, System.currentTimeMillis());
-            purge(catalog);
-            for (Entry entry : entries)
-                context.revokeUriPermission(entry.imageUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            notifyEntryChanges(batch, true);
-            return entries;
-        });
+        List<Entry> removed = withCatalog(catalog -> softDelete(catalog, batch));
         NotebookArrivalJob.onEntryChanged(context);
         return removed;
+    }
+
+    /** The only way an entry leaves the library. Images already handed out stop working with it. */
+    private List<Entry> softDelete(NotebookCatalog catalog, List<String> ids) throws IOException {
+        List<Entry> entries = requireEntries(catalog, ids);
+        catalog.markDeleted(ids, System.currentTimeMillis());
+        purge(catalog);
+        SealedImage.close(ids);
+        for (Entry entry : entries) context.revokeUriPermission(entry.imageUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        notifyEntryChanges(ids, true);
+        return entries;
+    }
+
+    private static volatile String imageGrants = UUID.randomUUID().toString();
+    /** Changes whenever every image grant is withdrawn, so whoever passes grants on knows to ask for them again. */
+    static String imageGrants() { return imageGrants; }
+
+    /** Locking the phone ends every image already handed out. Revoking the parent address covers every entry. */
+    private static void withdrawImages(Context context) {
+        imageGrants = UUID.randomUUID().toString();
+        SealedImage.closeAll();
+        context.revokeUriPermission(URI.buildUpon().appendPath("images").build(), Intent.FLAG_GRANT_READ_URI_PERMISSION);
     }
 
     public List<Entry> restoreEntries(List<String> ids) throws IOException {
         List<String> batch = requireBatch(ids);
         List<Entry> restored = withCatalog(catalog -> {
-            catalog.restore(batch);
+            catalog.restore(batch, System.currentTimeMillis() - UNDO_MS);
             notifyEntryChanges(batch, true);
             return catalog.getEntries(batch);
         });
@@ -1069,9 +1099,11 @@ public final class NotebookStore {
         requireEntryId(id);
         return withCatalog(catalog -> {
             if (!requireEntry(catalog, id).hasImage()) throw new IOException("IMAGE_UNAVAILABLE");
-            return SealedImage.descriptor(context, cipher, sealedImage(id), id);
+            return SealedImage.descriptor(context, cipher, sealedImage(id), id, () -> live(id));
         });
     }
+
+    private boolean live(String id) throws IOException { return withCatalog(catalog -> catalog.live(id)); }
 
     Entry getPoseSource(String id) throws IOException {
         requireEntryId(id);
@@ -1109,6 +1141,10 @@ public final class NotebookStore {
         if (value == null || value.isBlank()) return fallback;
         String text = value.strip();
         return text.substring(0, Math.min(text.length(), limit));
+    }
+
+    private static String foundLabel(String value, int limit, String fallback) {
+        return label(SensitiveText.acceptFound(value, null), limit, fallback);
     }
 
     private static String filingExampleText(String value) {
@@ -1169,9 +1205,24 @@ public final class NotebookStore {
     // folder recovery must not serialize provider reads behind STORE_LOCK.
     void openTransferredCatalog() throws IOException {
         NotebookCatalog opened = openCatalog(context, directory, false);
-        synchronized (STORE_LOCK) {
-            sharedCatalog = opened;
-            catalogDirectory = directory;
+        synchronized (STORE_LOCK) { publish(opened); }
+    }
+
+    private void publish(NotebookCatalog opened) {
+        sharedCatalog = opened;
+        catalogDirectory = directory;
+        SealedCache.discardPlain(context);
+        LibraryAccess.onLock(context, () -> withdrawImages(context));
+    }
+
+    /** Whether everything in the encrypted library, deleted images still in their undo period included, can be read back. */
+    void verifyTransferred() throws IOException {
+        // Reading every image takes a while, so it does not hold the store lock.
+        NotebookCatalog opened = withCatalog(catalog -> catalog);
+        try {
+            opened.verifyImages(directory);
+        } catch (SQLiteException failure) {
+            throw new IOException("NOTEBOOK_UNAVAILABLE", failure);
         }
     }
 
@@ -1206,8 +1257,7 @@ public final class NotebookStore {
                 if (!directory.equals(catalogDirectory)) {
                     // Standalone legacy fixture only. Memory opens on the worker.
                     if (sharedCatalog != null) sharedCatalog.close();
-                    sharedCatalog = openCatalog(context, directory, false);
-                    catalogDirectory = directory;
+                    publish(openCatalog(context, directory, false));
                 }
                 return work.run(sharedCatalog);
             } catch (SQLiteException failure) {
@@ -1265,7 +1315,7 @@ public final class NotebookStore {
                 try {
                     clearPlainFiles(folder);
                 } catch (IOException failure) {
-                    Log.w(TAG, "Unable to clear migrated metadata", failure);
+                    Log.w(TAG, "Unable to clear migrated metadata: " + LibraryAccess.code(failure));
                 }
             }
         }
@@ -1289,7 +1339,7 @@ public final class NotebookStore {
         try {
             clearFolder(folder);
         } catch (IOException failure) {
-            Log.w(TAG, "Unable to clear an unreferenced screenshot", failure);
+            Log.w(TAG, "Unable to clear an unreferenced screenshot: " + LibraryAccess.code(failure));
         }
     }
 

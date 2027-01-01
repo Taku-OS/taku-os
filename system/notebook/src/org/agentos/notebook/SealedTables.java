@@ -92,11 +92,7 @@ public final class SealedTables {
             }
             for (Column column : columns) {
                 String name = column.name;
-                if (table.sealed(name)) {
-                    String plain = "unhex(library_open(" + place(table, name, "") + "||hex(" + name + ")))";
-                    selected.add("CASE WHEN " + name + " IS NULL THEN NULL ELSE "
-                            + (table.text.contains(name) ? "CAST(" + plain + " AS TEXT)" : plain) + " END AS " + name);
-                } else selected.add(name);
+                selected.add(table.sealed(name) ? opened(table, name) + " AS " + name : name);
                 names.add(name);
                 values.add(seal(table, name, "NEW.", column.fallback == null ? "NEW." + name
                         : "coalesce(NEW." + name + "," + column.fallback + ")"));
@@ -117,6 +113,22 @@ public final class SealedTables {
                                 + " WHERE rowid=OLD.rowid") + "; END");
             }
         }
+    }
+
+    /** Reads a sealed text column of every stored row, those hidden by a soft deletion included. */
+    public Cursor stored(SQLiteDatabase database, String name, String column) { return stored(database, name, column, "", "1"); }
+
+    /** @param others plain columns to return after it */
+    Cursor stored(SQLiteDatabase database, String name, String column, String others, String where) {
+        Table table = tables.stream().filter(known -> known.name.equals(name)).findFirst().orElseThrow();
+        return database.rawQuery("SELECT " + opened(table, column) + (others.isEmpty() ? "" : "," + others)
+                + " FROM " + name + SUFFIX + " WHERE " + where, null);
+    }
+
+    private String opened(Table table, String column) {
+        String plain = "unhex(library_open(" + place(table, column, "") + "||hex(" + column + ")))";
+        return "CASE WHEN " + column + " IS NULL THEN NULL ELSE "
+                + (table.text.contains(column) ? "CAST(" + plain + " AS TEXT)" : plain) + " END";
     }
 
     public static int version(File file) {
@@ -224,7 +236,9 @@ public final class SealedTables {
         if (DatabaseUtils.longForQuery(plain, "SELECT count(*) FROM sqlite_master WHERE name='sqlite_sequence'", null) == 0) return;
         try (Cursor rows = plain.rawQuery("SELECT name,seq FROM sqlite_sequence", null)) {
             while (rows.moveToNext()) {
-                Object[] next = {rows.getString(0) + SUFFIX, rows.getLong(1)};
+                // Only tables behind a view were renamed.
+                String table = rows.getString(0);
+                Object[] next = {sealedName(sealed, table) ? table + SUFFIX : table, rows.getLong(1)};
                 sealed.execSQL("DELETE FROM sqlite_sequence WHERE name=?", new Object[]{next[0]});
                 sealed.execSQL("INSERT INTO sqlite_sequence(name,seq) VALUES(?,?)", next);
             }

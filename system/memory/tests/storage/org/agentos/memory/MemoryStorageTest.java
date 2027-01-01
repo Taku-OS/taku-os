@@ -21,6 +21,7 @@ import org.agentos.notebook.NotebookStore;
 import org.agentos.notebook.SealedTables;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -41,6 +42,11 @@ public final class MemoryStorageTest {
         Recall.resetVectors();
         Recall.invalidateNodes();
         file.getParentFile().mkdirs();
+    }
+
+    @After public void settle() throws Exception {
+        HostKeystore.settle();
+        ProactiveNotice.FEED.submit(() -> { }).get();
     }
 
     private MemoryStore store() throws Exception {
@@ -150,13 +156,13 @@ public final class MemoryStorageTest {
         assertEquals(0, store.search("报人数", 10).length());
         assertThrows(IllegalArgumentException.class, () -> store.readAny(id, true));
         assertEquals(0, store.browse("", "", "", 50, 0).getInt("total"));
-        assertEquals(0, store.recent(null, 0, 50, 0).length());
+        assertEquals(0, store.recent(null, 0, 50, 0, true).length());
         assertEquals(0, store.status().getInt("count"));
         assertNull("not captured again while hidden", ingest(store, "老周", "酒店今天要报人数了，你们几个人来杭州"));
         store.close();
         MemoryStore again = new MemoryStore(context, () -> {});
         again.prune();
-        assertEquals(0, again.recent(null, 0, 50, 0).length());
+        assertEquals(0, again.recent(null, 0, 50, 0, true).length());
         again.restore(id);
         assertTrue(again.search("杭州", 10).length() > 0);
         assertTrue(again.graphRedo().toString().contains(id));
@@ -239,9 +245,126 @@ public final class MemoryStorageTest {
         assertEquals(0, context.getJSONArray("items").length());
         assertTrue(new JSONObject(provider.call("lockStatus", null, null).getString("result")).getJSONObject("result").getBoolean("locked"));
         assertTrue(new JSONObject(provider.call("explicitRevokeAll", null, null).getString("result")).getBoolean("ok"));
-        assertFalse(store.prefs.getBoolean("queryEnabled", true));
+        assertTrue("revoking entries leaves the general switch alone", store.prefs.getBoolean("queryEnabled", false));
+        store.close();
         keyguard.setKeyguardLocked(false);
+        // The process was killed before the unlock: nothing but the note on the disk is left.
+        MemoryStore later = new MemoryStore(this.context, () -> {});
+        assertFalse(later.explicit.shared());
+        assertEquals(1, later.explicitPage(10).length());
+        assertFalse(later.explicitPage(10).getJSONObject(0).getBoolean("allowUse"));
+        assertTrue(later.revokedAt() > 0);
+        assertFalse(later.prefs.contains("withdrawn"));
+        // Done once: what the user allows afterwards stays allowed.
+        later.explicitAction("explicitSave", new JSONObject().put("operationId", "2").put("text", "飞机喜欢靠窗"), true);
+        assertTrue(new MemoryStore(this.context, () -> {}).explicit.shared());
+    }
+
+    @Test public void switchesTurnedOffOnALockedPhoneSurviveTheProcess() throws Exception {
+        MemoryStore store = store();
+        store.explicitAction("explicitSave", new JSONObject().put("operationId", "1").put("text", "订酒店喜欢安静的房间"), true);
+        var keyguard = Shadows.shadowOf(context.getSystemService(KeyguardManager.class));
+        keyguard.setKeyguardLocked(true);
+        assertNotNull(MemoryOpenAccessProvider.whileLocked(store, "configure", new JSONObject().put("queryEnabled", false)));
+        assertNotNull(MemoryOpenAccessProvider.whileLocked(store, "configure", new JSONObject().put("agentProfile", false)));
+        assertFalse(store.prefs.getBoolean("queryEnabled", true));
+        store.close();
+        keyguard.setKeyguardLocked(false);
+        MemoryStore later = new MemoryStore(context, () -> {});
+        assertFalse(later.explicit.shared());
+        assertFalse(later.prefs.getBoolean("agentProfile", true));
+        assertTrue(later.prefs.getBoolean("enabled", false));
+    }
+
+    @Test public void oldErrorTextGoesWithoutAUserName() throws Exception {
+        context.getSharedPreferences("memory", 0).edit().putString("lastError", "Notification：JSONException 我的银行卡").commit();
+        MemoryStore store = new MemoryStore(context, () -> {});
+        store.failed("Page", new org.json.JSONException("Value 我的银行卡 of type"));
+        assertEquals("Page: JSONException", store.status().getString("lastError"));
+        assertFalse(context.getSharedPreferences("memory", 0).getAll().toString().contains("银行卡"));
+        assertEquals("JSONException", org.agentos.notebook.LibraryAccess.reason(new org.json.JSONException("Value 我的银行卡 of type")));
+        assertEquals("MEMORY_FORGOTTEN", org.agentos.notebook.LibraryAccess.reason(new IllegalArgumentException("MEMORY_FORGOTTEN")));
+    }
+
+    @Test public void everyEditorMasksNumbersAndRefusesCredentials() throws Exception {
+        MemoryStore store = store();
+        String id = ingest(store, "老周", "酒店今天要报人数了，你们几个人来杭州").getString("id");
+        JSONObject edited = store.update(id, 1, "电话 138\u200b1234\u200b5678", "回拨 １３８-1234-5678，房间已经订好");
+        assertEquals("电话 (number omitted)", edited.getString("title"));
+        assertEquals("回拨 (number omitted)，房间已经订好", edited.getString("text"));
+        assertThrows(IllegalArgumentException.class, () -> store.update(id, 2, "标题", "酒店系统的密码是 hunter2!"));
+        JSONObject saved = store.explicitAction("explicitSave", new JSONObject().put("operationId", "1").put("text", "外婆电话 138\u200b1234\u200b5678"), true);
+        assertEquals("外婆电话 (number omitted)", store.explicit.get(saved.getString("id"), true, true).getString("body"));
+        JSONObject order = store.explicitAction("explicitSave", new JSONObject().put("operationId", "2").put("text", "订单号 2026122500012345"), true);
+        assertEquals("订单号 2026122500012345", store.explicit.get(order.getString("id"), true, true).getString("body"));
+        assertThrows(IllegalArgumentException.class, () -> store.explicitAction("explicitSave",
+                new JSONObject().put("operationId", "3").put("text", "密码是 hunter2!"), true));
+        // The quote is found in the user's own words although the stored text is masked, and a retry is the same entry.
+        JSONObject turn = new JSONObject().put("thread", "t").put("turn", "u").put("speaker", "user")
+                .put("text", "记住，老周的电话是 13912345678").put("quote", "老周的电话是 13912345678").put("allowUse", true);
+        JSONObject first = store.explicitAction("remember", turn, false);
+        assertEquals("老周的电话是 (number omitted)", store.explicit.get(first.getString("id"), true, true).getString("body"));
+        assertFalse(store.explicitAction("remember", turn, false).getBoolean("created"));
+    }
+
+    @Test public void theAgentTimelineFollowsTheSameExclusionsAndNamesItsRecords() throws Exception {
+        MemoryStore store = store();
+        LibraryControls controls = new LibraryControls(store);
+        JSONObject kept = ingest(store, "老周", "酒店今天要报人数了，你们几个人来杭州");
+        JSONObject hidden = ingest(store, "老周", "周五的聚餐改到城西的小馆子了");
+        store.getWritableDatabase().execSQL("INSERT INTO recall_exclusions(id) VALUES(?)", new Object[]{hidden.getString("id")});
+        JSONObject agent = controls.call("timeline", new JSONObject().put("today", true).put("limit", 1), false);
+        assertEquals(1, agent.getJSONArray("items").length());
+        assertFalse("filtered before paging", agent.getBoolean("more"));
+        assertEquals(1, agent.getJSONObject("today").getInt("notification"));
+        assertEquals(kept.getString("ref"), agent.getJSONArray("items").getJSONObject(0).getString("sourceRef"));
+        assertEquals(2, controls.call("timeline", new JSONObject(), true).getJSONArray("items").length());
+    }
+
+    @Test public void profileWritesAnswerOnlyForThemselves() throws Exception {
+        MemoryStore store = store();
+        LibraryControls controls = new LibraryControls(store);
+        controls.call("profileSet", new JSONObject().put("key", "allergy").put("value", "花生").put("allowUse", false), true);
+        controls.call("profileSet", new JSONObject().put("key", "diet").put("value", "不吃香菜"), true);
+        for (JSONObject write : List.of(new JSONObject().put("key", "city").put("value", "杭州"), new JSONObject().put("key", "city").put("value", "")))
+            assertFalse(controls.call("profileSet", write, false).toString().contains("花生"));
+        JSONArray shared = controls.call("profileSet", new JSONObject(), false).getJSONArray("items");
+        assertEquals("diet", shared.getJSONObject(0).getString("key"));
+        assertEquals(1, shared.length());
+        store.configure(new JSONObject().put("queryEnabled", false));
+        assertEquals(0, controls.call("profileSet", new JSONObject(), false).getJSONArray("items").length());
+    }
+
+    @Test public void linesGoWithTheLastStoredRecordThatHoldsThem() throws Exception {
+        MemoryStore store = store();
+        String shared = "每周三晚上七点在城西羽毛球馆集合";
+        JSONObject a = ingest(store, "球友群", shared + "\n老周带球"), b = ingest(store, "球友群", shared + "\n小林带水和毛巾过来");
+        long all = count(store, "line_store");
+        store.delete(a.getString("id"));
+        store.forget(b.getString("id"));
+        store.restore(a.getString("id"));
+        assertTrue("a deleted record keeps its lines while it can still come back",
+                store.fullText(store.read(a.getString("id"), false).getString("lines")).contains(shared));
+        assertTrue(count(store, "line_store") < all);
+        store.forget(a.getString("id"));
+        assertEquals(0, count(store, "line_store"));
+    }
+
+    @Test public void clearingCapturesTakesRemindersWithIt() throws Exception {
+        MemoryStore store = store();
+        ingest(store, "老周", "酒店今天要报人数了，你们几个人来杭州");
+        long generation = store.config().getLong("generation"), reminder = store.saveNudge("message", "老周", "回老周人数", "", "上下文", store.now());
+        store.nudgeCard(reminder, "memory.nudge." + reminder);
+        store.explicitAction("explicitSave", new JSONObject().put("operationId", "1").put("text", "订酒店喜欢安静的房间"), true);
+        String job = store.queueGeneration("brief", "输入", null);
+        store.clearCaptures();
+        assertEquals(0, count(store, "nudges"));
+        assertFalse(store.hasNudge(reminder));
+        assertThrows(IllegalStateException.class, () -> store.jobInput(job));
+        assertNull("a capture already on its way is dropped",
+                store.ingest(SOURCE, "notification", "老周", "还是同一家酒店，明天早上九点出发", generation));
         assertEquals(1, store.explicitPage(10).length());
+        assertTrue(ProactiveNotice.expiringCards(store).toString().contains("memory.nudge." + reminder));
     }
 
     @Test public void editedSourcesAreMarkedAndDeletedOnesStopUse() throws Exception {

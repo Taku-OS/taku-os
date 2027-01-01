@@ -1,7 +1,6 @@
 package org.agentos.notebook;
 
 import android.content.Context;
-import android.content.SharedPreferences;
 import android.util.Base64;
 import android.util.JsonReader;
 import android.util.JsonToken;
@@ -13,6 +12,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -25,7 +25,6 @@ import org.json.JSONObject;
 
 final class NotebookArrivalIntent {
     private static final String TAG = "NotebookArrivalIntent";
-    private static final String PREFS = "notebook_arrival_intents";
     private static final String CACHE_ORDER = "order";
     private static final int CACHE_VERSION = 2;
     private static final int CACHE_CAPACITY = 128;
@@ -159,14 +158,10 @@ final class NotebookArrivalIntent {
         }
     }
 
-    private static SharedPreferences prefs(Context context) {
-        return SealedCache.open(context, "arrival_intents", PREFS);
-    }
-
     private static Hint readCache(Context context, String id, String fingerprint) {
-        String stored = SealedCache.get(context, prefs(context), id, "");
+        String stored = SealedCache.open(context, SealedCache.INTENTS).get(id);
         String prefix = fingerprint + "\n";
-        if (!stored.startsWith(prefix)) return null;
+        if (stored == null || !stored.startsWith(prefix)) return null;
         try {
             return parse(stored.substring(prefix.length()));
         } catch (IOException invalid) {
@@ -176,18 +171,18 @@ final class NotebookArrivalIntent {
 
     private static void writeCache(Context context, String id, String fingerprint, String result) {
         synchronized (CACHE_LOCK) {
-            var prefs = prefs(context);
-            var order = new LinkedHashSet<>(Arrays.asList(prefs.getString(CACHE_ORDER, "").split("\n")));
-            order.remove("");
+            var cache = SealedCache.open(context, SealedCache.INTENTS);
+            String saved = cache.get(CACHE_ORDER);
+            var order = new LinkedHashSet<>(saved == null ? List.<String>of() : Arrays.asList(saved.split("\n")));
             order.remove(id);
             order.add(id);
-            var changes = prefs.edit().putString(id, SealedCache.seal(context, id, fingerprint + "\n" + result));
-            if (order.size() > CACHE_CAPACITY) {
-                var oldest = order.iterator();
-                changes.remove(oldest.next());
-                oldest.remove();
-            }
-            changes.putString(CACHE_ORDER, String.join("\n", order)).apply();
+            while (order.size() > CACHE_CAPACITY) order.remove(order.iterator().next());
+            // Everything the order does not name is over the limit, including what an interrupted write left behind.
+            var dropped = new HashSet<>(cache.keys());
+            dropped.removeAll(order);
+            dropped.remove(CACHE_ORDER);
+            if (cache.put(CACHE_ORDER, String.join("\n", order), dropped))
+                cache.put(id, fingerprint + "\n" + result, Set.of());
         }
     }
 

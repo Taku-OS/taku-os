@@ -139,7 +139,7 @@ def require_notebook_bridge(adb):
         state = re.search(rf"User {user}: (.*installed=.*)", details)
         version = re.search(r"versionCode=(\d+)", details)
         if not (state and "installed=true" in state[1] and "hidden=false" in state[1]
-                and re.search(r"\benabled=[01]\b", state[1]) and version and int(version[1]) >= 53
+                and re.search(r"\benabled=[01]\b", state[1]) and version and int(version[1]) >= 55
                 and "[org.agentos.notebook.transfer]:" in details):
             raise ValueError(f"User {user} requires the enabled signed Notebook transfer APK "
                              "before installing Memory. See system/notebook/transfer/README.md")

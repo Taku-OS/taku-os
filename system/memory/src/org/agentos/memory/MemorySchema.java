@@ -50,8 +50,8 @@ final class MemorySchema {
     String name=prefs.getString("userName",null);
     if(name!=null)library.execSQL("INSERT OR REPLACE INTO kv(k,v) VALUES('userName',?)",new Object[]{name});
    },library->{},(table,column,value)->rewrite(cipher,table,column,value));
-  // The name and error text used to sit in the plain settings file.
-  if(prefs.contains("userName"))prefs.edit().remove("userName").remove("lastError").commit();
+  // The name used to sit in the plain settings file, and older versions wrote whole error texts there.
+  if(prefs.contains("userName")||prefs.contains("lastError"))prefs.edit().remove("userName").remove("lastError").commit();
  }
 
  /** Unkeyed fingerprints would still allow guessing a sentence, so each becomes a keyed one. */

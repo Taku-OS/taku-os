@@ -72,7 +72,7 @@ final class SystemScreenshots extends ContentObserver implements AutoCloseable {
                 }
             }
         } catch (RuntimeException failure) {
-            Log.w("NotebookScreenshot", "Unable to read system screenshot metadata", failure);
+            Log.w("NotebookScreenshot", "Unable to read system screenshot metadata: " + LibraryAccess.code(failure));
         }
     }
 

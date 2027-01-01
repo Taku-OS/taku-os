@@ -104,7 +104,7 @@ internal class TimelineReader(private val a: MemoryActivity) {
             TimelineFilter.SAVED, TimelineFilter.NOTES -> return emptyList()
         }
         return pages(size) { limit, offset ->
-            val rows = a.store.recent(chats, from, limit, offset)
+            val rows = a.store.recent(chats, from, limit, offset, true)
             List(rows.length()) { rows.getJSONObject(it) }
         }.map(::recorded)
     }

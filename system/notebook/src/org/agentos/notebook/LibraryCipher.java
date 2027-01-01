@@ -85,10 +85,12 @@ public final class LibraryCipher {
         }
     }
 
+    static final String KEY_UNAVAILABLE = "LIBRARY_KEY_UNAVAILABLE";
+
     private static IllegalStateException unavailable(Exception failure) {
         String reason = failure.getMessage();
         return new IllegalStateException(reason != null && reason.matches("LIBRARY_[A-Z_]+") ? reason
-                : "LIBRARY_KEY_UNAVAILABLE", failure);
+                : KEY_UNAVAILABLE, failure);
     }
 
     /** One key per user, ever. Once issued, a missing file means lost content, never a reason to start a new library. */

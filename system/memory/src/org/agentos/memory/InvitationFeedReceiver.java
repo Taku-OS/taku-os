@@ -26,6 +26,7 @@ public final class InvitationFeedReceiver extends BroadcastReceiver {
                 data.putString("snapshot",MemoryStore.get(app).conflictCards.snapshot().toString());
                 reply.send(1,data);
             }catch(Exception failure){
+                // Also the answer on a locked phone: Home then has no live invitation to show.
                 reply.send(0,Bundle.EMPTY);
             }finally{pending.finish();}
         });

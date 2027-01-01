@@ -17,6 +17,10 @@ public final class SensitiveText {
     private static final Pattern CARD = Pattern.compile("(?<![0-9A-Za-z])[2-6](?:" + GAP + "[0-9]){12,18}(?![0-9A-Za-z])");
     private static final Pattern PHONE = Pattern.compile("(?<![0-9A-Za-z+])(?:(?:\\+|00)?86" + GAP + ")?1" + GAP + "[3-9](?:" + GAP
             + "[0-9]){9}(?![0-9A-Za-z])|(?<![0-9A-Za-z])\\+[1-9](?:[ ()\\-.]{0,3}[0-9]){7,14}(?![0-9A-Za-z])");
+    private static final String CREDENTIAL_NAME = "(?:access_token|refresh_token|id_token|auth_token|token|jwt|auth|auth_?key|access_?key|api_?key"
+            + "|signature|sig|session(?:_?id)?|sid|password|passwd|pwd|secret|client_secret|ticket|x-amz-signature|x-amz-security-token|x-goog-signature)";
+    /** In a link the parameter name alone is enough, however short the value. */
+    private static final Pattern LINK_CREDENTIAL = Pattern.compile("(?i)[?&#;]" + CREDENTIAL_NAME + "=[^&\\s#]");
     private static final Pattern SECRET = Pattern.compile(
             "\\beyJ[A-Za-z0-9_-]{5,}\\.[A-Za-z0-9_-]{5,}\\.[A-Za-z0-9_-]{5,}"
             + "|(?i:\\bbearer\\s+[a-z0-9._~+/=-]{16,})"
@@ -24,7 +28,7 @@ public final class SensitiveText {
             + "|\\bgh[pousr]_[A-Za-z0-9]{30,}|\\bgithub_pat_[A-Za-z0-9_]{30,}|\\bxox[abprs]-[A-Za-z0-9-]{10,}|\\bG-[0-9]{6}\\b"
             + "|-----BEGIN [A-Z ]*PRIVATE KEY-----"
             + "|(?i:\\b(?:api[_ -]?key|(?:access|refresh|auth|secret)[_ -]?(?:token|key)|client[_ -]?secret)\\b[\"']?\\s*(?:[:=]|is)\\s*[\"']?[a-z0-9._~+/=-]{12,})"
-            + "|(?i:[?&#;](?:access_token|refresh_token|id_token|auth_token|token|api_?key|signature|sig|session(?:id)?|sid|password|passwd|pwd|secret|ticket|x-amz-signature)=[^&\\s#]{6,})"
+            + "|(?i:[?&#;]" + CREDENTIAL_NAME + "=[^&\\s#]{6,})"
             + "|(?i:\\b[a-z][a-z0-9+.-]*://[^/\\s:@]+:[^/\\s@]+@)"
             + "|(?i:(?:\\b(?:password|passcode|passphrase|passwd|pwd|pin code)\\b|密码|密碼|口令)\\s*(?:是|为|為|[:=]|\\bis\\b)\\s*[^\\s,。,;]{3,})"
             + "|(?i:(?:验证码|驗證碼|校验码|校驗碼|动态码|動態碼|动态密码|認証コード|確認コード|verification code|security code|authentication code|login code|one-time (?:code|password)|\\botp\\b)[^0-9\\n]{0,16}[0-9][0-9 -]{2,8}[0-9])"
@@ -119,6 +123,22 @@ public final class SensitiveText {
         return mask(raw);
     }
 
+    /** For text found automatically: masked, or replaced as a whole when it holds a credential. */
+    public static String acceptFound(String raw, String instead) { return secret(raw) ? instead : mask(raw); }
+
+    private static boolean credentialLink(String url) {
+        // A percent sign that starts no valid escape stays as it is.
+        String decoded = android.net.Uri.decode(url);
+        return secret(url) || secret(decoded) || LINK_CREDENTIAL.matcher(normalize(url).text).find()
+                || LINK_CREDENTIAL.matcher(normalize(decoded).text).find();
+    }
+
+    /** For a link someone asked to save: refused when it carries a credential. */
+    public static String acceptLink(String url) {
+        if (url != null && credentialLink(url)) throw new IllegalArgumentException(REJECTED);
+        return url;
+    }
+
     /** For a link found automatically: one that carries a credential is left out, the item itself stays. */
-    public static String acceptUrl(String url) { return secret(url) ? null : url; }
+    public static String acceptUrl(String url) { return url == null || credentialLink(url) ? null : url; }
 }

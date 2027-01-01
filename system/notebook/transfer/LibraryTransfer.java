@@ -12,8 +12,9 @@ import java.util.concurrent.Executors;
  * Update-only replacement for the old package. It has no launcher, jobs, catalog
  * writers or original provider. The package update has stopped the old writers.
  *
- * The old library is plain text. Memory acknowledges only after its encrypted copy has been verified, so the
- * acknowledgement also removes this user's old files. Other users keep theirs until their own copy is verified.
+ * The old library is plain text. "complete" only says that Memory has installed its copy. "sealed" says that the
+ * encrypted library is in use and everything in it has been read back, and only that removes this user's old files.
+ * Other users keep theirs until their own copy is verified.
  */
 public final class LibraryTransfer extends ContentProvider {
     private final java.util.concurrent.ExecutorService worker=Executors.newSingleThreadExecutor();
@@ -25,16 +26,26 @@ public final class LibraryTransfer extends ContentProvider {
     @Override public boolean onCreate(){return true;}
     @Override public Bundle call(String method,String arg,Bundle extras){
         var state=state();
-        if("complete".equals(method)){
-            if(!state.edit().putBoolean("done",true).commit())throw new IllegalStateException("Transfer receipt failed");
-            discard(library());
-        }else if(!"status".equals(method))throw new IllegalArgumentException(method);
+        switch(method){
+            case "status" -> { }
+            case "complete" -> record(state,"done");
+            case "sealed" -> {
+                if(!state.getBoolean("done",false))throw new IllegalStateException("Transfer is not complete");
+                record(state,"sealed");
+                discard(library());
+            }
+            default -> throw new IllegalArgumentException(method);
+        }
         var result=new Bundle();
-        result.putInt("protocol", 2);
+        result.putInt("protocol", 3);
         result.putBoolean("done",state.getBoolean("done",false));
-        // Also true for a user who moved before the receipt removed files; Memory then acknowledges again.
+        result.putBoolean("sealed",state.getBoolean("sealed",false));
+        // Also true for a user who moved before there was a second receipt, or whose clean-up was interrupted. Memory checks again.
         result.putBoolean("plainCopy",library().exists());
         return result;
+    }
+    private static void record(SharedPreferences state,String receipt){
+        if(!state.edit().putBoolean(receipt,true).commit())throw new IllegalStateException("Transfer receipt failed");
     }
     private File library(){return new File(getContext().getNoBackupFilesDir(),"notebook");}
     private static void discard(File file){
@@ -72,7 +83,7 @@ public final class LibraryTransfer extends ContentProvider {
                     }
                 }
                 out.writeUTF("");
-            }catch(IOException e){android.util.Log.e("NotebookTransfer","Transfer interrupted",e);}
+            }catch(IOException e){android.util.Log.e("NotebookTransfer","Transfer interrupted: "+e.getClass().getSimpleName());}
         });
         return pipe[0];
     }

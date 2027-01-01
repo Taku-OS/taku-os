@@ -63,7 +63,8 @@ public final class NotebookProvider extends ContentProvider {
             switch (method) {
                 case "lockStatus":
                     requireKeys(input);
-                    data = new JSONObject().put("locked", !LibraryAccess.readable(getContext()));
+                    data = new JSONObject().put("locked", !LibraryAccess.readable(getContext()))
+                            .put("imageGrants", NotebookStore.imageGrants());
                     break;
                 case "transferStatus":
                 case "retryTransfer":

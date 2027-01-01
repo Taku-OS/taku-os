@@ -19,7 +19,8 @@ android_merged_assets=$PWD/$O/assets
 android_custom_package=org.agentos.memory
 CONFIG
 PRODUCT="$M/out/classes:$M/out/ort/classes.jar:$MARKDOWN_CP"
-"$JDK/bin/javac" -nowarn -cp "$PRODUCT:$LIBRARIES:$ANDROID_JAR" -d "$O/classes" $M/tests/storage/org/agentos/*/*.java
+"$JDK/bin/javac" -nowarn -cp "$PRODUCT:$LIBRARIES:$ANDROID_JAR" -d "$O/classes" \
+ system/notebook/transfer/LibraryTransfer.java $M/tests/storage/org/agentos/*/*.java
 # One process per class: work a store leaves on its background threads must not reach the next class.
 for test in notebook.SensitiveTextTest notebook.NotebookStorageTest memory.MemoryStorageTest; do
  "$JDK/bin/java" --add-opens java.base/java.lang=ALL-UNNAMED -cp "$O/classes:$PRODUCT:$LIBRARIES:$ANDROID_JAR" \

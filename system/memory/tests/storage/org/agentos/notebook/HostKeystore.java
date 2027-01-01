@@ -30,14 +30,17 @@ public final class HostKeystore extends Provider {
         put("SecretKeyFactory.AES", Factory.class.getName());
     }
 
-    /** A new phone: no keys, hardware-backed Keystore, nothing cached in the process. */
-    public static void reset() throws Exception {
-        // Work the previous test started must not pick up this test's key.
+    /** Finishes the work a test started, before the next test's application exists: a provider call would reach its library. */
+    public static void settle() throws Exception {
         for (Thread thread : Thread.getAllStackTraces().keySet())
-            if (thread.getName().equals("library-unlocked")) thread.join(5_000);
+            if (java.util.Set.of("library-unlocked", "memory-lock").contains(thread.getName())) thread.join(5_000);
         var backfill = NotebookArrivalIntent.class.getDeclaredField("BACKFILL");
         backfill.setAccessible(true);
         ((java.util.concurrent.ExecutorService) backfill.get(null)).submit(() -> { }).get();
+    }
+
+    /** A new phone: no keys, hardware-backed Keystore, nothing cached in the process. */
+    public static void reset() throws Exception {
         KEYS.clear();
         level = KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT;
         Security.removeProvider("AndroidKeyStore");
@@ -47,6 +50,15 @@ public final class HostKeystore extends Provider {
             var field = ((Class<?>) owned[0]).getDeclaredField((String) owned[1]);
             field.setAccessible(true);
             field.set(null, null);
+        }
+        // Each test has its own application, so the lock receiver has to be registered again.
+        var watching = LibraryAccess.class.getDeclaredField("watching");
+        watching.setAccessible(true);
+        watching.set(null, false);
+        for (String waiting : new String[]{"LOCK_LISTENERS", "WAITING"}) {
+            var list = LibraryAccess.class.getDeclaredField(waiting);
+            list.setAccessible(true);
+            ((java.util.List<?>) list.get(null)).clear();
         }
         // No older Notebook package to import from.
         var transfer = NotebookTransfer.class.getDeclaredField("status");

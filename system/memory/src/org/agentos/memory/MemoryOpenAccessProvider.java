@@ -77,7 +77,7 @@ public final class MemoryOpenAccessProvider extends ContentProvider {
    }
    Bundle result=open(method,p,trusted,personal,library,invitation);
    return LibraryAccess.readable(getContext())?result:locked();   // Locked while this was being read.
-  }catch(Exception e){if(LibraryAccess.refused(e))return locked();Bundle b=new Bundle();try{b.putString("result",new JSONObject().put("ok",false).put("message",e.getMessage()==null?e.getClass().getSimpleName():e.getMessage()).toString());}catch(Exception ignored){}return b;}
+  }catch(Exception e){if(LibraryAccess.refused(e))return locked();Bundle b=new Bundle();try{b.putString("result",new JSONObject().put("ok",false).put("message",LibraryAccess.reason(e)).toString());}catch(Exception ignored){}return b;}
   finally{Binder.restoreCallingIdentity(identity);}
  }
 
@@ -92,8 +92,7 @@ public final class MemoryOpenAccessProvider extends ContentProvider {
    case "lockStatus":return new JSONObject().put("locked",true);
    case "context":return new JSONObject().put("state","locked").put("items",new org.json.JSONArray()).put("revokedAt",System.currentTimeMillis()).put("recallMs",0);
    case "explicitRevokeAll":
-    LibraryAccess.whenReadable(store.context,()->{synchronized(store){store.explicit.revokeAll();}});
-    return store.withdraw(new JSONObject().put("queryEnabled",false)).put("revoked","afterUnlock");
+    return store.withdrawEntries().put("revoked","afterUnlock");
    case "configure":
     for(var keys=p.keys();keys.hasNext();)if(!Boolean.FALSE.equals(p.opt(keys.next())))return null;
     return p.length()==0?null:store.withdraw(p);

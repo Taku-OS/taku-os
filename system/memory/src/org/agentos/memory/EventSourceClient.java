@@ -78,7 +78,7 @@ final class EventSourceClient {
                 if (!answer.optBoolean("ok")) Log.w("TakuMemory", "Proactive event not published: " + answer.optString("code", "SOURCE_UNAVAILABLE"));
             } catch (Exception unavailable) {
                 answer = new JSONObject();
-                Log.w("TakuMemory", "Proactive event provider unavailable: " + unavailable.getMessage());
+                Log.w("TakuMemory", "Proactive event provider unavailable: " + org.agentos.notebook.LibraryAccess.code(unavailable));
             }
             if (done != null) done.accept(answer);
         });

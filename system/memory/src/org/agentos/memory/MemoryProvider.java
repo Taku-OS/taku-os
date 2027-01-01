@@ -187,7 +187,7 @@ public final class MemoryProvider extends ContentProvider {
    }
    if(!LibraryAccess.readable(getContext()))throw new IllegalStateException(LibraryAccess.LOCKED);   // Locked while this was being read.
    return answer(r);
-  }catch(Exception e){if(LibraryAccess.refused(e))return MemoryOpenAccessProvider.locked();Bundle b=new Bundle();try{b.putString("result",new JSONObject().put("ok",false).put("message",e instanceof SecurityException?"Memory access is not authorized":e.getMessage()==null?"Memory request failed":e.getMessage()).toString());}catch(Exception impossible){throw new IllegalStateException(impossible);}return b;}
+  }catch(Exception e){if(LibraryAccess.refused(e))return MemoryOpenAccessProvider.locked();Bundle b=new Bundle();try{b.putString("result",new JSONObject().put("ok",false).put("message",e instanceof SecurityException?"Memory access is not authorized":LibraryAccess.reason(e)).toString());}catch(Exception impossible){throw new IllegalStateException(impossible);}return b;}
  }
  static Bundle answer(JSONObject result)throws JSONException{Bundle b=new Bundle();b.putString("result",new JSONObject().put("ok",true).put("result",result).toString());return b;}
  public Cursor query(Uri u,String[] a,String b,String[] c,String d){throw new UnsupportedOperationException("Use versioned calls");}

@@ -148,11 +148,11 @@ final class ExplicitMemory {
     }
 
     private String checked(String raw) {
-        String text = raw.strip();
+        if (ChatTurn.refused(raw) || store.handoff(raw.strip()))
+            throw new IllegalArgumentException(store.context.getString(R.string.explicit_sensitive));
+        String text = store.accepted(raw.strip());
         if (text.isEmpty() || text.length() > MAX_TEXT || text.codePoints().anyMatch(Character::isISOControl))
             throw new IllegalArgumentException(store.context.getString(R.string.error_invalid_content));
-        if (ChatTurn.sensitive(text) || store.handoff(text))
-            throw new IllegalArgumentException(store.context.getString(R.string.explicit_sensitive));
         return text;
     }
 
@@ -168,12 +168,13 @@ final class ExplicitMemory {
 
     JSONObject fromTurn(JSONObject p) throws Exception {
         ChatTurn turn = ChatTurn.read(p, store.context);
-        String text = checked(p.getString("quote"));
-        if (!turn.user() || ChatTurn.sensitive(turn.text()) || store.handoff(turn.text()))
+        // The quote is located in the user's own words; what is stored is the masked form of it.
+        String quote = p.getString("quote").strip(), text = checked(quote);
+        if (!turn.user() || ChatTurn.refused(turn.text()) || store.handoff(turn.text()))
             throw new IllegalArgumentException("MEMORY_USER_QUOTE_REQUIRED");
-        int start = quoteStart(p, text);
+        int start = quoteStart(p, quote);
         String utterance = turn.digest();
-        String operation = utterance + ":" + start + ":" + text.length();
+        String operation = utterance + ":" + start + ":" + quote.length();
         // Pre-span receipts have no original offsets. Never revive a forgotten
         // legacy entry or silently replace its current revision on retry.
         if (exists("operation=? AND (body IS NULL OR revision>1 OR body=?)", utterance, text))
@@ -230,9 +231,12 @@ final class ExplicitMemory {
             throw new IllegalStateException(store.context.getString(R.string.error_memory_changed));
         JSONObject source = p.getJSONObject("sourceTurn");
         ChatTurn command = ChatTurn.read(source, store.context);
-        if (!command.user() || ChatTurn.sensitive(command.text()) || store.handoff(command.text()))
+        if (!command.user() || ChatTurn.refused(command.text()) || store.handoff(command.text()))
             throw new IllegalArgumentException("MEMORY_USER_TURN_REQUIRED");
-        if ("edit".equals(p.getString("action"))) quoteStart(source, checked(p.getString("text")));
+        if ("edit".equals(p.getString("action"))) {
+            checked(p.getString("text"));
+            quoteStart(source, p.getString("text").strip());
+        }
         SQLiteDatabase db = store.getWritableDatabase();
         db.beginTransaction();
         try {

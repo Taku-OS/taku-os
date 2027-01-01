@@ -23,6 +23,7 @@ final class NotebookBridge {
             "libraryRestore", "planImport");
     private record ReferenceGrant(int user, String id) {}
     private static final Set<ReferenceGrant> granted = new HashSet<>();
+    private static String grantGeneration = "";
 
     private static final class UserChanged extends IOException {
         UserChanged() { super("ANDROID_USER_CHANGED"); }
@@ -138,6 +139,18 @@ final class NotebookBridge {
         }
     }
 
+    /** Locking the phone withdraws every image grant. The library names their current generation; an older one is forgotten. */
+    private static boolean grantsAvailable(int user) throws Exception {
+        JSONObject state = provider(user, "lockStatus", new JSONObject());
+        if (state.getBoolean("locked")) return false;
+        String generation = user + ":" + state.getString("imageGrants");
+        synchronized (granted) {
+            if (!generation.equals(grantGeneration)) granted.clear();
+            grantGeneration = generation;
+        }
+        return true;
+    }
+
     /** Re-establish image grants for native history on the background refresh worker. */
     static void refreshReferenceGrants(JSONArray turns, boolean newestFirst) {
         Integer user = null;
@@ -161,7 +174,10 @@ final class NotebookBridge {
                     if (!SCHEMA.equals(payload.optString("schema"))) continue;
                     JSONArray refs = payload.getJSONArray("items");
                     if (refs.length() == 0) continue;
-                    if (user == null) user = PhoneAppCatalog.currentUser();
+                    if (user == null) {
+                        user = PhoneAppCatalog.currentUser();
+                        if (!grantsAvailable(user)) return;
+                    }
                     boolean hasOwner = payload.has("androidUserId");
                     if (hasOwner && payload.optInt("androidUserId", -1) != user) continue;
                     for (int r = 0; r < refs.length() && remaining > 0; r++) {
