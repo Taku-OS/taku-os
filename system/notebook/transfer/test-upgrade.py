@@ -38,6 +38,15 @@ def wait():
     raise AssertionError("Transfer stalled")
 
 
+def gone(path):
+    """The old library goes on its own once Memory has read the new one back, a moment after the transfer completes."""
+    for _ in range(100):
+        if shell(f"if [ -e {path} ]; then echo present; fi") == "":
+            return True
+        time.sleep(.1)
+    return False
+
+
 def install(path):
     adb("install", "--no-incremental", "-r", ROOT / path)
 
@@ -49,6 +58,8 @@ def main():
     install("system/notebook/out/TakuNotebook.apk")
     note = call("saveNote", {"title": "Migration", "summary": "Text survives"})["result"]
     shell("am force-stop org.agentos.notebook")
+    assert shell(f"sqlite3 {SOURCE}/catalog.db 'PRAGMA user_version'") == "8", "The fixture is the plain version 8 library"
+    assert shell(f"sqlite3 {SOURCE}/catalog.db 'SELECT summary FROM entries'") == "Text survives"
     original = "/data/local/tmp/transfer-test.png"
     size = shell(f"screencap -p {original}; stat -c %s {original}")
     digest = shell(f"sha256sum {original}").split()[0]
@@ -88,9 +99,10 @@ def main():
     rows = {entry["id"]: entry for entry in call("list")["result"]["items"]}
     assert rows[note["id"]]["summary"] == "Text survives" and rows[IMAGE]["hasImage"]
     assert shell(f"content read --uri content://org.agentos.notebook/images/{IMAGE} | sha256sum").split()[0] == digest
-    assert shell(f"sha256sum {DEST}/notebook/{IMAGE}/original").split()[0] != digest, "The installed image is encrypted"
-    assert shell(f"grep -c 'Text survives' {DEST}/notebook/catalog.db || true") == "0"
-    assert not shell(f"ls {SOURCE} 2>/dev/null || true"), "The old plain library is gone"
+    assert gone(SOURCE), "The old plain library is gone"
+    assert gone(f"{DEST}/notebook/{IMAGE}/original"), "No plain image is left in the new library"
+    assert shell(f"sha256sum {DEST}/notebook/{IMAGE}/sealed").split()[0] != digest, "The installed image is encrypted"
+    assert shell(f"grep -rlF 'Text survives' {DEST}/notebook || true") == "", "No plain text is left in the new library"
     shell(f"rm {original}; am force-stop org.agentos.memory")
     assert wait()["state"] == "complete" and len(call("list")["result"]["items"]) == 2
     print("PASS concurrent reads, interrupted installation, mixed library and restart")

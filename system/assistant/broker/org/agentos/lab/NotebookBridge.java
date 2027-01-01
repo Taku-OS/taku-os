@@ -20,7 +20,9 @@ final class NotebookBridge {
     private static final int MAX_REFERENCE_GRANTS = 3;
     /** Answered by Memory, which reads both stores; everything else belongs to the saved library alone. */
     private static final Set<String> LIBRARY = Set.of("librarySearch", "libraryWrite", "timeline", "reminders",
-            "libraryRestore", "planImport");
+            "libraryRestore", "planImport", "profileSet", "personAllow", "clearCaptures", "configure");
+    /** The Broker's own route to Memory for a grant the user has just confirmed. Only root can take it. */
+    static final String CONFIRMED = "libraryConfirmed";
     private record ReferenceGrant(int user, String id) {}
     private static final Set<ReferenceGrant> granted = new HashSet<>();
     private static String grantGeneration = "";
@@ -36,8 +38,9 @@ final class NotebookBridge {
 
     static JSONObject provider(int user, String method, JSONObject args) throws Exception {
         requireCurrentUser(user);
-        boolean library = LIBRARY.contains(method);
-        String authority = library ? "content://org.agentos.memory.open-access" : "content://org.agentos.notebook";
+        boolean confirmed = CONFIRMED.equals(method), library = confirmed || LIBRARY.contains(method);
+        String authority = confirmed ? "content://org.agentos.memory"
+                : library ? "content://org.agentos.memory.open-access" : "content://org.agentos.notebook";
         String output = TaskBroker.command("/system/bin/timeout", "10", "/system/bin/content", "call",
                 "--user", Integer.toString(user), "--uri", authority,
                 "--method", method, "--arg", args.toString()).trim();

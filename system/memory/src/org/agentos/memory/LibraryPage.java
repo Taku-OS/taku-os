@@ -155,32 +155,41 @@ final class LibraryPage {
         else line.addView(ui.icon("chevron",MUTED,18));
         panel.addView(line);
         a.add(panel,ui.bold(item.optString("title"),17,INK),note?0:10,0);
-        String preview=item.optString("summary");
-        if(preview.isBlank())preview=item.optString("description");
+        String preview=preview(item);
         if(!preview.isBlank()){
             TextView text=ui.text(preview,14,MUTED);
             text.setMaxLines(3);
             text.setEllipsize(TextUtils.TruncateAt.END);
             a.add(panel,text,8,0);
         }
-        if(note){
-            TextView remember=ui.pill(a.s(R.string.note_remember),false);
-            remember.setOnClickListener(v->excerpt(item));
-            a.add(panel,remember,12,0);
-        }
+        TextView remember=ui.pill(a.s(R.string.note_remember),false);
+        remember.setOnClickListener(v->remember(item.optString("title"),preview(item),"noteId",id,"noteRevision",item.optInt("revision")));
+        a.add(panel,remember,12,0);
     }
 
-    private void excerpt(JSONObject item){
-        String body=item.optString("summary");
-        String original=body.isBlank()?item.optString("title"):body;
+    private static String preview(JSONObject item){
+        String summary=item.optString("summary");
+        return summary.isBlank()?item.optString("description"):summary;
+    }
+
+    /** An automatic record, from its own page. */
+    void remember(JSONObject record){
+        String lines=record.optString("lines");
+        remember(record.optString("title"),lines.isEmpty()?record.optString("text"):a.store.fullText(lines),
+                "captureId",record.optString("id"),"captureRevision",record.optInt("revision"));
+    }
+
+    private void remember(String title,String text,String sourceKey,String source,String revisionKey,int revision){
+        String original=text.isBlank()?title:text;
         LinearLayout content=ui.col();
         content.setPadding(ui.dp(20),0,ui.dp(20),ui.dp(8));
-        a.add(content,ui.bold(a.s(R.string.excerpt_from,item.optString("title")),15,INK),6,8);
+        a.add(content,ui.bold(a.s(R.string.excerpt_from,title),15,INK),6,8);
         a.add(content,ui.text(a.s(R.string.excerpt_help),14,MUTED),0,8);
-        EditText text=field(content,R.string.note_body,4000,original,InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-        text.setMaxLines(7);
+        EditText excerpt=field(content,R.string.note_body,8000,original,InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        excerpt.setMaxLines(7);
         CheckBox grant=new CheckBox(a);
         grant.setText(R.string.explicit_allow);
+        grant.setChecked(true);
         a.add(content,grant,6,2);
         a.add(content,ui.text(a.s(R.string.excerpt_access),13,MUTED),4,0);
         String operation=java.util.UUID.randomUUID().toString();
@@ -189,17 +198,17 @@ final class LibraryPage {
         AlertDialog dialog=new AlertDialog.Builder(a).setTitle(R.string.note_remember)
                 .setView(scroll).setNegativeButton(R.string.cancel,null).setPositiveButton(R.string.save,null).create();
         dialog.setOnShowListener(event->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button->{
-            String quote=PersonalLibrary.normalized(text.getText().toString());
-            if(quote.isEmpty() || (!PersonalLibrary.normalized(original).contains(quote) && !PersonalLibrary.normalized(item.optString("title")).contains(quote))){
-                text.setError(a.s(R.string.excerpt_invalid));return;
+            String quote=PersonalLibrary.normalized(excerpt.getText().toString());
+            if(quote.isEmpty() || (!PersonalLibrary.normalized(original).contains(quote) && !PersonalLibrary.normalized(title).contains(quote))){
+                excerpt.setError(a.s(R.string.excerpt_invalid));return;
             }
-            if(quote.length()>ExplicitMemory.MAX_TEXT){text.setError(a.s(R.string.excerpt_length));return;}
+            if(quote.length()>ExplicitMemory.MAX_TEXT){excerpt.setError(a.s(R.string.excerpt_length));return;}
             boolean allow=grant.isChecked();
             button.setEnabled(false);
             a.io.execute(()->{
                 try{
-                    JSONObject request=new JSONObject().put("noteId",item.getString("id"))
-                            .put("noteRevision",item.getInt("revision")).put("operationId",operation)
+                    JSONObject request=new JSONObject().put(sourceKey,source)
+                            .put(revisionKey,revision).put("operationId",operation)
                             .put("text",quote).put("allowUse",allow);
                     new PersonalLibrary(a.store).excerpt(request,true);
                     a.main.post(()->{
@@ -211,7 +220,7 @@ final class LibraryPage {
                     a.main.post(()->{
                         if(!dialog.isShowing())return;
                         button.setEnabled(true);
-                        text.setError("NOTE_CHANGED".equals(error.getMessage())?a.s(R.string.note_changed):error.getMessage());
+                        excerpt.setError("NOTE_CHANGED".equals(error.getMessage())?a.s(R.string.note_changed):error.getMessage());
                     });
                 }
             });

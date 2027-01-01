@@ -59,19 +59,40 @@ final class PersonalLibrary {
     JSONObject excerpt(JSONObject request,boolean local)throws Exception{
         synchronized(memory){
             memory.prune();
-            String id=request.getString("noteId");
-            int revision=request.getInt("noteRevision");
             String quote = normalized(request.getString("text"));
             String operation = request.getString("operationId");
             boolean allow = !local || request.optBoolean("allowUse", true);
+            var details = memory.explicit.details(request, new JSONObject());
+            if (request.has("captureId")) {
+                JSONObject record = capture(request.getString("captureId"), request.getInt("captureRevision"), local);
+                String text = record.optString("lines").isEmpty() ? record.getString("text") : memory.fullText(record.getString("lines"));
+                requireQuote(quote, record.optString("title"), record.optString("head"), text);
+                return memory.explicit.excerpt(operation, quote, allow, new ExplicitMemory.Note(record.getString("id"),
+                        record.getInt("revision"), ExplicitMemory.CAPTURE), record.optString("title"), details, !local);
+            }
+            String id=request.getString("noteId");
+            int revision=request.getInt("noteRevision");
             return notebook.withCurrentNote(id, revision, item -> {
-                if (java.util.stream.Stream.of(item.summary, item.title, item.description, item.originalText)
-                        .noneMatch(text -> normalized(text).contains(quote)))
-                    throw new IllegalArgumentException("NOTE_EXCERPT_REQUIRED");
+                requireQuote(quote, item.summary, item.title, item.description, item.originalText);
                 return memory.explicit.excerpt(operation, quote, allow, new ExplicitMemory.Note(id, revision, item.kind),
-                        item.title, !local);
+                        item.title, details, !local);
             });
         }
+    }
+
+    /** The automatic record an excerpt is taken from, at the version the user saw. The Agent reaches only records it may read. */
+    private JSONObject capture(String id,int revision,boolean local)throws Exception{
+        if(!local && !memory.prefs.getBoolean("queryEnabled",false))throw new SecurityException("Agent memory queries are disabled");
+        // A record the user has had forgotten is refused here, as it is in every other reading the Agent makes.
+        if(!local)id=memory.readAny(id,false).getString("id");
+        JSONObject record=memory.read(id,false);
+        if(record.getInt("revision")!=revision)throw new IllegalStateException("NOTE_CHANGED");
+        return record;
+    }
+
+    private static void requireQuote(String quote,String... texts){
+        if(quote.isEmpty() || java.util.Arrays.stream(texts).noneMatch(text->normalized(text).contains(quote)))
+            throw new IllegalArgumentException("NOTE_EXCERPT_REQUIRED");
     }
 
     JSONObject write(JSONObject request)throws Exception{
@@ -95,14 +116,18 @@ final class PersonalLibrary {
         }
         if(!"memory".equals(kind))throw new IllegalArgumentException("INVALID_LIBRARY_KIND");
         synchronized(memory){
-            if(request.has("noteId") || request.has("noteRevision")){
+            if(request.has("noteId") || request.has("noteRevision") || request.has("captureId") || request.has("captureRevision")){
                 if(!"create".equals(op))throw new IllegalArgumentException("INVALID_LIBRARY_ACTION");
                 return excerpt(request,false);
             }
             if("create".equals(op))return memory.explicitAction("agentSave",request,false);
+            boolean describe="edit".equals(op) && !request.has("text") && ExplicitMemory.Details.in(request);
             JSONObject change=new JSONObject().put("id",request.getString("id")).put("revision",request.getInt("revision"))
-                    .put("action","delete".equals(op)?"forget":"edit");
-            if("edit".equals(op))change.put("text",request.getString("text")).put("editor","agent");
+                    .put("action","delete".equals(op)?"forget":describe?"describe":"edit");
+            if("edit".equals(op)){
+                for(String key:List.of("category","image"))if(request.has(key))change.put(key,request.getString(key));
+                if(!describe)change.put("text",request.getString("text")).put("editor","agent");
+            }
             return memory.explicitAction("explicitManage",change,false);
         }
     }

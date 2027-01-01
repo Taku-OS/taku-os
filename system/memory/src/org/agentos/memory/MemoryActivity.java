@@ -367,6 +367,8 @@ public final class MemoryActivity extends Activity {
         case "agent"->R.string.agent_source;
         case "agent-note"->R.string.agent_excerpt;
         case "note"->R.string.excerpt_source;
+        case "agent-capture"->R.string.agent_capture;
+        case "capture"->R.string.capture_source;
         case "manual"->R.string.explicit_manual;
         default->R.string.explicit_chat;
     });
@@ -467,9 +469,12 @@ public final class MemoryActivity extends Activity {
         LinearLayout status=ui.row();
         status.addView(ui.text(s(allowed?R.string.explicit_shared:R.string.explicit_private),13,
                 allowed?GREEN:MUTED),new LinearLayout.LayoutParams(0,-2,1));
-        if(item.has("noteId")){
+        if(item.has("sourceRemoved") && !item.optBoolean("sourceRemoved")){
             TextView open=ui.pill(s(R.string.excerpt_open),false);
-            open.setOnClickListener(v->library.open(item.optString("noteId")));
+            open.setOnClickListener(v->{
+                if(item.has("captureId"))detail(item.optString("captureId"));
+                else library.open(item.optString("noteId"));
+            });
             status.addView(open);
         }
         add(panel,status,0,10);
@@ -516,7 +521,7 @@ public final class MemoryActivity extends Activity {
     field.setGravity(Gravity.TOP);
     field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(ExplicitMemory.MAX_TEXT)});
     if(!create)field.setText(item.optString("body"));
-    if(!create && item.has("noteId"))add(content,ui.text(s(R.string.excerpt_edit),13,MUTED),0,8);
+    if(!create && item.has("sourceRemoved"))add(content,ui.text(s(R.string.excerpt_edit),13,MUTED),0,8);
     add(content,field,0,10);
     LinearLayout timeBox=ui.col();
     if(timed){
@@ -593,7 +598,8 @@ public final class MemoryActivity extends Activity {
   TextView content=ui.text(r.optString("text",r.getString("body")),16,INK);content.setTextIsSelectable(true);content.setLineSpacing(dp(7),1.1f);add(body,content,24,28);
   LinearLayout info=card(body);LinearLayout row=ui.row();row.addView(ui.icon("document",MUTED,19));TextView label=ui.bold(s(R.string.record_info),14,INK);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);lp.leftMargin=dp(9);row.addView(label,lp);row.addView(ui.text(infoExpanded?s(R.string.collapse):s(R.string.expand),12,MUTED));info.addView(row);info.setOnClickListener(v->{infoExpanded=!infoExpanded;render();});
   if(infoExpanded){add(info,ui.text(s(R.string.saved_title,r.getString("title")),12,MUTED),14,0);add(info,ui.text(s(R.string.provenance,android.text.format.DateFormat.format("yyyy-MM-dd HH:mm:ss",r.getLong("first_seen")),android.text.format.DateFormat.format("yyyy-MM-dd HH:mm:ss",r.getLong("last_seen")),source(r.getString("source")),r.getString("source"),r.getInt("revision"),detailId,analysis(r)),12,MUTED),14,0);}
-  add(body,ui.action(s(R.string.correct_content),false,()->correct(r)),4,14);TextView note=ui.text(s(R.string.original_note),12,MUTED);add(body,note,0,6);
+  add(body,ui.action(s(R.string.note_remember),true,()->library.remember(r)),4,10);
+  add(body,ui.action(s(R.string.correct_content),false,()->correct(r)),0,14);TextView note=ui.text(s(R.string.original_note),12,MUTED);add(body,note,0,6);
  }
  void detailMenu(){new AlertDialog.Builder(this).setTitle(s(R.string.memory_actions)).setItems(new String[]{s(R.string.correct_content),s(R.string.view_history),s(R.string.delete_memory)},(d,n)->{try{JSONObject r=store.read(detailId,true);if(n==0)correct(r);else if(n==1)history(r);else confirmDelete(detailId);}catch(Exception e){message(e.getMessage());}}).show();}
  void history(JSONObject r)throws Exception{JSONArray a=r.getJSONArray("history");if(a.length()==0){new AlertDialog.Builder(this).setTitle(s(R.string.history)).setMessage(s(R.string.no_edits)).setPositiveButton(s(R.string.done),null).show();return;}LinearLayout page=ui.col();page.setPadding(dp(22),dp(12),dp(22),dp(20));for(int i=0;i<a.length();i++){JSONObject h=a.getJSONObject(i);add(page,ui.bold(s(R.string.history_version,h.getInt("revision"),time(h.getLong("at"))),14,INK),8,10);add(page,ui.text(h.getString("title")+"\n\n"+h.getString("body"),14,MUTED),0,20);}ScrollView view=new ScrollView(this);view.addView(page);new AlertDialog.Builder(this).setTitle(s(R.string.history)).setView(view).setPositiveButton(s(R.string.done),null).show();}

@@ -662,6 +662,14 @@ final class AgentSkills {
 final class SkillUninstall {static void recover(CodexAppServer server) {}}
 final class NotebookBridge {
     static volatile BiConsumer<JSONArray, Boolean> refreshHook;
+    static final String CONFIRMED = "confirmed";
+    /** The last call Memory would have received. */
+    static volatile String provided = "";
+
+    static JSONObject provider(int user, String method, JSONObject args) {
+        provided = user + " " + method + " " + args;
+        return new JSONObject();
+    }
 
     static void refreshReferenceGrants(JSONArray turns, boolean newestFirst) {
         BiConsumer<JSONArray, Boolean> hook = refreshHook;

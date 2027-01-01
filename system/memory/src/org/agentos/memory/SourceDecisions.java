@@ -172,7 +172,7 @@ final class SourceDecisions {
                 if(plans.length()==LIMIT)break;
             }
             try(var c=store.getReadableDatabase().rawQuery("SELECT m.id FROM explicit_memory m JOIN note_evidence n"
-                    +" ON n.explicit_id=m.id WHERE m.allowed=1 AND m.body IS NOT NULL"+store.explicit.verified("m.id")
+                    +" ON n.explicit_id=m.id WHERE m.allowed=1 AND m.body IS NOT NULL AND n.source_kind<>'"+ExplicitMemory.CAPTURE+"'"+store.explicit.verified("m.id")
                     +" ORDER BY m.modified DESC LIMIT 32",null)){
                 while(c.moveToNext())notes.put(reference(store.explicit.get(c.getString(0),false,true)));
             }

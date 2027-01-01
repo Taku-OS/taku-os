@@ -13,7 +13,7 @@ adb -s "$ANDROID_SERIAL" install -r system/memory/out/TakuMemory.apk
 adb -s "$ANDROID_SERIAL" shell content call --uri content://org.agentos.notebook --method transferStatus
 ```
 
-Use `bash system/notebook/build.sh --legacy-fixture` only when preparing the old app on an isolated emulator. Both normal build commands produce the merged Memory APK. For custom signing, use absolute paths in `TAKU_NOTEBOOK_SIGNING_DIR` for the transfer and `TAKU_MEMORY_SIGNING_DIR` for the new application.
+Use `bash system/notebook/build.sh --legacy-fixture` only when preparing the old app on an isolated emulator. It builds the team's last release with the plain version 8 library from a fixed commit, so that commit has to be in the local history. Both normal build commands produce the merged Memory APK. For custom signing, use absolute paths in `TAKU_NOTEBOOK_SIGNING_DIR` for the transfer and `TAKU_MEMORY_SIGNING_DIR` for the new application.
 
 The importer waits for the first unlock, because the imported library is encrypted, and runs on one background worker. Reads while copying return `NOTEBOOK_TRANSFER_PENDING`. A restart resumes unfinished files from the immutable source. Before issuing a receipt, the importer opens and upgrades the staged SQLite database, checks the existence, byte count and SHA-256 digest of each referenced image, installs the directory atomically and opens it at the final path. Missing journals are optional. The staged library is encrypted and compared with the source before it is installed.
 
@@ -25,7 +25,7 @@ Update the Assistant and Task Broker alongside Memory for the new tools and Note
 
 ## Device checks
 
-Run `python3 system/notebook/transfer/test-upgrade.py` with `ANDROID_SERIAL` set to a fresh rooted AVD after building the legacy fixture, bridge and Memory APKs. The test installs the separate Notebook, mixes a note with an image, exercises missing, truncated and same-size corrupted originals, pauses the source during concurrent calls and restarts with a broken pending database. The stopped secondary user is covered separately in `tests/push-l3-apk.test.py`.
+Run `python3 system/notebook/transfer/test-upgrade.py` with `ANDROID_SERIAL` set to a fresh rooted AVD after building the legacy fixture, bridge and Memory APKs. The test installs the separate Notebook, mixes a note with an image, exercises missing, truncated and same-size corrupted originals, pauses the source during concurrent calls and restarts with a broken pending database. It checks that the fixture starts as version 8 and that afterwards the old library and every plain image are gone, the stored image differs from the original and the one read through the provider equals it. The stopped secondary user is covered separately in `tests/push-l3-apk.test.py`.
 
 After installing the merged APK on a disposable AVD, run the following from the repository root. Use an isolated library without other shared hotel preferences. The first script exercises both providers, the bundled on-device retrieval model, linked-note corrections and revocation of a synthetic private entry. It leaves that private entry in the local editor. The second uses the built production Broker in a temporary process. It creates, retrieves and deletes synthetic items without contacting an online model or a chat account.
 

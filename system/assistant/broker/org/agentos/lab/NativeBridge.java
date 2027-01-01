@@ -1199,6 +1199,11 @@ final class NativeBridge {
    if(matchesTool(tool,"slack"))observation=params.optJSONObject("arguments")!=null
      && "extract_signals".equals(params.getJSONObject("arguments").optString("action"));
    boolean notebookApproval=mode.equals("ask")&&matchesTool(tool,"notebook_save_note");
+   boolean libraryChange=LibraryChanges.is(tool);
+   if(libraryChange){
+    try{LibraryChanges.check(tool,params.optJSONObject("arguments"));}
+    catch(IOException invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,invalid.getMessage()));return;}
+   }
    if(mode.equals("full") && matchesTool(tool,"notebook_save_note")){
     try{NotebookNoteTool.admit(params.getJSONObject("arguments"),mode,false);}
     catch(IOException invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,invalid.getMessage()));return;}
@@ -1255,7 +1260,7 @@ final class NativeBridge {
     try{params=PhoneNativeTools.bindActionTarget(params);}
     catch(Exception denied){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(denied)));return;}
    }
-   if(!observation&&(mode.equals("ask")||calendarApproval||callsApproval||photosApproval||clockApproval||deviceSettingsApproval||filesApproval||contactsApproval||smsApproval||notificationsApproval||recorderApproval||cameraApproval||appsApproval||backupApproval||notebookApproval||matchesTool(tool,"location_history")||matchesTool(tool,"content_wellbeing"))){
+   if(!observation&&(mode.equals("ask")||calendarApproval||callsApproval||photosApproval||clockApproval||deviceSettingsApproval||filesApproval||contactsApproval||smsApproval||notificationsApproval||recorderApproval||cameraApproval||appsApproval||backupApproval||notebookApproval||libraryChange&&LibraryChanges.needsUser(tool,params.optJSONObject("arguments"))||matchesTool(tool,"location_history")||matchesTool(tool,"content_wellbeing"))){
     JSONObject visible=new JSONObject(params.toString()).put("reason",phoneApprovalReason(tool,params.optJSONObject("arguments")));
     // Details are generated from the very arguments that will run on acceptance.
     visible.remove("approvalDetails");
@@ -1275,8 +1280,8 @@ final class NativeBridge {
      prepareNativeApproval(server,event.get("id"),visible,mode);
      return;
     }
-    if(matchesTool(tool,"library_write")||matchesTool(tool,"library_restore")||matchesTool(tool,"library_import_plans")){
-     try{visible.put("approvalDetails",OffDevicePolicy.approvalDetails(params.getJSONObject("arguments")));}
+    if(libraryChange){
+     try{visible.put("approvalDetails",OffDevicePolicy.approvalDetails(params.optJSONObject("arguments")));}
      catch(IOException invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,invalid.getMessage()));return;}
     }
     if(notebookApproval) {
@@ -1504,7 +1509,7 @@ final class NativeBridge {
        : "Allow preparing the displayed "+app+" search link without opening the app?";
   }
   if(matchesTool(tool,"public_discussion"))return "Allow sending this text to the Taku search service and its search providers? The search may use Taku credits.";
-  if(matchesTool(tool,"library_write"))return "Allow this change to your Taku Memory library?";
+  if(LibraryChanges.is(tool))return LibraryChanges.question(tool,args);
   if(matchesTool(tool,"notebook_save_note"))return "Allow saving this text/link note to Notebook?";
   if(matchesTool(tool,"shopping_compare"))return "Allow sending this product query through Taku to Google Shopping? This search may use Taku credits.";
   if(matchesTool(tool,"dining_place"))return args!=null&&args.has("yelpFields")
@@ -1515,8 +1520,6 @@ final class NativeBridge {
       ? "Allow opening the original post for this Notebook item on the main screen?"
       : "Allow opening this Notebook item on the main screen?";
   if(matchesTool(tool,"notebook_create_list"))return "Allow creating this Notebook list?";
-  if(matchesTool(tool,"library_restore"))return "Allow restoring this deleted item?";
-  if(matchesTool(tool,"library_import_plans"))return "Allow saving these events to your Taku Memory library?";
   if(matchesTool(tool,"notebook_delete_list"))return "Allow deleting this Notebook list? Its items return to the inbox.";
   if(matchesTool(tool,"notebook_reorder_lists"))return "Allow changing the order of your Notebook lists?";
   if(matchesTool(tool,"notebook_set_reminder"))return "Allow changing the nearby reminder for this Notebook item?";
@@ -2078,7 +2081,7 @@ final class NativeBridge {
   boolean outbound=outboundWebResource(params);
   PhoneNativeTools.Dispatch subjectCrop=subjectCrops.remove(params);
   boolean turnBound = matchesTool(tool,"activity_history") || matchesTool(tool,"location_history")
-      || matchesTool(tool,"library_search") || matchesTool(tool,"library_timeline") || matchesTool(tool,"library_reminders") || matchesTool(tool,"library_restore") || matchesTool(tool,"library_import_plans") || matchesTool(tool,"library_write") || matchesTool(tool,"memory_search") || matchesTool(tool,"memory_get") || subjectCrop!=null || outbound || search!=null || surfTool || inspectTool || shortcutTool || vaultTool
+      || matchesTool(tool,"library_search") || matchesTool(tool,"library_timeline") || matchesTool(tool,"library_reminders") || LibraryChanges.is(tool) || matchesTool(tool,"memory_search") || matchesTool(tool,"memory_get") || subjectCrop!=null || outbound || search!=null || surfTool || inspectTool || shortcutTool || vaultTool
       || matchesTool(tool,"content_wellbeing") || matchesTool(tool,"app_usage")
       || matchesTool(tool,"identify_song") || matchesTool(tool,"calls") || matchesTool(tool,"clock") || matchesTool(tool,"device_settings") || matchesTool(tool,"calculator") || matchesTool(tool,"updater") || matchesTool(tool,"backup") || matchesTool(tool,"files") || matchesTool(tool,"photos") || matchesTool(tool,"contacts") || matchesTool(tool,"sms") || matchesTool(tool,"notifications") || matchesTool(tool,"media") || matchesTool(tool,"recorder") || matchesTool(tool,"camera")
       || matchesTool(tool,"payment_split") || matchesTool(tool,"notebook_save_note") || matchesTool(tool,"weather")

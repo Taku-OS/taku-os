@@ -51,6 +51,15 @@ final class LibraryControls {
         };
     }
 
+    /** A grant the user has just confirmed on the Broker's own card. Nothing else gains the local pages' standing this way. */
+    JSONObject confirmed(String method, JSONObject p) throws Exception {
+        return switch (method) {
+            case "profileSet" -> memory.card.set(p.getString("key"), p.getString("value"), p.getBoolean("allowUse"));
+            case "personAllow" -> memory.card.allow(p.getString("name"), p.getBoolean("allowed"));
+            default -> throw new IllegalArgumentException("Unknown memory method: " + method);
+        };
+    }
+
     /** The switch that lets the Agent query memory covers these readings too. Saved items have never been behind it. */
     private boolean agentMayRead() { return memory.prefs.getBoolean("queryEnabled", false); }
 
@@ -112,7 +121,7 @@ final class LibraryControls {
 
     private List<JSONObject> saved(String kind, String source, long from, long to, int wanted) throws Exception {
         return collect(wanted, kind, source, to, (limit, offset) -> notebook.recent(null, from, limit, offset),
-                entry -> new JSONObject().put("store", "notebook").put("id", entry.id)
+                entry -> new JSONObject().put("store", "notebook").put("id", entry.id).put("revision", entry.revision)
                         .put("kind", entry.kind.equals("knowledge") ? "note" : entry.kind)
                         .put("title", entry.title).put("text", entry.summary.isBlank() ? entry.description : entry.summary)
                         .put("source", entry.sourcePackage).put("sourceLabel", entry.sourceLabel)
@@ -128,7 +137,7 @@ final class LibraryControls {
             return rows;
         }, record -> {
             String app = record.getString("source"), text = record.getString("text");
-            return new JSONObject().put("store", "memory").put("id", record.getString("id"))
+            return new JSONObject().put("store", "memory").put("id", record.getString("id")).put("revision", record.getInt("revision"))
                     .put("kind", app.equals(ChatTurn.SOURCE) ? "chat" : record.getString("page").equals("notification") ? "notification" : "screen")
                     .put("title", record.optString("title")).put("text", text.length() > EXCERPT ? text.substring(0, EXCERPT) : text)
                     .put("source", app).put("sourceLabel", "").put("sourceRef", record.getString("ref"))

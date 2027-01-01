@@ -435,6 +435,117 @@ public final class MemoryStorageTest {
         assertEquals(2, controls.call("timeline", new JSONObject(), false).getJSONArray("items").length());
     }
 
+    private static JSONObject fromRecord(JSONObject record, int revision, String quote, String operation) throws Exception {
+        return new JSONObject().put("kind", "memory").put("action", "create").put("captureId", record.getString("id"))
+                .put("captureRevision", revision).put("text", quote).put("operationId", operation);
+    }
+
+    @Test public void anExcerptOfARecordFollowsThatRecord() throws Exception {
+        MemoryStore store = store();
+        var library = new PersonalLibrary(store);
+        JSONObject record = ingest(store, "老周", "酒店今天要报人数了，你们几个人来杭州");
+        String id = record.getString("id");
+        int revision = store.read(id, false).getInt("revision");
+        JSONObject kept = library.excerpt(fromRecord(record, revision, "酒店今天要报人数了", "one"), true);
+        assertTrue("the phone's own page allows use unless the user unticks it", kept.getBoolean("allowUse"));
+        JSONObject read = store.explicit.get(kept.getString("id"), false, true);
+        assertEquals(id, read.getString("captureId"));
+        assertEquals("capture", read.getString("source"));
+        assertEquals("never the user's own statement", "reference", read.getString("speaker"));
+        assertFalse(read.has("noteId") || read.getBoolean("sourceModified") || read.getBoolean("sourceRemoved"));
+        assertEquals("NOTE_EXCERPT_REQUIRED", assertThrows(IllegalArgumentException.class,
+                () -> library.excerpt(fromRecord(record, revision, "酒店明天要报人数", "two"), true)).getMessage());
+        assertEquals("NOTE_CHANGED", assertThrows(IllegalStateException.class,
+                () -> library.excerpt(fromRecord(record, revision + 1, "酒店今天要报人数了", "three"), true)).getMessage());
+
+        store.update(id, revision, "老周", "改成下周再报人数");
+        read = store.explicit.get(kept.getString("id"), false, true);
+        assertEquals("酒店今天要报人数了", read.getString("body"));
+        assertTrue(read.getBoolean("sourceModified"));
+        store.prune();
+        assertTrue("the saved library does not decide about a record", store.explicit.get(kept.getString("id"), false, true).getBoolean("sourceModified"));
+
+        store.delete(id);
+        assertThrows(IllegalArgumentException.class, () -> store.explicit.get(kept.getString("id"), false, true));
+        assertTrue(store.explicit.get(kept.getString("id"), true, true).getBoolean("sourceRemoved"));
+        store.restore(id);
+        read = store.explicit.get(kept.getString("id"), true, true);
+        assertFalse(read.getBoolean("sourceRemoved"));
+        assertFalse("use is not turned back on by itself", read.getBoolean("allowUse"));
+    }
+
+    /** A saved screenshot, whose words are in its summary and description. */
+    @Test public void aSavedScreenshotCanBeQuotedToo() throws Exception {
+        MemoryStore store = store();
+        new NotebookStore(context).list();
+        String image = "a".repeat(64);
+        org.agentos.notebook.NotebookStorageTest.savedScreenshot(context, image, new byte[]{1, 2, 3}, "海边的房间，可以看日出");
+        var library = new PersonalLibrary(store);
+        JSONObject item = library.saved("", 5, 0).getJSONObject(0);
+        assertEquals("screenshot", item.getString("kind"));
+        JSONObject kept = library.excerpt(new JSONObject().put("noteId", image).put("noteRevision", item.getInt("revision"))
+                .put("text", "可以看日出").put("operationId", "s"), true);
+        JSONObject read = store.explicit.get(kept.getString("id"), false, true);
+        assertEquals("screenshot|可以看日出", read.getString("noteKind") + "|" + read.getString("body"));
+        library.write(new JSONObject().put("kind", "memory").put("action", "edit").put("id", kept.getString("id"))
+                .put("revision", 1).put("image", image));
+        read = store.explicit.get(kept.getString("id"), false, true);
+        assertEquals(image, read.getString("image"));
+        assertEquals("describing an excerpt keeps its source", image, read.getString("noteId"));
+    }
+
+    @Test public void clearingRecordsKeepsWhatTheUserChoseToRemember() throws Exception {
+        MemoryStore store = store();
+        JSONObject record = ingest(store, "老周", "酒店今天要报人数了，你们几个人来杭州");
+        int revision = store.read(record.getString("id"), false).getInt("revision");
+        var library = new PersonalLibrary(store);
+        JSONObject kept = library.write(fromRecord(record, revision, "酒店今天要报人数了", "one"));
+        store.clearCaptures();
+        JSONObject read = store.explicit.get(kept.getString("id"), false, true);
+        assertEquals("酒店今天要报人数了", read.getString("body"));
+        assertTrue(read.getBoolean("sourceRemoved"));
+        assertEquals("agent-capture", read.getString("source"));
+        store.configure(new JSONObject().put("queryEnabled", false));
+        assertThrows("the Agent cannot quote records it may not read", SecurityException.class,
+                () -> library.write(fromRecord(record, revision, "酒店今天要报人数了", "two")));
+    }
+
+    @Test public void theAgentDescribesAMemoryWithoutRewritingIt() throws Exception {
+        MemoryStore store = store();
+        var library = new PersonalLibrary(store);
+        JSONObject saved = library.write(new JSONObject().put("kind", "memory").put("action", "create").put("operationId", "d")
+                .put("text", "喜欢靠窗的座位").put("category", "travel"));
+        String id = saved.getString("id");
+        assertEquals("travel", store.explicit.get(id, false, true).getString("category"));
+        library.write(new JSONObject().put("kind", "memory").put("action", "edit").put("id", id).put("revision", 1).put("category", "preference"));
+        JSONObject read = store.explicit.get(id, false, true);
+        assertEquals("preference|喜欢靠窗的座位|2", read.getString("category") + "|" + read.getString("body") + "|" + read.getInt("revision"));
+        library.write(new JSONObject().put("kind", "memory").put("action", "edit").put("id", id).put("revision", 2)
+                .put("text", "喜欢靠过道的座位").put("category", ""));
+        read = store.explicit.get(id, false, true);
+        assertEquals("喜欢靠过道的座位|3", read.getString("body") + "|" + read.getInt("revision"));
+        assertFalse(read.has("category"));
+        JSONObject unknown = new JSONObject().put("kind", "memory").put("text", "早餐不要咖啡").put("image", "c".repeat(64));
+        assertEquals("INVALID_MEMORY_IMAGE", assertThrows(IllegalArgumentException.class, () -> library.write(
+                new JSONObject(unknown.toString()).put("action", "create").put("operationId", "e"))).getMessage());
+        assertEquals("INVALID_MEMORY_IMAGE", assertThrows(IllegalArgumentException.class, () -> library.write(
+                new JSONObject(unknown.toString()).put("action", "edit").put("id", id).put("revision", 3))).getMessage());
+        assertEquals("nothing of a refused change is kept", 3, store.explicit.get(id, false, true).getInt("revision"));
+    }
+
+    @Test public void onlyGrantsTravelTheConfirmedRoute() throws Exception {
+        MemoryStore store = store();
+        LibraryControls controls = new LibraryControls(store);
+        JSONObject detail = new JSONObject().put("key", "diet").put("value", "不吃香菜").put("allowUse", true);
+        assertThrows(SecurityException.class, () -> controls.call("profileSet", detail, false));
+        assertTrue(controls.confirmed("profileSet", detail).getBoolean("allowed"));
+        assertTrue(store.agentProfileFor("你好").getString("text").contains("不吃香菜"));
+        assertThrows(SecurityException.class, () -> controls.call("personAllow", new JSONObject().put("name", "老周").put("allowed", true), false));
+        assertTrue(controls.confirmed("personAllow", new JSONObject().put("name", "老周").put("allowed", true)).getBoolean("allowed"));
+        for (String other : new String[]{"timeline", "clearCaptures", "setup", "planImport"})
+            assertThrows(IllegalArgumentException.class, () -> controls.confirmed(other, new JSONObject()));
+    }
+
     @Test public void aPersonOrDetailIsSharedOnlyWhileAllowed() throws Exception {
         MemoryStore store = store();
         LibraryControls controls = new LibraryControls(store);

@@ -162,6 +162,9 @@ public final class MemoryProvider extends ContentProvider {
       case "manageExplicit":
        if(!root)throw new SecurityException("Only TaskBroker may confirm changes from a conversation");
        r=s.explicitAction(method,p,false);break;
+      case "libraryConfirmed":
+       if(!root)throw new SecurityException("Only TaskBroker may pass on a confirmed grant");
+       r=new LibraryControls(s).confirmed(p.getString("method"),p.getJSONObject("arguments"));break;
       case "remember":{
        if(!root)throw new SecurityException("Only TaskBroker may bind a saved chat turn");
        r=s.explicitAction(method,p,false);

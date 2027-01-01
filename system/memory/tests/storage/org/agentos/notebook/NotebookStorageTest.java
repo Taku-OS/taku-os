@@ -418,22 +418,24 @@ public final class NotebookStorageTest {
         assertNull(store.get(NOTE));
     }
 
+    /** A saved screenshot as an earlier save left it. The library has to be open. */
+    public static void savedScreenshot(Context context, String id, byte[] picture, String summary) throws Exception {
+        File folder = new File(context.getNoBackupFilesDir(), "notebook/" + id);
+        folder.mkdirs();
+        SealedImage.write(LibraryCipher.get(context), new File(folder, "sealed"), id, picture);
+        var field = NotebookStore.class.getDeclaredField("sharedCatalog");
+        field.setAccessible(true);
+        ((NotebookCatalog) field.get(null)).insertEntry(new NotebookStore.Entry(id, "原来的标题", "Temporary", "p", "相册", null, 5,
+                NotebookStore.digest(picture), "image/png", picture.length, summary, "inbox", "备注", 5, true, true, "", 0, "", false, ""));
+    }
+
     @Test public void savingADeletedScreenshotAgainNeverLosesTheOldOne() throws Exception {
         plainLibrary();
         NotebookStore store = new NotebookStore(context);
         store.list();
         var original = android.net.Uri.parse("content://media/external/images/media/42");
         String id = NotebookStore.digest(original.toString().getBytes(StandardCharsets.UTF_8));
-        // The saved screenshot with this address, as an earlier save left it.
-        byte[] sealed;
-        SealedImage.write(LibraryCipher.get(context), new File(directory, "copy"), id, picture);
-        sealed = Files.readAllBytes(new File(directory, "copy").toPath());
-        new File(directory, id).mkdirs();
-        Files.write(new File(directory, id + "/sealed").toPath(), sealed);
-        var field = NotebookStore.class.getDeclaredField("sharedCatalog");
-        field.setAccessible(true);
-        ((NotebookCatalog) field.get(null)).insertEntry(new NotebookStore.Entry(id, "原来的标题", "Temporary", "p", "相册", null, 5,
-                NotebookStore.digest(picture), "image/png", picture.length, "", "inbox", "备注", 5, true, true, "", 0, "", false, ""));
+        savedScreenshot(context, id, picture, "");
         store.removeEntries(List.of(id));
         // The original is no longer readable, which used to be found out only after the old record had gone.
         var again = store.saveScreenshot(original, "新标题", "p", "相册", null, 6, "");

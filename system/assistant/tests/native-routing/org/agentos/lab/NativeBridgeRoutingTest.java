@@ -682,7 +682,8 @@ public final class NativeBridgeRoutingTest {
             check(server.replies.get(id).getBoolean("success"), tool + " can read without approval");
         }
         for (String tool : new String[]{"library_write", "notebook_open", "notebook_save_note", "notebook_create_list", "notebook_edit_list", "notebook_edit", "notebook_batch",
-                "notebook_delete_list", "notebook_reorder_lists", "notebook_set_reminder", "library_restore", "library_import_plans"}) {
+                "notebook_delete_list", "notebook_reorder_lists", "notebook_set_reminder", "library_restore", "library_import_plans",
+                "library_profile_set", "library_person_allow", "library_clear_captures", "library_configure"}) {
             int id = request++;
             NativeBridge.request(server, call(id, thread, turn, "taku_phone." + tool, new JSONObject()));
             check(!server.replies.get(id).getBoolean("success"), tool + " is blocked in read-only conversations");
@@ -753,6 +754,74 @@ public final class NativeBridgeRoutingTest {
         NativeBridge.respond(key(thread), new JSONObject().put("decision", "decline"));
         check(!server.replies.get(open).getBoolean("success") && PhoneNativeTools.executions.get() == before + 10,
                 "Declining opening a Notebook source never launches it");
+        complete(thread, turn);
+        PhoneNativeTools.executions.set(before);
+    }
+
+    /** Grants, clearing and switching on are asked in full access too; taking something back follows the mode. */
+    private static void libraryDecisions(CodexAppServer server) throws Exception {
+        String thread = "library-thread", turn = "library-turn";
+        start(thread, turn);
+        int request = 920, before = PhoneNativeTools.executions.get(), expected = before;
+        Object[][] changes = {
+                {"library_profile_set", new JSONObject().put("key", "diet").put("value", "no coriander").put("allowUse", true), true, "let Taku use it"},
+                {"library_profile_set", new JSONObject().put("key", "diet").put("value", "no coriander"), false, "personal detail"},
+                {"library_person_allow", new JSONObject().put("name", "Zhou").put("allowed", true), true, "Let Taku use"},
+                {"library_person_allow", new JSONObject().put("name", "Zhou").put("allowed", false), false, "Stop Taku using"},
+                {"library_clear_captures", new JSONObject(), true, "cannot be undone"},
+                {"library_configure", new JSONObject().put("queryEnabled", true), true, "settings"},
+                {"library_configure", new JSONObject().put("queryEnabled", false).put("library", new JSONObject().put("screenshots", true)), true, "settings"},
+                {"library_configure", new JSONObject().put("retentionDays", 1), true, "settings"},
+                {"library_configure", new JSONObject().put("queryEnabled", false).put("library", new JSONObject().put("screenshots", false)), false, "settings"}};
+        for (String mode : new String[]{"readOnly", "ask", "full"}) for (Object[] change : changes) {
+            NativeBridge.setPhonePermission(thread, mode);
+            String tool = (String) change[0];
+            JSONObject args = (JSONObject) change[1];
+            boolean asks = mode.equals("ask") || mode.equals("full") && (Boolean) change[2];
+            int id = request++;
+            NativeBridge.request(server, call(id, thread, turn, "taku_phone." + tool, new JSONObject(args.toString())));
+            if (asks) {
+                check(!server.replies.containsKey(id), tool + " waits for the user in " + mode + ": " + args);
+                JSONObject shown = NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
+                check(shown.getString("reason").contains((String) change[3]), "the card names the change: " + shown.getString("reason"));
+                check(shown.getJSONArray("approvalDetails").length() == args.length(), "the card lists every argument");
+                NativeBridge.respond(key(thread), new JSONObject().put("decision", "decline"));
+                awaitReply(server, id);
+                check(!server.replies.get(id).getBoolean("success"), "declining changes nothing");
+                int again = request++;
+                NativeBridge.request(server, call(again, thread, turn, "taku_phone." + tool, new JSONObject(args.toString())));
+                NativeBridge.respond(key(thread), new JSONObject().put("decision", "accept"));
+                id = again;
+            }
+            awaitReply(server, id);
+            check(server.replies.get(id).getBoolean("success") == !mode.equals("readOnly"), tool + " in " + mode);
+            if (!mode.equals("readOnly")) expected++;
+        }
+        awaitCleanup();
+        check(PhoneNativeTools.executions.get() == expected, "only confirmed or permitted library changes ran");
+        for (JSONObject invalid : new JSONObject[]{new JSONObject(), new JSONObject().put("sources", new JSONArray()),
+                new JSONObject().put("library", new JSONObject()), new JSONObject().put("library", new JSONObject().put("folder", "/"))}) {
+            int id = request++;
+            NativeBridge.request(server, call(id, thread, turn, "taku_phone.library_configure", invalid));
+            check("INVALID_LIBRARY_SETTING".equals(server.replies.get(id).getString("text")), "unsupported setting refused: " + invalid);
+        }
+        // The dispatch itself: a grant takes the confirmed route, and never without the user's answer.
+        for (Object[] change : changes) {
+            String tool = (String) change[0];
+            JSONObject args = (JSONObject) change[1];
+            NotebookBridge.provided = "";
+            try {
+                LibraryChanges.run(10, tool, args, false);
+                check(!(Boolean) change[2], tool + " needs the user's answer: " + args);
+            } catch (IOException refused) {
+                check((Boolean) change[2] && refused.getMessage().equals("LIBRARY_CONFIRMATION_REQUIRED") && NotebookBridge.provided.isEmpty(),
+                        tool + " is refused before Memory is called");
+            }
+            LibraryChanges.run(10, tool, args, true);
+            boolean grant = args.optBoolean("allowUse") || args.optBoolean("allowed");
+            check(NotebookBridge.provided.startsWith("10 " + (grant ? NotebookBridge.CONFIRMED : LibraryChanges.method(tool)) + " "),
+                    "route of " + tool + ": " + NotebookBridge.provided);
+        }
         complete(thread, turn);
         PhoneNativeTools.executions.set(before);
     }
@@ -3168,6 +3237,7 @@ public final class NativeBridgeRoutingTest {
             pendingQuestionsAcrossSessions(server);
             contentBudgetPermissions(server);
             notebookPhonePermissions(server);
+            libraryDecisions(server);
             offDevicePermissions(server);
             songPermissions(server);
             slackPhonePermissions(server);

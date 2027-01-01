@@ -1047,7 +1047,7 @@ public final class StoreTests extends Instrumentation {
   String linked, other;
   synchronized(store){
    linked = store.explicit.excerpt("linked-room", "I prefer a quiet hotel room", true,
-           new ExplicitMemory.Note(note,1,"knowledge"),"Hotel",true).getString("id");
+           new ExplicitMemory.Note(note,1,"knowledge"),"Hotel",ExplicitMemory.Details.NONE,true).getString("id");
    other = store.explicit.manual("separate-room", "I prefer a hotel near transit", true).getString("id");
   }
   JSONObject request = new JSONObject().put("id", linked);

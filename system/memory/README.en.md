@@ -32,7 +32,7 @@ Editing or deleting the original note removes the linked excerpt on the next rea
 
 Taku Memory now includes Notebook collections, screenshots, source links, notes and arrival reminders. Search both stores in Memories. Create and edit notes in Saved, manage folders and open original posts in Manage lists. Configure screenshot capture and arrival reminders separately. Saved items do not expire with automatic memories.
 
-Full access permits direct Agent reads and writes. Ask mode requires approval for writes and read-only mode blocks them. Private memories remain local. The UI labels Agent-created memories. [Agent operations](../assistant/assets/skills/taku-open-access/references/assistant.md#personal-library) · [Upgrade from separate apps](../notebook/transfer/README.md)
+Full access permits direct Agent reads and writes. Ask mode requires approval for writes and read-only mode blocks them. Letting the assistant use something, clearing automatic records and switching a setting on ask the user in every mode. Saved items, notes and automatic records can each give an excerpt to remember: it stays as taken when the original is edited, and stops being used when the original is deleted. Private memories remain local. The UI labels Agent-created memories. [Agent operations](../assistant/assets/skills/taku-open-access/references/assistant.md#personal-library) · [Upgrade from separate apps](../notebook/transfer/README.md)
 
 
 [中文](README.md) · [Content-aware titles and suggestions](../../docs/reviews/taku-memory-content-2026-10-22/README.en.md) · [Daily-app acceptance](../../docs/reviews/taku-memory-daily-apps-2026-10-22/README.md)

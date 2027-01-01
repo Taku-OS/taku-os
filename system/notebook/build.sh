@@ -1,6 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 # Notebook is a library inside Taku Memory. Keep the old package only for migration tests.
+# It is always built from the team's last release with the plain version 8 library: the sources here encrypt it.
+LEGACY_SOURCE=509cd6b1e6704094c450ae75286350f374deb5e6
 if [[ "${1:-}" != "--legacy-fixture" ]]; then
     if [[ $# != 0 ]]; then echo 'Use --legacy-fixture [old.apk] only for migration tests.' >&2; exit 2; fi
     exec bash "$(dirname "$0")/../memory/build.sh"
@@ -21,26 +23,29 @@ fi
 mkdir -p out
 work=$(mktemp -d out/.notebook-build.XXXXXXXX)
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/classes" "$work/dex" "$work/shared-assets/licenses"
+mkdir -p "$work/classes" "$work/dex" "$work/shared-assets/licenses" "$work/source"
+git -C ../.. archive "$LEGACY_SOURCE" system/notebook system/design-system system/ai/client system/assistant/assets/licenses \
+    | tar -x -C "$work/source"
+legacy="$work/source/system"
 # The files Android.bp lists in "assets", at the same paths.
-cp ../design-system/generated/tokens.css "$work/shared-assets/"
-cp ../design-system/licenses/*.txt ../assistant/assets/licenses/Kotlin-*.txt "$work/shared-assets/licenses/"
+cp "$legacy/design-system/generated/tokens.css" "$work/shared-assets/"
+cp "$legacy"/design-system/licenses/*.txt "$legacy"/assistant/assets/licenses/Kotlin-*.txt "$work/shared-assets/licenses/"
 version_args=()
 if [ -n "${TAKU_NOTEBOOK_VERSION_CODE:-}" ]; then
     [[ "$TAKU_NOTEBOOK_VERSION_CODE" =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid Notebook versionCode' >&2; exit 2; }
     version_args=(--replace-version --version-code "$TAKU_NOTEBOOK_VERSION_CODE")
 fi
-"$TOOLS/aapt2" compile --dir res -o "$work/resources.zip"
-"$TOOLS/aapt2" compile --dir ../design-system/res -o "$work/design-system-res.zip"
-"$TOOLS/aapt2" compile --dir ../design-system/generated/android/res -o "$work/design-system-generated.zip"
-"$TOOLS/aapt2" link -o "$work/unsigned.apk" -I "$ANDROID_JAR" --manifest AndroidManifest.xml \
-    -A assets -A "$work/shared-assets" ${version_args[@]+"${version_args[@]}"} --java "$work/generated" "$work/resources.zip" \
+"$TOOLS/aapt2" compile --dir "$legacy/notebook/res" -o "$work/resources.zip"
+"$TOOLS/aapt2" compile --dir "$legacy/design-system/res" -o "$work/design-system-res.zip"
+"$TOOLS/aapt2" compile --dir "$legacy/design-system/generated/android/res" -o "$work/design-system-generated.zip"
+"$TOOLS/aapt2" link -o "$work/unsigned.apk" -I "$ANDROID_JAR" --manifest "$legacy/notebook/AndroidManifest.xml" \
+    -A "$legacy/notebook/assets" -A "$work/shared-assets" ${version_args[@]+"${version_args[@]}"} --java "$work/generated" "$work/resources.zip" \
     --auto-add-overlay -R "$work/design-system-res.zip" -R "$work/design-system-generated.zip"
-compile_jvm "$work/classes" "$ANDROID_JAR" src/org/agentos/notebook/*.java \
-    ../ai/client/org/agentos/ai/AiClient.java ../ai/client/org/agentos/ai/NotebookSocialSource.java \
+compile_jvm "$work/classes" "$ANDROID_JAR" "$legacy"/notebook/src/org/agentos/notebook/*.java \
+    "$legacy"/ai/client/org/agentos/ai/{AiClient,NotebookSocialSource}.java \
     "$work/generated/org/agentos/notebook/R.java" \
-    ../design-system/android/src/org/agentos/design/*.kt ../design-system/android/glass/org/agentos/design/glass/*.kt \
-    ../design-system/generated/android/src/org/agentos/design/*.kt
+    "$legacy"/design-system/android/src/org/agentos/design/*.kt "$legacy"/design-system/android/glass/org/agentos/design/glass/*.kt \
+    "$legacy"/design-system/generated/android/src/org/agentos/design/*.kt
 "$JDK/bin/jar" --create --file "$work/classes.jar" -C "$work/classes" .
 "$TOOLS/d8" --min-api 36 --lib "$ANDROID_JAR" --output "$work/dex" "$work/classes.jar" "$KOTLIN_LIB/kotlin-stdlib.jar"
 (cd "$work/dex" && zip -q ../unsigned.apk classes.dex)

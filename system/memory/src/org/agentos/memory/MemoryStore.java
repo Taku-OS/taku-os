@@ -197,7 +197,7 @@ final class MemoryStore extends SQLiteOpenHelper {
             if (allow && !local) throw new SecurityException("MEMORY_USER_CONFIRMATION_REQUIRED");
             yield explicit.manual(p.getString("operationId"), p.getString("text"), allow,
                     p.has("schedule")?ScheduleMemory.Slot.parse(p.getJSONObject("schedule")):null,
-                    ExplicitMemory.Details.parse(p,new JSONObject()));
+                    explicit.details(p,new JSONObject()));
         }
         case "manageExplicit" -> explicit.manageTurn(p);
         case "explicitManage" -> {
@@ -1097,6 +1097,7 @@ final class MemoryStore extends SQLiteOpenHelper {
   db.execSQL("UPDATE memories SET title=?,body=?,head='',fresh=?,lines=?,revision=revision+1,last_seen=?,"
           +"analysis='corrected',decision='none',suggested_at=0 WHERE id=?",
           new Object[]{title,body,body,keys.toString(),now,id});
+  explicit.captureAt(db,id,revision+1);
   db.execSQL("DELETE FROM revisions WHERE id=? AND revision<?",new Object[]{id,revision-4});
   releaseLines(db,Arrays.asList(old.optString("lines").split(",")));
   db.delete("analysis_queue","id=?",new String[]{id});
@@ -1153,6 +1154,7 @@ final class MemoryStore extends SQLiteOpenHelper {
    purgeNodes(d,Set.of(old.getString("ref")),Set.of(),false);
    invalidateDerived(old.getLong("first_seen"));
    d.execSQL("UPDATE "+STORED+" SET deleted_at=? WHERE id=?",new Object[]{System.currentTimeMillis(),id});
+   explicit.captureGone(d,id,true);
    markRevoked();
    d.setTransactionSuccessful();
   }finally{d.endTransaction();}
@@ -1166,6 +1168,7 @@ final class MemoryStore extends SQLiteOpenHelper {
   try{
    d.execSQL("UPDATE "+STORED+" SET deleted_at=NULL WHERE id=?",new Object[]{id});
    back=readRow(id,false);
+   explicit.captureAt(d,id,back.getInt("revision"));
    d.delete("forgotten","digest=?",new String[]{back.getString("digest")});
    // Its facts were withdrawn with it. Ask for them to be derived again.
    JSONArray redo=graphRedo();redo.put(id);kvSetIn(d,"graphRedo",redo.toString());
@@ -1212,6 +1215,7 @@ final class MemoryStore extends SQLiteOpenHelper {
    reserveNodeIds(d);
    for(String table:new String[]{"revisions",STORED,"vectors","nodes","line_store","line_pairs","analysis_queue","boards","profiles2","gen_jobs","observation_copies","nudges"})d.delete(table,null,null);
    kvSetIn(d,"graphRedo","[]");
+   explicit.captureGone(d,null,false);
    invalidateDerived(0);markRevoked();
    d.setTransactionSuccessful();
   }finally{d.endTransaction();}
@@ -1323,6 +1327,7 @@ final class MemoryStore extends SQLiteOpenHelper {
     ContentValues v=new ContentValues();v.put("digest",old.getString("digest"));v.put("until_at",System.currentTimeMillis()+30*86400000L);d.insertWithOnConflict("forgotten",null,v,SQLiteDatabase.CONFLICT_REPLACE);}
    d.delete("revisions","id=?",new String[]{id});d.delete("memories","id=?",new String[]{id});d.delete("analysis_queue","id=?",new String[]{id});d.delete("vectors","id=?",new String[]{id});
    releaseLines(d,Arrays.asList(old.optString("lines").split(",")));
+   explicit.captureGone(d,id,reason==Removal.FORGOTTEN);
    if(tombstone){
     if(reason==Removal.PROMOTED)purgeNodes(d,Set.of(ref),Set.of(),false);
     invalidateDerived(old.getLong("first_seen"));
