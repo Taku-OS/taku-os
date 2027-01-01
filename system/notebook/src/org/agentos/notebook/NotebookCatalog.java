@@ -3,6 +3,7 @@ package org.agentos.notebook;
 import android.content.ContentValues;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteDatabaseCorruptException;
 import android.util.Log;
 import java.io.File;
 import java.io.IOException;
@@ -109,11 +110,23 @@ final class NotebookCatalog {
                         ? cipher.blind((String) value) : value);
     }
 
-    static NotebookCatalog open(File directory, LibraryCipher cipher, Importer importer, boolean strictImages,
+    /** The version of the catalog written here; 0 when there is none: the file is missing, empty, or not a library at all. */
+    static int version(File directory) {
+        try {
+            return SealedTables.version(new File(directory, "catalog.db"));
+        } catch (SQLiteDatabaseCorruptException damaged) {
+            return 0;
+        }
+    }
+
+    /** @param imported an unpublished copy of the old app's library, which may date from before it wrote a catalog */
+    static NotebookCatalog open(File directory, LibraryCipher cipher, Importer importer, boolean imported,
             boolean remindAll) throws IOException {
-        int version = SealedTables.version(new File(directory, "catalog.db"));
+        int version = version(directory);
+        // A new catalog only ever appears complete, so a file without a version is one that lost its content.
+        if (version == 0 && !imported && new File(directory, "catalog.db").exists()) throw new IOException("NOTEBOOK_LIBRARY_DAMAGED");
         if (version < 0 || version > VERSION) throw new IOException("NOTEBOOK_VERSION_UNSUPPORTED");
-        if (version < VERSION) seal(directory, cipher, importer, strictImages, remindAll);
+        if (version < VERSION) seal(directory, cipher, importer, imported, remindAll);
         SQLiteDatabase database = SQLiteDatabase.openDatabase(new File(directory, "catalog.db"),
                 new SQLiteDatabase.OpenParams.Builder()
                         .setErrorHandler(failed -> Log.e("NotebookCatalog", "Catalog is corrupt"))

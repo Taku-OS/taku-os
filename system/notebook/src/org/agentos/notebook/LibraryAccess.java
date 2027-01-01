@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -26,6 +27,7 @@ public final class LibraryAccess {
     private static final Executor OWN_THREAD = work -> new Thread(work, "library-unlocked").start();
     private static final String TAG = "LibraryAccess";
     private static boolean watching;
+    private static final AtomicLong LOCKS = new AtomicLong();
 
     public static final class LockedException extends IllegalStateException {
         LockedException() { super(LOCKED); }
@@ -101,6 +103,9 @@ public final class LibraryAccess {
         watch(context);
     }
 
+    /** Changes with every lock, for what must not outlast one even if the phone is unlocked again by the time it is asked. */
+    public static long locks() { return LOCKS.get(); }
+
     /** Start-up and maintenance work that needs content: now, or once after the next unlock. */
     public static void whenReadable(Context context, Runnable work) { whenReadable(context, OWN_THREAD, work); }
 
@@ -141,6 +146,7 @@ public final class LibraryAccess {
 
     /** One listener that fails must not keep the others from clearing what they hold. */
     private static void locked() {
+        LOCKS.incrementAndGet();
         for (Runnable clear : LOCK_LISTENERS) {
             try {
                 clear.run();

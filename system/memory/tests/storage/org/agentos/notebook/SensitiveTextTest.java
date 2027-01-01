@@ -76,6 +76,32 @@ public final class SensitiveTextTest {
         refusedLink(start + layers("token=x", 3));
     }
 
+    @Test public void aRedirectThatEscapesOnlySomeOfItsDelimitersIsReadWhole() {
+        for (String link : new String[]{"https://a.test/go?next=https%3A%2F%2Fb.test%2Fcb%3Ftoken=x",
+                "https://a.test/go?next=https%3A%2F%2Fb.test%2Fcb%3Ftoken%3D/x",
+                "https://a.test/go?next=https%3A%2F%2Fb.test%2Fcb%3Ftoken=%26x",
+                "https://a.test/go?next=https%3A%2F%2Fb.test%2Fcb%3Fa%3D1%26%74oken=x&page=2",
+                "https://a.test/go?next=https%3A%2F%2Fb.test%2Fcb%23access_token=x",
+                "https://a.test/go?next=https://b.test/cb?token=%26x",
+                "https://a.test/go?next=https://b.test/cb?to=https%3A%2F%2Fc.test%2F%3Ftoken=x",
+                "https://a.test/go?next=" + layers("https://b.test/cb?to=", 1) + layers("https://c.test/?sid", 2) + "=x",
+                "https://a.test/go?a=1&next=" + layers("https://b.test/cb?token", 3) + "=x",
+                "https://a.test/go#next=https%3A%2F%2Fb.test%2Fcb%3Fpwd=x"}) {
+            refusedLink(link);
+            assertTrue(link, SensitiveText.secret("看这个 " + link + " 就行"));
+        }
+        for (String link : new String[]{"https://a.test/go?next=https%3A%2F%2Fb.test%2Fcb%3Fpage=2",
+                "https://a.test/go?next=https%3A%2F%2Fb.test%2Fcb%3Ftoken=&page=2",
+                "https://a.test/go?next=https%3A%2F%2Fb.test%2Ftoken%2Flist%3Fq=a=b", "https://a.test/go?q=YWJj%2FZGVm=="}) {
+            assertEquals(link, SensitiveText.acceptLink(link));
+            kept("看这个 " + link + " 就行");
+        }
+        assertEquals("见 https://a.test/go?next=" + SensitiveText.MASK + "&x=1",
+                SensitiveText.mask("见 https://a.test/go?next=https%3A%2F%2Fb.test%2Fu%3Fto=%2B8613812345678&x=1"));
+        // Many escaped values in one long text stay cheap to read.
+        assertFalse(SensitiveText.secret("https://a.test/go?" + "a=%61/".repeat(20_000)));
+    }
+
     @Test public void numbersInsideLinksAreHidden() {
         assertEquals("见 https://a.test/pay?card=" + SensitiveText.MASK + "&x=1",
                 SensitiveText.mask("见 https://a.test/pay?card=4111111111111111&x=1"));

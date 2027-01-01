@@ -11,13 +11,16 @@ import org.agentos.notebook.LibraryAccess;
  * written, so it knows what has been withdrawn since, and it is asked immediately before the call that cannot be taken back.
  */
 final class OutgoingGate {
- /** LOCKED means not now: nothing is withdrawn, and what has not been sent yet waits for the unlock. */
+ /**
+  * LOCKED means not now: nothing is withdrawn, and what has not been sent yet waits for the unlock. An event never waits:
+  * its notification may be withdrawn meanwhile, or the listener gone, without anyone left to say so. A lock cancels it.
+  */
  enum Verdict { SEND, CANCELLED, LOCKED }
  private enum Use { EVENT, REMINDER, HOME }
 
  private final MemoryStore store;
  private final Use use;
- private final long clearGeneration, nudge;
+ private final long clearGeneration, nudge, locks=LibraryAccess.locks();
  private final Proactive.Capture capture;
  private final LocalDate evening;
 
@@ -49,15 +52,16 @@ final class OutgoingGate {
  }
  /** May what has been sent stay? Never throws for a locked phone. */
  Verdict standing(){
-  if(!LibraryAccess.readable(store.context))return Verdict.LOCKED;
+  if(!LibraryAccess.readable(store.context))return locked();
   try{
    Verdict verdict=holds()?Verdict.SEND:Verdict.CANCELLED;
-   return LibraryAccess.readable(store.context)?verdict:Verdict.LOCKED;
+   return LibraryAccess.readable(store.context)?verdict:locked();
   }catch(RuntimeException failure){
-   if(LibraryAccess.refused(failure))return Verdict.LOCKED;
+   if(LibraryAccess.refused(failure))return locked();
    throw failure;
   }
  }
+ private Verdict locked(){return use==Use.EVENT?Verdict.CANCELLED:Verdict.LOCKED;}
  /** For a step that {@link LibraryAccess#attempt} repeats after the unlock: false is final, locked is an exception. */
  boolean require(){return decided(check());}
  boolean requireStanding(){return decided(standing());}
@@ -67,7 +71,7 @@ final class OutgoingGate {
  }
  private boolean holds(){
   // Events come from the notification listener's thread, which never waits for the store.
-  if(use==Use.EVENT)return clearGeneration==store.clearGeneration();
+  if(use==Use.EVENT)return locks==LibraryAccess.locks() && clearGeneration==store.clearGeneration();
   synchronized(store){
    return clearGeneration==store.clearGeneration() && Proactive.enabled(store) && (use!=Use.HOME || store.feedOn())
            && (nudge==0 || store.hasNudge(nudge)) && (capture==null || capture.current(store));

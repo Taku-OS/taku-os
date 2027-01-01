@@ -96,7 +96,9 @@ public final class SensitiveText {
     /** @param masked the text with every number hidden; only worth keeping when there is no credential */
     public record Inspection(String masked, boolean credential, boolean number) {}
 
-    private record Found(boolean credential, boolean number) {}
+    private record Found(boolean credential, boolean number) {
+        Found and(Found other) { return new Found(credential || other.credential, number || other.number); }
+    }
 
     /** The only check. Everything below is a choice of what to do with its answer. */
     public static Inspection inspect(String raw) { return inspect(raw, false); }
@@ -126,35 +128,46 @@ public final class SensitiveText {
 
     /**
      * Path segments, parameter names, values and fragments, each on its own, so an escaped delimiter cannot join or split
-     * them. A value is checked like a link again, which covers redirects.
+     * them. A parameter ends its name at the first "=". All the rest is its value and is decoded in one piece, because a
+     * redirect may escape only some of its own delimiters. What is decoded is checked like a link again.
      * @param layer how often this text has been decoded already
      * @param hidden receives the pieces that hold a number once decoded; null inside a decoded piece
      */
     private static Found link(String text, int start, int end, int layer, boolean[] hidden) {
-        boolean credential = false, number = false;
-        for (int from = start; from < end;) {
-            int to = from;
-            while (to < end && "/?&;#=".indexOf(text.charAt(to)) < 0) to++;
-            String piece = text.substring(from, to);
+        Found found = new Found(false, false);
+        int valueEnd = start;
+        for (int from = start, to; from < end; from = to + 1) {
+            to = endOf("/?&;#=", text, from, end);
+            boolean named = to < end && text.charAt(to) == '=';
             // A value may itself begin with a slash or hold another "=".
-            boolean valued = to + 1 < end && text.charAt(to) == '=' && "&;#".indexOf(text.charAt(to + 1)) < 0;
-            if (valued && CREDENTIAL.matcher(decodedName(piece)).matches()) credential = true;
-            if (ENCODED.matcher(piece).find()) {
-                // Nobody escapes an honest link this often. What cannot be read to the end is not accepted.
-                if (layer == MAX_LAYERS) return new Found(true, number);
-                String decoded = normalize(decode(piece)).text;
-                boolean[] inside = new boolean[decoded.length()];
-                hideNumbers(decoded, inside);
-                Found deeper = link(decoded, 0, decoded.length(), layer + 1, null);
-                credential |= SECRET.matcher(decoded).find() || deeper.credential;
-                if (deeper.number || anyOf(inside)) {
-                    number = true;
-                    if (hidden != null) java.util.Arrays.fill(hidden, from, to, true);
-                }
-            }
-            from = to + 1;
+            if (named && to + 1 < end && "&;#".indexOf(text.charAt(to + 1)) < 0 && credentialName(text.substring(from, to)))
+                found = new Found(true, found.number);
+            if (from < valueEnd) continue;   // Already decoded with the value it belongs to. Only its plain names are left.
+            found = found.and(decoded(text, from, to, layer, hidden));
+            if (!named) continue;
+            valueEnd = endOf("&;#", text, to + 1, end);
+            found = found.and(decoded(text, to + 1, valueEnd, layer, hidden));
         }
-        return new Found(credential, number);
+        return found;
+    }
+
+    private static int endOf(String delimiters, String text, int from, int end) {
+        while (from < end && delimiters.indexOf(text.charAt(from)) < 0) from++;
+        return from;
+    }
+
+    private static Found decoded(String text, int from, int to, int layer, boolean[] hidden) {
+        String piece = text.substring(from, to);
+        if (!ENCODED.matcher(piece).find()) return new Found(false, false);
+        // Nobody escapes an honest link this often. What cannot be read to the end is not accepted.
+        if (layer == MAX_LAYERS) return new Found(true, false);
+        String decoded = normalize(decode(piece)).text;
+        boolean[] inside = new boolean[decoded.length()];
+        hideNumbers(decoded, inside);
+        Found found = link(decoded, 0, decoded.length(), layer + 1, null)
+                .and(new Found(SECRET.matcher(decoded).find(), anyOf(inside)));
+        if (found.number && hidden != null) java.util.Arrays.fill(hidden, from, to, true);
+        return found;
     }
 
     private static boolean anyOf(boolean[] flags) {
@@ -162,9 +175,10 @@ public final class SensitiveText {
         return false;
     }
 
-    private static String decodedName(String name) {
+    /** Once decoded, what stands before the "=" may turn out to be a whole link that only ends in the name. */
+    private static boolean credentialName(String name) {
         for (int layer = 0; layer < MAX_LAYERS && ENCODED.matcher(name).find(); layer++) name = normalize(decode(name)).text;
-        return name;
+        return CREDENTIAL.matcher(name.replaceFirst("(?s)^.*[/?&;#=]", "")).matches();
     }
 
     /** Percent escapes as UTF-8. A plus stays a plus: it may begin a phone number. A stray percent sign stays as it is. */

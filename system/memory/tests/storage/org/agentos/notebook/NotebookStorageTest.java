@@ -626,6 +626,75 @@ public final class NotebookStorageTest {
         assertFalse(new File(directory, "catalog.db").exists());
     }
 
+    private interface Damage { void run() throws Exception; }
+
+    /** Every way a catalog can be there without holding a library. */
+    private static java.util.Map<String,Damage> emptied(File catalog) {
+        return java.util.Map.of(
+                "no bytes", () -> Files.write(catalog.toPath(), new byte[0]),
+                "no header", () -> Files.write(catalog.toPath(), new byte[8192]),
+                "cut off in the header", () -> Files.write(catalog.toPath(), new byte[]{'S', 'Q', 'L'}),
+                "no version", () -> {
+                    Files.delete(catalog.toPath());
+                    SQLiteDatabase.openOrCreateDatabase(catalog, null).close();
+                });
+    }
+
+    @Test public void aDamagedLibraryIsMovedAgainWhileTheOldOneIsThere() throws Exception {
+        for (var damage : emptied(new File(directory, "catalog.db")).entrySet()) {
+            // Both packages as they were between the two receipts.
+            try (var files = Files.walk(directory.toPath())) {
+                files.sorted(java.util.Comparator.reverseOrder()).map(java.nio.file.Path::toFile).forEach(File::delete);
+            }
+            directory.mkdirs();
+            oldPreferences("library-transfer").edit().clear().commit();
+            movedLibrary();
+            restart();
+            damage.getValue().run();
+            var moved = importAgain();
+            assertEquals(damage.getKey(), "complete||", moved.state() + "|" + moved.error() + "|" + moved.oldCopy());
+            NotebookStore store = new NotebookStore(context);
+            assertEquals(damage.getKey(), "绝密旅行计划😀", store.get(IMAGE).title);
+            assertEquals(damage.getKey(), 2, store.list().size());
+            assertArrayEquals(picture, store.readImage(IMAGE));
+            restart();
+        }
+    }
+
+    @Test public void aDamagedLibraryIsNeverReplacedByAnEmptyOne() throws Exception {
+        NotebookStore store = movedLibrary();
+        released(store);
+        File catalog = new File(directory, "catalog.db");
+        for (var damage : emptied(catalog).entrySet()) {
+            restart();
+            damage.getValue().run();
+            var lost = importAgain();
+            assertEquals(damage.getKey(), "failed|NOTEBOOK_LIBRARY_DAMAGED", lost.state() + "|" + lost.error());
+            assertEquals("NOTEBOOK_LIBRARY_DAMAGED",
+                    assertThrows(java.io.IOException.class, () -> new NotebookStore(context).list()).getMessage());
+        }
+        // Also once the old package itself has gone, when nothing but the file can tell.
+        HostKeystore.reset();
+        for (var damage : emptied(catalog).entrySet()) {
+            restart();
+            damage.getValue().run();
+            for (int i = 0; i < 2; i++) assertEquals(damage.getKey(), "NOTEBOOK_LIBRARY_DAMAGED",
+                    assertThrows(java.io.IOException.class, () -> new NotebookStore(context).list()).getMessage());
+            assertEquals(0, NotebookCatalog.version(directory));
+        }
+    }
+
+    @Test public void anInterruptedFirstStartIsNotADamagedLibrary() throws Exception {
+        HostKeystore.level = KeyProperties.SECURITY_LEVEL_SOFTWARE;
+        assertThrows(Exception.class, () -> new NotebookStore(context).list());
+        assertFalse(new File(directory, "catalog.db").exists());
+        Files.write(new File(directory, "catalog.db.creating").toPath(), new byte[0]);
+        HostKeystore.level = KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT;
+        assertEquals(0, new NotebookStore(context).list().size());
+        assertEquals(NotebookCatalog.VERSION, NotebookCatalog.version(directory));
+        assertFalse(new File(directory, "catalog.db.creating").exists());
+    }
+
     /** A bridge from before the manifest, which answers that the move is done. */
     public static final class Outdated extends android.content.ContentProvider {
         @Override public boolean onCreate() { return true; }

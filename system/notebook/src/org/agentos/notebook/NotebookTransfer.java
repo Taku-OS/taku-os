@@ -81,12 +81,13 @@ final class NotebookTransfer {
         if (receipt == null) throw new IOException("NOTEBOOK_TRANSFER_UNAVAILABLE");
         if (receipt.getInt("protocol") != PROTOCOL) throw new IOException("NOTEBOOK_BRIDGE_REQUIRED");
         if (receipt.getBoolean("done")) {
-            if (new File(target, "catalog.db").isFile()) {
+            if (NotebookCatalog.version(target) != 0) {
                 Files.deleteIfExists(pending.toPath());
                 return;
             }
             // Opening it now would start an empty library in place of the one that was moved.
-            if (receipt.getBoolean("sealed") || !receipt.getBoolean("plainCopy")) throw new IOException("NOTEBOOK_LIBRARY_MISSING");
+            if (receipt.getBoolean("sealed") || !receipt.getBoolean("plainCopy"))
+                throw new IOException(new File(target, "catalog.db").exists() ? "NOTEBOOK_LIBRARY_DAMAGED" : "NOTEBOOK_LIBRARY_MISSING");
             // The source is still whole, so the move starts over. Images without a catalog are not ours to throw away.
             if (target.exists()) Files.move(target.toPath(),
                     new File(target.getParentFile(), "notebook-without-catalog-" + System.currentTimeMillis()).toPath());

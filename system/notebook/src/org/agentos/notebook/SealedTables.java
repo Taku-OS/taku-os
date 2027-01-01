@@ -162,15 +162,17 @@ public final class SealedTables {
     /**
      * Builds the encrypted library beside the plain one, compares every row, then replaces the plain file in one rename.
      * The file's own version is the persisted stage: below {@code version} the shadow is discarded and built again, at
-     * {@code version} the switch has happened. Nothing is ever encrypted in place, so no content trigger fires.
+     * {@code version} the switch has happened. Nothing is ever encrypted in place, so no content trigger fires. A library
+     * that does not exist yet starts beside its place too: an interrupted creation must not look like a damaged library.
      */
     public void replace(File file, int version, Step upgradePlain, Step createPlain, Step finish, Step beforeSwitch,
             Rewrite rewrite) throws IOException {
         File shadow = new File(file.getPath() + ".sealing");
-        for (String suffix : new String[]{"", "-journal", "-wal", "-shm"})
-            Files.deleteIfExists(new File(shadow.getPath() + suffix).toPath());
+        File created = new File(file.getPath() + ".creating"), source = file.exists() ? file : created;
+        discard(shadow);
+        discard(created);
         Files.createDirectories(file.getParentFile().toPath());
-        try (SQLiteDatabase plain = open(file); SQLiteDatabase sealed = open(shadow)) {
+        try (SQLiteDatabase plain = open(source); SQLiteDatabase sealed = open(shadow)) {
             upgradePlain.run(plain);
             register(sealed);
             sealed.beginTransaction();
@@ -189,10 +191,16 @@ public final class SealedTables {
             beforeSwitch.run(sealed);
         }
         for (String suffix : new String[]{"-journal", "-wal"})
-            if (new File(file.getPath() + suffix).length() > 0) throw new IOException("LIBRARY_PLAIN_STILL_OPEN");
+            if (new File(source.getPath() + suffix).length() > 0) throw new IOException("LIBRARY_PLAIN_STILL_OPEN");
         try (var flushed = new FileOutputStream(shadow, true)) { flushed.getFD().sync(); }
+        discard(created);
         Files.move(shadow.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         Files.deleteIfExists(new File(file.getPath() + "-shm").toPath());
+    }
+
+    private static void discard(File database) throws IOException {
+        for (String suffix : new String[]{"", "-journal", "-wal", "-shm"})
+            Files.deleteIfExists(new File(database.getPath() + suffix).toPath());
     }
 
     private static SQLiteDatabase open(File file) {

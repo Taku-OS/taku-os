@@ -130,17 +130,23 @@ final class MemoryStore extends SQLiteOpenHelper {
  /** Only the first-party reader can use per-entry grants. An allow decision never
   * changes queryEnabled or expands access to old captures, profiles, or graphs. */
  synchronized JSONObject agentQuery(String method, JSONObject p) throws Exception {
+    return withCurrentSources(() -> agentAnswer(method, p));
+ }
+ private static final int SOURCE_ATTEMPTS = 3;
+ /**
+  * Every reading that may quote a saved item. Deleting one never waits for this store, so an answer made while the saved
+  * library changed is read again. {@code work} settles the excerpts with their sources itself, before it reads them.
+  */
+ private <T> T withCurrentSources(Work<T> work) throws Exception {
     return withCurrentGrants(() -> {
-        // Deleting a saved item never waits for this store. An answer that mentions its excerpt is read again.
         for (int attempt = 0; attempt < SOURCE_ATTEMPTS; attempt++) {
             long catalog = NotebookStore.generation();
-            JSONObject result = agentAnswer(method, p);
+            T result = work.run();
             if (catalog == NotebookStore.generation()) return result;
         }
         throw new IllegalStateException("MEMORY_SOURCES_CHANGING");
     });
  }
- private static final int SOURCE_ATTEMPTS = 3;
 
  private JSONObject agentAnswer(String method, JSONObject p) throws Exception {
     JSONObject result = agentResult(method, p);
@@ -188,10 +194,14 @@ final class MemoryStore extends SQLiteOpenHelper {
 
  /** Check the original grant and revision under the same lock as any requested correction. */
  synchronized JSONObject citation(JSONObject input) throws Exception {
-    prune();
+    Work<JSONObject> settled = () -> {
+        prune();
+        return immediate.citation(input);
+    };
     return switch (input.getString("action")) {
-        case "checkMany", "check", "read" -> withCurrentGrants(() -> immediate.citation(input));
-        default -> immediate.citation(input);
+        case "checkMany", "check", "read" -> withCurrentSources(settled);
+        // A correction answers with its state only and must not run twice.
+        default -> settled.run();
     };
  }
 

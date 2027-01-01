@@ -712,6 +712,48 @@ public final class MemoryStorageTest {
         for (String current : List.of(id, later)) assertTrue(store.explicit.get(current, true, true).getBoolean("allowUse"));
     }
 
+    /** A request during which the source goes: after the excerpts were settled with it, before anything is returned. */
+    private static JSONObject citing(String action, String id, int revision, Runnable meanwhile) throws Exception {
+        JSONObject ref = new JSONObject().put("id", id).put("revision", revision);
+        JSONObject request = new JSONObject() {
+            @Override public JSONArray getJSONArray(String name) throws org.json.JSONException {
+                meanwhile.run();
+                return super.getJSONArray(name);
+            }
+        };
+        return action.equals("checkMany") ? request.put("action", action).put("groups", new JSONArray().put(new JSONArray().put(ref)))
+                : request.put("action", action).put("refs", new JSONArray().put(ref));
+    }
+
+    private static int cited(MemoryStore store, JSONObject request) throws Exception {
+        JSONObject answer = store.citation(request);
+        return answer.has("counts") ? answer.getJSONArray("counts").getInt(0) : answer.getJSONArray("items").length();
+    }
+
+    @Test public void aSourceDeletedWhileItsExcerptIsCitedIsNotReturned() throws Exception {
+        MemoryStore store = store();
+        NotebookStore notes = new NotebookStore(context);
+        var library = new PersonalLibrary(store);
+        for (String action : List.of("read", "check", "checkMany")) {
+            var note = notes.saveNote(new JSONObject().put("title", "酒店 " + action).put("summary", "远离电梯的安静房间"));
+            String id = library.excerpt(new JSONObject().put("noteId", note.id).put("noteRevision", 1).put("text", "远离电梯")
+                    .put("operationId", action), true).getString("id");
+            int revision = store.explicit.get(id, false, true).getInt("revision");
+            assertEquals(action, 1, cited(store, citing(action, id, revision, () -> { })));
+            var reads = new java.util.concurrent.atomic.AtomicInteger();
+            assertEquals(action, 0, cited(store, citing(action, id, revision, () -> {
+                if (reads.getAndIncrement() > 0) return;
+                try { notes.removeEntries(List.of(note.id)); } catch (java.io.IOException failure) { throw new AssertionError(failure); }
+            })));
+            assertEquals("read again after the deletion", 2, reads.get());
+        }
+        // A library that never stops changing is an error, not an old answer.
+        assertEquals("MEMORY_SOURCES_CHANGING", assertThrows(IllegalStateException.class,
+                () -> cited(store, citing("read", "m-none", 1, () -> {
+                    try { notes.saveNote(new JSONObject().put("title", "又一条")); } catch (Exception failure) { throw new AssertionError(failure); }
+                }))).getMessage());
+    }
+
     @Test public void clearingWhileABriefIsWrittenCancelsIt() throws Exception {
         MemoryStore store = store();
         store.configure(new JSONObject().put("nudges", true));
@@ -739,7 +781,7 @@ public final class MemoryStorageTest {
         assertEquals(OutgoingGate.Verdict.SEND, gate.check());
         locked(true);
         assertEquals(OutgoingGate.Verdict.LOCKED, gate.check());
-        assertEquals(OutgoingGate.Verdict.LOCKED, OutgoingGate.event(store).check());
+        assertEquals("a raw event does not wait", OutgoingGate.Verdict.CANCELLED, OutgoingGate.event(store).check());
         locked(false);
         for (String key : List.of("nudges", "enabled")) {
             store.configure(new JSONObject().put(key, false));
@@ -772,7 +814,7 @@ public final class MemoryStorageTest {
         assertEquals(0, sends.get());
         // Written while locked: nothing is saved yet, and nothing is lost.
         assertEquals(-1, ProactiveNotice.deliver(context, store, "message", "小林", "带羽毛球", "", "", 1, null,
-                OutgoingGate.event(store)));
+                OutgoingGate.reminder(store, "message", null)));
         locked(false);
         drain();
         assertEquals(1, sends.get());
@@ -869,13 +911,44 @@ public final class MemoryStorageTest {
         assertFalse(ticket.mayRemind());
     }
 
-    @Test public void anEventHeldBackByTheLockIsSentOnceAfterIt() throws Exception {
+    @Test public void aNotificationEventNotSentBeforeTheLockIsDroppedWithItsTicket() throws Exception {
         MemoryStore store = store();
+        LibraryAccess.onLock(context, () -> { });
+        answering(EventSourceClient.PROVIDER.getAuthority(), () -> { });
+        var queue = EventSourceClient.class.getDeclaredField("IO");
+        queue.setAccessible(true);
+        // Once the queue reaches the event while the phone is locked, once only after it has been unlocked again.
+        for (boolean unlockedAgain : new boolean[]{false, true}) {
+            var ticket = store.invitations.posted("key" + unlockedAgain, SOURCE, store.now(), false);
+            var busy = new java.util.concurrent.CountDownLatch(1);
+            ((java.util.concurrent.ExecutorService) queue.get(null)).submit(() -> { busy.await(); return null; });
+            EventSourceClient.publish(context, "notification", new JSONObject().put("text", "原文"), OutgoingGate.event(store),
+                    answer -> store.invitations.accepted(ticket, answer, "原文"), () -> store.invitations.cancelled(ticket));
+            locked(true);
+            context.sendBroadcast(new android.content.Intent(android.content.Intent.ACTION_SCREEN_OFF));
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            if (unlockedAgain) locked(false);
+            busy.countDown();
+            events();
+            assertEquals("never an ordinary reminder", InvitationConflicts.Route.STALE, ticket.outcome.get(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertFalse(ticket.mayRemind());
+            locked(false);
+            events();
+            assertEquals("nothing is sent after the unlock", List.of(), Home.CALLS);
+        }
+        EventSourceClient.publish(context, "notification", new JSONObject(), OutgoingGate.event(store), null, null);
+        events();
+        assertEquals("the next notification is passed on as usual", List.of("publish"), Home.CALLS);
+    }
+
+    @Test public void aReminderEventHeldBackByTheLockIsSentOnceAfterIt() throws Exception {
+        MemoryStore store = store();
+        store.configure(new JSONObject().put("nudges", true));
         answering(EventSourceClient.PROVIDER.getAuthority(), () -> { });
         var answers = new java.util.concurrent.LinkedBlockingQueue<JSONObject>();
-        OutgoingGate gate = OutgoingGate.event(store);
+        OutgoingGate gate = OutgoingGate.reminder(store, "message", null);
         locked(true);
-        EventSourceClient.publish(context, "notification", new JSONObject(), gate, answers::add, null);
+        EventSourceClient.publish(context, "memory_nudge", new JSONObject(), gate, answers::add, null);
         events();
         assertEquals(0, Home.CALLS.size() + answers.size());
         locked(false);
@@ -884,7 +957,7 @@ public final class MemoryStorageTest {
         assertTrue(answers.take().getBoolean("ok"));
         // The phone locks during the call: the outcome is known or not, but the event is not repeated.
         Home.onPublish = () -> { throw new IllegalStateException(LibraryAccess.LOCKED); };
-        EventSourceClient.publish(context, "notification", new JSONObject(), gate, answers::add, null);
+        EventSourceClient.publish(context, "memory_nudge", new JSONObject(), gate, answers::add, null);
         events();
         locked(true);
         locked(false);
