@@ -429,6 +429,14 @@ final class NotebookCatalog {
         return android.database.DatabaseUtils.queryNumEntries(database, "entries", "capture_key=?", new String[]{captureKey}) > 0;
     }
 
+    /** For an item without a lasting identity: the key of this one save, so a later item that looks the same is kept too. */
+    static String momentKey(String item, long savedAt) { return item + "@" + savedAt; }
+
+    boolean capturedBetween(String item, long from, long to) {
+        return android.database.DatabaseUtils.queryNumEntries(database, "entries", "saved_at BETWEEN ? AND ? AND capture_key LIKE ?",
+                new String[]{Long.toString(from), Long.toString(to), item + "@%"}) > 0;
+    }
+
     int found(java.util.Collection<String> packages, long from) {
         List<String> args = new ArrayList<>(List.of(NotebookStore.FOUND, Long.toString(from)));
         args.addAll(packages);

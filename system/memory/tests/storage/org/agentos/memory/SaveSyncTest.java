@@ -7,6 +7,7 @@ import android.content.Context;
 import android.graphics.Rect;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -14,7 +15,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import org.agentos.notebook.HostKeystore;
 import org.agentos.notebook.NotebookStore;
 import org.json.JSONArray;
@@ -35,11 +38,18 @@ public final class SaveSyncTest {
             INSTAGRAM = "com.instagram.android", YOUTUBE = "com.google.android.youtube";
     private static final String TITLE = "京都三日慢行路线";
     private final Context context = RuntimeEnvironment.getApplication();
-    private final List<AccessibilityNodeInfo> windows = new ArrayList<>();
-    private AccessibilityNodeInfo active, pressed;
-    private boolean secure;
+    /** The page's window, and the menu that belongs to it. */
+    private static final int PAGE = 7, MENU = 8, OTHER = 9;
+    private final Map<Integer, AccessibilityNodeInfo> windows = new HashMap<>();
+    /** Every look at the screen that can return content, in order. */
+    private final List<String> reads = new ArrayList<>();
+    private AccessibilityNodeInfo active, pressed, focused;
+    private int front = PAGE;
+    private boolean secure, slow;
+    private Runnable lateAnswer;
     private Runnable beforeWrite = () -> { };
     private MemoryStore store;
+    private SaveSync.Screen screen;
     private SaveSync saves;
 
     @Before public void newPhone() throws Exception {
@@ -47,20 +57,31 @@ public final class SaveSyncTest {
         MemoryStore.instance = null;
         context.getDatabasePath("memories.db").getParentFile().mkdirs();
         store = new MemoryStore(context, () -> { });
-        saves = new SaveSync(store, new SaveSync.Screen() {
-            @Override public AccessibilityNodeInfo active() { return active; }
-            @Override public List<AccessibilityNodeInfo> windows() { return windows; }
-            // An event hands out a copy of its node, and only the platform can refresh one.
-            @Override public AccessibilityNodeInfo now(AccessibilityNodeInfo node) { return node.equals(pressed) ? pressed : null; }
-            @Override public List<AccessibilityNodeInfo> find(AccessibilityNodeInfo root, String words) {
-                List<AccessibilityNodeInfo> found = new ArrayList<>();
-                String shown = root.getText() + "\n" + root.getContentDescription();
-                if (shown.toLowerCase(java.util.Locale.ROOT).contains(words)) found.add(root);
-                for (int i = 0; i < root.getChildCount(); i++) found.addAll(find(root.getChild(i), words));
-                return found;
+        screen = new SaveSync.Screen() {
+            @Override public int front() { return front; }
+            @Override public int owner(int window) { return window == MENU ? PAGE : windows.containsKey(window) ? window : NO_WINDOW; }
+            @Override public AccessibilityNodeInfo root(int window) { return windows.get(window); }
+            // An event hands out a copy of its node, and only the platform can refresh one that is still shown.
+            @Override public AccessibilityNodeInfo now(AccessibilityNodeInfo node) {
+                return node.equals(pressed) && all(active).contains(pressed) ? pressed : null;
             }
-            @Override public void unlessSecure(int window, Runnable then) { if (!secure) then.run(); }
-        }, new Handler(Looper.getMainLooper()), work -> {
+            @Override public List<AccessibilityNodeInfo> find(AccessibilityNodeInfo root, String words) {
+                reads.add("find " + words);
+                return all(root).stream().filter(node -> (node.getText() + "\n" + node.getContentDescription())
+                        .toLowerCase(java.util.Locale.ROOT).contains(words)).toList();
+            }
+            @Override public List<AccessibilityNodeInfo> byId(AccessibilityNodeInfo root, String id) {
+                reads.add("byId " + id);
+                return all(root).stream().filter(node -> (root.getPackageName() + ":id/" + id).equals(node.getViewIdResourceName())).toList();
+            }
+            @Override public AccessibilityNodeInfo focused(AccessibilityNodeInfo root) { return focused; }
+            @Override public void unlessSecure(int window, Runnable then) {
+                assertEquals("only the clicked window is checked", PAGE, window);
+                if (slow) lateAnswer = then;
+                else if (!secure) then.run();
+            }
+        };
+        saves = new SaveSync(store, screen, new Handler(Looper.getMainLooper()), work -> {
             beforeWrite.run();
             work.run();
         });
@@ -97,6 +118,12 @@ public final class SaveSyncTest {
         return parent;
     }
 
+    private static List<AccessibilityNodeInfo> all(AccessibilityNodeInfo root) {
+        List<AccessibilityNodeInfo> nodes = new ArrayList<>(List.of(root));
+        for (int i = 0; i < root.getChildCount(); i++) nodes.addAll(all(root.getChild(i)));
+        return nodes;
+    }
+
     private static AccessibilityNodeInfo button(String source, String id, String label) {
         AccessibilityNodeInfo button = node(source, id, "android.widget.Button", null);
         button.setContentDescription(label);
@@ -105,20 +132,30 @@ public final class SaveSyncTest {
 
     private AccessibilityNodeInfo show(String source, AccessibilityNodeInfo... content) {
         active = add(node(source, null, "android.widget.FrameLayout", null), content);
+        focused = null;
+        front = PAGE;
         windows.clear();
-        windows.add(active);
+        windows.put(PAGE, active);
         return active;
     }
 
-    private void message(String source, String text) { add(active, node(source, "message", "android.widget.TextView", text)); }
+    private void message(String source, String text) { add(active, node(source, "snackbar_text", "android.widget.TextView", text)); }
+
+    private static AccessibilityNodeInfo page(String source, String title, AccessibilityNodeInfo... content) {
+        return add(node(source, source.equals(JELLY) ? "webView" : "compositor_view_holder", "android.widget.FrameLayout", null),
+                add(node(source, null, "android.webkit.WebView", title), content));
+    }
 
     private AccessibilityEvent clicked(String source, AccessibilityNodeInfo button, String label) {
         AccessibilityEvent event = new AccessibilityEvent(AccessibilityEvent.TYPE_VIEW_CLICKED);
         event.setPackageName(source);
         event.setContentDescription(label);
+        event.setEventTime(SystemClock.uptimeMillis());
         ReflectionHelpers.callInstanceMethod(event, "setDisplayId", ReflectionHelpers.ClassParameter.from(int.class, 0));
         pressed = button;
         if (button != null) Shadows.shadowOf(event).setSourceNode(button);
+        // A browser's menu is a window of its own.
+        ReflectionHelpers.setField(android.view.accessibility.AccessibilityRecord.class, event, "mSourceWindowId", button == null ? MENU : PAGE);
         return event;
     }
 
@@ -157,10 +194,11 @@ public final class SaveSyncTest {
     private AccessibilityNodeInfo open(Stage stage, String label, String title) {
         AccessibilityNodeInfo button = at(button(stage.source, stage.buttonId, label), 500);
         boolean web = stage.titleId == null;
-        AccessibilityNodeInfo item = at(node(stage.source, stage.titleId, web ? "android.webkit.WebView" : "android.widget.TextView", title), 600);
-        if (web) add(item, node(stage.source, null, "android.view.View", "正文第一段不该被读取"));
+        AccessibilityNodeInfo item = web ? page(stage.source, title, node(stage.source, null, "android.view.View", "正文第一段不该被读取"))
+                : at(node(stage.source, stage.titleId, "android.widget.TextView", title), 600);
         AccessibilityNodeInfo editor = node(stage.source, web ? "url_bar" : "comment_input", "android.widget.EditText", "https://typed.example/draft");
         editor.setEditable(true);
+        editor.setFocused(true);
         show(stage.source, button, item, editor, node(stage.source, "body", "android.widget.TextView", "无关评论：今天天气不错"));
         return button;
     }
@@ -242,9 +280,10 @@ public final class SaveSyncTest {
         password.setPassword(true);
         AccessibilityNodeInfo button = open(stage, stage.offer, TITLE);
         add(active, password);
+        focused = password;
         click(stage.source, button, stage.offer);
         button.setContentDescription(stage.done);
-        nothingSaved("a password field on the screen");
+        nothingSaved("a password is being entered");
 
         var keyguard = Shadows.shadowOf(context.getSystemService(KeyguardManager.class));
         keyguard.setKeyguardLocked(true);
@@ -252,7 +291,8 @@ public final class SaveSyncTest {
         keyguard.setKeyguardLocked(false);
         nothingSaved("locked");
         for (Runnable change : List.<Runnable>of(() -> keyguard.setKeyguardLocked(true), () -> configure(stage.app.key, false),
-                () -> active = node("com.example.other", null, "android.widget.FrameLayout", null),
+                () -> front = OTHER,
+                () -> windows.put(PAGE, node("com.example.other", null, "android.widget.FrameLayout", null)),
                 () -> context.sendBroadcast(new android.content.Intent(android.content.Intent.ACTION_SCREEN_OFF)))) {
             beforeWrite = () -> {
                 change.run();
@@ -296,12 +336,11 @@ public final class SaveSyncTest {
 
     /** The menu is gone by the time its click arrives, so only the browser's own message can prove the bookmark. */
     private void bookmark(String source, String offer, String message, String address) {
-        AccessibilityNodeInfo page = node(source, null, "android.webkit.WebView", TITLE);
-        show(source, page);
+        show(source, page(source, TITLE));
         if (address != null) add(active, node(source, "url_bar", "android.widget.TextView", address));
         click(source, null, offer);
         if (message != null) message(source, message);
-        pass(SaveSync.LOOK_MS);
+        pass(SaveSync.LOOK_MS * 3);
     }
 
     @Test public void aBrowserMenuIsProvenByItsMessage() throws Exception {
@@ -319,14 +358,17 @@ public final class SaveSyncTest {
     @Test public void aBookmarkButtonInsideAPageIsNotTheBrowsersOwn() throws Exception {
         on(SaveApp.BROWSER);
         AccessibilityNodeInfo fake = button(CHROME, null, "Bookmark"), address = node(CHROME, "url_bar", "android.view.View", "https://spoof.example/");
-        show(CHROME, add(node(CHROME, null, "android.webkit.WebView", TITLE), fake, address, node(CHROME, null, "android.view.View", "Bookmark saved")));
+        AccessibilityNodeInfo notice = node(CHROME, "snackbar_text", "android.view.View", null);
+        show(CHROME, page(CHROME, TITLE, fake, address, notice));
         click(CHROME, fake, "Bookmark");
         fake.setContentDescription("Bookmarked");
         nothingSaved("a button of the page");
         click(CHROME, null, "Bookmark");
+        notice.setText("Bookmark saved");
         nothingSaved("a message of the page");
-        message(CHROME, "Bookmark saved");
         click(CHROME, null, "Bookmark");
+        message(CHROME, "Bookmark saved");
+        pass(SaveSync.LOOK_MS * 3);
         assertNull("an address in the page is not the browser's", saved().get(0).sourceUrl);
     }
 
@@ -353,7 +395,7 @@ public final class SaveSyncTest {
             AccessibilityNodeInfo button = open(stage, stage.done, TITLE);
             click(stage.source, button, stage.done);
             message(stage.source, stage.message);
-            pass(SaveSync.LOOK_MS);
+            pass(SaveSync.LOOK_MS * 3);
             assertEquals(stage.source, before + 1, saved().size());
         }
         AccessibilityNodeInfo tab = button(XHS, null, "收藏");
@@ -385,11 +427,201 @@ public final class SaveSyncTest {
 
     @Test public void theLibraryAsksOnceMoreBeforeItChanges() throws Exception {
         NotebookStore library = new NotebookStore(context);
-        assertNull(library.saveFound(XHS, "小红书", TITLE, "", () -> false));
+        assertNull(library.saveFound(XHS, "小红书", TITLE, "", "", () -> false));
         assertEquals(0, saved().size());
-        assertNotNull(library.saveFound(XHS, "小红书", TITLE, "", () -> true));
-        assertNull("already there", library.saveFound(XHS, "小红书", TITLE, "", () -> true));
-        assertNotNull("another app's item of the same name", library.saveFound(INSTAGRAM, "Instagram", TITLE, "", () -> true));
+        assertNotNull(library.saveFound(XHS, "小红书", TITLE, "", "", () -> true));
+        assertNull("the same save again", library.saveFound(XHS, "小红书", TITLE, "", "", () -> true));
+        assertNotNull("another app's item of the same name", library.saveFound(INSTAGRAM, "Instagram", TITLE, "", "", () -> true));
+    }
+
+    @Test public void nothingIsReadFromAProtectedWindow() throws Exception {
+        on(SaveApp.values());
+        secure = true;
+        for (Stage stage : List.of(BROWSER, RED, INSTA, TUBE)) {
+            save(stage, TITLE);
+            message(stage.source, stage.message);
+            nothingSaved("protected " + stage.source);
+        }
+        assertEquals(List.of(), reads);
+        // Protected only after the click: what would be kept is still not read.
+        secure = false;
+        AccessibilityNodeInfo button = open(RED, RED.offer, TITLE);
+        click(XHS, button, RED.offer);
+        secure = true;
+        button.setContentDescription(RED.done);
+        nothingSaved("protected before the proof");
+        assertFalse(reads.toString(), reads.stream().anyMatch(read -> read.startsWith("byId")));
+    }
+
+    @Test public void noItemIsReadBeforeItsSaveIsProven() throws Exception {
+        on(SaveApp.values());
+        for (Stage stage : List.of(BROWSER, RED, INSTA, TUBE)) {
+            AccessibilityNodeInfo button = open(stage, stage.offer, TITLE);
+            click(stage.source, button, stage.offer);
+            nothingSaved("never confirmed");
+            button = open(stage, stage.done, TITLE);
+            click(stage.source, button, stage.done);
+            button.setContentDescription(stage.undone);
+            nothingSaved("removed");
+        }
+        assertFalse(reads.toString(), reads.stream().anyMatch(read -> read.startsWith("byId")));
+    }
+
+    @Test public void onlyANoticeThatAppearsAfterTheClickIsAProof() throws Exception {
+        on(SaveApp.BROWSER, SaveApp.YOUTUBE);
+        show(CHROME, page(CHROME, TITLE));
+        message(CHROME, "Bookmark saved");
+        click(CHROME, null, "Bookmark this page");
+        nothingSaved("the notice of an earlier bookmark");
+        click(CHROME, null, "Bookmark this page");
+        add(active, node(CHROME, "body", "android.widget.TextView", "Bookmark added"));
+        nothingSaved("the same words outside a notice");
+
+        AccessibilityNodeInfo button = open(TUBE, TUBE.offer, TITLE);
+        message(YOUTUBE, "Saved to Watch later");
+        click(YOUTUBE, button, TUBE.offer);
+        button.setContentDescription("More");
+        nothingSaved("the notice of an earlier video");
+
+        click(CHROME, null, "Bookmark this page");
+        show(CHROME, page(CHROME, TITLE));
+        message(CHROME, "Bookmark saved");
+        click(CHROME, null, "Bookmark this page");
+        AccessibilityNodeInfo status = node(CHROME, "status", "android.widget.TextView", "Bookmark added");
+        status.setLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        add(active, status);
+        nothingSavedBut(TITLE);
+    }
+
+    @Test public void theClickedWindowHasToStayInFront() throws Exception {
+        on(SaveApp.XIAOHONGSHU);
+        AccessibilityNodeInfo button = open(RED, RED.offer, TITLE);
+        click(XHS, button, RED.offer);
+        windows.put(OTHER, active);
+        front = OTHER;
+        button.setContentDescription(RED.done);
+        nothingSaved("another window of the same app");
+
+        button = open(RED, RED.offer, TITLE);
+        click(XHS, button, RED.offer);
+        button.setContentDescription(RED.done);
+        pass(SaveSync.LOOK_MS);
+        active = show(XHS, button);
+        nothingSaved("the title is gone by the time it is read");
+
+        button = open(RED, RED.offer, TITLE);
+        click(XHS, button, RED.offer);
+        button.setContentDescription(RED.done);
+        click(XHS, button(XHS, null, "评论"), "评论");
+        nothingSaved("the user has gone on to something else");
+        button = open(RED, RED.offer, TITLE);
+        windows.remove(PAGE);
+        click(XHS, button, RED.offer);
+        nothingSaved("the clicked window is already gone");
+    }
+
+    @Test public void theGuardGivenToTheLibraryAsksForTheWindowToo() throws Exception {
+        on(SaveApp.XIAOHONGSHU);
+        NotebookStore library = new NotebookStore(context);
+        // Held by a reader, so the write has passed its first check and waits inside the library.
+        NotebookStore.Entry note = library.saveNote(new JSONObject().put("title", "笔记").put("summary", "x"));
+        Thread[] writer = new Thread[1];
+        AccessibilityNodeInfo button = open(RED, RED.offer, TITLE);
+        SaveSync waiting = new SaveSync(store, screen, new Handler(Looper.getMainLooper()), work -> (writer[0] = new Thread(work)).start());
+        library.withCurrentNote(note.id, note.revision, (current, removals) -> {
+            waiting.clicked(clicked(XHS, button, RED.offer));
+            button.setContentDescription(RED.done);
+            pass(SaveSync.LOOK_MS * 3);
+            assertNotNull("proven", writer[0]);
+            long patience = System.nanoTime() + 5_000_000_000L;
+            while (writer[0].getState() != Thread.State.BLOCKED && System.nanoTime() < patience) Thread.onSpinWait();
+            assertEquals(Thread.State.BLOCKED, writer[0].getState());
+            front = OTHER;
+            return null;
+        });
+        writer[0].join(5_000);
+        assertEquals(List.of("笔记"), saved().stream().map(entry -> entry.title).toList());
+    }
+
+    @Test public void aLateAnswerProvesNothing() throws Exception {
+        on(SaveApp.XIAOHONGSHU);
+        slow = true;
+        AccessibilityNodeInfo button = open(RED, RED.offer, TITLE);
+        click(XHS, button, RED.offer);
+        button.setContentDescription(RED.done);
+        SystemClock.setCurrentTimeMillis(SystemClock.uptimeMillis() + SaveSync.CONFIRM_MS);   // The deadline's own message has not run yet.
+        lateAnswer.run();
+        assertEquals("the first check", List.of(), reads);
+        slow = false;
+        nothingSaved("the first check");
+
+        button = open(RED, RED.offer, TITLE);
+        click(XHS, button, RED.offer);
+        slow = true;
+        lateAnswer = null;
+        button.setContentDescription(RED.done);
+        pass(SaveSync.LOOK_MS * 2);
+        assertNotNull("proven and checked again", lateAnswer);
+        SystemClock.setCurrentTimeMillis(SystemClock.uptimeMillis() + SaveSync.CONFIRM_MS);
+        lateAnswer.run();
+        nothingSaved("the second check");
+        assertFalse(reads.toString(), reads.stream().anyMatch(read -> read.startsWith("byId")));
+    }
+
+    @Test public void theAddressFieldGivesALinkOnlyForThePageItShows() throws Exception {
+        on(SaveApp.BROWSER);
+        for (String source : SaveApp.BROWSER.packages) assertNotNull(source, org.agentos.notebook.BrowserAddress.viewId(source));
+        for (String draft : List.of("京都 旅行", "a.example/p", "https://a.example/very-long…", "https://a.example/ 攻略", "ftp://a.example/p", "https://"))
+            assertNull(draft, org.agentos.notebook.BrowserAddress.committed(List.of(node(CHROME, "url_bar", "android.widget.EditText", draft))));
+        for (java.util.function.Consumer<AccessibilityNodeInfo> change : List.<java.util.function.Consumer<AccessibilityNodeInfo>>of(
+                bar -> bar.setFocused(true), bar -> bar.setPassword(true), bar -> bar.setVisibleToUser(false), bar -> bar.setShowingHintText(true))) {
+            AccessibilityNodeInfo bar = node(CHROME, "url_bar", "android.widget.EditText", "https://a.example/p");
+            change.accept(bar);
+            assertNull(org.agentos.notebook.BrowserAddress.committed(List.of(bar)));
+        }
+        // The field is an input field in every browser. Out of focus it shows the page, and the page is what was bookmarked.
+        for (String address : List.of("https://a.example/1", "https://a.example/2", "http://a.example/1")) {
+            AccessibilityNodeInfo bar = node(CHROME, "url_bar", "android.widget.EditText", address);
+            bar.setEditable(true);
+            show(CHROME, page(CHROME, TITLE), bar);
+            for (int times = 0; times < 2; times++) {
+                click(CHROME, null, "Bookmark this page");
+                AccessibilityNodeInfo notice = node(CHROME, "snackbar_text", "android.widget.TextView", "Bookmark saved to " + times);
+                add(active, notice);
+                pass(SaveSync.LOOK_MS * 3);
+            }
+        }
+        assertEquals("one title, three pages", java.util.Set.of("https://a.example/1", "https://a.example/2", "http://a.example/1"),
+                saved().stream().map(entry -> entry.sourceUrl).collect(java.util.stream.Collectors.toSet()));
+        assertEquals(3, saved().size());
+    }
+
+    @Test public void aLockedPhoneNeverEndsUpWithASwitchOn() throws Exception {
+        var keyguard = Shadows.shadowOf(context.getSystemService(KeyguardManager.class));
+        long generation = store.prefs.getLong("generation", 0);
+        for (String key : SaveApp.keys()) {
+            // Locked after the change was accepted and before it is written.
+            JSONObject change = new JSONObject() {
+                @Override public boolean getBoolean(String name) throws org.json.JSONException {
+                    keyguard.setKeyguardLocked(true);
+                    return super.getBoolean(name);
+                }
+            };
+            change.put(key, true);
+            Exception refused = assertThrows(IllegalStateException.class, () -> store.configure(change));
+            assertEquals("DEVICE_LOCKED", refused.getMessage());
+            assertFalse(key, store.prefs.getBoolean(key, false));
+            keyguard.setKeyguardLocked(false);
+        }
+        assertEquals("nothing was written at all", generation, store.prefs.getLong("generation", 0));
+        on(SaveApp.YOUTUBE);
+        keyguard.setKeyguardLocked(true);
+        assertThrows(IllegalStateException.class, () -> store.configure(new JSONObject().put("saveSyncYoutube", false).put("saveSyncBrowser", true)));
+        assertTrue("a mixed change is refused as a whole", store.prefs.getBoolean("saveSyncYoutube", false));
+        store.configure(new JSONObject().put("saveSyncYoutube", false));
+        assertFalse(store.prefs.getBoolean("saveSyncYoutube", true));
+        keyguard.setKeyguardLocked(false);
+        assertFalse(store.config().getBoolean("saveSyncYoutube"));
     }
 
     @Test public void movingOnBeforeTheProofDropsTheItem() throws Exception {
@@ -400,9 +632,10 @@ public final class SaveSyncTest {
         message(YOUTUBE, TUBE.message);
         button.setContentDescription(TUBE.done);
         nothingSaved("the proof may belong to the next video");
-        open(TUBE, TUBE.offer, TITLE);
+        button = open(TUBE, TUBE.offer, TITLE);
         add(active, node(YOUTUBE, TUBE.titleId, "android.widget.TextView", "另一个标题"));
-        click(YOUTUBE, null, TUBE.offer);
+        click(YOUTUBE, button, TUBE.offer);
+        button.setContentDescription(TUBE.done);
         message(YOUTUBE, TUBE.message);
         nothingSaved("two titles, so neither is certain");
     }

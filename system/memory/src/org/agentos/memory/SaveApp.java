@@ -8,8 +8,8 @@ import java.util.regex.Pattern;
 
 /**
  * The apps whose own save button can be followed, each behind its own switch, and how that button, the message that
- * confirms it and the item's title are recognized. Matching is on whole labels, so a like, a follow or a folder called
- * "Saved posts" is never taken for a save.
+ * confirms it, the item's title and its author are recognized. Labels match as a whole, so a like, a follow or a folder
+ * called "Saved posts" is never taken for a save. Titles and authors are asked for by exact view id, never searched for.
  */
 enum SaveApp {
     // Ids and wording from Chromium's app menu and bookmark save flow, and from Jelly's menu.
@@ -19,23 +19,24 @@ enum SaveApp {
                     "添加书签", "为此页添加书签", "为当前网页添加书签", "添加到书签", "添加到收藏夹"),
             Set.of("edit bookmark", "bookmarked", "修改书签", "已加书签", "已添加书签"),
             "bookmark saved(?: to .+)?|bookmarked(?: to .+)?|bookmark added|added to favorites"
-                    + "|书签已保存(?:到.+)?|已加书签|已添加书签|已将书签添加到.+|已添加到收藏夹", null, false),
+                    + "|书签已保存(?:到.+)?|已加书签|已添加书签|已将书签添加到.+|已添加到收藏夹", Set.of(), Set.of(), false),
     // The app's count follows its label: "收藏 128", then "已收藏 129".
     XIAOHONGSHU("saveSyncXiaohongshu", Set.of("com.xingin.xhs"), true, Set.of(),
             Set.of("收藏", "收藏笔记", "未收藏", "collect", "save"),
             Set.of("已收藏", "取消收藏", "collected", "saved"),
-            "收藏成功.*|已收藏(?:到|至).+|已加入专辑.*|saved to .+", "(?:note|video|detail|post)\\w*title", false),
+            "收藏成功.*|已收藏(?:到|至).+|已加入专辑.*|saved to .+", Set.of("note_detail_title", "note_title", "video_title"),
+            Set.of("nickNameTV"), false),
     INSTAGRAM("saveSyncInstagram", Set.of("com.instagram.android"), true,
             Set.of("row_feed_button_save", "clips_viewer_save_button"),
             Set.of("save", "save post", "add to saved", "收藏", "保存", "收藏帖子"),
             Set.of("saved", "unsave", "remove from saved", "已收藏", "已保存", "取消收藏", "取消保存", "从收藏中移除"),
             "(?:post |reel |video )?saved to .+|post saved|added to saved|已(?:收藏|保存)(?:到|至).+",
-            "^row_feed_comment_textview_layout$|caption", true),
+            Set.of("row_feed_comment_textview_layout", "clips_caption_component"), Set.of("row_feed_photo_profile_name"), true),
     YOUTUBE("saveSyncYoutube", Set.of("com.google.android.youtube"), false, Set.of(),
             Set.of("save", "save to playlist", "save to watch later", "保存", "收藏", "保存到播放列表", "保存到“稍后观看”", "稍后观看"),
             Set.of("saved", "已保存", "已收藏"),
             "(?:saved|added) to (?!queue).+|已(?:保存|添加|加入)(?:到|至)(?!队列).+",
-            "^(?:player_video|video|watch|reel|shorts)\\w*title", false);
+            Set.of("player_video_title_view", "video_title", "reel_title"), Set.of("channel_name"), false);
 
     private static final Pattern COUNT = Pattern.compile("[\\s,，·:：]*[0-9][0-9.,]*\\s*[万千亿kmw]?\\+?$");
 
@@ -46,11 +47,12 @@ enum SaveApp {
     final boolean toggles;
     /** Several items share the screen and each has its title below its own button. */
     final boolean feed;
-    private final Set<String> ids, offers, saved;
-    private final Pattern confirmation, title;
+    final Set<String> ids, titles, authors;
+    private final Set<String> offers, saved;
+    private final Pattern confirmation;
 
     SaveApp(String key, Set<String> packages, boolean toggles, Set<String> ids, Set<String> offers, Set<String> saved,
-            String confirmation, String title, boolean feed) {
+            String confirmation, Set<String> titles, Set<String> authors, boolean feed) {
         this.key = key;
         this.packages = packages;
         this.toggles = toggles;
@@ -58,7 +60,8 @@ enum SaveApp {
         this.offers = offers;
         this.saved = saved;
         this.confirmation = Pattern.compile(confirmation);
-        this.title = title == null ? null : Pattern.compile(title);
+        this.titles = titles;
+        this.authors = authors;
         this.feed = feed;
     }
 
@@ -74,8 +77,7 @@ enum SaveApp {
     boolean saved(String label) { return saved.contains(normal(label)); }
     boolean confirms(String text) { return confirmation.matcher(plain(text)).matches(); }
     /** A browser has no title view: the page's own title is on its WebView. */
-    boolean readsWebPage() { return title == null; }
-    boolean title(String id) { return title != null && title.matcher(id).find(); }
+    boolean readsWebPage() { return titles.isEmpty(); }
 
     private static String normal(String label) { return COUNT.matcher(plain(label)).replaceFirst(""); }
     private static String plain(String text) { return text.strip().toLowerCase(Locale.ROOT).replaceFirst("[.。!！]+$", ""); }

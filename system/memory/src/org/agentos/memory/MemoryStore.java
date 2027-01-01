@@ -395,6 +395,11 @@ final class MemoryStore extends SQLiteOpenHelper {
   synchronized(grantLock){
    // The phone was locked and something switched off since this change was made. The withdrawal stands.
    if(!withdrawing&&prefs.contains(WITHDRAWN))throw new IllegalStateException(LibraryAccess.LOCKED);
+   // Asked where the change is written: a locked phone switches things off, which withdraw does, and never on.
+   if(!LibraryAccess.readable(context)){
+    if(!switchesOff(input))throw new IllegalStateException(LibraryAccess.LOCKED);
+    if(!withdrawing)return withdraw(input);
+   }
    e.putLong("generation",prefs.getLong("generation",0)+1);if(!e.commit())throw new IllegalStateException(context.getString(R.string.error_settings_not_saved));
    grants++;
   }

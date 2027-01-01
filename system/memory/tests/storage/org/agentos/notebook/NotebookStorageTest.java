@@ -100,6 +100,25 @@ public final class NotebookStorageTest {
         assertThrows(IllegalArgumentException.class, () -> store.createList("家庭资料", ""));
     }
 
+    @Test public void onlyALinkIdentifiesAFoundItemForGood() throws Exception {
+        NotebookStore store = new NotebookStore(context);
+        String app = "com.instagram.android", title = "今日分享";
+        assertNotNull(store.saveFound(app, "Instagram", title, "anna", "", () -> true));
+        assertNotNull("another author's post", store.saveFound(app, "Instagram", title, "ben", "", () -> true));
+        assertNull("the same save reported again", store.saveFound(app, "Instagram", title, "anna", "", () -> true));
+        assertNotNull(store.saveFound(app, "Instagram", title, "anna", "https://a.example/1", () -> true));
+        assertNotNull("another page", store.saveFound(app, "Instagram", title, "anna", "https://a.example/2", () -> true));
+        NotebookStore.Entry first = store.recent(null, 0, 50, 0).stream().filter(entry -> entry.sourceUrl == null).findFirst().orElseThrow();
+        assertFalse("the author is only compared", first.toJson().toString().contains("anna") || contains(directory, "anna"));
+
+        try (SQLiteDatabase db = SQLiteDatabase.openDatabase(new File(directory, "catalog.db").getPath(), null, SQLiteDatabase.OPEN_READWRITE)) {
+            db.execSQL("UPDATE entries_sealed SET saved_at=saved_at-?", new Object[]{NotebookStore.FOUND_REPEAT_MS + 1});
+        }
+        assertNotNull("later it may be another post", store.saveFound(app, "Instagram", title, "anna", "", () -> true));
+        assertNull("a page stays the same page", store.saveFound(app, "Instagram", "改过的标题", "", "https://a.example/1#top", () -> true));
+        assertEquals(5, store.recent(null, 0, 50, 0).size());
+    }
+
     @Test public void interruptedSwitchStartsOverAndAFailedOneKeepsThePlainLibrary() throws Exception {
         plainLibrary();
         Files.write(new File(directory, "catalog.db.sealing").toPath(), new byte[]{1, 2, 3});

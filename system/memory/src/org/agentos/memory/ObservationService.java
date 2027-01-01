@@ -44,8 +44,9 @@ public final class ObservationService extends AccessibilityService implements Sa
   // Saves follow their own switches and never lead to a page capture.
   if(e.getEventType()==AccessibilityEvent.TYPE_VIEW_CLICKED){saves.clicked(e);return;}
   if(!eligible(pkg))return;
+  // Long enough for the page to have settled: events arrive without a delay of their own.
   if(pending!=null)main.removeCallbacks(pending);
-  pending=()->observe(pkg);main.postDelayed(pending,900);
+  pending=()->observe(pkg);main.postDelayed(pending,1200);
  }
  /** Notifications from user-selected apps: title and text only, skipping ongoing, secret and one-time-code ones. */
  void notification(String pkg,AccessibilityEvent e){
@@ -95,13 +96,21 @@ public final class ObservationService extends AccessibilityService implements Sa
    try{store.ingest(source,"window:"+p.window,p.title,p.text,generation);}catch(Exception failed){store.failed("Page",failed);}
   });
  }
- @Override public AccessibilityNodeInfo active(){
-  AccessibilityNodeInfo root=getRootInActiveWindow();
-  return root!=null&&getWindows().stream().anyMatch(w->w.getId()==root.getWindowId()&&w.getDisplayId()==0)?root:null;
+ private AccessibilityWindowInfo window(java.util.function.Predicate<AccessibilityWindowInfo> wanted){
+  return getWindows().stream().filter(w->w.getDisplayId()==0&&wanted.test(w)).findFirst().orElse(null);
  }
- @Override public List<AccessibilityNodeInfo> windows(){return getWindows().stream().map(AccessibilityWindowInfo::getRoot).toList();}
+ private static int owner(AccessibilityWindowInfo window){
+  if(window==null)return NO_WINDOW;
+  for(AccessibilityWindowInfo parent=window.getParent();parent!=null;parent=window.getParent())window=parent;
+  return window.getId();
+ }
+ @Override public int front(){return owner(window(AccessibilityWindowInfo::isActive));}
+ @Override public int owner(int id){return owner(window(w->w.getId()==id));}
+ @Override public AccessibilityNodeInfo root(int id){AccessibilityWindowInfo window=window(w->w.getId()==id);return window==null?null:window.getRoot();}
  @Override public AccessibilityNodeInfo now(AccessibilityNodeInfo node){return node.refresh()?node:null;}
  @Override public List<AccessibilityNodeInfo> find(AccessibilityNodeInfo root,String words){return root.findAccessibilityNodeInfosByText(words);}
+ @Override public List<AccessibilityNodeInfo> byId(AccessibilityNodeInfo root,String id){return root.findAccessibilityNodeInfosByViewId(root.getPackageName()+":id/"+id);}
+ @Override public AccessibilityNodeInfo focused(AccessibilityNodeInfo root){return root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);}
  /** The platform tells a service about FLAG_SECURE only by refusing this call. Pixels are closed immediately, never read or saved. */
  @Override public void unlessSecure(int window,Runnable then){
   takeScreenshotOfWindow(window,getMainExecutor(),new TakeScreenshotCallback(){

@@ -91,6 +91,7 @@ public final class NotebookStore {
     static final String CHANGED_DURING_CHECK = "NOTEBOOK_CHANGED_DURING_CHECK";
     /** How long a deleted entry can still be restored. */
     public static final long UNDO_MS = 24 * 60 * 60_000L;
+    static final long FOUND_REPEAT_MS = 60_000L;
     private static final String PENDING_PREFIX = ".pending-";
     private static final String TAG = "NotebookStore";
     private static final int MAX_TITLE_LENGTH = 300;
@@ -326,24 +327,28 @@ public final class NotebookStore {
     /**
      * Something the user has just saved in another app, kept as a title and a link in the inbox. Refused as a whole when
      * either holds a credential or the link a personal number.
-     * @param link may be empty or no link at all, and then the title identifies the item
+     * @param author tells items of the same title apart; may be empty, and is not kept
+     * @param link may be empty or no link at all. Only a link identifies an item for good: different posts share a title,
+     *             so without one just the same save reported again within {@link #FOUND_REPEAT_MS} is left out
      * @param allowed asked again once the library is about to change
      * @return null when it is no longer allowed or the library already has it
      */
-    public Entry saveFound(String sourcePackage, String sourceLabel, String title, String link,
+    public Entry saveFound(String sourcePackage, String sourceLabel, String title, String author, String link,
             java.util.function.BooleanSupplier allowed) throws IOException {
         String name = SensitiveText.accept(checkedText(title, MAX_TITLE_LENGTH, false, "INVALID_TITLE"));
         String url = SensitiveText.acceptLink(link).isEmpty() ? null : plainLink(link);
         int user = android.os.Process.myUserHandle().hashCode();
-        String key = cipher.blind("found|" + user + "|" + sourcePackage + "|" + (url == null ? "title:" + name : url));
+        String item = cipher.blind("found|" + user + "|" + sourcePackage + "|"
+                + (url == null ? "author:" + author + "\ntitle:" + name : url));
         String id = hex(sha256().digest(UUID.randomUUID().toString().getBytes(StandardCharsets.UTF_8)));
         return withCatalog(catalog -> {
-            if (!allowed.getAsBoolean() || catalog.captured(key)) return null;
             long now = System.currentTimeMillis();
+            if (!allowed.getAsBoolean()
+                    || (url == null ? catalog.capturedBetween(item, now - FOUND_REPEAT_MS, now) : catalog.captured(item))) return null;
             Entry entry = new Entry(id, name, requireList(catalog, INBOX_ID).name, sourcePackage, foundLabel(sourceLabel, 200, ""),
                     url, now, "", "text/plain", 0, "", INBOX_ID, "", now, false, false, url == null ? "" : SOURCE_LINKED, 0,
                     "", false, "", FOUND, 1);
-            catalog.insertEntry(entry, key);
+            catalog.insertEntry(entry, url == null ? NotebookCatalog.momentKey(item, now) : item);
             notifyEntryChanges(List.of(id), true);
             return entry;
         });
