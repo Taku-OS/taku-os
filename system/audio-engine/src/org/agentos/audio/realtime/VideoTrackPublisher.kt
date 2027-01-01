@@ -3,11 +3,15 @@ package org.agentos.audio.realtime
 
 /** Sends frames under a permission that can be withdrawn. Pixels stay in memory the frame refers to. */
 interface VideoTrackPublisher {
-    /** Permits frames captured under [epoch] and no other. Epochs only grow. Without effect once the peer has ended. */
-    fun permit(epoch: Long)
+    /**
+     * Permits frames of a new epoch and no other, and returns its number. Numbers only grow. They are given out here, so
+     * that a withdrawal from another thread comes either before the permission or after it, never in between. Once the
+     * peer has ended the number permits nothing.
+     */
+    fun permit(): Long
     fun publish(frame: FrameHandle): SendResult
-    /** Withdraws the permission: frames up to and including [epoch] are never encoded after this returns. */
-    fun revoke(epoch: Long)
+    /** Withdraws the permission: frames of every epoch so far are never encoded after this returns. */
+    fun revoke()
 }
 
 /** An I420 picture in memory owned by whoever captured it; [release] runs once, when no one needs the pixels. */
@@ -37,21 +41,18 @@ class FrameHandle(
  */
 class FrameGate(private val media: SharedMedia, private val deliver: (FrameHandle) -> Unit) : VideoTrackPublisher {
     private val lock = Any()
-    private var highest = 0L
+    private var highest = NONE
+    private var ended = false
     private var inFlight: FrameHandle? = null
 
-    override fun permit(epoch: Long) = synchronized(lock) {
+    override fun permit(): Long = synchronized(lock) {
+        highest++
         // The peer can end on another thread before whoever drives it hears of that.
-        if(highest == ENDED) return@synchronized
-        require(epoch > highest) { "Epoch $epoch was already used" }
-        highest = epoch
-        media.videoEpoch = epoch
+        if(!ended) media.videoEpoch = highest
+        highest
     }
 
-    override fun revoke(epoch: Long) = synchronized(lock) {
-        highest = maxOf(highest, epoch)
-        if(media.videoEpoch <= epoch) media.videoEpoch = NONE
-    }
+    override fun revoke() = synchronized(lock) { media.videoEpoch = NONE }
 
     /** Ownership passes only with ACCEPTED; a refused frame is released here. */
     override fun publish(frame: FrameHandle): SendResult {
@@ -71,13 +72,11 @@ class FrameGate(private val media: SharedMedia, private val deliver: (FrameHandl
     }
 
     fun close() {
-        revoke(ENDED)
-        synchronized(lock) { inFlight.also { inFlight = null } }?.release()
+        synchronized(lock) { ended = true; revoke(); inFlight.also { inFlight = null } }?.release()
     }
 
     companion object {
+        /** Below every epoch. */
         const val NONE = 0L
-        /** Above every epoch, so nothing can be permitted after it. */
-        private const val ENDED = Long.MAX_VALUE
     }
 }

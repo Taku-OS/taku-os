@@ -57,7 +57,7 @@ private fun workerDeathEndsTheSessionOnceAndReleasesEverything() {
     released.clear()
     val rig = Rig().connected()
     rig.transport.audio.setActive(true); rig.transport.audio.write(ByteArray(3200), 3200)
-    rig.transport.video.permit(1)
+    check(rig.transport.video.permit() == 1L)
     check(rig.transport.video.publish(frame(7, 1)) == SendResult.ACCEPTED)
     // Both the death recipient and the service connection report the same death.
     rig.worker.back.onFailed(CloseReason.WORKER_DIED, null)
@@ -107,19 +107,18 @@ private fun framesNeedTheCurrentPermission() {
     val rig = Rig().connected()
     val video = rig.transport.video
     check(video.publish(frame(1, 1)) == SendResult.STALE) { "nothing is permitted at first" }
-    video.permit(1)
+    check(video.permit() == 1L)
     check(video.publish(frame(2, 1)) == SendResult.ACCEPTED)
     check(video.publish(frame(3, 1)) == SendResult.BACKPRESSURE)
     rig.worker.back.onFrameReleased(2)
-    video.revoke(1)
-    check(rig.media.videoEpoch != 1L) { "the worker sees the withdrawal without a message" }
+    video.revoke()
+    check(rig.media.videoEpoch == FrameGate.NONE) { "the worker sees the withdrawal without a message" }
     check(video.publish(frame(4, 1)) == SendResult.STALE)
-    check(runCatching { video.permit(1) }.isFailure) { "a withdrawn epoch cannot return" }
-    video.permit(2); video.revoke(1)
-    check(video.publish(frame(5, 2)) == SendResult.ACCEPTED) { "a late withdrawal of an old epoch changes nothing" }
+    check(video.permit() == 2L) { "a withdrawn epoch cannot return" }
+    check(video.publish(frame(5, 2)) == SendResult.ACCEPTED)
     check(released == listOf(1L, 3L, 2L, 4L)) { "$released" }
     rig.transport.close(CloseReason.CONNECTION_LOST)
-    video.permit(3)
+    check(video.permit() == 3L)
     check(video.publish(frame(6, 3)) == SendResult.STALE && rig.media.videoEpoch == FrameGate.NONE) { "nothing is permitted once the peer has ended, and asking is no mistake" }
 }
 
@@ -127,13 +126,27 @@ private fun aWithdrawnFrameNeverFollowsANewPermission() {
     released.clear()
     val rig = Rig().connected()
     val video = rig.transport.video
-    video.permit(1); check(video.publish(frame(1, 1)) == SendResult.ACCEPTED)
+    video.permit(); check(video.publish(frame(1, 1)) == SendResult.ACCEPTED)
     // On its way to the worker, which compares its epoch with the shared one right before encoding.
-    video.revoke(1); video.permit(2)
+    video.revoke(); video.permit()
     check(rig.media.videoEpoch == 2L && rig.worker.frames.single().epoch == 1L) { "the new permission is not for the old frame" }
     check(video.publish(frame(2, 1)) == SendResult.STALE && video.publish(frame(3, 2)) == SendResult.BACKPRESSURE)
     rig.worker.back.onFrameReleased(1)
     check(video.publish(frame(4, 2)) == SendResult.ACCEPTED)
+}
+
+private fun permissionsAndWithdrawalsMayMeet() {
+    released.clear()
+    val rig = Rig().connected(); val video = rig.transport.video
+    val epochs = mutableListOf<Long>(); var failure: Throwable? = null
+    val start = java.util.concurrent.CountDownLatch(1)
+    val threads = listOf<() -> Unit>({ repeat(50_000) { epochs += video.permit() } }, { repeat(50_000) { video.revoke() } })
+        .map { work -> Thread { start.await(); try { work() } catch(error: Throwable) { failure = error } }.apply { start() } }
+    start.countDown(); threads.forEach { it.join(10_000); check(!it.isAlive) }
+    check(failure == null) { "$failure" }
+    check(epochs == (1L..50_000L).toList()) { "every permission has a number of its own" }
+    video.revoke(); check(video.publish(frame(1, epochs.last())) == SendResult.STALE) { "whatever was permitted before is withdrawn" }
+    check(video.publish(frame(2, video.permit())) == SendResult.ACCEPTED) { "and the next permission holds" }
 }
 
 private fun theClockIsReadOnceInAProcess() {
@@ -162,7 +175,8 @@ fun main() {
     channelMessagesAreBounded()
     framesNeedTheCurrentPermission()
     aWithdrawnFrameNeverFollowsANewPermission()
+    permissionsAndWithdrawalsMayMeet()
     theClockIsReadOnceInAProcess()
     theSpecSurvivesTheProcessBoundary()
-    println("IsolatedPeerTransportTest: 9 passed")
+    println("IsolatedPeerTransportTest: 10 passed")
 }

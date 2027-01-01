@@ -70,6 +70,8 @@ internal class SkydiveDriver(
     /** Text the service has not accepted yet. [revision] is the correction it carries, or null for the phone's own. */
     private class Unaccepted(val sentAt: Long, val revision: Long?)
     private class Look(val x: Int, val y: Int, val until: Long)
+    /** [picture] as it goes out, with [look] drawn over it. */
+    private class Prepared(val picture: ScreenPicture, val look: Look?, val pixels: ByteArray)
     /**
      * One picture the service was sent, at [capturedAt] on the clock it names pictures by. The same picture is sent
      * again while nothing moves: [sentAt] then tells what the model has heard by, [takenAt] how old the picture is.
@@ -138,8 +140,10 @@ internal class SkydiveDriver(
     /** Words handed over to be drawn, by call, until it is known whether they were. */
     private val labels = HashMap<String, String>()
 
-    /** Numbers the views of the screen on this connection: one permission and one size each. */
-    @Volatile private var epoch = 0L
+    /** The newest permission on this connection, for the blank picture or for one view of the screen. */
+    private var epoch = 0L
+    /** The size of the screen in the view [epoch] permits, or null when it permits none. */
+    private var viewSize: Pair<Int, Int>? = null
     /** The epoch the model was sent a picture of, 0 before the first one. [view] tells whether it still counts. */
     private var shown = 0L
     /** Whether [epoch] permits the blank picture, and so nothing of the screen. */
@@ -156,11 +160,10 @@ internal class SkydiveDriver(
     @Volatile private var frameId = 0L
     private var lastFrameAt = 0L
     private var lastCheckAt = 0L
-    /** What the model sees; null while it sees nothing. */
+    /** What the model sees of this view: the last picture the transport has accepted. Null while it sees nothing. */
     private var lastPicture: ScreenPicture? = null
-    private var lastPixels = ByteArray(0)
+    private var prepared: Prepared? = null
     private var look: Look? = null
-    private var lastLook: Look? = null
     /** The size the model was told, or null while it was told that it sees nothing. */
     private var toldSize: Pair<Int, Int>? = null
 
@@ -176,7 +179,7 @@ internal class SkydiveDriver(
         media = MediaFlow(); channelOpen = false; created = false
         batches.clear(); receipts.clear(); underWay.clear(); acting = null; waitUntil = 0; checking = false
         unaccepted.clear(); reports.clear(); answeredTurn = null; correctedAt = 0
-        epoch = 0; shown = 0; lastPicture = null; look = null; toldSize = null; sent.clear(); labels.clear()
+        epoch = 0; viewSize = null; shown = 0; lastPicture = null; prepared = null; look = null; toldSize = null; sent.clear(); labels.clear()
         blank = false; blanks.clear(); nextBlankAt = 0
         stats = null; sampledAt = 0; closedBy = CloseReason.REQUESTED
         commands = SkydiveCommands(1, 1)
@@ -197,7 +200,7 @@ internal class SkydiveDriver(
         override fun onFrameClock(apartMs: Long) = on { clockApart = apartMs }
         override fun onLocalOffer(sdp: String) = on { offer(owner, from, sdp) }
         /** Takes effect at once, for whatever the worker is preparing meanwhile. */
-        private fun change(flows: Boolean) = media.change(flows)?.also { if(!flows) from.video.revoke(epoch) }
+        private fun change(flows: Boolean) = media.change(flows)?.also { if(!flows) from.video.revoke() }
         override fun onIceState(state: IceState) { change(state == IceState.CONNECTED)?.let { stretch -> on { mediaChanged(stretch) } } }
         override fun onChannelOpen() = on { channelOpen = true; readyWhenComplete() }
         override fun onData(message: DataFrame) = frameId.let { seen -> on(message.bytes.size) { if(!message.binary) receive(message.text, seen) } }
@@ -283,7 +286,7 @@ internal class SkydiveDriver(
     override fun listening(active: Boolean) { transport?.audio?.setActive(active) }
     override fun sendAudio(bytes: ByteArray, count: Int) = transport?.audio?.write(bytes, count) == true
     override fun audioBacklog() = transport?.audio?.backlogBytes() ?: 0L
-    override fun screenWithdrawn() { transport?.video?.revoke(epoch) }
+    override fun screenWithdrawn() { transport?.video?.revoke() }
 
     /** Returns the id under which the service refers to this event. */
     private fun send(type: String, fields: JSONObject): String {
@@ -320,7 +323,8 @@ internal class SkydiveDriver(
      * accept them in time.
      */
     private fun report(now: Long) {
-        val size = lastPicture?.let { it.width to it.height }
+        // Until the first picture of a view has gone out there is nothing new to say about what the model sees.
+        val size = if(viewSize != null && lastPicture == null) toldSize else lastPicture?.let { it.width to it.height }
         if(!media.flowing || reports.isEmpty() && size == toldSize || userWaits(now) || input != null && now - lastAnswerAt < ANSWER_PAUSE_MS) return
         if(size != toldSize) {
             if(!tell((if(size == null) "The screen is not shared any more. You cannot see it now."
@@ -471,11 +475,12 @@ internal class SkydiveDriver(
         if(at != null) when {
             // Decided on the blank picture, so on nothing. That holds only while there still is nothing to see.
             blankAt(at) -> if(lastPicture != null) return BEFORE_SHARING
-            picture == null -> if(!commands.opensApp(command)) return NOT_A_PICTURE
+            picture == null -> if(!commands.opensApp(command)) return NOT_A_PICTURE else if(beforeView(at)) return OTHER_VIEW
             picture.epoch != epoch -> return OTHER_VIEW
         }
         if(picture == null && commands.opensApp(command)) {
             // An app is opened by its name, wherever things are on the screen: the newest picture of this view will do.
+            // What can have been decided before this view was refused above.
             batch.picture = sent.lastOrNull { it.id <= batch.newest && it.epoch == batch.view }
         }
         if(!commands.aimed(command)) return null
@@ -511,6 +516,9 @@ internal class SkydiveDriver(
         if(exact.isNotEmpty()) return exact.singleOrNull()?.takeIf { it.id <= newest }
         return sent.singleOrNull { it.id <= newest && abs(it.capturedAt - at) <= CLOCK_SLACK_MS }?.takeIf { at >= it.epochAt }
     }
+
+    /** Whether [at] is from before [epoch] came into view, or can mean a picture of an earlier one, whichever that is. */
+    private fun beforeView(at: Long) = at < epochAt || sent.any { it.epoch != epoch && abs(it.capturedAt - at) <= CLOCK_SLACK_MS }
 
     private fun blankAt(at: Long) = blanks.any { abs(it - at) <= CLOCK_SLACK_MS }
 
@@ -581,18 +589,18 @@ internal class SkydiveDriver(
         val video = transport?.video ?: return
         if(!videoPossible) return screen.stop("VIDEO_UNSUPPORTED")
         publishScreen(video, now)
-        if(lastPicture == null) publishBlank(video, now)
+        if(viewSize == null) publishBlank(video, now)
     }
 
     /**
-     * Keeps the video going while there is no picture of the screen: the service leaves the user's words unanswered,
+     * Keeps the video going while the screen is not in view: the service leaves the user's words unanswered,
      * spoken or typed, until frames arrive. What goes out is always the same black and has never been near the screen.
      * It has a permission of its own, so no picture of the screen still on its way can follow the withdrawal, and it
      * shows the model nothing: [shown] and [lastPicture] stay empty.
      */
     private fun publishBlank(video: VideoTrackPublisher, now: Long) {
         if(now < nextBlankAt) return
-        if(!blank) blank = media.whileFlowing { video.permit(++epoch) }
+        if(!blank) blank = media.whileFlowing { epoch = video.permit() }
         if(!blank) return
         val pixels = shareMemory(BLANK)
         val capturedNs = awakeNs()
@@ -610,28 +618,28 @@ internal class SkydiveDriver(
 
     /** Sends the screen while it may be seen. */
     private fun publishScreen(video: VideoTrackPublisher, now: Long) {
-        if(lastPicture != null && (!screen.shared || now - lastCheckAt >= CHECK_MS)) {
+        if(viewSize != null && (!screen.shared || now - lastCheckAt >= CHECK_MS)) {
             lastCheckAt = now
             if(!stillInView()) return withdraw(video)
         }
         if(now - lastFrameAt < FRAME_MS) return
         lastFrameAt = now
         // The screen can lock while its picture is being taken.
-        val picture = screen.picture() ?: return if(lastPicture != null && !stillInView()) withdraw(video) else Unit
-        val sameView = lastPicture?.let { it.width == picture.width && it.height == picture.height } == true && screen.grant == grant
+        val picture = screen.picture() ?: return if(viewSize != null && !stillInView()) withdraw(video) else Unit
+        val sameView = viewSize == picture.width to picture.height && screen.grant == grant
         if(!sameView && !comeIntoView(video, picture)) return withdraw(video)
         val looking = look?.takeIf { now < it.until }
-        if(picture !== lastPicture || looking !== lastLook) lastPixels = (looking?.let { SkydiveLens.over(picture, it.x, it.y) } ?: picture).i420()
-        lastPicture = picture; lastLook = looking
+        val ready = prepared?.takeIf { it.picture === picture && it.look === looking }
+            ?: Prepared(picture, looking, (looking?.let { SkydiveLens.over(picture, it.x, it.y) } ?: picture).i420()).also { prepared = it }
         // Also when nothing moved: the service judges commands by the time of the newest picture.
-        val pixels = shareMemory(lastPixels)
+        val pixels = shareMemory(ready.pixels)
         // It can also lock while the picture is being prepared.
         val permitted = screen.send(picture) {
             val capturedNs = awakeNs()
             val id = frameId + 1
             val result = video.publish(FrameHandle(id, epoch, picture.width, picture.height, 0, capturedNs, pixels.memory) { pixels.release() })
             if(result == SendResult.ACCEPTED) {
-                shown = epoch
+                shown = epoch; lastPicture = picture
                 sent.addLast(Sent(id, capturedNs / 1_000_000, now, picture.takenAt, epoch, epochAt))
                 if(sent.size > MAX_SENT) sent.removeFirst()
                 frameId = id
@@ -647,8 +655,9 @@ internal class SkydiveDriver(
 
     /** Numbers a new view and permits its pictures; false when the connection has faltered since [picture] was taken. */
     private fun comeIntoView(video: VideoTrackPublisher, picture: ScreenPicture): Boolean {
-        if(!media.whileFlowing { video.permit(++epoch) }) return false
+        if(!media.whileFlowing { epoch = video.permit() }) return false
         blank = false
+        viewSize = picture.width to picture.height; lastPicture = null
         grant = screen.grant; shown = 0; epochAt = awakeNs() / 1_000_000
         commands = SkydiveCommands(picture.width, picture.height)
         look = null
@@ -656,10 +665,10 @@ internal class SkydiveDriver(
     }
 
     private fun withdraw(video: VideoTrackPublisher) {
-        video.revoke(epoch)
-        shown = 0
+        video.revoke()
+        viewSize = null; shown = 0
         blank = false; nextBlankAt = 0
-        lastPicture = null; lastPixels = ByteArray(0); look = null
+        lastPicture = null; prepared = null; look = null
     }
 
     private companion object {

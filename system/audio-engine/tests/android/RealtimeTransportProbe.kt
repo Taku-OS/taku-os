@@ -176,12 +176,12 @@ private class Session(context: Context, spec: PeerSpec) : PeerEvents {
             memory.mapReadWrite().let { while(it.hasRemaining()) it.put((id * 20).toByte()); SharedMemory.unmap(it) }
             return FrameHandle(id, epoch, 320, 240, 0, System.nanoTime(), memory) { memory.close(); returned += it }
         }
-        video.permit(1)
+        val epoch = video.permit()
         var accepted = 0
-        for(id in 1L..10L) { if(video.publish(picture(id, 1)) == SendResult.ACCEPTED) accepted++; SystemClock.sleep(100) }
+        for(id in 1L..10L) { if(video.publish(picture(id, epoch)) == SendResult.ACCEPTED) accepted++; SystemClock.sleep(100) }
         check(accepted >= 5) { "only $accepted pictures accepted" }
-        video.revoke(1)
-        check(video.publish(picture(99, 1)) == SendResult.STALE)
+        video.revoke()
+        check(video.publish(picture(99, epoch)) == SendResult.STALE)
         SystemClock.sleep(300)
         check(returned.toSortedSet() == ((1L..10L) + 99L).toSortedSet()) { "pictures not returned: $returned" }
     }
