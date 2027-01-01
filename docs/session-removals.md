@@ -1,4 +1,4 @@
-# Conversation deletion, archiving, and whole-family cleanup
+# Conversation deletion, archiving, restoring, and whole-family cleanup
 
 Follow-up worktree implementation for PR #62, 2026-11-17. Original review:
 <https://github.com/Taku-OS/taku-os/pull/62#pullrequestreview-5920595978>.
@@ -32,9 +32,64 @@ local cancellation and resource cleanup must still finish. Normal archiving must
 Normal creation and forks use UUIDv7 from the pinned Codex version; manual import/replacement of content under the same ID,
 restoration abnormally overlapping old deletion intent, and similar cases retain the ID limitations accepted in this round.
 
+Restoring an archived conversation is a third target of the same record (native `thread/unarchive`, Agent
+`sessions/removals` with `target:"restore"`), so it takes the same lock, persistence, retry, and hiding. It stops and
+cleans nothing: verify the state, unarchive the sub-agents archived with it and then the conversation (the
+runtime's own unarchive leaves them behind), verify again, close the record. While an archive or delete is unfinished
+a restore is refused (`SESSION_REMOVAL_IN_PROGRESS`), because its cleanup cannot be taken back halfway; an archive or
+delete submitted while a restore is unfinished replaces it. Whatever archiving stopped stays stopped: the interrupted
+turn, the dedicated screen, event bindings, and proposals. Archiving keeps the list's record of the conversation
+(latest messages, title, read mark) and ends its pin to the top; only deletion erases the record.
+A sub-agent whose unarchive fails is looked up in the complete lists: active or gone for good, it is settled; still
+archived, or not provable, the whole restore goes to the retry path with the conversation itself still archived.
+Codex stamps a restored conversation as just updated; the list keeps the time it was last used.
+An archived conversation can be read, which neither lists it nor makes it current again. It cannot run a turn:
+a message submitted to it is queued and then fails, so the app restores one before it sends to it, and an agent
+has to as well.
+
+Codex knows only its own conversations. One of another runtime (ACP) is archived, restored and deleted by its marker
+in `thread-availability`, which already decides whether the list shows it; asking Codex about it found no record, so
+an archive did nothing and a deleted conversation came back with the next listing. Its family is therefore what the
+phone has on record, without a request to Codex, and restoring it puts its row back into the saved list before the
+record closes. Nor does its runtime hear
+of the removal, so cancelling one of its members interrupts the turn that member is running. The same marker keeps an
+archived one from being pinned or given a turn. While Codex cannot start, both lists (`threads/list`, with and without
+`archived`) hold the conversations of the other runtimes; with none of those they fail with Codex's error.
+
 When an in-progress archive upgrades to delete, the original record's target and revision persist immediately, and the next attempt reads the new target.
 An old attempt's verification or late response cannot overwrite the revision, revoke deletion, or close the record early. Operations already sent to Codex
 may finish after a local timeout; later attempts act on the actual state.
+
+## Archiving only an idle conversation
+
+An archive stops the conversation's work. A caller that read "idle" a moment ago and must not interrupt anything
+submits it with `requireIdle:true`. The broker then decides under the locks every start passes (`NativeBridge.lock()`, then
+`WorkspaceAdmissions`): no active turn, pending question, reservation, realtime session, phone worker, starting or running
+turn of another runtime, and no published task that is not done, in this conversation or in a sub-agent the phone has on
+record under it. Work found refuses the archive (`THREAD_BUSY`, `THREAD_QUEUED`), and so does a Codex conversation whose
+runtime is away or whose stopped turn is not known to have ended (`SESSION_IDLE_UNCONFIRMED`). Otherwise the conversation
+is reserved until the record is on disk and its fence is up, and no global lock is held for that. Meanwhile
+`turn/start`, `turn/steer`, `thread/queue/add`, `thread/queue/start`, realtime and another runtime's turn are refused by the
+reservation. It ends with a refusal or a failed write too.
+
+Tasks are files that the Assistant's process prepares, so a scan alone could miss one published a moment later. The
+`ready` file of a task with a conversation is therefore written by the broker (`publishTask`, and
+`SessionRemovalRuntime.publish` for its own jobs) under the same monitor: the archive finds the task, or the task is
+refused with `THREAD_UNAVAILABLE`. A task is also refused while any other removal or restore of its conversation is pending.
+
+Codex keeps a queue of its own and starts what waits there without being asked, also after the turn it was added in has
+ended. `thread/queue/changed` names only the conversation, so once a Codex conversation is reserved, and with no lock held,
+the broker asks Codex: `thread/queue/list` has to be empty (`THREAD_QUEUED`), and the status in `thread/read` not `active`
+(`THREAD_BUSY`), because a submission leaves the queue once its turn has started, which can be before `turn/started`
+arrives. No complete answer to both within 5 seconds is `SESSION_IDLE_UNCONFIRMED`; that is also the outcome while a turn
+of another runtime runs, since the broker exchanges nothing with Codex until it ends. The first check then runs again, for a
+turn announced meanwhile. Other runtimes have no such queue, and Codex lists none of an archived conversation; it is not
+asked about either.
+
+The Assistant can be updated without the broker. One from before this condition ignores `requireIdle` and archives, so the
+Assistant checks the field and asks for the archive as the broker action `submitIdle`; a broker that does not know it
+archives nothing, and the caller gets `SESSION_IDLE_UNCONFIRMED`. Such a broker does not know `publishTask` either: on its
+“Unsupported native operation”, and on no other failure, the Assistant writes `ready` itself, as it did before.
 
 ## Persistence and execution boundaries
 
@@ -90,8 +145,12 @@ with parameters/examples in preinstalled `taku-open-access/SKILL.md`.
 | --- | --- |
 | `action` | `submit`, `get`, `list`; defaults to list |
 | `threadId` | Native conversation UUID required by submit/get |
-| `target` | Required by submit: archive or delete |
+| `target` | Required by submit: archive, delete, or restore |
 | `requestId` | Optional for get; read only the matching receipt |
+| `requireIdle` | Optional boolean, submit with `archive` only: refuse instead of interrupting work |
+
+Trusted callers only (root, system, shell, platform-signed), here and through `manageAssistant`, together with
+`threads/list`, `thread/markRead`, and `thread/pinToTop/set`: conversations belong to the phone's owner, and no grant of an app extends to them.
 
 Outer `ok` means the interface call succeeded. `accepted` means persistence is confirmed, `targetReached`
 means the Codex target is verified, and `completed` means processing and whole-family cleanup are complete. These are independent.

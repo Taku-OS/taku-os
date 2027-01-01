@@ -3,7 +3,7 @@ package org.agentos.assistant;
 import java.util.Set;
 import java.util.function.Predicate;
 
-/** Scope selection happens before parsing or dispatch and before clearing Binder identity. */
+/** Scope selection happens before dispatch and before clearing Binder identity. */
 public final class AgentOpenAccessPolicy {
     private static final Set<String> ROOT_METHODS = Set.of(
             "plugin/install", "plugin/uninstall", "config/value/write", "config/mcpServer/reload",
@@ -58,7 +58,19 @@ public final class AgentOpenAccessPolicy {
     private static final Set<String> TRUSTED_WORKSPACES = Set.of(
             "workspaces/list", "workspaces/livePolicy", "workspaces/inspectUi", "workspaces/frame", "workspaces/configure", "workspaces/release");
 
+    private static final Set<String> SHARED_SESSIONS = Set.of(
+            "threads/list", "thread/pinToTop/set", "thread/markRead", "sessions/removals");
+
     private AgentOpenAccessPolicy() {}
+
+    /**
+     * The conversation list, with what was last said in each, and what is pinned, read, archived, restored or
+     * deleted in it belong to the phone's owner and have no record of which app may see which conversation. The
+     * same operation is open to the same callers as a method of its own and through manageAssistant.
+     */
+    public static boolean isSharedSession(String operation) {
+        return SHARED_SESSIONS.contains(operation);
+    }
 
     /**
      * Cards, their source, what they were given and what they did belong to the phone's owner and are shared by
@@ -109,7 +121,7 @@ public final class AgentOpenAccessPolicy {
         if (method.startsWith("connectors/")) return trusted ? null : "PERMISSION_DENIED";
         // Recognition can spend the owner’s quota and access a conversation attachment.
         if (method.startsWith("song/") && !CONTROL_READS.contains(method)) return trusted ? null : "PERMISSION_DENIED";
-        if (isSharedGenUi(method)) return trusted ? null : "PERMISSION_DENIED";
+        if (isSharedGenUi(method) || isSharedSession(method)) return trusted ? null : "PERMISSION_DENIED";
         // Taku Proxy services spend the phone owner's Taku credits and read/write workspace files.
         if (method.startsWith("taku_service/")) return trusted ? null : "PERMISSION_DENIED";
         // A reply or composer change represents the user, even when an app has a root scope.
@@ -124,8 +136,11 @@ public final class AgentOpenAccessPolicy {
         return allowed.test(requiredScope(method)) ? null : "PERMISSION_DENIED";
     }
 
-    public static String managementDenial(String operation, boolean trusted) {
+    /** For a manageAssistant request: [operation] is the one it names, or "" when it cannot be read. */
+    public static String managementDenial(String operation, boolean trusted, Predicate<String> allowed) {
+        if (isSharedSession(operation)) return denial(operation, trusted, allowed);
         // The native MCP call uses the phone owner's shared credentials and conversation.
-        return !trusted && operation.equals("mcpServer/tool/call") ? "PERMISSION_DENIED" : null;
+        if (!trusted && operation.equals("mcpServer/tool/call")) return "PERMISSION_DENIED";
+        return denial("manageAssistant", trusted, allowed);
     }
 }

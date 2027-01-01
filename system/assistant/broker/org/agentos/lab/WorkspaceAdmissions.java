@@ -20,8 +20,13 @@ final class WorkspaceAdmissions {
     private final Map<Integer,Ticket> sent=new HashMap<>();
     private final Map<String,PhoneExecutionScreens.Admission> realtime=new HashMap<>();
     private final Map<String,String> reservations=new HashMap<>();
+    /** Conversations whose turn runs outside the Codex transport, from before its runtime starts until it is released. */
+    private final Set<String> running=new HashSet<>();
+    private final Set<String> archiving=new HashSet<>();
     WorkspaceAdmissions(Source source){this.source=source;}
-    static boolean execution(String method){return Set.of("turn/start","turn/steer","thread/realtime/start","thread/realtime/appendAudio","thread/realtime/appendText","thread/realtime/appendSpeech").contains(method);}
+    static boolean execution(String method){return startsTurn(method)||Set.of("thread/queue/add","turn/steer","thread/realtime/start","thread/realtime/appendAudio","thread/realtime/appendText","thread/realtime/appendSpeech").contains(method);}
+    /** Its answer names a turn whose turn/started is still to come. */
+    private static boolean startsTurn(String method){return method.equals("turn/start")||method.equals("thread/queue/start");}
     synchronized Ticket queue(String method,String thread)throws Exception {
         return queue(method,thread,"");
     }
@@ -29,13 +34,26 @@ final class WorkspaceAdmissions {
         if(!execution(method))return null;
         if(skillMaintenance)throw new IOException("Skill management is in progress. Start the task later.");
         requireReservation(thread,workspaceRequestId);
-        Ticket ticket=new Ticket(method,thread,source.ledger().admission(thread),workspaceRequestId);pending.add(ticket);return ticket;
+        // Adding to the queue runs nothing by itself, so it needs no control of the screen.
+        PhoneExecutionScreens.Admission grant=method.equals("thread/queue/add")?null:source.ledger().admission(thread);
+        Ticket ticket=new Ticket(method,thread,grant,workspaceRequestId);pending.add(ticket);return ticket;
     }
     synchronized void reserve(String thread,String requestId)throws Exception {
         String current=reservations.get(thread);
         if(current!=null&&!current.equals(requestId))throw new IOException("WORKSPACE_EXECUTION_RESERVED");
         reservations.put(thread,requestId);
     }
+    synchronized void begin(String thread)throws Exception {
+        requireReservation(thread,"");
+        if(!running.add(thread))throw new IOException("THREAD_BUSY");
+    }
+    synchronized void end(String thread){running.remove(thread);}
+    /** By anything but the reservation [requestId], which is empty for a caller that holds none. */
+    synchronized boolean occupied(String thread,String requestId){return !requestId.equals(reservations.getOrDefault(thread,requestId))||running.contains(thread);}
+    /** Keeps new work out of an idle conversation while its archive is being recorded. */
+    synchronized void beginArchive(String thread,String requestId)throws Exception {reserve(thread,requestId);archiving.add(thread);}
+    synchronized void endArchive(String thread,String requestId){archiving.remove(thread);releaseReservation(thread,requestId);}
+    synchronized boolean archiving(String thread){return archiving.contains(thread);}
     synchronized void releaseReservation(String thread,String requestId){reservations.remove(thread,requestId);}
     private void requireReservation(String thread,String requestId)throws Exception {
         String current=reservations.get(thread);
@@ -49,7 +67,7 @@ final class WorkspaceAdmissions {
     }
     synchronized void requireCurrent(Ticket ticket)throws Exception {
         if(ticket!=null)requireReservation(ticket.thread,ticket.workspaceRequestId);
-        if(ticket!=null&&(!pending.contains(ticket)||!source.ledger().admissionCurrent(ticket.grant)))throw new IOException("SCREEN_CONTROL_CHANGED");
+        if(ticket!=null&&(!pending.contains(ticket)||ticket.grant!=null&&!source.ledger().admissionCurrent(ticket.grant)))throw new IOException("SCREEN_CONTROL_CHANGED");
     }
     synchronized void failedBeforeSend(Ticket ticket){
         // A failed socket write can have delivered the request. Keep it unresolved.
@@ -58,11 +76,11 @@ final class WorkspaceAdmissions {
     synchronized void response(int requestId,boolean success){
         Ticket ticket=sent.remove(requestId);if(ticket==null)return;ticket.replied=true;
         if(success&&ticket.method.equals("thread/realtime/start"))realtime.put(ticket.thread,ticket.grant);
-        if(!success||!ticket.method.equals("turn/start")||ticket.started)pending.remove(ticket);
+        if(!success||!startsTurn(ticket.method)||ticket.started)pending.remove(ticket);
     }
     synchronized TurnStart turnStarted(String thread)throws Exception {
         Ticket ticket=null;
-        for(Ticket candidate:pending)if(candidate.sent&&!candidate.started&&candidate.thread.equals(thread)&&candidate.method.equals("turn/start")){ticket=candidate;break;}
+        for(Ticket candidate:pending)if(candidate.sent&&!candidate.started&&candidate.thread.equals(thread)&&startsTurn(candidate.method)){ticket=candidate;break;}
         PhoneExecutionScreens.Admission grant;
         if(ticket!=null){ticket.started=true;grant=ticket.grant;if(ticket.replied)pending.remove(ticket);}
         else {

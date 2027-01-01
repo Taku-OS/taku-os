@@ -11,7 +11,7 @@ import React, {useEffect, useState, type ReactNode} from 'react';
 import {Animated, BackHandler, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, ToastAndroid} from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import {GlassMenu, type MenuItem} from '../chat/ChatOverlays';
-import {chatColors, chatType, themedStyles} from '../chat/chatTheme';
+import {chatColors, chatType, menuDim, themedStyles} from '../chat/chatTheme';
 import {chatText} from '../chat/chatText';
 import {containsChinese} from '../theme';
 import type {ComposerQuote} from '../hooks/composerDraft';
@@ -108,8 +108,7 @@ export function ReplyMenu({target, language, top, bottom, screenWidth, renderMar
 }
 
 const styles = themedStyles(() => StyleSheet.create({
-  // Figma 0-3 "Overlay": Content/400 (24 % black); the blur behind is the host's EdgeBlur.
-  overlay: {...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.24)'},
+  overlay: {...StyleSheet.absoluteFill, backgroundColor: menuDim},
   card: {position: 'absolute', backgroundColor: chatColors.surfaceRaised, borderRadius: 24, padding: PAD, overflow: 'hidden'},
   mine: {backgroundColor: chatColors.bubble},
   title: {color: chatColors.textPrimary, marginBottom: 4},

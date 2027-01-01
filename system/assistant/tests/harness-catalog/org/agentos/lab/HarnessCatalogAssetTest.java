@@ -18,12 +18,21 @@ public final class HarnessCatalogAssetTest {
 
     /** Every prompt that asks for a card takes the rules from {@link GenUiGuide}; the skill's reader gets the same text. */
     private static void genUiGuide(Path skills) throws IOException {
-        List<String> layout = GenUiGuide.LAYOUT.lines().toList(), rules = Stream.concat(GenUiGuide.SYNTAX.lines(), layout.stream()).toList();
-        if (layout.isEmpty() || layout.size() > 10) throw new AssertionError("The layout rules are at most ten lines, not " + layout.size());
+        List<String> design = GenUiGuide.DESIGN.lines().toList();
+        List<String> rules = Stream.of(GenUiGuide.SYNTAX, GenUiGuide.LAYOUT, GenUiGuide.DESIGN).flatMap(String::lines).toList();
+        if (!GenUiGuide.RULES.equals("NSH TSX syntax:\n" + GenUiGuide.SYNTAX + "Layout:\n" + GenUiGuide.LAYOUT + "Design:\n" + GenUiGuide.DESIGN))
+            throw new AssertionError("The prompt must send syntax, layout and design together");
+        for (String example : List.of("The weather now", "TakuRoute", "TakuSegmentedBar", "Panel of two or three cards", "TakuButton"))
+            if (!GenUiGuide.LAYOUT.contains(example)) throw new AssertionError("Missing layout guidance for " + example);
+        if (rules.stream().distinct().count() != rules.size()) throw new AssertionError("Repeated card rule");
+        if (design.isEmpty() || design.size() > 10) throw new AssertionError("The design rules are at most ten lines, not " + design.size());
+        // The designer's essentials in a few lines; what a component takes is in taku-ui's README, which the model is given as well.
+        if (GenUiGuide.DESIGN.length() > 4500) throw new AssertionError("The design rules are at most 4500 characters, not " + GenUiGuide.DESIGN.length());
         Path skill = skills.resolve("taku-open-access/references/genui.md");
         String text = Files.readString(skill);
-        if (!text.contains("\n### Syntax\n\n" + GenUiGuide.SYNTAX) || !text.endsWith("\n### Layout\n\n" + GenUiGuide.LAYOUT))
-            throw new AssertionError(skill + " differs from GenUiGuide: copy SYNTAX and LAYOUT into it");
+        if (!text.endsWith("\n### Syntax\n\n" + GenUiGuide.SYNTAX + "\n### Layout\n\n" + GenUiGuide.LAYOUT
+                + "\n### Design\n\n" + GenUiGuide.DESIGN))
+            throw new AssertionError(skill + " differs from GenUiGuide: copy SYNTAX, LAYOUT and DESIGN into it");
 
         stateRule(GenUiGuide.SYNTAX);
 
@@ -41,7 +50,7 @@ public final class HarnessCatalogAssetTest {
             for (String rule : rules) if (code.contains(rule.substring(2))) throw new AssertionError(source + " copies a rule of GenUiGuide: " + rule);
             if (hook.matcher(code).find() || code.contains("nsh/base/plot")) throw new AssertionError(source + " writes NSH syntax rules of its own; use GenUiGuide");
         }
-        System.out.println("PASS: one source for the " + rules.size() + " card rules, " + layout.size() + " of them layout");
+        System.out.println("PASS: one source for the " + rules.size() + " card rules, " + design.size() + " of them design");
     }
 
     /** A card may promise only what CardStates keeps: on a Panel or an ordinary Feed card, and nowhere else. */

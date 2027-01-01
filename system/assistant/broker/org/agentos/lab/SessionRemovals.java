@@ -13,7 +13,10 @@ import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import org.json.*;
 
-/** One durable intent per session. Workers own attempts, never the only copy of a pending job. */
+/**
+ * One durable intent per session: archive it, delete it, or restore an archived one. Workers own
+ * attempts, never the only copy of a pending job.
+ */
 final class SessionRemovals implements AutoCloseable {
     static final int WORKERS = 3, COMPLETED_LIMIT = 100;
     static final long RETRY_MS = 30_000;
@@ -26,9 +29,12 @@ final class SessionRemovals implements AutoCloseable {
         void cancel(String session) throws Exception;
         void cleanup(JSONObject resource) throws Exception;
         void forget(Set<String> sessions) throws Exception;
+        /** [target] is reached and its cleanup done: what the phone itself keeps about the sessions follows. Repeated after a failure. */
+        default void settled(String root, String target, Set<String> sessions) throws Exception {}
         default void deleteCalls(String threadId) throws Exception {}
         default void retireChildNotifications(String root, Set<String> sessions, long acceptedAt) throws Exception {}
     }
+    private static final Set<String> TARGETS = Set.of("archive", "delete", "restore");
     private interface Change { void apply(JSONObject job) throws Exception; }
     private final File directory;
     private final Backend backend;
@@ -67,7 +73,7 @@ final class SessionRemovals implements AutoCloseable {
             validate(job.getString("requestId"));
             if (!file.getName().equals(job.getString("threadId") + ".json")
                     || job.getInt("schemaVersion") != 1
-                    || !Set.of("archive", "delete").contains(job.getString("target"))
+                    || !TARGETS.contains(job.getString("target"))
                     || !Set.of("pending", "running", "complete").contains(job.getString("status"))
                     || !Set.of("queued", "verifying", "cleanup", "retry", "complete").contains(job.getString("phase"))
                     || job.getLong("revision") < 1 || job.getLong("acceptedAt") < 0
@@ -77,7 +83,7 @@ final class SessionRemovals implements AutoCloseable {
             job.getBoolean("familySaved");
             boolean targetReached = job.getBoolean("targetReached");
             if (done(job) && !targetReached
-                    && !(job.getString("target").equals("archive") && job.optString("outcome").equals("no_record"))
+                    && !(!job.getString("target").equals("delete") && job.optString("outcome").equals("no_record"))
                     || !done(job) && !strings(job.getJSONArray("sessions")).contains(job.getString("threadId")))
                 throw new IOException("INVALID_SESSION_REMOVAL");
             for (String member : strings(job.getJSONArray("sessions"))) validate(member);
@@ -111,13 +117,17 @@ final class SessionRemovals implements AutoCloseable {
 
     JSONObject submit(String root, String target) throws Exception {
         validate(root);
-        if (!Set.of("archive", "delete").contains(target)) throw new IOException("INVALID_SESSION_REMOVAL_TARGET");
+        if (!TARGETS.contains(target)) throw new IOException("INVALID_SESSION_REMOVAL_TARGET");
         try (CleanupWork scope = new CleanupWork(timeoutMs); CleanupWork.Held held = CleanupWork.lock(lock)) {
             if (closed) throw new IOException("SESSION_REMOVALS_CLOSED");
             JSONObject current = jobs.get(root);
             if (current != null && !done(current)) {
-                if (target.equals("delete") && current.getString("target").equals("archive")) {
-                    JSONObject upgraded = copy(current).put("target", "delete")
+                String pending = current.getString("target");
+                // Cleanup that has begun cannot be taken back: a restore waits for it to end.
+                if (target.equals("restore") && !pending.equals("restore")) throw new IOException("SESSION_REMOVAL_IN_PROGRESS");
+                // Delete replaces archive and either replaces a restore; nothing replaces delete.
+                if (!target.equals(pending) && !pending.equals("delete")) {
+                    JSONObject upgraded = copy(current).put("target", target)
                             .put("revision", current.getLong("revision") + 1).put("targetReached", false)
                             .put("nextAttemptAt", now.getAsLong()).put("phase", "queued").put("step", "verify");
                     save(upgraded);
@@ -223,6 +233,7 @@ final class SessionRemovals implements AutoCloseable {
             if (done(job)) { checkpoint(root, id, revision, value -> {}); release = true; return; }
             Set<String> sessions = strings(job.getJSONArray("sessions"));
             claim(sessions, id);
+            if (job.getString("target").equals("restore")) { restore(root, id, revision); release = true; prune(); return; }
             String step = job.optString("step", "verify");
             if (step.equals("verify")) {
                 if (!checkpoint(root, id, revision, value -> value.put("status", "running").put("phase", "verifying").put("targetReached", false))) return;
@@ -314,17 +325,8 @@ final class SessionRemovals implements AutoCloseable {
                 for (String session : sessions) backend.deleteCalls(session);
             }
             backend.forget(sessions);
-            boolean finished = checkpoint(root, id, revision, value -> {
-                JSONArray saved = value.getJSONArray("resources");
-                value.put("sessionCount", sessions.size()).put("cancelledCount", sessions.size())
-                        .put("resourceCount", saved.length()).put("cleanedCount", saved.length())
-                        .put("status", "complete").put("phase", "complete").put("nextAttemptAt", 0)
-                        .put("targetReached", nativeReached).put("outcome", nativeReached ? "" : "no_record")
-                        .put("sessions", new JSONArray()).put("cancelled", new JSONArray()).put("resources", new JSONArray());
-                value.remove("step"); value.remove("cancelCursor"); value.remove("cleanupCursor");
-            });
+            boolean finished = complete(root, id, revision, job.getString("target"), sessions, nativeReached);
             release = true;
-            if (finished) deferred.remove(root);
             // Only a confirmed, current revision owns these descendants. Notification I/O
             // must never roll back a completed removal or cause history cleanup to repeat.
             if (finished && nativeReached && sessions.size() > 1) {
@@ -360,6 +362,32 @@ final class SessionRemovals implements AutoCloseable {
             Thread.interrupted();
             wake();
         }
+    }
+    /** Bringing a conversation back stops nothing and cleans nothing up: unarchive it, see that it is back, done. */
+    private void restore(String root, String id, long revision) throws Exception {
+        if (!checkpoint(root, id, revision, value -> value.put("status", "running").put("phase", "verifying"))) return;
+        State state = backend.state(root);
+        if (state == State.ARCHIVED) {
+            backend.apply(root, "restore");
+            if (current(root).getLong("revision") != revision) return;
+            state = backend.state(root);
+            if (!reached(state, "restore")) throw new IOException("SESSION_TARGET_UNCONFIRMED");
+        }
+        complete(root, id, revision, "restore", Set.of(root), reached(state, "restore"));
+    }
+    private boolean complete(String root, String id, long revision, String target, Set<String> sessions, boolean nativeReached) throws Exception {
+        if (nativeReached) backend.settled(root, target, sessions);
+        boolean finished = checkpoint(root, id, revision, value -> {
+            JSONArray saved = value.getJSONArray("resources");
+            value.put("sessionCount", sessions.size()).put("cancelledCount", target.equals("restore") ? 0 : sessions.size())
+                    .put("resourceCount", saved.length()).put("cleanedCount", saved.length())
+                    .put("status", "complete").put("phase", "complete").put("nextAttemptAt", 0)
+                    .put("targetReached", nativeReached).put("outcome", nativeReached ? "" : "no_record")
+                    .put("sessions", new JSONArray()).put("cancelled", new JSONArray()).put("resources", new JSONArray());
+            value.remove("step"); value.remove("cancelCursor"); value.remove("cleanupCursor");
+        });
+        if (finished) deferred.remove(root);
+        return finished;
     }
     interface MarkerWriter { void write(File file, String value) throws Exception; }
 
@@ -403,7 +431,7 @@ final class SessionRemovals implements AutoCloseable {
         }
     }
     private static boolean reached(State state, String target) {
-        return target.equals("delete") ? state == State.ABSENT : state == State.ARCHIVED;
+        return state == (target.equals("delete") ? State.ABSENT : target.equals("archive") ? State.ARCHIVED : State.ACTIVE);
     }
     private static void mergeResources(JSONObject job, JSONArray captured) throws JSONException {
         JSONArray saved = job.getJSONArray("resources"); Set<String> ids = new HashSet<>();

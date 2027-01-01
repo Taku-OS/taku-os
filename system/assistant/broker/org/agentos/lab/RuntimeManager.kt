@@ -374,6 +374,13 @@ internal object RuntimeManager {
     @JvmStatic
     fun hasAcpHistory(): Boolean = registry.savedAcpThreads().isNotEmpty()
 
+    /** Refuses a conversation that is archived, deleted or on its way there: it can be read at most, not run or pinned. */
+    @JvmStatic
+    @Throws(IOException::class)
+    fun requireAvailableAcpThread(id: String) {
+        if (!registry.available(id) || SessionRemovalRuntime.pending(id)) throw IOException("THREAD_UNAVAILABLE")
+    }
+
     @JvmStatic
     fun restoreAcpThreads() {
         for (id in registry.savedAcpThreads()) {
@@ -385,8 +392,16 @@ internal object RuntimeManager {
     }
 
     @JvmStatic
+    fun acpRemovalState(id: String): SessionRemovals.State = registry.removalState(id)
+
+    /** The archived threads of the other runtimes, as they were last saved. */
+    @JvmStatic
+    fun archivedAcpThreads(): List<JSONObject> = registry.savedAcpThreads(archived = true).mapNotNull(AgentViews::existing)
+
+    /** A conversation as it was last saved, archived or not. */
+    @JvmStatic
     fun readAcpThread(id: String): JSONObject {
-        if (!registry.available(id) || SessionRemovalRuntime.pending(id)) throw IOException("THREAD_UNAVAILABLE")
+        if (registry.removalState(id) == SessionRemovals.State.ABSENT || SessionRemovalRuntime.pending(id)) throw IOException("THREAD_UNAVAILABLE")
         return AgentViews.restoreAcp(id) ?: throw IOException("THREAD_UNAVAILABLE")
     }
 
@@ -408,24 +423,34 @@ internal object RuntimeManager {
     }
 
     internal fun runReserved(directory: File, request: JSONObject, requestedThread: String, runtimeId: String) {
-        val runtime = try {
-            acquireAcp(runtimeId)
-        } catch (error: IOException) {
-            val failure = RuntimeStartFailure.fromCode(error.message) ?: throw error
-            finish(directory, request, "failed", failure.message)
-            return
+        if (requestedThread.isEmpty()) {
+            val runtime = startedRuntime(directory, request, runtimeId) ?: return
+            val created = createAcpThread().getJSONObject("thread").getString("id")
+            running(created) { runIn(directory, request, created, runtimeId, runtime) }
+        } else running(requestedThread) {
+            requireAvailableAcpThread(requestedThread)
+            val runtime = startedRuntime(directory, request, runtimeId) ?: return@running
+            readAcpThread(requestedThread)
+            runIn(directory, request, requestedThread, runtimeId, runtime)
         }
-        val threadId: String
-        var remoteSessionId: String
-        if (requestedThread.isNotEmpty()) {
-            threadId = requestedThread
-            readAcpThread(threadId)
-            remoteSessionId = registry.threadRemoteSessionId(threadId)
-        } else {
-            val created = createAcpThread()
-            threadId = created.getJSONObject("thread").getString("id")
-            remoteSessionId = registry.threadRemoteSessionId(threadId)
-        }
+    }
+
+    /** Counts as work in [thread] from before its runtime starts, so that an archive which needs it idle sees it. */
+    private fun running(thread: String, work: () -> Unit) {
+        NativeBridge.admissions.begin(thread)
+        try { work() } finally { NativeBridge.admissions.end(thread) }
+    }
+
+    private fun startedRuntime(directory: File, request: JSONObject, runtimeId: String): AcpAgentRuntime? = try {
+        acquireAcp(runtimeId)
+    } catch (error: IOException) {
+        val failure = RuntimeStartFailure.fromCode(error.message) ?: throw error
+        finish(directory, request, "failed", failure.message)
+        null
+    }
+
+    private fun runIn(directory: File, request: JSONObject, threadId: String, runtimeId: String, runtime: AcpAgentRuntime) {
+        var remoteSessionId = registry.threadRemoteSessionId(threadId)
         val turnId = UUID.randomUUID().toString()
         val mode = AcpPrompt.permissionMode(request)
         val prompt = try {
@@ -463,6 +488,8 @@ internal object RuntimeManager {
             val active = ActiveAcpTurn(directory, runtimeId, threadId, remoteSessionId, turnId)
             active.bind(request, runtime.runtimeVersion)
             activeAcpTurn = active
+            // A removal submitted since then stops the turn it finds ([stopAcpTurn]); one from before finds none.
+            requireAvailableAcpThread(threadId)
             NativeBridge.imagesSubmitted(threadId, turnId, prompt.pictures)
             TaskBroker.state(directory, request, "running", "Taku is working. You can continue using your phone.")
             val reply = try {
@@ -486,6 +513,18 @@ internal object RuntimeManager {
         TaskBroker.state(directory, request, state, message)
         CodexAppServer.writePanelCompletion(directory, request, state)
         TaskBroker.finish(directory, state)
+    }
+
+    /** Stops the turn [thread] is running, if any. Fails while that one has yet to reach its runtime; it can be stopped a moment later. */
+    @JvmStatic
+    @Throws(IOException::class)
+    fun stopAcpTurn(thread: String) {
+        val active = activeAcpTurn?.takeIf { it.threadId == thread } ?: return
+        try {
+            controlAcpTurn("turn/interrupt", JSONObject().put("threadId", thread).put("turnId", active.turnId))
+        } catch (error: IOException) {
+            if (error.message != "TURN_CHANGED" || activeAcpTurn === active) throw error
+        }
     }
 
     @JvmStatic

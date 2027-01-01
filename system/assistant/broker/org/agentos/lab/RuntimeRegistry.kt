@@ -266,20 +266,26 @@ internal class RuntimeRegistry(
         writeFile(File(threadsDir, "$threadId.meta.json"), meta.toString())
     }
 
-    fun savedAcpThreads(): List<String> = threadsDir.list().orEmpty().mapNotNull { name ->
+    fun savedAcpThreads(archived: Boolean = false): List<String> = threadsDir.list().orEmpty().mapNotNull { name ->
         if (!name.endsWith(".meta.json")) return@mapNotNull null
         val id = name.removeSuffix(".meta.json")
-        if (threadRuntimeId(id) != CODEX_ID && available(id)) id else null
+        val state = if (archived) SessionRemovals.State.ARCHIVED else SessionRemovals.State.ACTIVE
+        if (threadRuntimeId(id) != CODEX_ID && removalState(id) == state) id else null
     }
 
-    fun available(id: String): Boolean {
-        if (!THREAD_UUID.matches(id)) return false
+    fun available(id: String): Boolean = removalState(id) == SessionRemovals.State.ACTIVE
+
+    /** Archived and deleted threads of these runtimes are only marked so: no runtime holds that state for the phone, as Codex does for its own. */
+    fun removalState(id: String): SessionRemovals.State {
+        if (!THREAD_UUID.matches(id)) return SessionRemovals.State.ABSENT
         val marker = File(runtimeRoot, "thread-availability/$id.json")
-        if (!marker.isFile) return true
-        return runCatching {
-            val record = JSONObject(marker.readText())
-            record.optString("threadId") == id && record.optString("state") == "current"
-        }.getOrDefault(false)
+        if (!marker.isFile) return SessionRemovals.State.ACTIVE
+        val record = runCatching { JSONObject(marker.readText()) }.getOrNull()?.takeIf { it.optString("threadId") == id }
+        return when (record?.optString("state")) {
+            "current" -> SessionRemovals.State.ACTIVE
+            "archived" -> SessionRemovals.State.ARCHIVED
+            else -> SessionRemovals.State.ABSENT
+        }
     }
 
     private fun readThreadMeta(threadId: String): JSONObject? {

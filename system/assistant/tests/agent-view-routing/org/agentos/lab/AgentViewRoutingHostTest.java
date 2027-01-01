@@ -84,6 +84,32 @@ public final class AgentViewRoutingHostTest {
         identity(read(metadataOnly, false), OTHER_PARENT, updatedPath);
     }
 
+    private static java.util.List<String> listed() throws Exception {
+        AgentViews.index();
+        JSONArray rows = new JSONObject(Files.readString(new File(AgentViews.ROOT, "threads.json").toPath())).getJSONArray("data");
+        java.util.List<String> ids = new java.util.ArrayList<>();
+        for (int i = 0; i < rows.length(); i++) ids.add(rows.getJSONObject(i).getString("id"));
+        return ids;
+    }
+
+    private static void readingAnArchivedThreadDoesNotListIt() throws Exception {
+        JSONObject thread = thread("appServer");
+        String id = thread.getString("id");
+        read(thread, false);
+        check(listed().contains(id), "a thread in use is listed");
+        NativeBridge.threadAvailability(id, "archived");
+        AgentViews.remove(id);
+        read(thread, true);
+        check(AgentViews.archived(id) && !listed().contains(id), "an archived one can be read, and stays archived and out of the list");
+        NativeBridge.threadAvailability(id, "current");
+        check(listed().contains(id), "restored, it is back");
+        NativeBridge.threadAvailability(id, "deleted");
+        read(thread, false);
+        NativeBridge.threadAvailability(id, "current");
+        check(new JSONObject(Files.readString(new File(AgentViews.ROOT.getParentFile(), "thread-availability/" + id + ".json").toPath()))
+                .getString("state").equals("deleted"), "a deletion is never taken back");
+    }
+
     private static void routingFieldsAreNotDisplayText() throws Exception {
         String path = "/root/" + "original-child-".repeat(1500);
         JSONObject thread = thread(spawned(PARENT, path))
@@ -347,6 +373,7 @@ public final class AgentViewRoutingHostTest {
         CodexAppServer.shared = new CodexAppServer();
         nativeReadKeepsChildIdentity();
         refreshAndReloadKeepChildIdentity();
+        readingAnArchivedThreadDoesNotListIt();
         routingFieldsAreNotDisplayText();
         ordinarySourcesAndExplicitReplacement();
         sourceIsCopiedAndTotalLimitStillApplies();

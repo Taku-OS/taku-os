@@ -23,6 +23,11 @@ final class TaskRequests {
         publishedOptions = options;
         return "123";
     }
+    static final class Refused extends java.io.IOException {
+        private final String code;
+        Refused(String code) { super(code); this.code = code; }
+        String getCode() { return code; }
+    }
     interface BeforePublish { void persist(String taskId) throws Exception; }
     static void write(File file, String value) throws java.io.IOException {
         java.util.function.BiConsumer<File,String> observer=beforeWrite;
