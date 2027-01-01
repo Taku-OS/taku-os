@@ -52,8 +52,11 @@ public final class SessionRemovalsTest {
             applied.add(root + ":" + target); applying.countDown();
             CompletableFuture<Void> gate = archiveGate;
             if (target.equals("archive") && gate != null) gate.get(CleanupWork.timeout(), TimeUnit.MILLISECONDS);
-            states.put(root, target.equals("delete") ? SessionRemovals.State.ABSENT : SessionRemovals.State.ARCHIVED);
+            states.put(root, target.equals("delete") ? SessionRemovals.State.ABSENT
+                    : target.equals("archive") ? SessionRemovals.State.ARCHIVED : SessionRemovals.State.ACTIVE);
         }
+        final List<String> settled = new CopyOnWriteArrayList<>();
+        public void settled(String root, String target, Set<String> sessions) throws Exception { settled.add(root + ":" + target); }
         public void cancel(String session) throws Exception {
             cancelled.add(session); if (session.equals(badCancel)) throw new IOException("local cancellation failed");
         }
@@ -108,6 +111,133 @@ public final class SessionRemovalsTest {
             check(result.getString("target").equals("delete") && result.getBoolean("completed"), "late archive never replaces the current delete target");
             check(Collections.frequency(fake.applied, id(1) + ":archive") == 1 && Collections.frequency(fake.applied, id(1) + ":delete") == 1,
                     "only the latest target is retried after upgrade");
+        }
+    }
+    static void restore() throws Exception {
+        Path path = Files.createTempDirectory("removal-restore"); Fake fake = new Fake(); AtomicLong clock = new AtomicLong(1_000);
+        try (SessionRemovals store = store(path, fake, clock)) {
+            store.submit(id(1), "archive");
+            try { store.submit(id(1), "restore"); throw new AssertionError(); }
+            catch (IOException refused) { check(refused.getMessage().equals("SESSION_REMOVAL_IN_PROGRESS"), "a restore is refused until the archive's cleanup is done"); }
+            check(store.query(id(1), "").getString("target").equals("archive"), "and leaves the archive as it was");
+            cycle(store);
+            int cancelled = fake.cancelled.size(), cleaned = fake.cleaned.size();
+            JSONObject accepted = store.submit(id(1), "restore");
+            check(accepted.getBoolean("accepted") && store.pending(id(1)) && !store.pending(id(2)), "a restore fences its conversation until it is back");
+            cycle(store);
+            JSONObject result = store.query(id(1), accepted.getString("requestId"));
+            check(result.getBoolean("completed") && result.getBoolean("targetReached") && !store.pending(id(1)), "the conversation is back and usable");
+            check(fake.states.get(id(1)) == SessionRemovals.State.ACTIVE && fake.cancelled.size() == cancelled && fake.cleaned.size() == cleaned, "restoring stops and cleans nothing");
+            check(fake.settled.equals(List.of(id(1) + ":archive", id(1) + ":restore")), "each target settles what the phone keeps once: " + fake.settled);
+            store.submit(id(1), "restore"); cycle(store);
+            check(Collections.frequency(fake.applied, id(1) + ":restore") == 1, "a conversation already in the list is not restored again");
+
+            fake.states.put(id(9), SessionRemovals.State.ABSENT);
+            store.submit(id(9), "restore"); cycle(store);
+            check(store.query(id(9), "").getString("outcome").equals("no_record") && !fake.settled.contains(id(9) + ":restore"), "a deleted conversation cannot come back");
+        }
+        // Interrupted by a restart, then replaced: the newest word of the user wins.
+        fake.states.put(id(1), SessionRemovals.State.ARCHIVED);
+        try (SessionRemovals store = store(path, fake, clock)) { store.submit(id(1), "restore"); }
+        try (SessionRemovals store = store(path, fake, clock)) {
+            check(store.pending(id(1)) && store.query(id(1), "").getString("target").equals("restore"), "an unfinished restore survives a restart");
+            JSONObject replaced = store.submit(id(1), "delete");
+            check(replaced.getString("target").equals("delete") && replaced.getLong("revision") == 2, "delete replaces a restore that has not finished");
+            cycle(store);
+            check(fake.states.get(id(1)) == SessionRemovals.State.ABSENT && store.query(id(1), "").getBoolean("completed"), "and is carried out in full");
+        }
+    }
+    /** A Codex with one conversation, id(1), and its sub-agents id(2) and id(3), all archived. */
+    static class Family implements PhoneSubAgents.Rpc {
+        final Set<String> archived = new LinkedHashSet<>(List.of(id(1), id(2), id(3))), active = new LinkedHashSet<>();
+        final List<String> order = new CopyOnWriteArrayList<>();
+        /** What an unarchive of this conversation comes to, before or after it takes effect; null answers. */
+        final Map<String, Exception> refused = new ConcurrentHashMap<>(), unanswered = new ConcurrentHashMap<>();
+        volatile boolean brokenPages;
+        public JSONObject call(String method, JSONObject params) throws Exception {
+            if (method.equals("thread/loaded/list")) return new JSONObject().put("data", new JSONArray()).put("nextCursor", JSONObject.NULL);
+            if (method.equals("thread/list")) {
+                boolean family = params.has("ancestorThreadId");
+                JSONArray data = new JSONArray();
+                for (String one : params.optBoolean("archived") ? archived : active)
+                    if (!family || !one.equals(id(1))) data.put(new JSONObject().put("id", one));
+                JSONObject page = new JSONObject().put("data", data);
+                return brokenPages && !family ? page : page.put("nextCursor", JSONObject.NULL);
+            }
+            check(method.equals("thread/unarchive"), "only a restore is asked for: " + method);
+            String one = params.getString("threadId");
+            order.add(one);
+            Exception refusal = refused.remove(one), lost = unanswered.remove(one);
+            if (refusal != null) throw refusal;
+            if (archived.remove(one)) active.add(one);
+            if (lost != null) throw lost;
+            return new JSONObject().put("thread", new JSONObject().put("id", one));
+        }
+    }
+    static void unrestored(Family codex, String why) throws Exception {
+        try { PhoneSubAgents.unarchive(codex, id(1)); throw new AssertionError(why); }
+        catch (IOException | TimeoutException expected) { check(codex.archived.contains(id(1)) && !codex.order.contains(id(1)), why); }
+    }
+    /** Archiving takes the sub-agents along, and the runtime's own unarchive leaves them behind. */
+    static void restoredFamily() throws Exception {
+        Family codex = new Family();
+        PhoneSubAgents.unarchive(codex, id(1));
+        check(codex.order.equals(List.of(id(2), id(3), id(1))) && codex.archived.isEmpty(), "its sub-agents come back before it: " + codex.order);
+
+        codex = new Family();
+        codex.refused.put(id(2), new IOException("no answer yet"));
+        unrestored(codex, "a sub-agent that is still archived keeps the conversation archived");
+        PhoneSubAgents.unarchive(codex, id(1));
+        check(codex.archived.isEmpty(), "and the next attempt brings all of them back");
+
+        codex = new Family();
+        codex.unanswered.put(id(2), new TimeoutException("the answer was lost"));
+        PhoneSubAgents.unarchive(codex, id(1));
+        check(codex.archived.isEmpty() && codex.order.equals(List.of(id(2), id(3), id(1))), "a lost answer is settled by finding the sub-agent active");
+
+        codex = new Family();
+        Family gone = codex;
+        gone.archived.remove(id(2));
+        gone.refused.put(id(2), new IOException("no archived rollout"));
+        PhoneSubAgents.Rpc stale = new PhoneSubAgents.Rpc() {
+            boolean listed;
+            public JSONObject call(String method, JSONObject params) throws Exception {
+                JSONObject answer = gone.call(method, params);
+                // Deleted between being listed and being asked for.
+                if (!listed && params.has("ancestorThreadId")) { listed = true; answer.getJSONArray("data").put(new JSONObject().put("id", id(2))); }
+                return answer;
+            }
+        };
+        PhoneSubAgents.unarchive(stale, id(1));
+        check(gone.active.contains(id(1)) && !gone.active.contains(id(2)), "a sub-agent that is gone for good does not keep the conversation away");
+
+        codex = new Family();
+        codex.unanswered.put(id(2), new TimeoutException("the answer was lost"));
+        codex.brokenPages = true;
+        unrestored(codex, "lists that are not complete prove nothing");
+    }
+    /** The one request survives a failure and a restart, and ends without being made again. */
+    static void restoredFamilyAfterRestart() throws Exception {
+        Path path = Files.createTempDirectory("family-restore"); AtomicLong clock = new AtomicLong(1_000);
+        Family codex = new Family();
+        codex.refused.put(id(2), new TimeoutException("no answer"));
+        Fake backend = new Fake() {
+            public SessionRemovals.State state(String root) throws Exception { return PhoneSubAgents.removalState(codex, root); }
+            public void apply(String root, String target) throws Exception { PhoneSubAgents.unarchive(codex, root); }
+        };
+        String request;
+        try (SessionRemovals store = store(path, backend, clock)) {
+            request = store.submit(id(1), "restore").getString("requestId");
+            cycle(store);
+            JSONObject waiting = store.query(id(1), request);
+            check(!waiting.getBoolean("completed") && waiting.getString("phase").equals("retry") && store.pending(id(1)), "the request stays pending");
+            check(codex.archived.equals(Set.of(id(1), id(2), id(3))), "and the conversation stays archived with its family");
+        }
+        try (SessionRemovals store = store(path, backend, clock)) {
+            cycle(store);
+            JSONObject done = store.query(id(1), request);
+            check(done.getBoolean("completed") && done.getBoolean("targetReached") && !store.pending(id(1)), "a restarted broker finishes the same request");
+            check(codex.active.equals(Set.of(id(1), id(2), id(3))) && codex.order.get(codex.order.size() - 1).equals(id(1)), "the family is back, the conversation last: " + codex.order);
         }
     }
     static void childNotifications() throws Exception {
@@ -450,7 +580,7 @@ public final class SessionRemovalsTest {
         if (arguments.length > 0 && arguments[0].equals("empty-sessions")) {
             emptySessions(); System.out.println("Empty session removals: " + checks + " checks passed"); return;
         }
-        childNotifications(); callCleanupAfterDelete(); durableDedupAndUpgrade(); inFlightUpgrade(false); inFlightUpgrade(true); partialCleanupAndRestart();
+        restore(); restoredFamily(); restoredFamilyAfterRestart(); childNotifications(); callCleanupAfterDelete(); durableDedupAndUpgrade(); inFlightUpgrade(false); inFlightUpgrade(true); partialCleanupAndRestart();
         failedEnumerationAndQueries(); boundedWorkers(); locksAndCommands(); completedRetention(); abruptProcessRecovery();
         commandTimeoutInsideWorker(); overlappingFamilies(); corruptAndFailedPersistence();
         archivedGoalRevalidation();

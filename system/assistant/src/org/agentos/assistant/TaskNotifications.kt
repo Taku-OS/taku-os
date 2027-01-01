@@ -57,8 +57,8 @@ internal object TaskNotifications {
     /** Shared by the GUI management surface and open-access CLI. */
     @JvmStatic
     fun removals(context: Context, input: JSONObject): JSONObject {
-        val result = NativeClient.exchange(JSONObject(input.toString()).put("op", "sessionRemovals"))
-        if (input.optString("action") == "submit" && result.optBoolean("accepted")) {
+        val result = SessionRemovalRequests.exchange(input)
+        if (input.optString("action") == "submit" && input.optString("target") != "restore" && result.optBoolean("accepted")) {
             try { cancelForThread(context, result.getString("threadId")) }
             catch (failure: Exception) { Log.w("AgentOSNotify", "Thread notification cleanup will retry", failure) }
         }

@@ -35,10 +35,11 @@ final class FeedAgentOnDevice {
             @Override public boolean usable(String thread) throws Exception {
                 if (!RuntimeManager.isCodexThread(thread)) {
                     try {
+                        RuntimeManager.requireAvailableAcpThread(thread);
                         RuntimeManager.readAcpThread(thread);
                         return true;
                     } catch (Exception gone) {
-                        // RuntimeManager.readAcpThread throws IOException("THREAD_UNAVAILABLE"), undeclared to Java.
+                        // Both throw IOException("THREAD_UNAVAILABLE").
                         if ("THREAD_UNAVAILABLE".equals(gone.getMessage())) return false;
                         throw gone;
                     }

@@ -5,6 +5,9 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.channels.FileChannel;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -12,6 +15,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
 
 /**
  * What the conversation list shows about each thread beyond Codex's own metadata
@@ -23,6 +27,8 @@ import java.util.concurrent.TimeUnit;
  *   <li>{@code lastReplyAt}: when the AI last finished a turn (a reply or an error the user should see);</li>
  *   <li>{@code lastReplyText}: the opening of its latest final answer, one line, for a finished Task's card;</li>
  *   <li>{@code readAt}: when a reader last marked the thread read ({@link #markRead});</li>
+ *   <li>{@code pinnedToTopAt}: when the user or an Agent pinned the thread to the top ({@link #pinToTop});</li>
+ *   <li>{@code usedAt} / {@code restoredAt}: for a thread back from the archive ({@link #restored});</li>
  *   <li>{@code title}: a short title the model wrote from the user's first request.</li>
  * </ul>
  *
@@ -32,8 +38,11 @@ import java.util.concurrent.TimeUnit;
 final class ThreadActivity {
     private ThreadActivity() {}
 
-    static final File FILE = new File(AgentViews.ROOT, "thread-activity.json");
-    /** Oldest records beyond this are dropped; the list itself shows at most 100 threads. */
+    private static File file = new File(AgentViews.ROOT, "thread-activity.json");
+    /**
+     * Oldest records beyond this are dropped; the list itself shows at most 100 threads. A pinned
+     * thread's record is neither dropped nor counted: only unpinning it ends the pin.
+     */
     static final int MAX_THREADS = 400;
     static final int MAX_TEXT = 280;
     static final int MAX_TITLE = 60;
@@ -46,6 +55,11 @@ final class ThreadActivity {
         return t;
     });
     private static boolean writePending;
+    /**
+     * Held from copying the record to its file being in place, so an older copy never lands over a
+     * newer one. Taken before this class's lock, never while holding it.
+     */
+    private static final Object diskLock = new Object();
     /** Changes within this window go to disk in one write. */
     static final long WRITE_DELAY_MS = 300;
     private static final ExecutorService titles = Executors.newSingleThreadExecutor(r -> {
@@ -57,9 +71,12 @@ final class ThreadActivity {
     /** For tests: replaces the persisted record. */
     static synchronized void reset(JSONObject value) { records = value; }
 
+    /** For tests: what a restarted broker reads, the record at [from]. */
+    static synchronized void restart(File from) { file = from; records = null; }
+
     private static JSONObject records() {
         if (records == null) {
-            try { records = FILE.isFile() ? new JSONObject(TaskBroker.read(FILE)).optJSONObject("threads") : null; }
+            try { records = file.isFile() ? new JSONObject(TaskBroker.read(file)).optJSONObject("threads") : null; }
             catch (Exception unreadable) { records = null; }
             if (records == null) records = new JSONObject();
             if (repair(records)) save();
@@ -132,29 +149,40 @@ final class ThreadActivity {
     }
 
     private static void write() {
-        String text;
-        synchronized (ThreadActivity.class) {
-            writePending = false;
-            try {
-                JSONObject all = records();
-                if (all.length() > MAX_THREADS) {
-                    List<String> ids = new ArrayList<>();
-                    for (Iterator<String> it = all.keys(); it.hasNext(); ) ids.add(it.next());
-                    ids.sort((a, b) -> Long.compare(latest(all.optJSONObject(a)), latest(all.optJSONObject(b))));
-                    for (int i = 0; i < ids.size() - MAX_THREADS; i++) all.remove(ids.get(i));
-                }
-                text = new JSONObject().put("schema", "taku.thread-activity/1").put("threads", all).toString();
-            } catch (Exception unwritable) {
-                return;
-            }
-        }
         try {
-            AgentViews.ROOT.mkdirs();
-            TaskBroker.write(FILE, text);
+            persist();
         } catch (Exception ignored) {
             // The list falls back to Codex's own preview; a failed write must not fail the turn that caused it.
         }
     }
+
+    /** Writes the record now; returns once the file is in place. Never called holding this class's lock. */
+    private static void persist() throws Exception {
+        synchronized (diskLock) {
+            String text;
+            synchronized (ThreadActivity.class) {
+                writePending = false;
+                JSONObject all = records();
+                evict(all);
+                text = new JSONObject().put("schema", "taku.thread-activity/1").put("threads", all).toString();
+            }
+            file.getParentFile().mkdirs();
+            TaskBroker.write(file, text);
+        }
+    }
+
+    private static void evict(JSONObject all) {
+        List<String> ids = new ArrayList<>();
+        for (Iterator<String> it = all.keys(); it.hasNext(); ) {
+            String id = it.next();
+            if (!pinned(all.optJSONObject(id))) ids.add(id);
+        }
+        if (ids.size() <= MAX_THREADS) return;
+        ids.sort((a, b) -> Long.compare(latest(all.optJSONObject(a)), latest(all.optJSONObject(b))));
+        for (int i = 0; i < ids.size() - MAX_THREADS; i++) all.remove(ids.get(i));
+    }
+
+    private static boolean pinned(JSONObject one) { return one != null && one.has("pinnedToTopAt"); }
 
     /**
      * Whether a thread (a view or a list row) has a name of its own. Android's org.json returns the
@@ -298,8 +326,66 @@ final class ThreadActivity {
     }
 
     /**
+     * Pins [thread] to the top of the Task list, or unpins it; returns its row fields. Unlike the
+     * rest of this record a pin is the user's own choice and nothing rebuilds it, so this answers
+     * only once the file is on disk, and a pin that could not be saved is taken back.
+     */
+    static JSONObject pinToTop(String thread, boolean pin, long now) throws Exception {
+        if (!thread.matches("[a-f0-9-]{36}")) throw new IllegalArgumentException("Invalid conversation identifier");
+        synchronized (diskLock) {
+            Object before;
+            synchronized (ThreadActivity.class) {
+                JSONObject one = pin ? record(thread) : records().optJSONObject(thread);
+                before = one == null ? null : one.opt("pinnedToTopAt");
+                if (pin && before == null) one.put("pinnedToTopAt", now);
+                else if (!pin && before != null) one.remove("pinnedToTopAt");
+            }
+            try {
+                persist();
+                // The rename itself must survive a power cut too, not only the file's content.
+                try (FileChannel directory = FileChannel.open(file.getParentFile().toPath(), StandardOpenOption.READ)) { directory.force(true); }
+            } catch (Exception unsaved) {
+                synchronized (ThreadActivity.class) {
+                    JSONObject one = record(thread);
+                    if (before == null) one.remove("pinnedToTopAt");
+                    else one.put("pinnedToTopAt", before);
+                }
+                throw new IOException("PIN_NOT_SAVED");
+            }
+        }
+        return fields(thread, new JSONObject().put("threadId", thread));
+    }
+
+    interface Reader { JSONObject read(String thread) throws Exception; }
+
+    /**
+     * The pinned threads the list page did not reach ([listed] says which it has), read one by one:
+     * a pin keeps its place however long ago the thread was used. Like that page, only threads of
+     * the [provider] in use count.
+     */
+    static List<JSONObject> pinnedBeyond(Predicate<String> listed, Reader reader, String provider) {
+        List<String> ids = new ArrayList<>();
+        synchronized (ThreadActivity.class) {
+            for (Iterator<String> it = records().keys(); it.hasNext(); ) {
+                String id = it.next();
+                if (pinned(records().optJSONObject(id)) && !listed.test(id)) ids.add(id);
+            }
+        }
+        List<JSONObject> threads = new ArrayList<>();
+        for (String id : ids) {
+            try {
+                JSONObject thread = reader.read(id);
+                if (provider.equals(thread.optString("modelProvider"))) threads.add(thread);
+            } catch (Exception unavailable) {
+                System.err.println("A pinned conversation could not be read; the list goes on without it");
+            }
+        }
+        return threads;
+    }
+
+    /**
      * Adds this record's list fields to [row] ({@code lastUserText, lastUserAt, lastReplyAt, readAt,
-     * unread}); a row without a name of its own takes the generated title.
+     * unread, pinnedToTop, pinnedToTopAt}); a row without a name of its own takes the generated title.
      */
     static synchronized JSONObject fields(String thread, JSONObject row) throws Exception {
         JSONObject one = records().optJSONObject(thread);
@@ -309,10 +395,29 @@ final class ThreadActivity {
             if (one.has("lastUserAt")) row.put("lastUserAt", one.getLong("lastUserAt"));
             if (one.has("lastReplyText")) row.put("lastReplyText", one.getString("lastReplyText"));
             if (one.has("title") && !hasName(row)) row.put("name", one.getString("title"));
+            if (pinned(one)) row.put("pinnedToTopAt", one.getLong("pinnedToTopAt"));
+            long updated = ThreadListOrder.seconds(row, "updatedAt"), used = lastUsed(one, updated);
+            if (used != updated) row.put("updatedAt", used);
         }
         if (reply > 0) row.put("lastReplyAt", reply);
         if (read > 0) row.put("readAt", read);
-        return row.put("unread", reply > read);
+        return row.put("unread", reply > read).put("pinnedToTop", pinned(one));
+    }
+
+    /**
+     * [thread], last changed at [updated] (Unix seconds), came back from the archive, which stamped its
+     * {@code updatedAt} with [stamped] though nobody used it then: the list goes by the time it was last
+     * used until it changes again.
+     */
+    static synchronized void restored(String thread, long updated, long stamped) throws Exception {
+        JSONObject one = record(thread);
+        one.put("usedAt", lastUsed(one, updated)).put("restoredAt", stamped);
+        save();
+    }
+
+    /** When a thread the runtime calls [updated] was last used: earlier than that if only a restore changed it since. */
+    private static long lastUsed(JSONObject one, long updated) throws Exception {
+        return one.has("restoredAt") && updated <= one.getLong("restoredAt") ? one.getLong("usedAt") : updated;
     }
 
     static synchronized void forget(String thread) {

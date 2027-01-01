@@ -233,3 +233,20 @@ test('the open conversation reports its own state without a read', async () => {
   assert.equal(world.board().states.elsewhere, undefined);
   assert.equal(world.calls.length, reads);
 });
+
+test('a Task is checked at once whether it is followed or not; only a followed one goes onto the board', async () => {
+  const world = gateway({build: snapshot('build'), old: snapshot('old', {activeTurnId: 'turn-1'})});
+  const awaited = [], read = world.host.read;
+  world.host.read = (id, now) => { awaited.push([id, now]); return read(id); };
+  const follower = createTaskFollower(world.host);
+  follower.follow(['build']);
+  await settle();
+  assert.equal((await follower.check('old')).status, 'inProgress');
+  assert.equal(world.board().states.old, undefined);
+  world.threads.build = snapshot('build', {activeTurnId: 'turn-1'});
+  assert.equal((await follower.check('build')).status, 'inProgress');
+  assert.equal(world.board().states.build.status, 'inProgress');
+  assert.deepEqual(awaited, [['build', false], ['old', true], ['build', true]]);
+  world.threads.old = new Error('offline');
+  assert.equal(await follower.check('old'), null);
+});

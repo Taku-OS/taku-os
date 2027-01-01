@@ -160,6 +160,8 @@ export interface ThreadSummary {
   unread: boolean;
   /** The runtime is working in this conversation right now. */
   working: boolean;
+  /** Kept above the other Tasks by the user or an agent (broker ThreadActivity). */
+  pinnedToTop: boolean;
 }
 export interface WorkspaceView {
   threadId: string;
@@ -560,6 +562,7 @@ export function projectThreads(value: unknown): ThreadSummary[] {
       activityAt: Math.max(millis(t.lastUserAt), millis(t.lastReplyAt), millis(updatedAt)),
       unread: t.unread === true,
       working: status === 'active',
+      pinnedToTop: t.pinnedToTop === true,
     };
   });
 }

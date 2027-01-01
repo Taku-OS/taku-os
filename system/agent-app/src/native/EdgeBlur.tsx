@@ -22,6 +22,12 @@ export type EdgeBlurProps = ViewProps & {
    */
   glass?: GlassBackdrop | readonly GlassBackdrop[] | null;
   /**
+   * How long `uniformSigma` and `glass` take to come in and to go out (ms); 0, the default, for at once.
+   * Both run on `chatMotion.fadeEase`. The `glass` mixes in and out as a card fading with it does; one
+   * `uniformSigma` that goes while another over it comes in the same time leaves the blur as it is.
+   */
+  rampMs?: number; glassRampMs?: number;
+  /**
    * The Home feed's edge lens on the left and right (Figma "Taku · Edge Refraction"): children
    * running off either side magnify slightly, split their colours and soften.
    */
@@ -40,7 +46,7 @@ export const EdgeBlur = memo(function EdgeBlur({glass, ...props}: EdgeBlurProps)
   // Native does not send a redundant props transaction that clears and re-applies RenderEffect.
   const flatGlass = useMemo(() => flattenGlass(glass), [glass]);
   if (!NativeEdgeBlur) {
-    const {topSharp: _a, topFull: _b, bottomSharp: _c, bottomFull: _d, sigma: _e, fade: _f, uniformSigma: _g, refraction: _h, ...rest} = props;
+    const {topSharp: _a, topFull: _b, bottomSharp: _c, bottomFull: _d, sigma: _e, fade: _f, uniformSigma: _g, refraction: _h, rampMs: _i, glassRampMs: _j, ...rest} = props;
     return <View {...rest}/>;
   }
   return <NativeEdgeBlur {...props} glass={flatGlass}/>;
