@@ -772,6 +772,8 @@ public final class NativeBridgeRoutingTest {
                 {"library_configure", new JSONObject().put("queryEnabled", true), true, "settings"},
                 {"library_configure", new JSONObject().put("queryEnabled", false).put("library", new JSONObject().put("screenshots", true)), true, "settings"},
                 {"library_configure", new JSONObject().put("retentionDays", 1), true, "settings"},
+                {"library_configure", new JSONObject().put("saveSyncXiaohongshu", true), true, "settings"},
+                {"library_configure", new JSONObject().put("saveSyncXiaohongshu", false), false, "settings"},
                 {"library_configure", new JSONObject().put("queryEnabled", false).put("library", new JSONObject().put("screenshots", false)), false, "settings"}};
         for (String mode : new String[]{"readOnly", "ask", "full"}) for (Object[] change : changes) {
             NativeBridge.setPhonePermission(thread, mode);

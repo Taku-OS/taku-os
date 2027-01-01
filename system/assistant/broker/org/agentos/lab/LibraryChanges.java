@@ -14,7 +14,8 @@ final class LibraryChanges {
             "library_clear_captures", "clearCaptures", "library_configure", "configure");
     private static final Set<String> SAVED_SETTINGS = Set.of("screenshots", "placeReminders", "aiFiling", "appearance");
     private static final Set<String> SETTINGS = Set.of("enabled", "takuChats", "queryEnabled", "agentProfile", "agentBoard", "nudges",
-            "autoOrganize", "retentionDays", "userName", "library");
+            "autoOrganize", "retentionDays", "userName", "library",
+            "saveSyncBrowser", "saveSyncXiaohongshu", "saveSyncInstagram", "saveSyncYoutube");
 
     private LibraryChanges() {}
 
