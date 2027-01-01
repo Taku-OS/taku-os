@@ -160,11 +160,11 @@ final class NotebookArrivalIntent {
     }
 
     private static SharedPreferences prefs(Context context) {
-        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        return SealedCache.open(context, "arrival_intents", PREFS);
     }
 
     private static Hint readCache(Context context, String id, String fingerprint) {
-        String stored = prefs(context).getString(id, "");
+        String stored = SealedCache.get(context, prefs(context), id, "");
         String prefix = fingerprint + "\n";
         if (!stored.startsWith(prefix)) return null;
         try {
@@ -181,7 +181,7 @@ final class NotebookArrivalIntent {
             order.remove("");
             order.remove(id);
             order.add(id);
-            var changes = prefs.edit().putString(id, fingerprint + "\n" + result);
+            var changes = prefs.edit().putString(id, SealedCache.seal(context, id, fingerprint + "\n" + result));
             if (order.size() > CACHE_CAPACITY) {
                 var oldest = order.iterator();
                 changes.remove(oldest.next());

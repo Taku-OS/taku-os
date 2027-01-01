@@ -38,7 +38,7 @@ final class NotebookArrivals {
     }
 
     private static SharedPreferences resolutions(Context context) {
-        return context.getSharedPreferences("notebook_resolved_places", Context.MODE_PRIVATE);
+        return SealedCache.open(context, "resolved_places", "notebook_resolved_places");
     }
 
     static JSONObject setEnabled(Context context, boolean value) throws IOException, JSONException {
@@ -83,7 +83,7 @@ final class NotebookArrivals {
 
     private static JSONObject cachedResolution(Context context, NotebookStore.Entry entry,
             NotebookArrivalIntent.Hint hint) {
-        return NotebookPlaceCache.read(resolutions(context).getString(entry.id, "{}"), NotebookPlaces.key(hint));
+        return NotebookPlaceCache.read(SealedCache.get(context, resolutions(context), entry.id, "{}"), NotebookPlaces.key(hint));
     }
 
     static void refresh(Context context) throws IOException, JSONException, InterruptedException {
@@ -108,6 +108,7 @@ final class NotebookArrivals {
             for (var entry : entries) {
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
                 if (targets.size() == WATCH_LIMIT) break;
+                if (!entry.placeReminder) continue;
                 var hint = NotebookArrivalIntent.cached(context, entry);
                 if (hint == null || !NotebookPlaces.eligible(hint)) continue;
                 String query = NotebookPlaces.key(hint);
@@ -130,7 +131,8 @@ final class NotebookArrivals {
                         cached.put("retry", System.currentTimeMillis() + retry);
                         Log.i(TAG, "Place lookup: " + resolution.status());
                     }
-                    if (!resolved.edit().putString(entry.id, cached.toString()).commit()) {
+                    if (!resolved.edit().putString(entry.id,
+                            SealedCache.seal(context, entry.id, cached.toString())).commit()) {
                         throw new IOException("PLACE_CACHE_UNAVAILABLE");
                     }
                     context.getContentResolver().notifyChange(NotebookStore.ENTRIES_URI.buildUpon()

@@ -38,7 +38,7 @@ public final class NotebookProvider extends ContentProvider {
     public boolean onCreate() {
         store = new NotebookStore(getContext());
         store.startTransfer();
-        NotebookSourceJob.schedule(getContext());
+        LibraryAccess.whenReadable(getContext(), () -> NotebookSourceJob.schedule(getContext()));
         return true;
     }
 
@@ -58,8 +58,13 @@ public final class NotebookProvider extends ContentProvider {
         long identity = Binder.clearCallingIdentity();
         try {
             JSONObject input = arg == null || arg.isEmpty() ? new JSONObject() : new JSONObject(arg);
+            if (!answersWhileLocked(method, input)) LibraryAccess.require(getContext());
             JSONObject data;
             switch (method) {
+                case "lockStatus":
+                    requireKeys(input);
+                    data = new JSONObject().put("locked", !LibraryAccess.readable(getContext()));
+                    break;
                 case "transferStatus":
                 case "retryTransfer":
                     requireKeys(input);
@@ -110,6 +115,32 @@ public final class NotebookProvider extends ContentProvider {
                             nullableString(input, "rule")).toJson();
                     break;
                 }
+                case "deleteList": {
+                    requireKeys(input, "id");
+                    String id = requireString(input, "id");
+                    store.deleteList(id);
+                    data = new JSONObject().put("id", id).put("deleted", true);
+                    break;
+                }
+                case "reorderLists": {
+                    requireKeys(input, "ids");
+                    JSONArray ids = input.getJSONArray("ids");
+                    List<String> order = new ArrayList<>(ids.length());
+                    for (int i = 0; i < ids.length(); i++) {
+                        if (!(ids.get(i) instanceof String id)) throw new JSONException("Expected list ID");
+                        order.add(id);
+                    }
+                    JSONArray items = new JSONArray();
+                    for (NotebookStore.SavedList list : store.reorderLists(order)) items.put(list.toJson());
+                    data = new JSONObject().put("items", items);
+                    break;
+                }
+                case "setEntryReminder": {
+                    requireKeys(input, "id", "enabled");
+                    if (!(input.get("enabled") instanceof Boolean enabled)) return error("INVALID_ARGUMENT");
+                    data = store.setReminder(requireString(input, "id"), enabled).toJson();
+                    break;
+                }
                 case "queryEntries": {
                     requireKeys(input, "query", "source", "listId", "from", "to", "sort", "limit", "offset");
                     int limit = recallLimit(input);
@@ -125,10 +156,11 @@ public final class NotebookProvider extends ContentProvider {
                     break;
                 }
                 case "editEntry": {
-                    requireKeys(input, "id", "title", "appendDescription", "listId");
+                    requireKeys(input, "id", "title", "appendDescription", "description", "listId");
                     if (input.length() < 2) throw new JSONException("No entry fields supplied");
                     data = store.editEntry(requireString(input, "id"), nullableString(input, "title"),
-                            nullableString(input, "appendDescription"), nullableString(input, "listId")).toJson();
+                            nullableString(input, "appendDescription"), nullableString(input, "description"),
+                            nullableString(input, "listId")).toJson();
                     break;
                 }
                 case "batchEntries": {
@@ -140,6 +172,10 @@ public final class NotebookProvider extends ContentProvider {
                         case "delete" -> {
                             if (input.has("listId")) throw new JSONException("Unexpected delete destination");
                             yield store.removeEntries(ids);
+                        }
+                        case "restore" -> {
+                            if (input.has("listId")) throw new JSONException("Unexpected restore destination");
+                            yield store.restoreEntries(ids);
                         }
                         default -> throw new JSONException("Unknown batch operation");
                     };
@@ -174,7 +210,7 @@ public final class NotebookProvider extends ContentProvider {
                     requireKeys(input, "id");
                     NotebookStore.Entry entry = store.get(requireString(input, "id"));
                     if (entry == null) return error("ENTRY_NOT_FOUND");
-                    data = entry.toJson();
+                    data = entry.detailJson();
                     if ("open".equals(method)) {
                         try {
                             getContext().startActivity(NotebookLibraryActivity.detailIntent(getContext(), entry.id));
@@ -317,8 +353,8 @@ public final class NotebookProvider extends ContentProvider {
             return result(new JSONObject().put("ok", true).put("result", data));
         } catch (JSONException e) {
             return error("INVALID_ARGUMENT");
-        } catch (IOException | IllegalArgumentException e) {
-            return error(errorCode(e, "NOTEBOOK_UNAVAILABLE"));
+        } catch (IOException | IllegalArgumentException | IllegalStateException e) {
+            return error(LibraryAccess.refused(e) ? LibraryAccess.LOCKED : errorCode(e, "NOTEBOOK_UNAVAILABLE"));
         } finally {
             Binder.restoreCallingIdentity(identity);
         }
@@ -335,6 +371,7 @@ public final class NotebookProvider extends ContentProvider {
         for (String column : columns) {
             if (!List.of(COLUMNS).contains(column)) throw new IllegalArgumentException("Unknown column: " + column);
         }
+        LibraryAccess.require(getContext());
         try {
             List<NotebookStore.Entry> entries;
             if (NotebookStore.ENTRIES_URI.equals(uri)) {
@@ -364,6 +401,7 @@ public final class NotebookProvider extends ContentProvider {
     public String getType(Uri uri) {
         String id = resourceId(uri, "images");
         if (id != null && mayReadImage(uri)) {
+            if (!LibraryAccess.readable(getContext())) return null;
             try {
                 NotebookStore.Entry entry = store.get(id);
                 return entry == null ? null : entry.mimeType;
@@ -390,7 +428,7 @@ public final class NotebookProvider extends ContentProvider {
         if (!mayReadImage(uri)) throw new SecurityException("Notebook image read grant required");
         try {
             return store.openImage(id);
-        } catch (IOException e) {
+        } catch (IOException | IllegalStateException e) {
             FileNotFoundException failure = new FileNotFoundException(errorCode(e, "IMAGE_UNAVAILABLE"));
             failure.initCause(e);
             throw failure;
@@ -422,6 +460,15 @@ public final class NotebookProvider extends ContentProvider {
     private boolean mayReadImage(Uri uri) {
         return isNotebookCaller() || getContext().checkUriPermission(uri, Binder.getCallingPid(),
                 Binder.getCallingUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    // No entry, list, name or setting value: only the lock itself, the import stage, and turning things off.
+    private static boolean answersWhileLocked(String method, JSONObject input) {
+        return switch (method) {
+            case "lockStatus", "transferStatus", "sidekickCancel" -> true;
+            case "setEnabled", "setPlaceRemindersEnabled" -> Boolean.FALSE.equals(input.opt("enabled"));
+            default -> false;
+        };
     }
 
     private void enforceNotebookAccess() {

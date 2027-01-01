@@ -24,20 +24,27 @@ final class NotebookTransfer {
         if (status != null && !(retry && status.state.equals("failed"))) return status;
         if (!"org.agentos.memory".equals(context.getPackageName())) return new Status("complete", "");
         status = new Status("pending", "");
-        WORKER.execute(() -> {
+        // Importing encrypts the library, which needs the key of an unlocked phone.
+        LibraryAccess.whenReadable(context, () -> WORKER.execute(() -> {
             Status result;
             try {
                 migrate(context, target);
                 new NotebookStore(context).openTransferredCatalog();
                 result = new Status("complete", "");
             } catch (IOException | RuntimeException e) {
+                if (LibraryAccess.refused(e)) {
+                    // Locked half way. Every stage resumes, so wait for the next unlock instead of failing.
+                    synchronized (NotebookTransfer.class) { status = null; }
+                    start(context, target, false);
+                    return;
+                }
                 String reason = e.getMessage();
-                result = new Status("failed", reason != null && reason.matches("NOTEBOOK_[A-Z_]+")
+                result = new Status("failed", reason != null && reason.matches("(NOTEBOOK|LIBRARY)_[A-Z_]+")
                         ? reason : "NOTEBOOK_TRANSFER_FAILED");
             }
             synchronized (NotebookTransfer.class) { status = result; }
             context.getContentResolver().notifyChange(NotebookStore.URI, null);
-        });
+        }));
         return status;
     }
 
@@ -82,11 +89,11 @@ final class NotebookTransfer {
         }
         copyInventory(resolver, staging);
         Files.createFile(validating.toPath());
-        NotebookStore.validateTransfer(staging, true);
+        NotebookStore.validateTransfer(context, staging);
         Files.move(staging.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE);
         // Open at the installed path too. Never expose the catalog before acknowledging it.
         // The verified files moved atomically. Only SQLite needs reopening.
-        NotebookStore.validateTransfer(target, false);
+        NotebookStore.validateTransfer(context, target);
         var done = resolver.call(SOURCE, "complete", null, null);
         if (done == null || !done.getBoolean("done")) throw new IOException("NOTEBOOK_RECEIPT_FAILED");
         Files.delete(pending.toPath());

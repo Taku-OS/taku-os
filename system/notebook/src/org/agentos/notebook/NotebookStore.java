@@ -2,6 +2,7 @@ package org.agentos.notebook;
 
 import android.content.Context;
 import android.content.ContentValues;
+import android.content.Intent;
 import android.database.sqlite.SQLiteException;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -16,10 +17,10 @@ import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
 import android.util.Log;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileDescriptor;
 import java.io.FileNotFoundException;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -71,7 +72,7 @@ public final class NotebookStore {
                     "Recipes, ingredients, and cooking techniques I want to try at home.", null),
             new DefaultList("design-notes", "Design Notes",
                     "Design inspiration for interfaces, interactions, typography, layouts, and visual systems.", null));
-    private static final long MAX_IMAGE_BYTES = 64L * 1024 * 1024;
+    static final long MAX_IMAGE_BYTES = 64L * 1024 * 1024;
     private static final Pattern MEDIA_IMAGE = Pattern.compile(
             "content://media/[a-zA-Z0-9_-]+/images/media/[1-9][0-9]{0,18}");
     private static final Pattern ID = Pattern.compile("[0-9a-f]{64}");
@@ -82,7 +83,9 @@ public final class NotebookStore {
             "(?i)\\b(?:[a-z][a-z0-9+.-]*://|mailto:|tel:|data:|www\\.)\\S+|\\b[0-9a-f]{64}\\b");
     private static final Pattern FILING_EXAMPLE_WHITESPACE = Pattern.compile("[\\p{Cc}\\s]+");
     private static final String METADATA = "entry.json";
-    private static final String IMAGE = "original";
+    static final String PLAIN_IMAGE = "original";
+    /** How long a deleted entry can still be restored. */
+    public static final long UNDO_MS = 24 * 60 * 60_000L;
     private static final String PENDING_PREFIX = ".pending-";
     private static final String TAG = "NotebookStore";
     private static final int MAX_TITLE_LENGTH = 300;
@@ -101,9 +104,11 @@ public final class NotebookStore {
 
     private final Context context;
     private final File directory;
+    private final LibraryCipher cipher;
 
     public NotebookStore(Context context) {
         this.context = context.getApplicationContext();
+        cipher = LibraryCipher.get(this.context);
         directory = new File(this.context.getNoBackupFilesDir(), "notebook");
     }
 
@@ -165,6 +170,9 @@ public final class NotebookStore {
         final int sourceAttempts;
         final String sourceZone;
         final String sourceEvidence;
+        public final String originalText;
+        public final String facts;
+        public final boolean placeReminder;
 
         Entry(String id, String title, String category, String sourcePackage, String sourceLabel,
                 String sourceUrl, long capturedAt, String sha256, String mimeType, long sizeBytes,
@@ -179,6 +187,18 @@ public final class NotebookStore {
                 String summary, String listId, String description, long savedAt,
                 boolean titleEdited, boolean listEdited, String sourceResolution, int sourceAttempts,
                 String sourceZone, boolean filingPending, String sourceEvidence, String kind, int revision) {
+            this(id, title, category, sourcePackage, sourceLabel, sourceUrl, capturedAt, sha256, mimeType, sizeBytes, summary, listId, description, savedAt, titleEdited, listEdited, sourceResolution, sourceAttempts, sourceZone, filingPending, sourceEvidence, kind, revision, "", "{}", false);
+        }
+
+        Entry(String id, String title, String category, String sourcePackage, String sourceLabel,
+                String sourceUrl, long capturedAt, String sha256, String mimeType, long sizeBytes,
+                String summary, String listId, String description, long savedAt,
+                boolean titleEdited, boolean listEdited, String sourceResolution, int sourceAttempts,
+                String sourceZone, boolean filingPending, String sourceEvidence, String kind, int revision,
+                String originalText, String facts, boolean placeReminder) {
+            this.originalText = originalText;
+            this.facts = facts;
+            this.placeReminder = placeReminder;
             this.revision = revision;
             this.kind = kind;
             this.id = id;
@@ -229,7 +249,13 @@ public final class NotebookStore {
                     .put("sha256", sha256).put("mimeType", mimeType).put("sizeBytes", sizeBytes)
                     .put("summary", summary).put("listId", filingPending ? JSONObject.NULL : listId)
                     .put("description", description).put("savedAt", savedAt)
-                    .put("sourceResolution", sourceResolution).put("filingPending", filingPending);
+                    .put("sourceResolution", sourceResolution).put("filingPending", filingPending)
+                    .put("placeReminder", placeReminder);
+        }
+
+        /** One entry in full. Lists leave the original text out because it can fill a whole response. */
+        JSONObject detailJson() throws JSONException {
+            return toJson().put("originalText", originalText).put("facts", new JSONObject(facts));
         }
     }
 
@@ -242,13 +268,8 @@ public final class NotebookStore {
 
     public void deleteNote(String id, int revision) throws IOException {
         requireEntryId(id);
-        withCatalog(catalog -> {
-            currentNote(catalog,id,revision);
-            catalog.removeEntries(List.of(id));
-            notifyEntryChanges(List.of(id), true);
-            return null;
-        });
-        NotebookArrivalJob.onEntryChanged(context);
+        withCatalog(catalog -> currentNote(catalog,id,revision));
+        removeEntries(List.of(id));
     }
 
     public Entry updateNote(String id, int revision, JSONObject input) throws IOException {
@@ -264,8 +285,8 @@ public final class NotebookStore {
             }
             NotebookNoteRequest note = NotebookNoteRequest.parse(input);
             ContentValues values = new ContentValues();
-            values.put("title", note.title());
-            values.put("summary", note.summary());
+            values.put("title", SensitiveText.accept(note.title()));
+            values.put("summary", SensitiveText.accept(note.summary()));
             if (note.sourceUrl().isEmpty()) values.putNull("source_url");
             else values.put("source_url", note.sourceUrl());
             catalog.updateEntries(List.of(id), values);
@@ -282,9 +303,9 @@ public final class NotebookStore {
             SavedList list = requireList(catalog, listId);
             long now = System.currentTimeMillis();
             String id = hex(sha256().digest(UUID.randomUUID().toString().getBytes(StandardCharsets.UTF_8)));
-            Entry entry = new Entry(id, note.title(), list.name, "", "Note",
+            Entry entry = new Entry(id, SensitiveText.accept(note.title()), list.name, "", "Note",
                     note.sourceUrl().isEmpty() ? null : note.sourceUrl(), now, "", "text/plain", 0,
-                    note.summary(), list.id, note.description(), now, true, true,
+                    SensitiveText.accept(note.summary()), list.id, note.description(), now, true, true,
                     "", 0,
                     ZoneId.systemDefault().getId(), false, "", note.kind(), 1);
             catalog.insertEntry(entry);
@@ -311,12 +332,12 @@ public final class NotebookStore {
      */
     public Entry saveNote(String title, String body, String category, String sourcePackage,
             String sourceLabel, String sourceUrl) throws IOException {
-        String cleanBody = body == null ? "" : body.trim();
+        String cleanBody = body == null ? "" : SensitiveText.accept(body.trim());
         if (cleanBody.isEmpty()) throw new IOException("INVALID_ARGUMENT");
         if (cleanBody.length() > MAX_DESCRIPTION_LENGTH) {
             cleanBody = cleanBody.substring(0, MAX_DESCRIPTION_LENGTH);
         }
-        String resolvedTitle = label(title, MAX_TITLE_LENGTH,
+        String resolvedTitle = label(title == null ? null : SensitiveText.accept(title), MAX_TITLE_LENGTH,
                 cleanBody.length() > 64 ? cleanBody.substring(0, 64) + "…" : cleanBody);
         String pkg = label(sourcePackage, 200, "");
         String srcLabel = label(sourceLabel, 200, pkg.isEmpty() ? "Sidekick" : pkg);
@@ -333,11 +354,10 @@ public final class NotebookStore {
             try {
                 SavedList list = resolveCategory(catalog,
                         (category == null || category.trim().isEmpty()) ? INBOX_ID : category.trim());
-                File image = new File(pending, IMAGE);
-                MessageDigest digest = sha256();
-                long size = renderNoteCard(image, resolvedTitle, finalBody, srcLabel, digest);
+                byte[] card = renderNoteCard(resolvedTitle, finalBody, srcLabel);
+                SealedImage.write(cipher, new File(pending, SealedImage.NAME), id, card);
                 Entry entry = new Entry(id, resolvedTitle, list.name,
-                        pkg, srcLabel, url, now, hex(digest.digest()), "image/png", size,
+                        pkg, srcLabel, url, now, digest(card), "image/png", card.length,
                         finalBody, list.id, finalBody, now,
                         true, false, url == null ? "" : SOURCE_LINKED, 0,
                         ZoneId.systemDefault().getId(), false, "");
@@ -355,8 +375,7 @@ public final class NotebookStore {
         });
     }
 
-    private static long renderNoteCard(File dest, String title, String body, String sourceLabel,
-            MessageDigest digest) throws IOException {
+    private static byte[] renderNoteCard(String title, String body, String sourceLabel) throws IOException {
         int width = 720;
         int height = 480;
         Bitmap bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
@@ -419,17 +438,15 @@ public final class NotebookStore {
             canvas.drawText(last, 60, y, bodyPaint);
         }
 
-        try (FileOutputStream out = new FileOutputStream(dest)) {
+        var out = new ByteArrayOutputStream();
+        try {
             if (!bmp.compress(Bitmap.CompressFormat.PNG, 100, out)) {
                 throw new IOException("NOTEBOOK_IMAGE_ENCODE_FAILED");
             }
-            out.getFD().sync();
         } finally {
             bmp.recycle();
         }
-        byte[] bytes = Files.readAllBytes(dest.toPath());
-        digest.update(bytes);
-        return bytes.length;
+        return out.toByteArray();
     }
 
     private Entry save(Uri original, String title, String category, String sourcePackage,
@@ -443,6 +460,7 @@ public final class NotebookStore {
         return withCatalog(catalog -> {
             Entry previous = catalog.getEntry(id);
             if (previous != null) return previous;
+            if (catalog.deleted(id)) catalog.discard(id);
             if (capturedAt <= 0) throw new IOException("INVALID_CAPTURE_TIME");
 
             File folder = new File(directory, id);
@@ -471,24 +489,24 @@ public final class NotebookStore {
     private Entry stage(File pending, Uri original, String id, String title, SavedList list,
             String sourcePackage, String sourceLabel, String sourceUrl, long capturedAt, long savedAt,
             boolean filingPending, String sourceEvidence) throws IOException {
-        File image = new File(pending, IMAGE);
-        MessageDigest digest = sha256();
-        long size = copyOriginal(original, image, digest);
+        byte[] image = readOriginal(original);
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
-        BitmapFactory.decodeFile(image.getPath(), bounds);
+        BitmapFactory.decodeByteArray(image, 0, image.length, bounds);
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || bounds.outMimeType == null
                 || !bounds.outMimeType.startsWith("image/")) {
             throw new IOException("INVALID_SCREENSHOT_IMAGE");
         }
+        SealedImage.write(cipher, new File(pending, SealedImage.NAME), id, image);
         String packageName = label(sourcePackage, 200, "");
-        String url = verifiedWebUrl(sourceUrl);
+        String url = SensitiveText.acceptUrl(verifiedWebUrl(sourceUrl));
         boolean automatic = NotebookSocialSource.byPackage(packageName) != null;
-        return new Entry(id, label(title, MAX_TITLE_LENGTH, "Screenshot"), list.name,
+        return new Entry(id, SensitiveText.mask(label(title, MAX_TITLE_LENGTH, "Screenshot")), list.name,
                 packageName, label(sourceLabel, 200, ""), url,
-                capturedAt, hex(digest.digest()), bounds.outMimeType, size, "", list.id, "", savedAt,
+                capturedAt, digest(image), bounds.outMimeType, image.length, "", list.id, "", savedAt,
                 false, false, automatic ? (url == null ? SOURCE_PENDING : SOURCE_LINKED) : "", 0,
-                automatic ? ZoneId.systemDefault().getId() : "", filingPending, automatic && url == null ? sourceEvidence : "");
+                automatic ? ZoneId.systemDefault().getId() : "", filingPending, automatic && url == null ? sourceEvidence : "",
+                "screenshot", 1, "", "{}", NotebookArrivals.enabled(context));
     }
 
     boolean enrich(String id, NotebookAnalysis.Identification details, List<FilingList> snapshot)
@@ -499,7 +517,7 @@ public final class NotebookStore {
             if (entry == null) return false;
             ContentValues values = new ContentValues();
             if (!details.title().isEmpty() && !entry.titleEdited && hasGenericTitle(entry)) {
-                values.put("title", label(details.title(), MAX_TITLE_LENGTH, entry.title));
+                values.put("title", SensitiveText.mask(label(details.title(), MAX_TITLE_LENGTH, entry.title)));
             }
             String filedListId = details.listId();
             boolean filed = entry.filingPending && !entry.listEdited && filedListId != null
@@ -509,7 +527,7 @@ public final class NotebookStore {
                 values.put("list_id", filedListId);
                 values.put("filing_pending", false);
             }
-            if (entry.summary.isEmpty() && !details.summary().isEmpty()) values.put("summary", details.summary());
+            if (entry.summary.isEmpty() && !details.summary().isEmpty()) values.put("summary", SensitiveText.mask(details.summary()));
             if (entry.needsSourceEvidence() && !details.sourceEvidence().isEmpty()) {
                 try {
                     values.put("source_evidence", NotebookPostEvidence.withAccountRead(
@@ -654,23 +672,19 @@ public final class NotebookStore {
         context.getContentResolver().notifyChange(changed, null, 0);
     }
 
-    private long copyOriginal(Uri original, File image, MessageDigest digest) throws IOException {
+    private byte[] readOriginal(Uri original) throws IOException {
         ParcelFileDescriptor descriptor = context.getContentResolver().openFileDescriptor(original, "r");
         if (descriptor == null) throw new FileNotFoundException("SCREENSHOT_UNAVAILABLE");
-        long size = 0;
-        try (InputStream input = new ParcelFileDescriptor.AutoCloseInputStream(descriptor);
-                FileOutputStream output = new FileOutputStream(image)) {
+        try (InputStream input = new ParcelFileDescriptor.AutoCloseInputStream(descriptor)) {
+            var output = new ByteArrayOutputStream();
             byte[] buffer = new byte[64 * 1024];
             int count;
             while ((count = input.read(buffer)) != -1) {
-                size += count;
-                if (size > MAX_IMAGE_BYTES) throw new IOException("SCREENSHOT_TOO_LARGE");
-                digest.update(buffer, 0, count);
+                if (output.size() + count > MAX_IMAGE_BYTES) throw new IOException("SCREENSHOT_TOO_LARGE");
                 output.write(buffer, 0, count);
             }
-            output.getFD().sync();
+            return output.toByteArray();
         }
-        return size;
     }
 
     public List<Entry> list() throws IOException {
@@ -789,7 +803,6 @@ public final class NotebookStore {
         synchronized (STORE_LOCK) {
             Entry current = get(id);
             if (current == null || current.revision != revision) throw new IllegalArgumentException("NOTE_CHANGED");
-            if (!"knowledge".equals(current.kind)) throw new IllegalArgumentException("NOT_A_TEXT_NOTE");
             return writer.save(current);
         }
     }
@@ -853,34 +866,83 @@ public final class NotebookStore {
         });
     }
 
-    Entry editEntry(String id, String title, String appendDescription, String listId) throws IOException {
+    /** The list's entries return to the inbox, where automatic filing may place them again. */
+    void deleteList(String id) throws IOException {
+        requireListId(id);
+        if (INBOX_ID.equals(id)) throw new IllegalArgumentException("SYSTEM_LIST");
+        withCatalog(catalog -> {
+            requireList(catalog, id);
+            catalog.removeList(id);
+            catalogGeneration++;
+            context.getContentResolver().notifyChange(List.of(LISTS_URI, ENTRIES_URI), null, 0);
+            return null;
+        });
+    }
+
+    /** @param ids every list once, in the order to show them */
+    List<SavedList> reorderLists(List<String> ids) throws IOException {
+        return withCatalog(catalog -> {
+            List<String> current = new ArrayList<>();
+            for (SavedList list : catalog.lists()) current.add(list.id);
+            if (ids.size() != current.size() || !new HashSet<>(ids).equals(new HashSet<>(current)))
+                throw new IllegalArgumentException("INVALID_LIST_ORDER");
+            catalog.orderLists(ids);
+            context.getContentResolver().notifyChange(LISTS_URI, null, 0);
+            return catalog.lists();
+        });
+    }
+
+    Entry setReminder(String id, boolean enabled) throws IOException {
         requireEntryId(id);
-        if (title == null && appendDescription == null && listId == null) {
+        Entry changed = withCatalog(catalog -> {
+            requireEntry(catalog, id);
+            ContentValues values = new ContentValues();
+            values.put("place_reminder", enabled);
+            catalog.updateEntries(List.of(id), values);
+            notifyEntryChanges(List.of(id), false);
+            return catalog.getEntry(id);
+        });
+        NotebookArrivalJob.onEntryChanged(context);
+        return changed;
+    }
+
+    /** Nightly: looks again at what automatic filing could not place. */
+    public void reviewInbox() throws IOException {
+        if (withCatalog(NotebookCatalog::reviewInbox)) NotebookFilingJob.schedule(context);
+    }
+
+    /** @param description replaces the note when not null, including with an empty one; it excludes appending */
+    Entry editEntry(String id, String title, String appendDescription, String description, String listId) throws IOException {
+        requireEntryId(id);
+        if (appendDescription != null && description != null) throw new IllegalArgumentException("INVALID_DESCRIPTION");
+        if (title == null && appendDescription == null && description == null && listId == null) {
             throw new IllegalArgumentException("EDIT_REQUIRED");
         }
         Entry edited = withCatalog(catalog -> {
             Entry entry = requireEntry(catalog, id);
             ContentValues values = new ContentValues();
             if (title != null) {
-                values.put("title", checkedText(title, MAX_TITLE_LENGTH, false, "INVALID_TITLE"));
+                values.put("title", SensitiveText.accept(checkedText(title, MAX_TITLE_LENGTH, false, "INVALID_TITLE")));
                 values.put("title_edited", true);
             }
             if (appendDescription != null) {
-                String appended = checkedText(appendDescription, MAX_DESCRIPTION_LENGTH, false,
-                        "INVALID_DESCRIPTION");
-                String description = entry.description.isEmpty() ? appended : entry.description + "\n" + appended;
-                if (description.length() > MAX_DESCRIPTION_LENGTH) {
+                String appended = SensitiveText.accept(checkedText(appendDescription, MAX_DESCRIPTION_LENGTH, false,
+                        "INVALID_DESCRIPTION"));
+                String combined = entry.description.isEmpty() ? appended : entry.description + "\n" + appended;
+                if (combined.length() > MAX_DESCRIPTION_LENGTH) {
                     throw new IllegalArgumentException("DESCRIPTION_TOO_LONG");
                 }
-                values.put("description", description);
+                values.put("description", combined);
             }
+            if (description != null) values.put("description", SensitiveText.accept(
+                    checkedText(description, MAX_DESCRIPTION_LENGTH, true, "INVALID_DESCRIPTION")));
             if (listId != null) putManualList(catalog, listId, values);
             catalog.updateEntries(List.of(id), values);
             notifyEntryChanges(List.of(id), listId != null
                     && (entry.filingPending || !entry.listId.equals(listId)));
             return catalog.getEntry(id);
         });
-        if ((title != null || appendDescription != null) && !edited.summary.isEmpty()) {
+        if ((title != null || appendDescription != null || description != null) && !edited.summary.isEmpty()) {
             NotebookArrivalIntent.prepare(context, edited);
             NotebookArrivalJob.onEntryChanged(context);
         }
@@ -903,14 +965,35 @@ public final class NotebookStore {
         List<String> batch = requireBatch(ids);
         List<Entry> removed = withCatalog(catalog -> {
             List<Entry> entries = requireEntries(catalog, batch);
-            catalog.removeEntries(batch);
-            // The catalog commits the whole removal before cleanup of now-unreachable images.
-            for (String id : batch) cleanFolder(new File(directory, id));
+            catalog.markDeleted(batch, System.currentTimeMillis());
+            purge(catalog);
+            for (Entry entry : entries)
+                context.revokeUriPermission(entry.imageUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
             notifyEntryChanges(batch, true);
             return entries;
         });
         NotebookArrivalJob.onEntryChanged(context);
         return removed;
+    }
+
+    public List<Entry> restoreEntries(List<String> ids) throws IOException {
+        List<String> batch = requireBatch(ids);
+        List<Entry> restored = withCatalog(catalog -> {
+            catalog.restore(batch);
+            notifyEntryChanges(batch, true);
+            return catalog.getEntries(batch);
+        });
+        NotebookArrivalJob.onEntryChanged(context);
+        return restored;
+    }
+
+    /** Removes rows and images whose undo period is over. */
+    public void purgeDeleted() throws IOException {
+        withCatalog(catalog -> { purge(catalog); return null; });
+    }
+
+    private void purge(NotebookCatalog catalog) {
+        for (String id : catalog.purge(System.currentTimeMillis() - UNDO_MS)) cleanFolder(new File(directory, id));
     }
 
     private static void putManualList(NotebookCatalog catalog, String listId, ContentValues values)
@@ -956,24 +1039,31 @@ public final class NotebookStore {
     }
 
     Bitmap previewImage(String id, int maxEdge) throws IOException {
-        try (ParcelFileDescriptor file = openImage(id)) {
-            var bounds = new BitmapFactory.Options();
-            bounds.inJustDecodeBounds = true;
-            BitmapFactory.decodeFileDescriptor(file.getFileDescriptor(), null, bounds);
-            int edge = Math.max(bounds.outWidth, bounds.outHeight);
-            if (edge <= 0) return null;
-            var sample = new BitmapFactory.Options();
-            sample.inSampleSize = 1;
-            while ((long) maxEdge * sample.inSampleSize < edge) sample.inSampleSize *= 2;
-            return BitmapFactory.decodeFileDescriptor(file.getFileDescriptor(), null, sample);
-        }
+        byte[] image = readImage(id);
+        var bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(image, 0, image.length, bounds);
+        int edge = Math.max(bounds.outWidth, bounds.outHeight);
+        if (edge <= 0) return null;
+        var sample = new BitmapFactory.Options();
+        sample.inSampleSize = 1;
+        while ((long) maxEdge * sample.inSampleSize < edge) sample.inSampleSize *= 2;
+        return BitmapFactory.decodeByteArray(image, 0, image.length, sample);
+    }
+
+    byte[] readImage(String id) throws IOException {
+        requireEntryId(id);
+        return withCatalog(catalog -> {
+            if (!requireEntry(catalog, id).hasImage()) throw new IOException("IMAGE_UNAVAILABLE");
+            return SealedImage.read(cipher, sealedImage(id), id);
+        });
     }
 
     ParcelFileDescriptor openImage(String id) throws IOException {
         requireEntryId(id);
         return withCatalog(catalog -> {
             if (!requireEntry(catalog, id).hasImage()) throw new IOException("IMAGE_UNAVAILABLE");
-            return openImageFile(id);
+            return SealedImage.descriptor(context, cipher, sealedImage(id), id);
         });
     }
 
@@ -981,20 +1071,16 @@ public final class NotebookStore {
         requireEntryId(id);
         return withCatalog(catalog -> {
             Entry entry = requireEntry(catalog, id);
-            try (ParcelFileDescriptor image = openImageFile(id)) {
-                if (!validId(entry.sha256) || entry.sizeBytes <= 0 || image.getStatSize() != entry.sizeBytes) {
-                    throw new IOException("IMAGE_UNAVAILABLE");
-                }
-            } catch (FileNotFoundException e) {
-                throw new IOException("IMAGE_UNAVAILABLE", e);
-            }
+            if (!validId(entry.sha256) || entry.sizeBytes <= 0
+                    || SealedImage.size(sealedImage(id)) != entry.sizeBytes) throw new IOException("IMAGE_UNAVAILABLE");
             return entry;
         });
     }
 
-    private ParcelFileDescriptor openImageFile(String id) throws FileNotFoundException {
-        return ParcelFileDescriptor.open(new File(new File(directory, id), IMAGE),
-                ParcelFileDescriptor.MODE_READ_ONLY);
+    private File sealedImage(String id) throws IOException {
+        File image = new File(new File(directory, id), SealedImage.NAME);
+        if (!image.isFile()) throw new IOException("IMAGE_UNAVAILABLE");
+        return image;
     }
 
     static boolean validId(String id) {
@@ -1066,38 +1152,30 @@ public final class NotebookStore {
         return new JSONObject().put("state", state.state()).put("error", state.error());
     }
 
-    static boolean matchesDigest(File original, String expected, byte[] buffer) throws IOException {
-        MessageDigest digest = sha256();
-        try (InputStream input = Files.newInputStream(original.toPath())) {
-            for (int n; (n = input.read(buffer)) != -1;) digest.update(buffer, 0, n);
-        }
-        return hex(digest.digest()).equals(expected);
-    }
+    static String digest(byte[] content) { return hex(sha256().digest(content)); }
 
-    static void validateTransfer(File directory, boolean verifyImages) throws IOException {
-        NotebookCatalog catalog = NotebookCatalog.open(directory, db -> importLegacyEntries(directory, db));
-        try {
-            if (verifyImages) catalog.requireOriginals(directory);
-        } finally {
-            catalog.close();
-        }
+    /** Seals an imported copy, or reopens one that is already sealed. Every original must be present and intact. */
+    static void validateTransfer(Context context, File directory) throws IOException {
+        openCatalog(context, directory, true).close();
     }
 
     // Called by the sole transfer worker before publishing "complete". Expensive
     // folder recovery must not serialize provider reads behind STORE_LOCK.
     void openTransferredCatalog() throws IOException {
-        NotebookCatalog opened = openCatalog();
+        NotebookCatalog opened = openCatalog(context, directory, false);
         synchronized (STORE_LOCK) {
             sharedCatalog = opened;
             catalogDirectory = directory;
         }
     }
 
-    private NotebookCatalog openCatalog() throws IOException {
+    private static NotebookCatalog openCatalog(Context context, File directory, boolean strictImages) throws IOException {
+        LibraryAccess.require(context);
         Files.createDirectories(directory.toPath());
-        NotebookCatalog opened = NotebookCatalog.open(directory, db -> importLegacyEntries(directory, db));
+        NotebookCatalog opened = NotebookCatalog.open(directory, LibraryCipher.get(context),
+                db -> importLegacyEntries(directory, db), strictImages, NotebookArrivals.enabled(context));
         try {
-            recoverFolders(opened);
+            recoverFolders(directory, opened);
             return opened;
         } catch (RuntimeException failure) {
             opened.close();
@@ -1105,7 +1183,15 @@ public final class NotebookStore {
         }
     }
 
+    /** Every read and write passes here: unlocked before the catalog is touched, and still unlocked when it answers. */
     private <T> T withCatalog(CatalogWork<T> work) throws IOException {
+        LibraryAccess.require(context);
+        T result = openedCatalog(work);
+        LibraryAccess.require(context);
+        return result;
+    }
+
+    private <T> T openedCatalog(CatalogWork<T> work) throws IOException {
         var state = NotebookTransfer.start(context, directory, false);
         if (state.state().equals("pending")) throw new IOException("NOTEBOOK_TRANSFER_PENDING");
         if (state.state().equals("failed")) throw new IOException(state.error());
@@ -1114,7 +1200,7 @@ public final class NotebookStore {
                 if (!directory.equals(catalogDirectory)) {
                     // Standalone legacy fixture only. Memory opens on the worker.
                     if (sharedCatalog != null) sharedCatalog.close();
-                    sharedCatalog = openCatalog();
+                    sharedCatalog = openCatalog(context, directory, false);
                     catalogDirectory = directory;
                 }
                 return work.run(sharedCatalog);
@@ -1161,16 +1247,17 @@ public final class NotebookStore {
         return catalog.getList(id);
     }
 
-    private void recoverFolders(NotebookCatalog catalog) {
+    // A deleted entry keeps its image until the undo period ends, so ask what is stored, not what is visible.
+    private static void recoverFolders(File directory, NotebookCatalog catalog) {
         File[] folders = directory.listFiles(File::isDirectory);
         if (folders == null) return;
         for (File folder : folders) {
             String id = folder.getName();
-            if (id.startsWith(PENDING_PREFIX) || (validId(id) && catalog.getEntry(id) == null)) {
+            if (id.startsWith(PENDING_PREFIX) || (validId(id) && !catalog.stored(id))) {
                 cleanFolder(folder);
             } else if (validId(id)) {
                 try {
-                    clearLegacyMetadata(folder);
+                    clearPlainFiles(folder);
                 } catch (IOException failure) {
                     Log.w(TAG, "Unable to clear migrated metadata", failure);
                 }
@@ -1178,14 +1265,17 @@ public final class NotebookStore {
         }
     }
 
-    private static void clearLegacyMetadata(File folder) throws IOException {
+    // Reached only once the sealed catalog is open, so the encrypted copies have been verified.
+    private static void clearPlainFiles(File folder) throws IOException {
+        if (new File(folder, SealedImage.NAME).isFile()) Files.deleteIfExists(new File(folder, PLAIN_IMAGE).toPath());
         Files.deleteIfExists(new File(folder, METADATA).toPath());
         Files.deleteIfExists(new File(folder, METADATA + ".tmp").toPath());
     }
 
     private static void clearFolder(File folder) throws IOException {
-        Files.deleteIfExists(new File(folder, IMAGE).toPath());
-        clearLegacyMetadata(folder);
+        Files.deleteIfExists(new File(folder, SealedImage.NAME).toPath());
+        Files.deleteIfExists(new File(folder, PLAIN_IMAGE).toPath());
+        clearPlainFiles(folder);
         Files.deleteIfExists(folder.toPath());
     }
 
