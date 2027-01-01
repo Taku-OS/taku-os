@@ -26,7 +26,8 @@ import org.agentos.notebook.NotebookStore;
  * other to be on.
  *
  * <p>One click is followed at a time, through the steps of {@link Phase}. Nothing of a window is looked at before it is
- * known not to be protected against capture, and no title or address before the save is proven. Whatever the user does next
+ * known not to be protected against capture, save for the one control an event itself reports as the clicked button or as the
+ * app's notice. No title, address or web document is fetched before the save is proven. Whatever the user does next
  * moves {@link #interactionEpoch} on, and {@link #stands} is the one check that every step, the library's own included,
  * has to pass.
  */
@@ -41,7 +42,8 @@ final class SaveSync {
     private static final int MAX_TITLE = 200;
     /** What a browser keeps its page in: Chromium's and Jelly's. */
     private static final Set<String> PAGE_HOLDERS = Set.of("compositor_view_holder", "webView");
-    private static final String WEB_VIEW = "android.webkit.WebView";
+    /** What a page's host view calls itself: Jelly's and Chromium's, whose {@code ContentView} is a plain frame. */
+    private static final String WEB_VIEW = "android.webkit.WebView", FRAME = "android.widget.FrameLayout";
     /** Chromium names the role of every node that comes from a page, and of no other. */
     private static final String WEB_ROLE = "AccessibilityNodeInfo.chromeRole", DOCUMENT = "rootWebArea";
 
@@ -98,13 +100,15 @@ final class SaveSync {
         /** The clicked menu hands the window back once as it closes. That is not the user leaving. */
         boolean menuCloses;
         Phase phase = Phase.PROBING;
-        /** The page on show when the window was first looked at. A browser keeps its view and replaces this node. */
+        /** The views that may hold the page, as first seen. Another tab brings its own. */
+        List<AccessibilityNodeInfo> hosts = List.of();
+        /** The page that was read. Null until then: fetching this node brings its title along. */
         AccessibilityNodeInfo document;
         /** The notice shown at the first look. Unless it announced itself it was there before, and proves nothing until it changes. */
         Notice earlier;
-        /** The kinds of control that announced themselves since the click. */
-        final Set<String> announced = new HashSet<>();
-        boolean offered, byNotice;
+        /** The notices that announced themselves since the click. */
+        final Set<AccessibilityNodeInfo> announced = new HashSet<>();
+        boolean offered;
         long checked;
 
         Click(SaveApp app, String source, String label, AccessibilityNodeInfo button, int window, boolean menu, long at,
@@ -154,7 +158,7 @@ final class SaveSync {
         click = null;
     }
 
-    /** Takes from an event only what it says about itself. Its node is asked for when a save button may have been clicked. */
+    /** Takes from an event only what it says about itself. Its node is asked for only when it may be the save button or the notice. */
     void follow(AccessibilityEvent event) {
         if (event.getDisplayId() != Display.DEFAULT_DISPLAY) return;
         switch (event.getEventType()) {
@@ -204,11 +208,26 @@ final class SaveSync {
 
     private void changed(AccessibilityEvent event) {
         if (click == null || event.getWindowId() != click.window || event.getEventTime() < click.at) return;
-        String type = String.valueOf(event.getClassName());
+        int changes = event.getContentChangeTypes();
         int panes = AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_APPEARED | AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_TITLE;
-        if ((event.getContentChangeTypes() & panes) != 0) click.announced.add(type);
-        // The page may have been replaced before it was known which one it is. Later its document tells.
-        else if (click.phase == Phase.PROBING && click.app.readsWebPage() && WEB_VIEW.equals(type)) advance();
+        if ((changes & panes) != 0) announced(event);
+        else if (click.app.readsWebPage() && navigated(String.valueOf(event.getClassName()), changes)) advance();
+    }
+
+    /**
+     * Chromium reports a new document as a change of its host view, without saying which kind. Any other frame reports what
+     * changed below it, the notice being added included, so a frame counts only without a kind.
+     */
+    private static boolean navigated(String type, int changes) {
+        return WEB_VIEW.equals(type) || FRAME.equals(type) && changes == AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED;
+    }
+
+    /** The words come with the event, so a control is asked for only if it says what the notice would say. */
+    private void announced(AccessibilityEvent event) {
+        if (!click.source.contentEquals(String.valueOf(event.getPackageName()))
+                || event.getText().stream().noneMatch(text -> click.app.confirms(String.valueOf(text)))) return;
+        AccessibilityNodeInfo control = screen.source(event);
+        if (control != null && click.app.notices.contains(id(control)) && !fromPage(control)) click.announced.add(control);
     }
 
     /** The answer may come late or never, so it is taken only while the click still stands. */
@@ -219,7 +238,7 @@ final class SaveSync {
 
     private void firstLook(Click current) {
         AccessibilityNodeInfo root = screen.root(current.window);
-        if (current.app.readsWebPage()) current.document = document(root);
+        if (current.app.readsWebPage()) current.hosts = hosts(root);
         current.earlier = notice(current, root);
         current.phase = Phase.WAITING;
         look(current);
@@ -243,8 +262,7 @@ final class SaveSync {
         if (state == Button.OFFERED || current.app.offers(current.label)
                 && (state == Button.GONE || current.app.saved(label(button)))) current.offered = true;
         if (state == Button.SAVED && current.offered) return true;
-        current.byNotice = newNotice(current) && state != Button.OFFERED;
-        return current.byNotice;
+        return newNotice(current) && state != Button.OFFERED;
     }
 
     /**
@@ -254,7 +272,7 @@ final class SaveSync {
     private boolean newNotice(Click current) {
         if (!current.noticeCounts) return false;
         Notice shown = notice(current, screen.root(current.window));
-        if (shown != null && shown.equals(current.earlier) && !current.announced.contains(type(shown.control))) return false;
+        if (shown != null && shown.equals(current.earlier) && !current.announced.contains(shown.control)) return false;
         current.earlier = null;
         return shown != null;
     }
@@ -320,13 +338,14 @@ final class SaveSync {
         if (screen.front() != since.window) return false;
         AccessibilityNodeInfo root = screen.root(since.window);
         if (root == null || !since.source.contentEquals(String.valueOf(root.getPackageName()))) return false;
-        boolean web = since.app.readsWebPage();
-        if (web && phase != Phase.PROBING && (since.document == null || !since.document.equals(document(root)))) return false;
-        if (!phase.proven()) return true;
+        if (phase == Phase.PROBING) return true;
         AccessibilityNodeInfo button = now(since);
         Button state = state(since.app, button);
-        if (state == Button.OFFERED) return false;
-        return web || button != null && button.isVisibleToUser() && since.inPlace(button) && (since.byNotice || state == Button.SAVED);
+        if (since.app.readsWebPage())
+            return since.hosts.equals(hosts(root)) && (since.document == null || since.document.equals(document(root)))
+                    && !(phase.proven() && state == Button.OFFERED);
+        // Here only the button tells which item was saved. Once it is gone no notice can say so in its place.
+        return phase.proven() ? state == Button.SAVED && since.inPlace(button) : state != Button.GONE;
     }
 
     private AccessibilityNodeInfo now(Click click) { return click.button == null ? null : screen.now(click.button); }
@@ -354,8 +373,8 @@ final class SaveSync {
         if (focused != null && (focused.isPassword() || focused.isAccessibilityDataSensitive())) return null;
         String title, author = "", link = "";
         if (click.app.readsWebPage()) {
-            AccessibilityNodeInfo document = document(root);
-            title = document == null ? "" : text(document);
+            click.document = document(root);
+            title = click.document == null ? "" : text(click.document);
             String address = BrowserAddress.committed(controls(root, Set.of(BrowserAddress.viewId(click.source))));
             if (address != null) link = address;
         } else if (click.app.feed) {
@@ -378,24 +397,35 @@ final class SaveSync {
         return controls;
     }
 
-    /** The page's topmost node, which carries its title. Null unless it is certain: nothing below it is ever asked for. */
+    /**
+     * The page's topmost node, which carries its title, so only for a proven save. Null unless it is certain: it is its
+     * host's only child, and nothing below it is ever asked for.
+     */
     private AccessibilityNodeInfo document(AccessibilityNodeInfo root) {
-        AccessibilityNodeInfo view = root == null ? null : webView(root);
-        AccessibilityNodeInfo document = view == null || view.getChildCount() != 1 ? null : screen.child(view, 0);
-        return document != null && readable(document) && DOCUMENT.contentEquals(webRole(document)) ? document : null;
+        for (AccessibilityNodeInfo host : hosts(root)) {
+            AccessibilityNodeInfo document = host.getChildCount() == 1 ? screen.child(host, 0) : null;
+            if (document != null && readable(document) && DOCUMENT.contentEquals(webRole(document))) return document;
+        }
+        return null;
     }
 
-    private AccessibilityNodeInfo webView(AccessibilityNodeInfo root) {
+    /** The browser's own views that may hold the page. Which one does is known only from the document in it. */
+    private List<AccessibilityNodeInfo> hosts(AccessibilityNodeInfo root) {
+        List<AccessibilityNodeInfo> hosts = new ArrayList<>();
+        if (root == null) return hosts;
         for (String id : PAGE_HOLDERS)
             for (AccessibilityNodeInfo holder : screen.byId(root, id)) {
                 if (!holder.isVisibleToUser()) continue;
-                if (WEB_VIEW.equals(type(holder))) return holder;
+                if (WEB_VIEW.equals(type(holder))) {
+                    hosts.add(holder);
+                    continue;
+                }
                 for (int i = 0; i < holder.getChildCount(); i++) {
                     AccessibilityNodeInfo view = screen.child(holder, i);
-                    if (view != null && view.isVisibleToUser() && WEB_VIEW.equals(type(view))) return view;
+                    if (view != null && view.isVisibleToUser() && Set.of(WEB_VIEW, FRAME).contains(type(view))) hosts.add(view);
                 }
             }
-        return null;
+        return hosts;
     }
 
     private static String only(List<AccessibilityNodeInfo> nodes) {

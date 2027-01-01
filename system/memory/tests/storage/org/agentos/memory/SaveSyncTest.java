@@ -36,6 +36,7 @@ import org.robolectric.util.ReflectionHelpers;
 public final class SaveSyncTest {
     private static final String CHROME = "com.android.chrome", JELLY = "org.lineageos.jelly", XHS = "com.xingin.xhs",
             INSTAGRAM = "com.instagram.android", YOUTUBE = "com.google.android.youtube";
+    private static final String WEB_VIEW = "android.webkit.WebView", FRAME = "android.widget.FrameLayout";
     private static final String TITLE = "京都三日慢行路线";
     private final Context context = RuntimeEnvironment.getApplication();
     /** The page's window, and the menu that belongs to it. */
@@ -45,6 +46,8 @@ public final class SaveSyncTest {
     private final List<String> reads = new ArrayList<>();
     /** How often an event was asked for its node. */
     private int sources;
+    /** How often a web page's document was fetched. Its title comes with it. */
+    private int documents;
     /** Pages a browser has replaced in the view that showed them. */
     private final Map<AccessibilityNodeInfo, AccessibilityNodeInfo> replaced = new HashMap<>();
     private AccessibilityNodeInfo active, pressed, focused;
@@ -73,8 +76,9 @@ public final class SaveSyncTest {
                 return event.getSource();
             }
             @Override public AccessibilityNodeInfo child(AccessibilityNodeInfo node, int index) {
-                AccessibilityNodeInfo child = node.getChild(index);
-                return replaced.getOrDefault(child, child);
+                AccessibilityNodeInfo child = replaced.getOrDefault(node.getChild(index), node.getChild(index));
+                if ("rootWebArea".contentEquals(child.getExtras().getCharSequence("AccessibilityNodeInfo.chromeRole", ""))) documents++;
+                return child;
             }
             // An event hands out a copy of its node, and only the platform can refresh one that is still shown.
             @Override public AccessibilityNodeInfo now(AccessibilityNodeInfo node) {
@@ -149,7 +153,11 @@ public final class SaveSyncTest {
         return active;
     }
 
-    private void message(String source, String text) { add(active, node(source, "snackbar_text", "android.widget.TextView", text)); }
+    private AccessibilityNodeInfo message(String source, String text) {
+        AccessibilityNodeInfo notice = node(source, "snackbar_text", "android.widget.TextView", text);
+        add(active, notice);
+        return notice;
+    }
 
     /** What a page shows, as opposed to the browser around it. */
     private static AccessibilityNodeInfo web(AccessibilityNodeInfo node, String role) {
@@ -157,17 +165,22 @@ public final class SaveSyncTest {
         return node;
     }
 
-    /** As Chromium builds it: a view without words of its own, and in it the document that carries the title. */
-    private static AccessibilityNodeInfo view(String source, String id, String title, AccessibilityNodeInfo... content) {
+    /** As Chromium builds it: a host view without words of its own, and as its only child the document that carries the title. */
+    private static AccessibilityNodeInfo host(String source, String id, String type, String title, AccessibilityNodeInfo... content) {
         for (AccessibilityNodeInfo node : content) web(node, "genericContainer");
-        return add(node(source, id, "android.webkit.WebView", null),
-                add(web(node(source, null, "android.webkit.WebView", title), "rootWebArea"), content));
+        return add(node(source, id, type, null), add(web(node(source, null, WEB_VIEW, title), "rootWebArea"), content));
     }
 
+    /** Jelly's holder is the WebView itself. Chrome's holds its compositor and a ContentView, and both say they are frames. */
     private static AccessibilityNodeInfo page(String source, String title, AccessibilityNodeInfo... content) {
-        return source.equals(JELLY) ? view(source, "webView", title, content)
-                : add(node(source, "compositor_view_holder", "android.widget.FrameLayout", null), view(source, null, title, content));
+        return source.equals(JELLY) ? host(source, "webView", WEB_VIEW, title, content)
+                : add(node(source, "compositor_view_holder", FRAME, null),
+                        add(node(source, null, FRAME, null), node(source, null, "android.view.SurfaceView", null)),
+                        host(source, null, FRAME, title, content));
     }
+
+    /** The document of a page in Chrome. */
+    private static AccessibilityNodeInfo document(AccessibilityNodeInfo page) { return page.getChild(1).getChild(0); }
 
     private static AccessibilityEvent event(int type, String source, int window) {
         AccessibilityEvent event = new AccessibilityEvent(type);
@@ -186,8 +199,17 @@ public final class SaveSyncTest {
     }
 
     /** How a snackbar makes itself known, next to the changes every screen reports all the time. */
-    private static AccessibilityEvent appeared(String source) {
-        return changed(source, "android.widget.TextView", AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_APPEARED);
+    private static AccessibilityEvent appeared(AccessibilityNodeInfo control) {
+        AccessibilityEvent event = changed(String.valueOf(control.getPackageName()), String.valueOf(control.getClassName()),
+                AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_APPEARED);
+        event.getText().add(control.getText());
+        Shadows.shadowOf(event).setSourceNode(control);
+        return event;
+    }
+
+    /** What Chromium's host view reports when its document is another one. */
+    private static AccessibilityEvent navigated(String host) {
+        return changed(CHROME, host, AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED);
     }
 
     private static AccessibilityEvent activated(int window) {
@@ -490,6 +512,7 @@ public final class SaveSyncTest {
             items.addAll(app.titles);
             items.addAll(app.authors);
         }
+        assertEquals("a document brings its title along", 0, documents);
         assertTrue(reads.toString(), reads.stream().noneMatch(read -> items.contains(read.substring("byId ".length()))));
     }
 
@@ -554,13 +577,78 @@ public final class SaveSyncTest {
         notice.setText("Bookmark saved to Travel");
         nothingSavedBut(TITLE);
 
-        // A button whose new words mean nothing here is still the clicked one, where it was.
-        button = open(TUBE, TUBE.offer, "另一个视频");
-        click(YOUTUBE, button, TUBE.offer);
-        button.setContentDescription("More");
-        message(YOUTUBE, TUBE.message);
+        // Outside a browser only the clicked button tells the item, so a notice does not stand in for one that is gone.
+        for (java.util.function.Consumer<AccessibilityNodeInfo> gone : List.<java.util.function.Consumer<AccessibilityNodeInfo>>of(
+                clicked -> clicked.setContentDescription("More"), clicked -> clicked.setVisibleToUser(false), clicked -> pressed = null)) {
+            button = open(TUBE, TUBE.offer, "另一个视频");
+            click(YOUTUBE, button, TUBE.offer);
+            gone.accept(button);
+            AccessibilityNodeInfo shown = message(YOUTUBE, TUBE.message);
+            saves.follow(appeared(shown));
+            nothingSavedBut(TITLE);
+        }
+    }
+
+    @Test public void anOldNoticeIsRevivedOnlyByItself() throws Exception {
+        on(SaveApp.BROWSER);
+        String words = "Bookmark saved";
+        AccessibilityNodeInfo foreign = node("com.example.other", "snackbar_text", "android.widget.TextView", words);
+        List<AccessibilityNodeInfo> others = List.of(
+                node(CHROME, "status", "android.widget.TextView", "Downloading"),
+                node(CHROME, "status", "android.widget.TextView", words),
+                node(CHROME, null, "android.widget.TextView", words),
+                web(node(CHROME, "snackbar_text", "android.widget.TextView", words), "genericContainer"),
+                foreign);
+        for (boolean answered : new boolean[] {true, false}) {
+            for (AccessibilityNodeInfo other : others) {
+                pass(SaveSync.CONFIRM_MS);
+                show(CHROME, page(CHROME, TITLE));
+                message(CHROME, words);
+                slow = !answered;
+                click(CHROME, null, "Bookmark this page");
+                saves.follow(appeared(other));
+                if (slow) {
+                    slow = false;
+                    lateAnswer.run();
+                }
+                nothingSaved(other.getPackageName() + " " + other.getViewIdResourceName() + " " + answered);
+            }
+        }
+        // The notice itself, as another app's event and then as its own.
+        show(CHROME, page(CHROME, TITLE));
+        AccessibilityNodeInfo notice = message(CHROME, words);
+        click(CHROME, null, "Bookmark this page");
+        AccessibilityEvent claimed = appeared(notice);
+        claimed.setPackageName("com.example.other");
+        saves.follow(claimed);
+        nothingSaved("an event of another app");
+        click(CHROME, null, "Bookmark this page");
+        saves.follow(appeared(notice));
+        nothingSavedBut(TITLE);
+    }
+
+    @Test public void aPageIsFoundInEveryKindOfHost() throws Exception {
+        on(SaveApp.BROWSER);
+        for (String type : List.of(FRAME, WEB_VIEW)) {
+            String title = "页面 " + type;
+            pass(SaveSync.CONFIRM_MS);
+            show(CHROME, add(node(CHROME, "compositor_view_holder", FRAME, null), host(CHROME, null, type, title)));
+            click(CHROME, null, "Bookmark this page");
+            pass(SaveSync.LOOK_MS);
+            assertEquals("not before the proof", 0, documents);
+            message(CHROME, "Bookmark saved");
+            pass(SaveSync.LOOK_MS * 4);
+            assertEquals(title, saved().get(0).title);
+            documents = 0;
+        }
+        bookmark(JELLY, "Add to favorites", "已添加到收藏夹", null);
+        assertEquals(3, saved().size());
+        pass(SaveSync.CONFIRM_MS);
+        show(CHROME, host(CHROME, "other_holder", FRAME, "别处的网页"));
+        click(CHROME, null, "Bookmark this page");
+        message(CHROME, "Bookmark saved");
         pass(SaveSync.CONFIRM_MS * 2);
-        assertEquals(2, saved().size());
+        assertEquals("a page outside the known holders", 3, saved().size());
     }
 
     @Test public void theClickedWindowHasToStayInFront() throws Exception {
@@ -752,8 +840,7 @@ public final class SaveSyncTest {
         show(CHROME, page(CHROME, TITLE));
         click(CHROME, null, "Bookmark this page");
         reads.clear();
-        message(CHROME, "Bookmark saved");
-        saves.follow(appeared(CHROME));
+        saves.follow(appeared(message(CHROME, "Bookmark saved")));
         assertEquals("nothing is read before the answer", List.of(), reads);
         slow = false;
         lateAnswer.run();
@@ -768,7 +855,7 @@ public final class SaveSyncTest {
         List<String> before = List.copyOf(reads);
         for (int i = 0; i < 20; i++) {
             saves.follow(changed(CHROME, "android.view.View", AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE));
-            saves.follow(appeared(CHROME));
+            saves.follow(appeared(node(CHROME, "status", "android.widget.TextView", "Downloading")));
             saves.follow(event(AccessibilityEvent.TYPE_VIEW_SCROLLED, CHROME, PAGE));
         }
         assertEquals(1, sources);
@@ -861,8 +948,7 @@ public final class SaveSyncTest {
             click(CHROME, button(CHROME, null, "Back"), "Back");
             show(CHROME, page(CHROME, "第二页"));
             click(CHROME, null, "Bookmark this page");
-            message(CHROME, "Bookmark saved");
-            saves.follow(appeared(CHROME));
+            saves.follow(appeared(message(CHROME, "Bookmark saved")));
             pass(SaveSync.CONFIRM_MS * 2);
             assertEquals("the notice may be the first page's", before + (proven ? 1 : 0), saved().size());
         }
@@ -910,41 +996,103 @@ public final class SaveSyncTest {
         nothingSavedBut(TITLE);
     }
 
-    @Test public void aBrowserKeepsItsViewAndReplacesThePage() throws Exception {
+    /** Chromium keeps the host and replaces the document in it, then says so. */
+    @Test public void aNavigationVoidsTheSaveAtEveryStep() throws Exception {
         on(SaveApp.BROWSER);
-        // The same view each time, so only the document tells the pages apart.
-        for (String when : List.of("before the first answer", "before the proof", "before the second answer", "while it settles", "before the write")) {
-            pass(SaveSync.CONFIRM_MS);
-            AccessibilityNodeInfo page = page(CHROME, TITLE);
-            show(CHROME, page);
-            Runnable navigate = () -> replaced.put(page.getChild(0).getChild(0),
-                    web(node(CHROME, null, "android.webkit.WebView", "没有收藏的下一页"), "rootWebArea"));
-            slow = when.equals("before the first answer");
-            click(CHROME, null, "Bookmark this page");
-            if (slow) {
-                navigate.run();
-                saves.follow(changed(CHROME, "android.webkit.WebView", 0));
-                slow = false;
-                lateAnswer.run();
+        for (String host : List.of(FRAME, WEB_VIEW)) {
+            for (String when : List.of("before the first answer", "before the proof", "before the second answer", "while it settles", "before the write")) {
+                pass(SaveSync.CONFIRM_MS);
+                show(CHROME, page(CHROME, TITLE));
+                // The page looks the same as before, so only the event tells.
+                Runnable navigate = () -> saves.follow(navigated(host));
+                slow = when.equals("before the first answer");
+                click(CHROME, null, "Bookmark this page");
+                if (slow) {
+                    navigate.run();
+                    slow = false;
+                    lateAnswer.run();
+                }
+                if (when.equals("before the proof")) navigate.run();
+                message(CHROME, "Bookmark saved");
+                slow = when.equals("before the second answer");
+                if (slow) {
+                    lateAnswer = null;
+                    pass(SaveSync.LOOK_MS * 2);
+                    assertNotNull("proven and checked again", lateAnswer);
+                    navigate.run();
+                    slow = false;
+                    lateAnswer.run();
+                }
+                if (when.equals("while it settles")) {
+                    documents = 0;
+                    pass(SaveSync.CHECK_GAP_MS + SaveSync.SETTLE_MS / 2);
+                    assertTrue("read", documents > 0);
+                    navigate.run();
+                }
+                if (when.equals("before the write")) beforeWrite = navigate;
+                nothingSaved(host + " " + when);
+                beforeWrite = () -> { };
             }
-            if (when.equals("before the proof")) navigate.run();
-            message(CHROME, "Bookmark saved");
-            slow = when.equals("before the second answer");
-            if (slow) {
-                lateAnswer = null;
-                pass(SaveSync.LOOK_MS * 2);
-                navigate.run();
-                slow = false;
-                lateAnswer.run();
-            }
-            if (when.equals("while it settles")) {
-                pass(SaveSync.CHECK_GAP_MS + SaveSync.SETTLE_MS / 2);
-                navigate.run();
-            }
-            if (when.equals("before the write")) beforeWrite = navigate;
-            nothingSaved(when);
-            beforeWrite = () -> { };
         }
+        // What a frame reports when something below it changed, the notice being added included.
+        pass(SaveSync.CONFIRM_MS);
+        show(CHROME, page(CHROME, TITLE));
+        click(CHROME, null, "Bookmark this page");
+        message(CHROME, "Bookmark saved");
+        saves.follow(changed(CHROME, FRAME, AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE));
+        nothingSavedBut(TITLE);
+    }
+
+    @Test public void aNavigationReportedAfterTheFirstAnswerStillCounts() throws Exception {
+        on(SaveApp.BROWSER);
+        slow = true;
+        AccessibilityNodeInfo page = page(CHROME, TITLE);
+        show(CHROME, page);
+        click(CHROME, null, "Bookmark this page");
+        replaced.put(document(page), web(node(CHROME, null, WEB_VIEW, "没有收藏的下一页"), "rootWebArea"));
+        slow = false;
+        lateAnswer.run();
+        saves.follow(navigated(FRAME));
+        message(CHROME, "Bookmark saved");
+        nothingSaved("the next page was already there at the first look");
+        noItemRead();
+    }
+
+    @Test public void anotherTabOrDocumentIsNoticedWithoutAnEvent() throws Exception {
+        on(SaveApp.BROWSER);
+        for (String when : List.of("before the proof", "before the second answer", "while it settles", "before the write")) {
+            for (boolean tab : new boolean[] {true, false}) {
+                // Nothing of the page is fetched before the proof, so until then only another host can show.
+                if (!tab && List.of("before the proof", "before the second answer").contains(when)) continue;
+                pass(SaveSync.CONFIRM_MS);
+                AccessibilityNodeInfo page = page(CHROME, TITLE);
+                show(CHROME, page);
+                Runnable change = tab ? () -> replaced.put(page.getChild(1), host(CHROME, null, FRAME, "另一个标签页"))
+                        : () -> replaced.put(document(page), web(node(CHROME, null, WEB_VIEW, "没有收藏的下一页"), "rootWebArea"));
+                click(CHROME, null, "Bookmark this page");
+                if (when.equals("before the proof")) change.run();
+                message(CHROME, "Bookmark saved");
+                slow = when.equals("before the second answer");
+                if (slow) {
+                    lateAnswer = null;
+                    pass(SaveSync.LOOK_MS * 2);
+                    change.run();
+                    slow = false;
+                    lateAnswer.run();
+                }
+                if (when.equals("while it settles")) {
+                    pass(SaveSync.CHECK_GAP_MS + SaveSync.SETTLE_MS / 2);
+                    change.run();
+                }
+                if (when.equals("before the write")) beforeWrite = change;
+                nothingSaved((tab ? "tab " : "document ") + when);
+                beforeWrite = () -> { };
+            }
+        }
+    }
+
+    @Test public void onlyTheDocumentGivesATitle() throws Exception {
+        on(SaveApp.BROWSER);
         show(CHROME, add(node(CHROME, "compositor_view_holder", "android.widget.FrameLayout", null), node(CHROME, null, "android.webkit.WebView", TITLE)));
         click(CHROME, null, "Bookmark this page");
         message(CHROME, "Bookmark saved");
@@ -989,12 +1137,11 @@ public final class SaveSyncTest {
             }
         }
         // Proven by its notice, and on offer again before it is read.
-        AccessibilityNodeInfo undone = open(TUBE, TUBE.offer, TITLE);
-        click(YOUTUBE, undone, TUBE.offer);
-        undone.setContentDescription("More");
-        message(YOUTUBE, TUBE.message);
+        AccessibilityNodeInfo undone = open(RED, RED.done, TITLE);
+        click(XHS, undone, RED.done);
+        message(XHS, RED.message);
         pass(SaveSync.LOOK_MS);
-        undone.setContentDescription(TUBE.offer);
+        undone.setContentDescription(RED.offer);
         nothingSaved("not saved after all");
         // Its own scroll in another window moves nothing here, and a press that swells the button is not a move.
         AccessibilityNodeInfo button = open(RED, RED.offer, TITLE);
