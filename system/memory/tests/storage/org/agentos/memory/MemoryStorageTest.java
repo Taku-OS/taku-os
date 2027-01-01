@@ -302,6 +302,10 @@ public final class MemoryStorageTest {
         assertEquals(note.id, only.getJSONObject(0).getString("id"));
         assertTrue(controls.call("timeline", new JSONObject().put("limit", 1), false).getBoolean("more"));
         assertEquals(0, controls.call("timeline", new JSONObject().put("kind", "recording"), false).getJSONArray("items").length());
+        store.configure(new JSONObject().put("queryEnabled", false));
+        assertEquals("the Agent sees saved items only", 1, controls.call("timeline", new JSONObject(), false).getJSONArray("items").length());
+        assertEquals(2, controls.call("timeline", new JSONObject(), true).getJSONArray("items").length());
+        store.configure(new JSONObject().put("queryEnabled", true));
         new PersonalLibrary(store).write(new JSONObject().put("kind", "capture").put("action", "delete").put("id", seen.getString("id")));
         assertEquals(1, controls.call("timeline", new JSONObject(), false).getJSONArray("items").length());
         controls.call("libraryRestore", new JSONObject().put("store", "memory").put("id", seen.getString("id")), false);

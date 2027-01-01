@@ -55,6 +55,8 @@ Permissions`):
   the broker socket and God Mode all apply this rule. The former "Root for all apps" switch
   (`allowRootInYolo`) is retired: the snapshot always reports `false`, and
   `setMode` with `allowRootInYolo:true` returns `ROOT_FOR_ALL_UNSUPPORTED`.
+  Memory and its saved library answer `DEVICE_LOCKED` while the phone is locked. `lockStatus`, an empty `context`,
+  `explicitRevokeAll` and a `configure` that only turns things off still work.
   Global settings mutations (`Memory` `configure`, `SystemAi` `configure`, Fal
   and Gemini Live key changes) remain restricted to the trusted system/Agent/GUI
   plane in every mode.

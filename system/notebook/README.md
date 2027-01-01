@@ -34,7 +34,7 @@ Notebook 界面和 Agent 读写同一份本机收藏。先用 `taku_phone.notebo
 
 用 `taku_phone.notebook_save_note` 保存文字知识笔记。标题必填，可附摘要及来源链接，类型为 `knowledge`。完全访问模式直接保存，询问模式需要确认，只读会话禁止写入。新笔记保存在 `inbox`，可按返回的条目 ID 查询。文字笔记的 `hasImage` 为 `false`，没有图片或姿势参考。文字笔记的 `sourceResolution` 为空字符串。若提供了链接，请读取 `sourceUrl`。
 
-列表管理用 `notebook_lists`、`notebook_create_list` 和 `notebook_edit_list`。用 `notebook_edit` 修改标题、列表或追加用户备注，用 `notebook_batch` 批量移动或删除明确指定的条目。用户备注字段为 `description`，自动摘要为 `summary`。
+列表管理用 `notebook_lists`、`notebook_create_list`、`notebook_edit_list`、`notebook_reorder_lists` 和 `notebook_delete_list`，删除列表后条目回到 `inbox`。用 `notebook_edit` 修改标题、列表，追加或整段替换用户备注，用 `notebook_batch` 批量移动、删除或恢复明确指定的条目，删除后 24 小时内可恢复。用 `notebook_set_reminder` 开关单条到达提醒。锁屏时所有内容接口返回 `DEVICE_LOCKED`。用户备注字段为 `description`，自动摘要为 `summary`。
 
 系统集成可通过 `content://org.agentos.notebook` 调用以下接口。Agent、ADB shell 和平台签名组件可直接调用。普通 App 必须有权限中心的 `taku.control` 授权。第三方只读图片可以使用用户分享时授予的单个 URI 读取权限。调用的 JSON 对象放在字符串参数，返回结果位于 `Bundle.result`。后台屏恢复原帖的内部接口仅供 root Broker 调用。
 

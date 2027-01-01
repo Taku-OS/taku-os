@@ -30,7 +30,7 @@ System integrations call `content://org.agentos.notebook` (direct access for Age
 | --- | --- |
 | Read entries and lists | `get`, `recall`, `queryEntries`, `lists` |
 | Save text/link notes | `saveNote` (title required, optional summary, sourceUrl and kind=knowledge) |
-| Manage entries and lists | `editEntry`, `batchEntries`, `createList`, `updateList` |
+| Manage entries and lists | `editEntry`, `batchEntries` (move, delete, restore within 24 hours), `setEntryReminder`, `createList`, `updateList`, `reorderLists`, `deleteList` |
 | Open and retry source links | `open`, `openSource`, `retrySource`, `copySource` |
 | Pose reference | `recall` with `purpose=pose_reference`, `openPose` |
 | Arrival reminders | `placeReminderStatus`, `setPlaceRemindersEnabled`, `placeReminderIntent` |

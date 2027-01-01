@@ -127,6 +127,14 @@ public final class NativeBridgeRoutingTest {
             NativeBridge.respond(key(thread),new JSONObject().put("optionIndex",0),"memory:0");
             awaitReply(server,id);awaitCleanup();
             check(!new JSONObject(server.replies.get(id).getString("text")).getBoolean("allowUse"),"confirmed stop sharing");
+            id++;
+            NativeBridge.setPhonePermission(thread,"full");
+            NativeBridge.request(server,call(id,thread,turn,"memory_manage",manage.put("action","allow")));
+            check(!server.replies.containsKey(id) && NativeBridge.state(thread).getJSONArray("requests").length()==1,
+                    "allowing use asks the user even with full access");
+            NativeBridge.respond(key(thread),new JSONObject().put("optionIndex",0),"memory:0");
+            awaitReply(server,id);awaitCleanup();
+            check(new JSONObject(server.replies.get(id).getString("text")).getString("action").equals("allow"),"the confirmed answer is dispatched");
         } finally {
             NativeBridge.uiVoucherVerifier=verifier;
             complete(thread,turn);
@@ -667,19 +675,20 @@ public final class NativeBridgeRoutingTest {
         NativeBridge.setPhonePermission(thread, "readOnly");
         int request = 820;
         int before = PhoneNativeTools.executions.get();
-        for (String tool : new String[]{"notebook_recall", "notebook_read_video", "notebook_query", "notebook_lists", "library_search"}) {
+        for (String tool : new String[]{"notebook_recall", "notebook_read_video", "notebook_query", "notebook_lists", "library_search", "library_timeline", "library_reminders"}) {
             int id = request++;
             NativeBridge.request(server, call(id, thread, turn, "taku_phone__" + tool, new JSONObject()));
             awaitReply(server, id);
             check(server.replies.get(id).getBoolean("success"), tool + " can read without approval");
         }
-        for (String tool : new String[]{"library_write", "notebook_open", "notebook_save_note", "notebook_create_list", "notebook_edit_list", "notebook_edit", "notebook_batch"}) {
+        for (String tool : new String[]{"library_write", "notebook_open", "notebook_save_note", "notebook_create_list", "notebook_edit_list", "notebook_edit", "notebook_batch",
+                "notebook_delete_list", "notebook_reorder_lists", "notebook_set_reminder", "library_restore", "library_import_plans"}) {
             int id = request++;
             NativeBridge.request(server, call(id, thread, turn, "taku_phone." + tool, new JSONObject()));
             check(!server.replies.get(id).getBoolean("success"), tool + " is blocked in read-only conversations");
         }
         awaitCleanup();
-        check(PhoneNativeTools.executions.get() == before + 5, "Only library reads reached the runtime");
+        check(PhoneNativeTools.executions.get() == before + 7, "Only library reads reached the runtime");
         for (String permission : new String[]{"ask", "full"}) {
             NativeBridge.setPhonePermission(thread, permission);
             for (JSONObject invalid : new JSONObject[]{new JSONObject().put("title", "  "),
@@ -742,7 +751,7 @@ public final class NativeBridgeRoutingTest {
                 && pending.getJSONObject("params").getString("reason").contains("original post"),
                 "The approval describes the actual Notebook launch");
         NativeBridge.respond(key(thread), new JSONObject().put("decision", "decline"));
-        check(!server.replies.get(open).getBoolean("success") && PhoneNativeTools.executions.get() == before + 8,
+        check(!server.replies.get(open).getBoolean("success") && PhoneNativeTools.executions.get() == before + 10,
                 "Declining opening a Notebook source never launches it");
         complete(thread, turn);
         PhoneNativeTools.executions.set(before);

@@ -1125,7 +1125,7 @@ final class NativeBridge {
     JSONObject visible;
     try {
      choice=new MemoryChoice(params,matchesTool(tool,"memory_remember"));
-     if("full".equals(mode)){
+     if("full".equals(mode) && !choice.needsAnswer()){
       JSONObject command=choice.direct(params.getJSONObject("arguments").optBoolean("allowUse",true));
       executePhone(server,event.get("id"),command,false,inspectionDeadline);
       return;
@@ -1153,7 +1153,7 @@ final class NativeBridge {
     DedicatedScreensOnDevice.shared().asked(params.optString("threadId"),shown.optString(confirmation?"title":"question"),shown.optString("returnTo"));
     queuePhoneCard(event.get("id"),confirmation?"phone/confirmAction":"phone/askUser",snapshot);return;
    }
-   boolean observation=inspectTool||matchesTool(tool,"list_shortcuts")||matchesTool(tool,"vault_list")||tool.endsWith("device_info")||matchesTool(tool,"crop_card_image")||matchesTool(tool,"screen_status")||matchesTool(tool,"inspect_uber_upcoming")||tool.endsWith("observe_background")||matchesTool(tool,"library_search")||tool.endsWith("memory_search")||tool.endsWith("memory_get")||matchesTool(tool,"notebook_recall")||matchesTool(tool,"notebook_read_video")||matchesTool(tool,"video_provider_status")||matchesTool(tool,"notebook_lists")||matchesTool(tool,"notebook_query")||(matchesTool(tool,"apps")&&AppsBridge.observation(params.optJSONObject("arguments")))||(matchesTool(tool,"matter")&&params.optJSONObject("arguments")!=null&&params.getJSONObject("arguments").optString("action").equals("read"))||(matchesTool(tool,"events")&&ProactiveEvents.observation(params.optJSONObject("arguments")))||(matchesTool(tool,"audio")&&params.optJSONObject("arguments")!=null&&(params.getJSONObject("arguments").optString("action").equals("capabilities")||params.getJSONObject("arguments").optString("operation").equals("status")));
+   boolean observation=inspectTool||matchesTool(tool,"list_shortcuts")||matchesTool(tool,"vault_list")||tool.endsWith("device_info")||matchesTool(tool,"crop_card_image")||matchesTool(tool,"screen_status")||matchesTool(tool,"inspect_uber_upcoming")||tool.endsWith("observe_background")||matchesTool(tool,"library_search")||matchesTool(tool,"library_timeline")||matchesTool(tool,"library_reminders")||tool.endsWith("memory_search")||tool.endsWith("memory_get")||matchesTool(tool,"notebook_recall")||matchesTool(tool,"notebook_read_video")||matchesTool(tool,"video_provider_status")||matchesTool(tool,"notebook_lists")||matchesTool(tool,"notebook_query")||(matchesTool(tool,"apps")&&AppsBridge.observation(params.optJSONObject("arguments")))||(matchesTool(tool,"matter")&&params.optJSONObject("arguments")!=null&&params.getJSONObject("arguments").optString("action").equals("read"))||(matchesTool(tool,"events")&&ProactiveEvents.observation(params.optJSONObject("arguments")))||(matchesTool(tool,"audio")&&params.optJSONObject("arguments")!=null&&(params.getJSONObject("arguments").optString("action").equals("capabilities")||params.getJSONObject("arguments").optString("operation").equals("status")));
    if(matchesTool(tool,"media_playback"))observation=true;
    // Cards and tracked items on this phone only, and only in the automatic reminders conversation (FeedAgent.tool).
    if(matchesTool(tool,"feed"))observation=true;
@@ -1275,7 +1275,7 @@ final class NativeBridge {
      prepareNativeApproval(server,event.get("id"),visible,mode);
      return;
     }
-    if(matchesTool(tool,"library_write")){
+    if(matchesTool(tool,"library_write")||matchesTool(tool,"library_restore")||matchesTool(tool,"library_import_plans")){
      try{visible.put("approvalDetails",OffDevicePolicy.approvalDetails(params.getJSONObject("arguments")));}
      catch(IOException invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,invalid.getMessage()));return;}
     }
@@ -1515,10 +1515,18 @@ final class NativeBridge {
       ? "Allow opening the original post for this Notebook item on the main screen?"
       : "Allow opening this Notebook item on the main screen?";
   if(matchesTool(tool,"notebook_create_list"))return "Allow creating this Notebook list?";
+  if(matchesTool(tool,"library_restore"))return "Allow restoring this deleted item?";
+  if(matchesTool(tool,"library_import_plans"))return "Allow saving these events to your Taku Memory library?";
+  if(matchesTool(tool,"notebook_delete_list"))return "Allow deleting this Notebook list? Its items return to the inbox.";
+  if(matchesTool(tool,"notebook_reorder_lists"))return "Allow changing the order of your Notebook lists?";
+  if(matchesTool(tool,"notebook_set_reminder"))return "Allow changing the nearby reminder for this Notebook item?";
   if(matchesTool(tool,"notebook_edit_list"))return "Allow updating this Notebook list?";
   if(matchesTool(tool,"notebook_edit"))return "Allow updating this Notebook item?";
-  if(matchesTool(tool,"notebook_batch"))return args!=null&&args.optString("operation").equals("delete")
-      ? "Allow deleting the selected Notebook items?" : "Allow moving the selected Notebook items?";
+  if(matchesTool(tool,"notebook_batch"))return switch(args==null?"":args.optString("operation")){
+   case "delete" -> "Allow deleting the selected Notebook items?";
+   case "restore" -> "Allow restoring the selected Notebook items?";
+   default -> "Allow moving the selected Notebook items?";
+  };
   if(OffDevicePolicy.sendsArguments(tool))return "Allow sending this text to an online service? It leaves the device and may use account credits.";
   return "Allow this phone operation on the independent background screen: "+tool+"?";
  }
@@ -2070,7 +2078,7 @@ final class NativeBridge {
   boolean outbound=outboundWebResource(params);
   PhoneNativeTools.Dispatch subjectCrop=subjectCrops.remove(params);
   boolean turnBound = matchesTool(tool,"activity_history") || matchesTool(tool,"location_history")
-      || matchesTool(tool,"library_search") || matchesTool(tool,"library_write") || matchesTool(tool,"memory_search") || matchesTool(tool,"memory_get") || subjectCrop!=null || outbound || search!=null || surfTool || inspectTool || shortcutTool || vaultTool
+      || matchesTool(tool,"library_search") || matchesTool(tool,"library_timeline") || matchesTool(tool,"library_reminders") || matchesTool(tool,"library_restore") || matchesTool(tool,"library_import_plans") || matchesTool(tool,"library_write") || matchesTool(tool,"memory_search") || matchesTool(tool,"memory_get") || subjectCrop!=null || outbound || search!=null || surfTool || inspectTool || shortcutTool || vaultTool
       || matchesTool(tool,"content_wellbeing") || matchesTool(tool,"app_usage")
       || matchesTool(tool,"identify_song") || matchesTool(tool,"calls") || matchesTool(tool,"clock") || matchesTool(tool,"device_settings") || matchesTool(tool,"calculator") || matchesTool(tool,"updater") || matchesTool(tool,"backup") || matchesTool(tool,"files") || matchesTool(tool,"photos") || matchesTool(tool,"contacts") || matchesTool(tool,"sms") || matchesTool(tool,"notifications") || matchesTool(tool,"media") || matchesTool(tool,"recorder") || matchesTool(tool,"camera")
       || matchesTool(tool,"payment_split") || matchesTool(tool,"notebook_save_note") || matchesTool(tool,"weather")

@@ -18,6 +18,9 @@ import org.json.JSONObject;
 final class NotebookBridge {
     static final String SCHEMA = "taku.notebook.references/1";
     private static final int MAX_REFERENCE_GRANTS = 3;
+    /** Answered by Memory, which reads both stores; everything else belongs to the saved library alone. */
+    private static final Set<String> LIBRARY = Set.of("librarySearch", "libraryWrite", "timeline", "reminders",
+            "libraryRestore", "planImport");
     private record ReferenceGrant(int user, String id) {}
     private static final Set<ReferenceGrant> granted = new HashSet<>();
 
@@ -32,7 +35,7 @@ final class NotebookBridge {
 
     static JSONObject provider(int user, String method, JSONObject args) throws Exception {
         requireCurrentUser(user);
-        boolean library = method.equals("librarySearch") || method.equals("libraryWrite");
+        boolean library = LIBRARY.contains(method);
         String authority = library ? "content://org.agentos.memory.open-access" : "content://org.agentos.notebook";
         String output = TaskBroker.command("/system/bin/timeout", "10", "/system/bin/content", "call",
                 "--user", Integer.toString(user), "--uri", authority,

@@ -87,8 +87,10 @@ def main():
     assert wait()["state"] == "complete"
     rows = {entry["id"]: entry for entry in call("list")["result"]["items"]}
     assert rows[note["id"]]["summary"] == "Text survives" and rows[IMAGE]["hasImage"]
-    assert shell(f"stat -c %s {DEST}/notebook/{IMAGE}/original") == size
-    assert shell(f"sha256sum {DEST}/notebook/{IMAGE}/original").split()[0] == digest
+    assert shell(f"content read --uri content://org.agentos.notebook/images/{IMAGE} | sha256sum").split()[0] == digest
+    assert shell(f"sha256sum {DEST}/notebook/{IMAGE}/original").split()[0] != digest, "The installed image is encrypted"
+    assert shell(f"grep -c 'Text survives' {DEST}/notebook/catalog.db || true") == "0"
+    assert not shell(f"ls {SOURCE} 2>/dev/null || true"), "The old plain library is gone"
     shell(f"rm {original}; am force-stop org.agentos.memory")
     assert wait()["state"] == "complete" and len(call("list")["result"]["items"]) == 2
     print("PASS concurrent reads, interrupted installation, mixed library and restart")

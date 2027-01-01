@@ -162,11 +162,30 @@ Invalid kinds, unavailable entries, invalid web links and mismatched revisions f
 
 Read the current revision from `librarySearch` before editing or deleting either kind. On `NOTE_CHANGED`, read the latest note and reconcile the edits. The original Notebook `updateNote` method also requires `id`, `revision` and `title`. Missing `summary` and `sourceUrl` preserve their old values. Supply an empty string to clear one. Only eligible entries in `memories` can be cited as personal memories from this search.
 
+The same provider manages both stores as one library. Every method refuses ordinary applications.
+
+| Method | Arguments | Result |
+| --- | --- | --- |
+| `timeline` | optional `kind`, `source`, `from`, `to`, `limit` (1–100), `offset`, `today` | `items` newest first with `store`, `id`, `kind`, `source`, `sourceRef`, `at`; `more`; counts by kind in `today` |
+| `libraryRestore` | `store` (`memory`, `notebook`), `id` | Undoes a deletion made in the last 24 hours |
+| `libraryWrite` | `kind:"capture"`, `action:"delete"`, `id` | Deletes one captured record or conversation turn |
+| `profileSet` | none, or `key`, `value`, `allowUse` | Personal details. An empty `value` removes one |
+| `personAllow` | `name`, `allowed` | Whether a person may appear in the card the assistant receives |
+| `planImport` | `events` (`title`, `start`, `end`, `zone`) or `ics` | Saved plans and `skipped`, which counts all-day, recurring and unreadable events |
+| `clearCaptures` | none | Erases automatic records and what was derived from them. Saved memories and saved items stay |
+| `reminders` | none | `conflicts`, `suggestions`, `ongoing`, `nearby` |
+| `setup` | none | `needed`: whether the user has yet to confirm recording for the first time |
+| `configure` | any Memory setting, and `library` with `screenshots`, `placeReminders`, `aiFiling`, `appearance` | All settings |
+
+`kind` and `source` are open sets. Show a kind you do not know as plain text. With `queryEnabled` off, `recordsAvailable` is false and only saved items are returned. Granting use (`allowUse:true`, `allowed:true`) or confirming `setup` from here fails with `MEMORY_USER_CONFIRMATION_REQUIRED`: only the phone's own pages or a confirmation card can do that. In a conversation prefer `taku_phone.library_timeline`, `library_reminders`, `library_restore` and `library_import_plans`.
+
+While the phone is locked every method fails with `DEVICE_LOCKED` in `code` and `message`, except `lockStatus`, an empty `context`, `explicitRevokeAll` and a `configure` containing only `false` values. Do not fall back to content read earlier in the conversation.
+
 If `noteEvidenceAvailable` is false, independent memories still work but linked excerpts are hidden until their note revisions can be checked. If `savedAvailable` is false, the empty `saved` array does not establish that the library is empty. Check the Notebook transfer state below before retrying.
 
 For a linked excerpt, use a current text note from `saved` and pass its ID and revision as `noteId` and `noteRevision`. Use up to 500 UTF-16 units from one continuous passage of its title or body. Line breaks and tabs are folded to spaces. `NOTE_CHANGED`, `NOT_A_TEXT_NOTE` or `NOTE_EXCERPT_REQUIRED` means the requested evidence is unavailable. Do not turn it into an independent assertion to bypass the error.
 
-The user can select an excerpt from Saved and decide whether to share it. Agent-created excerpts are shared under normal write permissions. `source=note` and `source=agent-note` identify reference material. Avoid quoting either as a user message. Source edits and deletion withdraw the linked memory on the next read. Changing the excerpt text saves an independent correction. Saving the same text after trimming outer whitespace keeps the existing revision, note link, and any confirmed time. An explicitly confirmed change of time still updates the schedule. Forgetting or stopping the use of an excerpt leaves the saved original accessible through the collection tools. Open the user controls with `am start -n org.agentos.memory/.MemoryActivity --es page explicit`.
+The user can select an excerpt from Saved and decide whether to share it. Agent-created excerpts are shared under normal write permissions. `source=note` and `source=agent-note` identify reference material. Avoid quoting either as a user message. When the original is edited the excerpt stays as it was taken, with its `noteRevision` and `sourceModified:true`; say that the source has changed when it matters. Deleting the original stops the excerpt being used. Changing the excerpt text saves an independent correction. Saving the same text after trimming outer whitespace keeps the existing revision, note link, and any confirmed time. An explicitly confirmed change of time still updates the schedule. Forgetting or stopping the use of an excerpt leaves the saved original accessible through the collection tools. Open the user controls with `am start -n org.agentos.memory/.MemoryActivity --es page explicit`.
 
 ### Notebook
 
@@ -296,7 +315,7 @@ When the user asks you to remember their own words, use the native tool `taku_ph
 
 The user's **Saved memories** page opens with `am start -n org.agentos.memory/.MemoryActivity --es page explicit`. It supports adding, editing, allowing use, stopping use, revoking all individual grants and forgetting. Enabling a specific entry allows that content to reach the selected model in relevant answers. The general access switch is independent. Explicitly switching general access off also revokes all existing individual grants. Private content is available only in the local editor.
 
-For a shared entry, use `memory_get` and then `taku_phone.memory_manage` with `id`, `revision`, the exact `previous` body, and `action` of `edit`, `stop` or `forget`. An edit requires a verbatim replacement `text` from the current user turn. Both fields must fit the confirmation card. Full mode applies the change directly. Ask mode requires confirmation. If the entry has changed, read it again before proposing another change. Use the local editor for longer content or a private entry.
+To let the assistant use an entry again, call `taku_phone.memory_manage` with `action:"allow"` and the exact `previous` text. The user always answers a confirmation card, with full access too. For a shared entry, use `memory_get` and then `taku_phone.memory_manage` with `id`, `revision`, the exact `previous` body, and `action` of `edit`, `stop` or `forget`. An edit requires a verbatim replacement `text` from the current user turn. Both fields must fit the confirmation card. Full mode applies the change directly. Ask mode requires confirmation. If the entry has changed, read it again before proposing another change. Use the local editor for longer content or a private entry.
 
 The trusted Android management interface uses the same store. Only run a write for an explicit user request. Never substitute these commands for a pending native choice.
 

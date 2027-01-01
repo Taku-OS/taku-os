@@ -31,17 +31,17 @@ final class LibraryControls {
 
     JSONObject call(String method, JSONObject p, boolean local) throws Exception {
         return switch (method) {
-            case "timeline" -> timeline(p);
+            case "timeline" -> timeline(p, local || agentMayRead());
             case "libraryRestore" -> restore(p);
             case "profileSet" -> p.has("key") ? memory.card.set(p.getString("key"), p.getString("value"), allowed(p, local))
-                    : new JSONObject().put("items", memory.card.items(!local));
+                    : new JSONObject().put("items", local || agentMayRead() ? memory.card.items(!local) : new JSONArray());
             case "personAllow" -> {
                 if (p.getBoolean("allowed") && !local) throw new SecurityException("MEMORY_USER_CONFIRMATION_REQUIRED");
                 yield memory.card.allow(p.getString("name"), p.getBoolean("allowed"));
             }
             case "planImport" -> importPlans(p, local);
             case "clearCaptures" -> memory.clearCaptures();
-            case "reminders" -> reminders();
+            case "reminders" -> reminders(local || agentMayRead());
             case "setup" -> {
                 if (!p.has("sources")) yield new JSONObject().put("needed", FirstSetup.needed(memory));
                 if (!local) throw new SecurityException("MEMORY_USER_CONFIRMATION_REQUIRED");
@@ -50,6 +50,9 @@ final class LibraryControls {
             default -> throw new IllegalArgumentException("Unknown memory method: " + method);
         };
     }
+
+    /** The switch that lets the Agent query memory covers these readings too. Saved items have never been behind it. */
+    private boolean agentMayRead() { return memory.prefs.getBoolean("queryEnabled", false); }
 
     private static boolean allowed(JSONObject p, boolean local) throws Exception {
         boolean allowed = p.optBoolean("allowUse", local);
@@ -61,19 +64,19 @@ final class LibraryControls {
      * Newest first. {@code kind} and {@code source} are open sets: a reader shows a kind it does not know as plain text,
      * and {@code store} says where {@code id} is opened, so a new recorder needs no change here.
      */
-    private JSONObject timeline(JSONObject p) throws Exception {
+    private JSONObject timeline(JSONObject p, boolean recorded) throws Exception {
         int limit = Math.max(1, Math.min(MAX_PAGE, p.optInt("limit", 30))), offset = Math.max(0, p.optInt("offset", 0));
         if (offset + limit > MAX_DEPTH) throw new IllegalArgumentException("TIMELINE_PAGE_TOO_DEEP");
         String kind = p.optString("kind"), source = p.optString("source");
         long from = p.optLong("from", 0), to = p.optLong("to", Long.MAX_VALUE);
-        JSONObject result = new JSONObject();
+        JSONObject result = new JSONObject().put("recordsAvailable", recorded);
         List<JSONObject> rows = new ArrayList<>();
         try {
             rows.addAll(saved(kind, source, from, to, offset + limit + 1));
         } catch (IOException unavailable) {
             result.put("savedAvailable", false);
         }
-        rows.addAll(recorded(kind, source, from, to, offset + limit + 1));
+        if (recorded) rows.addAll(recorded(kind, source, from, to, offset + limit + 1));
         rows.sort(Comparator.comparingLong((JSONObject row) -> row.optLong("at")).reversed());
         JSONArray page = new JSONArray();
         for (int i = offset; i < Math.min(rows.size(), offset + limit); i++) page.put(rows.get(i));
@@ -81,7 +84,7 @@ final class LibraryControls {
         if (offset == 0 && p.optBoolean("today")) {
             long midnight = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli();
             JSONObject counts = new JSONObject();
-            List<JSONObject> today = new ArrayList<>(recorded("", "", midnight, Long.MAX_VALUE, MAX_DEPTH));
+            List<JSONObject> today = recorded ? recorded("", "", midnight, Long.MAX_VALUE, MAX_DEPTH) : new ArrayList<>();
             if (!result.has("savedAvailable")) today.addAll(saved("", "", midnight, Long.MAX_VALUE, MAX_DEPTH));
             for (JSONObject row : today) counts.put(row.getString("kind"), counts.optInt(row.getString("kind")) + 1);
             result.put("today", counts);
@@ -177,9 +180,10 @@ final class LibraryControls {
         return new JSONObject().put("items", saved).put("skipped", skipped);
     }
 
-    private JSONObject reminders() throws Exception {
-        JSONObject result = new JSONObject().put("conflicts", memory.conflictCards.snapshot());
-        synchronized (memory) {
+    private JSONObject reminders(boolean recorded) throws Exception {
+        JSONObject result = new JSONObject().put("recordsAvailable", recorded);
+        if (recorded) result.put("conflicts", memory.conflictCards.snapshot());
+        if (recorded) synchronized (memory) {
             result.put("suggestions", memory.query("nudges", new JSONObject(), false, true).getJSONArray("items"))
                     .put("ongoing", memory.query("agenda", new JSONObject(), false, true).getJSONArray("items"));
         }
