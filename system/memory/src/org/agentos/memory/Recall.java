@@ -461,6 +461,7 @@ final class Recall {
  }
 
  private static String renderProfile(MemoryStore s,JSONObject p,String text,long builtAt,long now,Embedder e,float[] qv,boolean turn)throws Exception{
+  p=s.card.shared(p);
   JSONArray me=p.optJSONArray("me"),ps=p.optJSONArray("people");if(me==null)me=new JSONArray();if(ps==null)ps=new JSONArray();
   java.time.LocalDate today=java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate();
   StringBuilder out=new StringBuilder(me.length()>0?"About you: ":"");List<Object[]> scored=new ArrayList<>();

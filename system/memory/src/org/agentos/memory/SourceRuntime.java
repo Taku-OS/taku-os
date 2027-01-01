@@ -64,6 +64,10 @@ public final class SourceRuntime extends BroadcastReceiver {
     }
 
     static void refresh(MemoryStore store){
+        if(!org.agentos.notebook.LibraryAccess.readable(store.context)){
+            org.agentos.notebook.LibraryAccess.whenReadable(store.context,()->refresh(store));
+            return;
+        }
         try{
             if(store.sources.active()){
                 store.sources.refresh();

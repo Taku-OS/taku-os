@@ -276,7 +276,7 @@ public final class StoreTests extends Instrumentation {
   bulkRevoke(s, false);
   s.getWritableDatabase().execSQL("UPDATE explicit_memory SET created=0");
   s.configure(new JSONObject().put("retentionDays",1));
-  check(s.explicitPage(20).length()==0,"retention applies to confirmed entries");
+  check(s.explicitPage(20).length()>0,"the recording limit never removes what the user saved");
   Bundle response=getTargetContext().getContentResolver().call(Uri.parse("content://org.agentos.memory.open-access"),
           "explicitSave",local.toString(),null);
   check(!new JSONObject(response.getString("result")).getBoolean("ok"),"ordinary fixture UID cannot write explicit entries");
@@ -468,12 +468,8 @@ public final class StoreTests extends Instrumentation {
   store.prefs.edit().putInt("retentionDays",1).apply();
   var db=store.getWritableDatabase();
   db.execSQL("UPDATE explicit_memory SET created=? WHERE id=?",new Object[]{System.currentTimeMillis()-86460000L,planId});
-  check(!ScheduleMemory.hasActive(store) && ScheduleMemory.active(store,store.now()).isEmpty(),
-        "past retention immediately excludes plans even before the maintenance job");
-  check(!flow.input(queued,model).has("input") && !InvitationConflicts.resolve(flow.read(store.now()),conflict).has("conflict"),
-        "retention invalidates pending and already resolved comparisons");
-  flow.accepted(flow.posted("after",source,at),a,"After expiry");
-  check(jobs.size()==6,"expired plans cannot trigger inference");
+  check(ScheduleMemory.hasActive(store) && !ScheduleMemory.active(store,store.now()).isEmpty(),
+        "the recording limit never retires a plan the user confirmed");
   store.prefs.edit().remove("retentionDays").apply();
   db.execSQL("UPDATE explicit_memory SET created=? WHERE id=?",new Object[]{store.now(),planId});
 
@@ -540,7 +536,7 @@ public final class StoreTests extends Instrumentation {
   var across=ScheduleMemory.Slot.parse(new JSONObject(when.toString()).put("start",day+"23:30").put("end","2032-08-14T01:00"));
   var utc=ScheduleMemory.Slot.parse(new JSONObject(when.toString()).put("zone","UTC").put("start",day+"16:00").put("end",day+"16:30"));
   check(InvitationConflicts.overlap(new InvitationConflicts.Invitation(InvitationConflicts.Origin.NOTIFICATION,"t",1,now,Long.MAX_VALUE,"invite_self",utc),
-        new ScheduleMemory.Plan("p",1,across,Long.MAX_VALUE),now)!=null,"cross midnight and zone");
+        new ScheduleMemory.Plan("p",1,across),now)!=null,"cross midnight and zone");
   for(String ambiguous:List.of("2026-03-08T02:15","2026-11-01T01:30"))
     fails(()->ScheduleMemory.Slot.parse(new JSONObject(when.toString()).put("zone","America/Los_Angeles")
           .put("start",ambiguous).put("end",ambiguous.substring(0,11)+"04:00")),"DST gap/fold");
@@ -1051,7 +1047,7 @@ public final class StoreTests extends Instrumentation {
   String linked, other;
   synchronized(store){
    linked = store.explicit.excerpt("linked-room", "I prefer a quiet hotel room", true,
-           new ExplicitMemory.Note(note,1),true).getString("id");
+           new ExplicitMemory.Note(note,1,"knowledge"),"Hotel",true).getString("id");
    other = store.explicit.manual("separate-room", "I prefer a hotel near transit", true).getString("id");
   }
   JSONObject request = new JSONObject().put("id", linked);
@@ -1089,7 +1085,10 @@ public final class StoreTests extends Instrumentation {
           "verified citations recover without losing the original grant");
   check(store.agentQuery("get",request).getString("noteId").equals(note),"same-generation recovery");
   NotebookStore.change(Map.of(note, 2));
-  fails(()->store.agentQuery("get",request),"changed source permanently retires old excerpt");
+  JSONObject kept=store.agentQuery("get",request);
+  check(kept.getInt("noteRevision")==1 && kept.getBoolean("sourceModified"),"an edited source keeps the excerpt as it was taken and says so");
+  NotebookStore.change(Map.of());
+  fails(()->store.agentQuery("get",request),"a deleted source stops its excerpt being used");
  }
 
  @Override public void onStart(){Bundle out=new Bundle();try{

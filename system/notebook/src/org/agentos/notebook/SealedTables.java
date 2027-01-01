@@ -151,13 +151,13 @@ public final class SealedTables {
                 clearSeeds(sealed);
                 install(sealed);
                 copy(plain, sealed, rewrite);
+                verify(plain, sealed, rewrite);
                 finish.run(sealed);
                 sealed.setVersion(version);
                 sealed.setTransactionSuccessful();
             } finally {
                 sealed.endTransaction();
             }
-            verify(plain, sealed, rewrite);
             beforeSwitch.run(sealed);
         }
         for (String suffix : new String[]{"-journal", "-wal"})

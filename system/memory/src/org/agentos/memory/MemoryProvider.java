@@ -3,6 +3,7 @@ import android.content.*;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.*;
+import org.agentos.notebook.LibraryAccess;
 import org.json.*;
 
 /** Signature-protected API. Live adapters can submit only session-bound schedule evidence. */
@@ -11,7 +12,7 @@ public final class MemoryProvider extends ContentProvider {
   Context app=getContext().getApplicationContext();
   // The first foreground request should not pay for opening the library and
   // initializing ONNX after an update. No prompt or recalled text is cached.
-  new Thread(()->{
+  LibraryAccess.whenReadable(app,()->{
    MemoryStore store=MemoryStore.get(app);
    store.requestAnalysis();
    boolean needed;
@@ -20,7 +21,7 @@ public final class MemoryProvider extends ContentProvider {
             && store.prefs.getBoolean("agentProfile",true));
    }
    if(needed)Recall.embedder(app);
-  },"memory-prepare-recall").start();
+  });
   SourceRuntime.watchCalendarAccess(app);
   MemoryMaintenance.schedule(app);return true;
  }
@@ -30,6 +31,11 @@ public final class MemoryProvider extends ContentProvider {
    boolean own=Binder.getCallingUid()==android.os.Process.myUid(),root=Binder.getCallingUid()==0;
    boolean broker=root || Binder.getCallingUid()==android.os.Process.SYSTEM_UID;
    if(!own&&!root)getContext().enforceCallingPermission("org.agentos.memory.ACCESS_MEMORY","Memory access denied");
+   if(!LibraryAccess.readable(getContext())){
+    r=MemoryOpenAccessProvider.whileLocked(s,method,p);
+    if(r==null)throw new IllegalStateException(LibraryAccess.LOCKED);
+    return answer(r);
+   }
    switch(method){
     case "sourceSignal":{
       if(!broker)throw new SecurityException("Only the system source bridge may submit an event");
@@ -179,9 +185,11 @@ public final class MemoryProvider extends ContentProvider {
       default:throw new IllegalArgumentException("Unknown memory method");
      }
    }
-   Bundle b=new Bundle();b.putString("result",new JSONObject().put("ok",true).put("result",r).toString());return b;
-  }catch(Exception e){Bundle b=new Bundle();try{b.putString("result",new JSONObject().put("ok",false).put("message",e instanceof SecurityException?"Memory access is not authorized":e.getMessage()==null?"Memory request failed":e.getMessage()).toString());}catch(Exception impossible){throw new IllegalStateException(impossible);}return b;}
+   if(!LibraryAccess.readable(getContext()))throw new IllegalStateException(LibraryAccess.LOCKED);   // Locked while this was being read.
+   return answer(r);
+  }catch(Exception e){if(LibraryAccess.refused(e))return MemoryOpenAccessProvider.locked();Bundle b=new Bundle();try{b.putString("result",new JSONObject().put("ok",false).put("message",e instanceof SecurityException?"Memory access is not authorized":e.getMessage()==null?"Memory request failed":e.getMessage()).toString());}catch(Exception impossible){throw new IllegalStateException(impossible);}return b;}
  }
+ static Bundle answer(JSONObject result)throws JSONException{Bundle b=new Bundle();b.putString("result",new JSONObject().put("ok",true).put("result",result).toString());return b;}
  public Cursor query(Uri u,String[] a,String b,String[] c,String d){throw new UnsupportedOperationException("Use versioned calls");}
  public String getType(Uri u){return "application/vnd.taku.memory+json";}
  public Uri insert(Uri u,ContentValues v){throw new UnsupportedOperationException();}

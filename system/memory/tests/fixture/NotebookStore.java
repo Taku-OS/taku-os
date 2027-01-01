@@ -6,6 +6,8 @@ import java.util.Map;
 
 /** Controllable catalog availability for the isolated Memory instrumentation package. */
 public final class NotebookStore {
+    public static final long UNDO_MS = 86_400_000;
+    public record Entry(String id) { public boolean hasImage() { return true; } }
     private static long generation;
     private static Map<String,Integer> revisions = Map.of();
 
@@ -20,6 +22,14 @@ public final class NotebookStore {
     public static void reopen(Map<String,Integer> current) {
         revisions = current; // Same generation. A failed check must remain retryable.
     }
+
+    public Entry get(String id) { return revisions != null && revisions.containsKey(id) ? new Entry(id) : null; }
+    public List<Entry> recent(String kind, long from, int limit, int offset) { return List.of(); }
+    public org.json.JSONObject transferStatus(boolean retry) throws org.json.JSONException {
+        return new org.json.JSONObject().put("state", "complete");
+    }
+    public void reviewInbox() {}
+    public void purgeDeleted() {}
 
     public Map<String,Integer> noteRevisions(List<String> ids) throws IOException {
         if (revisions == null) throw new IOException("NOTEBOOK_UNAVAILABLE");

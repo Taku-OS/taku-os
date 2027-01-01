@@ -43,11 +43,15 @@ public final class HostKeystore extends Provider {
         Security.removeProvider("AndroidKeyStore");
         Security.addProvider(new HostKeystore());
         for (var owned : new Object[][]{{LibraryCipher.class, "shared"}, {NotebookStore.class, "sharedCatalog"},
-                {NotebookStore.class, "catalogDirectory"}, {NotebookTransfer.class, "status"}}) {
+                {NotebookStore.class, "catalogDirectory"}}) {
             var field = ((Class<?>) owned[0]).getDeclaredField((String) owned[1]);
             field.setAccessible(true);
             field.set(null, null);
         }
+        // No older Notebook package to import from.
+        var transfer = NotebookTransfer.class.getDeclaredField("status");
+        transfer.setAccessible(true);
+        transfer.set(null, new NotebookTransfer.Status("complete", ""));
     }
 
     public static final class Generator extends KeyGeneratorSpi {

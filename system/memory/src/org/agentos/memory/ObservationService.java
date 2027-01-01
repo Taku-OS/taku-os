@@ -1,7 +1,6 @@
 package org.agentos.memory;
 
 import android.accessibilityservice.AccessibilityService;
-import android.app.KeyguardManager;
 import android.os.*;
 import android.view.accessibility.*;
 import org.agentos.surfaces.SurfaceSpec;
@@ -52,7 +51,7 @@ public final class ObservationService extends AccessibilityService {
   // capture for every observed app so removal and replacement stay attributable.
   if(NotificationTap.ownsNotifications())return;
   if(android.util.Log.isLoggable("TakuMemory",android.util.Log.DEBUG))android.util.Log.d("TakuMemory","Notification event "+pkg+" observing="+store.observing(pkg)+" data="+(e.getParcelableData()==null?"null":e.getParcelableData().getClass().getSimpleName())+" text="+e.getText().size());
-  if(current!=this||!store.observing(pkg)||pkg.equals(getPackageName())||pkg.equals("org.agentos.assistant")||!getSystemService(UserManager.class).isUserUnlocked())return;
+  if(current!=this||!store.observing(pkg)||pkg.equals(getPackageName())||pkg.equals("org.agentos.assistant")||!org.agentos.notebook.LibraryAccess.readable(this))return;
   if(!(e.getParcelableData() instanceof android.app.Notification))return;android.app.Notification n=(android.app.Notification)e.getParcelableData();
   if((n.flags&(android.app.Notification.FLAG_ONGOING_EVENT|android.app.Notification.FLAG_FOREGROUND_SERVICE|android.app.Notification.FLAG_GROUP_SUMMARY))!=0||n.visibility==android.app.Notification.VISIBILITY_SECRET)return;
   Bundle x=n.extras;if(x==null)return;CharSequence title=x.getCharSequence(android.app.Notification.EXTRA_TITLE),text=x.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT);if(text==null)text=x.getCharSequence(android.app.Notification.EXTRA_TEXT);
@@ -61,7 +60,7 @@ public final class ObservationService extends AccessibilityService {
   long generation=store.prefs.getLong("generation",0);String label=t.isEmpty()?pkg:t;
   notes.execute(()->{try{store.ingest(pkg,"notification",label,body,generation);}catch(Exception failed){store.failed("Notification",failed);}});
  }
- boolean eligible(String pkg){return current==this&&store.observing(pkg)&&!pkg.equals(getPackageName())&&!pkg.equals("org.agentos.assistant")&&!pkg.equals("org.agentos.surfaces")&&!pkg.equals("com.android.systemui")&&!getSystemService(KeyguardManager.class).isKeyguardLocked()&&getSystemService(UserManager.class).isUserUnlocked()&&getSystemService(PowerManager.class).isInteractive();}
+ boolean eligible(String pkg){return current==this&&store.observing(pkg)&&!pkg.equals(getPackageName())&&!pkg.equals("org.agentos.assistant")&&!pkg.equals("org.agentos.surfaces")&&!pkg.equals("com.android.systemui")&&org.agentos.notebook.LibraryAccess.readable(this)&&getSystemService(PowerManager.class).isInteractive();}
  static final class Page {String source,title,text;int window;Page(String s,String t,String b,int w){source=s;title=t;text=b;window=w;}}
  Page page(String source){
   AccessibilityNodeInfo root=getRootInActiveWindow();if(root==null||root.getPackageName()==null||!source.contentEquals(root.getPackageName()))return null;

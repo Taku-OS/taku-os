@@ -49,7 +49,7 @@ public final class LibraryAccess {
     }
 
     /** Runs when the screen turns off, before the user can hand the phone to anyone else. */
-    static void onLock(Context context, Runnable clear) {
+    public static void onLock(Context context, Runnable clear) {
         LOCK_LISTENERS.add(clear);
         watch(context);
     }

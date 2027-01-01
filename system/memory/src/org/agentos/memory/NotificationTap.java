@@ -19,14 +19,14 @@ public final class NotificationTap extends NotificationListenerService {
   boolean reserved=false;
   try{
    String pkg=sbn.getPackageName();
-   if(pkg==null||!getSystemService(UserManager.class).isUserUnlocked())return;
+   if(pkg==null||!org.agentos.notebook.LibraryAccess.readable(this))return;
    Notification n=sbn.getNotification();
    if(sbn.isOngoing()||(n.flags&(Notification.FLAG_FOREGROUND_SERVICE|Notification.FLAG_GROUP_SUMMARY))!=0||n.visibility==Notification.VISIBILITY_SECRET)return;
    Bundle x=n.extras;if(x==null)return;
    CharSequence title=x.getCharSequence(Notification.EXTRA_TITLE),text=x.getCharSequence(Notification.EXTRA_BIG_TEXT);if(text==null)text=x.getCharSequence(Notification.EXTRA_TEXT);
    String t=title==null?"":title.toString().trim(),b=text==null?"":text.toString().trim();
    String body=(t.isEmpty()?"":t+"\n")+b;
-   if(Privacy.SECRET.matcher(body).find())return;
+   if(Privacy.SECRET.matcher(body).find()||org.agentos.notebook.SensitiveText.secret(body))return;
    MemoryStore store=MemoryStore.get(this);
    boolean compare=pkg.equals(store.invitations.source()) && !b.isBlank() && !ChatTurn.sensitive(body)
            && !Privacy.instruction(body) && !Privacy.link(body)

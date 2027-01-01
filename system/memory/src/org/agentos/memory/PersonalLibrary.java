@@ -63,11 +63,13 @@ final class PersonalLibrary {
             int revision=request.getInt("noteRevision");
             String quote = normalized(request.getString("text"));
             String operation = request.getString("operationId");
-            boolean allow = !local || request.getBoolean("allowUse");
+            boolean allow = !local || request.optBoolean("allowUse", true);
             return notebook.withCurrentNote(id, revision, item -> {
-                if (!normalized(item.summary).contains(quote) && !normalized(item.title).contains(quote))
+                if (java.util.stream.Stream.of(item.summary, item.title, item.description, item.originalText)
+                        .noneMatch(text -> normalized(text).contains(quote)))
                     throw new IllegalArgumentException("NOTE_EXCERPT_REQUIRED");
-                return memory.explicit.excerpt(operation, quote, allow, new ExplicitMemory.Note(id, revision), !local);
+                return memory.explicit.excerpt(operation, quote, allow, new ExplicitMemory.Note(id, revision, item.kind),
+                        item.title, !local);
             });
         }
     }
@@ -84,6 +86,12 @@ final class PersonalLibrary {
             JSONObject note=new JSONObject().put("title",request.getString("title"));
             for(String key:List.of("summary","sourceUrl"))if(request.has(key))note.put(key,request.getString(key));
             return ("create".equals(op)?notebook.saveNote(note):notebook.updateNote(request.getString("id"),request.getInt("revision"),note)).toJson();
+        }
+        if("capture".equals(kind)){
+            if(!"delete".equals(op))throw new IllegalArgumentException("INVALID_LIBRARY_ACTION");
+            String id=request.getString("id");
+            memory.delete(id);
+            return new JSONObject().put("id",id).put("deleted",true).put("restorableMs",MemoryStore.UNDO_MS);
         }
         if(!"memory".equals(kind))throw new IllegalArgumentException("INVALID_LIBRARY_KIND");
         synchronized(memory){

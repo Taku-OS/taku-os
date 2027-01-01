@@ -470,13 +470,13 @@ public final class NotebookStore {
                 SavedList list = resolveCategory(catalog, category);
                 long savedAt = System.currentTimeMillis();
                 Entry entry = stage(pending, original, id, title, list, sourcePackage, sourceLabel,
-                        sourceUrl, capturedAt, savedAt, filingPending, sourceEvidence);
+                        sourceUrl, capturedAt, savedAt, filingPending && NotebookSettings.filing(context), sourceEvidence);
                 // Commit the durable image before publishing the entry that references it.
                 syncDirectory(pending);
                 Os.rename(pending.getPath(), folder.getPath());
                 syncDirectory(directory);
                 catalog.insertEntry(entry);
-                notifyEntryChanges(List.of(entry.id), !filingPending);
+                notifyEntryChanges(List.of(entry.id), !entry.filingPending);
                 return entry;
             } catch (ErrnoException e) {
                 throw new IOException("NOTEBOOK_COMMIT_FAILED", e);
@@ -764,6 +764,12 @@ public final class NotebookStore {
     }
 
     /** Saved items since {@code from}, newest first; a null {@code kind} covers screenshots and notes. */
+    /** Entries the user asked to be reminded of nearby. */
+    public List<Entry> placeReminders() throws IOException {
+        return withCatalog(catalog -> catalog.entries(null, null, null, "e.saved_at DESC", MAX_PAGE_SIZE, 0,
+                entry -> entry.placeReminder));
+    }
+
     public List<Entry> recent(String kind, long from, int limit, int offset) throws IOException {
         requirePage(limit, offset);
         return withCatalog(catalog -> catalog.entries(null, from, null, "e.saved_at DESC", limit, offset,
@@ -908,7 +914,7 @@ public final class NotebookStore {
 
     /** Nightly: looks again at what automatic filing could not place. */
     public void reviewInbox() throws IOException {
-        if (withCatalog(NotebookCatalog::reviewInbox)) NotebookFilingJob.schedule(context);
+        if (NotebookSettings.filing(context) && withCatalog(NotebookCatalog::reviewInbox)) NotebookFilingJob.schedule(context);
     }
 
     /** @param description replaces the note when not null, including with an empty one; it excludes appending */

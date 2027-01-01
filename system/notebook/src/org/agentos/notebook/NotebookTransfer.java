@@ -30,6 +30,7 @@ final class NotebookTransfer {
             try {
                 migrate(context, target);
                 new NotebookStore(context).openTransferredCatalog();
+                discardPlainSource(context);
                 result = new Status("complete", "");
             } catch (IOException | RuntimeException e) {
                 if (LibraryAccess.refused(e)) {
@@ -97,6 +98,20 @@ final class NotebookTransfer {
         var done = resolver.call(SOURCE, "complete", null, null);
         if (done == null || !done.getBoolean("done")) throw new IOException("NOTEBOOK_RECEIPT_FAILED");
         Files.delete(pending.toPath());
+    }
+
+    /** Users who moved before the library was encrypted still have the old package's plain copy. */
+    private static void discardPlainSource(Context context) {
+        if (context.getPackageManager().resolveContentProvider(SOURCE.getAuthority(), 0) == null) return;
+        var resolver = context.getContentResolver();
+        try {
+            var receipt = resolver.call(SOURCE, "status", null, null);
+            if (receipt != null && receipt.getBoolean("done") && receipt.getBoolean("plainCopy"))
+                resolver.call(SOURCE, "complete", null, null);
+        } catch (RuntimeException unavailable) {
+            // The encrypted library is already complete and in use, so the next start asks again.
+            android.util.Log.w("NotebookTransfer", "Old plain copy is still present", unavailable);
+        }
     }
 
     private static void copyInventory(ContentResolver resolver, File staging) throws IOException {

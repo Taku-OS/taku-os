@@ -110,7 +110,7 @@ final class SourceDecisionTests implements SourceDecisions.Port {
         synchronized(store){
             plan=store.explicit.manual("source-plan","A project meeting",true,plans);
             hidden=store.explicit.manual("private-plan","Private meeting",false,plans);
-            excerpt=store.explicit.excerpt("source-note","Bring the draft",true,new ExplicitMemory.Note(noteId,1),true);
+            excerpt=store.explicit.excerpt("source-note","Bring the draft",true,new ExplicitMemory.Note(noteId,1,"knowledge"),"Draft",true);
         }
         check(!row(key).has("plan"),"matching times alone never merge");
         check(sources.references(one).getJSONArray("plans").length()==1,"only active grants");
@@ -136,7 +136,7 @@ final class SourceDecisionTests implements SourceDecisions.Port {
         NotebookStore.change(library);
         synchronized(store){
             for(int i=1;i<=33;i++)store.explicit.excerpt("more-"+i,"Other note "+i,true,
-                    new ExplicitMemory.Note(String.format(java.util.Locale.ROOT,"%064x",i),1),true);
+                    new ExplicitMemory.Note(String.format(java.util.Locale.ROOT,"%064x",i),1,"knowledge"),"Other",true);
             store.getWritableDatabase().execSQL("UPDATE explicit_memory SET modified=modified-100000 WHERE id=?",
                     new Object[]{excerpt.getString("id")});
         }
@@ -146,7 +146,9 @@ final class SourceDecisionTests implements SourceDecisions.Port {
         sources.update(SourceDecisions.selection(one,store.prefs.getLong("sourceRevision",0),false,plan,choices.getJSONObject(32)));
         check(row(key).has("note") && row(key).has("plan"),"changing notify preserves both references");
         NotebookStore.change(Map.of(noteId,2));
-        check(!row(key).has("note") && row(key).has("plan"),"note edit drops only that reference");
+        check(row(key).has("note"),"an edited note keeps the excerpt the user chose");
+        NotebookStore.change(Map.of());
+        check(!row(key).has("note") && row(key).has("plan"),"deleting the note drops only that reference");
         store.explicitAction("explicitManage",plan.put("action","use").put("allowUse",false),true);
         check(!row(key).has("plan") && alerts==2,"withdrawn plan gone, independent calendar retained");
         availability="unavailable";
