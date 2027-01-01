@@ -12,11 +12,13 @@ import java.util.concurrent.*;
 /** Event-driven observations on user-selected apps. No timer capture, image retention or remote credentials. */
 public final class ObservationService extends AccessibilityService implements SaveSync.Screen {
  static volatile ObservationService current;
+ /** Registered once for the life of the process, so it finds the running service instead of holding on to one. */
+ private static final Runnable LOCKED=()->{ObservationService s=current;if(s!=null&&s.saves!=null)s.saves.advance();};
  final Handler main=new Handler(Looper.getMainLooper());
  final ExecutorService io=new ThreadPoolExecutor(1,1,0,TimeUnit.MILLISECONDS,new ArrayBlockingQueue<>(1),new ThreadPoolExecutor.DiscardOldestPolicy());
  MemoryStore store;SaveSync saves;SurfaceClient surfaces;boolean connected;Runnable pending;String visibleId="";long lastOffer;
  @Override public void onServiceConnected(){
-  current=this;store=MemoryStore.get(this);saves=new SaveSync(store,this,main,notes);MemoryMaintenance.schedule(this);
+  current=this;store=MemoryStore.get(this);saves=new SaveSync(store,this,main,notes);org.agentos.notebook.LibraryAccess.onLock(this,LOCKED);MemoryMaintenance.schedule(this);
   surfaces=new SurfaceClient(this,new SurfaceClient.Listener(){public void onConnected(){connected=true;store.prefs.edit().putString("surfaceStatus","connected").apply();}public void onEvent(String type,String id,long revision,String value){if(type.equals("disconnected"))connected=false;if(type.equals("error")){store.prefs.edit().putString("surfaceStatus","surface_unavailable").apply();store.changed();}}
    public void onAction(SurfaceClient.ActionEvent event){if(event.actionId().equals("accept"))accept(event.id(),(int)event.revision());else if(event.actionId().equals("open"))openSuggestions();}});
   store.requestAnalysis();
@@ -35,14 +37,17 @@ public final class ObservationService extends AccessibilityService implements Sa
   });
  }
  void openSuggestions(){try{startActivity(new android.content.Intent(this,MemoryActivity.class).putExtra("tab","suggestions").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK|android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP));}catch(Exception ignored){}}
- static void policyChanged(){ObservationService s=current;if(s!=null)s.main.post(()->{if(s.pending!=null)s.main.removeCallbacks(s.pending);s.withdrawAll();});}
+ static void policyChanged(){ObservationService s=current;if(s!=null)s.main.post(()->{if(s.saves!=null)s.saves.advance();if(s.pending!=null)s.main.removeCallbacks(s.pending);s.withdrawAll();});}
  static void withdraw(String id){ObservationService s=current;if(s!=null)s.main.post(()->{if(s.connected)try{s.surfaces.dismiss(id);}catch(Exception ignored){}if(s.visibleId.equals(id))s.visibleId="";});}
  void withdrawAll(){if(!visibleId.isEmpty())withdraw(visibleId);}
  final ExecutorService notes=Executors.newSingleThreadExecutor();
  @Override public void onAccessibilityEvent(AccessibilityEvent e){
-  if(store==null||e.getPackageName()==null)return;String pkg=e.getPackageName().toString();
-  // Saves follow their own switches and never lead to a page capture.
-  if(e.getEventType()==AccessibilityEvent.TYPE_VIEW_CLICKED){saves.clicked(e);return;}
+  if(store==null)return;
+  // Saves follow their own switches. They need every click and window change, and those name no package when windows switch.
+  saves.follow(e);
+  // Neither of the two leads to a page capture.
+  if(e.getEventType()==AccessibilityEvent.TYPE_VIEW_CLICKED||e.getEventType()==AccessibilityEvent.TYPE_WINDOWS_CHANGED||e.getPackageName()==null)return;
+  String pkg=e.getPackageName().toString();
   if(!eligible(pkg))return;
   // Long enough for the page to have settled: events arrive without a delay of their own.
   if(pending!=null)main.removeCallbacks(pending);
@@ -106,9 +111,10 @@ public final class ObservationService extends AccessibilityService implements Sa
  }
  @Override public int front(){return owner(window(AccessibilityWindowInfo::isActive));}
  @Override public int owner(int id){return owner(window(w->w.getId()==id));}
- @Override public AccessibilityNodeInfo root(int id){AccessibilityWindowInfo window=window(w->w.getId()==id);return window==null?null:window.getRoot();}
+ @Override public AccessibilityNodeInfo root(int id){AccessibilityWindowInfo window=window(w->w.getId()==id);return window==null?null:window.getRoot(0);}
+ @Override public AccessibilityNodeInfo source(AccessibilityEvent event){return event.getSource(0);}
+ @Override public AccessibilityNodeInfo child(AccessibilityNodeInfo node,int index){return node.getChild(index,0);}
  @Override public AccessibilityNodeInfo now(AccessibilityNodeInfo node){return node.refresh()?node:null;}
- @Override public List<AccessibilityNodeInfo> find(AccessibilityNodeInfo root,String words){return root.findAccessibilityNodeInfosByText(words);}
  @Override public List<AccessibilityNodeInfo> byId(AccessibilityNodeInfo root,String id){return root.findAccessibilityNodeInfosByViewId(root.getPackageName()+":id/"+id);}
  @Override public AccessibilityNodeInfo focused(AccessibilityNodeInfo root){return root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);}
  /** The platform tells a service about FLAG_SECURE only by refusing this call. Pixels are closed immediately, never read or saved. */
@@ -125,6 +131,6 @@ public final class ObservationService extends AccessibilityService implements Sa
   }catch(Exception ignored){}
  }
  void accept(String id,int revision){withdraw(id);io.execute(()->{try{BrokerClient.call("accept",new JSONObject().put("id",id).put("revision",revision));}catch(Exception ignored){}});}
- @Override public void onInterrupt(){withdrawAll();}
- @Override public void onDestroy(){if(pending!=null)main.removeCallbacks(pending);if(saves!=null)saves.stop();if(surfaces!=null)surfaces.close();io.shutdownNow();current=null;super.onDestroy();}
+ @Override public void onInterrupt(){if(saves!=null)saves.advance();withdrawAll();}
+ @Override public void onDestroy(){if(pending!=null)main.removeCallbacks(pending);if(saves!=null)saves.advance();if(surfaces!=null)surfaces.close();io.shutdownNow();current=null;super.onDestroy();}
 }

@@ -43,11 +43,15 @@ public final class SaveSyncTest {
     private final Map<Integer, AccessibilityNodeInfo> windows = new HashMap<>();
     /** Every look at the screen that can return content, in order. */
     private final List<String> reads = new ArrayList<>();
+    /** How often an event was asked for its node. */
+    private int sources;
+    /** Pages a browser has replaced in the view that showed them. */
+    private final Map<AccessibilityNodeInfo, AccessibilityNodeInfo> replaced = new HashMap<>();
     private AccessibilityNodeInfo active, pressed, focused;
     private int front = PAGE;
     private boolean secure, slow;
     private Runnable lateAnswer;
-    private Runnable beforeWrite = () -> { };
+    private Runnable beforeWrite = () -> { }, duringLook = () -> { };
     private MemoryStore store;
     private SaveSync.Screen screen;
     private SaveSync saves;
@@ -60,15 +64,21 @@ public final class SaveSyncTest {
         screen = new SaveSync.Screen() {
             @Override public int front() { return front; }
             @Override public int owner(int window) { return window == MENU ? PAGE : windows.containsKey(window) ? window : NO_WINDOW; }
-            @Override public AccessibilityNodeInfo root(int window) { return windows.get(window); }
+            @Override public AccessibilityNodeInfo root(int window) {
+                duringLook.run();
+                return windows.get(window);
+            }
+            @Override public AccessibilityNodeInfo source(AccessibilityEvent event) {
+                sources++;
+                return event.getSource();
+            }
+            @Override public AccessibilityNodeInfo child(AccessibilityNodeInfo node, int index) {
+                AccessibilityNodeInfo child = node.getChild(index);
+                return replaced.getOrDefault(child, child);
+            }
             // An event hands out a copy of its node, and only the platform can refresh one that is still shown.
             @Override public AccessibilityNodeInfo now(AccessibilityNodeInfo node) {
                 return node.equals(pressed) && all(active).contains(pressed) ? pressed : null;
-            }
-            @Override public List<AccessibilityNodeInfo> find(AccessibilityNodeInfo root, String words) {
-                reads.add("find " + words);
-                return all(root).stream().filter(node -> (node.getText() + "\n" + node.getContentDescription())
-                        .toLowerCase(java.util.Locale.ROOT).contains(words)).toList();
             }
             @Override public List<AccessibilityNodeInfo> byId(AccessibilityNodeInfo root, String id) {
                 reads.add("byId " + id);
@@ -88,7 +98,7 @@ public final class SaveSyncTest {
     }
 
     @After public void settle() throws Exception {
-        saves.stop();
+        saves.advance();
         store.close();
         HostKeystore.settle();
     }
@@ -141,25 +151,64 @@ public final class SaveSyncTest {
 
     private void message(String source, String text) { add(active, node(source, "snackbar_text", "android.widget.TextView", text)); }
 
-    private static AccessibilityNodeInfo page(String source, String title, AccessibilityNodeInfo... content) {
-        return add(node(source, source.equals(JELLY) ? "webView" : "compositor_view_holder", "android.widget.FrameLayout", null),
-                add(node(source, null, "android.webkit.WebView", title), content));
+    /** What a page shows, as opposed to the browser around it. */
+    private static AccessibilityNodeInfo web(AccessibilityNodeInfo node, String role) {
+        node.getExtras().putCharSequence("AccessibilityNodeInfo.chromeRole", role);
+        return node;
     }
 
-    private AccessibilityEvent clicked(String source, AccessibilityNodeInfo button, String label) {
-        AccessibilityEvent event = new AccessibilityEvent(AccessibilityEvent.TYPE_VIEW_CLICKED);
+    /** As Chromium builds it: a view without words of its own, and in it the document that carries the title. */
+    private static AccessibilityNodeInfo view(String source, String id, String title, AccessibilityNodeInfo... content) {
+        for (AccessibilityNodeInfo node : content) web(node, "genericContainer");
+        return add(node(source, id, "android.webkit.WebView", null),
+                add(web(node(source, null, "android.webkit.WebView", title), "rootWebArea"), content));
+    }
+
+    private static AccessibilityNodeInfo page(String source, String title, AccessibilityNodeInfo... content) {
+        return source.equals(JELLY) ? view(source, "webView", title, content)
+                : add(node(source, "compositor_view_holder", "android.widget.FrameLayout", null), view(source, null, title, content));
+    }
+
+    private static AccessibilityEvent event(int type, String source, int window) {
+        AccessibilityEvent event = new AccessibilityEvent(type);
         event.setPackageName(source);
-        event.setContentDescription(label);
         event.setEventTime(SystemClock.uptimeMillis());
         ReflectionHelpers.callInstanceMethod(event, "setDisplayId", ReflectionHelpers.ClassParameter.from(int.class, 0));
-        pressed = button;
-        if (button != null) Shadows.shadowOf(event).setSourceNode(button);
-        // A browser's menu is a window of its own.
-        ReflectionHelpers.setField(android.view.accessibility.AccessibilityRecord.class, event, "mSourceWindowId", button == null ? MENU : PAGE);
+        ReflectionHelpers.setField(android.view.accessibility.AccessibilityRecord.class, event, "mSourceWindowId", window);
         return event;
     }
 
-    private void click(String source, AccessibilityNodeInfo button, String label) { saves.clicked(clicked(source, button, label)); }
+    private static AccessibilityEvent changed(String source, String type, int changes) {
+        AccessibilityEvent event = event(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED, source, PAGE);
+        event.setClassName(type);
+        event.setContentChangeTypes(changes);
+        return event;
+    }
+
+    /** How a snackbar makes itself known, next to the changes every screen reports all the time. */
+    private static AccessibilityEvent appeared(String source) {
+        return changed(source, "android.widget.TextView", AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_APPEARED);
+    }
+
+    private static AccessibilityEvent activated(int window) {
+        AccessibilityEvent event = event(AccessibilityEvent.TYPE_WINDOWS_CHANGED, null, window);
+        ReflectionHelpers.setField(event, "mWindowChangeTypes", AccessibilityEvent.WINDOWS_CHANGE_ACTIVE);
+        return event;
+    }
+
+    /** The saves as they are, with their writes held back until told otherwise. */
+    private SaveSync writingTo(List<Runnable> queue) { return new SaveSync(store, screen, new Handler(Looper.getMainLooper()), queue::add); }
+
+    private AccessibilityEvent clicked(String source, AccessibilityNodeInfo button, String label) {
+        // A browser's menu is a window of its own.
+        AccessibilityEvent event = event(AccessibilityEvent.TYPE_VIEW_CLICKED, source, button == null ? MENU : PAGE);
+        event.setContentDescription(label);
+        pressed = button;
+        if (button != null) Shadows.shadowOf(event).setSourceNode(button);
+        return event;
+    }
+
+    private void click(String source, AccessibilityNodeInfo button, String label) { saves.follow(clicked(source, button, label)); }
 
     private static void pass(long millis) { Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(millis)); }
 
@@ -336,6 +385,7 @@ public final class SaveSyncTest {
 
     /** The menu is gone by the time its click arrives, so only the browser's own message can prove the bookmark. */
     private void bookmark(String source, String offer, String message, String address) {
+        pass(SaveSync.CONFIRM_MS);   // Long enough after the one before for a notice to be this one's.
         show(source, page(source, TITLE));
         if (address != null) add(active, node(source, "url_bar", "android.widget.TextView", address));
         click(source, null, offer);
@@ -358,7 +408,7 @@ public final class SaveSyncTest {
     @Test public void aBookmarkButtonInsideAPageIsNotTheBrowsersOwn() throws Exception {
         on(SaveApp.BROWSER);
         AccessibilityNodeInfo fake = button(CHROME, null, "Bookmark"), address = node(CHROME, "url_bar", "android.view.View", "https://spoof.example/");
-        AccessibilityNodeInfo notice = node(CHROME, "snackbar_text", "android.view.View", null);
+        AccessibilityNodeInfo notice = node(CHROME, "snackbar_message", "android.view.View", null);
         show(CHROME, page(CHROME, TITLE, fake, address, notice));
         click(CHROME, fake, "Bookmark");
         fake.setContentDescription("Bookmarked");
@@ -434,6 +484,15 @@ public final class SaveSyncTest {
         assertNotNull("another app's item of the same name", library.saveFound(INSTAGRAM, "Instagram", TITLE, "", "", () -> true));
     }
 
+    private void noItemRead() {
+        List<String> items = new ArrayList<>(List.of("url_bar"));
+        for (SaveApp app : SaveApp.values()) {
+            items.addAll(app.titles);
+            items.addAll(app.authors);
+        }
+        assertTrue(reads.toString(), reads.stream().noneMatch(read -> items.contains(read.substring("byId ".length()))));
+    }
+
     @Test public void nothingIsReadFromAProtectedWindow() throws Exception {
         on(SaveApp.values());
         secure = true;
@@ -450,7 +509,7 @@ public final class SaveSyncTest {
         secure = true;
         button.setContentDescription(RED.done);
         nothingSaved("protected before the proof");
-        assertFalse(reads.toString(), reads.stream().anyMatch(read -> read.startsWith("byId")));
+        noItemRead();
     }
 
     @Test public void noItemIsReadBeforeItsSaveIsProven() throws Exception {
@@ -464,7 +523,7 @@ public final class SaveSyncTest {
             button.setContentDescription(stage.undone);
             nothingSaved("removed");
         }
-        assertFalse(reads.toString(), reads.stream().anyMatch(read -> read.startsWith("byId")));
+        noItemRead();
     }
 
     @Test public void onlyANoticeThatAppearsAfterTheClickIsAProof() throws Exception {
@@ -475,7 +534,10 @@ public final class SaveSyncTest {
         nothingSaved("the notice of an earlier bookmark");
         click(CHROME, null, "Bookmark this page");
         add(active, node(CHROME, "body", "android.widget.TextView", "Bookmark added"));
-        nothingSaved("the same words outside a notice");
+        AccessibilityNodeInfo status = node(CHROME, "status", "android.widget.TextView", "Bookmark added");
+        status.setLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        add(active, status);
+        nothingSaved("the same words outside a known notice");
 
         AccessibilityNodeInfo button = open(TUBE, TUBE.offer, TITLE);
         message(YOUTUBE, "Saved to Watch later");
@@ -485,12 +547,20 @@ public final class SaveSyncTest {
 
         click(CHROME, null, "Bookmark this page");
         show(CHROME, page(CHROME, TITLE));
-        message(CHROME, "Bookmark saved");
+        AccessibilityNodeInfo notice = node(CHROME, "snackbar_message", "android.widget.TextView", "Bookmark saved");
+        add(active, notice);
+        pass(SaveSync.CONFIRM_MS);
         click(CHROME, null, "Bookmark this page");
-        AccessibilityNodeInfo status = node(CHROME, "status", "android.widget.TextView", "Bookmark added");
-        status.setLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        add(active, status);
+        notice.setText("Bookmark saved to Travel");
         nothingSavedBut(TITLE);
+
+        // A button whose new words mean nothing here is still the clicked one, where it was.
+        button = open(TUBE, TUBE.offer, "另一个视频");
+        click(YOUTUBE, button, TUBE.offer);
+        button.setContentDescription("More");
+        message(YOUTUBE, TUBE.message);
+        pass(SaveSync.CONFIRM_MS * 2);
+        assertEquals(2, saved().size());
     }
 
     @Test public void theClickedWindowHasToStayInFront() throws Exception {
@@ -529,7 +599,7 @@ public final class SaveSyncTest {
         AccessibilityNodeInfo button = open(RED, RED.offer, TITLE);
         SaveSync waiting = new SaveSync(store, screen, new Handler(Looper.getMainLooper()), work -> (writer[0] = new Thread(work)).start());
         library.withCurrentNote(note.id, note.revision, (current, removals) -> {
-            waiting.clicked(clicked(XHS, button, RED.offer));
+            waiting.follow(clicked(XHS, button, RED.offer));
             button.setContentDescription(RED.done);
             pass(SaveSync.LOOK_MS * 3);
             assertNotNull("proven", writer[0]);
@@ -565,7 +635,7 @@ public final class SaveSyncTest {
         SystemClock.setCurrentTimeMillis(SystemClock.uptimeMillis() + SaveSync.CONFIRM_MS);
         lateAnswer.run();
         nothingSaved("the second check");
-        assertFalse(reads.toString(), reads.stream().anyMatch(read -> read.startsWith("byId")));
+        noItemRead();
     }
 
     @Test public void theAddressFieldGivesALinkOnlyForThePageItShows() throws Exception {
@@ -585,8 +655,9 @@ public final class SaveSyncTest {
             bar.setEditable(true);
             show(CHROME, page(CHROME, TITLE), bar);
             for (int times = 0; times < 2; times++) {
+                pass(SaveSync.CONFIRM_MS);
                 click(CHROME, null, "Bookmark this page");
-                AccessibilityNodeInfo notice = node(CHROME, "snackbar_text", "android.widget.TextView", "Bookmark saved to " + times);
+                AccessibilityNodeInfo notice = node(CHROME, "snackbar_message", "android.widget.TextView", "Bookmark saved to " + times);
                 add(active, notice);
                 pass(SaveSync.LOOK_MS * 3);
             }
@@ -663,6 +734,383 @@ public final class SaveSyncTest {
         } finally {
             ObservationService.current = null;
         }
+    }
+
+    @Test public void aNoticeMayComeBeforeTheFirstAnswer() throws Exception {
+        on(SaveApp.BROWSER);
+        slow = true;
+        show(CHROME, page(CHROME, TITLE));
+        message(CHROME, "Bookmark saved");
+        click(CHROME, null, "Bookmark this page");
+        saves.follow(changed(CHROME, "android.widget.TextView", AccessibilityEvent.CONTENT_CHANGE_TYPE_TEXT));
+        saves.follow(changed(CHROME, "android.view.ViewGroup", AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_APPEARED));
+        slow = false;
+        lateAnswer.run();
+        nothingSaved("an earlier notice, and something else that changed or appeared");
+
+        slow = true;
+        show(CHROME, page(CHROME, TITLE));
+        click(CHROME, null, "Bookmark this page");
+        reads.clear();
+        message(CHROME, "Bookmark saved");
+        saves.follow(appeared(CHROME));
+        assertEquals("nothing is read before the answer", List.of(), reads);
+        slow = false;
+        lateAnswer.run();
+        nothingSavedBut(TITLE);
+    }
+
+    @Test public void eventsAreNeitherAskedForTheirNodesNorKept() throws Exception {
+        on(SaveApp.values());
+        AccessibilityNodeInfo button = open(BROWSER, BROWSER.offer, TITLE);
+        click(CHROME, button, BROWSER.offer);
+        assertEquals("the clicked button alone", 1, sources);
+        List<String> before = List.copyOf(reads);
+        for (int i = 0; i < 20; i++) {
+            saves.follow(changed(CHROME, "android.view.View", AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE));
+            saves.follow(appeared(CHROME));
+            saves.follow(event(AccessibilityEvent.TYPE_VIEW_SCROLLED, CHROME, PAGE));
+        }
+        assertEquals(1, sources);
+        assertEquals(before, reads);
+        for (Class<?> type : List.of(SaveSync.class, Class.forName(SaveSync.class.getName() + "$Click")))
+            for (var field : type.getDeclaredFields()) assertNotEquals(field.getName(), AccessibilityEvent.class, field.getType());
+
+        // Labels first, and before them whatever may hold what the user types.
+        sources = 0;
+        click(CHROME, button, "More options");
+        for (java.util.function.Consumer<AccessibilityEvent> secret : List.<java.util.function.Consumer<AccessibilityEvent>>of(
+                event -> event.setPassword(true), event -> event.setAccessibilityDataSensitive(true),
+                event -> event.setClassName("android.widget.EditText"), event -> event.setClassName("android.widget.AutoCompleteTextView"))) {
+            AccessibilityEvent event = clicked(CHROME, button, BROWSER.offer);
+            secret.accept(event);
+            saves.follow(event);
+        }
+        assertEquals(0, sources);
+    }
+
+    /** The platform fetches neighbours and children along with a node unless it is told not to. */
+    @Test @org.robolectric.annotation.Config(shadows = Fetches.class)
+    public void theServiceFetchesNoNodeAhead() throws Exception {
+        Fetches.ahead.clear();
+        ObservationService service = org.robolectric.Robolectric.buildService(ObservationService.class).get();
+        long id = ReflectionHelpers.callStaticMethod(AccessibilityNodeInfo.class, "makeNodeId",
+                ReflectionHelpers.ClassParameter.from(int.class, 1), ReflectionHelpers.ClassParameter.from(int.class, 2));
+
+        AccessibilityEvent event = event(AccessibilityEvent.TYPE_VIEW_CLICKED, CHROME, PAGE);
+        connect(event);
+        ReflectionHelpers.setField(android.view.accessibility.AccessibilityRecord.class, event, "mSourceNodeId", id);
+        ReflectionHelpers.setField(android.view.accessibility.AccessibilityRecord.class, event, "mSealed", true);
+        service.source(event);
+
+        AccessibilityNodeInfo node = new AccessibilityNodeInfo();
+        connect(node);
+        Object children = ReflectionHelpers.callConstructor(Class.forName("android.util.LongArray"));
+        ReflectionHelpers.callInstanceMethod(children, "add", ReflectionHelpers.ClassParameter.from(long.class, id));
+        ReflectionHelpers.setField(node, "mChildNodeIds", children);
+        ReflectionHelpers.setField(node, "mSourceNodeId", id);
+        ReflectionHelpers.setField(node, "mWindowId", PAGE);
+        ReflectionHelpers.setField(node, "mSealed", true);
+        service.child(node, 0);
+
+        var window = new android.view.accessibility.AccessibilityWindowInfo();
+        connect(window);
+        ReflectionHelpers.callInstanceMethod(window, "setId", ReflectionHelpers.ClassParameter.from(int.class, PAGE));
+        ReflectionHelpers.callInstanceMethod(window, "setDisplayId", ReflectionHelpers.ClassParameter.from(int.class, 0));
+        Shadows.shadowOf(service).setWindows(List.of(window));
+        service.root(PAGE);
+        assertEquals("the button, a child and the root, each alone", List.of(0, 0, 0), Fetches.ahead);
+    }
+
+    private static void connect(Object source) {
+        ReflectionHelpers.callInstanceMethod(source, "setConnectionId", ReflectionHelpers.ClassParameter.from(int.class, 1));
+    }
+
+    /** Where every request for a node leaves the process. */
+    @org.robolectric.annotation.Implements(className = "android.view.accessibility.AccessibilityInteractionClient")
+    public static final class Fetches {
+        static final List<Integer> ahead = new ArrayList<>();
+        @org.robolectric.annotation.Implementation protected AccessibilityNodeInfo findAccessibilityNodeInfoByAccessibilityId(
+                int connection, int window, long node, boolean bypassCache, int prefetch, android.os.Bundle arguments) {
+            ahead.add(prefetch);
+            return null;
+        }
+    }
+
+    @Test public void aToastOfTheSameAppIsNoProof() throws Exception {
+        on(SaveApp.BROWSER);
+        show(CHROME, page(CHROME, TITLE));
+        click(CHROME, null, "Bookmark this page");
+        AccessibilityEvent toast = event(AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED, CHROME, -1);
+        toast.setClassName("android.widget.Toast");
+        toast.getText().add("Bookmark saved");
+        saves.follow(toast);
+        nothingSaved("a toast does not say which window it belongs to");
+    }
+
+    @Test public void aNoticeJustAfterAnotherSaveNamesNeither() throws Exception {
+        on(SaveApp.BROWSER);
+        for (boolean proven : new boolean[] {true, false}) {
+            int before = saved().size();
+            AccessibilityNodeInfo button = open(BROWSER, BROWSER.offer, "第一页" + proven);
+            click(CHROME, button, BROWSER.offer);
+            if (proven) button.setContentDescription(BROWSER.done);
+            pass(SaveSync.LOOK_MS * 3);
+            assertEquals(before + (proven ? 1 : 0), saved().size());
+            // Something else in between moves everything on except this.
+            click(CHROME, button(CHROME, null, "Back"), "Back");
+            show(CHROME, page(CHROME, "第二页"));
+            click(CHROME, null, "Bookmark this page");
+            message(CHROME, "Bookmark saved");
+            saves.follow(appeared(CHROME));
+            pass(SaveSync.CONFIRM_MS * 2);
+            assertEquals("the notice may be the first page's", before + (proven ? 1 : 0), saved().size());
+        }
+        AccessibilityNodeInfo button = open(BROWSER, BROWSER.offer, "第三页");
+        click(CHROME, button, BROWSER.offer);
+        pass(SaveSync.LOOK_MS);
+        button = open(BROWSER, BROWSER.offer, "第四页");
+        click(CHROME, button, BROWSER.offer);
+        button.setContentDescription(BROWSER.done);
+        pass(SaveSync.CONFIRM_MS * 2);
+        assertEquals("its own button still proves it", "第四页", saved().get(0).title);
+    }
+
+    @Test public void leavingTheWindowIsNoticedEvenWhenTheUserIsBack() throws Exception {
+        on(SaveApp.XIAOHONGSHU, SaveApp.BROWSER);
+        ObservationService service = org.robolectric.Robolectric.buildService(ObservationService.class).get();
+        service.store = store;
+        service.saves = saves;
+        for (int window : new int[] {PAGE, OTHER}) {
+            AccessibilityNodeInfo button = open(RED, RED.offer, TITLE);
+            click(XHS, button, RED.offer);
+            button.setContentDescription(RED.done);
+            AccessibilityEvent event = activated(window);
+            assertNull(event.getPackageName());
+            service.onAccessibilityEvent(event);
+            nothingSaved("another window was in front for a moment");
+        }
+        AccessibilityNodeInfo button = open(RED, RED.offer, TITLE);
+        click(XHS, button, RED.offer);
+        button.setContentDescription(RED.done);
+        service.onAccessibilityEvent(clicked(null, null, null));
+        nothingSaved("a click that names no app");
+
+        // A menu that closes hands its window back. Once.
+        show(CHROME, page(CHROME, TITLE));
+        click(CHROME, null, "Bookmark this page");
+        service.onAccessibilityEvent(activated(PAGE));
+        service.onAccessibilityEvent(activated(PAGE));
+        message(CHROME, "Bookmark saved");
+        nothingSaved("left and back after the menu closed");
+        click(CHROME, null, "Bookmark this page");
+        service.onAccessibilityEvent(activated(PAGE));
+        show(CHROME, active.getChild(0));
+        message(CHROME, "Bookmark saved to Travel");
+        nothingSavedBut(TITLE);
+    }
+
+    @Test public void aBrowserKeepsItsViewAndReplacesThePage() throws Exception {
+        on(SaveApp.BROWSER);
+        // The same view each time, so only the document tells the pages apart.
+        for (String when : List.of("before the first answer", "before the proof", "before the second answer", "while it settles", "before the write")) {
+            pass(SaveSync.CONFIRM_MS);
+            AccessibilityNodeInfo page = page(CHROME, TITLE);
+            show(CHROME, page);
+            Runnable navigate = () -> replaced.put(page.getChild(0).getChild(0),
+                    web(node(CHROME, null, "android.webkit.WebView", "没有收藏的下一页"), "rootWebArea"));
+            slow = when.equals("before the first answer");
+            click(CHROME, null, "Bookmark this page");
+            if (slow) {
+                navigate.run();
+                saves.follow(changed(CHROME, "android.webkit.WebView", 0));
+                slow = false;
+                lateAnswer.run();
+            }
+            if (when.equals("before the proof")) navigate.run();
+            message(CHROME, "Bookmark saved");
+            slow = when.equals("before the second answer");
+            if (slow) {
+                lateAnswer = null;
+                pass(SaveSync.LOOK_MS * 2);
+                navigate.run();
+                slow = false;
+                lateAnswer.run();
+            }
+            if (when.equals("while it settles")) {
+                pass(SaveSync.CHECK_GAP_MS + SaveSync.SETTLE_MS / 2);
+                navigate.run();
+            }
+            if (when.equals("before the write")) beforeWrite = navigate;
+            nothingSaved(when);
+            beforeWrite = () -> { };
+        }
+        show(CHROME, add(node(CHROME, "compositor_view_holder", "android.widget.FrameLayout", null), node(CHROME, null, "android.webkit.WebView", TITLE)));
+        click(CHROME, null, "Bookmark this page");
+        message(CHROME, "Bookmark saved");
+        nothingSaved("a page that does not show its document");
+        AccessibilityNodeInfo frame = node(CHROME, null, "android.webkit.WebView", null);
+        add(frame, web(node(CHROME, null, "android.webkit.WebView", "页面里的内容"), "iframe"));
+        show(CHROME, add(node(CHROME, "compositor_view_holder", "android.widget.FrameLayout", null), frame));
+        click(CHROME, null, "Bookmark this page");
+        message(CHROME, "Bookmark saved");
+        nothingSaved("something of a page that is not its document");
+        show(CHROME, page(CHROME, null, node(CHROME, null, "android.webkit.WebView", "页面里的内容")));
+        click(CHROME, null, "Bookmark this page");
+        message(CHROME, "Bookmark saved");
+        nothingSaved("a page without a title");
+    }
+
+    @Test public void theNextItemIsNeverTakenForTheSavedOne() throws Exception {
+        on(SaveApp.XIAOHONGSHU, SaveApp.YOUTUBE);
+        List<java.util.function.Consumer<AccessibilityNodeInfo>> moves = List.of(
+                button -> open(RED, RED.offer, "没有收藏的下一条"),
+                button -> button.setVisibleToUser(false),
+                button -> at(button, 900),
+                button -> button.setContentDescription(RED.offer),
+                button -> saves.follow(event(AccessibilityEvent.TYPE_VIEW_SCROLLED, XHS, PAGE)));
+        for (int i = 0; i < moves.size(); i++) {
+            var move = moves.get(i);
+            for (String when : List.of("second answer", "settling", "write")) {
+                AccessibilityNodeInfo button = open(RED, RED.offer, TITLE);
+                click(XHS, button, RED.offer);
+                button.setContentDescription(RED.done);
+                slow = when.equals("second answer");
+                lateAnswer = null;
+                if (when.equals("write")) beforeWrite = () -> move.accept(button);
+                pass(SaveSync.CHECK_GAP_MS + SaveSync.SETTLE_MS / 2);
+                if (!when.equals("write")) move.accept(button);
+                if (slow) {
+                    slow = false;
+                    lateAnswer.run();
+                }
+                nothingSaved("move " + i + " before the " + when);
+                beforeWrite = () -> { };
+            }
+        }
+        // Proven by its notice, and on offer again before it is read.
+        AccessibilityNodeInfo undone = open(TUBE, TUBE.offer, TITLE);
+        click(YOUTUBE, undone, TUBE.offer);
+        undone.setContentDescription("More");
+        message(YOUTUBE, TUBE.message);
+        pass(SaveSync.LOOK_MS);
+        undone.setContentDescription(TUBE.offer);
+        nothingSaved("not saved after all");
+        // Its own scroll in another window moves nothing here, and a press that swells the button is not a move.
+        AccessibilityNodeInfo button = open(RED, RED.offer, TITLE);
+        click(XHS, button, RED.offer);
+        button.setContentDescription(RED.done);
+        button.setBoundsInScreen(new Rect(-5, 495, 1040, 555));
+        saves.follow(event(AccessibilityEvent.TYPE_VIEW_SCROLLED, XHS, OTHER));
+        nothingSavedBut(TITLE);
+    }
+
+    @Test public void anAnswerToAnEarlierClickLeavesTheNextOneAlone() throws Exception {
+        on(SaveApp.XIAOHONGSHU);
+        slow = true;
+        click(XHS, open(RED, RED.offer, "第一条"), RED.offer);
+        Runnable first = lateAnswer;
+        AccessibilityNodeInfo button = open(RED, RED.offer, "第二条");
+        click(XHS, button, RED.offer);
+        Runnable second = lateAnswer;
+        first.run();
+        slow = false;
+        second.run();
+        button.setContentDescription(RED.done);
+        pass(SaveSync.CHECK_GAP_MS / 2);
+        first.run();
+        nothingSavedBut("第二条");
+    }
+
+    @Test public void whateverTheUserDoesNextWithdrawsAWaitingWrite() throws Exception {
+        on(SaveApp.XIAOHONGSHU);
+        List<Runnable> queue = new ArrayList<>();
+        SaveSync held = writingTo(queue);
+        AccessibilityNodeInfo[] button = new AccessibilityNodeInfo[1];
+        for (Runnable next : List.<Runnable>of(
+                () -> held.follow(clicked(XHS, button(XHS, null, "评论"), "评论")),
+                () -> held.follow(clicked(XHS, button[0], RED.done)),
+                () -> held.follow(event(AccessibilityEvent.TYPE_VIEW_SCROLLED, XHS, PAGE)),
+                () -> held.follow(activated(PAGE)),
+                held::advance)) {
+            button[0] = open(RED, RED.offer, TITLE);
+            held.follow(clicked(XHS, button[0], RED.offer));
+            button[0].setContentDescription(RED.done);
+            pass(SaveSync.LOOK_MS * 4);
+            assertEquals("proven and waiting", 1, queue.size());
+            next.run();
+            pressed = button[0];   // Everything on screen still looks as it did.
+            queue.remove(0).run();
+            assertEquals(0, saved().size());
+            held.advance();
+        }
+        button[0] = open(RED, RED.offer, TITLE);
+        held.follow(clicked(XHS, button[0], RED.offer));
+        button[0].setContentDescription(RED.done);
+        pass(SaveSync.CONFIRM_MS * 3);
+        queue.remove(0).run();
+        nothingSavedBut(TITLE);
+    }
+
+    @Test public void theLibraryNoticesALockOrASwitchThatCameAndWentDuringItsCheck() throws Exception {
+        on(SaveApp.XIAOHONGSHU);
+        List<Runnable> queue = new ArrayList<>();
+        SaveSync held = writingTo(queue);
+        for (Runnable passing : List.<Runnable>of(
+                () -> {
+                    context.sendBroadcast(new android.content.Intent(android.content.Intent.ACTION_SCREEN_OFF));
+                    Shadows.shadowOf(Looper.getMainLooper()).idle();
+                },
+                () -> {
+                    configure(SaveApp.XIAOHONGSHU.key, false);
+                    configure(SaveApp.XIAOHONGSHU.key, true);
+                },
+                held::advance)) {
+            AccessibilityNodeInfo button = open(RED, RED.offer, TITLE);
+            held.follow(clicked(XHS, button, RED.offer));
+            button.setContentDescription(RED.done);
+            pass(SaveSync.LOOK_MS * 4);
+            // The second look at the window is the one inside the library.
+            int[] looks = {0};
+            duringLook = () -> { if (++looks[0] == 2) passing.run(); };
+            queue.remove(0).run();
+            duringLook = () -> { };
+            assertEquals("asked inside the library", 2, looks[0]);
+            assertEquals(0, saved().size());
+        }
+    }
+
+    @Test public void aLockReachesTheRunningServiceWithoutHoldingOnToIt() throws Exception {
+        MemoryStore.instance = store;
+        List<Runnable> listeners = ReflectionHelpers.getStaticField(org.agentos.notebook.LibraryAccess.class, "LOCK_LISTENERS");
+        ObservationService first = org.robolectric.Robolectric.buildService(ObservationService.class).get();
+        ObservationService second = org.robolectric.Robolectric.buildService(ObservationService.class).get();
+        try {
+            first.onServiceConnected();
+            int registered = listeners.size();
+            second.onServiceConnected();
+            assertEquals("once for the process", registered, listeners.size());
+            for (Runnable listener : listeners)
+                for (var field : listener.getClass().getDeclaredFields())
+                    assertFalse(listener.toString(), android.content.Context.class.isAssignableFrom(field.getType()) && field.getType() != Context.class
+                            || field.getType() == SaveSync.class);
+            java.util.concurrent.atomic.AtomicLong epoch = ReflectionHelpers.getField(second.saves, "interactionEpoch");
+            long before = epoch.get();
+            context.sendBroadcast(new android.content.Intent(android.content.Intent.ACTION_SCREEN_OFF));
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(before + 1, epoch.get());
+            ObservationService.policyChanged();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(before + 2, epoch.get());
+            second.onInterrupt();
+            assertEquals(before + 3, epoch.get());
+        } finally {
+            for (ObservationService service : List.of(second, first)) {
+                service.surfaces = null;   // Its connection is staged and has nothing at the other end.
+                service.onDestroy();
+            }
+        }
+        assertNull(ObservationService.current);
     }
 
     @Test public void switchesAndStatusAreReadAndWrittenInOnePlace() throws Exception {

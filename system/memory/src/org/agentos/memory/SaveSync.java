@@ -5,41 +5,47 @@ import android.os.Handler;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.view.Display;
-import android.view.View;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
-import java.util.regex.Pattern;
+import java.util.concurrent.atomic.AtomicLong;
 import org.agentos.ai.NotebookSocialSource;
 import org.agentos.notebook.BrowserAddress;
 import org.agentos.notebook.LibraryAccess;
 import org.agentos.notebook.NotebookStore;
 
 /**
- * Keeps what the user saves in another app, for the apps they switched on. Nothing is looked at until the app's own save
- * button is clicked. Then, in this order and within two seconds of the click: the window must not be protected against
- * capture, the item must go from not saved to saved, and only then are its title and, in a browser, the page's address
- * read from the few controls that hold them. Everything stays tied to the window that was clicked. Independent of page
- * capture: neither needs the other to be on.
+ * Keeps what the user saves in another app, for the apps they switched on. Independent of page capture: neither needs the
+ * other to be on.
+ *
+ * <p>One click is followed at a time, through the steps of {@link Phase}. Nothing of a window is looked at before it is
+ * known not to be protected against capture, and no title or address before the save is proven. Whatever the user does next
+ * moves {@link #interactionEpoch} on, and {@link #stands} is the one check that every step, the library's own included,
+ * has to pass.
  */
 final class SaveSync {
-    static final long CONFIRM_MS = 2_000, LOOK_MS = 250;
+    /** How long a save may take to be proven, and how long its notice may still turn up after the next click. */
+    static final long CONFIRM_MS = 2_000;
+    static final long LOOK_MS = 250;
     /** The platform refuses a second check of the same window within a third of a second. */
     static final long CHECK_GAP_MS = 350;
-    private static final int MAX_TITLE = 200, NOTICE_DEPTH = 4, PAGE_DEPTH = 4;
-    /** Every wording in {@link SaveApp} holds one of these. */
-    private static final List<String> MESSAGE_WORDS = List.of("saved", "added", "bookmarked", "已", "收藏成功");
-    private static final Pattern NOTICE = Pattern.compile("(?i)snack_?bar|toast");
+    /** Scrolling is reported up to a tenth of a second late, so what was read waits this long for it. */
+    static final long SETTLE_MS = 150;
+    private static final int MAX_TITLE = 200;
     /** What a browser keeps its page in: Chromium's and Jelly's. */
     private static final Set<String> PAGE_HOLDERS = Set.of("compositor_view_holder", "webView");
     private static final String WEB_VIEW = "android.webkit.WebView";
+    /** Chromium names the role of every node that comes from a page, and of no other. */
+    private static final String WEB_ROLE = "AccessibilityNodeInfo.chromeRole", DOCUMENT = "rootWebArea";
 
-    /** What the accessibility service can see and check. */
+    /** What the accessibility service can see and check. Every node comes alone, without any the platform would fetch ahead. */
     interface Screen {
         int NO_WINDOW = -1;
         /** The window in front on the main display. A menu or popup counts as the window it belongs to. */
@@ -47,10 +53,10 @@ final class SaveSync {
         /** The window this one belongs to, or itself; {@link #NO_WINDOW} once it is gone. */
         int owner(int window);
         AccessibilityNodeInfo root(int window);
+        AccessibilityNodeInfo source(AccessibilityEvent event);
+        AccessibilityNodeInfo child(AccessibilityNodeInfo node, int index);
         /** The same node as it is now; null once it is gone. */
         AccessibilityNodeInfo now(AccessibilityNodeInfo node);
-        /** The nodes of a window whose text or description contains these words, whatever their case. */
-        List<AccessibilityNodeInfo> find(AccessibilityNodeInfo root, String words);
         /** The app's own views with this id, given without the package. */
         List<AccessibilityNodeInfo> byId(AccessibilityNodeInfo root, String id);
         /** The node with the input focus, or null. */
@@ -59,28 +65,67 @@ final class SaveSync {
         void unlessSecure(int window, Runnable then);
     }
 
+    /** From the click to the library. Without a click there is nothing to follow. */
+    private enum Phase {
+        /** Waiting to hear that the window is not protected. */
+        PROBING,
+        /** Looking for the proof of the save. */
+        WAITING,
+        /** Proven. Waiting to hear the same of the window once more: an app can protect it at any time. */
+        REPROBING,
+        /** Read. Waiting for news of a scroll that had already begun. */
+        SETTLING,
+        /** With the library. */
+        WRITING;
+
+        boolean untilConfirmed() { return compareTo(REPROBING) <= 0; }
+        boolean proven() { return compareTo(REPROBING) >= 0; }
+    }
+
     private enum Button { GONE, OFFERED, SAVED }
     private record Item(String title, String author, String link) {}
+    private record Notice(AccessibilityNodeInfo control, String text) {}
 
-    private static final class Click {
+    private final class Click {
         final SaveApp app;
         final String source, label;
         final AccessibilityNodeInfo button;
+        final Rect place = new Rect();
         final int window;
-        final long locks = LibraryAccess.locks(), until;
-        /** Confirmations of an earlier save that were still on screen. They prove nothing about this one. */
-        final Set<String> earlier = new HashSet<>();
-        boolean offered;
+        final long at, epoch = interactionEpoch.get(), locks = LibraryAccess.locks(), generation = generation();
+        /** False right after another save: its notice may still be on the way and would name neither. */
+        final boolean noticeCounts;
+        /** The clicked menu hands the window back once as it closes. That is not the user leaving. */
+        boolean menuCloses;
+        Phase phase = Phase.PROBING;
+        /** The page on show when the window was first looked at. A browser keeps its view and replaces this node. */
+        AccessibilityNodeInfo document;
+        /** The notice shown at the first look. Unless it announced itself it was there before, and proves nothing until it changes. */
+        Notice earlier;
+        /** The kinds of control that announced themselves since the click. */
+        final Set<String> announced = new HashSet<>();
+        boolean offered, byNotice;
         long checked;
 
-        Click(SaveApp app, String source, String label, AccessibilityNodeInfo button, int window, long at) {
+        Click(SaveApp app, String source, String label, AccessibilityNodeInfo button, int window, boolean menu, long at,
+                boolean noticeCounts) {
             this.app = app;
             this.source = source;
             this.label = label;
             this.button = button;
+            if (button != null) button.getBoundsInScreen(place);
             this.window = window;
-            until = at + CONFIRM_MS;
-            offered = state(app, button) == Button.OFFERED;
+            menuCloses = menu;
+            this.at = at;
+            this.noticeCounts = noticeCounts;
+        }
+
+        /** A new label makes a button wider and a press makes it swell. Neither moves it up or down. */
+        boolean inPlace(AccessibilityNodeInfo now) {
+            Rect bounds = new Rect();
+            now.getBoundsInScreen(bounds);
+            return Math.abs(bounds.top + bounds.bottom - place.top - place.bottom) <= 4
+                    && bounds.left <= place.right && place.left <= bounds.right;
         }
     }
 
@@ -88,117 +133,209 @@ final class SaveSync {
     private final Screen screen;
     private final Handler main;
     private final Executor writes;
-    private Click click;   // Main thread only, like everything here except keep and what it asks.
+    /** Only ever grows. What was begun under an earlier value is void, wherever it is waiting. */
+    private final AtomicLong interactionEpoch = new AtomicLong();
+    /** Main thread only, like everything here except {@link #keep} and what it asks. */
+    private Click click;
+    /** When each app's save button was last clicked. Outlives the click, whatever became of it. */
+    private final Map<SaveApp, Long> saveClicks = new EnumMap<>(SaveApp.class);
 
     SaveSync(MemoryStore store, Screen screen, Handler main, Executor writes) {
         this.store = store;
         this.screen = screen;
-        this.main = new Handler(main.getLooper());   // Its own queue, so stop can empty it.
+        this.main = new Handler(main.getLooper());   // Its own queue, so advance can empty it.
         this.writes = writes;
     }
 
-    void stop() {
+    /** The user moved on, or the grounds for following them are gone: a proof still to come may belong to another item. */
+    void advance() {
+        interactionEpoch.incrementAndGet();
         main.removeCallbacksAndMessages(null);
         click = null;
     }
 
-    void clicked(AccessibilityEvent event) {
+    /** Takes from an event only what it says about itself. Its node is asked for when a save button may have been clicked. */
+    void follow(AccessibilityEvent event) {
         if (event.getDisplayId() != Display.DEFAULT_DISPLAY) return;
-        // Whatever this click is, the user has moved on, so a proof still to come may belong to another item.
-        stop();
+        switch (event.getEventType()) {
+            case AccessibilityEvent.TYPE_VIEW_CLICKED -> clicked(event);
+            case AccessibilityEvent.TYPE_WINDOWS_CHANGED -> windowsChanged(event);
+            case AccessibilityEvent.TYPE_VIEW_SCROLLED -> scrolled(event);
+            case AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED, AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> changed(event);
+            default -> { }
+        }
+    }
+
+    private void clicked(AccessibilityEvent event) {
+        advance();
+        if (event.isPassword() || event.isAccessibilityDataSensitive() || inputField(event.getClassName())) return;
         String source = String.valueOf(event.getPackageName());
         SaveApp app = SaveApp.of(source);
-        if (app == null || !allowed(app) || event.isPassword()) return;
-        AccessibilityNodeInfo button = event.getSource();
-        // A browser's menu is gone with the click and its window shows one page. Elsewhere only the button tells which item.
-        if (button == null && !app.readsWebPage()) return;
+        if (app == null || !allowed(app)) return;
         String label = label(event);
-        boolean known = button != null && app.ids.contains(id(button)), offers = app.offers(label), saved = app.saved(label);
-        if (!known && !offers && !saved || saved && !app.toggles) return;
-        // A page may have a "Bookmark" button of its own.
-        if (button != null && (button.isPassword() || button.isEditable() || inWebPage(button))) return;
+        if (!app.offers(label) && !(app.toggles && app.saved(label))) return;
         int window = screen.owner(event.getWindowId());
         if (window == Screen.NO_WINDOW) return;
-        Click next = new Click(app, source, label, button, window, Math.min(event.getEventTime(), SystemClock.uptimeMillis()));
+        AccessibilityNodeInfo button = screen.source(event);
+        // A browser's menu is gone with the click and its window shows one page. Elsewhere only the button tells which item.
+        if (button == null && !app.readsWebPage()) return;
+        // A page may have a "Bookmark" button of its own.
+        if (button != null && (button.isPassword() || button.isAccessibilityDataSensitive() || button.isEditable() || fromPage(button))) return;
+        long at = Math.min(event.getEventTime(), SystemClock.uptimeMillis());
+        Long before = saveClicks.put(app, at);
+        Click next = new Click(app, source, label, button, window, event.getWindowId() != window, at,
+                before == null || at - before >= CONFIRM_MS);
         click = next;
-        main.postAtTime(this::stop, next.until);
-        ifSafe(next, () -> {
-            next.earlier.addAll(confirmations(next));
-            look(next);
-        });
+        main.postAtTime(() -> { if (click == next && next.phase.untilConfirmed()) advance(); }, at + CONFIRM_MS);
+        probe(next, () -> firstLook(next));
+    }
+
+    private void windowsChanged(AccessibilityEvent event) {
+        if (click == null || (event.getWindowChanges() & AccessibilityEvent.WINDOWS_CHANGE_ACTIVE) == 0) return;
+        boolean menuClosed = click.menuCloses && event.getWindowId() == click.window && screen.front() == click.window;
+        if (menuClosed) click.menuCloses = false;
+        else advance();
+    }
+
+    /** A page scrolls by itself and stays the same page. Anywhere else the next item may be in place of the clicked one. */
+    private void scrolled(AccessibilityEvent event) {
+        if (click != null && !click.app.readsWebPage() && event.getWindowId() == click.window) advance();
+    }
+
+    private void changed(AccessibilityEvent event) {
+        if (click == null || event.getWindowId() != click.window || event.getEventTime() < click.at) return;
+        String type = String.valueOf(event.getClassName());
+        int panes = AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_APPEARED | AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_TITLE;
+        if ((event.getContentChangeTypes() & panes) != 0) click.announced.add(type);
+        // The page may have been replaced before it was known which one it is. Later its document tells.
+        else if (click.phase == Phase.PROBING && click.app.readsWebPage() && WEB_VIEW.equals(type)) advance();
+    }
+
+    /** The answer may come late or never, so it is taken only while the click still stands. */
+    private void probe(Click current, Runnable then) {
+        current.checked = SystemClock.uptimeMillis();
+        screen.unlessSecure(current.window, () -> { if (proceeds(current)) then.run(); });
+    }
+
+    private void firstLook(Click current) {
+        AccessibilityNodeInfo root = screen.root(current.window);
+        if (current.app.readsWebPage()) current.document = document(root);
+        current.earlier = notice(current, root);
+        current.phase = Phase.WAITING;
+        look(current);
     }
 
     private void look(Click current) {
-        if (!waiting(current)) return;
+        if (!proceeds(current)) return;
         if (!confirmed(current)) {
             main.postDelayed(() -> look(current), LOOK_MS);
             return;
         }
-        // Checked again right before reading: an app can protect a window at any time.
-        main.postAtTime(() -> ifSafe(current, () -> take(current)), current.checked + CHECK_GAP_MS);
-    }
-
-    /** The answer may come late, so it is accepted only while the click is still waiting for it. */
-    private void ifSafe(Click current, Runnable then) {
-        if (!waiting(current)) return;
-        current.checked = SystemClock.uptimeMillis();
-        screen.unlessSecure(current.window, () -> { if (waiting(current)) then.run(); });
-    }
-
-    /** Time first: after the deadline nothing counts as a proof any more, whatever the screen shows. */
-    private boolean waiting(Click since) {
-        if (click != since) return false;
-        if (SystemClock.uptimeMillis() < since.until && current(since)) return true;
-        stop();
-        return false;
+        current.phase = Phase.REPROBING;
+        main.postAtTime(() -> { if (proceeds(current)) probe(current, () -> read(current)); }, current.checked + CHECK_GAP_MS);
     }
 
     private boolean confirmed(Click current) {
         AccessibilityNodeInfo button = now(current);
         Button state = state(current.app, button);
         // The click reports the button as it was or as it is now. Only a button seen on offer proves the change; without
-        // that it takes the app's own message, which appears on saving and not on removing.
+        // that it takes the app's own notice, which appears on saving and not on removing.
         if (state == Button.OFFERED || current.app.offers(current.label)
                 && (state == Button.GONE || current.app.saved(label(button)))) current.offered = true;
         if (state == Button.SAVED && current.offered) return true;
-        // A message does not name its item. It counts while the clicked button still shows which one that is.
-        boolean itemShown = current.app.readsWebPage() || button != null && button.isVisibleToUser();
-        return state != Button.OFFERED && itemShown && !current.earlier.containsAll(confirmations(current));
+        current.byNotice = newNotice(current) && state != Button.OFFERED;
+        return current.byNotice;
     }
 
-    private void take(Click confirmed) {
-        AccessibilityNodeInfo button = now(confirmed);
-        boolean undone = state(confirmed.app, button) == Button.OFFERED;
-        Item item = undone ? null : item(confirmed, button);
-        stop();
-        if (item != null) writes.execute(() -> keep(confirmed, item));
+    /**
+     * A whitelisted control that appeared or changed its words since the click. One that announced itself since then is this
+     * save's own even when it was faster than the first answer.
+     */
+    private boolean newNotice(Click current) {
+        if (!current.noticeCounts) return false;
+        Notice shown = notice(current, screen.root(current.window));
+        if (shown != null && shown.equals(current.earlier) && !current.announced.contains(type(shown.control))) return false;
+        current.earlier = null;
+        return shown != null;
     }
 
-    private void keep(Click confirmed, Item item) {
+    private Notice notice(Click current, AccessibilityNodeInfo root) {
+        if (root == null) return null;
+        for (AccessibilityNodeInfo control : controls(root, current.app.notices))
+            if (current.app.confirms(label(control))) return new Notice(control, label(control));
+        return null;
+    }
+
+    private void read(Click current) {
+        Item item = item(current);
+        if (item == null) {
+            advance();
+            return;
+        }
+        if (!proceeds(current)) return;
+        current.phase = Phase.SETTLING;
+        main.postDelayed(() -> {
+            if (!proceeds(current)) return;
+            current.phase = Phase.WRITING;
+            writes.execute(() -> keep(current, item));
+        }, SETTLE_MS);
+    }
+
+    /** The click stays current while the write waits its turn, so whatever the user does next still voids it. */
+    private void keep(Click written, Item item) {
         try {
-            if (!current(confirmed)) return;
-            new NotebookStore(store.context).saveFound(confirmed.source, sourceLabel(confirmed.source),
-                    item.title, item.author, item.link, () -> current(confirmed));
+            if (stands(written, Phase.WRITING))
+                new NotebookStore(store.context).saveFound(written.source, sourceLabel(written.source),
+                        item.title, item.author, item.link, () -> stands(written, Phase.WRITING));
         } catch (Exception refused) {
             store.failed("Saved item", refused);
+        } finally {
+            main.post(() -> { if (click == written) click = null; });
         }
+    }
+
+    private boolean proceeds(Click current) {
+        if (stands(current, current.phase)) return true;
+        if (click == current) advance();   // An answer to an earlier click must not take the present one with it.
+        return false;
+    }
+
+    /**
+     * The one guard. Time first: after the deadline nothing counts as a proof any more, whatever the screen shows. Looking
+     * at the screen takes a while, so what can change meanwhile is asked again at the end.
+     */
+    private boolean stands(Click since, Phase phase) {
+        if (phase.untilConfirmed() && SystemClock.uptimeMillis() >= since.at + CONFIRM_MS) return false;
+        return undisturbed(since) && onScreen(since, phase) && undisturbed(since);
+    }
+
+    /** Nothing done since, still switched on without a break, and not locked since, even if the phone is unlocked again. */
+    private boolean undisturbed(Click since) {
+        return since.epoch == interactionEpoch.get() && since.generation == generation() && allowed(since.app)
+                && since.locks == LibraryAccess.locks();
+    }
+
+    /** The window comes before its content, so the library never waits for an app other than the one clicked. */
+    private boolean onScreen(Click since, Phase phase) {
+        if (screen.front() != since.window) return false;
+        AccessibilityNodeInfo root = screen.root(since.window);
+        if (root == null || !since.source.contentEquals(String.valueOf(root.getPackageName()))) return false;
+        boolean web = since.app.readsWebPage();
+        if (web && phase != Phase.PROBING && (since.document == null || !since.document.equals(document(root)))) return false;
+        if (!phase.proven()) return true;
+        AccessibilityNodeInfo button = now(since);
+        Button state = state(since.app, button);
+        if (state == Button.OFFERED) return false;
+        return web || button != null && button.isVisibleToUser() && since.inPlace(button) && (since.byNotice || state == Button.SAVED);
     }
 
     private AccessibilityNodeInfo now(Click click) { return click.button == null ? null : screen.now(click.button); }
 
+    private long generation() { return store.prefs.getLong("generation", 0); }
+
     private boolean allowed(SaveApp app) {
         return store.prefs.getBoolean(app.key, false) && LibraryAccess.readable(store.context)
                 && store.context.getSystemService(PowerManager.class).isInteractive();
-    }
-
-    /**
-     * Still switched on, not locked since the click even if the phone is unlocked again, and the clicked window still in
-     * front. The window comes before its content, so the library never waits for an app other than the one clicked.
-     */
-    private boolean current(Click since) {
-        if (!allowed(since.app) || since.locks != LibraryAccess.locks() || screen.front() != since.window) return false;
-        AccessibilityNodeInfo root = screen.root(since.window);
-        return root != null && since.source.contentEquals(String.valueOf(root.getPackageName()));
     }
 
     private static Button state(SaveApp app, AccessibilityNodeInfo button) {
@@ -209,39 +346,20 @@ final class SaveSync {
         return known || app.offers(label(button)) ? Button.OFFERED : Button.GONE;
     }
 
-    /** The app's confirmations on screen. Of what the window finds for their wording, only notices have their text read. */
-    private Set<String> confirmations(Click click) {
-        Set<String> shown = new HashSet<>();
-        AccessibilityNodeInfo root = screen.root(click.window);
-        if (root == null) return shown;
-        for (String word : MESSAGE_WORDS)
-            for (AccessibilityNodeInfo found : screen.find(root, word))
-                if (!found.equals(click.button) && notice(found) && click.app.confirms(label(found))) shown.add(label(found));
-        return shown;
-    }
-
-    /** A toast, a snackbar, or what the app itself marks as a status to announce. The same words in a page are not one. */
-    private static boolean notice(AccessibilityNodeInfo node) {
-        if (!readable(node) || node.isEditable() || inWebPage(node)) return false;
-        AccessibilityNodeInfo at = node;
-        for (int depth = 0; at != null && depth < NOTICE_DEPTH; at = at.getParent(), depth++)
-            if (at.getLiveRegion() != View.ACCESSIBILITY_LIVE_REGION_NONE || NOTICE.matcher(id(at)).find()
-                    || NOTICE.matcher(String.valueOf(at.getClassName())).find()) return true;
-        return false;
-    }
-
     /** Read from the clicked window as it is now. Null when the title is missing or not the only one. */
-    private Item item(Click click, AccessibilityNodeInfo button) {
+    private Item item(Click click) {
         AccessibilityNodeInfo root = screen.root(click.window);
         if (root == null) return null;
         AccessibilityNodeInfo focused = screen.focused(root);
         if (focused != null && (focused.isPassword() || focused.isAccessibilityDataSensitive())) return null;
         String title, author = "", link = "";
         if (click.app.readsWebPage()) {
-            title = pageTitle(root);
+            AccessibilityNodeInfo document = document(root);
+            title = document == null ? "" : text(document);
             String address = BrowserAddress.committed(controls(root, Set.of(BrowserAddress.viewId(click.source))));
             if (address != null) link = address;
         } else if (click.app.feed) {
+            AccessibilityNodeInfo button = now(click);
             if (button == null) return null;
             List<AccessibilityNodeInfo> buttons = controls(root, click.app.ids);
             title = nearest(button, buttons, controls(root, click.app.titles), 1);
@@ -256,30 +374,28 @@ final class SaveSync {
     private List<AccessibilityNodeInfo> controls(AccessibilityNodeInfo root, Collection<String> ids) {
         List<AccessibilityNodeInfo> controls = new ArrayList<>();
         for (String id : ids)
-            for (AccessibilityNodeInfo node : screen.byId(root, id)) if (readable(node) && !inWebPage(node)) controls.add(node);
+            for (AccessibilityNodeInfo node : screen.byId(root, id)) if (readable(node) && !fromPage(node)) controls.add(node);
         return controls;
     }
 
-    private String pageTitle(AccessibilityNodeInfo root) {
-        for (String id : PAGE_HOLDERS)
-            for (AccessibilityNodeInfo holder : screen.byId(root, id)) {
-                String title = pageTitle(holder, false, 0);
-                if (!title.isEmpty()) return title;
-            }
-        return "";
+    /** The page's topmost node, which carries its title. Null unless it is certain: nothing below it is ever asked for. */
+    private AccessibilityNodeInfo document(AccessibilityNodeInfo root) {
+        AccessibilityNodeInfo view = root == null ? null : webView(root);
+        AccessibilityNodeInfo document = view == null || view.getChildCount() != 1 ? null : screen.child(view, 0);
+        return document != null && readable(document) && DOCUMENT.contentEquals(webRole(document)) ? document : null;
     }
 
-    /** Down to the page and no further. A WebView without a title may hold the page as one more WebView. */
-    private static String pageTitle(AccessibilityNodeInfo node, boolean inPage, int depth) {
-        boolean page = webPage(node);
-        if (!readable(node) || inPage && !page) return "";
-        String title = page ? text(node) : "";
-        if (!title.isEmpty() || inPage || depth == PAGE_DEPTH) return title;
-        for (int i = 0; i < node.getChildCount() && title.isEmpty(); i++) {
-            AccessibilityNodeInfo child = node.getChild(i);
-            if (child != null) title = pageTitle(child, page, depth + 1);
-        }
-        return title;
+    private AccessibilityNodeInfo webView(AccessibilityNodeInfo root) {
+        for (String id : PAGE_HOLDERS)
+            for (AccessibilityNodeInfo holder : screen.byId(root, id)) {
+                if (!holder.isVisibleToUser()) continue;
+                if (WEB_VIEW.equals(type(holder))) return holder;
+                for (int i = 0; i < holder.getChildCount(); i++) {
+                    AccessibilityNodeInfo view = screen.child(holder, i);
+                    if (view != null && view.isVisibleToUser() && WEB_VIEW.equals(type(view))) return view;
+                }
+            }
+        return null;
     }
 
     private static String only(List<AccessibilityNodeInfo> nodes) {
@@ -315,12 +431,15 @@ final class SaveSync {
         return node.isVisibleToUser() && !node.isPassword() && !node.isAccessibilityDataSensitive();
     }
 
-    private static boolean webPage(AccessibilityNodeInfo node) { return WEB_VIEW.contentEquals(String.valueOf(node.getClassName())); }
+    private static String type(AccessibilityNodeInfo node) { return String.valueOf(node.getClassName()); }
 
-    private static boolean inWebPage(AccessibilityNodeInfo node) {
-        int depth = 0;
-        for (AccessibilityNodeInfo at = node; at != null && depth < 64; at = at.getParent(), depth++) if (webPage(at)) return true;
-        return false;
+    private static CharSequence webRole(AccessibilityNodeInfo node) { return node.getExtras().getCharSequence(WEB_ROLE, ""); }
+
+    private static boolean fromPage(AccessibilityNodeInfo node) { return webRole(node).length() > 0; }
+
+    private static boolean inputField(CharSequence type) {
+        String name = String.valueOf(type);
+        return name.endsWith("EditText") || name.endsWith("AutoCompleteTextView");
     }
 
     private static String id(AccessibilityNodeInfo node) {
