@@ -274,7 +274,7 @@ public final class CodexAppServer implements AutoCloseable {
         ProcessBuilder builder = new ProcessBuilder(ModelConnection.command())
                 .redirectError(new File("/dev/null"));
         builder.environment().remove("TAKU_MAGPIE_KEY");
-        proxy = route();
+        proxy = currentProxy();
         builder.environment().put("TAKU_NETWORK_PROXY", proxy);
         String relayId = null;
         if (magpie) {
@@ -752,6 +752,9 @@ public final class CodexAppServer implements AutoCloseable {
 
     private void signIn(String type) throws Exception {
         if (signedIn() || !AgentAccount.loginId().isEmpty()) return;
+        // A pending first turn, active work, or a failed proxy lookup can keep an older process.
+        // Never start authorization unless the active route can be read and matches this process.
+        if (!proxy.equals(currentProxy())) throw new IOException("Assistant network connection failed: proxy changed");
         AgentAccount.starting();
         try {
             AgentAccount.started(call("account/login/start", new JSONObject().put("type", type)));
@@ -765,8 +768,8 @@ public final class CodexAppServer implements AutoCloseable {
         return error instanceof Refused ? ((Refused) error).detail : String.valueOf(error.getMessage());
     }
 
-    private static String route() throws IOException {
-        String endpoint = network.endpoint();
+    private String currentProxy() throws IOException {
+        String endpoint = magpie ? network.endpoint() : network.runtimeEndpoint();
         return endpoint == null ? "" : endpoint;
     }
 
@@ -775,7 +778,7 @@ public final class CodexAppServer implements AutoCloseable {
         long now = System.nanoTime();
         if (now - routeCheckDue < 0) return false;
         routeCheckDue = now + ROUTE_CHECK_NANOS;
-        try { return !proxy.equals(route()); }
+        try { return !proxy.equals(currentProxy()); }
         catch (IOException unreadable) { return false; }
     }
 
@@ -978,7 +981,8 @@ public final class CodexAppServer implements AutoCloseable {
             JSONObject result;
             boolean acpRead = Set.of("thread/read", "thread/activity/markRead", "thread/pinToTop/set").contains(method) && !RuntimeManager.isCodexThread(params.optString("threadId"));
             boolean acpDefault = "thread/start".equals(method) && !RuntimeManager.isActiveCodex();
-            CodexAppServer server = acpRead || acpDefault || "thread/list".equals(method) ? shared : shared();
+            boolean accountLoginStart = "account/login/start".equals(method);
+            CodexAppServer server = acpRead || acpDefault || accountLoginStart || "thread/list".equals(method) ? shared : shared();
             if (method.startsWith("skills/")) {
                 boolean active = currentRequest != null;
                 try (CleanupWork.Held bridgeHeld = NativeBridge.lock()) {
@@ -1151,7 +1155,8 @@ public final class CodexAppServer implements AutoCloseable {
             CodexAppServer server, String method, JSONObject params) throws Exception {
         if ("account/login/start".equals(method)) {
             // Refused before anything starts, so the account view stays as it is.
-            if (server.magpie) throw new IOException("Manage Magpie services in Model connection.");
+            if (shared != null ? shared.magpie : ModelConnection.local())
+                throw new IOException("Manage Magpie services in Model connection.");
             if (currentRequest != null) throw new IOException("execution active");
             String type = params.optString("type");
             if (!type.equals("chatgpt") && !type.equals("chatgptDeviceCode"))

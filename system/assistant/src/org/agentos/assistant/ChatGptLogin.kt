@@ -26,6 +26,9 @@ internal object ChatGptLogin {
 
     /** The code for a failed attempt's account [view]. */
     @JvmStatic
-    fun failureCode(view: JSONObject): String =
-        if (view.optString("failure") == "network") "LOGIN_UNREACHABLE" else "LOGIN_UNAVAILABLE"
+    fun failureCode(view: JSONObject): String = when (view.optString("failure")) {
+        "network" -> "LOGIN_UNREACHABLE"
+        "blocked" -> "LOGIN_BLOCKED"
+        else -> "LOGIN_UNAVAILABLE"
+    }
 }

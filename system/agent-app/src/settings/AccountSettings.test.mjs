@@ -95,6 +95,7 @@ for (const language of ['en', 'zh']) {
     assert.deepEqual(phone.lines(), [runtime.t('signInPrompt')]);
     for (const [code, after, reason] of [
       ['LOGIN_UNREACHABLE', account('failed', 'network'), 'phaseUnreachable'],
+      ['LOGIN_BLOCKED', account('failed', 'blocked'), 'phaseBlocked'],
       ['LOGIN_UNAVAILABLE', account('failed', 'unavailable'), 'phaseUnavailable'],
       ['TASK_RUNNING', account('failed', 'unavailable'), 'errorLoginTaskRunning'],
       ['TASK_RUNNING', account('disconnected'), 'errorLoginTaskRunning'],
@@ -110,13 +111,13 @@ for (const language of ['en', 'zh']) {
 
 test('each way a started sign-in ends has its own words', async t => {
   const words = new Set();
-  for (const failure of ['network', 'expired', 'unavailable', '']) {
+  for (const failure of ['network', 'blocked', 'expired', 'unavailable', '']) {
     const phone = await open('en', account('failed', failure));
     t.after(phone.close);
     assert.equal(phone.lines().length, 1);
     words.add(phone.lines()[0]);
   }
-  assert.equal(words.size, 4);
+  assert.equal(words.size, 5);
 });
 
 test('a problem met in one state is not kept beside the next one', async t => {

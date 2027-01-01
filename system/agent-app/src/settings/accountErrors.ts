@@ -4,6 +4,7 @@ const errorKeys: Record<string, AccountTextKey> = {
   INVALID_CREDENTIAL: 'errorInvalidCredential',
   SECRET_EMPTY: 'enterKey',
   LOGIN_UNREACHABLE: 'phaseUnreachable',
+  LOGIN_BLOCKED: 'phaseBlocked',
   LOGIN_UNAVAILABLE: 'phaseUnavailable',
   TASK_RUNNING: 'errorLoginTaskRunning',
   ACCOUNT_UNAVAILABLE: 'statusUnavailable',

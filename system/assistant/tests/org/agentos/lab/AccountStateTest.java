@@ -68,6 +68,8 @@ public final class AccountStateTest {
         check(view().getString("code").isEmpty() && view().getString("url").isEmpty());
         AgentAccount.failed("failed to request device code: device code request failed with status 403 Forbidden");
         check(!view().getBoolean("connected") && view().getString("phase").equals("failed"));
+        check(view().getString("failure").equals("blocked"));
+        AgentAccount.failed("failed to request device code: device code request failed with status 503 Service Unavailable");
         check(view().getString("failure").equals("unavailable"));
 
         // A request that got no answer is a network failure, at the start and after a code was shown.
@@ -84,9 +86,14 @@ public final class AccountStateTest {
         for (String detail : new String[] {"device auth timed out after 15 minutes", "Login timed out", "Login was not completed",
                 "Login server error: Login cancelled", "Login server error: Sign-in failed: access_denied"})
             check(ended(detail).equals("expired"));
+        // A refused location, as the browser and the device-code sign-in end with it.
+        String location = "token endpoint returned status 403 Forbidden: Country, region, or territory not supported (request id: test-HKG)";
+        for (String detail : new String[] {"Login server error: Token exchange failed: " + location, "device code exchange failed: " + location})
+            check(ended(detail).equals("blocked"));
         // The service's own errors are not an expired code.
         for (String detail : new String[] {"device auth failed with status 500 Internal Server Error", "",
                 "device code exchange failed: token endpoint returned status 429 Too Many Requests",
+                "device code exchange failed: token endpoint returned status 403 Forbidden",
                 "Login server error: Codex is not enabled for your workspace. Contact your workspace administrator to request access to Codex."})
             check(ended(detail).equals("unavailable"));
         AgentAccount.cancelled();

@@ -57,6 +57,8 @@ data class DeviceCodeSignIn(val url: String, val code: String) {
 enum class SignInFailure(val id: String) {
   /** The authorization service could not be reached from this phone. */
   NETWORK("network"),
+  /** OpenAI refused the connection, as it does from a location it does not support. */
+  BLOCKED("blocked"),
   /** A code the card showed ran out or was not approved; only a new code helps. */
   EXPIRED("expired"),
   TASK_RUNNING("task_running"),
@@ -251,6 +253,7 @@ object OnboardingRules {
     connection == Connection.CONNECTED || connection == Connection.CONNECTING -> null
     !attempted || connection == Connection.UNKNOWN -> current
     reason == "network" -> SignInFailure.NETWORK
+    reason == "blocked" -> SignInFailure.BLOCKED
     reason == "expired" && shownCode -> SignInFailure.EXPIRED
     else -> current ?: SignInFailure.UNAVAILABLE
   }
@@ -258,6 +261,7 @@ object OnboardingRules {
   /** Why a sign-in could not be started, from the error code of the start call. */
   fun startFailure(code: String?): SignInFailure = when (code) {
     "LOGIN_UNREACHABLE" -> SignInFailure.NETWORK
+    "LOGIN_BLOCKED" -> SignInFailure.BLOCKED
     "TASK_RUNNING" -> SignInFailure.TASK_RUNNING
     else -> SignInFailure.UNAVAILABLE
   }

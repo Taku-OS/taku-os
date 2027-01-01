@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -24,7 +25,7 @@ public final class CodexSignInTest {
     }
 
     /**
-     * The app-server: a device code only works through a listening proxy, a browser sign-in is refused. A conversation
+     * The app-server: both login types require a listening proxy in this fixture. A conversation
      * without a message is known only to the process that created it, as in Codex.
      */
     private static void runtime() throws Exception {
@@ -60,12 +61,15 @@ public final class CodexSignInTest {
                     completed = thread;
                 }
                 if (method.equals("test/proxy")) result.put("proxy", proxy);
-                if (method.equals("account/login/start") && request.getJSONObject("params").getString("type").equals("chatgpt"))
-                    reply.put("error", new JSONObject().put("code", -32603).put("message", "failed to start login server"));
-                else if (method.equals("account/login/start") && !listening(proxy))
+                if (method.equals("account/login/start") && params.getString("type").equals("chatgpt")) {
+                    if (!listening(proxy))
+                        reply.put("error", new JSONObject().put("code", -32603).put("message", "failed to start login server"));
+                    else reply.put("result", result.put("type", "chatgpt").put("loginId", "browser")
+                            .put("authUrl", "https://auth.openai.com/authorize"));
+                } else if (method.equals("account/login/start") && !listening(proxy))
                     reply.put("error", new JSONObject().put("code", -32603).put("message", "failed to request device code: "
                             + "error sending request for url (https://auth.openai.com/api/accounts/deviceauth/usercode)"));
-                if (!reply.has("error")) reply.put("result", result.put("type", "chatgptDeviceCode").put("loginId", "login-1")
+                if (!reply.has("error") && !reply.has("result")) reply.put("result", result.put("type", "chatgptDeviceCode").put("loginId", "login-1")
                         .put("verificationUrl", "https://auth.openai.com/codex/device").put("userCode", "ABCD-EFGH"));
                 System.out.println(reply);
                 if (completed != null) for (String event : List.of("turn/started", "turn/completed"))
@@ -293,6 +297,139 @@ public final class CodexSignInTest {
         }
     }
 
+    /** Test double with the public getters {@link PhoneNetwork#readAndroidProxy} invokes on Android ProxyInfo. */
+    public static final class FakeProxyInfo {
+        private final String host;
+        private final int port;
+        FakeProxyInfo(String host, int port) { this.host = host; this.port = port; }
+        public String getHost() { return host; }
+        public int getPort() { return port; }
+    }
+
+    /** Without a proxy of its own, Codex leaves by the one Android gives the phone's browser, and follows it. */
+    private static void androidsProxyIsFollowed(Path directory) throws Exception {
+        AtomicReference<Error> classLoadError = new AtomicReference<>();
+        AtomicReference<Object> binder = new AtomicReference<>(new Object());
+        AtomicReference<Object> proxyInfo = new AtomicReference<>();
+        AtomicReference<RuntimeException> queryFailure = new AtomicReference<>();
+        CodexAppServer.shared.close();
+        CodexAppServer.shared = null;
+        CodexAppServer.network = new PhoneNetwork(directory.resolve("no-setting").toFile(), 1, () ->
+                PhoneNetwork.readAndroidProxy(() -> {
+                    Error error = classLoadError.get();
+                    if (error != null) throw error;
+                    return Object.class;
+                }, ignored -> binder.get(), ignored -> {
+                    RuntimeException error = queryFailure.get();
+                    if (error != null) throw error;
+                    return proxyInfo.get();
+                }));
+        refused("chatgptDeviceCode", "network");
+        check(proxy().isEmpty(), "No proxy anywhere is a direct route");
+        try (ServerSocket system = listen(0)) {
+            String endpoint = "http://127.0.0.1:" + system.getLocalPort();
+            proxyInfo.set(new FakeProxyInfo("127.0.0.1", system.getLocalPort()));
+            signsIn();
+            check(proxy().equals(endpoint), "A retry starts the runtime on Android's proxy");
+            AgentAccount.cancelled();
+            CodexAppServer proxied = CodexAppServer.shared;
+            CodexAppServer.login("chatgpt");
+            check(CodexAppServer.shared == proxied && proxy().equals(endpoint), "Settings reuses the proxied runtime");
+            check(account().getString("phase").equals("pending") && account().getString("code").isEmpty()
+                    && account().getString("url").equals("https://auth.openai.com/authorize"), "Settings starts browser login");
+            proxyInfo.set(null);
+            dueTick();
+            check(proxy().equals(endpoint), "An outstanding browser callback keeps its process");
+            AgentAccount.cancelled();
+
+            // Repeated Binder failures must neither retire the proxied runtime nor start a direct login.
+            proxyInfo.set(new FakeProxyInfo("127.0.0.1", system.getLocalPort()));
+            queryFailure.set(new SecurityException("connectivity binder failed"));
+            dueTick();
+            dueTick();
+            check(CodexAppServer.shared == proxied && proxy().equals(endpoint),
+                    "Repeated Binder lookup failures keep the proxied runtime");
+            refused("chatgptDeviceCode", "network");
+            refused("chatgpt", "network");
+            check(CodexAppServer.shared == proxied && proxy().equals(endpoint),
+                    "Neither Home nor Settings starts a direct login while Binder lookup fails");
+
+            // Cold-start control() must route proxy lookup errors through AgentAccount.failed("network")
+            // instead of aborting before accountControl() and leaving a stale failure or loading state.
+            queryFailure.set(null);
+            binder.set(null);
+            CodexAppServer.shared.close();
+            CodexAppServer.shared = null;
+            AgentAccount.failed("device code request failed with status 403 Forbidden");
+            check(account().getString("failure").equals("blocked"), "Seed a previous blocked failure before cold-start control");
+            File coldHome = directory.resolve("control-cold-home").toFile();
+            CodexAppServer.control(coldHome, new JSONObject().put("method", "account/login/start")
+                    .put("params", new JSONObject().put("type", "chatgptDeviceCode")));
+            check(!new JSONObject(TaskBroker.read(new File(coldHome, "response.json"))).getBoolean("ok"),
+                    "Cold-start Home control fails when connectivity binder is missing");
+            check(account().getString("phase").equals("failed") && account().getString("failure").equals("network")
+                    && CodexAppServer.shared == null,
+                    "Cold-start Home control overwrites stale blocked state with network failure and spawns no direct runtime");
+
+            // ServiceManager class initialization failure (LinkageError) must also fail closed on cold start.
+            binder.set(new Object());
+            classLoadError.set(new ExceptionInInitializerError("ServiceManager init failed"));
+            AgentAccount.failed("device code request failed with status 403 Forbidden");
+            File coldSettings = directory.resolve("control-cold-settings").toFile();
+            CodexAppServer.control(coldSettings, new JSONObject().put("method", "account/login/start")
+                    .put("params", new JSONObject().put("type", "chatgpt")));
+            check(!new JSONObject(TaskBroker.read(new File(coldSettings, "response.json"))).getBoolean("ok"),
+                    "Cold-start Settings control fails when ServiceManager initialization throws LinkageError");
+            check(account().getString("phase").equals("failed") && account().getString("failure").equals("network")
+                    && CodexAppServer.shared == null,
+                    "ServiceManager LinkageError records network failure and does not fall back to direct");
+
+            classLoadError.set(null);
+            File coldRecovery = directory.resolve("control-cold-recovery").toFile();
+            CodexAppServer.control(coldRecovery, new JSONObject().put("method", "account/login/start")
+                    .put("params", new JSONObject().put("type", "chatgpt")));
+            check(new JSONObject(TaskBroker.read(new File(coldRecovery, "response.json"))).getBoolean("ok")
+                    && account().getString("phase").equals("pending") && proxy().equals(endpoint),
+                    "Settings control can retry cleanly once connectivity lookup recovers");
+            AgentAccount.cancelled();
+        }
+        // PAC proxy without a static host:port resolves to explicit direct route instead of erroring.
+        proxyInfo.set(new FakeProxyInfo(null, -1));
+        dueTick();
+        check(CodexAppServer.shared == null, "A runtime on a proxy replaced by an explicit direct/PAC route is retired");
+        CodexAppServer.shared();
+        check(proxy().isEmpty(), "The next one is direct again");
+    }
+
+    /**
+     * A cold broker's initial account/read probe must stay in phase="loading" when proxy lookup is
+     * transiently unavailable so AccountStatus.refreshColdAccount() can auto-retry and recover.
+     */
+    private static void coldAccountReadKeepsLoadingOnProxyOutage(Path directory) throws Exception {
+        AtomicReference<Object> binder = new AtomicReference<>();
+        CodexAppServer.network = new PhoneNetwork(directory.resolve("cold-no-setting").toFile(), 1, () ->
+                PhoneNetwork.readAndroidProxy(() -> Object.class, ignored -> binder.get(), ignored -> null));
+        check(account().getString("phase").equals("loading") && CodexAppServer.shared == null,
+                "Cold broker starts in loading phase");
+        File failedProbe = directory.resolve("control-cold-read-fail").toFile();
+        CodexAppServer.control(failedProbe, new JSONObject().put("method", "account/read"));
+        check(!new JSONObject(TaskBroker.read(new File(failedProbe, "response.json"))).getBoolean("ok")
+                && CodexAppServer.shared == null,
+                "Cold account/read fails cleanly without spawning a direct runtime while binder is unavailable");
+        check(account().getString("phase").equals("loading"),
+                "Cold account/read keeps phase=loading so AccountStatus auto-retry can recover");
+        binder.set(new Object());
+        File recoveredProbe = directory.resolve("control-cold-read-recover").toFile();
+        CodexAppServer.control(recoveredProbe, new JSONObject().put("method", "account/read"));
+        check(new JSONObject(TaskBroker.read(new File(recoveredProbe, "response.json"))).getBoolean("ok")
+                && account().getString("phase").equals("disconnected"),
+                "Cold account/read settles once connectivity binder recovers");
+        if (CodexAppServer.shared != null) {
+            CodexAppServer.shared.close();
+            CodexAppServer.shared = null;
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length > 0 && args[0].equals("runtime")) { runtime(); return; }
         ModelConnection.runtime = CodexSignInTest.class.getName();
@@ -303,10 +440,11 @@ public final class CodexSignInTest {
         try (ServerSocket flClash = listen(0)) { port = flClash.getLocalPort(); }
         Files.writeString(setting, "http://127.0.0.1:" + port + "\n");
         Files.createFile(marker);
-        CodexAppServer.network = new PhoneNetwork(setting.toFile(), port);
         File root = TaskBroker.ROOT;
         TaskBroker.ROOT = directory.toFile();
         try {
+            coldAccountReadKeepsLoadingOnProxyOutage(directory);
+            CodexAppServer.network = new PhoneNetwork(setting.toFile(), port);
             refused("chatgptDeviceCode", "network");
             CodexAppServer direct = CodexAppServer.shared;
             check(proxy().isEmpty(), "An automatic proxy nobody listens on is not handed to the runtime");
@@ -325,6 +463,7 @@ public final class CodexSignInTest {
             Files.delete(marker);
             refused("chatgptDeviceCode", "network");
             check(proxy().equals("http://127.0.0.1:" + port), "A proxy the user set is used, and reported, even when unreachable");
+            androidsProxyIsFollowed(directory);
         } finally {
             if (CodexAppServer.shared != null) CodexAppServer.shared.close();
             CodexAppServer.shared = null;

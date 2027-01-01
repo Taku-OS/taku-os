@@ -8,7 +8,7 @@ final class AgentAccount {
     private static boolean connected;
     private static String phase = "loading", plan = "", kind = "", loginId = "";
     private static String url = "", code = "", message = "Checking account connection…";
-    /** Why the last sign-in failed: "network", "expired" (or not approved), "unavailable"; else empty. */
+    /** Why the last sign-in failed: "network", "blocked", "expired" (or not approved), "unavailable"; else empty. */
     private static String failure = "";
     private static String completedId = "", completedError = "";
     private static boolean completedSuccessfully;
@@ -104,7 +104,7 @@ final class AgentAccount {
 
     private static void finish() throws Exception {
         if (!completedSuccessfully) {
-            fail(unreachable(completedError) ? "network" : lapsed(completedError) ? "expired" : "unavailable");
+            fail(lapsed(completedError) ? "expired" : reason(completedError));
             return;
         }
         clearAttempt();
@@ -124,7 +124,20 @@ final class AgentAccount {
 
     /** A sign-in or account request that ended without an authorization page; {@code detail} is the runtime's error. */
     static void failed(String detail) throws Exception {
-        fail(unreachable(detail) ? "network" : "unavailable");
+        fail(reason(detail));
+    }
+
+    private static String reason(String detail) {
+        return unreachable(detail) ? "network" : blocked(detail) ? "blocked" : "unavailable";
+    }
+
+    /**
+     * Whether OpenAI refused the connection itself, as it does from a location it does not support.
+     * Codex 0.161.0 passes on that reason for a token request, but only the status for a device code.
+     */
+    private static boolean blocked(String detail) {
+        return detail.contains("region, or territory not supported") || detail.contains("unsupported_country_region_territory")
+                || detail.contains("device code request failed with status 403");
     }
 
     /**
@@ -153,6 +166,7 @@ final class AgentAccount {
         failure = reason;
         message = switch (reason) {
             case "network" -> "Cannot connect to the authorization service. Check your network and retry.";
+            case "blocked" -> "The authorization service refused this connection; its location may not be supported. Change network or VPN and retry.";
             case "expired" -> "Authorization was not completed or has expired. Please reconnect.";
             default -> "The authorization service refused the request. Please retry later.";
         };

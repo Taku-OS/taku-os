@@ -25,6 +25,7 @@ public final class ChatGptLoginTest {
     public static void main(String[] args) throws Exception {
         String attemptFailed = "account operation failed";
         fails("LOGIN_UNREACHABLE", attemptFailed, () -> ChatGptLogin.start("chatgpt", view("network")));
+        fails("LOGIN_BLOCKED", attemptFailed, () -> ChatGptLogin.start("chatgpt", view("blocked")));
         fails("LOGIN_UNAVAILABLE", attemptFailed, () -> ChatGptLogin.start("chatgpt", view("unavailable")));
         fails("ACCOUNT_UNAVAILABLE", attemptFailed, () -> ChatGptLogin.start("chatgpt", () -> { throw new IllegalStateException("no broker"); }));
         // Nothing was attempted, so the reason an earlier sign-in left in the view is not this one's.

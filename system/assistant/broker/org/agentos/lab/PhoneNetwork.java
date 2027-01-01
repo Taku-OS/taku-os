@@ -2,6 +2,7 @@ package org.agentos.lab;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -31,9 +32,32 @@ public final class PhoneNetwork {
             "[::1]", new byte[] {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1});
     private final File setting, automaticMarker;
     private final int automaticPort;
+    private final AndroidProxy androidProxy;
 
     /** {@code automaticPort}: the preinstalled FlClash port that {@code taku-runtime-start} writes on its own. */
     PhoneNetwork(File setting, int automaticPort) {
+        this(setting, automaticPort, PhoneNetwork::androidProxy);
+    }
+
+    interface AndroidProxy {
+        /** Android's active proxy as {@code http://HOST:PORT}, or null when explicitly direct. */
+        String read() throws IOException;
+    }
+
+    interface AndroidLookup<T> {
+        T get() throws ReflectiveOperationException;
+    }
+
+    interface AndroidServiceLookup {
+        Object lookup(Class<?> serviceManager) throws ReflectiveOperationException;
+    }
+
+    interface AndroidProxyQuery {
+        Object query(Object binder) throws ReflectiveOperationException;
+    }
+
+    PhoneNetwork(File setting, int automaticPort, AndroidProxy androidProxy) {
+        this.androidProxy = androidProxy;
         this.setting = setting;
         automaticMarker = new File(setting.getPath() + ".auto");
         this.automaticPort = automaticPort;
@@ -60,6 +84,74 @@ public final class PhoneNetwork {
         String value = new String(Files.readAllBytes(setting.toPath()), StandardCharsets.UTF_8).trim();
         boolean automatic = automaticMarker.isFile() && value.equals("http://127.0.0.1:" + automaticPort);
         return automatic && !listening(automaticPort) ? null : value;
+    }
+
+    /**
+     * The proxy for a native runtime, or null for none: the setting in effect, else the proxy Android
+     * gives apps (Wi-Fi, VPN or {@code http_proxy}). Android applies that one inside each app, so a
+     * native process that is not told would leave through another country than the phone's browser.
+     */
+    String runtimeEndpoint() throws IOException {
+        String configured = endpoint();
+        return configured == null ? androidProxy.read() : configured;
+    }
+
+    /** {@code ConnectivityManager.getDefaultProxy()} without a Context, which the broker does not have. */
+    private static String androidProxy() throws IOException {
+        return readAndroidProxy(
+                () -> Class.forName("android.os.ServiceManager"),
+                serviceManager -> serviceManager.getMethod("getService", String.class).invoke(null, "connectivity"),
+                binder -> {
+                    Object connectivity = Class.forName("android.net.IConnectivityManager$Stub")
+                            .getMethod("asInterface", Class.forName("android.os.IBinder")).invoke(null, binder);
+                    // No network means the one Android routes this UID through, a VPN included.
+                    Method read = Class.forName("android.net.IConnectivityManager")
+                            .getMethod("getProxyForNetwork", Class.forName("android.net.Network"));
+                    return read.invoke(connectivity, new Object[] {null});
+                });
+    }
+
+    /**
+     * Reads Android's active proxy. Only {@link ClassNotFoundException} when loading
+     * {@code android.os.ServiceManager} means a non-Android host JVM ({@code null}). Any other
+     * failure—including {@link LinkageError} / {@link ExceptionInInitializerError}, a missing
+     * connectivity binder, or a failed Binder/reflection query—throws {@link IOException} so callers
+     * fail closed instead of silently downgrading to direct.
+     */
+    static String readAndroidProxy(
+            AndroidLookup<Class<?>> loadServiceManager,
+            AndroidServiceLookup getBinder,
+            AndroidProxyQuery queryProxy) throws IOException {
+        final Class<?> serviceManager;
+        try {
+            serviceManager = loadServiceManager.get();
+        } catch (ClassNotFoundException notAndroid) {
+            // Host JVM tests have no Android ServiceManager class.
+            return null;
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException unavailable) {
+            throw new IOException("Assistant network connection failed: Android proxy unavailable", unavailable);
+        }
+        try {
+            Object binder = getBinder.lookup(serviceManager);
+            if (binder == null) throw new IOException("Assistant network connection failed: Android proxy unavailable");
+            Object proxy = queryProxy.query(binder);
+            if (proxy == null) return null;
+            return proxyUrl((String) proxy.getClass().getMethod("getHost").invoke(proxy),
+                    (Integer) proxy.getClass().getMethod("getPort").invoke(proxy));
+        } catch (IOException failure) {
+            throw failure;
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException unavailable) {
+            // A failed lookup on Android is not confirmation that the user cleared the proxy.
+            throw new IOException("Assistant network connection failed: Android proxy unavailable", unavailable);
+        }
+    }
+
+    /** Null unless Android's {@code host} and {@code port} name a usable proxy; a PAC proxy still starting has no port. */
+    static String proxyUrl(String host, int port) {
+        if (host == null || port < 1 || port > 65535) return null;
+        boolean ipv6 = host.indexOf(':') >= 0;
+        if (!host.matches(ipv6 ? "[0-9A-Fa-f:.]+" : "[A-Za-z0-9._-]+")) return null;
+        return "http://" + (ipv6 ? "[" + host + "]" : host) + ":" + port;
     }
 
     private static boolean listening(int port) {

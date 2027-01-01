@@ -220,7 +220,8 @@ ChatGPT device-code sign-in is pending (`services.chatgpt` is `connecting` and t
 `pending`), and `null` otherwise, including when the broker's URL is not an `https` page on
 `auth.openai.com` or `chatgpt.com` (that sign-in is then cancelled and reported as `unavailable`).
 `chatgptFailure` says why this card's last ChatGPT sign-in ended: `network` (the authorization
-service could not be reached), `expired` (the code ran out or was not approved), `task_running`,
+service could not be reached), `blocked` (OpenAI refused this connection; its location may not be
+supported), `expired` (the code ran out or was not approved), `task_running`,
 `unavailable`, or `null`. It stays until the next attempt or until the page is left. Retry with
 `onboarding/connect` for ChatGPT.
 
@@ -245,7 +246,7 @@ key. Errors are `{ok:false,code,message}`:
 | `INVALID_KEY` | A blank key, over 4096 characters, or with whitespace or commas; for Jev, not a TypeSafe (`apikey_…`) or OpenRouter (`sk-or-v1-…`) key |
 | `KEY_NOT_SAVED`, `MAGPIE_UNAVAILABLE`, `NO_DECISION_MODEL`, `AUDIO_UNAVAILABLE` | The key store rejected or could not take the key. With a Jev `key`, `NO_DECISION_MODEL` and `MAGPIE_UNAVAILABLE` are not errors: the key is saved, `services.jev` reads `connecting`, and onboarding keeps retrying `jev/enable` every 5 s for up to 3 minutes (then `not_connected` and a card notice). Without a key, `NO_DECISION_MODEL` means a key is needed |
 | `JEV_MODEL_UNAVAILABLE`, `JEV_IMAGE_MODEL_REQUIRED`, `SETTINGS_CHANGED` | Jev without a key: the chosen model is no longer served (it is kept; choose another with `bindSystemAi` or `bindSystemAiModel`), no listed Jev accepts images, or the Jev settings changed meanwhile. With a key, `SETTINGS_CHANGED` means Jev was switched off meanwhile (it stays off) or a connection switch took too long; the key is saved |
-| `TASK_RUNNING`, `LOGIN_UNREACHABLE`, `LOGIN_UNAVAILABLE`, `ACCOUNT_UNAVAILABLE` | ChatGPT sign-in could not start (see `account/login/start`) |
+| `TASK_RUNNING`, `LOGIN_UNREACHABLE`, `LOGIN_BLOCKED`, `LOGIN_UNAVAILABLE`, `ACCOUNT_UNAVAILABLE` | ChatGPT sign-in could not start (see `account/login/start`) |
 | `PERMISSION_DENIED` | A third-party app without a `taku.control` grant, or one calling a credential method (`connect`) |
 | `UNKNOWN_METHOD` | Not one of the methods above |
 
@@ -545,9 +546,10 @@ taku_call "$D" account/status '{}'
 # (account/login/cancel, failure, a refused start, or 15 min without finishing), Magpie and its
 # selected model are switched back. Agent sign-ins never bring Home forward; only Home's own page
 # does. Codes: INVALID_LOGIN_TYPE, TASK_RUNNING (tasks still running), LOGIN_UNREACHABLE (OpenAI's
-# authorization service did not answer: check the network, VPN or proxy), LOGIN_UNAVAILABLE,
+# authorization service did not answer: check the network, VPN or proxy), LOGIN_BLOCKED (OpenAI
+# refused this connection; its location may not be supported: change network or VPN), LOGIN_UNAVAILABLE,
 # ACCOUNT_UNAVAILABLE (account view unreachable or invalid). A sign-in that fails after it started
-# reads phase:"failed" in account/status with failure:"network", "expired" (or not approved) or
+# reads phase:"failed" in account/status with failure:"network", "blocked", "expired" (or not approved) or
 # "unavailable"; failure is empty otherwise.
 taku_call "$D" account/login/start '{"type":"chatgpt","open":false}'
 taku_call "$D" account/login/cancel '{}'

@@ -147,6 +147,7 @@ class OnboardingRulesTest {
     }
     assertEquals(SignInFailure.EXPIRED, after(code, "expired"))
     assertEquals(SignInFailure.NETWORK, after(code, "network"))
+    assertEquals(SignInFailure.BLOCKED, after(code, "blocked"))
     assertEquals(SignInFailure.UNAVAILABLE, after(code, "unavailable"))
     // A browser sign-in elsewhere has no code here, so its failure is not this card's.
     assertNull(after(null, "expired"))
@@ -156,6 +157,7 @@ class OnboardingRulesTest {
 
   @Test fun aRefusedStartSaysWhatToDoNext() {
     assertEquals(SignInFailure.NETWORK, OnboardingRules.startFailure("LOGIN_UNREACHABLE"))
+    assertEquals(SignInFailure.BLOCKED, OnboardingRules.startFailure("LOGIN_BLOCKED"))
     assertEquals(SignInFailure.TASK_RUNNING, OnboardingRules.startFailure("TASK_RUNNING"))
     for (code in listOf("LOGIN_UNAVAILABLE", "ACCOUNT_UNAVAILABLE", "GATEWAY_UNAVAILABLE", null))
       assertEquals(SignInFailure.UNAVAILABLE, OnboardingRules.startFailure(code))

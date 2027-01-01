@@ -271,6 +271,7 @@ internal class OnboardingActions(val context: Context, val repository: Onboardin
 /** Why ChatGPT did not connect and what to do about it. */
 private fun signInFailureMessage(failure: SignInFailure) = when (failure) {
   SignInFailure.NETWORK -> "Couldn’t reach ChatGPT. Check your network or VPN, then try again."
+  SignInFailure.BLOCKED -> "ChatGPT refused this connection. Your location may not be supported. Change your network or VPN, then try again."
   SignInFailure.EXPIRED -> "That code expired or wasn’t approved. Try again to get a new one."
   SignInFailure.TASK_RUNNING -> onboardingMessage("TASK_RUNNING")
   SignInFailure.UNAVAILABLE -> onboardingMessage("LOGIN_UNAVAILABLE")

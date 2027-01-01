@@ -8,6 +8,7 @@ export type SignInProblem = {text: string; phase: string | undefined; failure: s
 
 const failureText: Record<string, AccountTextKey> = {
   network: 'phaseUnreachable',
+  blocked: 'phaseBlocked',
   expired: 'phaseExpired',
   unavailable: 'phaseUnavailable',
 };
