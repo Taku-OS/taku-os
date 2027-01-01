@@ -3,7 +3,6 @@ package org.agentos.notebook;
 import android.content.ContentValues;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
-import android.database.sqlite.SQLiteDatabaseCorruptException;
 import android.util.Log;
 import java.io.File;
 import java.io.IOException;
@@ -110,14 +109,7 @@ final class NotebookCatalog {
                         ? cipher.blind((String) value) : value);
     }
 
-    /** The version of the catalog written here; 0 when there is none: the file is missing, empty, or not a library at all. */
-    static int version(File directory) {
-        try {
-            return SealedTables.version(new File(directory, "catalog.db"));
-        } catch (SQLiteDatabaseCorruptException damaged) {
-            return 0;
-        }
-    }
+    static int version(File directory) { return SealedTables.version(new File(directory, "catalog.db")); }
 
     /** @param imported an unpublished copy of the old app's library, which may date from before it wrote a catalog */
     static NotebookCatalog open(File directory, LibraryCipher cipher, Importer importer, boolean imported,

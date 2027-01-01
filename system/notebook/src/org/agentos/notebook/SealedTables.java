@@ -4,6 +4,7 @@ import android.content.ContentValues;
 import android.database.Cursor;
 import android.database.DatabaseUtils;
 import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteDatabaseCorruptException;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -147,12 +148,15 @@ public final class SealedTables {
                 + (table.text.contains(column) ? "CAST(" + plain + " AS TEXT)" : plain) + " END";
     }
 
+    /** The version of the library in this file; 0 when there is none: the file is missing, empty, or not a library at all. */
     public static int version(File file) {
         if (!file.isFile()) return 0;
         try (SQLiteDatabase database = SQLiteDatabase.openDatabase(file,
                 new SQLiteDatabase.OpenParams.Builder().addOpenFlags(SQLiteDatabase.OPEN_READWRITE)
                         .setErrorHandler(SealedTables::keepDamaged).build())) {
             return database.getVersion();
+        } catch (SQLiteDatabaseCorruptException damaged) {
+            return 0;
         }
     }
 

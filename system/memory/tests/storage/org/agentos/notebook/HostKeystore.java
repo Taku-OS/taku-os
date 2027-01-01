@@ -32,11 +32,20 @@ public final class HostKeystore extends Provider {
 
     /** Finishes the work a test started, before the next test's application exists: a provider call would reach its library. */
     public static void settle() throws Exception {
-        for (Thread thread : Thread.getAllStackTraces().keySet())
-            if (java.util.Set.of("library-unlocked", "memory-lock").contains(thread.getName())) thread.join(5_000);
+        // One piece of work may start the next on another thread, so look again until all of them are quiet.
+        for (int i = 0; i < 500 && Thread.getAllStackTraces().entrySet().stream().anyMatch(HostKeystore::working); i++) Thread.sleep(10);
         var backfill = NotebookArrivalIntent.class.getDeclaredField("BACKFILL");
         backfill.setAccessible(true);
         ((java.util.concurrent.ExecutorService) backfill.get(null)).submit(() -> { }).get();
+    }
+
+    private static boolean working(Map.Entry<Thread, StackTraceElement[]> thread) {
+        return switch (thread.getKey().getName()) {
+            case "library-unlocked", "memory-lock" -> true;
+            // The store's own queue keeps its thread, which then waits for the next task.
+            case "memory-system-settings" -> java.util.Arrays.stream(thread.getValue()).noneMatch(call -> call.getMethodName().equals("getTask"));
+            default -> false;
+        };
     }
 
     /** A new phone: no keys, hardware-backed Keystore, nothing cached in the process. */

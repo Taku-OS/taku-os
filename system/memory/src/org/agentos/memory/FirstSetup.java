@@ -4,7 +4,6 @@ import android.content.SharedPreferences;
 import java.io.File;
 import java.util.List;
 import org.agentos.notebook.NotebookStore;
-import org.agentos.notebook.SealedTables;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -23,7 +22,7 @@ final class FirstSetup {
     /** Called before the library file is first created, the only moment that still tells an old user from a new one. */
     static void recognize(SharedPreferences prefs, File library) {
         if (prefs.contains(KEY)) return;
-        boolean existing = SealedTables.version(library) > 0 || CHOICES.stream().anyMatch(prefs::contains);
+        boolean existing = library.exists() || CHOICES.stream().anyMatch(prefs::contains);
         if (!prefs.edit().putString(KEY, existing ? EXISTING : NEW).commit()) throw new IllegalStateException("SETTINGS_NOT_SAVED");
     }
 

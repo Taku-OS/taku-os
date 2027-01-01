@@ -595,13 +595,25 @@ public final class NotebookStorageTest {
         assertFalse(oldLibrary.exists());
     }
 
-    private NotebookTransfer.Status importAgain() throws Exception {
+    private void startImport() throws Exception {
         restart();
         var status = NotebookTransfer.class.getDeclaredField("status");
         status.setAccessible(true);
         status.set(null, null);
         NotebookTransfer.start(context, directory, false);
+    }
+
+    private NotebookTransfer.Status importAgain() throws Exception {
+        startImport();
+        return importEnded();
+    }
+
+    private NotebookTransfer.Status importEnded() throws Exception {
         for (int i = 0; i < 500 && transferStatus().state().equals("pending"); i++) Thread.sleep(20);
+        return afterTheWorker();
+    }
+
+    private static NotebookTransfer.Status afterTheWorker() throws Exception {
         var worker = NotebookTransfer.class.getDeclaredField("WORKER");
         worker.setAccessible(true);
         ((java.util.concurrent.ExecutorService) worker.get(null)).submit(() -> { }).get();
@@ -626,14 +638,99 @@ public final class NotebookStorageTest {
         assertFalse(new File(directory, "catalog.db").exists());
     }
 
-    private interface Damage { void run() throws Exception; }
+    /** The old package, with something happening while Memory reads the original image from it. */
+    private final class Interrupted extends android.content.ContentProvider {
+        final java.util.Set<String> opened = new java.util.HashSet<>();
+        Damage onImage = () -> { };
+        @Override public boolean onCreate() { return true; }
+        @Override public Bundle call(String method, String arg, Bundle extras) { return oldPackage.call(method, arg, extras); }
+        @Override public ParcelFileDescriptor openFile(android.net.Uri uri, String mode) throws java.io.FileNotFoundException {
+            opened.add(uri.getLastPathSegment());
+            try {
+                if (uri.getLastPathSegment().equals(IMAGE + "/original")) onImage.run();
+            } catch (Exception failure) {
+                throw new java.io.FileNotFoundException(failure.getMessage());
+            }
+            return oldPackage.openFile(uri, mode);
+        }
+        @Override public Cursor query(android.net.Uri u, String[] p, String s, String[] a, String o) { return null; }
+        @Override public String getType(android.net.Uri u) { return null; }
+        @Override public android.net.Uri insert(android.net.Uri u, android.content.ContentValues v) { return null; }
+        @Override public int delete(android.net.Uri u, String s, String[] a) { return 0; }
+        @Override public int update(android.net.Uri u, android.content.ContentValues v, String s, String[] a) { return 0; }
+    }
 
-    /** Every way a catalog can be there without holding a library. */
-    private static java.util.Map<String,Damage> emptied(File catalog) {
+    @Test public void aFailedMoveLeavesNoPlainCopyBehind() throws Exception {
+        plainLibrary();
+        copyToOldPackage();
+        installOldPackage(false);
+        deleteTree(directory);
+        var source = new Interrupted();
+        source.attachInfo(context, context.getPackageManager().resolveContentProvider("org.agentos.notebook.transfer", 0));
+        org.robolectric.shadows.ShadowContentResolver.registerProviderInternal("org.agentos.notebook.transfer", source);
+        File mine = context.getNoBackupFilesDir(), staging = new File(mine, "notebook-transfer");
+        // Without a hardware key nothing is even read, and what a killed process had left goes too.
+        new File(staging, IMAGE).mkdirs();
+        Files.write(new File(staging, IMAGE + "/original").toPath(), picture);
+        HostKeystore.level = KeyProperties.SECURITY_LEVEL_SOFTWARE;
+        var refused = importAgain();
+        assertEquals("failed|LIBRARY_HARDWARE_KEY_REQUIRED", refused.state() + "|" + refused.error());
+        assertEquals(java.util.Set.of(), source.opened);
+        assertFalse(staging.exists());
+        HostKeystore.level = KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT;
+        // The source stops answering when the plain catalog has already been copied.
+        source.onImage = () -> {
+            assertTrue(contains(staging, "绝密旅行计划"));
+            throw new java.io.IOException("NOTEBOOK_TRANSFER_INTERRUPTED");
+        };
+        assertEquals("failed", importAgain().state());
+        assertTrue(source.opened.contains(IMAGE + "/original"));
+        assertFalse(staging.exists());
+        // Everything is copied, but an original is not what the catalog says.
+        source.onImage = () -> { };
+        File original = new File(oldLibrary, IMAGE + "/original");
+        byte[] changed = picture.clone();
+        changed[0] ^= 1;
+        Files.write(original.toPath(), changed);
+        assertEquals("NOTEBOOK_ORIGINAL_INCOMPLETE", importAgain().error());
+        assertFalse(staging.exists());
+        Files.write(original.toPath(), picture);
+        // A lock while copying only postpones the move, without leaving the copy on the locked phone.
+        source.onImage = () -> lock(true);
+        startImport();
+        assertEquals("pending", afterTheWorker().state());
+        assertFalse(staging.exists());
+        assertFalse(contains(mine, "绝密旅行计划"));
+        assertTrue("the old library is untouched", original.isFile());
+        source.onImage = () -> { };
+        lock(false);
+        screen(android.content.Intent.ACTION_USER_PRESENT);
+        var moved = importEnded();
+        assertEquals("complete||", moved.state() + "|" + moved.error() + "|" + moved.oldCopy());
+        assertArrayEquals(picture, new NotebookStore(context).readImage(IMAGE));
+        assertFalse(staging.exists());
+        assertFalse(contains(mine, "绝密旅行计划"));
+    }
+
+    private static void deleteTree(File root) throws Exception {
+        try (var files = Files.walk(root.toPath())) {
+            files.sorted(java.util.Comparator.reverseOrder()).map(java.nio.file.Path::toFile).forEach(File::delete);
+        }
+    }
+
+    public interface Damage { void run() throws Exception; }
+
+    /** Every way a library file can be there without holding a library. */
+    public static java.util.Map<String,Damage> emptied(File catalog) {
         return java.util.Map.of(
                 "no bytes", () -> Files.write(catalog.toPath(), new byte[0]),
                 "no header", () -> Files.write(catalog.toPath(), new byte[8192]),
                 "cut off in the header", () -> Files.write(catalog.toPath(), new byte[]{'S', 'Q', 'L'}),
+                "cut off behind the version", () -> {
+                    Files.delete(catalog.toPath());
+                    try (SQLiteDatabase db = SQLiteDatabase.openOrCreateDatabase(catalog, null)) { db.setVersion(3); }
+                    Files.write(catalog.toPath(), java.util.Arrays.copyOf(Files.readAllBytes(catalog.toPath()), 80));
+                },
                 "no version", () -> {
                     Files.delete(catalog.toPath());
                     SQLiteDatabase.openOrCreateDatabase(catalog, null).close();
@@ -643,9 +740,7 @@ public final class NotebookStorageTest {
     @Test public void aDamagedLibraryIsMovedAgainWhileTheOldOneIsThere() throws Exception {
         for (var damage : emptied(new File(directory, "catalog.db")).entrySet()) {
             // Both packages as they were between the two receipts.
-            try (var files = Files.walk(directory.toPath())) {
-                files.sorted(java.util.Comparator.reverseOrder()).map(java.nio.file.Path::toFile).forEach(File::delete);
-            }
+            deleteTree(directory);
             directory.mkdirs();
             oldPreferences("library-transfer").edit().clear().commit();
             movedLibrary();

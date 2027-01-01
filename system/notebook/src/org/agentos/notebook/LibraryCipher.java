@@ -75,6 +75,9 @@ public final class LibraryCipher {
         checked = 0;
     }
 
+    /** Fails here if this phone cannot encrypt, before a caller writes anything that only encryption may leave behind. */
+    void requireKey() { unlock(); }
+
     private synchronized void unlock() {
         long now = System.nanoTime();
         if (data != null && now - checked < CHECK_NANOS) return;

@@ -44,6 +44,8 @@ final class MemorySchema {
  static void prepare(Context context,SealedTables sealed,LibraryCipher cipher,SharedPreferences prefs)throws IOException{
   File file=context.getDatabasePath(FILE);
   int version=SealedTables.version(file);
+  // A new library only ever appears complete, so a file without a version is one that lost its content.
+  if(version==0&&file.exists())throw new IOException("MEMORY_LIBRARY_DAMAGED");
   if(version<0||version>VERSION)throw new IOException("MEMORY_VERSION_UNSUPPORTED");
   if(version<VERSION)sealed.replace(file,VERSION,MemorySchema::plain,MemorySchema::current,
    library->{

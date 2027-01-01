@@ -78,6 +78,7 @@ def main():
     for length, corrupt in [(120, False), (size, True), (size, False)]:
         assert wait()["error"] == "NOTEBOOK_ORIGINAL_INCOMPLETE"
         assert not call("list")["ok"]
+        assert gone(f"{DEST}/notebook-transfer"), "A failed move leaves no plain copy"
         shell(f"cd {SOURCE}; mkdir -p {IMAGE}; cp {original} {IMAGE}/original; "
               f"truncate -s {length} {IMAGE}/original; chown -R $(stat -c %u catalog.db) {IMAGE}; "
               f"restorecon -RF {IMAGE}")
@@ -89,8 +90,8 @@ def main():
             call("retryTransfer")
     print("PASS missing, truncated and same-size corrupt originals block acknowledgement")
     # Simulate process death just after rename, with an unreadable pending SQLite copy.
-    shell(f"am force-stop org.agentos.memory; cd {DEST}; mv notebook-transfer notebook; "
-          "echo broken > notebook/catalog.db")
+    shell(f"am force-stop org.agentos.memory; cd {DEST}; mkdir notebook; touch notebook/.receipt-pending; "
+          "echo broken > notebook/catalog.db; chown -R $(stat -c %u:%g .) notebook; restorecon -RF notebook")
     pid = shell("pidof org.agentos.notebook")
     try:
         shell("kill -STOP " + pid)

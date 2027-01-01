@@ -41,7 +41,7 @@ final class NotebookTransfer {
             store.openTransferredCatalog();
             result = new Status("complete", "");
         } catch (IOException | RuntimeException e) {
-            // Every stage resumes and the old library is untouched, so this stays pending instead of failing.
+            // The old library is untouched and the move can start over, so this stays pending instead of failing.
             if (LibraryAccess.refused(e)) {
                 LibraryAccess.whenReadable(context, WORKER, () -> importLibrary(context, target));
                 return;
@@ -80,7 +80,8 @@ final class NotebookTransfer {
         var receipt = resolver.call(SOURCE, "status", null, null);
         if (receipt == null) throw new IOException("NOTEBOOK_TRANSFER_UNAVAILABLE");
         if (receipt.getInt("protocol") != PROTOCOL) throw new IOException("NOTEBOOK_BRIDGE_REQUIRED");
-        if (receipt.getBoolean("done")) {
+        boolean done = receipt.getBoolean("done");
+        if (done) {
             if (NotebookCatalog.version(target) != 0) {
                 Files.deleteIfExists(pending.toPath());
                 return;
@@ -88,16 +89,32 @@ final class NotebookTransfer {
             // Opening it now would start an empty library in place of the one that was moved.
             if (receipt.getBoolean("sealed") || !receipt.getBoolean("plainCopy"))
                 throw new IOException(new File(target, "catalog.db").exists() ? "NOTEBOOK_LIBRARY_DAMAGED" : "NOTEBOOK_LIBRARY_MISSING");
-            // The source is still whole, so the move starts over. Images without a catalog are not ours to throw away.
-            if (target.exists()) Files.move(target.toPath(),
-                    new File(target.getParentFile(), "notebook-without-catalog-" + System.currentTimeMillis()).toPath());
-        } else if (pending.exists()) {
-            // Crash between installation and acknowledgement. This directory has never
-            // accepted writes. Rebuild its SQLite state from the still-frozen source.
-            Files.move(target.toPath(), staging.toPath(), StandardCopyOption.ATOMIC_MOVE);
-        } else if (target.exists()) {
-            throw new IOException("NOTEBOOK_TARGET_ALREADY_EXISTS");
         }
+        // From here on the source is known to be whole, so nothing in staging is an only copy.
+        try {
+            LibraryCipher.get(context).requireKey();
+            if (done) {
+                // The move starts over. Images without a catalog are not ours to throw away.
+                if (target.exists()) Files.move(target.toPath(),
+                        new File(target.getParentFile(), "notebook-without-catalog-" + System.currentTimeMillis()).toPath());
+            } else if (pending.exists()) {
+                // Crash between installation and acknowledgement. This directory has never
+                // accepted writes. Rebuild its SQLite state from the still-frozen source.
+                Files.move(target.toPath(), staging.toPath(), StandardCopyOption.ATOMIC_MOVE);
+            } else if (target.exists()) {
+                throw new IOException("NOTEBOOK_TARGET_ALREADY_EXISTS");
+            }
+            install(context, resolver, staging, target);
+        } finally {
+            // Installed, it is gone already. Otherwise it holds plain text. Only a killed process leaves it, for the next start.
+            discard(staging);
+        }
+        var acknowledged = resolver.call(SOURCE, "complete", null, null);
+        if (acknowledged == null || !acknowledged.getBoolean("done")) throw new IOException("NOTEBOOK_RECEIPT_FAILED");
+        Files.delete(pending.toPath());
+    }
+
+    private static void install(Context context, ContentResolver resolver, File staging, File target) throws IOException {
         Files.createDirectories(staging.toPath());
         File validating = new File(staging, RECEIPT);
         if (validating.exists()) {
@@ -112,9 +129,12 @@ final class NotebookTransfer {
         // Open at the installed path too. Never expose the catalog before acknowledging it.
         // The verified files moved atomically. Only SQLite needs reopening.
         NotebookStore.validateTransfer(context, target);
-        var done = resolver.call(SOURCE, "complete", null, null);
-        if (done == null || !done.getBoolean("done")) throw new IOException("NOTEBOOK_RECEIPT_FAILED");
-        Files.delete(pending.toPath());
+    }
+
+    private static void discard(File file) {
+        File[] children = file.listFiles();
+        if (children != null) for (File child : children) discard(child);
+        if (file.exists() && !file.delete()) android.util.Log.w("NotebookTransfer", "Plain staging copy remains");
     }
 
     /** The digest of the old package's manifest, once the library in use is known to hold everything it lists. */

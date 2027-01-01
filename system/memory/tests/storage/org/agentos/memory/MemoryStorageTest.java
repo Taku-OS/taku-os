@@ -143,6 +143,31 @@ public final class MemoryStorageTest {
                 () -> new MemoryStore(context, () -> {}).getReadableDatabase()).getMessage());
     }
 
+    @Test public void aDamagedLibraryIsNeverReplacedByAnEmptyOne() throws Exception {
+        for (var damage : org.agentos.notebook.NotebookStorageTest.emptied(file).entrySet()) {
+            Files.deleteIfExists(file.toPath());
+            MemoryStore store = new MemoryStore(context, () -> {});
+            assertEquals(0, count(store, "memories"));
+            store.close();
+            damage.getValue().run();
+            // As if nothing but the file could still tell that this user had a library.
+            store.prefs.edit().clear().commit();
+            for (int i = 0; i < 2; i++) assertEquals(damage.getKey(), "MEMORY_LIBRARY_DAMAGED", assertThrows(IllegalStateException.class,
+                    () -> new MemoryStore(context, () -> {}).getReadableDatabase()).getMessage());
+            assertEquals(damage.getKey(), 0, SealedTables.version(file));
+            assertEquals(damage.getKey(), "existing", store.prefs.getString("setup", ""));
+        }
+    }
+
+    @Test public void anInterruptedFirstStartIsNotADamagedLibrary() throws Exception {
+        List<File> unfinished = List.of(new File(file.getPath() + ".creating"), new File(file.getPath() + ".sealing"));
+        for (File left : unfinished) Files.write(left.toPath(), new byte[0]);
+        MemoryStore store = new MemoryStore(context, () -> {});
+        assertEquals(0, count(store, "memories"));
+        assertTrue(FirstSetup.needed(store));
+        for (File left : unfinished) assertFalse(left.exists());
+    }
+
     @Test public void deletedRecordsAreGoneEverywhereAndCanComeBackAfterARestart() throws Exception {
         MemoryStore store = store();
         JSONObject record = ingest(store, "老周", "酒店今天要报人数了，你们几个人来杭州");
