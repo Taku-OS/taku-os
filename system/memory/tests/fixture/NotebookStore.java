@@ -24,7 +24,7 @@ public final class NotebookStore {
     }
 
     public Entry get(String id) { return revisions != null && revisions.containsKey(id) ? new Entry(id) : null; }
-    public List<Entry> recent(String kind, long from, int limit, int offset) { return List.of(); }
+    public List<Entry> recent(Boolean notes, long from, int limit, int offset) { return List.of(); }
     public org.json.JSONObject transferStatus(boolean retry) throws org.json.JSONException {
         return new org.json.JSONObject().put("state", "complete");
     }

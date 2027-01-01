@@ -76,13 +76,13 @@ internal class TimelineReader(private val a: MemoryActivity) {
         (saved + recorded).sortedByDescending { it.at }
 
     private fun savedMoments(filter: TimelineFilter, from: Long, size: Int): List<Moment> {
-        val kind = when (filter) {
+        val notes = when (filter) {
             TimelineFilter.ALL -> null
-            TimelineFilter.SAVED -> "screenshot"
-            TimelineFilter.NOTES -> NOTE
+            TimelineFilter.SAVED -> false
+            TimelineFilter.NOTES -> true
             TimelineFilter.SEEN, TimelineFilter.CHATS -> return emptyList()
         }
-        return pages(size) { limit, offset -> notebook.recent(kind, from, limit, offset) }.map { entry ->
+        return pages(size) { limit, offset -> notebook.recent(notes, from, limit, offset) }.map { entry ->
             val note = entry.kind == NOTE
             Moment(
                 if (note) MomentKind.NOTE else MomentKind.SAVED,
@@ -134,7 +134,7 @@ internal class TimelineReader(private val a: MemoryActivity) {
     }
 
     private companion object {
-        /** NotebookStore's kind for a text note; every other entry is a saved screenshot. */
+        /** NotebookStore's kind for a text note; every other entry is a screenshot or an item saved in another app. */
         const val NOTE = "knowledge"
         const val EXCERPT_LENGTH = 180
     }

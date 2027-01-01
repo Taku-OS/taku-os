@@ -241,7 +241,7 @@
  <string name="analysis_batch_done">最近一批已完成（%1$d 条）</string>
  <string name="analysis_stale">结果已过期，排队记录保留</string>
  <string name="analysis_backoff">服务暂时不可用，队列保留并退避重试</string>
- <string name="observation_description">统一开启并选择应用后，页面稳定时自动保存可读文字。跳过锁屏、受保护窗口、密码和正在编辑的内容。模型整理使用手机内 Magpie；无需逐条点击记住。可随时暂停或删除。</string>
+ <string name="observation_description">统一开启并选择应用后，页面稳定时自动保存可读文字。跳过锁屏、受保护窗口、密码和正在编辑的内容。模型整理使用手机内 Magpie；无需逐条点击记住。另外，单独开启了同步收藏的应用，在你点它的收藏按钮后，会保存这条内容的标题和链接。可随时暂停或删除。</string>
  <string name="error_model_id_too_long">模型标识过长</string>
  <string name="error_too_many_sources">观察应用过多</string>
  <string name="error_invalid_source">应用包名无效</string>

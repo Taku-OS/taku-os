@@ -6,6 +6,16 @@ Memory opens on the timeline: today at a glance, filters (All, Saved, Notes, See
 
 `MemoryActivity` keeps its `page` extra (`saved`, `explicit`, `settings`, `sources`, `decisions`) and adds `memory` for the previous list; without it the timeline opens. Agents read the same data: saves and notes through `queryEntries` on `content://org.agentos.notebook`, captures and conversations through `browse` on `content://org.agentos.memory.open-access` once Agent queries are allowed in Settings.
 
+## Synced saves
+
+Saving something in a browser, Xiaohongshu, Instagram or YouTube also keeps its title, and the link if one is shown outside an input field, in the saved library's inbox. Each app has its own switch, all off by default and independent of page capture. Both use the accessibility grant of `ObservationService`.
+
+- **Switches**: `saveSyncBrowser`, `saveSyncXiaohongshu`, `saveSyncInstagram` and `saveSyncYoutube` in `configure`. **Status**: `saveSync` on `content://org.agentos.memory.open-access` reports whether accessibility is granted, whether the service is connected, and each app's switch and count for the last 7 days.
+- **Recognition** (`SaveApp`): only a button whose whole label or view id matches. For at most 2 seconds after the click the button has to change from not saved to saved, or the app has to show its own message; otherwise the click is dropped. When the app changes the button before it sends the click, only the message counts.
+- **Extraction** (`SaveSync`): the title by view id, or the WebView's page title in a browser. Dropped when the title is not the only one, the screen has a password or protected field, the window refuses capture, or the phone was locked or the item changed since the click. Input fields are never read, so ordinary Chrome and Jelly tabs give a title without a link.
+- **Storage**: numbers in the title are masked; a credential, or a link with a number in it, refuses the whole item. One entry per user, app and item (`capture_key`), with `kind` `saved`.
+- **Limits**: labels, ids and messages for Xiaohongshu, Instagram and YouTube come from public sources and earlier records in this repository and have not been checked on a device. A redesign can stop recognition; what is not recognized is not saved.
+
 ## Event sources
 
 In **Settings → Event sources**, select one occurrence in the next seven days. It appears here by default. Optionally request a reminder 15 minutes before it starts. Android may defer delivery. A local or default calendar alert takes priority. Email-only reminders do not. If a task proposal for that occurrence is already visible, Memory skips its own alert. A blocked alert can retry while the meeting is still upcoming. A moved, cancelled, hidden or declined event drops out on revalidation. Select the new occurrence to follow it.

@@ -391,7 +391,10 @@ final class NotebookCatalog {
                 row.getString(23), row.getString(24), row.getInt(25) != 0);
     }
 
-    void insertEntry(NotebookStore.Entry entry) {
+    void insertEntry(NotebookStore.Entry entry) { insertEntry(entry, ""); }
+
+    /** @param captureKey what makes this the same item when it is found again; empty for what the user saves here */
+    void insertEntry(NotebookStore.Entry entry, String captureKey) {
         ContentValues values = new ContentValues();
         values.put("id", entry.id);
         values.put("kind", entry.kind);
@@ -415,8 +418,22 @@ final class NotebookCatalog {
         values.put("source_zone", entry.sourceZone);
         values.put("filing_pending", entry.filingPending);
         values.put("source_evidence", entry.sourceEvidence);
-        if (cipher != null) values.put("place_reminder", entry.placeReminder);
+        if (cipher != null) {
+            values.put("place_reminder", entry.placeReminder);
+            values.put("capture_key", captureKey);
+        }
         database.insertOrThrow("entries", null, values);
+    }
+
+    boolean captured(String captureKey) {
+        return android.database.DatabaseUtils.queryNumEntries(database, "entries", "capture_key=?", new String[]{captureKey}) > 0;
+    }
+
+    int found(java.util.Collection<String> packages, long from) {
+        List<String> args = new ArrayList<>(List.of(NotebookStore.FOUND, Long.toString(from)));
+        args.addAll(packages);
+        return (int) android.database.DatabaseUtils.queryNumEntries(database, "entries", "kind=? AND saved_at>=? AND "
+                + idsClause("source_package", List.copyOf(packages)), args.toArray(new String[0]));
     }
 
     NotebookStore.Entry nextSourceLookup() {

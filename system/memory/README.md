@@ -6,6 +6,16 @@
 
 `MemoryActivity` 的 `page` 参数不变（`saved`、`explicit`、`settings`、`sources`、`decisions`），新增 `memory` 直接打开原来的记忆列表；不带参数时打开时间线。Agent 读取同样的数据：收藏和笔记用 `content://org.agentos.notebook` 的 `queryEntries`，屏幕所见和对话用 `content://org.agentos.memory.open-access` 的 `browse`（需在设置中允许 Agent 查询）。
 
+## 同步收藏
+
+在浏览器、小红书、Instagram、YouTube 里点收藏后，把这条内容的标题（以及输入框之外显示的链接）存进收藏库的暂存。每个应用一个开关，默认全关，与「记住我看到的」互不影响；两者共用系统无障碍里的 `ObservationService` 授权。
+
+- **开关**：`configure` 的 `saveSyncBrowser`、`saveSyncXiaohongshu`、`saveSyncInstagram`、`saveSyncYoutube`。**状态**：`content://org.agentos.memory.open-access` 的 `saveSync`，返回无障碍是否已授权、服务是否连接、每个应用的开关和最近 7 天同步数。
+- **识别**（`SaveApp`）：只认整段文字或控件 ID 匹配的收藏按钮。点击后最多看 2 秒，必须看到按钮从未收藏变成已收藏，或应用自己的成功提示，否则丢弃。应用先改按钮再发点击事件时，只认提示。
+- **提取**（`SaveSync`）：按控件 ID 找标题，浏览器用 WebView 的页面标题。标题不唯一、页面有密码框或受保护内容、窗口禁止截屏、点击后锁过屏或换了内容，都丢弃。不读输入框，所以 Chrome 和 Jelly 的普通标签页只有标题，没有链接。
+- **入库**：标题里的号码遮盖，含凭据或链接含号码时整条拒收；同一用户、应用、内容只留一条（`capture_key`）。条目 `kind` 为 `saved`。
+- **限制**：小红书、Instagram、YouTube 的按钮文字、控件 ID 和提示是按公开资料和仓库已有记录写的，还没有在真机上核对；应用改版后可能认不出，认不出就不保存。
+
 ## 事件来源
 
 在「设置 → 事件来源」选择未来七天内的一次日历活动。默认仅在页面内显示，也可以勾选提前 15 分钟提醒。日历有本地或默认提醒时，由日历负责。只有邮件提醒时仍可开启记忆提醒。若已有同一场次的任务提案通知，记忆不重复提醒。通知权限恢复后，尚未开始的场次可在提醒窗口内重试。Android 可能延迟唤醒。改期、取消、拒绝参加、隐藏日历或撤销读取权限后，旧选择会在复核时移除，改期后的场次需重新选择。
@@ -352,6 +362,7 @@ Taku 首页（`system/agent-app/modules/taku-home`，Vela 的 `vela/TAKU-new-UI`
 | 模块 | 职责 |
 | --- | --- |
 | `ObservationService` | Android 页面变化事件去抖，主屏、解锁及所选应用检查，有界提取文字；平台保护窗口检查、去重和本地落盘；不执行模型分析 |
+| `SaveSync`、`SaveApp` | 已开启应用的收藏点击确认、标题和链接提取；各应用的按钮、提示和标题识别规则 |
 | `MemoryStore` | 私有 SQLite、增量行库、默认不遗忘（可选 1–30 天）、版本与遗忘墓碑、持久分析队列与租约、图谱／看板／用户卡版本 |
 | `Delta`、`Embedder`、`Recall` | 增量存储、手机端向量编码、混合检索与按消息挑选用户卡 |
 | `Organizer`、`Privacy` | 夜间整理（经 Broker 生成）、保存和展示前的隐私与指令过滤 |

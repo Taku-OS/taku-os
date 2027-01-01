@@ -1,12 +1,16 @@
 package org.agentos.memory;
 
+import android.content.ComponentName;
+import android.provider.Settings;
 import java.io.IOException;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
+import java.util.TreeSet;
 import org.agentos.notebook.NotebookSettings;
 import org.agentos.notebook.NotebookStore;
 import org.agentos.notebook.SensitiveText;
@@ -19,7 +23,8 @@ import org.json.JSONObject;
  */
 final class LibraryControls {
     static final Set<String> METHODS = Set.of("timeline", "libraryRestore", "profileSet", "personAllow", "planImport",
-            "clearCaptures", "reminders", "setup");
+            "clearCaptures", "reminders", "setup", "saveSync");
+    private static final int SAVE_SYNC_DAYS = 7;
     private static final int MAX_PAGE = 100, MAX_DEPTH = 5_000, MAX_IMPORT = 50, EXCERPT = 180;
     private final MemoryStore memory;
     private final NotebookStore notebook;
@@ -42,6 +47,7 @@ final class LibraryControls {
             case "planImport" -> importPlans(p, local);
             case "clearCaptures" -> memory.clearCaptures();
             case "reminders" -> read(local, recorded -> reminders(recorded, local));
+            case "saveSync" -> saveSync();
             case "setup" -> {
                 if (!p.has("sources")) yield new JSONObject().put("needed", FirstSetup.needed(memory));
                 if (!local) throw new SecurityException("MEMORY_USER_CONFIRMATION_REQUIRED");
@@ -208,6 +214,33 @@ final class LibraryControls {
             result.put("savedAvailable", false);
         }
         return result.put("nearby", nearby);
+    }
+
+    /** Whether saves in other apps can be followed, and for each app its switch in {@code configure} and how many came in lately. */
+    private JSONObject saveSync() throws Exception {
+        JSONObject result = new JSONObject().put("accessibilityEnabled", accessibilityEnabled())
+                .put("connected", ObservationService.current != null).put("days", SAVE_SYNC_DAYS);
+        long from = System.currentTimeMillis() - SAVE_SYNC_DAYS * 86_400_000L;
+        JSONArray apps = new JSONArray();
+        for (SaveApp app : SaveApp.values()) {
+            JSONObject row = new JSONObject().put("key", app.key).put("enabled", memory.prefs.getBoolean(app.key, false))
+                    .put("packages", new JSONArray(new TreeSet<>(app.packages)));
+            try {
+                row.put("recent", notebook.found(app.packages, from));
+            } catch (IOException unavailable) {
+                result.put("savedAvailable", false);
+            }
+            apps.put(row);
+        }
+        return result.put("apps", apps);
+    }
+
+    private boolean accessibilityEnabled() {
+        var settings = memory.context.getContentResolver();
+        String enabled = Settings.Secure.getString(settings, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+        ComponentName service = new ComponentName(memory.context, ObservationService.class);
+        return Settings.Secure.getInt(settings, Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1 && enabled != null
+                && Arrays.stream(enabled.split(":")).anyMatch(name -> service.equals(ComponentName.unflattenFromString(name)));
     }
 
     /** One entry for every setting; {@code library} holds the saved library's own. Its values are checked and written first. */

@@ -10,13 +10,13 @@ import java.util.*;
 import java.util.concurrent.*;
 
 /** Event-driven observations on user-selected apps. No timer capture, image retention or remote credentials. */
-public final class ObservationService extends AccessibilityService {
+public final class ObservationService extends AccessibilityService implements SaveSync.Screen {
  static volatile ObservationService current;
  final Handler main=new Handler(Looper.getMainLooper());
  final ExecutorService io=new ThreadPoolExecutor(1,1,0,TimeUnit.MILLISECONDS,new ArrayBlockingQueue<>(1),new ThreadPoolExecutor.DiscardOldestPolicy());
- MemoryStore store;SurfaceClient surfaces;boolean connected;Runnable pending;String visibleId="";long lastOffer;
+ MemoryStore store;SaveSync saves;SurfaceClient surfaces;boolean connected;Runnable pending;String visibleId="";long lastOffer;
  @Override public void onServiceConnected(){
-  current=this;store=MemoryStore.get(this);MemoryMaintenance.schedule(this);
+  current=this;store=MemoryStore.get(this);saves=new SaveSync(store,this,main,notes);MemoryMaintenance.schedule(this);
   surfaces=new SurfaceClient(this,new SurfaceClient.Listener(){public void onConnected(){connected=true;store.prefs.edit().putString("surfaceStatus","connected").apply();}public void onEvent(String type,String id,long revision,String value){if(type.equals("disconnected"))connected=false;if(type.equals("error")){store.prefs.edit().putString("surfaceStatus","surface_unavailable").apply();store.changed();}}
    public void onAction(SurfaceClient.ActionEvent event){if(event.actionId().equals("accept"))accept(event.id(),(int)event.revision());else if(event.actionId().equals("open"))openSuggestions();}});
   store.requestAnalysis();
@@ -41,6 +41,8 @@ public final class ObservationService extends AccessibilityService {
  final ExecutorService notes=Executors.newSingleThreadExecutor();
  @Override public void onAccessibilityEvent(AccessibilityEvent e){
   if(store==null||e.getPackageName()==null)return;String pkg=e.getPackageName().toString();
+  // Saves follow their own switches and never lead to a page capture.
+  if(e.getEventType()==AccessibilityEvent.TYPE_VIEW_CLICKED){saves.clicked(e);return;}
   if(!eligible(pkg))return;
   if(pending!=null)main.removeCallbacks(pending);
   pending=()->observe(pkg);main.postDelayed(pending,900);
@@ -88,12 +90,23 @@ public final class ObservationService extends AccessibilityService {
  }
  void observe(String source){
   if(!eligible(source))return;Page p=page(source);if(p==null)return;long generation=store.prefs.getLong("generation",0);
-  // Reject FLAG_SECURE windows using the platform screenshot gate. Pixels are closed immediately, never saved.
-  takeScreenshotOfWindow(p.window,getMainExecutor(),new TakeScreenshotCallback(){
+  unlessSecure(p.window,()->{
+   if(!eligible(source))return;Page now=page(source);if(now==null||now.window!=p.window||!now.text.equals(p.text))return;
+   try{store.ingest(source,"window:"+p.window,p.title,p.text,generation);}catch(Exception failed){store.failed("Page",failed);}
+  });
+ }
+ @Override public AccessibilityNodeInfo active(){
+  AccessibilityNodeInfo root=getRootInActiveWindow();
+  return root!=null&&getWindows().stream().anyMatch(w->w.getId()==root.getWindowId()&&w.getDisplayId()==0)?root:null;
+ }
+ @Override public List<AccessibilityNodeInfo> windows(){return getWindows().stream().map(AccessibilityWindowInfo::getRoot).toList();}
+ @Override public AccessibilityNodeInfo now(AccessibilityNodeInfo node){return node.refresh()?node:null;}
+ @Override public List<AccessibilityNodeInfo> find(AccessibilityNodeInfo root,String words){return root.findAccessibilityNodeInfosByText(words);}
+ /** The platform tells a service about FLAG_SECURE only by refusing this call. Pixels are closed immediately, never read or saved. */
+ @Override public void unlessSecure(int window,Runnable then){
+  takeScreenshotOfWindow(window,getMainExecutor(),new TakeScreenshotCallback(){
    public void onFailure(int code){}
-   public void onSuccess(ScreenshotResult shot){shot.getHardwareBuffer().close();if(!eligible(source))return;Page now=page(source);if(now==null||now.window!=p.window||!now.text.equals(p.text))return;
-    try{JSONObject memory=store.ingest(source,"window:"+p.window,p.title,p.text,generation);}catch(Exception failed){store.failed("Page",failed);}
-   }
+   public void onSuccess(ScreenshotResult shot){shot.getHardwareBuffer().close();then.run();}
   });
  }
  static void suggest(JSONArray ids){ObservationService s=current;if(s!=null&&ids.length()>0)s.main.post(()->{try{String id=ids.getString(ids.length()-1);s.offer(id,s.store.read(id,false).getInt("revision"));}catch(Exception ignored){}});}
@@ -104,5 +117,5 @@ public final class ObservationService extends AccessibilityService {
  }
  void accept(String id,int revision){withdraw(id);io.execute(()->{try{BrokerClient.call("accept",new JSONObject().put("id",id).put("revision",revision));}catch(Exception ignored){}});}
  @Override public void onInterrupt(){withdrawAll();}
- @Override public void onDestroy(){if(pending!=null)main.removeCallbacks(pending);if(surfaces!=null)surfaces.close();io.shutdownNow();current=null;super.onDestroy();}
+ @Override public void onDestroy(){if(pending!=null)main.removeCallbacks(pending);if(saves!=null)saves.stop();if(surfaces!=null)surfaces.close();io.shutdownNow();current=null;super.onDestroy();}
 }
