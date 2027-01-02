@@ -36,8 +36,8 @@ final class SaveSync {
     /** How long a save may take to be proven, and how long its notice may still turn up after the next click. */
     static final long CONFIRM_MS = 2_000;
     static final long LOOK_MS = 250;
-    /** The platform refuses a second check of the same window within a third of a second. */
-    static final long CHECK_GAP_MS = 350;
+    /** The platform refuses a second check of the same window within a third of a second; keep comfortable margin after IPC returns. */
+    static final long CHECK_GAP_MS = 450;
     /** Scrolling is reported up to a tenth of a second late, so what was read waits this long for it. */
     static final long SETTLE_MS = 150;
     /** How soon after its activity has the focus again a browser's page reports that. Recorded: 2 ms, from the same dispatch. */
@@ -292,7 +292,9 @@ final class SaveSync {
     private boolean hostChanged(AccessibilityEvent event) {
         String type = String.valueOf(event.getClassName());
         if (!FRAME.equals(type)) return WEB_VIEW.equals(type);
-        return event.getContentChangeTypes() == AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED && !isNotice(screen.source(event));
+        if (event.getContentChangeTypes() != AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED) return false;
+        if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && confirms(click.app, event)) return false;
+        return !isNotice(screen.source(event));
     }
 
     /** A window that gets the focus reports itself under its activity's name. What changes inside it has a view's name. */
@@ -335,8 +337,10 @@ final class SaveSync {
 
     /** The answer may come late or never, so it is taken only while the click still stands. */
     private void probe(Click current, Runnable then) {
-        current.checked = SystemClock.uptimeMillis();
-        screen.unlessSecure(current.window, () -> { if (proceeds(current)) then.run(); });
+        screen.unlessSecure(current.window, () -> {
+            current.checked = SystemClock.uptimeMillis();
+            if (proceeds(current)) then.run();
+        });
     }
 
     private void firstLook(Click current) {

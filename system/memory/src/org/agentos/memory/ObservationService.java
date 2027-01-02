@@ -119,9 +119,13 @@ public final class ObservationService extends AccessibilityService implements Sa
  @Override public String windowTitle(int id){AccessibilityWindowInfo window=window(w->w.getId()==id);return window==null||window.getTitle()==null?"":window.getTitle().toString();}
  @Override public AccessibilityNodeInfo focused(AccessibilityNodeInfo root){return root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);}
  /** The platform tells a service about FLAG_SECURE only by refusing this call. Pixels are closed immediately, never read or saved. */
- @Override public void unlessSecure(int window,Runnable then){
+ @Override public void unlessSecure(int window,Runnable then){unlessSecure(window,then,true);}
+ private void unlessSecure(int window,Runnable then,boolean retryShortInterval){
   takeScreenshotOfWindow(window,getMainExecutor(),new TakeScreenshotCallback(){
-   public void onFailure(int code){}
+   public void onFailure(int code){
+    if(android.util.Log.isLoggable("TakuMemory",android.util.Log.DEBUG))android.util.Log.d("TakuMemory","unlessSecure failed window="+window+" code="+code);
+    if(retryShortInterval&&code==ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT)main.postDelayed(()->unlessSecure(window,then,false),400);
+   }
    public void onSuccess(ScreenshotResult shot){shot.getHardwareBuffer().close();then.run();}
   });
  }
