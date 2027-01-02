@@ -213,12 +213,15 @@ final class LibraryControls {
         return result.put("nearby", nearby);
     }
 
-    /** One entry for every setting; {@code library} holds the saved library's own. Its values are checked and written first. */
+    /** One entry for every setting; {@code library} holds the saved library's own. Both halves are checked before either is written. */
     JSONObject configure(JSONObject p) throws Exception {
         if (p.has("testNow")) throw new SecurityException("Test time is available only for development diagnostics");
         JSONObject own = new JSONObject(p.toString());
         JSONObject library = (JSONObject) own.remove("library");
-        JSONObject saved = library == null ? NotebookSettings.read(memory.context) : NotebookSettings.apply(memory.context, library);
-        return (own.length() == 0 ? memory.config() : memory.configure(own)).put("library", saved);
+        if (library != null) NotebookSettings.validate(memory.context, library);
+        memory.validate(own);
+        // Memory goes first: a lock can still refuse it here, and the saved library must not have changed by then.
+        JSONObject config = own.length() == 0 ? memory.config() : memory.configure(own);
+        return config.put("library", library == null ? NotebookSettings.read(memory.context) : NotebookSettings.apply(memory.context, library));
     }
 }

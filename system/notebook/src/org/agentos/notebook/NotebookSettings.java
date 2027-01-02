@@ -18,8 +18,8 @@ public final class NotebookSettings {
                 .put("appearance", NotebookAppearance.read(context).getString("theme"));
     }
 
-    /** Everything is checked before anything is written. */
-    public static JSONObject apply(Context context, JSONObject change) throws IOException, JSONException {
+    /** Refuses what {@link #apply} would refuse, and writes nothing. */
+    public static void validate(Context context, JSONObject change) throws IOException, JSONException {
         for (var keys = change.keys(); keys.hasNext();) {
             String key = keys.next();
             boolean valid = switch (key) {
@@ -29,7 +29,12 @@ public final class NotebookSettings {
             };
             if (!valid) throw new IllegalArgumentException("INVALID_LIBRARY_SETTING");
         }
-        // The only one that can be refused, for want of notification permission, goes first.
+        if (change.optBoolean("placeReminders")) NotebookArrivals.requireNotifications(context);
+    }
+
+    /** Everything is checked before anything is written. */
+    public static JSONObject apply(Context context, JSONObject change) throws IOException, JSONException {
+        validate(context, change);
         if (change.has("placeReminders")) NotebookArrivals.setEnabled(context, change.getBoolean("placeReminders"));
         if (change.has("appearance")) NotebookAppearance.set(context, change.getString("appearance"));
         if (change.has("screenshots")) NotebookScreenshotService.setEnabled(context, change.getBoolean("screenshots"));

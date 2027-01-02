@@ -42,10 +42,14 @@ final class NotebookArrivals {
             throw new IOException("PLACE_CACHE_UNAVAILABLE");
     }
 
-    static JSONObject setEnabled(Context context, boolean value) throws IOException, JSONException {
-        if (value && !context.getSystemService(NotificationManager.class).areNotificationsEnabled()) {
+    static void requireNotifications(Context context) throws IOException {
+        if (!context.getSystemService(NotificationManager.class).areNotificationsEnabled()) {
             throw new IOException("PLACE_NOTIFICATIONS_REQUIRED");
         }
+    }
+
+    static JSONObject setEnabled(Context context, boolean value) throws IOException, JSONException {
+        if (value) requireNotifications(context);
         if (!context.getSharedPreferences("notebook_place_reminders", Context.MODE_PRIVATE)
                 .edit().putBoolean(ENABLED, value).commit()) {
             throw new IOException("PLACE_SETTINGS_UNAVAILABLE");

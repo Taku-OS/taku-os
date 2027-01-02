@@ -661,6 +661,16 @@ public final class MemoryStorageTest {
         assertThrows(IllegalArgumentException.class, () -> controls.configure(new JSONObject().put("autoOrganize", true)
                 .put("library", new JSONObject().put("aiFiling", "yes"))));
         assertFalse(controls.configure(new JSONObject()).getBoolean("autoOrganize"));
+        JSONObject before = controls.configure(new JSONObject().put("retentionDays", 7)
+                .put("library", new JSONObject().put("appearance", "light")));
+        Shadows.shadowOf(context.getSystemService(android.app.NotificationManager.class)).setNotificationsEnabled(false);
+        for (String refused : List.of("{'retentionDays':31,'library':{'appearance':'dark'}}", "{'retentionDays':5,'library':{'appearance':'neon'}}",
+                "{'retentionDays':5,'library':{'appearance':'dark','placeReminders':true}}")) {
+            assertThrows(refused, Exception.class, () -> controls.configure(new JSONObject(refused)));
+            JSONObject after = controls.configure(new JSONObject());
+            assertEquals(refused, 7, after.getInt("retentionDays"));
+            assertEquals(refused, before.getJSONObject("library").toString(), after.getJSONObject("library").toString());
+        }
         assertEquals(0, controls.call("reminders", new JSONObject(), false).getJSONArray("nearby").length());
     }
 

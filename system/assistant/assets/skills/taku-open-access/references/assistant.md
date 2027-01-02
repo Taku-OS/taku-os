@@ -179,7 +179,7 @@ The same provider manages both stores as one library. Every method refuses ordin
 | `clearCaptures` | none | Erases automatic records and what was derived from them. Saved memories and saved items stay |
 | `reminders` | none | `conflicts`, `suggestions`, `ongoing`, `nearby` |
 | `setup` | none | `needed`: whether the user has yet to confirm recording for the first time |
-| `configure` | any Memory setting, and `library` with `screenshots`, `placeReminders`, `aiFiling`, `appearance` | All settings |
+| `configure` | any Memory setting, and `library` with `screenshots`, `placeReminders`, `aiFiling`, `appearance` | All settings. If either group is refused, neither is changed |
 
 `kind` and `source` are open sets. Show a kind you do not know as plain text. With `queryEnabled` off, `recordsAvailable` is false and only saved items are returned. Granting use (`allowUse:true`, `allowed:true`) or confirming `setup` from here fails with `MEMORY_USER_CONFIRMATION_REQUIRED`: only the phone's own pages or a confirmation card can do that. In a conversation prefer `taku_phone.library_timeline`, `library_reminders`, `library_restore`, `library_import_plans` and the four tools above. Records the user had forgotten are left out of `items`, `more` and the counts.
 

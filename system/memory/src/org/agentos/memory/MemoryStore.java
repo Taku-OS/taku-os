@@ -362,29 +362,47 @@ final class MemoryStore extends SQLiteOpenHelper {
   }catch(JSONException damaged){throw new IllegalStateException("MEMORY_WITHDRAWAL_DAMAGED",damaged);}
   finally{withdrawing=false;}
  }
+ /** Refuses what {@link #configure} would refuse for its values, and writes nothing. */
+ synchronized void validate(JSONObject input)throws Exception{
+  for(String key:SWITCHES)if(input.has(key))input.getBoolean(key);
+  if(input.has("invitationCards") && input.getBoolean("invitationCards")!=conflictCards.enabled() && personal.managed())throw new IllegalStateException("USE_DECISION_POLICY");
+  if(input.has("model") && input.getString("model").length()>512)throw new IllegalArgumentException(context.getString(R.string.error_model_id_too_long));
+  if(input.has("followSystem"))input.getBoolean("followSystem");
+  if(input.has("sources")){
+   JSONArray sources=input.getJSONArray("sources");
+   if(sources.length()>200)throw new IllegalArgumentException(context.getString(R.string.error_too_many_sources));
+   for(int i=0;i<sources.length();i++)
+    if(!sources.getString(i).matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+"))throw new IllegalArgumentException(context.getString(R.string.error_invalid_source));
+  }
+  if(input.has("retentionDays")){int days=input.getInt("retentionDays");if(days<0||days>30)throw new IllegalArgumentException(context.getString(R.string.error_invalid_retention));}
+  if(input.has("userName")){String name=input.getString("userName").trim();if(name.isEmpty()||name.length()>20)throw new IllegalArgumentException(context.getString(R.string.error_invalid_user_name));}
+  if(input.has("autoOrganize"))input.getBoolean("autoOrganize");
+  if(input.has("organizeModel") && !input.getString("organizeModel").matches("[A-Za-z0-9._-]{0,64}"))throw new IllegalArgumentException(context.getString(R.string.error_model_id_too_long));
+  if((input.has("agendaFields")||input.has("testNow")) && !BuildFlags.DEBUG)throw new SecurityException(context.getString(R.string.error_debug_only));
+  if(input.has("agendaFields"))input.getBoolean("agendaFields");
+  if(input.has("testNow") && input.getLong("testNow")<0)throw new IllegalArgumentException(context.getString(R.string.error_invalid_test_time));
+ }
  synchronized JSONObject configure(JSONObject input)throws Exception{
+  validate(input);
   // Settled first, or an older withdrawal would undo what is switched on now.
   if(!withdrawing&&prefs.contains(WITHDRAWN))getWritableDatabase();
   SharedPreferences.Editor e=prefs.edit();boolean feedWas=feedOn(),chatsWere=chatsOn();lastPrune=0;   // Retention may have changed: prune before the next search.
   for(String key:SWITCHES)if(input.has(key))e.putBoolean(key,input.getBoolean(key));
   boolean cardChange=input.has("invitationCards") && input.getBoolean("invitationCards")!=conflictCards.enabled();
-  if(cardChange && personal.managed())throw new IllegalStateException("USE_DECISION_POLICY");
   if(cardChange)e.putLong("personalRevision",personal.revision()+1).putBoolean("invitationCards",input.getBoolean("invitationCards"))
       .putLong("invitationCardGeneration",prefs.getLong("invitationCardGeneration",0)+1);
   boolean designChange=input.has("feedDescribe") && input.getBoolean("feedDescribe")!=prefs.getBoolean("feedDescribe",false);
   if(designChange)e.putLong("feedDescribeGeneration",prefs.getLong("feedDescribeGeneration",0)+1);
-  if(input.has("model")){String m=input.getString("model");if(m.length()>512)throw new IllegalArgumentException(context.getString(R.string.error_model_id_too_long));e.putString("model",m);if(!input.has("followSystem"))e.putBoolean("followSystem",m.isEmpty());}
+  if(input.has("model")){String m=input.getString("model");e.putString("model",m);if(!input.has("followSystem"))e.putBoolean("followSystem",m.isEmpty());}
   if(input.has("followSystem"))e.putBoolean("followSystem",input.getBoolean("followSystem"));
-  if(input.has("sources")){JSONArray a=input.getJSONArray("sources");if(a.length()>200)throw new IllegalArgumentException(context.getString(R.string.error_too_many_sources));Set<String> p=new HashSet<>();for(int i=0;i<a.length();i++){String s=a.getString(i);if(!s.matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+"))throw new IllegalArgumentException(context.getString(R.string.error_invalid_source));p.add(s);}e.putStringSet("sources",p);}
-  if(input.has("retentionDays")){int days=input.getInt("retentionDays");if(days<0||days>30)throw new IllegalArgumentException(context.getString(R.string.error_invalid_retention));e.putInt("retentionDays",days);}
-  String userName=null;
-  if(input.has("userName")){String n=input.getString("userName").trim();if(n.isEmpty()||n.length()>20)throw new IllegalArgumentException(context.getString(R.string.error_invalid_user_name));userName=n;}
+  if(input.has("sources")){JSONArray a=input.getJSONArray("sources");Set<String> p=new HashSet<>();for(int i=0;i<a.length();i++)p.add(a.getString(i));e.putStringSet("sources",p);}
+  if(input.has("retentionDays"))e.putInt("retentionDays",input.getInt("retentionDays"));
   if(input.has("autoOrganize"))e.putBoolean("autoOrganize",input.getBoolean("autoOrganize"));
   boolean decisionModelChange=input.has("organizeModel") && !organizeModel().equals(input.getString("organizeModel"));
   if(decisionModelChange)e.putLong("personalRevision",personal.revision()+1).remove("personalRoute");
-  if(input.has("organizeModel")){String m=input.getString("organizeModel");if(m.length()>64||!m.matches("[A-Za-z0-9._-]*"))throw new IllegalArgumentException(context.getString(R.string.error_model_id_too_long));e.putString("organizeModel",m);}
-  if(input.has("agendaFields")){if(!BuildFlags.DEBUG)throw new SecurityException(context.getString(R.string.error_debug_only));e.putBoolean("agendaFields",input.getBoolean("agendaFields"));}   // Replay comparison: omit due / stake / related.
-  if(input.has("testNow")){if(!BuildFlags.DEBUG)throw new SecurityException(context.getString(R.string.error_debug_only));long t=input.getLong("testNow");if(t<0)throw new IllegalArgumentException(context.getString(R.string.error_invalid_test_time));e.putLong("testNow",t);}
+  if(input.has("organizeModel"))e.putString("organizeModel",input.getString("organizeModel"));
+  if(input.has("agendaFields"))e.putBoolean("agendaFields",input.getBoolean("agendaFields"));   // Replay comparison: omit due / stake / related.
+  if(input.has("testNow"))e.putLong("testNow",input.getLong("testNow"));
   boolean revoke=input.has("analysisEnabled")||input.has("model")||input.has("followSystem")||input.has("sources");
   boolean withdrewRead=false;
   for(String key:List.of("queryEnabled","agentProfile","agentBoard"))
@@ -396,7 +414,7 @@ final class MemoryStore extends SQLiteOpenHelper {
    e.putLong("generation",prefs.getLong("generation",0)+1);if(!e.commit())throw new IllegalStateException(context.getString(R.string.error_settings_not_saved));
    grants++;
   }
-  if(userName!=null)kvSet("userName",userName);
+  if(input.has("userName"))kvSet("userName",input.getString("userName").trim());
   if(decisionModelChange){
    invitations.invalidateComparison();
    decisions.signal();
