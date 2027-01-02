@@ -21,7 +21,7 @@ public final class ScreenRecordIndicatorService extends Service {
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         String id = intent == null ? null : intent.getStringExtra("sessionId");
         if (intent != null && "stop".equals(intent.getAction())) {
-            if (id != null && id.equals(sessionId)) QuickActionsStore.stopFromIndicator(this, id);
+            if (id != null && id.equals(sessionId)) QuickActionsStore.stopFromIndicator(id);
             else if (sessionId == null) stopSelf(startId);
             return START_NOT_STICKY;
         }
@@ -56,7 +56,7 @@ public final class ScreenRecordIndicatorService extends Service {
             unexpected = sessionId != null && sessionId.equals(requestedSession);
             if (unexpected) { ready = null; requestedSession = null; }
         }
-        if (unexpected) QuickActionsStore.stopFromIndicator(getApplicationContext(), sessionId);
+        if (unexpected) QuickActionsStore.stopFromIndicator(sessionId);
         super.onDestroy();
     }
     @Override public IBinder onBind(Intent intent) { return null; }

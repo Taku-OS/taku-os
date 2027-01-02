@@ -42,7 +42,7 @@ content call --user "$U" --uri "$Q" --method clipboard_get --arg '{}'
 ### Waiting for a result
 
 The phone tool polls automatically. Raw calls to `screenshot`, `resolve_action`, `wallpaper_set`,
-`screen_record_start` and `screen_record_stop` return a ticket such as
+`screen_record_start`, `screen_record_status` and `screen_record_stop` return a ticket such as
 `{"ok":true,"result":{"pending":true,"operationId":"..."}}`. Poll the same user and UID with
 the returned ID until the result is no longer pending. Submit the original command only once.
 
@@ -51,7 +51,9 @@ content call --user "$U" --uri "$Q" --method operation/status --arg '{"operation
 content call --user "$U" --uri "$Q" --method operation/cancel --arg '{"operationId":"<returned ID>"}'
 ```
 
-Cancellation is cooperative. An accepted recording start cannot be cancelled. Cancelling a manual
+Cancellation is cooperative. A status query has a three-second broker exchange limit
+(`OPERATION_TIMEOUT`). Cancelling its ticket discards the reply without stopping the recording.
+An accepted recording start cannot be cancelled. Cancelling a manual
 stop discards its pending save if it owns finalization. It cannot restart a stopped process or
 cancel an automatic save that already won the race. Check recording status after a lost reply. A wallpaper write already inside Android's
 setStream cannot be recalled. Check wallpaper IDs before requesting another change. Jobs with the same

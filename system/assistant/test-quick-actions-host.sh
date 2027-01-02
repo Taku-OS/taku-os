@@ -18,7 +18,7 @@ printf '%s\n' 'package org.agentos.assistant; final class R { static final class
  system/assistant/broker/org/agentos/lab/{SensitiveActionConfirmation,SmsConfirmation}.java \
  system/assistant/src/org/agentos/assistant/{NativeProviderJobs,QuickActionsStore,QuickActionsProvider,QuickActionsMedia,ScreenRecordIndicatorService,NativeAppAccess,UiConfirmationVouchers}.java \
  system/assistant/tests/calls/org/agentos/assistant/NativeAppTestDoubles.java \
- system/assistant/tests/apps/org/agentos/assistant/NativeClient.java
+ system/assistant/tests/quick-actions/org/agentos/assistant/NativeClient.java
 "$JDK/bin/javac" --release 17 -cp "$task_out/classes:$task_out/json.jar:$ANDROID_JAR" -d "$task_out/classes" \
  system/assistant/tests/quick-actions/org/agentos/assistant/QuickActionsLogicTest.java \
  system/assistant/broker/org/agentos/lab/{NativeProviderCall,QuickActionsBridge,QuickActionsCapture,OffDevicePolicy}.java \

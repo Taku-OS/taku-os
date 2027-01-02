@@ -25,11 +25,13 @@ import org.json.JSONObject;
 /** All public operations use Android's clipboard, wallpaper and shared media library. */
 final class QuickActionsStore {
     private static JSONObject indicatorSession;
+    private static Thread indicatorStop;
+    private static final int STATUS_TIMEOUT_MS = 3_000;
     private static final Object INDICATOR_LOCK = new Object();
     // One slot per slow method, including the broker's callbacks. A waiting start/stop
     // must never occupy the worker needed to consume its voucher or save its output.
     private static final Set<String> SLOW = Set.of("screenshot", "resolve_action", "wallpaper_set",
-            "screen_record_start", "screen_record_stop", "consume_screen_record_voucher", "finish_screen_record");
+            "screen_record_start", "screen_record_stop", "screen_record_status", "consume_screen_record_voucher", "finish_screen_record");
     private static final NativeProviderJobs JOBS = new NativeProviderJobs("quick-actions", SLOW.size(), SLOW.size());
     private static final ThreadLocal<String> STOP_OWNER = new ThreadLocal<>();
     private static final ThreadLocal<Long> DEADLINE = new ThreadLocal<>();
@@ -93,7 +95,21 @@ final class QuickActionsStore {
                     yield QuickActionsMedia.screenshot(context, file, capture.getLong("dateTakenMs"));
                 } finally { remove(file); }
             }
-            case "screen_record_start", "screen_record_stop", "screen_record_status" -> {
+            case "screen_record_status" -> {
+                // Bound even a trickling reply. A socket read can consume the interrupt,
+                // so check the ticket again before returning any late observation.
+                JSONObject status;
+                try {
+                    status = NativeClient.exchangeWhole(new JSONObject().put("op", "quickActionsScreenRecord")
+                            .put("action", "status").put("arguments", args), STATUS_TIMEOUT_MS);
+                } catch (java.net.SocketTimeoutException timeout) {
+                    throw new IOException("OPERATION_TIMEOUT", timeout);
+                }
+                requireForeground(context);
+                checkActive();
+                yield status;
+            }
+            case "screen_record_start", "screen_record_stop" -> {
                 if (method.equals("screen_record_start") && (!input.has("title") || !input.has("maxDurationSeconds")))
                     throw new IllegalArgumentException("QUICK_ACTIONS_CONFIRMATION_REQUIRED");
                 if (method.equals("screen_record_stop")) args.put("stopOperationId", NativeProviderJobs.currentOperationId());
@@ -188,19 +204,31 @@ final class QuickActionsStore {
             if (indicatorSession == null || !id.equals(indicatorSession.optString("sessionId"))) return;
             // Keep reservation until the stop request is issued; a new session cannot lose its notification.
             try { ScreenRecordIndicatorService.release(context, id); }
-            finally { indicatorSession = null; }
+            finally { indicatorSession = null; indicatorStop = null; }
         }
     }
-    static void stopFromIndicator(Context context, String id) {
-        if (id == null) return;
-        Thread worker = new Thread(() -> {
-            try { NativeClient.exchange(new JSONObject().put("op", "quickActionsScreenRecord").put("action", "stop")
-                    .put("arguments", new JSONObject().put("sessionId", id))); }
-            catch (Exception failure) { android.util.Log.w("TakuQuickActions", "Screen recording stop failed"); }
-            // Only the broker releases the lease after the process exits. An IPC
-            // failure or a second Stop must not hide an otherwise live recording.
-        }, "screen-record-notification");
-        worker.setDaemon(true); worker.start();
+    static void stopFromIndicator(String id) {
+        synchronized (INDICATOR_LOCK) {
+            if (id == null || indicatorSession == null || !id.equals(indicatorSession.optString("sessionId"))
+                    || indicatorStop != null) return;
+            Thread worker = new Thread(() -> {
+                try {
+                    NativeClient.exchangeWhole(new JSONObject().put("op", "quickActionsScreenRecord").put("action", "stop")
+                            .put("arguments", new JSONObject().put("sessionId", id)), 45_000);
+                } catch (Exception failure) {
+                    // Only the broker releases the lease. A failed stop must remain retryable.
+                    android.util.Log.w("TakuQuickActions", "Screen recording stop failed");
+                } finally {
+                    synchronized (INDICATOR_LOCK) {
+                        // Release may already have admitted a new recording and its own stop.
+                        if (indicatorStop == Thread.currentThread()) indicatorStop = null;
+                    }
+                }
+            }, "screen-record-notification");
+            worker.setDaemon(true);
+            worker.start();
+            indicatorStop = worker;
+        }
     }
     private static ClipboardManager clipboardManager(Context context) throws IOException {
         KeyguardManager keyguard = context.getSystemService(KeyguardManager.class);

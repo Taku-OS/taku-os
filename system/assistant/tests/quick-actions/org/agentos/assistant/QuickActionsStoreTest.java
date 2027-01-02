@@ -75,6 +75,121 @@ public final class QuickActionsStoreTest {
         return args.put("confirmation",new JSONObject().put("key","image-card").put("threadId","t").put("turnId","u")
                 .put("voucher",UiConfirmationVouchers.issue("image-card","t","u",decision)));
     }
+    private static JSONObject submitStatus(Context context) throws Exception {
+        JSONObject result = QuickActionsStore.dispatch(context, 1000, "screen_record_status", new JSONObject());
+        check(result.getBoolean("pending"), "Binder returns a status ticket");
+        return new JSONObject().put("operationId", result.getString("operationId"));
+    }
+
+    private static JSONObject await(Context context, JSONObject ticket) throws Exception {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        do {
+            JSONObject result = QuickActionsStore.dispatch(context, 1000, "operation/status", ticket);
+            if (!result.optBoolean("pending")) return result;
+            Thread.sleep(5);
+        } while (System.nanoTime() < end);
+        throw new AssertionError("Status worker did not release its slot");
+    }
+
+    private static void recordingStatus(Context context) throws Exception {
+        Thread caller = Thread.currentThread();
+        CountDownLatch started = new CountDownLatch(1), interrupted = new CountDownLatch(1), resume = new CountDownLatch(1);
+        NativeClient.broker = (request, timeout) -> {
+            if (Thread.currentThread() == caller || !request.getString("action").equals("status")
+                    || timeout <= 0 || timeout > 3000) throw new AssertionError("Unbounded or inline status");
+            started.countDown();
+            try { resume.await(timeout, TimeUnit.MILLISECONDS); }
+            catch (InterruptedException consumed) {
+                interrupted.countDown();
+                resume.await(timeout, TimeUnit.MILLISECONDS);
+            }
+            return new JSONObject().put("recording", true);
+        };
+        JSONObject ticket = submitStatus(context);
+        try {
+            check(started.await(2, TimeUnit.SECONDS), "Status reached broker on worker");
+            fails("OPERATION_BUSY", () -> submitStatus(context));
+            fails("OPERATION_NOT_FOUND", () -> QuickActionsStore.dispatch(context, 2000, "operation/cancel", ticket));
+            check(QuickActionsStore.dispatch(context, 1000, "wallpaper_get", new JSONObject()).has("systemWallpaperId"),
+                    "Unrelated call can complete during broker stall");
+            QuickActionsStore.dispatch(context, 1000, "operation/cancel", ticket);
+            check(interrupted.await(2, TimeUnit.SECONDS), "Cancellation interrupts the broker worker");
+            fails("OPERATION_BUSY", () -> submitStatus(context));
+        } finally { resume.countDown(); }
+        fails("OPERATION_CANCELLED", () -> await(context, ticket));
+        NativeClient.broker = (request, timeout) -> {
+            if (timeout <= 0 || timeout > 3000) throw new AssertionError("Missing whole-exchange bound");
+            throw new java.net.SocketTimeoutException();
+        };
+        fails("OPERATION_TIMEOUT", () -> await(context, submitStatus(context)));
+        NativeClient.broker = (request, timeout) -> new JSONObject().put("recording", false);
+        check(!await(context, submitStatus(context)).getBoolean("recording"), "Slot reused after timeout and cancellation");
+    }
+
+    private static final class Stop implements NativeClient.Exchange {
+        final CountDownLatch started = new CountDownLatch(1), resume = new CountDownLatch(1);
+        final java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+        final String id;
+        final boolean fail;
+        volatile Thread worker;
+        Stop(String id, boolean fail) { this.id = id; this.fail = fail; }
+        public JSONObject call(JSONObject request, int timeout) throws Exception {
+            calls.incrementAndGet();
+            if (!request.getString("action").equals("stop") || !id.equals(request.getJSONObject("arguments").getString("sessionId")))
+                throw new AssertionError("Wrong stop target");
+            worker = Thread.currentThread();
+            started.countDown();
+            if (!resume.await(5, TimeUnit.SECONDS)) throw new AssertionError("Stop test stalled");
+            if (fail) throw new IOException("Broker unavailable");
+            return new JSONObject().put("stopped", true);
+        }
+        void finish() throws Exception {
+            resume.countDown();
+            worker.join(2000);
+            check(!worker.isAlive() && calls.get() == 1, "Exactly one stop worker finishes");
+        }
+    }
+
+    private static Stop stopBurst(String id, boolean fail) throws Exception {
+        Stop stop = new Stop(id, fail);
+        NativeClient.broker = stop;
+        CountDownLatch go = new CountDownLatch(1);
+        Thread[] taps = new Thread[12];
+        for (int i = 0; i < taps.length; i++) {
+            taps[i] = new Thread(() -> {
+                try { go.await(); } catch (InterruptedException e) { throw new AssertionError(e); }
+                QuickActionsStore.stopFromIndicator(id);
+            });
+            taps[i].start();
+        }
+        go.countDown();
+        for (Thread tap : taps) { tap.join(2000); check(!tap.isAlive(), "Stop tap returns without waiting on IPC"); }
+        check(stop.started.await(2, TimeUnit.SECONDS), "Active session reaches broker");
+        check(stop.calls.get() == 1, "Simultaneous taps coalesced");
+        return stop;
+    }
+
+    private static void indicatorStops(Context context, JSONObject recording, String decision) throws Exception {
+        String first = recording.getString("sessionId");
+        stopBurst(first, true).finish();
+        check(ScreenRecordIndicatorService.active, "Failure retains indicator for retry");
+        stopBurst(first, false).finish();
+        Stop late = stopBurst(first, false);
+        QuickActionsStore.call(context, "release_screen_record", new JSONObject().put("sessionId", first)
+                .put("lease", recording.getString("lease")));
+        String next = java.util.UUID.randomUUID().toString(), lease = java.util.UUID.randomUUID().toString();
+        JSONObject second = new JSONObject(recording.toString()).put("sessionId", next).put("lease", lease);
+        second.getJSONObject("confirmation").put("voucher", UiConfirmationVouchers.issue("record-card","t","u",decision));
+        QuickActionsStore.call(context, "consume_screen_record_voucher", second);
+        Stop current = stopBurst(next, false);
+        late.finish();
+        QuickActionsStore.stopFromIndicator(first);
+        QuickActionsStore.stopFromIndicator(next);
+        current.finish();
+        check(ScreenRecordIndicatorService.active, "Late completion did not release the new session");
+        QuickActionsStore.call(context, "release_screen_record", new JSONObject().put("sessionId", next).put("lease", lease));
+    }
+
     public static void main(String[] args)throws Exception {
         ByteArrayOutputStream png=new ByteArrayOutputStream();ImageIO.write(new BufferedImage(128,256,BufferedImage.TYPE_INT_RGB),"png",png);
         Resolver resolver=new Resolver(png.toByteArray());Context context=new Context(resolver);
@@ -121,6 +236,7 @@ public final class QuickActionsStoreTest {
         clipboard.reject=true;fails("CLIPBOARD_UPDATE_NOT_VERIFIED",()->QuickActionsStore.call(context,"clipboard_set",new JSONObject().put("text","other")));
         fails("CLIPBOARD_UPDATE_NOT_VERIFIED",()->call(context,"clipboard_clear"));clipboard.reject=false;
         check(call(context,"clipboard_clear").getBoolean("cleared")&&!clipboard.hasPrimaryClip(),"Clear verifies empty");
+        recordingStatus(context);
         String sessionId=java.util.UUID.randomUUID().toString(),lease=java.util.UUID.randomUUID().toString();
         JSONObject recording=new JSONObject().put("title","Approved").put("maxDurationSeconds",30)
                 .put("relativePath","Movies/ScreenRecordings/").put("withAudio",false);
@@ -133,7 +249,7 @@ public final class QuickActionsStoreTest {
         fails("RECORDING_SESSION_MISMATCH",()->QuickActionsStore.call(context,"release_screen_record",publicId));
         fails("RECORDING_SESSION_MISMATCH",()->QuickActionsStore.call(context,"finish_screen_record",publicId.put("lease",sessionId)));
         check(ScreenRecordIndicatorService.active,"A public session ID cannot hide a live indicator");
-        QuickActionsStore.call(context,"release_screen_record",publicId.put("lease",lease));
+        indicatorStops(context, recording, decision);
         check(!ScreenRecordIndicatorService.active,"Broker releases indicator");
         fails("QUICK_ACTIONS_CONFIRMATION_REQUIRED",()->QuickActionsStore.call(context,"consume_screen_record_voucher",recording));
         JSONObject stop=QuickActionsStore.dispatch(context,1000,"screen_record_stop",new JSONObject());
@@ -281,15 +397,4 @@ final class ScreenRecordIndicatorService {
     static void acquire(Context context,String id){active=true;}
     static void expire(Runnable cleanup,int seconds){}
     static void release(Context context,String id){active=false;}
-}
-
-final class NativeClient {
-    static final CountDownLatch sent=new CountDownLatch(1), done=new CountDownLatch(1);
-    static String stopId;
-    static JSONObject exchange(JSONObject request) throws Exception {
-        stopId=request.getJSONObject("arguments").getString("stopOperationId");
-        sent.countDown();
-        try { done.await(5,TimeUnit.SECONDS); } catch(InterruptedException consumed) { done.await(5,TimeUnit.SECONDS); }
-        throw new IOException("OPERATION_CANCELLED");
-    }
 }

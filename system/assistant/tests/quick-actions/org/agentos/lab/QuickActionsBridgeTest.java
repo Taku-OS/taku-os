@@ -40,6 +40,8 @@ public final class QuickActionsBridgeTest {
         PhoneAppCatalog.user=10;
         QuickActionsBridge.control(frozen,new JSONObject().put("voucher","real"));
         check(new JSONObject(MemoryBridge.last[9]).getJSONObject("confirmation").getString("voucher").equals("real"),"Out-of-band voucher");
+        check(QuickActionsBridge.control(args("screen_record_status")).getBoolean("recording")
+                && MemoryBridge.last[7].equals("operation/status"), "Tool polls asynchronous recording status");
         var stop=QuickActionsBridge.prepareApproval(args("screen_record_stop"));
         check(stop.arguments().getString("sessionId").equals("session-1")&&stop.arguments().getString("title").equals("Exact screen")&&stop.details().toString().contains("Exact screen"),"Freeze exact stop session and title");
         fails("RECORDING_SESSION_MISMATCH",()->QuickActionsBridge.prepareApproval(args("screen_record_stop").put("sessionId","wrong")));
@@ -84,7 +86,8 @@ final class MemoryBridge {
             else if(args[7].equals("operation/status")){polls++;if(failPoll)throw new IOException("Memory service timed out");result.put("captured",true);}
             else if(args[7].equals("operation/cancel"))cancels++;
         }
-        if(args[7].equals("screen_record_status"))result.put("recording",active).put("activeSession",new JSONObject().put("sessionId","session-1").put("title","Exact screen").put("startedAtMs",1).put("elapsedMs",10).put("maxDurationSeconds",30));
+        if(args[7].equals("screen_record_status"))result.put("pending",true).put("operationId","status-1");
+        if(args[7].equals("operation/status") && "status-1".equals(input.optString("operationId")))result.put("recording",active).put("activeSession",new JSONObject().put("sessionId","session-1").put("title","Exact screen").put("startedAtMs",1).put("elapsedMs",10).put("maxDurationSeconds",30));
         if(args[7].equals("resolve_action"))result.put("mediaId",input.getLong("mediaId")).put("target",input.getString("target")).put("displayName","Image.png").put("width",128).put("height",256).put("imageSha256","a".repeat(64)).put("mimeType","image/png").put("volumeName","external_primary").put("generationModified",77).put("relativePath","Pictures/");
         return new JSONObject().put("ok",true).put("result",result).toString();
     }
