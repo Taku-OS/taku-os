@@ -68,17 +68,24 @@ public final class FeedCardsHostTests {
             return new JSONObject();
         };
         List<String> ids = List.of("memory.nudge.gone", "memory.nudge.removed", "memory.nudge.1", "memory.nudge.plain");
-        check(!FeedCards.undesign(ids, OFF, home) && published.isEmpty(), "Home did not answer for every card, so this is tried again");
+        OutgoingGate.Verdict[] verdict = {OutgoingGate.Verdict.SEND};
+        java.util.function.Function<String, OutgoingGate.Verdict> gate = id -> verdict[0];
+        check(!FeedCards.undesign(ids, OFF, home, gate) && published.isEmpty(), "Home did not answer for every card, so this is tried again");
         away[0] = false;
         JSONObject before = new JSONObject(shown.get("memory.nudge.1").toString());
-        check(FeedCards.undesign(ids, OFF, home) && published.equals(List.of("memory.nudge.1")), "only the card that is there and has a body: " + published);
+        verdict[0] = OutgoingGate.Verdict.LOCKED;
+        check(!FeedCards.undesign(ids, OFF, home, gate) && published.isEmpty(), "a locked phone publishes nothing and the rest is still to do");
+        verdict[0] = OutgoingGate.Verdict.CANCELLED;
+        check(FeedCards.undesign(ids, OFF, home, gate) && published.isEmpty(), "a withdrawn card is not put back on Home");
+        verdict[0] = OutgoingGate.Verdict.SEND;
+        check(FeedCards.undesign(ids, OFF, home, gate) && published.equals(List.of("memory.nudge.1")), "only the card that is there and has a body: " + published);
         JSONObject after = shown.get("memory.nudge.1");
         check(after.getJSONObject("ui").toMap().equals(Map.of("catalog", "taku-nsh-1", "body", "summary")), "its body is gone: " + after);
         before.remove("ui");
         JSONObject rest = new JSONObject(after.toString());
         rest.remove("ui");
         check(rest.similar(before), "and nothing else changed: " + rest);
-        check(FeedCards.undesign(ids, OFF, home) && published.size() == 1, "done once");
+        check(FeedCards.undesign(ids, OFF, home, gate) && published.size() == 1, "done once");
     }
 
     public static void main(String[] args) throws Exception {

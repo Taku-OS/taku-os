@@ -1,10 +1,16 @@
 # Taku Memory 0.19.0
 
+## Timeline
+
+Memory opens on the timeline: today at a glance, filters (All, Saved, Notes, Seen, Chats) and cards by day, read from the saved library and the memory store, in Android's light or dark mode. The top-left button or a right swipe opens the drawer with Memories, Saved, Saved memories, Suggestions and Settings. The search button opens the combined search in Memories.
+
+`MemoryActivity` keeps its `page` extra (`saved`, `explicit`, `settings`, `sources`, `decisions`) and adds `memory` for the previous list; without it the timeline opens. Agents read the same data: saves and notes through `queryEntries` on `content://org.agentos.notebook`, captures and conversations through `browse` on `content://org.agentos.memory.open-access` once Agent queries are allowed in Settings.
+
 ## Event sources
 
 In **Settings → Event sources**, select one occurrence in the next seven days. It appears here by default. Optionally request a reminder 15 minutes before it starts. Android may defer delivery. A local or default calendar alert takes priority. Email-only reminders do not. If a task proposal for that occurrence is already visible, Memory skips its own alert. A blocked alert can retry while the meeting is still upcoming. A moved, cancelled, hidden or declined event drops out on revalidation. Select the new occurrence to follow it.
 
-Link a shared plan for the exact same interval and an authorized notebook excerpt if relevant. A matching time alone never links records. The link follows the selected revision and disappears when the grant or original evidence expires. The system calendar stays separate from the Memory library.
+Link a shared plan for the exact same interval and an authorized notebook excerpt if relevant. A matching time alone never links records. The link follows the selected revision and disappears when the grant is withdrawn or the original is deleted. The system calendar stays separate from the Memory library.
 
 Enable delegated tasks to follow terminal outcomes of suggestions and reminders handed off from Memory. Tap the entry to view that exact task result. The original task notification stays in charge of delivery. Arrivals show the configured place ID without its coordinates. Optional community hints show presentation and acceptance receipts from existing sources without starting new location watches or reading images. These switches default to off and apply to new activity. No event-source decision uses a model call.
 
@@ -26,7 +32,7 @@ Editing or deleting the original note removes the linked excerpt on the next rea
 
 Taku Memory now includes Notebook collections, screenshots, source links, notes and arrival reminders. Search both stores in Memories. Create and edit notes in Saved, manage folders and open original posts in Manage lists. Configure screenshot capture and arrival reminders separately. Saved items do not expire with automatic memories.
 
-Full access permits direct Agent reads and writes. Ask mode requires approval for writes and read-only mode blocks them. Private memories remain local. The UI labels Agent-created memories. [Agent operations](../assistant/assets/skills/taku-open-access/references/assistant.md#personal-library) · [Upgrade from separate apps](../notebook/transfer/README.md)
+Full access permits direct Agent reads and writes. Ask mode requires approval for writes and read-only mode blocks them. Letting the assistant use something, clearing automatic records and switching a setting on ask the user in every mode. Saved items, notes and automatic records can each give an excerpt to remember: it stays as taken when the original is edited, and stops being used when the original is deleted. Private memories remain local. The UI labels Agent-created memories. [Agent operations](../assistant/assets/skills/taku-open-access/references/assistant.md#personal-library) · [Upgrade from separate apps](../notebook/transfer/README.md)
 
 
 [中文](README.md) · [Content-aware titles and suggestions](../../docs/reviews/taku-memory-content-2026-10-22/README.en.md) · [Daily-app acceptance](../../docs/reviews/taku-memory-daily-apps-2026-10-22/README.md)
@@ -37,7 +43,11 @@ Across `0.8.0`–`0.16.0`, Taku Memory adds quantized on-device vector search (~
 
 ## Saved memories (in development)
 
-Open **Saved memories** from the library or run `adb shell am start -n org.agentos.memory/.MemoryActivity --es page explicit`. Manual entries start private by default. You can edit, allow use, stop use or forget an entry. Forgetting removes the body and keeps identifiers to prevent replay. Original conversations and previous answers stay in the chat app. The configured retention period applies to saved memories.
+Open **Saved memories** from the library or run `adb shell am start -n org.agentos.memory/.MemoryActivity --es page explicit`. Entries you add on the phone may be used by the assistant unless you turn that off. You can edit, allow use, stop use or forget an entry. Forgetting removes the body and keeps identifiers to prevent replay. Original conversations and previous answers stay in the chat app. The retention period clears automatic records and what was derived from them. It never removes saved memories.
+
+Both stores are encrypted (AES-256-GCM) with a key held by the phone's secure hardware and usable only while it is unlocked. Without such hardware writing is refused; nothing falls back to plain text. A plain library from an older version is copied into an encrypted one after the first unlock, compared row by row and replaced in one step, and an interrupted copy starts over. An existing `memories.db` that is empty, not a database or has no version is kept and reported as `MEMORY_LIBRARY_DAMAGED`; an empty library never takes its place. While the phone is locked every read returns `DEVICE_LOCKED`. Only turning switches off and withdrawing permission still work then. They take effect at once and are completed before the first reading after the unlock. Passwords, verification codes and tokens are not stored, and identity, bank card and phone numbers are masked. Links are decoded layer by layer before they are checked. Deleted screen records, conversations and saved items can be restored for 24 hours, then they are erased. Text inside screenshots is not read on the phone, so a screenshot is not checked for sensitive content before a model files it.
+
+An excerpt keeps the words as they were saved. It is marked when the original note changes and stops being used when the note is deleted.
 
 In chat, try “Please remember that I prefer quiet restaurants.” The `memory_remember` tool takes an exact excerpt from your current message, up to 96 UTF-16 units. In ask mode, choose **Save and allow use**, **Save privately** or **Cancel** in the conversation. A successful receipt contains `id`, `revision`, `source` and `allowUse`. Retrying the same request returns the existing entry. In ask mode, `memory_manage` asks before editing, stopping use or forgetting a shared entry. Manage private entries and longer text in the local editor. The chat flow requires a matching Assistant and Broker.
 
@@ -49,7 +59,7 @@ Individual consent allows first-party Agent retrieval and may share that entry w
 
 Ask Taku to remember your timed commitment and specify the date, interval and time zone. Sharing a plan lets it participate immediately, even without a profile. Private entries stay out. A reschedule requires an explicit new interval. Editing just the text clears the time. Calendar remains unchanged.
 
-Under Memory settings choose one app for **Compare invitations** and grant Android notification access. When a shared plan is active, eligible notification text may go to the selected model and use quota. This permission does not enable recording. Existing capture settings, message reminders and independent event subscriptions continue to apply. Before sending notification text, Taku checks the current version, access and whether any shared plan is still within the memory retention period.
+Under Memory settings choose one app for **Compare invitations** and grant Android notification access. When a shared plan is active, eligible notification text may go to the selected model and use quota. This permission does not enable recording. Existing capture settings, message reminders and independent event subscriptions continue to apply. Before sending notification text, Taku checks the current version, access and whether a shared plan is still current.
 
 The model identifies the invitee and interval. The phone compares absolute times. Ambiguous times, other people's plans and adjacent intervals create no conflicts. The correlation lasts for the active notification in the current process. Removal, disabling the source or disconnecting the listener clears it. The [Agent guide](../assistant/assets/skills/taku-open-access/references/assistant.md#confirmed-plans-and-invitation-checks) covers reads and version checks.
 
@@ -63,7 +73,7 @@ Consumers can observe decision changes and revalidate a stable decision ID and c
 
 On a disposable emulator with the default deny policy and an ungranted fixture app, install Memory, Assistant and the test APK and start the Broker. Run `python3 system/memory/tests/test-invitation-access.py --serial emulator-5594` with the actual serial. The test temporarily selects the stock messaging app, checks all six trusted invitation methods before and after granting ordinary Memory read/write access, then restores the fixture settings.
 
-Ordinary reminders track the Android notification version even for apps outside invitation comparison. Removal or replacement cancels queued work. A repeated receipt for the same version lets the original job resume once. A missing plan, a changed comparison model or expiry of a replay marker does not cancel an ordinary reminder. Revoking source access invalidates existing work permanently. System hints, Android notifications and Home writes recheck eligibility at publication and request withdrawal if cancellation races a write.
+Ordinary reminders track the Android notification version even for apps outside invitation comparison. Removal or replacement cancels queued work. A repeated receipt for the same version lets the original job resume once. A missing plan, a changed comparison model or expiry of a replay marker does not cancel an ordinary reminder. Revoking source access invalidates existing work permanently. System hints, Android notifications and Home writes recheck eligibility at publication and request withdrawal if cancellation races a write. Clearing automatic records cancels reminders still being written or queued. On a locked phone, a reminder that has not been sent waits for the unlock and one that has been sent is never sent again. A raw notification event that has not been passed on by then is dropped. A bedtime brief is not sent after its day.
 
 Run `bash system/memory/tests/home-conflicts/run.sh emulator-5594` with the isolated emulator serial and the existing SDK and Kotlin compiler. The test package runs the production Feed code. It checks the state collected by the UI, migration, revocation, late responses, retry, pinning, expiry and dismissal across restart.
 
@@ -377,6 +387,7 @@ Use Assistant v59 with **this revision of the Broker** (including `memoryFocus`)
 ```sh
 bash system/memory/build.sh
 bash system/memory/build-tests.sh
+bash system/memory/test-storage-host.sh   # host only: both encrypted stores, compiled from this checkout into a temporary directory
 bash system/memory/test-host.sh   # host only: ROM native-library packaging contract + missing-library fallback
 bash system/assistant/build.sh
 bash system/surfaces/build.sh

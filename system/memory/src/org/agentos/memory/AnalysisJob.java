@@ -31,6 +31,7 @@ public final class AnalysisJob extends JobService {
   jobs.schedule(new JobInfo.Builder(id,new ComponentName(c,AnalysisJob.class)).setMinimumLatency(Math.max(1000,at-System.currentTimeMillis())).setPersisted(true).setExtras(extras).build());
  }
  @Override public boolean onStartJob(JobParameters parameters){
+  if(!org.agentos.notebook.LibraryAccess.readable(this)){org.agentos.notebook.LibraryAccess.whenReadable(this,()->schedule(getApplicationContext()));return false;}
   synchronized(LOCK){if(active!=-1)return false;active=parameters.getJobId();}
   stopped.set(false);
   new Thread(()->runBatch(parameters),"memory-analysis-batch").start();return true;

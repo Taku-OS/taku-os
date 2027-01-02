@@ -5,6 +5,28 @@ catalogue with immutable original image files shared by both the Notebook UI and
 `content://org.agentos.notebook` returns `Bundle.result` JSON: `{ "ok": true, "result": ... }`
 or `{ "ok": false, "error": "CODE" }`; permission failure throws `SecurityException`.
 
+## Storage, lock and deletion
+
+The catalogue and the original images are encrypted with the key Taku Memory uses, held by the phone's secure
+hardware. Software-backed or unknown key storage is refused (`LIBRARY_HARDWARE_KEY_REQUIRED`); content is never
+written unprotected. While the phone is locked every content method, query, type lookup and image read fails with
+`DEVICE_LOCKED`; `lockStatus`, `transferStatus` and turning `setEnabled` or `setPlaceRemindersEnabled` off still
+answer. An image descriptor opened earlier stops reading when the phone locks.
+
+Text with a password, verification code, token or private key is refused (`SENSITIVE_CONTENT_REJECTED`). Identity,
+bank card and phone numbers are masked. Links are checked piece by piece, decoded up to three times: a credential
+parameter with any value is refused, and so is a link that is still escaped after that. A source link that carries a
+number is refused as a whole.
+
+| Method | Arguments | Result |
+| --- | --- | --- |
+| `lockStatus` | none | `locked` |
+| `deleteList` | `id` | Removes the list. Its entries return to `inbox` for filing |
+| `reorderLists` | `ids`, every list once | `items` in the new order |
+| `batchEntries` | `ids`, `operation` (`move`, `delete`, `restore`), `listId` for a move | Deleted entries can be restored for 24 hours, then their files are erased |
+| `editEntry` | `id` and any of `title`, `listId`, and `appendDescription` or `description` | `description` replaces the whole text; an empty string clears it |
+| `setEntryReminder` | `id`, `enabled` | The entry with `placeReminder` |
+
 ## Provider additions for references and motion lookup
 
 Run in an authorized Android shell against the current Android user (`U=$(am get-current-user)`):

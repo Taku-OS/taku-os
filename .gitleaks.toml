@@ -1,5 +1,5 @@
-# Exact reviewed false positives in the initial source snapshot.
-# Only the generic detector is customized; every other detector remains enabled.
+# Exact reviewed false positives in the initial source snapshot and synthetic tests.
+# Only reviewed exact-value path-bound allowlists are customized; every detector remains enabled.
 # A different value or the same value at an unreviewed path remains detectable.
 title = "Taku source publication secret scan"
 
@@ -300,4 +300,26 @@ regexTarget = "secret"
 paths = ['''^system/agent\-app/src/model/((preset|panel|composed)ReplyFixture|savedReplies)\.json$''']
 regexes = [
     '''^reply\-84aabd204ca0fcf1eff94484a118767c$''',
+]
+
+[[rules.allowlists]]
+description = "Reviewed synthetic credential-refusal fixtures in SensitiveTextTest"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^system/memory/tests/storage/org/agentos/notebook/SensitiveTextTest\.java$''']
+regexes = [
+    '''^abcd1234efgh5678$''',
+    '''^abcdef123456$''',
+]
+
+[[rules]]
+id = "jwt"
+
+[[rules.allowlists]]
+description = "Reviewed synthetic JWT refusal fixture in SensitiveTextTest"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^system/memory/tests/storage/org/agentos/notebook/SensitiveTextTest\.java$''']
+regexes = [
+    '''^eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiIxMjM0In0\.c2lnbmF0dXJl$''',
 ]

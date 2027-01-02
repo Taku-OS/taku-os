@@ -5,6 +5,7 @@ import android.content.*;
 import android.content.pm.*;
 import android.database.ContentObserver;
 import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.os.*;
 import android.provider.Settings;
 import android.text.*;
@@ -12,6 +13,7 @@ import android.text.InputFilter;
 import android.view.*;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
+import org.agentos.design.TakuTheme;
 import org.json.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -23,6 +25,9 @@ public final class MemoryActivity extends Activity {
  MemoryUi ui;
  LibraryPage library;
  SourcePage sourcePage;
+ private TimelineHome timeline;
+ // The page this task was opened on. Back returns here from the drawer's pages, then leaves.
+ private String entryTab="timeline";
  private String calendarRequest;
  void saveCalendar(JSONObject request){
   if(request.optBoolean("notify") && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){
@@ -51,7 +56,7 @@ public final class MemoryActivity extends Activity {
  ScrollView scroll;
  TextView captureStatus,resultCount;
  EditText search;
- String tab="memory",screen="home",query="",category="",sourceFilter="",detailId="";
+ String tab="timeline",screen="home",query="",category="",sourceFilter="",detailId="";
  String renderedKey="";
  int visible=20;
  volatile int pageGeneration;
@@ -70,9 +75,11 @@ public final class MemoryActivity extends Activity {
 
  int dp(int n){return ui.dp(n);}
  @Override public void onCreate(Bundle saved){
+  // The pages below the timeline have fixed light colors, so their dialogs stay light too.
+  setTheme(android.R.style.Theme_Material_Light_NoActionBar);
   super.onCreate(saved);ui=new MemoryUi(this);copy=new MemoryCopy(this);store=MemoryStore.get(this);library=new LibraryPage(this);
   if(saved!=null)calendarRequest=saved.getString("calendarRequest");
-  if(saved!=null){tab=saved.getString("tab","memory");query=saved.getString("query","");category=saved.getString("category","");sourceFilter=saved.getString("source","");screen=saved.getString("screen","home");detailId=saved.getString("id","");visible=saved.getInt("visible",20);positions.put(key(),saved.getInt("scroll",0));}
+  if(saved!=null){tab=saved.getString("tab","timeline");entryTab=saved.getString("entryTab","timeline");query=saved.getString("query","");category=saved.getString("category","");sourceFilter=saved.getString("source","");screen=saved.getString("screen","home");detailId=saved.getString("id","");visible=saved.getInt("visible",20);positions.put(key(),saved.getInt("scroll",0));}
   if(saved==null)destination(getIntent());
   else if(saved.containsKey("showShared"))showShared=saved.getBoolean("showShared");
   tab=switch(tab){case "记忆"->"memory";case "建议"->"suggestions";case "设置"->"settings";default->tab;};
@@ -80,7 +87,7 @@ public final class MemoryActivity extends Activity {
   getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(Color.WHITE);
   getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
   getWindow().getDecorView();
-  getWindow().getInsetsController().setSystemBarsAppearance(WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+  timeline=new TimelineHome(this,saved);
   getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,this::goBack);
   render();
  }
@@ -88,7 +95,8 @@ public final class MemoryActivity extends Activity {
   String page=intent.getStringExtra("page");
   screen="sources".equals(page)?"sources":"explicit".equals(page)?"explicit":"decisions".equals(page)?"decisions":"home";
   tab=("sources".equals(page)||"decisions".equals(page))?"settings":"saved".equals(page)?"saved":"settings".equals(page)?"settings":
-          "suggestions".equals(intent.getStringExtra("tab"))?"suggestions":"memory";
+          "suggestions".equals(intent.getStringExtra("tab"))?"suggestions":"memory".equals(page)?"memory":"timeline";
+  entryTab=tab;
  }
  @Override protected void onNewIntent(Intent intent){
   super.onNewIntent(intent);
@@ -101,17 +109,37 @@ public final class MemoryActivity extends Activity {
   hideKeyboard();
   render();
  }
- @Override public void onSaveInstanceState(Bundle out){super.onSaveInstanceState(out);out.putString("calendarRequest",calendarRequest);if(showShared!=null)out.putBoolean("showShared",showShared);out.putString("tab",tab);out.putString("query",query);out.putString("category",category);out.putString("source",sourceFilter);out.putString("screen",screen);out.putString("id",detailId);out.putInt("visible",visible);out.putInt("scroll",scroll==null?0:restoringScroll?pendingScroll:scroll.getScrollY());}
- @Override public void onStart(){super.onStart();getContentResolver().registerContentObserver(PersonalDecisions.URI,false,decisionsObserver);getContentResolver().registerContentObserver(MemoryStore.URI,true,observer);getContentResolver().registerContentObserver(android.net.Uri.parse("content://org.agentos.notebook"),true,observer);refreshContent();if(!screen.equals("explicit") && !screen.equals("decisions") && !screen.equals("sources") && !tab.equals("saved"))refreshSystemModel();
+ @Override public void onSaveInstanceState(Bundle out){super.onSaveInstanceState(out);out.putString("calendarRequest",calendarRequest);if(showShared!=null)out.putBoolean("showShared",showShared);out.putString("tab",tab);out.putString("entryTab",entryTab);timeline.save(out);out.putString("query",query);out.putString("category",category);out.putString("source",sourceFilter);out.putString("screen",screen);out.putString("id",detailId);out.putInt("visible",visible);out.putInt("scroll",scroll==null?0:restoringScroll?pendingScroll:scroll.getScrollY());}
+ @Override public void onStart(){super.onStart();getContentResolver().registerContentObserver(PersonalDecisions.URI,false,decisionsObserver);getContentResolver().registerContentObserver(MemoryStore.URI,true,observer);getContentResolver().registerContentObserver(android.net.Uri.parse("content://org.agentos.notebook"),true,observer);refreshContent();if(!screen.equals("explicit") && !screen.equals("decisions") && !screen.equals("sources") && !tab.equals("saved") && !tab.equals("timeline"))refreshSystemModel();
   if(store.feedOn()&&FeedCards.available(this)){Context app=getApplicationContext();ProactiveNotice.FEED.execute(()->ProactiveNotice.readBack(app,store,store.now()));}}   // Read back Home reactions; store changes notify the UI to refresh.
  @Override public void onStop(){closeSourcePage();pageGeneration++;main.removeCallbacks(refresh);getContentResolver().unregisterContentObserver(decisionsObserver);getContentResolver().unregisterContentObserver(observer);super.onStop();}
  private void closeSourcePage(){
   if(sourcePage!=null){sourcePage.close();sourcePage=null;}
  }
- @Override public void onDestroy(){io.shutdownNow();super.onDestroy();}
+ @Override public void onDestroy(){io.shutdownNow();timeline.close();super.onDestroy();}
  String key(){return screen.equals("home")?tab:screen+detailId;}
  void savePosition(){if(scroll!=null&&!renderedKey.isEmpty())positions.put(renderedKey,restoringScroll?pendingScroll:scroll.getScrollY());}
- void goBack(){if(!screen.equals("home")){screen="home";infoExpanded=false;render();}else finish();}
+ void goBack(){
+  if(showsTimeline() && timeline.closeDrawer())return;
+  if(!screen.equals("home")){screen="home";infoExpanded=false;render();}
+  else if(!tab.equals(entryTab))openTab(entryTab);
+  else finish();
+ }
+ private boolean showsTimeline(){return screen.equals("home")&&tab.equals("timeline");}
+ void openTab(String target){hideKeyboard();timeline.closeDrawer();tab=target;screen="home";render();}
+ void openPage(String target){hideKeyboard();timeline.closeDrawer();screen=target;render();}
+ /** One search covers memories, saves and captures. */
+ void openSearch(){
+  openTab("memory");
+  search.requestFocus();
+  search.post(()->{if(search!=null)getSystemService(InputMethodManager.class).showSoftInput(search,0);});
+ }
+ void openMoment(Moment moment){
+  switch(moment.getKind()){
+   case SAVED,NOTE->library.open(moment.getId());
+   case SEEN,CHAT->detail(moment.getId());
+  }
+ }
  void message(String s){Toast.makeText(this,s,Toast.LENGTH_LONG).show();}
  void hideKeyboard(){View v=getCurrentFocus();if(v!=null)((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(v.getWindowToken(),0);}
  interface Throwing{JSONObject run()throws Exception;}
@@ -123,7 +151,9 @@ public final class MemoryActivity extends Activity {
  TextView label(String s){return ui.bold(s,13,MUTED);}
  LinearLayout card(LinearLayout parent){LinearLayout c=ui.col();c.setBackground(ui.shape(Color.WHITE,20,LINE));c.setPadding(dp(18),dp(18),dp(18),dp(18));add(parent,c,0,12);return c;}
  void refreshContent(){
-  if(editing||root==null||isFinishing())return;
+  if(editing||isFinishing())return;
+  if(showsTimeline()){timeline.reload();return;}
+  if(root==null)return;
   // Keep the keyboard, cursor and search field instance when capture or analysis updates arrive.
   if(screen.equals("home")&&(tab.equals("memory")||tab.equals("saved"))&&list!=null){try{renderList();}catch(Exception e){message(s(R.string.read_error));}}
   else render();
@@ -135,6 +165,10 @@ public final class MemoryActivity extends Activity {
   main.removeCallbacks(refresh);
   awaitingPage=false;
   savePosition();search=null;list=null;captureStatus=null;resultCount=null;
+  boolean dark=showsTimeline()&&TakuTheme.isDark(this);
+  int lightBars=WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+  getWindow().getInsetsController().setSystemBarsAppearance(dark?0:lightBars,lightBars);
+  if(showsTimeline()){showTimeline();return;}
   root=ui.col();root.setBackgroundColor(BG);root.setFocusableInTouchMode(true);
   root.setOnApplyWindowInsetsListener((v,insets)->{android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.ime());v.setPadding(bars.left,bars.top,bars.right,bars.bottom);return insets;});
   try{
@@ -149,6 +183,13 @@ public final class MemoryActivity extends Activity {
   pendingScroll=positions.getOrDefault(renderedKey,0);
   restoringScroll=true;
   if(!awaitingPage)restorePosition();
+ }
+ private void showTimeline(){
+  root=null;body=null;scroll=null;restoringScroll=false;
+  getWindow().setBackgroundDrawable(new ColorDrawable(TakuTheme.colors(this).backgroundsCanvas));
+  setContentView(timeline.getView());
+  renderedKey=key();
+  timeline.reload();
  }
  private void restorePosition(){
   ScrollView target=scroll;
@@ -326,6 +367,8 @@ public final class MemoryActivity extends Activity {
         case "agent"->R.string.agent_source;
         case "agent-note"->R.string.agent_excerpt;
         case "note"->R.string.excerpt_source;
+        case "agent-capture"->R.string.agent_capture;
+        case "capture"->R.string.capture_source;
         case "manual"->R.string.explicit_manual;
         default->R.string.explicit_chat;
     });
@@ -426,9 +469,12 @@ public final class MemoryActivity extends Activity {
         LinearLayout status=ui.row();
         status.addView(ui.text(s(allowed?R.string.explicit_shared:R.string.explicit_private),13,
                 allowed?GREEN:MUTED),new LinearLayout.LayoutParams(0,-2,1));
-        if(item.has("noteId")){
+        if(item.has("sourceRemoved") && !item.optBoolean("sourceRemoved")){
             TextView open=ui.pill(s(R.string.excerpt_open),false);
-            open.setOnClickListener(v->library.open(item.optString("noteId")));
+            open.setOnClickListener(v->{
+                if(item.has("captureId"))detail(item.optString("captureId"));
+                else library.open(item.optString("noteId"));
+            });
             status.addView(open);
         }
         add(panel,status,0,10);
@@ -475,7 +521,7 @@ public final class MemoryActivity extends Activity {
     field.setGravity(Gravity.TOP);
     field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(ExplicitMemory.MAX_TEXT)});
     if(!create)field.setText(item.optString("body"));
-    if(!create && item.has("noteId"))add(content,ui.text(s(R.string.excerpt_edit),13,MUTED),0,8);
+    if(!create && item.has("sourceRemoved"))add(content,ui.text(s(R.string.excerpt_edit),13,MUTED),0,8);
     add(content,field,0,10);
     LinearLayout timeBox=ui.col();
     if(timed){
@@ -552,7 +598,8 @@ public final class MemoryActivity extends Activity {
   TextView content=ui.text(r.optString("text",r.getString("body")),16,INK);content.setTextIsSelectable(true);content.setLineSpacing(dp(7),1.1f);add(body,content,24,28);
   LinearLayout info=card(body);LinearLayout row=ui.row();row.addView(ui.icon("document",MUTED,19));TextView label=ui.bold(s(R.string.record_info),14,INK);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);lp.leftMargin=dp(9);row.addView(label,lp);row.addView(ui.text(infoExpanded?s(R.string.collapse):s(R.string.expand),12,MUTED));info.addView(row);info.setOnClickListener(v->{infoExpanded=!infoExpanded;render();});
   if(infoExpanded){add(info,ui.text(s(R.string.saved_title,r.getString("title")),12,MUTED),14,0);add(info,ui.text(s(R.string.provenance,android.text.format.DateFormat.format("yyyy-MM-dd HH:mm:ss",r.getLong("first_seen")),android.text.format.DateFormat.format("yyyy-MM-dd HH:mm:ss",r.getLong("last_seen")),source(r.getString("source")),r.getString("source"),r.getInt("revision"),detailId,analysis(r)),12,MUTED),14,0);}
-  add(body,ui.action(s(R.string.correct_content),false,()->correct(r)),4,14);TextView note=ui.text(s(R.string.original_note),12,MUTED);add(body,note,0,6);
+  add(body,ui.action(s(R.string.note_remember),true,()->library.remember(r)),4,10);
+  add(body,ui.action(s(R.string.correct_content),false,()->correct(r)),0,14);TextView note=ui.text(s(R.string.original_note),12,MUTED);add(body,note,0,6);
  }
  void detailMenu(){new AlertDialog.Builder(this).setTitle(s(R.string.memory_actions)).setItems(new String[]{s(R.string.correct_content),s(R.string.view_history),s(R.string.delete_memory)},(d,n)->{try{JSONObject r=store.read(detailId,true);if(n==0)correct(r);else if(n==1)history(r);else confirmDelete(detailId);}catch(Exception e){message(e.getMessage());}}).show();}
  void history(JSONObject r)throws Exception{JSONArray a=r.getJSONArray("history");if(a.length()==0){new AlertDialog.Builder(this).setTitle(s(R.string.history)).setMessage(s(R.string.no_edits)).setPositiveButton(s(R.string.done),null).show();return;}LinearLayout page=ui.col();page.setPadding(dp(22),dp(12),dp(22),dp(20));for(int i=0;i<a.length();i++){JSONObject h=a.getJSONObject(i);add(page,ui.bold(s(R.string.history_version,h.getInt("revision"),time(h.getLong("at"))),14,INK),8,10);add(page,ui.text(h.getString("title")+"\n\n"+h.getString("body"),14,MUTED),0,20);}ScrollView view=new ScrollView(this);view.addView(page);new AlertDialog.Builder(this).setTitle(s(R.string.history)).setView(view).setPositiveButton(s(R.string.done),null).show();}

@@ -3,6 +3,7 @@ import android.content.*;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.*;
+import org.agentos.notebook.LibraryAccess;
 import org.json.*;
 
 /** Signature-protected API. Live adapters can submit only session-bound schedule evidence. */
@@ -11,16 +12,15 @@ public final class MemoryProvider extends ContentProvider {
   Context app=getContext().getApplicationContext();
   // The first foreground request should not pay for opening the library and
   // initializing ONNX after an update. No prompt or recalled text is cached.
-  new Thread(()->{
+  LibraryAccess.whenReadable(app,()->{
    MemoryStore store=MemoryStore.get(app);
    store.requestAnalysis();
    boolean needed;
    synchronized(store){
-    needed=store.explicit.shared() || (store.prefs.getBoolean("queryEnabled",false)
-            && store.prefs.getBoolean("agentProfile",true));
+    needed=store.explicit.shared() || store.granted("queryEnabled") && store.granted("agentProfile");
    }
    if(needed)Recall.embedder(app);
-  },"memory-prepare-recall").start();
+  });
   SourceRuntime.watchCalendarAccess(app);
   MemoryMaintenance.schedule(app);return true;
  }
@@ -30,6 +30,11 @@ public final class MemoryProvider extends ContentProvider {
    boolean own=Binder.getCallingUid()==android.os.Process.myUid(),root=Binder.getCallingUid()==0;
    boolean broker=root || Binder.getCallingUid()==android.os.Process.SYSTEM_UID;
    if(!own&&!root)getContext().enforceCallingPermission("org.agentos.memory.ACCESS_MEMORY","Memory access denied");
+   if(!LibraryAccess.readable(getContext())){
+    r=MemoryOpenAccessProvider.whileLocked(s,method,p);
+    if(r==null)throw new IllegalStateException(LibraryAccess.LOCKED);
+    return answer(r);
+   }
    switch(method){
     case "sourceSignal":{
       if(!broker)throw new SecurityException("Only the system source bridge may submit an event");
@@ -75,7 +80,7 @@ public final class MemoryProvider extends ContentProvider {
     }
     case "explicitList":r=s.agentQuery(method,p);break;
     case "search":case "get":case "board":case "profile":case "agenda":case "nudges":
-     r=root?s.agentQuery(method,p):s.query(method,p,!own,own);break;
+     r=root?s.agentQuery(method,p):s.query(method,p,!own);break;
     default:
      if(!own&&!root)throw new SecurityException("Memory management is limited to this app");
      switch(method){
@@ -98,7 +103,8 @@ public final class MemoryProvider extends ContentProvider {
            String body = brief ? String.join("\n", Proactive.strings(output.optJSONArray("items"))) : output.getString("text");
            ProactiveNotice.deliver(getContext(), s, brief ? "evening" : "message", title, body,
                    r.optString("anchor"), r.optString("input"), at, new JSONObject()
-                           .put("message", text).put("conflict", conflict).put("request", request).put("package", pkg));
+                           .put("message", text).put("conflict", conflict).put("request", request).put("package", pkg),
+                   OutgoingGate.reminder(s, brief ? "evening" : "message", null));
        }
        if (p.optBoolean("card")) {
            r.put("card", brief
@@ -114,7 +120,8 @@ public final class MemoryProvider extends ContentProvider {
        JSONObject extra = new JSONObject().put("message", text).put("conflict", p.optBoolean("conflict"))
                .put("request", !evening && Proactive.request(s.intents, title, text)).put("package", p.optString("package"));
        String body = evening ? String.join("\n", Proactive.strings(p.optJSONArray("items"))) : p.getString("say");
-       long id = ProactiveNotice.deliver(getContext(), s, kind, title, body, "", "", at, extra);
+       long id = ProactiveNotice.deliver(getContext(), s, kind, title, body, "", "", at, extra,
+               OutgoingGate.reminder(s, kind, null));
        r=new JSONObject().put("id",id).put("nudge",s.nudge(id));break;}
       case "benchSearch":{   // Debug: read-only timing of each search stage (median ms); changes no data; the first call includes the cold start.
        if(!BuildFlags.DEBUG||!root)throw new SecurityException("Available only in debug builds");JSONArray qs=p.optJSONArray("queries");int reps=Math.max(1,Math.min(20,p.optInt("repeat",5))),lim=Math.max(1,Math.min(50,p.optInt("limit",10)));
@@ -156,6 +163,9 @@ public final class MemoryProvider extends ContentProvider {
       case "manageExplicit":
        if(!root)throw new SecurityException("Only TaskBroker may confirm changes from a conversation");
        r=s.explicitAction(method,p,false);break;
+      case "libraryConfirmed":
+       if(!root)throw new SecurityException("Only TaskBroker may pass on a confirmed grant");
+       r=new LibraryControls(s).confirmed(p.getString("method"),p.getJSONObject("arguments"));break;
       case "remember":{
        if(!root)throw new SecurityException("Only TaskBroker may bind a saved chat turn");
        r=s.explicitAction(method,p,false);
@@ -179,9 +189,11 @@ public final class MemoryProvider extends ContentProvider {
       default:throw new IllegalArgumentException("Unknown memory method");
      }
    }
-   Bundle b=new Bundle();b.putString("result",new JSONObject().put("ok",true).put("result",r).toString());return b;
-  }catch(Exception e){Bundle b=new Bundle();try{b.putString("result",new JSONObject().put("ok",false).put("message",e instanceof SecurityException?"Memory access is not authorized":e.getMessage()==null?"Memory request failed":e.getMessage()).toString());}catch(Exception impossible){throw new IllegalStateException(impossible);}return b;}
+   if(!LibraryAccess.readable(getContext()))throw new IllegalStateException(LibraryAccess.LOCKED);   // Locked while this was being read.
+   return answer(r);
+  }catch(Exception e){if(LibraryAccess.refused(e))return MemoryOpenAccessProvider.locked();Bundle b=new Bundle();try{b.putString("result",new JSONObject().put("ok",false).put("message",e instanceof SecurityException?"Memory access is not authorized":LibraryAccess.reason(e)).toString());}catch(Exception impossible){throw new IllegalStateException(impossible);}return b;}
  }
+ static Bundle answer(JSONObject result)throws JSONException{Bundle b=new Bundle();b.putString("result",new JSONObject().put("ok",true).put("result",result).toString());return b;}
  public Cursor query(Uri u,String[] a,String b,String[] c,String d){throw new UnsupportedOperationException("Use versioned calls");}
  public String getType(Uri u){return "application/vnd.taku.memory+json";}
  public Uri insert(Uri u,ContentValues v){throw new UnsupportedOperationException();}
