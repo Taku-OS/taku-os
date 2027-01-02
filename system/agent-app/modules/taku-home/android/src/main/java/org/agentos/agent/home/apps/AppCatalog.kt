@@ -46,7 +46,46 @@ data class LaunchableApp(
   val iconAsset: String? = null,
   /** Default core role used for grid ordering independently of the app icon. */
   val coreRole: String? = null,
+  /**
+   * [PackageIconVersions] counter for [packageName] when this entry was built. An
+   * in-place update that only changes the icon leaves every other field equal, so
+   * this is what makes the entry change, the apps flow emit and the icon reload.
+   */
+  val iconVersion: Int = 0,
 )
+
+/** Cache key for a rendered icon; the icon version keeps a pre-update bitmap from being reused. */
+internal fun iconCacheKey(key: String, sizePx: Int, app: LaunchableApp?): String =
+  "$key@$sizePx@${app?.iconAsset}@${app?.iconVersion ?: 0}"
+
+/**
+ * Per-package counter bumped from [LauncherApps.Callback] when a package changes or
+ * (re)appears, so an icon-only update invalidates just that package's entry and
+ * cached icons. Untouched packages keep their version, their entry stays equal and
+ * their icons stay cached. Callbacks arrive on the main thread while [AppCatalog.refresh]
+ * reads on IO, hence the synchronization.
+ */
+internal class PackageIconVersions {
+  private val versions = HashMap<String, Int>()
+
+  @Synchronized fun version(packageName: String): Int = versions[packageName] ?: 0
+
+  /**
+   * Copy of the counters as of now. [AppCatalog.refresh] takes this before listing
+   * activities, so an update landing mid-refresh cannot pair the pre-update
+   * [LauncherActivityInfo] with the new version and cache the old icon under it;
+   * that update's own refresh then rebuilds the entry with the new version.
+   */
+  @Synchronized fun snapshot(): Map<String, Int> = HashMap(versions)
+
+  @Synchronized fun bump(packageName: String) {
+    versions[packageName] = (versions[packageName] ?: 0) + 1
+  }
+
+  @Synchronized fun bump(packageNames: Array<out String>) {
+    for (packageName in packageNames) bump(packageName)
+  }
+}
 
 /**
  * Installed launchable apps for the current user, from [LauncherApps] (the launcher API that
@@ -60,12 +99,18 @@ class AppCatalog private constructor(private val context: Context) {
   val apps: StateFlow<List<LaunchableApp>> = _apps.asStateFlow()
   private val infos = HashMap<String, LauncherActivityInfo>()
   private val icons = LruCache<String, ImageBitmap>(160)
+  private val iconVersions = PackageIconVersions()
 
   private val callback = object : LauncherApps.Callback() {
     override fun onPackageRemoved(packageName: String, user: UserHandle) = refresh()
-    override fun onPackageAdded(packageName: String, user: UserHandle) = refresh()
-    override fun onPackageChanged(packageName: String, user: UserHandle) { icons.evictAll(); refresh() }
-    override fun onPackagesAvailable(packageNames: Array<out String>, user: UserHandle, replacing: Boolean) = refresh()
+    // Bump before refresh so the rebuilt entry carries the new version: an update or
+    // reinstall that only changes the icon still emits and reloads that icon, while
+    // every other package keeps its cached bitmap (no evictAll needed).
+    override fun onPackageAdded(packageName: String, user: UserHandle) { iconVersions.bump(packageName); refresh() }
+    override fun onPackageChanged(packageName: String, user: UserHandle) { iconVersions.bump(packageName); refresh() }
+    override fun onPackagesAvailable(packageNames: Array<out String>, user: UserHandle, replacing: Boolean) {
+      iconVersions.bump(packageNames); refresh()
+    }
     override fun onPackagesUnavailable(packageNames: Array<out String>, user: UserHandle, replacing: Boolean) = refresh()
   }
 
@@ -78,6 +123,8 @@ class AppCatalog private constructor(private val context: Context) {
     scope.launch {
       try {
         val core = corePackages()
+        // Snapshot before listing: see PackageIconVersions.snapshot.
+        val versions = iconVersions.snapshot()
         val list = launcher.getActivityList(null, user)
           .filterNot { it.componentName.packageName == context.packageName && !it.componentName.className.endsWith(".MainActivity") }
         val collator = Collator.getInstance(Locale.getDefault())
@@ -92,7 +139,7 @@ class AppCatalog private constructor(private val context: Context) {
             // Only the glyph apps are monochrome; every other app, system or not, keeps its icon.
             val role = core[pkg]?.takeIf { it in LauncherPresentation.coreRoles }
             val asset = LauncherPresentation.iconAsset(pkg, role)
-            LaunchableApp(key, pkg, info.label.toString(), asset != null, system, appInfo.category, asset, role)
+            LaunchableApp(key, pkg, info.label.toString(), asset != null, system, appInfo.category, asset, role, versions[pkg] ?: 0)
           }
         }.sortedWith(compareBy(collator) { it.label })
         _apps.value = apps
@@ -107,7 +154,7 @@ class AppCatalog private constructor(private val context: Context) {
   /** Icon at [sizePx]: the glyph for core apps, see [LaunchableApp.monochrome], else the full icon. Off the main thread. */
   fun icon(key: String, sizePx: Int): ImageBitmap? {
     val app = app(key)
-    val cacheKey = "$key@$sizePx@${app?.iconAsset}"
+    val cacheKey = iconCacheKey(key, sizePx, app)
     icons.get(cacheKey)?.let { return it }
     val info = synchronized(infos) { infos[key] } ?: return null
     return try {
