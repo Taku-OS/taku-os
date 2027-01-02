@@ -1,0 +1,27 @@
+plugins {
+    id 'com.android.library' version '9.2.1'
+}
+
+layout.buildDirectory = file('../../out/design-system-host-tests')
+
+def library = file('../../system/design-system')
+
+android {
+    namespace 'org.agentos.design'
+    compileSdk 36
+    defaultConfig { minSdk 33 }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    sourceSets.main {
+        kotlin.srcDirs "$library/android/src", "$library/android/glass", "$library/generated/android/src"
+        res.srcDirs "$library/res", "$library/generated/android/res"
+    }
+    testOptions.unitTests.includeAndroidResources = true
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.16.1'
+}

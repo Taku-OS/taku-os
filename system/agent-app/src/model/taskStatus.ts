@@ -115,7 +115,7 @@ export function taskState(read: unknown, threadId: string): TaskState | null {
   // A request the chat cannot draw (a credential, a global runtime prompt) still stops a working Task.
   const status: TaskStatus = questions.length > 0 || working && unsupported > 0 ? 'needsYou'
     : working ? 'inProgress'
-    : ['failed', 'needs_user'].includes(string(task.state)) ? 'failed' : 'done';
+    : task.state === 'needs_user' ? 'needsYou' : task.state === 'failed' ? 'failed' : 'done';
   if (!working) return {status, atWork: questions.length > 0, questions};
   const result: TaskState = {status, atWork: true, questions};
   const step = taskStep(native.step), plan = taskPlan(native.plan), turnId = string(native.activeTurnId);
@@ -132,7 +132,7 @@ export function taskState(read: unknown, threadId: string): TaskState | null {
 export function sessionTaskState(session: SessionView): TaskState | null {
   if (!session.ready) return null;
   const status: TaskStatus = session.questions.length > 0 || session.running && session.nativeOnlyRequests > 0 ? 'needsYou'
-    : session.running ? 'inProgress' : session.taskFailure ? 'failed' : 'done';
+    : session.running ? 'inProgress' : session.taskFailure ? session.taskState === 'needs_user' ? 'needsYou' : 'failed' : 'done';
   return {status, atWork: session.running || session.questions.length > 0, questions: session.questions};
 }
 
@@ -182,7 +182,7 @@ export function retainTasks(board: TaskBoard, ids: readonly string[]): TaskBoard
 
 /** How long to wait before reading the followed Tasks again. */
 export function pollDelay(board: TaskBoard, ids: readonly string[]): number {
-  return ids.some(id => isLive(board.states[id]?.status)) ? LIVE_POLL_MS : IDLE_POLL_MS;
+  return ids.some(id => board.states[id]?.atWork) ? LIVE_POLL_MS : IDLE_POLL_MS;
 }
 
 /**
@@ -190,7 +190,7 @@ export function pollDelay(board: TaskBoard, ids: readonly string[]): number {
  * reads them all; the rounds between read only the Tasks at work, whose state is what changes.
  */
 export function roundTasks(board: TaskBoard, ids: readonly string[], round: number): string[] {
-  const live = ids.filter(id => isLive(board.states[id]?.status));
+  const live = ids.filter(id => board.states[id]?.atWork);
   return round % SWEEP_EVERY === 0 || !live.length ? [...ids] : live;
 }
 
@@ -300,7 +300,8 @@ export interface TaskCard<T> {
 }
 
 /**
- * The Task cards in the main stream: every Task that needs the user, a Task the user just answered
+ * The Task cards in the main stream: every Task that waits for the user's answer, one that stopped
+ * because it needs the user until its page was read, a Task the user just answered
  * from here for as long as it keeps working on that answer, and every Task that finished with a
  * reply the user has not read (the list's `unread`), until it is opened.
  */
@@ -309,7 +310,7 @@ export function taskCards<T extends {id: string; unread?: boolean; working?: boo
   const cards: TaskCard<T>[] = [];
   for (const thread of tasks) {
     const state = board.states[thread.id];
-    if (state?.status === 'needsYou') cards.push({thread, status: 'needsYou', decision: taskDecision(state.questions, labels), answer: ''});
+    if (state?.status === 'needsYou' && (state.atWork || thread.unread)) cards.push({thread, status: 'needsYou', decision: taskDecision(state.questions, labels), answer: ''});
     else if (state?.status === 'inProgress' && board.answered[thread.id])
       cards.push({thread, status: 'inProgress', decision: null, answer: board.answered[thread.id]});
     else if (thread.unread && !thread.working && (state === undefined || state.status === 'done' || state.status === 'failed'))

@@ -16,7 +16,7 @@ final class PhoneContentWellbeing {
 
     static JSONObject execute(JSONObject call,boolean approved,Gateway gateway) throws Exception {
         JSONObject args=new JSONObject(call.getJSONObject("arguments").toString());
-        String mode=NativeBridge.phonePermission(call.optString("threadId"));
+        String mode=NativeBridge.callPermission(call);
         boolean read=ContentWellbeingPolicy.observation(args);
         if(!read)ContentWellbeingPolicy.gate(mode,approved);
         String pkg=ContentSignals.usagePackage(args);

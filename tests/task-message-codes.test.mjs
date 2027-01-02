@@ -11,10 +11,21 @@ const runtime = read('system/assistant/broker/org/agentos/lab/CodexAppServer.jav
 const execution = read('system/assistant/broker/org/agentos/lab/TaskExecution.java');
 const causes = read('system/assistant/broker/org/agentos/lab/TurnFailure.java');
 const startFailures = read('system/assistant/broker/org/agentos/lab/RuntimeStartFailure.java');
+const eventOutcome = read('system/assistant/broker/org/agentos/lab/EventOutcome.java');
+const eventJobs = read('system/assistant/broker/org/agentos/lab/ProactiveEventJobs.java');
 const gui = read('system/agent-app/src/model/taskMessage.ts');
 
-const entries = [...broker.matchAll(/Map\.entry\("((?:[^"\\]|\\.)*)", "([A-Z_]+)"\)/g)].map(([, message, code]) => ({message, code}));
+const brokerConstants = new Map(
+  [...broker.matchAll(/private static final String ([A-Z_]+) = "((?:[^"\\]|\\.)*)";/g)].map(([, name, value]) => [name, value]),
+);
+const messageCodesBlock = /MESSAGE_CODES = Map\.ofEntries\(([\s\S]*?)\);/.exec(broker)?.[1] ?? '';
+const entries = [...messageCodesBlock.matchAll(/Map\.entry\((?:"((?:[^"\\]|\\.)*)"|([A-Z_]+)), "([A-Z_]+)"\)/g)]
+  .map(([, literal, constant, code]) => ({message: literal ?? brokerConstants.get(constant) ?? '', code}));
 const startFailureCodes = [...startFailures.matchAll(/^\s+([A-Z][A-Z0-9_]*)\(/gm)].map(([, code]) => code);
+const eventObstacleCodes = [...eventOutcome.matchAll(/^\s+(EVENT_[A-Z0-9_]+)\(/gm)].map(([, code]) => code);
+// A wake the bus closed before it ran: its record is written with its code beside the message.
+const eventClosings = [...eventJobs.matchAll(/, ([A-Z_]+), Map\.of\("messageCode", "([A-Z_]+)"\)/g)]
+  .map(([, constant, code]) => ({code, message: new RegExp(`static final String ${constant} = "([^"]*)";`).exec(eventJobs)?.[1]}));
 const block = name => gui.slice(gui.indexOf(`const ${name}`), gui.indexOf('};', gui.indexOf(`const ${name}`)));
 const codesIn = text => new Set([...text.matchAll(/^\s+([A-Z_]+): \[/gm)].map(([, code]) => code));
 const brokerNotes = new Set([...(/NOTE_CODES = Map\.of\(([^;]*)\);/.exec(broker)?.[1] ?? '').matchAll(/"([A-Z_]+)"/g)].map(([, code]) => code));
@@ -22,7 +33,19 @@ const brokerNotes = new Set([...(/NOTE_CODES = Map\.of\(([^;]*)\);/.exec(broker)
 test('every broker message code has a GUI translation and vice versa', () => {
   assert.ok(entries.length >= 10, 'MESSAGE_CODES was found');
   assert.ok(startFailureCodes.includes('RUNTIME_NOT_INSTALLED'), 'RuntimeStartFailure was found');
-  assert.deepEqual(new Set([...entries.map(entry => entry.code), ...startFailureCodes]), codesIn(block('MESSAGES')));
+  assert.ok(eventObstacleCodes.includes('EVENT_NEEDS_PERMISSION'), 'EventOutcome.Obstacle was found');
+  assert.ok(eventClosings.some(closing => closing.code === 'EVENT_PROPOSAL_EXPIRED'), 'ProactiveEventJobs closings were found');
+  assert.deepEqual(
+    new Set([...entries.map(entry => entry.code), ...startFailureCodes, ...eventObstacleCodes, ...eventClosings.map(closing => closing.code)]),
+    codesIn(block('MESSAGES')),
+  );
+});
+
+test('an event proposal that closed by itself reads the same in the record and in the English GUI', () => {
+  for (const {code, message} of eventClosings) {
+    assert.equal(taskMessage('en', code, message), message);
+    assert.notEqual(taskMessage('zh', code, message), message);
+  }
 });
 
 test('the GUI treats exactly the broker\'s runtime start failures as never delivered', () => {

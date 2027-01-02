@@ -134,7 +134,7 @@ final class DiningBookingReconciliation {
                 requireIdle(request.thread());
                 requireEnded(directory);
                 try (CleanupWork.Held held = NativeBridge.lock()) {
-                    if (!"full".equals(NativeBridge.phonePermissions.getOrDefault(request.thread(), "full"))) {
+                    if (!"full".equals(NativeBridge.phonePermission(request.thread()))) {
                         throw error("BOOKING_PERMISSION_DENIED");
                     }
                 }

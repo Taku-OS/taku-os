@@ -18,7 +18,7 @@ final class PhoneNativeTools {
     .put("required",new JSONArray().put("label").put("value").put("style"))
     .put("properties",new JSONObject().put("label",string(80)).put("value",string(500))
       .put("style",new JSONObject().put("type","string").put("enum",new JSONArray().put("field").put("fact").put("notice"))));
-  tools.put(tool("confirm_action","Show the actual consequential action for the user to confirm, modify, or cancel in a native bottom card. Include the exact target, full date, time, participants and material notes/conditions as applicable. Wait for the real response; displayed is not confirmed. The response authorizes only the shown snapshot, once; changed details require a new confirmation. Never request passwords or verification codes."+returnTo,new JSONObject()
+  tools.put(tool("confirm_action","Show the actual consequential action for the user to confirm, modify, or cancel in a native bottom card. Include the exact target, full date, time, participants and material notes/conditions as applicable. Wait for the real response; displayed is not confirmed. The response authorizes only the shown snapshot, once; changed details require a new confirmation, which names the changed one in revises. Never request passwords or verification codes."+returnTo,new JSONObject()
     .put("title",string(120)).put("summary",string(300))
     .put("fields",new JSONObject().put("type","array").put("minItems",1).put("maxItems",8).put("items",field))
     .put("confirmLabel",string(40))
@@ -282,7 +282,7 @@ final class PhoneNativeTools {
   tools.put(PhoneSurf.definition());
   tools.put(tool("shopping_compare","Compare Google Shopping offers via Taku Proxy. Send only a public product name or model. Keep private context out of the query. This sends the query to external providers and may use Taku credits.",ShoppingCompareProxy.schema(),"query"));
   for(JSONObject vaultTool:PhoneVault.definitions())tools.put(vaultTool);
-  return new JSONArray().put(new JSONObject().put("type","namespace").put("name","taku_phone").put("description","Authorized user's Android phone primitives. Actions use the server-assigned per-thread execution screen; the model cannot select another thread's screen. With explicit user intent, prepare_foreground_draft may address a verified conversation on the main screen and notebook_open may open a saved Notebook item or its original post there.").put("tools",tools));
+  return new JSONArray().put(new JSONObject().put("type","namespace").put("name","taku_phone").put("description","Authorized user's Android phone primitives. Actions use the server-assigned per-thread execution screen; the model cannot select another thread's screen. With explicit user intent, prepare_foreground_draft may address a verified conversation on the main screen and notebook_open may open a saved Notebook item or its original post there.").put("tools",PhoneConfirmation.revisable(tools,java.util.Set.of("confirm_action","spotify"))));
  }
  static JSONObject string(int max)throws Exception{return new JSONObject().put("type","string").put("minLength",1).put("maxLength",max);}
  private static JSONObject notebookEntryId()throws Exception{return string(64).put("minLength",64).put("pattern","^[0-9a-f]{64}$");}
@@ -418,7 +418,7 @@ final class PhoneNativeTools {
    return () -> {
     if(!NativeBridge.phoneTurnActive(call))throw new IOException("TURN_NOT_ACTIVE");
     JSONObject args=new JSONObject(snapshot);
-    String mode=NativeBridge.phonePermission(call.optString("threadId"));
+    String mode=NativeBridge.callPermission(call);
     if(!DeviceSettingsBridge.observation(args)&&("readOnly".equals(mode)||!approved&&("ask".equals(mode)||DeviceSettingsBridge.requiresApproval(args))))
      throw new IOException("SETTINGS_CONFIRMATION_REQUIRED");
     return text(DeviceSettingsBridge.control(args).toString());
@@ -429,7 +429,7 @@ final class PhoneNativeTools {
    return () -> {
     if(!NativeBridge.phoneTurnActive(call))throw new IOException("TURN_NOT_ACTIVE");
     JSONObject args=new JSONObject(snapshot);
-    String mode=NativeBridge.phonePermission(call.optString("threadId"));
+    String mode=NativeBridge.callPermission(call);
     if(!BackupBridge.observation(args)&&("readOnly".equals(mode)||!approved&&("ask".equals(mode)||BackupBridge.requiresApproval(args))))
      throw new IOException("BACKUP_CONFIRMATION_REQUIRED");
     return text(BackupBridge.control(args,actionConfirmation).toString());
@@ -454,7 +454,7 @@ final class PhoneNativeTools {
    return () -> {
     if(!NativeBridge.phoneTurnActive(call))throw new IOException("TURN_NOT_ACTIVE");
     JSONObject args=new JSONObject(snapshot);
-    String mode=NativeBridge.phonePermission(call.optString("threadId"));
+    String mode=NativeBridge.callPermission(call);
     if(!FilesBridge.observation(args)&&("readOnly".equals(mode)||!approved&&("ask".equals(mode)||FilesBridge.requiresApproval(args))))
      throw new IOException("FILES_CONFIRMATION_REQUIRED");
     return text(FilesBridge.control(args).toString());
@@ -465,7 +465,7 @@ final class PhoneNativeTools {
    return () -> {
     if(!NativeBridge.phoneTurnActive(call))throw new IOException("TURN_NOT_ACTIVE");
     JSONObject args=new JSONObject(snapshot);
-    String mode=NativeBridge.phonePermission(call.optString("threadId"));
+    String mode=NativeBridge.callPermission(call);
     if(!PhotosBridge.observation(args)&&("readOnly".equals(mode)||!approved&&("ask".equals(mode)||PhotosBridge.requiresApproval(args))))
      throw new IOException("PHOTOS_CONFIRMATION_REQUIRED");
     return text(PhotosBridge.control(args).toString());
@@ -476,7 +476,7 @@ final class PhoneNativeTools {
    return () -> {
     if(!NativeBridge.phoneTurnActive(call))throw new IOException("TURN_NOT_ACTIVE");
     JSONObject args=new JSONObject(snapshot);
-    String mode=NativeBridge.phonePermission(call.optString("threadId"));
+    String mode=NativeBridge.callPermission(call);
     if(!AppsBridge.observation(args)&&("readOnly".equals(mode)||!approved&&("ask".equals(mode)||AppsBridge.requiresApproval(args))))
      throw new IOException("APPS_CONFIRMATION_REQUIRED");
     return text(AppsBridge.control(args,actionConfirmation).toString());
@@ -487,7 +487,7 @@ final class PhoneNativeTools {
    return () -> {
     if(!NativeBridge.phoneTurnActive(call))throw new IOException("TURN_NOT_ACTIVE");
     JSONObject args=new JSONObject(snapshot);
-    String mode=NativeBridge.phonePermission(call.optString("threadId"));
+    String mode=NativeBridge.callPermission(call);
     if(!WeatherBridge.observation(args)&&!("full".equals(mode)||"ask".equals(mode)&&approved))
      throw new IOException("WEATHER_CONFIRMATION_REQUIRED");
     return text(WeatherBridge.control(args).toString());
@@ -498,7 +498,7 @@ final class PhoneNativeTools {
    return () -> {
     if(!NativeBridge.phoneTurnActive(call))throw new IOException("TURN_NOT_ACTIVE");
     JSONObject args=new JSONObject(snapshot);
-    String mode=NativeBridge.phonePermission(call.optString("threadId"));
+    String mode=NativeBridge.callPermission(call);
     if(!MediaBridge.observation(args)&&("readOnly".equals(mode)||"ask".equals(mode)&&!approved))
      throw new IOException("MEDIA_CONFIRMATION_REQUIRED");
     return text(MediaBridge.control(args).toString());
@@ -509,7 +509,7 @@ final class PhoneNativeTools {
    return () -> {
     if(!NativeBridge.phoneTurnActive(call))throw new IOException("TURN_NOT_ACTIVE");
     JSONObject args=new JSONObject(snapshot);
-    String mode=NativeBridge.phonePermission(call.optString("threadId"));
+    String mode=NativeBridge.callPermission(call);
     if(!RecorderBridge.observation(args)&&("readOnly".equals(mode)||!approved&&("ask".equals(mode)||RecorderBridge.requiresApproval(args))))
      throw new IOException("RECORDER_CONFIRMATION_REQUIRED");
     return text(RecorderBridge.control(args,actionConfirmation).toString());
@@ -520,7 +520,7 @@ final class PhoneNativeTools {
    return () -> {
     if(!NativeBridge.phoneTurnActive(call))throw new IOException("TURN_NOT_ACTIVE");
     JSONObject args=new JSONObject(snapshot);
-    String mode=NativeBridge.phonePermission(call.optString("threadId"));
+    String mode=NativeBridge.callPermission(call);
     if(!CameraBridge.observation(args)&&("readOnly".equals(mode)||!approved&&("ask".equals(mode)||CameraBridge.requiresApproval(args))))
      throw new IOException("CAMERA_CONFIRMATION_REQUIRED");
     return text(CameraBridge.control(args,actionConfirmation).toString());
@@ -531,7 +531,7 @@ final class PhoneNativeTools {
    return () -> {
     if(!NativeBridge.phoneTurnActive(call))throw new IOException("TURN_NOT_ACTIVE");
     JSONObject args=new JSONObject(snapshot);
-    if(!NotificationsBridge.observation(args)&&(!approved||"readOnly".equals(NativeBridge.phonePermission(call.optString("threadId")))))
+    if(!NotificationsBridge.observation(args)&&(!approved||"readOnly".equals(NativeBridge.callPermission(call))))
      throw new IOException("NOTIFICATIONS_CONFIRMATION_REQUIRED");
     return text(NotificationsBridge.control(args,actionConfirmation).toString());
    };
@@ -541,7 +541,7 @@ final class PhoneNativeTools {
    return () -> {
     if(!NativeBridge.phoneTurnActive(call))throw new IOException("TURN_NOT_ACTIVE");
     JSONObject args=new JSONObject(snapshot);
-    String mode=NativeBridge.phonePermission(call.optString("threadId"));
+    String mode=NativeBridge.callPermission(call);
     if(!CallsBridge.observation(args)&&("readOnly".equals(mode)||!approved&&("ask".equals(mode)||CallsBridge.requiresApproval(args))))
      throw new IOException("CALLS_CONFIRMATION_REQUIRED");
     return text(CallsBridge.control(args,actionConfirmation).toString());
@@ -552,7 +552,7 @@ final class PhoneNativeTools {
    return () -> {
     if(!NativeBridge.phoneTurnActive(call))throw new IOException("TURN_NOT_ACTIVE");
     JSONObject args=new JSONObject(snapshot);
-    if(!SmsBridge.observation(args)&&(!approved||"readOnly".equals(NativeBridge.phonePermission(call.optString("threadId")))))
+    if(!SmsBridge.observation(args)&&(!approved||"readOnly".equals(NativeBridge.callPermission(call))))
      throw new IOException("SMS_CONFIRMATION_REQUIRED");
     return text(SmsBridge.control(args,actionConfirmation).toString());
    };
@@ -560,12 +560,12 @@ final class PhoneNativeTools {
   if(toolName(call).equals("food_delivery")) {
    JSONObject frozen;
    try { frozen=new JSONObject(call.toString()); } catch(Exception invalid) { return () -> failure("FOOD_DELIVERY_INVALID_ARGUMENT"); }
-   return () -> text(PhoneFoodDelivery.execute(frozen,NativeBridge.phonePermission(frozen.optString("threadId")),approved).toString());
+   return () -> text(PhoneFoodDelivery.execute(frozen,NativeBridge.callPermission(frozen),approved).toString());
   }
   DiningBookingInput.Request booking = bookingTurns.scope(call, CodexAppServer.currentRequest, CodexAppServer.activeThread);
   if(toolName(call).equals("mail")) {
    String snapshot=call.optJSONObject("arguments")==null?"{}":call.optJSONObject("arguments").toString();
-   String permission=NativeBridge.phonePermission(call.optString("threadId"));
+   String permission=NativeBridge.callPermission(call);
    return () -> MailBridge.execute(new JSONObject(snapshot),permission,approved);
   }
   if(toolName(call).equals("identify_song")) {
@@ -582,10 +582,9 @@ final class PhoneNativeTools {
   }
   if(toolName(call).equals("spotify")) {
    String snapshot=call.optJSONObject("arguments")==null?"{}":call.optJSONObject("arguments").toString();
-   String thread=call.optString("threadId");
    return () -> {
     JSONObject args=new JSONObject(snapshot);
-    String permission=NativeBridge.phonePermission(thread);
+    String permission=NativeBridge.callPermission(call);
     return SpotifyApproval.toolReply(PhoneSpotify.execute(args,permission,approved),spotifyHandoff);
    };
   }
@@ -656,14 +655,14 @@ final class PhoneNativeTools {
   if(name.equals("calendar"))return text(CalendarBridge.control(args).toString());
   if(name.equals("calls")) {
    if(!NativeBridge.phoneTurnActive(p))throw new IOException("TURN_NOT_ACTIVE");
-   String callsMode=NativeBridge.phonePermission(p.optString("threadId"));
+   String callsMode=NativeBridge.callPermission(p);
    if(!CallsBridge.observation(args)&&("readOnly".equals(callsMode)||"ask".equals(callsMode)||CallsBridge.requiresApproval(args)))
     throw new IOException("CALLS_CONFIRMATION_REQUIRED");
    return text(CallsBridge.control(args).toString());
   }
   if(name.equals("photos")){
    if(!NativeBridge.phoneTurnActive(p))throw new IOException("TURN_NOT_ACTIVE");
-   String photosMode=NativeBridge.phonePermission(p.optString("threadId"));
+   String photosMode=NativeBridge.callPermission(p);
    if(!PhotosBridge.observation(args)&&(!"full".equals(photosMode)||PhotosBridge.requiresApproval(args)))throw new IOException("PHOTOS_CONFIRMATION_REQUIRED");
    return text(PhotosBridge.control(args).toString());
   }
@@ -671,18 +670,18 @@ final class PhoneNativeTools {
   if(name.equals("clock"))return text(ClockBridge.control(args).toString());
 
   if(name.equals("media")){
-   if(!MediaBridge.observation(args)&&!"full".equals(NativeBridge.phonePermission(p.optString("threadId"))))
+   if(!MediaBridge.observation(args)&&!"full".equals(NativeBridge.callPermission(p)))
     throw new IOException("MEDIA_CONFIRMATION_REQUIRED");
    return text(MediaBridge.control(args).toString());
   }
   if(name.equals("weather")){
-   if(!WeatherBridge.observation(args)&&!"full".equals(NativeBridge.phonePermission(p.optString("threadId"))))
+   if(!WeatherBridge.observation(args)&&!"full".equals(NativeBridge.callPermission(p)))
     throw new IOException("WEATHER_CONFIRMATION_REQUIRED");
    return text(WeatherBridge.control(args).toString());
   }
   if(name.equals("device_settings")) {
    if(!NativeBridge.phoneTurnActive(p))throw new IOException("TURN_NOT_ACTIVE");
-   if(!DeviceSettingsBridge.observation(args)&&(!"full".equals(NativeBridge.phonePermission(p.optString("threadId")))||DeviceSettingsBridge.requiresApproval(args)))
+   if(!DeviceSettingsBridge.observation(args)&&(!"full".equals(NativeBridge.callPermission(p))||DeviceSettingsBridge.requiresApproval(args)))
     throw new IOException("SETTINGS_CONFIRMATION_REQUIRED");
    return text(DeviceSettingsBridge.control(args).toString());
   }
@@ -694,19 +693,19 @@ final class PhoneNativeTools {
 
   if(name.equals("files")){
    if(!NativeBridge.phoneTurnActive(p))throw new IOException("TURN_NOT_ACTIVE");
-   String filesMode=NativeBridge.phonePermission(p.optString("threadId"));
+   String filesMode=NativeBridge.callPermission(p);
    if(!FilesBridge.observation(args)&&(!"full".equals(filesMode)||FilesBridge.requiresApproval(args)))throw new IOException("FILES_CONFIRMATION_REQUIRED");
    return text(FilesBridge.control(args).toString());
   }
   if(name.equals("sms"))return text(SmsBridge.control(args).toString());
   if(name.equals("recorder")){
-   String recorderMode=NativeBridge.phonePermission(p.optString("threadId"));
+   String recorderMode=NativeBridge.callPermission(p);
    if(!RecorderBridge.observation(args)&&("readOnly".equals(recorderMode)||"ask".equals(recorderMode)||RecorderBridge.requiresApproval(args)))
     throw new IOException("RECORDER_CONFIRMATION_REQUIRED");
    return text(RecorderBridge.control(args).toString());
   }
   if(name.equals("camera")){
-   String cameraMode=NativeBridge.phonePermission(p.optString("threadId"));
+   String cameraMode=NativeBridge.callPermission(p);
    if(!CameraBridge.observation(args)&&("readOnly".equals(cameraMode)||"ask".equals(cameraMode)||CameraBridge.requiresApproval(args)))
     throw new IOException("CAMERA_CONFIRMATION_REQUIRED");
    return text(CameraBridge.control(args).toString());
@@ -736,7 +735,7 @@ final class PhoneNativeTools {
   }
   if(name.equals("apps")) {
    if(!NativeBridge.phoneTurnActive(p))throw new IOException("TURN_NOT_ACTIVE");
-   String appsMode=NativeBridge.phonePermission(p.optString("threadId"));
+   String appsMode=NativeBridge.callPermission(p);
    if(!AppsBridge.observation(args)&&(!"full".equals(appsMode)||AppsBridge.requiresApproval(args)))throw new IOException("APPS_CONFIRMATION_REQUIRED");
    return text(AppsBridge.control(args).toString());
   }
@@ -769,7 +768,7 @@ final class PhoneNativeTools {
   if(name.equals("notebook_open"))return openNotebook(args);
   if(name.equals("notebook_read_video"))return NotebookVideoBridge.read(args);
   if(name.equals("notebook_save_note")){
-   NotebookNoteTool.admit(args,NativeBridge.phonePermission(p.optString("threadId")),approved);
+   NotebookNoteTool.admit(args,NativeBridge.callPermission(p),approved);
    return notebook("saveNote",args);
   }
   String management=notebookManagementMethod(name);
@@ -786,7 +785,7 @@ final class PhoneNativeTools {
    }
   }
   if(name.equals("memory_remember") || name.equals("memory_manage")){
-   String accessMode=NativeBridge.phonePermission(p.getString("threadId"));
+   String accessMode=NativeBridge.callPermission(p);
    if(!"full".equals(accessMode) && !("ask".equals(accessMode)&&approved))return failure("MEMORY_CONFIRMATION_REQUIRED");
    return text(MemoryBridge.provider(name.equals("memory_remember") ? "remember" : "manageExplicit",args).toString());
   }
@@ -795,7 +794,7 @@ final class PhoneNativeTools {
    return text(NotebookBridge.provider(PhoneAppCatalog.currentUser(),"librarySearch",request).toString());
   }
   if(name.equals("library_write")){
-   String accessMode=NativeBridge.phonePermission(p.getString("threadId"));
+   String accessMode=NativeBridge.callPermission(p);
    if(!"full".equals(accessMode) && !("ask".equals(accessMode)&&approved))return failure("LIBRARY_WRITE_NOT_ALLOWED");
    return text(NotebookBridge.provider(PhoneAppCatalog.currentUser(),"libraryWrite",args).toString());
   }
@@ -838,17 +837,18 @@ final class PhoneNativeTools {
      args.getString("url"),args.getString("question"),args.optString("mode","auto"),VideoUnderstandClient.loadConfig()).toString());
   }
   String thread = p.optString("threadId");
+  java.util.function.BooleanSupplier stillAllowed = NativeBridge.stillAllowed(p, approved);
   if (name.equals("request_apps")) {
    java.util.Map<String, String> apps = new java.util.LinkedHashMap<>();
    for (String pkg : packages(args)) apps.put(pkg, PhoneAppCatalog.requireLaunchable(pkg).optString("label", pkg));
-   return text(DedicatedScreensOnDevice.shared().request(thread, apps, args.optString("taskTitle"), p.optString("turnId")).toString());
+   return text(DedicatedScreensOnDevice.shared().request(thread, apps, args.optString("taskTitle"), p.optString("turnId"), stillAllowed).toString());
   }
   if (name.equals("hand_over_screen"))
    return text(DedicatedScreensOnDevice.shared().keepForUser(thread, p.optString("turnId")).toString());
   if (name.equals("screen_status"))
    return text(DedicatedScreensOnDevice.shared().status(thread).toString());
   if (name.equals("release_apps"))
-   return text(DedicatedScreensOnDevice.shared().release(thread, packages(args)).toString());
+   return text(DedicatedScreensOnDevice.shared().release(thread, packages(args), stillAllowed).toString());
   if (name.equals("read_web_address")) {
    if (!PhoneBrowserAddress.CHROME.equals(args.opt("packageName"))) throw new IOException("BROWSER_ADDRESS_UNSUPPORTED");
    boolean hasElisionOption=args.has("allowSchemeElided");
@@ -890,7 +890,7 @@ final class PhoneNativeTools {
       return actionResult(observation,result,mode);
      }
      return executeScreen(p, arguments, toolName, screen,observation,mode);
-    });
+    }, stillAllowed);
  }
  private static JSONObject readWebAddress(PhoneExecutionScreens.Screen screen,String origin,boolean allowSchemeElided)throws Exception {
   PhoneTextInput.AUTOMATION_LOCK.lockInterruptibly();

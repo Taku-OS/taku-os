@@ -3,14 +3,27 @@ import android.content.Context;
 import android.view.View;
 import android.widget.TextView;
 import java.util.Arrays;
+import java.util.Collections;
+import org.agentos.design.TakuAvatar;
+import org.agentos.design.TakuAvatarSize;
 import org.agentos.design.TakuBottomSheet;
 import org.agentos.design.TakuButton;
 import org.agentos.design.TakuButtonHierarchy;
 import org.agentos.design.TakuButtonSize;
+import org.agentos.design.TakuCheckBox;
 import org.agentos.design.TakuColor;
 import org.agentos.design.TakuColors;
+import org.agentos.design.TakuContentCard;
 import org.agentos.design.TakuDialog;
+import org.agentos.design.TakuDrawer;
+import org.agentos.design.TakuDrawerItem;
+import org.agentos.design.TakuEmptyState;
+import org.agentos.design.TakuFilter;
+import org.agentos.design.TakuFilterBar;
+import org.agentos.design.TakuFilterChip;
 import org.agentos.design.TakuFloatingControl;
+import org.agentos.design.TakuFloatingSize;
+import org.agentos.design.TakuFloatingStyle;
 import org.agentos.design.TakuGlassDrawable;
 import org.agentos.design.TakuGlassPreset;
 import org.agentos.design.TakuGlassView;
@@ -25,8 +38,10 @@ import org.agentos.design.TakuMenuItem;
 import org.agentos.design.TakuOpacity;
 import org.agentos.design.TakuPopupMenu;
 import org.agentos.design.TakuShownMenu;
+import org.agentos.design.TakuRadioButton;
 import org.agentos.design.TakuRadius;
 import org.agentos.design.TakuSearchField;
+import org.agentos.design.TakuSegmentedControl;
 import org.agentos.design.TakuShape;
 import org.agentos.design.TakuShapes;
 import org.agentos.design.TakuShadow;
@@ -37,6 +52,7 @@ import org.agentos.design.TakuText;
 import org.agentos.design.TakuTextField;
 import org.agentos.design.TakuTheme;
 import org.agentos.design.TakuToast;
+import org.agentos.design.TakuToastAction;
 import org.agentos.design.TakuToastTone;
 import org.agentos.design.TakuToggle;
 import org.agentos.design.glass.GlassOptics;
@@ -114,6 +130,64 @@ final class JavaCaller {
         dialog.show();
         TakuBottomSheet sheet = new TakuBottomSheet(context, true);
         sheet.setContent("Add to your message", item, "Cancel");
+    }
+
+    static void variants(Context context, View anchor) {
+        TakuHeader header = new TakuHeader(context);
+        header.setSecondaryAction(TakuIcon.SEARCH, "Search", v -> { });
+        header.trailingSecondary.setEnabled(true);
+        header.setActionBadge(true, true);
+        header.setSecondaryActionBadge(false);
+        TakuFloatingControl add = new TakuFloatingControl(context);
+        add.setStyle(TakuFloatingStyle.PRIMARY);
+        add.setSize(TakuFloatingSize.LARGE);
+        TakuTextField note = new TakuTextField(context);
+        note.setMultiline(true);
+        TakuToastAction undo = new TakuToastAction("Undo", () -> note.editText.setText(null));
+        TakuToast.show(anchor, TakuToastTone.SUCCESS, "Moved to Places", undo);
+        TakuToast.show(anchor, TakuToastTone.SUCCESS, "Moved to Places", undo, 8000);
+        TakuDialog dialog = new TakuDialog(context);
+        dialog.setCustomContent("Edit collection", note, "Cancel", "Save", dialog::dismiss);
+        dialog.setCustomContent("Edit collection", note, "Cancel", "Save", () -> dialog.setBusy(true), false, "Saving...");
+    }
+
+    static View library(Context context) {
+        TakuSegmentedControl views = new TakuSegmentedControl(context);
+        views.setSegments(Arrays.asList("Timeline", "Collections"));
+        views.setOnSelectListener((control, index) -> control.select(index));
+        TakuFilterBar filters = new TakuFilterBar(context);
+        filters.setMultiple(true);
+        filters.setFilters(Arrays.asList(new TakuFilter("All"), new TakuFilter("Notes", TakuIcon.NOTE)), Collections.singleton(0));
+        filters.setOnFilterChangeListener((bar, selected) -> bar.setEnabled(!selected.isEmpty()));
+        TakuFilterChip chip = new TakuFilterChip(context);
+        chip.setOnCheckedChangeListener((changed, checked) -> changed.setEnabled(checked));
+        TakuCheckBox pick = new TakuCheckBox(context);
+        pick.setOnCheckedChangeListener((mark, checked) -> mark.setEnabled(checked));
+        TakuRadioButton only = new TakuRadioButton(context);
+        only.setChecked(true, false);
+        TakuAvatar person = new TakuAvatar(context);
+        person.setSize(TakuAvatarSize.LARGE);
+        person.setName("Alex");
+        TakuContentCard card = new TakuContentCard(context);
+        for (View child : new View[] {views, filters, chip, pick, only, person}) card.addView(child);
+        TakuEmptyState empty = new TakuEmptyState(context);
+        empty.setIcon(TakuIcon.FOLDER);
+        empty.setTitle("Nothing here yet");
+        empty.setMessage("Saves land here.");
+        empty.setAction("Write a note", v -> { });
+        card.addView(empty);
+        return card;
+    }
+
+    static void drawer(Context context) {
+        TakuDrawer drawer = new TakuDrawer(context);
+        drawer.setTitle("Memory");
+        drawer.setItems(Arrays.asList(
+                new TakuDrawerItem("Timeline", TakuIcon.CLOCK, () -> { }),
+                new TakuDrawerItem("Settings", TakuIcon.SETTINGS, true, () -> { })), 0);
+        drawer.setFooter("Stored only on this phone");
+        drawer.closeButton.setContentDescription("Close menu");
+        drawer.show();
     }
 
     static void glass(Context context, View host) {

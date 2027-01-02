@@ -129,6 +129,8 @@ public final class TaskBroker {
         if (code != null) {
             value.put("messageCode", code);
             if (!notes.isEmpty()) value.put("messageNotes", new JSONArray(notes));
+            EventOutcome.Obstacle obstacle = EventOutcome.Obstacle.fromMessage(base);
+            if (obstacle != null && !obstacle.detail(base).isEmpty()) value.put("messageDetail", obstacle.detail(base));
         }
         write(new File(dir, "state.json"), value.toString());
     }
@@ -139,13 +141,16 @@ public final class TaskBroker {
     static final String HARNESS_INCOMPLETE = " Some Harness receipts have not been saved; native execution results are unchanged.";
     private static final Map<String, String> NOTE_CODES = Map.of(HISTORY_UNSYNCED, "HISTORY_UNSYNCED", HARNESS_INCOMPLETE, "HARNESS_INCOMPLETE");
 
+    private static final String RESTARTED = "The background service restarted without confirming this turn completed. Check any actions already taken before resubmitting.";
+    private static final String DAMAGED = "The local task record is damaged. It was preserved and this turn was stopped. Check the results before resubmitting.";
+
     private static final Map<String, String> MESSAGE_CODES = Map.ofEntries(
             Map.entry("This turn failed. Please retry.", "TURN_FAILED"),
             Map.entry("Execution timed out. Check the results of any actions.", "TURN_TIMED_OUT"),
             Map.entry("Stopped. Completed actions will not be automatically undone.", "TURN_STOPPED"),
             Map.entry("The conversation was interrupted, but the underlying process has not confirmed stopping. Check the results of any actions.", "STOP_UNCONFIRMED"),
             Map.entry("This turn has ended. See the reply for the actual results.", "TURN_ENDED"),
-            Map.entry("The background service restarted without confirming this turn completed. Check any actions already taken before resubmitting.", "BROKER_RESTARTED"),
+            Map.entry(RESTARTED, "BROKER_RESTARTED"),
             Map.entry("Background execution failed. Check the results before retrying.", "BACKGROUND_FAILED"),
             Map.entry("Assistant network connection failed. Check the phone network and local proxy.", "NETWORK_FAILED"),
             Map.entry("The current model does not support images. Select a model that supports images, or remove images and screenshots before sending.", "IMAGE_MODEL_REQUIRED"),
@@ -155,13 +160,15 @@ public final class TaskBroker {
             Map.entry("Stopping. Completed actions will not be automatically undone.", "STOPPING"),
             Map.entry("Preparing the independent execution screen…", "PREPARING_SCREEN"),
             Map.entry("This device has no connected account. Connect an account to start a conversation; your message draft remains on the phone.", "NO_ACCOUNT"),
-            Map.entry("The local task record is damaged. It was preserved and this turn was stopped. Check the results before resubmitting.", "RECORD_DAMAGED"));
+            Map.entry(DAMAGED, "RECORD_DAMAGED"));
 
     /** The code of one of Taku's own task messages, or null for any other text (a model's own result). */
     static String messageCode(String message) {
         if (message == null) return null;
         TurnFailure failure = message.startsWith("[TURN_") ? TurnFailure.fromMessage(message) : null;
         if (failure != null) return failure.name();
+        EventOutcome.Obstacle obstacle = EventOutcome.Obstacle.fromMessage(message);
+        if (obstacle != null) return obstacle.name();
         RuntimeStartFailure start = RuntimeStartFailure.fromMessage(message);
         return start != null ? start.name() : MESSAGE_CODES.get(message);
     }
@@ -212,8 +219,8 @@ public final class TaskBroker {
                 "-n", "org.agentos.assistant/.TaskNotificationReceiver", "--es", "task_id", id);
     }
 
-    static void recoverInterrupted() throws Exception {
-        File[] directories = TASKS.listFiles();
+    static void recoverInterrupted(File tasks) throws Exception {
+        File[] directories = tasks.listFiles();
         if (directories == null) return;
         for (File directory : directories) {
             if (!directory.isDirectory()
@@ -221,39 +228,42 @@ public final class TaskBroker {
                     || new File(directory, "done").exists()) continue;
             try {
                 JSONObject status = new JSONObject(read(new File(directory, "state.json")));
-                if ("running".equals(status.optString("state"))) {
-                    JSONObject request = new JSONObject(read(new File(directory, "request.json")));
-                    state(directory, request, "failed", "The background service restarted without confirming this turn completed. Check any actions already taken before resubmitting.");
-                    finish(directory, "failed");
-                    notifyUser(request.getString("id"));
-                }
+                JSONObject request = new JSONObject(read(new File(directory, "request.json")));
+                EventOutcome.Verdict interrupted = new EventOutcome.Verdict("failed", RESTARTED);
+                // The bus knows more of an event job than its files: a step between the two may have been lost.
+                EventOutcome.Verdict end = EventTurn.isEvent(request)
+                        ? ProactiveEvents.recoverShared(request.getString("id"), new EventOutcome.Verdict(status.optString("state"), status.optString("message")), interrupted)
+                        : "running".equals(status.optString("state")) ? interrupted : null;
+                if (end == null) continue;
+                CodexAppServer.finishTask(directory, request, end.state(), end.message());
+                notifyUser(request.getString("id"));
             } catch (Exception invalidRecord) {
                 quarantine(directory);
             }
         }
     }
 
-    /** Preserve unreadable records in place; one interrupted write must not stop the queue. */
+    /** Preserve unreadable records in place; one interrupted write must not stop the queue. An event job that had concluded keeps that end. */
     static void quarantine(File directory) throws Exception {
         File status = new File(directory, "state.json");
         File preserved = new File(directory, "state.invalid.json");
         if (status.exists() && !preserved.exists() && !status.renameTo(preserved)) {
             throw new IOException("cannot preserve invalid state");
         }
-        String message = "The local task record is damaged. It was preserved and this turn was stopped. Check the results before resubmitting.";
+        EventOutcome.Verdict end = ProactiveEvents.concludeShared(directory.getName(), new EventOutcome.Verdict("failed", DAMAGED));
         write(
                 new File(directory, "response.json"),
-                new JSONObject().put("ok", false).put("message", message).toString());
+                new JSONObject().put("ok", false).put("message", end.message()).toString());
         write(
                 new File(directory, "state.json"),
                 new JSONObject()
                         .put("id", directory.getName())
-                        .put("state", "failed")
+                        .put("state", end.state())
                         .put("prompt", "")
-                        .put("message", message)
-                        .put("messageCode", messageCode(message))
+                        .put("message", end.message())
+                        .put("messageCode", messageCode(end.message()))
                         .toString());
-        write(new File(directory, "done"), "invalid-record");
+        write(new File(directory, "done"), end.message().equals(DAMAGED) ? "invalid-record" : end.state());
     }
 
     public static void main(String[] args) throws Exception {
@@ -285,7 +295,7 @@ public final class TaskBroker {
                 () -> MemoryProviderClient.call("decisionInputs", "{}"));
         // Reads the connected apps' event queue into the bus on its own thread; it only starts a timer here.
         ConnectorEvents.install();
-        recoverInterrupted();
+        recoverInterrupted(TASKS);
         retirePanelCapabilities();
         AccountBridge.start();
         NativeBridge.start();
@@ -334,11 +344,9 @@ public final class TaskBroker {
                             if (detail.startsWith("Assistant connection") || detail.startsWith("command exit="))
                                 diagnostic.put("operationError", detail.substring(0, Math.min(detail.length(), 400)));
                             write(new File(dir, "diagnostic.json"), diagnostic.toString());
-                            state(dir, r, "failed", detail.startsWith("Assistant network connection failed") || detail.startsWith("The current model does not support images") || detail.startsWith("Cannot confirm the current model's image capability")
+                            CodexAppServer.finishTask(dir, r, "failed", detail.startsWith("Assistant network connection failed") || detail.startsWith("The current model does not support images") || detail.startsWith("Cannot confirm the current model's image capability")
                                     ? detail : "Background execution failed. Check the results before retrying.");
-                            CodexAppServer.writePanelCompletion(dir, r, "failed");
                             notifyUser(r.getString("id"));
-                            finish(dir, "failed");
                         } catch (Exception invalidRecord) {
                             quarantine(dir);
                         }

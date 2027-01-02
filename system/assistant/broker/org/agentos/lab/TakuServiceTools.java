@@ -115,7 +115,7 @@ final class TakuServiceTools {
                 .put("type", "namespace")
                 .put("name", NAMESPACE)
                 .put("description", "Taku Proxy cloud services (3D generation like Hyper3D Rodin v2, media, and external APIs) authenticated with the user's Taku account.")
-                .put("tools", tools);
+                .put("tools", PhoneConfirmation.revisable(tools, java.util.Set.of("claw_start", "claw_game", "vinyl_batch", "rodin_batch", "call")));
     }
 
     private static JSONObject tool(String name, String description, JSONObject properties) throws Exception {

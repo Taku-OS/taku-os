@@ -45,8 +45,8 @@ export function ProactiveChatShot({language, interface: ui}: {language: SampleLa
     const bus = createFixtureEventBus({language});
     let stored: Record<string, number> = {};
     return createProposalFollower({
-      status: () => bus.repository.status(), proposals: () => bus.repository.proposals(), log: limit => bus.repository.log(limit, true),
-      confirm: taskId => bus.repository.confirm(taskId), decline: taskId => bus.repository.decline(taskId), task: taskId => bus.task(taskId),
+      status: () => bus.repository.status(), waiting: () => bus.repository.waiting(), log: limit => bus.repository.log(limit, true),
+      authorize: bus.repository.authorize, confirm: bus.repository.confirm, decline: bus.repository.decline, acknowledge: bus.repository.acknowledge, task: taskId => bus.task(taskId),
       loadSnoozes: async () => stored, saveSnoozes: async snoozes => { stored = snoozes; },
       publish: setBoard, now: clock,
       // The gallery reads once and after each action; it keeps no timer running.
@@ -71,10 +71,10 @@ export function ProactiveChatShot({language, interface: ui}: {language: SampleLa
     <View style={styles.cards}>
       {views.map(view => {
         const own = view.threadId === FIXTURE_MAIN_THREAD;
-        return <ProposalCard key={view.taskId} language={ui} view={view} now={FIXTURE_NOW}
+        return <ProposalCard key={view.id} language={ui} view={view} now={FIXTURE_NOW}
           conversation={own ? '' : threads.find(thread => thread.id === view.threadId)?.title ?? ''}
-          onConfirm={() => follower.confirm(view.taskId)} onDismiss={() => follower.decline(view.taskId)} onLater={() => follower.snooze(view.taskId)}
-          onShow={() => follower.show(view.taskId)} onClear={() => follower.dismiss(view.taskId)} onView={own ? undefined : () => {}} onManage={() => {}}/>;
+          onConfirm={reach => follower.confirm(view, reach)} onDismiss={() => follower.decline(view)} onLater={() => follower.snooze(view.id)}
+          onShow={() => follower.show(view.id)} onClear={() => follower.dismiss(view.id)} onView={own ? undefined : () => {}} onManage={() => {}}/>;
       })}
     </View>
   </ScrollView>;

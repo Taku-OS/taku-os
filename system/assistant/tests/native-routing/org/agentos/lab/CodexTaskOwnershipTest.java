@@ -70,6 +70,12 @@ public final class CodexTaskOwnershipTest {
             while((line=input.readLine())!=null) {
                 JSONObject request=new JSONObject(line);String method=request.optString("method");
                 if(!request.has("id"))continue;
+                if ("refused-call".equals(request.opt("id"))) {
+                    // The model ends its turn normally after the broker refused its call.
+                    event("item/completed", THREAD, "blocked-turn", message("all-done"));
+                    event("turn/completed", THREAD, "blocked-turn", null);
+                    continue;
+                }
                 JSONObject params=request.optJSONObject("params");
                 if(method.equals("turn/start")) {
                     String text=params.getJSONArray("input").getJSONObject(0).getString("text");
@@ -107,6 +113,14 @@ public final class CodexTaskOwnershipTest {
                         event("turn/started", THREAD, "budget-turn", null);
                         event("item/completed", THREAD, "budget-turn", message("mid-budget-progress"));
                         event("item/completed", THREAD, "budget-turn", message("deadline-progress"));
+                        continue;
+                    }
+                    if (text.equals("owned:blocked")) {
+                        emit(result(request, new JSONObject().put("turn", turn("blocked-turn", "inProgress"))));
+                        event("turn/started", THREAD, "blocked-turn", null);
+                        emit(new JSONObject().put("id", "refused-call").put("method", "item/tool/call").put("params", new JSONObject()
+                                .put("threadId", THREAD).put("turnId", "blocked-turn").put("callId", "call-1").put("namespace", "taku_phone").put("tool", "request_apps")
+                                .put("arguments", new JSONObject().put("packages", new JSONArray().put("com.example.shop")))));
                         continue;
                     }
                     if (text.equals("owned:starting")) { starting = request; continue; }
@@ -662,6 +676,73 @@ public final class CodexTaskOwnershipTest {
         }
     }
 
+    /** A grant withdrawn while the turn was finishing: the turn completed, yet every record says cancelled. */
+    private static void withdrawnEventTaskIsCancelled() throws Exception {
+        TaskBroker.ROOT = Files.createTempDirectory("codex-withdrawn-task-").toFile().getCanonicalFile();
+        File tasks = new File(TaskBroker.ROOT, "tasks");
+        long[] now = {1_800_000_000_000L};
+        ProactiveEvents events = new ProactiveEvents(new ProactiveEventBus(new ProactiveEventStore(new File(TaskBroker.ROOT, "events")), () -> now[0], java.time.ZoneId.of("UTC")),
+                new ProactiveEventJobs(tasks, id -> {}), () -> now[0]);
+        java.lang.reflect.Field shared = ProactiveEvents.class.getDeclaredField("shared");
+        shared.setAccessible(true);
+        ProactiveEventJobs.Publisher publisher = ProactiveEventJobs.publisher;
+        ProactiveEventJobs.publisher = (directory, thread) -> ProactiveEventJobs.write(new File(directory, "ready"), "1");
+        shared.set(null, events);
+        try {
+            JSONObject binding = events.control(new JSONObject().put("action", "set").put("threadId", THREAD).put("authorization", "preauthorized").put("instructions", "owned:completed")
+                    .put("cron", new JSONObject().put("expr", "* * * * *").put("timeZone", "UTC"))).getJSONObject("binding");
+            now[0] += 60_000;
+            check(events.tick() == 1, "The schedule is due");
+            File directory = new File(tasks, tasks.list()[0]);
+            JSONObject request = new JSONObject(TaskBroker.read(new File(directory, "request.json"))).put("prompt", "owned:completed");
+            check(ProactiveEvents.admitShared(request), "Running");
+            // Straight on the bus: the cancel marker has not reached the task yet when the turn completes.
+            events.bus.authorize(ProactiveEventBus.Caller.user(), binding.getString("id"), "proposal", "", binding.getLong("revision"), null);
+            CodexAppServer.run(directory, request);
+            JSONObject state = new JSONObject(TaskBroker.read(new File(directory, "state.json")));
+            check(TaskBroker.read(new File(directory, "done")).equals("cancelled") && state.getString("state").equals("cancelled"), "The record: " + state);
+            now[0] += 1000;
+            events.tick();
+            check(events.bus.wake(directory.getName()).getString("outcome").equals("cancelled"), "and the bus");
+        } finally {
+            shared.set(null, null);
+            ProactiveEventJobs.publisher = publisher;
+            if (CodexAppServer.shared != null) CodexAppServer.shared.close();
+            CodexAppServer.shared = null;
+            NativeBridge.inbox.clear(); NativeBridge.requests.clear(); NativeBridge.state.clear(); NativeBridge.phonePermissions.clear();
+            try (var paths = Files.walk(TaskBroker.ROOT.toPath())) {
+                for (java.nio.file.Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.delete(path);
+            }
+        }
+    }
+
+    /** An event task never leaves its own permission modes, and a refused call is not a finished task. */
+    private static void eventTaskEndsAsItsToolsDid() throws Exception {
+        for (String[] run : new String[][]{{"owned:completed", "full", "completed"}, {"owned:completed", "unknown", "completed"}, {"owned:blocked", "full", "needs_user"}}) {
+            TaskBroker.ROOT = Files.createTempDirectory("codex-event-task-").toFile().getCanonicalFile();
+            File directory = new File(new File(TaskBroker.ROOT, "tasks"), "501");
+            check(directory.mkdirs(), "task folder");
+            JSONObject request = new JSONObject().put("id", "501").put("conversationId", THREAD).put("prompt", run[0])
+                    .put("permissionMode", run[1]).put("eventWake", new JSONObject().put("taskId", "501").put("kind", "wake"));
+            try {
+                CodexAppServer.run(directory, request);
+                check(NativeBridge.phonePermission(THREAD).equals("readOnly"), "An event task asking for " + run[1] + " runs read-only");
+                JSONObject state = new JSONObject(TaskBroker.read(new File(directory, "state.json")));
+                check(TaskBroker.read(new File(directory, "done")).equals(run[2]) && state.getString("state").equals(run[2]), run[0] + " ends as " + run[2] + ": " + state);
+                check(run[2].equals("completed") || EventOutcome.Obstacle.fromMessage(state.getString("message")) == EventOutcome.Obstacle.EVENT_NEEDS_PERMISSION, "with its reason");
+            } finally {
+                if (CodexAppServer.shared != null) CodexAppServer.shared.close();
+                CodexAppServer.shared = null;
+                NativeBridge.inbox.clear(); NativeBridge.requests.clear(); NativeBridge.state.clear(); NativeBridge.phonePermissions.clear();
+                try (var paths = Files.walk(TaskBroker.ROOT.toPath())) {
+                    for (java.nio.file.Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.delete(path);
+                }
+            }
+        }
+        JSONObject unknown = new JSONObject().put("permissionMode", "unknown");
+        rejects("INVALID_PERMISSION_MODE", () -> ProactiveEventJobs.turnPermission(unknown));
+    }
+
     public static void main(String[] args) throws Exception {
         if(args.length>0&&args[0].equals("runtime")){runtime();return;}
         failureDiagnostics();
@@ -675,6 +756,8 @@ public final class CodexTaskOwnershipTest {
         fixedExecutionBudget(true, false);
         fixedExecutionBudget(true, true);
         backgroundTaskPermissionAndAttachments();
+        eventTaskEndsAsItsToolsDid();
+        withdrawnEventTaskIsCancelled();
         System.out.println("CodexTaskOwnershipTest: "+checks+" ownership assertions passed");
     }
 }

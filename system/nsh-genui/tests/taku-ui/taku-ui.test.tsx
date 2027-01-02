@@ -1,6 +1,7 @@
-import { pixelRatio } from "nsh";
+import { OffscreenCanvas, Path2D, pixelRatio } from "nsh";
 import { describe, expect, open, test } from "nsh/test";
 import { percent } from "./.taku-deps/taku-ui/amounts";
+import brands from "./.taku-deps/taku-ui/brands.json";
 import { blend, COVER_CONTRAST, brightCoverDim, COVER_WASH, coverWash, hsl, onWhite, shadeOf, type Rgb } from "./.taku-deps/taku-ui/cover";
 import { dotKey, dotKeySign, dotLines, dotRows, dotSign, DOT_SIGN_NAMES, type DotSignName } from "./.taku-deps/taku-ui/dots";
 import glyphs from "./.taku-deps/taku-ui/icons.json";
@@ -1012,6 +1013,23 @@ describe("rows and small parts", () => {
     const marks = app.texts().slice(app.texts().indexOf("Heart"));
     expect(marks.filter((text) => ["S", "F", "GC", "I", "T"].includes(text))).toEqual([]);
     expect(marks).toContain("M");
+  });
+
+  test("Starbucks is the Siren, white on green, by either name", async () => {
+    const mark = brands.marks.find(({ names }) => names.includes("starbucks"))!;
+    for (const name of ["Starbucks", "星巴克"]) {
+      const app = await open("./App.tsx", { platform: "android", host: { params: { surface: "chat", carrier: name } } });
+      expect(app.viewStyle("id:brand-mark")?.backgroundColor).toBe("#00704aff");
+      expect(app.texts()).not.toContain([...name][0]);
+    }
+    // The last shape over a point is the one seen there. With its holes filled the Siren would be a plain disc.
+    const cx = new OffscreenCanvas(brands.grid, brands.grid).getContext("2d");
+    const seen = (x: number, y: number) => mark.shapes.filter(({ d }) => cx.isPointInPath(new Path2D(d), x, y)).pop()?.color ?? mark.ground;
+    const white = { star: [11.9, 3.2], forehead: [11.9, 8.2], body: [11.9, 17.3], "left tail": [3.5, 7.8], "right tail": [20.4, 7.8] };
+    const green = { edge: [12, 0.1], "in the crown": [11.9, 4.9], mouth: [11.9, 11.5], "left of the hair": [4.8, 11.5], "right of the hair": [19.2, 11.5] };
+    const colors = (parts: Record<string, number[]>) => Object.entries(parts).map(([part, [x, y]]) => `${part} ${seen(x!, y!)}`);
+    expect(colors(white)).toEqual(Object.keys(white).map((part) => `${part} #FFFFFF`));
+    expect(colors(green)).toEqual(Object.keys(green).map((part) => `${part} #00704A`));
   });
 
   test("every icon a card can name is drawn, once", () => {

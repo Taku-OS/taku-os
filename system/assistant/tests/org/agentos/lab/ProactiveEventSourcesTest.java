@@ -37,7 +37,7 @@ public final class ProactiveEventSourcesTest {
     static long now() { return ProactiveEventsTest.clock.get(); }
 
     static JSONObject bind(ProactiveEvents events, String thread, String source, String key) throws Exception {
-        return events.control(new JSONObject().put("action", "set").put("threadId", thread).put("source", source).put("matchKey", key)).getJSONObject("binding");
+        return events.control(new JSONObject().put("action", "set").put("threadId", thread).put("source", source).put("matchKey", key).put("authorization", "preauthorized")).getJSONObject("binding");
     }
 
     static JSONObject produce(ProactiveEvents events, String producer, String source, JSONObject fields) throws Exception {
@@ -304,7 +304,8 @@ public final class ProactiveEventSourcesTest {
         File control = taskDirectory(root, "1764720000005", A, new JSONObject().put("kind", "agent_control"), "", null);
         check(events.taskFinished(control, "completed").getBoolean("skipped"), "Agent control records are not sub-agent completions");
         check(events.taskFinished(taskA, "control").getString("reason").equals("not_terminal")
-                && events.taskFinished(taskA, "declined").getString("reason").equals("not_terminal"), "control/declined outcomes are skipped");
+                && events.taskFinished(taskA, "declined").getString("reason").equals("not_terminal")
+                && events.taskFinished(taskA, "expired").getString("reason").equals("not_terminal"), "control/declined/expired outcomes are skipped");
         check(events(events) == before, "Guarded transitions store nothing");
         File recovered = taskDirectory(root, "1764720000006", "", null, "Restarted.", null);
         check(events.taskFinished(recovered, "invalid-record").getInt("deliveries") == 2, "A task without conversation reaches every subscriber");

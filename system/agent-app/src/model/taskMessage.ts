@@ -30,6 +30,11 @@ const MESSAGES: Record<string, [string, string]> = {
   PREPARING_SCREEN: ['Preparing the independent execution screen…', '正在准备独立执行屏幕…'],
   NO_ACCOUNT: ['This device has no connected account. Connect an account to start a conversation; your message draft remains on the phone.',
     '此设备尚未连接账号。连接账号后即可开始对话，消息草稿仍保留在手机上。'],
+  EVENT_NEEDS_PERMISSION: ['This scheduled task is not allowed to do what it needs.', '定时任务没有所需权限，未能完成。'],
+  EVENT_NEEDS_SIGN_IN: ['This scheduled task needs you to sign in first.', '需要先登录，定时任务未能完成。'],
+  EVENT_NEEDS_CONFIRMATION: ['This scheduled task needs your confirmation to continue.', '需要你确认，定时任务未能完成。'],
+  EVENT_TOOL_FAILED: ['This scheduled task could not get a result.', '定时任务没有拿到结果。'],
+  EVENT_PROPOSAL_EXPIRED: ['Event proposal expired without an answer. Nothing was run.', '提议一直未得到答复，已过期，没有执行任何操作。'],
   RECORD_DAMAGED: ['The local task record is damaged. It was preserved and this turn was stopped. Check the results before resubmitting.',
     '本地任务记录已损坏，已保留原记录并停止本轮。重新提交前请检查结果。'],
 };

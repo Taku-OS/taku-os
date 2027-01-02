@@ -23,6 +23,11 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/ProactiveEventBus.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventContext.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventJobs.java \
+ system/assistant/broker/org/agentos/lab/EventExecutionScope.java \
+ system/assistant/broker/org/agentos/lab/EventOutcome.java \
+ system/assistant/broker/org/agentos/lab/EventReach.java \
+ system/assistant/broker/org/agentos/lab/WakeState.java \
+ system/assistant/broker/org/agentos/lab/EventTurn.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventSources.java \
  system/assistant/broker/org/agentos/lab/ConnectorSafety.java \
  system/assistant/broker/org/agentos/lab/DeviceContextGate.java \
@@ -141,6 +146,11 @@ compile_jvm "$task_out/task-ownership" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/ProactiveEventBus.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventContext.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventJobs.java \
+ system/assistant/broker/org/agentos/lab/EventExecutionScope.java \
+ system/assistant/broker/org/agentos/lab/EventOutcome.java \
+ system/assistant/broker/org/agentos/lab/EventReach.java \
+ system/assistant/broker/org/agentos/lab/WakeState.java \
+ system/assistant/broker/org/agentos/lab/EventTurn.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventSources.java \
  system/assistant/broker/org/agentos/lab/DeviceContextGate.java \
  system/assistant/broker/org/agentos/lab/OneTimeCodeFilter.java \
@@ -244,13 +254,26 @@ compile_jvm "$task_out/dining" "$task_json:$ANDROID_JAR:$TASK_BROKER_LIBRARIES" 
  "${TASK_BROKER_SOURCES[@]}" \
  system/assistant/src/org/agentos/assistant/DiningPollBookingFlow.java \
  system/assistant/src/org/agentos/assistant/DiningRestaurantIdentity.java \
+ system/assistant/src/org/agentos/assistant/{TaskDetails,LegacyMenuFrame}.kt \
+ system/assistant/src/org/agentos/assistant/{AgentGatewayProtocol,GatewayAdmission,PanelProtocol,ConnectorsRequest}.kt \
+ system/assistant/src/org/agentos/assistant/{ComposerPlugins,ComposerPreferences,ComposerQuote}.kt \
+ system/assistant/src/org/agentos/assistant/FigurinePackage.java \
  system/assistant/tests/native-routing/org/agentos/assistant/DiningWatchFixture.java \
  system/assistant/tests/native-routing/org/agentos/lab/DiningBrokerTest.java \
+ system/assistant/tests/native-routing/org/agentos/lab/EventRecoveryTest.java \
  system/assistant/tests/native-routing/org/agentos/lab/P3PhoneDispatchTest.java
 "$JDK/bin/java" -Djava.io.tmpdir="$task_out" -cp "$task_out/dining:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar:$TASK_BROKER_LIBRARIES" \
  org.agentos.lab.DiningBrokerTest | tee "$task_out/dining-result.txt"
 "$JDK/bin/java" -Djava.io.tmpdir="$task_out" -cp "$task_out/dining:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar:$TASK_BROKER_LIBRARIES" \
  org.agentos.lab.P3PhoneDispatchTest
+"$JDK/bin/java" -Djava.io.tmpdir="$task_out" -cp "$task_out/dining:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar:$TASK_BROKER_LIBRARIES" \
+ org.agentos.lab.EventRecoveryTest
+
+# The same production broker, with only the Weather app and the Android user lookup behind it doubled.
+mkdir -p "$task_out/event-dispatch"
+event_cp="$task_out/dining:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar:$TASK_BROKER_LIBRARIES"
+"$JDK/bin/javac" --release 17 -cp "$event_cp" -d "$task_out/event-dispatch" system/assistant/tests/event-dispatch/org/agentos/lab/*.java
+"$JDK/bin/java" -Djava.io.tmpdir="$task_out" -cp "$task_out/event-dispatch:$event_cp" org.agentos.lab.EventDispatchTest
 
 mkdir -p "$task_out/observed-action"
 

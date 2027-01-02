@@ -4,12 +4,52 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Set;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 /** Shared canonical SHA-256 bindings for UI-minted, single-use native approvals. */
 public final class SensitiveActionConfirmation {
     private static final Set<String> LENSES = Set.of("back", "front");
     private static final Set<String> FLASH_MODES = Set.of("auto", "on", "off");
     private static final Set<String> SAVE_DESTINATIONS = Set.of("camera", "taku");
+
+    /**
+     * Whether an event bus request can let turns do more than before, so the user's tap comes with a
+     * voucher: confirming a wake, preauthorizing a binding or naming its permission mode. Whether it does
+     * depends on the binding, and the bus decides that.
+     */
+    public static boolean eventGrant(String action, JSONObject args) {
+        return switch (action) {
+            case "confirm" -> true;
+            case "authorize", "set" -> "preauthorized".equals(args.optString("authorization")) || args.has("permissionMode");
+            default -> false;
+        };
+    }
+
+    public static String eventGrantKey(JSONObject args) {
+        return "event:" + args.optString("taskId", args.optString("id", args.optString("threadId")));
+    }
+
+    /** Binds a grant to every argument the user's tap sent, in any key order. */
+    public static String eventGrantDecision(String action, JSONObject args) {
+        return "events:" + action + ":" + sha256(sorted(args));
+    }
+
+    private static String sorted(Object value) {
+        if (value instanceof JSONObject object) {
+            StringBuilder out = new StringBuilder("{");
+            java.util.TreeSet<String> keys = new java.util.TreeSet<>();
+            for (java.util.Iterator<String> it = object.keys(); it.hasNext(); ) keys.add(it.next());
+            for (String key : keys) out.append(JSONObject.quote(key)).append(':').append(sorted(object.opt(key))).append(',');
+            return out.append('}').toString();
+        }
+        if (value instanceof JSONArray array) {
+            StringBuilder out = new StringBuilder("[");
+            for (int i = 0; i < array.length(); i++) out.append(sorted(array.opt(i))).append(',');
+            return out.append(']').toString();
+        }
+        return value instanceof String text ? JSONObject.quote(text) : String.valueOf(value);
+    }
 
     public static String recorderStartDecision(String title, int maxDurationSeconds) {
         if (title == null || title.length() > 100 || maxDurationSeconds < 1 || maxDurationSeconds > 3600) {
