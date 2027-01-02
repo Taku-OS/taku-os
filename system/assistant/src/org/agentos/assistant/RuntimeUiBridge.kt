@@ -17,6 +17,9 @@ internal object RuntimeUiBridge {
         "runtime/install",
         "runtime/install/cancel",
         "runtime/uninstall",
+        "runtime/update/check",
+        "runtime/update",
+        "runtime/update/auto",
         "runtime/configure",
         "runtime/test",
         "runtime/remove",
@@ -48,6 +51,26 @@ internal object RuntimeUiBridge {
             "runtime/install", "runtime/install/cancel", "runtime/uninstall" -> {
                 PanelProtocol.exact(input, setOf("id"))
                 if (method == "runtime/install/cancel") "cancelInstall" else method.substringAfter('/')
+            }
+            "runtime/update/check" -> {
+                PanelProtocol.exact(input, emptySet())
+                "checkUpdates"
+            }
+            "runtime/update" -> {
+                PanelProtocol.exact(input, setOf("id", "quote"))
+                if (input.has("quote")) {
+                    val quote = input.opt("quote")
+                    if (quote !is String || !quote.matches(Regex("[a-f0-9]{64}"))) PanelProtocol.invalid()
+                }
+                when (input.opt("id")) {
+                    "codex", "claude", "dsh", "opencode" -> "update"
+                    else -> PanelProtocol.invalid()
+                }
+            }
+            "runtime/update/auto" -> {
+                PanelProtocol.exact(input, setOf("enabled"))
+                if (input.opt("enabled") !is Boolean) PanelProtocol.invalid()
+                "autoUpdate"
             }
             "runtime/select" -> {
                 PanelProtocol.exact(input, setOf("id"))

@@ -80,6 +80,7 @@ export type AgentAction =
   | 'readAppPermissions' | 'setAppPermissionMode' | 'setAppPermissionScope' | 'resetAppPermission'
   // Agent runtimes (Codex, Claude Code, DSH, ACP bridges) and their sign-ins: RuntimeUiBridge.
   | 'runtime/install' | 'runtime/install/cancel' | 'runtime/uninstall'
+  | 'runtime/update/check' | 'runtime/update' | 'runtime/update/auto'
   | 'runtime/list' | 'runtime/read' | 'runtime/select' | 'runtime/configure' | 'runtime/test' | 'runtime/remove'
   | 'runtime/account/read' | 'runtime/account/save' | 'runtime/account/clear' | 'runtime/account/login' | 'runtime/account/cancel' | 'runtime/account/auth'
   // The event bus's user surface: `{operation, args}`, see model/proactiveEvents.

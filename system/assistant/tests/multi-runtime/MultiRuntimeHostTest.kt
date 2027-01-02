@@ -36,6 +36,8 @@ object MultiRuntimeHostTest {
         testHostedModelRoutes()
         testAcpTaskOwnership()
         testRuntimeDownloads()
+        testUpdateManager()
+        RuntimeUpdatesTest.run()
         testPromptAndRegistry()
         testMcpBridgeAuthAndTools()
         testMcpBridgeAndMagpieRelayShareBroker()
@@ -50,6 +52,38 @@ object MultiRuntimeHostTest {
         testFirstProgress("acp:opencode", false)
         testFirstProgress("acp:other", true)
         println("MultiRuntimeHostTest passed: prompt, history, permissions, control, outcomes, MCP / ACP loopback")
+    }
+
+    // Pixel regression: a Settings poll held RuntimeManager.INSTANCE, while the dispatcher
+    // held RuntimeUpdates and waited for the manager in closeInstance. Check the lock order
+    // directly, without deliberately deadlocking a pair of non-daemon JVM threads.
+    private fun tickUsesReservationMonitor() {
+        val worker = Thread { RuntimeManager.tickUpdates() }.apply { isDaemon = true }
+        synchronized(RuntimeManager) {
+            worker.start()
+            val deadline = System.nanoTime() + 5_000_000_000L
+            while (worker.isAlive && worker.state != Thread.State.BLOCKED && System.nanoTime() < deadline) {
+                Thread.sleep(1)
+            }
+            check(worker.state == Thread.State.BLOCKED) { "Update tick bypassed task reservations" }
+        }
+        worker.join(5000)
+        check(!worker.isAlive)
+    }
+
+    // Keep live manager operations out of the isolated on-device journal tests.
+    private fun testUpdateManager() {
+        tickUsesReservationMonitor()
+        check(RuntimeManager.updatable(RuntimeRegistry.builtInProfiles().first { it.id == "codex" }))
+        val builtIn = RuntimeProfile("dsh", "DSH", RuntimeProfile.TRANSPORT_ACP_STDIO, "/system_ext/bin/dsh-acp", builtIn = true)
+        check(RuntimeManager.updatable(builtIn))
+        check(!RuntimeManager.updatable(builtIn.copy(transport = RuntimeProfile.TRANSPORT_ACP_TCP)))
+        check(!RuntimeManager.updatable(builtIn.copy(command = "/custom")))
+        check(!RuntimeManager.updatable(builtIn.copy(args = listOf("--flag"))))
+        check(!RuntimeManager.updatable(builtIn.copy(id = "acp:opencode", builtIn = false)))
+        val list = RuntimeManager.control(JSONObject().put("action", "list"))
+        check(!list.getBoolean("autoUpdate") && list.getLong("lastUpdateCheckAt") == 0L)
+        check(list.getLong("nextAutoUpdateCheckAt") == 0L && list.getJSONArray("runtimes").length() > 0)
     }
 
     /**
@@ -447,6 +481,7 @@ object MultiRuntimeHostTest {
         testDownloadCost()
         testPinRotation()
         testCheckedTransport()
+        RuntimeDnsTest.run()
         testHostAccess()
     }
 

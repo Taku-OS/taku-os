@@ -1,0 +1,62 @@
+diff --git a/codex-rs/core/src/session/mod.rs b/codex-rs/core/src/session/mod.rs
+index d5b5981..947c4cf 100644
+--- a/codex-rs/core/src/session/mod.rs
++++ b/codex-rs/core/src/session/mod.rs
+@@ -708,6 +708,18 @@ pub(crate) fn assign_missing_item_id(
+     }
+ }
+
++fn without_retired_panel_tools(mut tools: Vec<DynamicToolSpec>) -> Vec<DynamicToolSpec> {
++    tools.retain(|tool| match tool {
++        DynamicToolSpec::Namespace(tool) => tool.name != "taku_panel",
++        DynamicToolSpec::Function(tool) => {
++            tool.name != "taku_panel"
++                && !tool.name.starts_with("taku_panel_")
++                && !tool.name.starts_with("taku_panel.")
++        }
++    });
++    tools
++}
++
+ impl Session {
+     fn compaction_resume_metadata(&self, state: &SessionState) -> CompactionResumeMetadata {
+         CompactionResumeMetadata {
+@@ -1112,6 +1124,7 @@ impl Session {
+         } else {
+             dynamic_tools
+         };
++        let dynamic_tools = without_retired_panel_tools(dynamic_tools);
+         let disabled_plugin_ids = disabled_plugin_ids.unwrap_or_else(|| {
+             let settings_owner = match &conversation_history {
+                 InitialHistory::Resumed(resumed) => Some(resumed.conversation_id),
+diff --git a/codex-rs/core/src/session/session.rs b/codex-rs/core/src/session/session.rs
+index 850e1cd..b5c8f06 100644
+--- a/codex-rs/core/src/session/session.rs
++++ b/codex-rs/core/src/session/session.rs
+@@ -1781,10 +1781,10 @@ impl Session {
+                 .history
+                 .attach_guardian_evidence_changes(Arc::downgrade(&guardian_evidence));
+             if matches!(initial_history, InitialHistory::Resumed(_)) {
+-                state.persisted_dynamic_tools = initial_history
+-                    .get_dynamic_tools()
+-                    .unwrap_or_default()
+-                    .into();
++                state.persisted_dynamic_tools = super::without_retired_panel_tools(
++                    initial_history.get_dynamic_tools().unwrap_or_default(),
++                )
++                .into();
+                 if state.session_configuration.dynamic_tools.is_empty() {
+                     state.session_configuration.dynamic_tools =
+                         Arc::clone(&state.persisted_dynamic_tools);
+diff --git a/codex-rs/core/src/session/thread_settings.rs b/codex-rs/core/src/session/thread_settings.rs
+index ecfe800..930eb46 100644
+--- a/codex-rs/core/src/session/thread_settings.rs
++++ b/codex-rs/core/src/session/thread_settings.rs
+@@ -33,6 +33,7 @@ impl Session {
+                 "Dynamic tools are fixed by the startup tool policy.".into(),
+             ));
+         }
++        let tools = super::without_retired_panel_tools(tools);
+         let _settings_guard = acquire_persistence_lock(self).await;
+         if let Some(live_thread) = self.live_thread() {
+             let config = self.get_config().await;

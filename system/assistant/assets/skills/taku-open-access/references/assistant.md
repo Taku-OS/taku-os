@@ -368,6 +368,9 @@ taku_call "$D" requests/submit '{"threadId":"THREAD_UUID","key":"REQUEST_UUID","
 taku_call "$D" requests/cancel '{"threadId":"THREAD_UUID","key":"REQUEST_UUID"}'
 taku_call "$D" runtime/list
 taku_call "$D" runtime/read '{"id":"codex"}'
+taku_call "$D" runtime/update/check '{}'
+taku_call "$D" runtime/update '{"id":"codex"}'
+taku_call "$D" runtime/update/auto '{"enabled":false}'
 taku_call "$D" runtime/install '{"id":"dsh"}'
 taku_call "$D" runtime/read '{"id":"dsh"}'
 taku_call "$D" runtime/install/cancel '{"id":"dsh"}'
@@ -383,8 +386,8 @@ taku_call "$D" runtime/account/read '{"id":"claude"}'
 taku_call "$D" runtime/account/save '{"id":"claude","connectionMode":"direct","authKind":"api_key","apiKey":"SK_ANT_KEY"}'
 taku_call "$D" runtime/account/save '{"id":"claude","connectionMode":"magpie","magpieModel":"openai/gpt-5"}'
 taku_call "$D" runtime/account/save '{"id":"dsh","connectionMode":"magpie","magpieModel":"deepseek/deepseek-reasoner"}'
-# Pixel Nightly or ARM64 emulator with the built-in OpenCode launcher.
-# On ARM64 emulators Claude Code and DSH remain preinstalled. Confirm remainingBytes before installing OpenCode.
+# Compatible ARM64 images with the OpenCode launcher and system-managed host.
+# Preinstalled builds keep Claude Code and DSH in the ROM. Confirm remainingBytes before installing OpenCode.
 taku_call "$D" runtime/read '{"id":"opencode"}'
 taku_call "$D" runtime/install '{"id":"opencode"}'
 # Poll runtime/read until installed. Test before selecting for new chats.
@@ -401,7 +404,7 @@ taku_call "$D" runtime/account/clear '{"id":"claude"}'
 taku_call "$D" runtime/account/auth '{"id":"acp:host-claude","methodId":"oauth"}'
 ```
 
-`runtime/*` and `runtime/account/*` manage Taku OS's multi-runtime agent harness (`codex`, `claude`, `dsh`, `opencode` on supported Pixel Nightly builds, or custom `acp:<slug>` profiles) and their unified per-runtime connection & account model: `connectionMode` is either `"direct"` (provider **Subscription** login via `runtime/account/login` when `supportsSubscription == true` such as `codex` or `claude`, or isolated direct `api_key`) or `"magpie"` (routes through local Magpie `127.0.0.1:3425` with an optional `magpieModel` slug from the Magpie catalog), matching Settings: **Agent › Runtime** (`runtime/select`) and **Agent › Model** (`runtime/account/save` `connectionMode`/`magpieModel`; for Codex `manageSystemAi selectConnection`), **Account › Agent runtimes** (subscription sign-in, API key and base URL, sign out), and **Developer › Runtime bridges** (`runtime/configure`, `runtime/test`, `runtime/remove`). Errors: `RUNTIME_NOT_FOUND`, `RUNTIME_NOT_INSTALLED` (also a selected `opencode` on an image without it, listed as not installed), `RUNTIME_UNAVAILABLE`, `TASKS_RUNNING`, `INVALID_RUNTIME_CONFIG`, `INVALID_CREDENTIAL`, `UNSUPPORTED_RUNTIME_CAPABILITY`.
+`runtime/*` and `runtime/account/*` manage Taku OS's multi-runtime agent harness (`codex`, `claude`, `dsh`, `opencode` on compatible preinstalled and on-demand ARM64 builds, or custom `acp:<slug>` profiles) and their unified per-runtime connection & account model: `connectionMode` is either `"direct"` (provider **Subscription** login via `runtime/account/login` when `supportsSubscription == true` such as `codex` or `claude`, or isolated direct `api_key`) or `"magpie"` (routes through local Magpie `127.0.0.1:3425` with an optional `magpieModel` slug from the Magpie catalog), matching Settings: **Agent › Runtime** (`runtime/select`) and **Agent › Model** (`runtime/account/save` `connectionMode`/`magpieModel`; for Codex `manageSystemAi selectConnection`), **Account › Agent runtimes** (subscription sign-in, API key and base URL, sign out), and **Developer › Runtime bridges** (`runtime/configure`, `runtime/test`, `runtime/remove`). Errors: `RUNTIME_NOT_FOUND`, `RUNTIME_NOT_INSTALLED` (also a selected `opencode` on an image without it, listed as not installed), `RUNTIME_UNAVAILABLE`, `TASKS_RUNNING`, `INVALID_RUNTIME_CONFIG`, `INVALID_CREDENTIAL`, `UNSUPPORTED_RUNTIME_CAPABILITY`.
 
 For on-demand Claude Code and DSH, choose a Magpie model from the current catalog or pass an empty `magpieModel` for automatic routing (`group/route-assistant`). Check `runtime/account/read` for the saved choice. The runtime's internal model name may differ. The broker applies the selected model to Messages and token-count requests. Keep the gateway URL and credentials out of the runtime settings. Direct connections use the provider's own credentials.
 
@@ -438,11 +441,51 @@ Each ACP task keeps its own `taskId` and `turnId` while a restored conversation 
 
 Codex is preinstalled and selected by default. Check `runtime/list` or `runtime/read` first. On images with a `download` object, offer the user the `remainingBytes` cost and recommend Wi-Fi before requesting `runtime/install` for `dsh`, `claude` or `opencode`. OpenCode downloads just its executable. Use the ID returned by `runtime/list`. The built-in `opencode` profile is absent on older images. The trusted owner can install, pause with `runtime/install/cancel`, resume or retry with `runtime/install`, and remove with `runtime/uninstall`. These methods take only `id`. Never pass a URL, hash or command. Installation does not switch profiles or configure credentials.
 
-Poll `runtime/read` for `download.state` (available, checking, downloading, pausing, paused, installed, removing, failed or unavailable), `totalBytes`, `downloadedBytes`, `remainingBytes`, `busy`, `costConfirmed` and `error`. Shared files count once. A complete file on the phone counts as downloaded only after its SHA-256 matched. While that check runs, `state` is `checking`, `costConfirmed` is `false` and `remainingBytes` counts the unchecked files in full. Wait for `costConfirmed:true` before quoting the cost. An install never transfers more than the `remainingBytes` quoted when it started. If it needs more, for example because a file failed verification or the server sent a whole file instead of resuming, it stops with `state:"paused"` and `error:"RUNTIME_COST_CHANGED"`. `remainingBytes` then shows the new cost, and `runtime/install` again accepts it. Downloads connect only to public addresses. `RUNTIME_ADDRESS_REFUSED` means DNS answered with a private or reserved address. After a system update changes the pinned files, files only the old version used are removed when the downloader is idle, and the runtime shows as not installed until it is installed again. Accounts are kept. Verification and extraction may continue after the last byte. Wait for `installed:true` before `runtime/test` or `runtime/select`. To remove, select another runtime and finish any active task or login first. Accounts and conversations remain. `runtime/remove` only removes a custom profile. Offline QA and emulator builds normally have no download object.
+Poll `runtime/read` for `download.state` (available, checking, downloading, pausing, paused, installed, removing, failed or unavailable), `totalBytes`, `downloadedBytes`, `remainingBytes`, `busy`, `costConfirmed` and `error`. Shared files count once. A complete file on the phone counts as downloaded only after its SHA-256 matched. While that check runs, `state` is `checking`, `costConfirmed` is `false` and `remainingBytes` counts the unchecked files in full. Wait for `costConfirmed:true` before quoting the cost. An install never transfers more than the `remainingBytes` quoted when it started. If it needs more, for example because a file failed verification or the server sent a whole file instead of resuming, it stops with `state:"paused"` and `error:"RUNTIME_COST_CHANGED"`. `remainingBytes` then shows the new cost, and `runtime/install` again accepts it. Downloads connect only to public addresses. `RUNTIME_ADDRESS_REFUSED` means the downloader could not validate a public destination. If all addresses for a built-in release host are in the VPN's synthetic 198.18.0.0/15 range, it retries the hostname once using Cloudflare DNS over HTTPS. A mixed answer is always refused. Check VPN or DNS settings and retry without discarding partial files. After a system update changes the pinned files, files only the old version used are removed when the downloader is idle, and the runtime shows as not installed until it is installed again. Accounts are kept. Verification and extraction may continue after the last byte. Wait for `installed:true` before `runtime/test` or `runtime/select`. To remove, select another runtime and finish any active task or login first. Accounts and conversations remain. `runtime/remove` only removes a custom profile. Offline QA and emulator builds normally have no download object.
 
 The selected runtime stays selected while its files are missing or its host does not answer. New tasks then fail with `RUNTIME_NOT_INSTALLED` (install it again) or `RUNTIME_UNAVAILABLE` (retry). They are never sent to Codex instead. Switching to Codex with `runtime/select` is the user's choice. A message to an existing chat fails the same way when that chat's own runtime is missing, or with `RUNTIME_NOT_FOUND` when its custom profile was removed. `readTaskDetail` returns that failed task with the reason in its English `message` and no code field. For a message sent with `composer/submit`, `composer/receipt` also has the code, as `taskFailure:{messageCode,message}`. It stays there after the failure card is closed.
 
 Errors include `RUNTIME_ACTIVE`, `TASKS_RUNNING`, `RUNTIME_DOWNLOAD_BUSY`, `RUNTIME_DOWNLOAD_UNAVAILABLE`, `RUNTIME_INVALID_MANIFEST`, `RUNTIME_DOWNLOAD_FAILED`, `RUNTIME_STORAGE_ERROR`, `RUNTIME_INTEGRITY_FAILED`, `RUNTIME_COST_CHANGED` and `RUNTIME_ADDRESS_REFUSED`. Check free space or connectivity and retry a failed download. An invalid manifest requires a corrected system image.
+
+#### Runtime updates
+
+Settings → Agent shares these controls with trusted callers (root, system, shell and
+platform-signed components). Ordinary apps get `PERMISSION_DENIED` on update commands,
+even with a `taku.root` grant. Reads follow the usual `runtime/list` and `runtime/read` policy.
+
+- `runtime/list` reports `autoUpdate`, `lastUpdateCheckAt` and `nextAutoUpdateCheckAt`.
+  Times are Unix milliseconds. Omitted or zero values mean unknown or unscheduled.
+  Only report a next check when automatic updates are enabled. On supported images, inspect
+  each installed built-in runtime's `version` and `update` fields here or via `runtime/read`.
+  The current version stays in `version` during transfer. `update.version` identifies the offer.
+- `runtime/update/check` takes `{}` and checks the Taku channel. It never installs an absent runtime.
+  Use `runtime/install` for the first install on images with on-demand downloads.
+- `runtime/update` takes an installed `id` (`codex`, `claude`, `dsh` or hosted `opencode`) and an optional
+  `quote`. An ID alone requests the current offer. When confirming a specific download,
+  show the offered version and `update.totalBytes`, recommend Wi-Fi and include the exact
+  `update.quote` from that offer as `quote` (64 lowercase hexadecimal characters).
+  For example, send `{"id":"codex","quote":"<update.quote>"}` after substituting the value.
+  A changed offer returns `RUNTIME_UPDATE_CHANGED` even if the displayed version and size
+  are identical. Recheck and confirm again. Manual updates work with automatic updates off.
+- `runtime/update/auto` takes only `enabled` (JSON boolean). Enable background updates
+  on request with `{"enabled":true}`. Use `false` to opt out. Missing, extra or mistyped
+  arguments and custom runtime IDs return `INVALID_ARGUMENT`. Never send URLs or credentials.
+
+Poll `update.state` for `idle`, `checking`, `current`, `available`, `queued`, `downloading`,
+`pending`, `updated`, `failed`, `incompatible` or `rolled_back`. Track `downloadedBytes` and
+`totalBytes` inside `update` when present. The last byte can arrive before verification.
+While `pending`, let active tasks and approval requests finish. Check the resulting
+`version` after activation. Model availability also depends on the service and account.
+
+Read `update.error` on failure. Restore connectivity for `RUNTIME_DOWNLOAD_FAILED`,
+check VPN or DNS for `RUNTIME_ADDRESS_REFUSED`, free space for `RUNTIME_STORAGE_ERROR` and wait for other
+transfers on `RUNTIME_UPDATE_BUSY`. Recheck the offer after `RUNTIME_UPDATE_CHANGED`.
+For `RUNTIME_UPDATE_UNAVAILABLE`, check channel support and connectivity before retrying.
+A package that fails `RUNTIME_INTEGRITY_FAILED` or `RUNTIME_UPDATE_SIGNATURE` must pass
+verification before use. Retry from the trusted channel and report persistent failures.
+For `RUNTIME_UPDATE_COMPATIBILITY`, explain the system upgrade in `update.requiredRom`
+when provided. For `RUNTIME_UPDATE_HEALTH` or `RUNTIME_UPDATE_ROLLED_BACK`, read the
+current version and wait for a corrected release. Never retry a quarantined release.
 
 The Settings account page is `/system-ai?section=account`; Codex's ChatGPT sign-in is under Account › Agent runtimes › Codex. `accounts/login` also accepts `type:"chatgpt"` for browser sign-in. Read/refresh/login/cancel return `{connected,phase,kind,plan,failure,code,url}`; phase is disconnected, starting, pending, verifying, connected or failed. After a failure, `failure` is `network`, `expired` (or not approved) or `unavailable`. While pending, root/system/shell can read the official `url` (only auth.openai.com or chatgpt.com) and one-time device `code`; third-party callers never receive either. Open the URL, enter the code where requested, then poll `accounts/read` until authorization settles. Avoid logging the challenge. Failure codes: for `accounts/login`, `TASK_RUNNING`, `LOGIN_UNREACHABLE`, `LOGIN_UNAVAILABLE` and `ACCOUNT_UNAVAILABLE`, as for `account/login/start`; `ACCOUNT_CANCEL_FAILED`.
 

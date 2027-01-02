@@ -14,7 +14,7 @@ CORE = 'vendor/taku/image/core/taku-core.mk'
 EMU = 'image/devices/emu64a/product.mk'
 EMU_X86_64 = 'image/emulator/lineage_taku_emu_x86_64.mk'
 ARM64_ONLY = ('taku-appkit-native-tools', 'TakuInputMethod', 'TakuNshGenUi', 'TakuAudioEngine', 'taku-magpie-runtime',
-              'taku-codex-runtime', 'taku-code-mode-host', 'taku-acp-runtimes', 'taku-acp-opencode-emulator')
+              'taku-codex-runtime', 'taku-code-mode-host', 'taku-acp-runtimes')
 CODEX_ARCHIVES = ('taku-codex-runtime-archive', 'taku-code-mode-runtime-archive')
 FIELDS = (
     'PRODUCT_PACKAGES', 'PRODUCT_PACKAGES_DEBUG', 'PRODUCT_COPY_FILES',
@@ -166,7 +166,7 @@ class TakuCoreTest(unittest.TestCase):
         emulator = expand((ROOT / EMU).read_text(), profiles, emulator=True)
         for expected, actual in zip(pixel, emulator):
             for field, suffix in (
-                ('PRODUCT_PACKAGES', 'libaudiopreprocessing taku-acp-opencode-emulator'),
+                ('PRODUCT_PACKAGES', 'libaudiopreprocessing'),
                 ('PRODUCT_SYSTEM_EXT_PROPERTIES',
                  'ro.taku.image.target=emulator lineage.updater.uri=http://127.0.0.1:9/emulator-no-ota'),
             ):

@@ -39,6 +39,7 @@ public final class AgentOpenAccessPolicy {
             "taku_account/logout", "taku_account_logout",
             "runtime/configure", "runtime/select", "runtime/remove",
             "runtime/install", "runtime/install/cancel", "runtime/uninstall",
+            "runtime/update/check", "runtime/update", "runtime/update/auto",
             "runtime/account/save", "runtime/account/clear", "runtime/account/login", "runtime/account/cancel", "runtime/account/auth");
 
     // The platform Shortcuts UI has no blanket taku.root grant. callShortcut additionally

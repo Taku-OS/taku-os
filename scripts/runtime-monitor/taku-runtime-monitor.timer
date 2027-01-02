@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily Taku runtime inspection and catch-up after downtime
+
+[Timer]
+OnCalendar=*-*-* 00:47:00 UTC
+Persistent=true
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

@@ -138,7 +138,7 @@ function SettingsFrame({language, call, device, permissions: givenPermissions, i
   }, [back, focused]);
 
   const value = useMemo<SettingsContextValue>(() => ({
-    language, t, accountText, call, device, permissions, system, systemFailed, refreshSystem, showSystem, loadingCredits, preview, back,
+    language, t, accountText, call, device, permissions, system, systemFailed, refreshSystem, showSystem, loadingCredits, preview, focused, back,
     route: path => route(path, {stack, offsets: new Map(scrollMemory)}),
     depth: stack.length - 1, scrollMemory,
     push: page => setStack(current => {
@@ -147,7 +147,7 @@ function SettingsFrame({language, call, device, permissions: givenPermissions, i
       return [...current, page];
     }),
     toast: (message, tone = 'success', action) => setToastState({message, tone, action, id: Date.now()}),
-  }), [accountText, back, call, device, language, loadingCredits, permissions, preview, refreshSystem, route, scrollMemory, showSystem, stack, system, systemFailed, t]);
+  }), [accountText, back, call, device, focused, language, loadingCredits, permissions, preview, refreshSystem, route, scrollMemory, showSystem, stack, system, systemFailed, t]);
 
   const Current = pages[top.name] ?? HomePage;
   const ready = (fonts || fontError) && (system || systemFailed);

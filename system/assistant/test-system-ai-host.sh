@@ -65,3 +65,9 @@ compile_jvm "$perm_out" "$cp:$ANDROID_JAR:$TASK_BROKER_LIBRARIES" \
 "$JDK/bin/java" -cp "$perm_out:$cp:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar:$TASK_BROKER_LIBRARIES" org.agentos.assistant.AgentActionPolicyTest
 "$JDK/bin/java" -cp "$perm_out:$cp:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar:$TASK_BROKER_LIBRARIES" org.agentos.lab.NotebookSourceReviewTest
 "$JDK/bin/java" -cp "$perm_out:$cp:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar:$TASK_BROKER_LIBRARIES" org.agentos.ai.AiClientErrorTest
+
+# Test production SystemAi and MagpieSettings with an isolated settings-command stub.
+broker_cp="$perm_out:$cp:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar:$TASK_BROKER_LIBRARIES"
+"$JDK/bin/javac" --release 17 -cp "$broker_cp" -d "$out/classes/startup" \
+ system/assistant/tests/system-ai-startup/org/agentos/lab/SystemAiStartupLockTest.java
+"$JDK/bin/java" -cp "$out/classes/startup:$broker_cp" org.agentos.lab.SystemAiStartupLockTest

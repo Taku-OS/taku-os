@@ -1,0 +1,29 @@
+[Unit]
+Description=Taku runtime channel, upstream and adapter checks
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=6h
+StartLimitBurst=3
+
+[Service]
+Type=exec
+WorkingDirectory=/opt/taku-os
+ExecStart=/usr/bin/python3 -I -B scripts/runtime-monitor/monitor.py --state-dir /var/lib/taku-runtime-monitor
+RuntimeMaxSec=35min
+RestartForceExitStatus=75
+RestartSec=65min
+DynamicUser=yes
+StateDirectory=taku-runtime-monitor
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=yes

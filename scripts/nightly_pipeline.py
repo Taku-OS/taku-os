@@ -1528,6 +1528,41 @@ def _ensure_audio_engine_inputs(repo: Path, base_dir: Path, upstream_commit: str
     return True
 
 
+def _stage_runtime_channel(repo: Path, env: dict[str, str]) -> dict[str, object]:
+    """Bind only public inputs in the disposable builder checkout before freezing it."""
+    import runtime_channel as channel
+
+    directory = env.get("TAKU_RUNTIME_CHANNEL_OVERLAY")
+    digest = env.get("TAKU_RUNTIME_SPKI_SHA256")
+    overlay = Path(directory) if directory else None
+    if directory is not None or digest is not None:
+        require(overlay and overlay.is_absolute() and digest and SHA256_RE.fullmatch(digest),
+                "Expected both an absolute runtime overlay and an approved SHA-256 fingerprint")
+    path = repo / channel.CONFIG
+    require(path.resolve() == repo.resolve() / channel.CONFIG, "Unexpected runtime channel symlink")
+    try:
+        config = channel.trusted_configuration(repo, overlay, digest)
+        channel.release.check_rom_versions(repo)
+    except channel.ERRORS as exc:
+        raise NightlyError("Runtime channel or factory versions failed validation") from exc
+    if overlay is not None:
+        data = channel.config_bytes(config)
+        if path.read_bytes() != data:
+            atomic_write_bytes(path, data, mode=0o644)
+            _git_commit_file(repo, str(channel.CONFIG), "nightly: bind reviewed runtime channel", env)
+    return channel.receipt(config, path.read_bytes())
+
+
+def _signed_runtime_channel(target_files: Path, snapshot: Path) -> dict[str, object]:
+    """Recheck the signed target-files before the signing workspace is discarded."""
+    verifier = runpy.run_path(str(snapshot / "image/core/verify-core-artifacts.py"))
+    try:
+        with zipfile.ZipFile(target_files) as archive:
+            return verifier["verify_runtime_channel"](archive, snapshot)
+    except (OSError, zipfile.BadZipFile, verifier["CoreViolation"]) as exc:
+        raise NightlyError("Signed target-files failed runtime channel verification") from exc
+
+
 def prepare_repo_workspace(repo: Path, base_dir: Path, upstream_commit: str,
                            sub_env: dict[str, str]) -> dict[str, object]:
     """Prepare npm deps, runtime assets, vector/appkit packs, and align drifted APKs."""
@@ -1591,6 +1626,7 @@ def prepare_repo_workspace(repo: Path, base_dir: Path, upstream_commit: str,
     audio_aligned = _ensure_audio_engine_inputs(repo, base_dir, upstream_commit, tool_env)
 
     seed_and_persist_assets(repo, asset_cache, persist=True)
+    runtime_channel = _stage_runtime_channel(repo, sub_env)
 
     appkit_lock = json.loads((repo / "tooling/app-kit/toolchain.lock.json").read_text(encoding="utf-8"))
     appkit_name = appkit_lock["archive"]["githubRelease"]["asset"]
@@ -1601,6 +1637,7 @@ def prepare_repo_workspace(repo: Path, base_dir: Path, upstream_commit: str,
     return {
         "aligned": aligned,
         "audioAligned": audio_aligned,
+        "runtimeChannel": runtime_channel,
         "alignedCommit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip(),
         "assetCache": str(asset_cache),
         "appKitArchive": str(appkit_archive) if appkit_archive.is_file() else "",
@@ -2695,9 +2732,9 @@ def build_tokay_target(
         post_timestamp = int(meta["post-timestamp"])
 
         signed_tf = signed_dir / "signed-target_files.zip"
-        if signed_tf.is_file():
-            signed_capacity = _inspect_tokay_super_capacity(signed_tf, repo)
-            print(_format_super_capacity_line("signed", signed_capacity), flush=True)
+        runtime_channel = _signed_runtime_channel(signed_tf, snapshot_dir)
+        signed_capacity = _inspect_tokay_super_capacity(signed_tf, repo)
+        print(_format_super_capacity_line("signed", signed_capacity), flush=True)
 
         # Move signed OTA out of RAM tmpfs/signing dir and release giant intermediate zips immediately.
         full_out = target_work / full_filename
@@ -2720,6 +2757,7 @@ def build_tokay_target(
         "securityPatch": meta.get("post-security-patch-level", ""),
         "incremental": incremental,
         "partitionCapacity": partition_capacity,
+        "runtimeChannel": runtime_channel,
         "files": {
             "fullOta": {
                 "filename": full_filename,
@@ -3313,6 +3351,9 @@ def run_build_job(*, job_file: Path) -> int:
                             sub_env=sub_env,
                             status_cb=status_cb,
                         )
+                        require(built[target].get("runtimeChannel") and
+                                built[target]["runtimeChannel"] == prep["runtimeChannel"],
+                                "Signed runtime channel differs from approved build configuration")
                     elif target == "emu64a":
                         built[target] = build_emulator_target(
                             target="emu64a",

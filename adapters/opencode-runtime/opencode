@@ -29,6 +29,14 @@ case "$1" in
     acp|login|models|status|logout) ;;
     *) exit 64 ;;
 esac
+# The host creates an empty HOME for the local ABI/ACP check. No provider or account is needed.
+if [ "$0" = /system_ext/bin/opencode-acp ] && [ "${TAKU_RUNTIME_PROBE:-}" = 1 ] &&
+    [ -n "${TAKU_RUNTIME_SLOT:-}" ] && [ "$1" = acp ]; then
+    mkdir -p "$TMPDIR" "$XDG_STATE_HOME" "$HOME/work"
+    cd "$HOME/work"
+    export OPENCODE_CONFIG_CONTENT='{"policies":[{"action":"provider.use","resource":"*","effect":"deny"}],"permissions":[{"action":"*","resource":"*","effect":"deny"}]}'
+    run_oc acp --log-level none
+fi
 [ -z "${TAKU_RUNTIME_API_KEY-}" ] || exit 78
 case "$1" in
     acp)

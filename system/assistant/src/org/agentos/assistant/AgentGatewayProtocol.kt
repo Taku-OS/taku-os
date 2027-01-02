@@ -81,6 +81,7 @@ internal class AgentGatewayProtocol private constructor() {
             "connectChatGpt", "cancelChatGpt", "readJev", "connectJev", "enableJev",
             "runtime/list", "runtime/read", "runtime/select", "runtime/configure", "runtime/test", "runtime/remove",
             "runtime/install", "runtime/install/cancel", "runtime/uninstall",
+            "runtime/update/check", "runtime/update", "runtime/update/auto",
             "runtime/account/read", "runtime/account/save", "runtime/account/clear",
             "runtime/account/login", "runtime/account/cancel", "runtime/account/auth")
         /**
@@ -396,6 +397,7 @@ internal class AgentGatewayProtocol private constructor() {
                 "accounts/agyRead", "accounts/agyRefresh", "accounts/agySignIn", "accounts/agyCancel", "accounts/agyCode", "accounts/agyUse",
                 "runtime/list", "runtime/read", "runtime/select", "runtime/configure", "runtime/test", "runtime/remove",
                 "runtime/install", "runtime/install/cancel", "runtime/uninstall",
+                "runtime/update/check", "runtime/update", "runtime/update/auto",
                 "runtime/account/read", "runtime/account/save", "runtime/account/clear",
                 "runtime/account/login", "runtime/account/cancel", "runtime/account/auth" -> return input
                 "manageAssistant", "requests/list", "requests/read", "requests/respond", "requests/submit", "requests/cancel" -> return input

@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 from pathlib import Path
 import struct
 import subprocess
@@ -51,6 +52,35 @@ def write_text(path: Path, text: str) -> None:
     path.write_text(text, encoding='utf-8')
 
 
+class BrokerSourceTests(unittest.TestCase):
+    def test_soong_and_host_include_recall_and_updates(self):
+        # The broker's two shared filegroups have collided during main merges.
+        bp = re.sub(r'//.*', '', (ROOT / 'Android.bp').read_text())
+        match = re.search(r'name:\s*"agentos-task-broker"[^{}]*?srcs:\s*\[([^]]*)\]', bp)
+        self.assertIsNotNone(match)
+        refs = re.findall(r'"([^"]+)"', match[1])
+        self.assertIn(':taku-memory-recall-request', refs)
+        self.assertIn(':taku-runtime-updates', refs)
+
+        # Resolve the real shell arrays without downloading the unrelated Markdown jars.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            for folder in ('adapters', 'system', 'tooling'):
+                (root / folder).symlink_to(ROOT / folder, target_is_directory=True)
+            write_text(root / 'scripts/task-broker.sh', (ROOT / 'scripts/task-broker.sh').read_text())
+            write_text(root / 'scripts/prepare-markdown.py', "print('unused.jar')\n")
+            paths = subprocess.check_output([
+                'bash', '-euc', 'source scripts/task-broker.sh; printf "%s\\n" "${TASK_BROKER_SOURCES[@]}"',
+            ], cwd=root, text=True).splitlines()
+            sources = [Path(path).resolve() for path in paths]
+
+        updates = list((ROOT / 'adapters/multi-runtime/updates').glob('*.kt'))
+        self.assertTrue(updates)
+        for file in [ROOT / 'system/memory/src/org/agentos/memory/RecallRequest.java', *updates]:
+            self.assertTrue(file.is_file())
+            self.assertEqual(sources.count(file), 1, str(file))
+
+
 class PrepareRomTests(unittest.TestCase):
     def _base_tree(self, root: Path) -> Path:
         tree = root / 'work'
@@ -58,7 +88,19 @@ class PrepareRomTests(unittest.TestCase):
             write_text(tree / entry, 'module.exports = {};\n')
         return tree
 
-    def test_emulator_pin_is_exactly_the_opencode_download(self):
+    def test_opencode_is_hosted_in_both_arm64_layouts(self):
+        bp = re.sub(r'//.*', '', (ROOT / 'adapters/multi-runtime/Android.bp').read_text())
+        packages = {name: set(re.findall(r'"([^"]+)"', items)) for name, items in
+                    re.findall(r'phony\s*\{\s*name:\s*"([^"]+)",\s*required:\s*\[([^]]*)\]', bp)}
+        self.assertTrue({'TakuAcpHost', 'taku-acp-opencode-launcher', 'taku-acp-opencode-notices',
+                         'taku-acp-run', 'libtaku_acp_compat'}.issubset(packages['taku-acp-common']))
+        for name, pin in [('taku-acp-runtimes', 'taku-acp-opencode-pin'),
+                          ('taku-acp-on-demand', 'taku-acp-downloads')]:
+            self.assertIn('taku-acp-common', packages[name])
+            closure = packages[name] | packages['taku-acp-common']
+            self.assertEqual(closure & {'taku-acp-downloads', 'taku-acp-opencode-pin'}, {pin})
+
+    def test_preinstalled_pin_is_exactly_the_opencode_download(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for name in ('node', 'modules.tar.gz', 'claude', 'opencode'):

@@ -84,7 +84,11 @@ internal class SystemAi {
 
         @JvmStatic
         @Throws(Exception::class)
-        fun config(): JSONObject = CONFIG_CACHE.get { synchronized(SystemAi::class.java) { load() } }
+        fun config(): JSONObject = CONFIG_CACHE.get {
+            // Magpie startup already holds this monitor when it reads SystemAi.SETTINGS.
+            // Use it for configuration reads and writes too, so migration is reentrant.
+            synchronized(MagpieSettings::class.java) { load() }
+        }
 
         @JvmStatic
         fun settingsChanged() {
@@ -203,7 +207,7 @@ internal class SystemAi {
                 "register" -> {
                     val app = p.getString("consumer")
                     AiPolicy.requireApp(app)
-                    synchronized(SystemAi::class.java) {
+                    synchronized(MagpieSettings::class.java) {
                         val c = config()
                         if (!c.getJSONObject("apps").has(app)) SystemAiSettings.putMissing(SETTINGS, SystemAiSettings.APP + app, "0")
                     }
@@ -220,7 +224,7 @@ internal class SystemAi {
                 "configure" -> {
                     val patch = p.getJSONObject("patch")
                     val catalog = JSONArray()
-                    synchronized(SystemAi::class.java) {
+                    synchronized(MagpieSettings::class.java) {
                         AiPolicy.update(config(), patch, catalog)
                         SystemAiSettings.writePatch(SETTINGS, patch)
                     }

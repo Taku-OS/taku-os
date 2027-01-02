@@ -1,0 +1,950 @@
+diff --git a/codex-rs/app-server-protocol/src/protocol/common.rs b/codex-rs/app-server-protocol/src/protocol/common.rs
+index 6517380..2df770a 100644
+--- a/codex-rs/app-server-protocol/src/protocol/common.rs
++++ b/codex-rs/app-server-protocol/src/protocol/common.rs
+@@ -1190,6 +1190,11 @@ client_request_definitions! {
+         serialization: global("config"),
+         response: v2::PluginInstallResponse,
+     },
++    PluginRollback => "plugin/rollback" {
++        params: v2::PluginRollbackParams,
++        serialization: global("config"),
++        response: v2::PluginRollbackResponse,
++    },
+     PluginUninstall => "plugin/uninstall" {
+         params: v2::PluginUninstallParams,
+         serialization: global("config"),
+diff --git a/codex-rs/app-server-protocol/src/protocol/v2/plugin.rs b/codex-rs/app-server-protocol/src/protocol/v2/plugin.rs
+index b742bea..c4333fd 100644
+--- a/codex-rs/app-server-protocol/src/protocol/v2/plugin.rs
++++ b/codex-rs/app-server-protocol/src/protocol/v2/plugin.rs
+@@ -987,6 +987,18 @@ pub struct PluginUninstallParams {
+ #[ts(export_to = "v2/")]
+ pub struct PluginUninstallResponse {}
+
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
++#[serde(rename_all = "camelCase")]
++#[ts(export_to = "v2/")]
++pub struct PluginRollbackParams {
++    pub plugin_id: String,
++}
++
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
++#[serde(rename_all = "camelCase")]
++#[ts(export_to = "v2/")]
++pub struct PluginRollbackResponse {}
++
+ impl From<CoreSkillMetadata> for SkillMetadata {
+     fn from(value: CoreSkillMetadata) -> Self {
+         Self {
+diff --git a/codex-rs/app-server/src/config_manager_service.rs b/codex-rs/app-server/src/config_manager_service.rs
+index 32105d0..644d967 100644
+--- a/codex-rs/app-server/src/config_manager_service.rs
++++ b/codex-rs/app-server/src/config_manager_service.rs
+@@ -33,9 +33,7 @@ use codex_core::config::edit::ConfigEdit;
+ use codex_core::config::edit::ConfigEditsBuilder;
+ use codex_core::config::validate_feature_requirements_for_config_toml;
+ use codex_core::path_utils;
+-use codex_core::path_utils::SymlinkWritePaths;
+ use codex_core::path_utils::resolve_symlink_write_paths;
+-use codex_core::path_utils::write_atomically;
+ use codex_model_provider_info::ModelProviderInfo;
+ use codex_protocol::protocol::AskForApproval;
+ use codex_utils_absolute_path::AbsolutePathBuf;
+@@ -46,7 +44,6 @@ use std::collections::HashMap;
+ use std::path::Path;
+ use std::path::PathBuf;
+ use thiserror::Error;
+-use tokio::task;
+ use toml::Value as TomlValue;
+ use toml_edit::Item as TomlItem;
+
+@@ -318,6 +315,14 @@ impl ConfigManager {
+             .await
+     }
+
++    async fn user_edit_lock(&self) -> Result<codex_config::StoreLock, ConfigManagerError> {
++        let root = self.codex_home().join("plugins");
++        tokio::task::spawn_blocking(move || codex_config::StoreLock::acquire(&root))
++            .await
++            .map_err(|err| ConfigManagerError::anyhow("config lock task panicked", err.into()))?
++            .map_err(|err| ConfigManagerError::io("failed to acquire config lock", err))
++    }
++
+     async fn apply_edits(
+         &self,
+         file_path: Option<String>,
+@@ -340,6 +345,8 @@ impl ConfigManager {
+             ));
+         }
+
++        // Hold the lock before reading the layer, including the optimistic version check.
++        let lock = self.user_edit_lock().await?;
+         // Let strict writes repair a denied setting before checking the edited user layer.
+         let mut overrides = self.loader_overrides().clone();
+         overrides.editing_user_config = self.strict_config();
+@@ -361,12 +368,13 @@ impl ConfigManager {
+             ));
+         }
+
+-        self.persist_user_edits(&layers, &user_layer, provided_path, edits)
++        self.persist_user_edits(lock, &layers, &user_layer, provided_path, edits)
+             .await
+     }
+
+     async fn persist_user_edits(
+         &self,
++        lock: codex_config::StoreLock,
+         layers: &ConfigLayerStack,
+         user_layer: &ConfigLayerEntry,
+         provided_path: AbsolutePathBuf,
+@@ -599,7 +607,7 @@ impl ConfigManager {
+         if !config_edits.is_empty() {
+             ConfigEditsBuilder::for_config_path(provided_path.as_path())
+                 .with_edits(config_edits)
+-                .apply()
++                .apply_under_lock(lock)
+                 .await
+                 .map_err(|err| ConfigManagerError::anyhow("failed to persist config.toml", err))?;
+         }
+@@ -638,18 +646,15 @@ impl ConfigManager {
+ async fn create_empty_user_layer(
+     config_toml: &AbsolutePathBuf,
+ ) -> Result<ConfigLayerEntry, ConfigManagerError> {
+-    let SymlinkWritePaths {
+-        read_path,
+-        write_path,
+-    } = resolve_symlink_write_paths(config_toml.as_path())
+-        .map_err(|err| ConfigManagerError::io("failed to resolve user config path", err))?;
++    let read_path = resolve_symlink_write_paths(config_toml.as_path())
++        .map_err(|err| ConfigManagerError::io("failed to resolve user config path", err))?
++        .read_path;
+     let toml_value = match read_path {
+         Some(path) => match tokio::fs::read_to_string(&path).await {
+             Ok(contents) => toml::from_str(&contents).map_err(|e| {
+                 ConfigManagerError::toml("failed to parse existing user config.toml", e)
+             })?,
+             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+-                write_empty_user_config(write_path.clone()).await?;
+                 TomlValue::Table(toml::map::Map::new())
+             }
+             Err(err) => {
+@@ -659,10 +664,7 @@ async fn create_empty_user_layer(
+                 ));
+             }
+         },
+-        None => {
+-            write_empty_user_config(write_path).await?;
+-            TomlValue::Table(toml::map::Map::new())
+-        }
++        None => TomlValue::Table(toml::map::Map::new()),
+     };
+     Ok(ConfigLayerEntry::new(
+         ConfigLayerSource::User {
+@@ -673,13 +675,6 @@ async fn create_empty_user_layer(
+     ))
+ }
+
+-async fn write_empty_user_config(write_path: PathBuf) -> Result<(), ConfigManagerError> {
+-    task::spawn_blocking(move || write_atomically(&write_path, ""))
+-        .await
+-        .map_err(|err| ConfigManagerError::anyhow("config persistence task panicked", err.into()))?
+-        .map_err(|err| ConfigManagerError::io("failed to create empty user config.toml", err))
+-}
+-
+ fn parse_value(value: JsonValue) -> Result<Option<TomlValue>, ConfigManagerError> {
+     if value.is_null() {
+         return Ok(None);
+diff --git a/codex-rs/app-server/src/config_manager_service_model_providers.rs b/codex-rs/app-server/src/config_manager_service_model_providers.rs
+index a2cea4b..fcb5527 100644
+--- a/codex-rs/app-server/src/config_manager_service_model_providers.rs
++++ b/codex-rs/app-server/src/config_manager_service_model_providers.rs
+@@ -67,6 +67,7 @@ impl ConfigManager {
+         &self,
+         params: ModelProviderDefaultSetParams,
+     ) -> Result<ConfigWriteResponse, ConfigManagerError> {
++        let lock = self.user_edit_lock().await?;
+         let layers = self
+             .load_thread_agnostic_config()
+             .await
+@@ -96,6 +97,7 @@ impl ConfigManager {
+             .user_config_path()
+             .map_err(|err| ConfigManagerError::io("failed to resolve user config path", err))?;
+         self.persist_user_edits(
++            lock,
+             &layers,
+             user_layer,
+             user_path,
+diff --git a/codex-rs/app-server/src/message_processor.rs b/codex-rs/app-server/src/message_processor.rs
+index 77bb654..af9f674 100644
+--- a/codex-rs/app-server/src/message_processor.rs
++++ b/codex-rs/app-server/src/message_processor.rs
+@@ -1860,6 +1860,9 @@ impl MessageProcessor {
+                 // Keep installation and auth setup state off the shared request dispatcher stack.
+                 Box::pin(self.plugin_processor.plugin_install(params)).await
+             }
++            ClientRequest::PluginRollback { params, .. } => {
++                Box::pin(self.plugin_processor.plugin_rollback(params)).await
++            }
+             ClientRequest::PluginUninstall { params, .. } => {
+                 self.plugin_processor.plugin_uninstall(params).await
+             }
+diff --git a/codex-rs/app-server/src/request_processors/plugins.rs b/codex-rs/app-server/src/request_processors/plugins.rs
+index 8ffae55..b61260d 100644
+--- a/codex-rs/app-server/src/request_processors/plugins.rs
++++ b/codex-rs/app-server/src/request_processors/plugins.rs
+@@ -6,6 +6,8 @@ use crate::error_code::invalid_request;
+ use codex_analytics::PluginEventMetadata;
+ use codex_analytics::PluginInstallSource;
+ use codex_app_server_protocol::PluginAvailability;
++use codex_app_server_protocol::PluginRollbackParams;
++use codex_app_server_protocol::PluginRollbackResponse;
+ use codex_app_server_protocol::PluginSharePrincipalRole;
+ use codex_app_server_protocol::PluginShareTargetRole;
+ use codex_config::types::McpServerConfig;
+@@ -522,6 +524,26 @@ impl PluginRequestProcessor {
+             .map(|response| Some(response.into()))
+     }
+
++    pub(crate) async fn plugin_rollback(
++        &self,
++        params: PluginRollbackParams,
++    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
++        let id =
++            PluginId::parse(&params.plugin_id).map_err(|err| invalid_request(err.to_string()))?;
++        let config = self.load_latest_config(None).await?;
++        let home = config.codex_home.to_path_buf();
++        tokio::task::spawn_blocking(move || {
++            let store = codex_core_plugins::store::PluginStore::try_new(home)?;
++            store.rollback(&id)
++        })
++        .await
++        .map_err(|err| internal_error(err.to_string()))?
++        .map_err(|err| internal_error(err.to_string()))?;
++        self.on_effective_plugins_changed(McpRefreshReason::EffectivePluginsChanged)
++            .await;
++        Ok(Some(PluginRollbackResponse {}.into()))
++    }
++
+     pub(crate) async fn plugin_uninstall(
+         &self,
+         params: PluginUninstallParams,
+diff --git a/codex-rs/config/src/lib.rs b/codex-rs/config/src/lib.rs
+index d8e4795..6e92bf6 100644
+--- a/codex-rs/config/src/lib.rs
++++ b/codex-rs/config/src/lib.rs
+@@ -41,6 +41,7 @@ mod path_context;
+ mod permission_config;
+ pub mod permissions_toml;
+ mod plugin_edit;
++mod plugin_transaction;
+ pub mod profile_toml;
+ mod project_root_markers;
+ mod project_trust;
+@@ -228,8 +229,10 @@ pub use permission_config::resolve_permission_config;
+ pub use permission_config::translate_legacy_permissions;
+ pub use plugin_edit::PluginConfigEdit;
+ pub use plugin_edit::apply_user_plugin_config_edits;
++pub use plugin_edit::apply_user_plugin_config_edits_blocking;
+ pub use plugin_edit::clear_user_plugin;
+ pub use plugin_edit::set_user_plugin_enabled;
++pub use plugin_transaction::StoreLock;
+ pub use project_root_markers::default_project_root_markers;
+ pub use project_root_markers::project_root_markers_from_config;
+ pub use project_trust::ProjectTrustLookup;
+diff --git a/codex-rs/config/src/marketplace_edit.rs b/codex-rs/config/src/marketplace_edit.rs
+index c1b0b82..34558e5 100644
+--- a/codex-rs/config/src/marketplace_edit.rs
++++ b/codex-rs/config/src/marketplace_edit.rs
+@@ -30,6 +30,7 @@ pub fn record_user_marketplace(
+     marketplace_name: &str,
+     update: &MarketplaceConfigUpdate<'_>,
+ ) -> std::io::Result<()> {
++    let _lock = crate::StoreLock::acquire(&codex_home.join("plugins"))?;
+     let config_path = codex_home.join(CONFIG_TOML_FILE);
+     let mut doc = read_or_create_document(&config_path)?;
+     upsert_marketplace(&mut doc, marketplace_name, update);
+@@ -46,6 +47,7 @@ pub fn remove_user_marketplace_config(
+     codex_home: &Path,
+     marketplace_name: &str,
+ ) -> std::io::Result<RemoveMarketplaceConfigOutcome> {
++    let _lock = crate::StoreLock::acquire(&codex_home.join("plugins"))?;
+     let config_path = codex_home.join(CONFIG_TOML_FILE);
+     let mut doc = match fs::read_to_string(&config_path) {
+         Ok(raw) => raw
+diff --git a/codex-rs/config/src/plugin_edit.rs b/codex-rs/config/src/plugin_edit.rs
+index 63795cc..ece837e 100644
+--- a/codex-rs/config/src/plugin_edit.rs
++++ b/codex-rs/config/src/plugin_edit.rs
+@@ -47,7 +47,15 @@ pub async fn apply_user_plugin_config_edits(
+         .map_err(|err| std::io::Error::other(format!("config persistence task panicked: {err}")))?
+ }
+
+-fn apply_user_plugin_config_edits_blocking(
++pub fn apply_user_plugin_config_edits_blocking(
++    codex_home: &Path,
++    edits: Vec<PluginConfigEdit>,
++) -> std::io::Result<()> {
++    let _lock = crate::StoreLock::acquire(&codex_home.join("plugins"))?;
++    apply_user_plugin_config_edits_unlocked(codex_home, edits)
++}
++
++pub(crate) fn apply_user_plugin_config_edits_unlocked(
+     codex_home: &Path,
+     edits: Vec<PluginConfigEdit>,
+ ) -> std::io::Result<()> {
+@@ -71,7 +79,12 @@ fn apply_user_plugin_config_edits_blocking(
+     if !mutated {
+         return Ok(());
+     }
+-    write_atomically(&write_paths.write_path, &doc.to_string())
++    write_atomically(&write_paths.write_path, &doc.to_string())?;
++    fs::File::open(&write_paths.write_path)?.sync_all()?;
++    if let Some(parent) = write_paths.write_path.parent() {
++        fs::File::open(parent)?.sync_all()?;
++    }
++    Ok(())
+ }
+
+ fn read_or_create_document(config_path: Option<&Path>) -> std::io::Result<DocumentMut> {
+diff --git a/codex-rs/core-plugins/src/manager.rs b/codex-rs/core-plugins/src/manager.rs
+index bee040d..d978bf9 100644
+--- a/codex-rs/core-plugins/src/manager.rs
++++ b/codex-rs/core-plugins/src/manager.rs
+@@ -106,8 +106,6 @@ use codex_analytics::AnalyticsEventsClient;
+ use codex_analytics::PluginInstallSource;
+ use codex_config::ConfigLayerStack;
+ use codex_config::SkillConfigRules;
+-use codex_config::clear_user_plugin;
+-use codex_config::set_user_plugin_enabled;
+ use codex_config::skill_config_rules_from_stack;
+ use codex_config::types::PluginConfig;
+ use codex_config::types::PluginsConfigToml;
+@@ -2760,36 +2758,16 @@ impl PluginsManager {
+                 materialize_marketplace_plugin_source(codex_home.as_path(), &resolved.source)
+                     .map_err(PluginStoreError::Invalid)?;
+             let source_path = materialized.path;
+-            match (plugin_version, manifest_fallback_contents.as_deref()) {
+-                (Some(plugin_version), Some(manifest_contents)) => store
+-                    .install_with_version_and_fallback_manifest(
+-                        source_path,
+-                        resolved.plugin_id,
+-                        plugin_version,
+-                        manifest_contents,
+-                    ),
+-                (Some(plugin_version), None) => {
+-                    store.install_with_version(source_path, resolved.plugin_id, plugin_version)
+-                }
+-                (None, Some(manifest_contents)) => store.install_with_fallback_manifest(
+-                    source_path,
+-                    resolved.plugin_id,
+-                    manifest_contents,
+-                ),
+-                (None, None) => store.install(source_path, resolved.plugin_id),
+-            }
++            store.install_explicit(
++                source_path,
++                resolved.plugin_id,
++                plugin_version,
++                manifest_fallback_contents.as_deref(),
++            )
+         })
+         .await
+         .map_err(PluginInstallError::join)??;
+
+-        set_user_plugin_enabled(
+-            &self.codex_home,
+-            result.plugin_id.as_key(),
+-            /*enabled*/ true,
+-        )
+-        .await
+-        .map_err(anyhow::Error::from)?;
+-
+         let analytics_events_client = match self.analytics_events_client.read() {
+             Ok(client) => client.clone(),
+             Err(err) => err.into_inner().clone(),
+@@ -2847,14 +2825,10 @@ impl PluginsManager {
+         };
+         let store = self.store.clone();
+         let plugin_id_for_store = plugin_id.clone();
+-        tokio::task::spawn_blocking(move || store.uninstall(&plugin_id_for_store))
++        tokio::task::spawn_blocking(move || store.uninstall_explicit(&plugin_id_for_store))
+             .await
+             .map_err(PluginUninstallError::join)??;
+
+-        clear_user_plugin(&self.codex_home, plugin_id.as_key())
+-            .await
+-            .map_err(anyhow::Error::from)?;
+-
+         let analytics_events_client = match self.analytics_events_client.read() {
+             Ok(client) => client.clone(),
+             Err(err) => err.into_inner().clone(),
+diff --git a/codex-rs/core-plugins/src/remote.rs b/codex-rs/core-plugins/src/remote.rs
+index 3cd9dd7..b246eaf 100644
+--- a/codex-rs/core-plugins/src/remote.rs
++++ b/codex-rs/core-plugins/src/remote.rs
+@@ -1363,7 +1363,7 @@ fn remove_remote_plugin_cache(
+             )
+         })?;
+     let plugin_cache_root = store.plugin_base_root(&plugin_id);
+-    store.uninstall_remote(&plugin_id).map_err(|err| {
++    store.uninstall_explicit(&plugin_id).map_err(|err| {
+         format!(
+             "failed to remove remote plugin cache entry {}: {err}",
+             plugin_cache_root.display()
+diff --git a/codex-rs/core-plugins/src/remote/remote_installed_plugin_sync.rs b/codex-rs/core-plugins/src/remote/remote_installed_plugin_sync.rs
+index d7e1a25..6c6bbc7 100644
+--- a/codex-rs/core-plugins/src/remote/remote_installed_plugin_sync.rs
++++ b/codex-rs/core-plugins/src/remote/remote_installed_plugin_sync.rs
+@@ -473,33 +473,14 @@ async fn remove_stale_remote_plugin_caches(
+             if let Ok(plugin_id) = &plugin_id {
+                 capabilities.include_active_bundle(store, plugin_id).await;
+             }
+-            if let Ok(id) = &plugin_id
+-                && cache_path.is_dir()
+-            {
+-                let store = store.clone();
+-                let id = id.clone();
+-                tokio::task::spawn_blocking(move || store.uninstall_remote(&id))
+-                    .await
+-                    .map_err(|err| err.to_string())?
+-                    .map_err(|err| format!("failed to remove stale plugin {plugin_name}: {err}"))?;
+-            } else if cache_path.is_dir() {
+-                fs::remove_dir_all(&cache_path).await.map_err(|err| {
+-                    format!(
+-                        "failed to remove stale remote plugin cache entry {}: {err}",
+-                        cache_path.display()
+-                    )
+-                })?;
+-            } else {
+-                fs::remove_file(&cache_path).await.map_err(|err| {
+-                    format!(
+-                        "failed to remove stale remote plugin cache entry {}: {err}",
+-                        cache_path.display()
+-                    )
+-                })?;
+-            }
+-            let plugin_key = plugin_id
+-                .map(|plugin_id| plugin_id.as_key())
+-                .unwrap_or_else(|_| format!("{plugin_name}@{marketplace_name}"));
++            let id = plugin_id
++                .map_err(|_| format!("invalid plugin cache entry {}", cache_path.display()))?;
++            let plugin_key = id.as_key();
++            let store = store.clone();
++            tokio::task::spawn_blocking(move || store.uninstall_remote(&id))
++                .await
++                .map_err(|err| err.to_string())?
++                .map_err(|err| format!("failed to remove stale plugin {plugin_name}: {err}"))?;
+             removed_plugins.push(RemotePluginChange {
+                 plugin_id: plugin_key,
+                 capabilities,
+diff --git a/codex-rs/core/src/config/edit.rs b/codex-rs/core/src/config/edit.rs
+index 75bc3fd..fb68cb0 100644
+--- a/codex-rs/core/src/config/edit.rs
++++ b/codex-rs/core/src/config/edit.rs
+@@ -823,6 +823,17 @@ fn apply_blocking_to_resolved_file(
+         return Ok(false);
+     }
+
++    let home = resolved_config_file
++        .parent()
++        .ok_or_else(|| anyhow::anyhow!("config has no parent"))?;
++    let _lock = codex_config::StoreLock::acquire(&home.join("plugins"))?;
++    apply_unlocked_to_resolved_file(resolved_config_file, edits)
++}
++
++fn apply_unlocked_to_resolved_file(
++    resolved_config_file: &Path,
++    edits: &[ConfigEdit],
++) -> anyhow::Result<bool> {
+     let write_paths = resolve_symlink_write_paths(resolved_config_file)?;
+     let serialized = match write_paths.read_path {
+         Some(path) => match std::fs::read_to_string(&path) {
+@@ -1082,6 +1093,16 @@ impl ConfigEditsBuilder {
+         apply_blocking_to_resolved_file(&self.config_path, &self.edits).map(drop)
+     }
+
++    /// Keep the shared config/plugin lock held even if the caller drops the write future.
++    pub async fn apply_under_lock(self, lock: codex_config::StoreLock) -> anyhow::Result<()> {
++        task::spawn_blocking(move || {
++            let _lock = lock;
++            apply_unlocked_to_resolved_file(&self.config_path, &self.edits).map(drop)
++        })
++        .await
++        .context("config persistence task panicked")?
++    }
++
+     /// Apply edits asynchronously via a blocking offload.
+     pub async fn apply(self) -> anyhow::Result<()> {
+         self.apply_and_report_change().await.map(drop)
+diff --git a/codex-rs/plugin-materialization/src/store.rs b/codex-rs/plugin-materialization/src/store.rs
+index cf0d7a1..4a65d61 100644
+--- a/codex-rs/plugin-materialization/src/store.rs
++++ b/codex-rs/plugin-materialization/src/store.rs
+@@ -9,6 +9,7 @@ use crate::manifest::PluginManifestFormat;
+ use crate::manifest::load_plugin_manifest;
+ use crate::manifest::parse_plugin_manifest;
+ use crate::remote::is_valid_remote_plugin_id;
++use codex_config as plugin_transaction;
+ use codex_core_plugin_common::installed::active_plugin_version;
+ use codex_core_plugin_common::plugin_id::PluginId;
+ use codex_core_plugin_common::plugin_id::validate_plugin_segment;
+@@ -20,7 +21,6 @@ use serde::Deserialize;
+ use serde_json::Value as JsonValue;
+ use sha2::Digest;
+ use sha2::Sha256;
+-use std::cmp::Ordering;
+ use std::fs;
+ use std::io;
+ use std::io::Write;
+@@ -97,6 +97,11 @@ impl PluginStore {
+         let codex_home = AbsolutePathBuf::from_absolute_path_checked(codex_home)
+             .map_err(|err| PluginStoreError::io("failed to resolve Codex home", err))?;
+
++        let _recovery =
++            plugin_transaction::StoreLock::acquire(root.as_path().parent().expect("cache parent"))
++                .map_err(|err| {
++                    PluginStoreError::io("failed to recover plugin transactions", err)
++                })?;
+         Ok(Self {
+             manifest_cache: Arc::new(ManifestCache::default()),
+             codex_home,
+@@ -191,6 +196,7 @@ impl PluginStore {
+         plugin_id: &PluginId,
+         remote_plugin_id: &str,
+     ) -> Result<(), PluginStoreError> {
++        let _lock = self.unpinned_lock(plugin_id)?;
+         if !self.is_installed(plugin_id) {
+             return Err(PluginStoreError::Invalid(format!(
+                 "cannot write remote identity for uninstalled plugin `{}`",
+@@ -225,6 +231,7 @@ impl PluginStore {
+         version: &str,
+         remote_id: &str,
+     ) -> Result<(), PluginStoreError> {
++        let _lock = self.unpinned_lock(id)?;
+         let root = self
+             .plugin_base_root(id)
+             .as_path()
+@@ -332,6 +339,7 @@ impl PluginStore {
+             plugin_id,
+             plugin_version,
+             InstallManifest::OnDisk,
++            false,
+         )
+     }
+
+@@ -347,9 +355,26 @@ impl PluginStore {
+             plugin_id,
+             plugin_version,
+             InstallManifest::Fallback(manifest_contents),
++            false,
+         )
+     }
+
++    pub fn install_explicit(
++        &self,
++        source_path: AbsolutePathBuf,
++        plugin_id: PluginId,
++        version: Option<String>,
++        fallback: Option<&str>,
++    ) -> Result<PluginInstallResult, PluginStoreError> {
++        let manifest = fallback.map_or(InstallManifest::OnDisk, InstallManifest::Fallback);
++        let resolved = resolve_install_manifest(source_path.as_path(), manifest);
++        let version = match version {
++            Some(version) => version,
++            None => plugin_version_for_install_manifest(source_path.as_path(), resolved)?,
++        };
++        self.install_with_version_and_manifest(source_path, plugin_id, version, manifest, true)
++    }
++
+     fn install_with_manifest(
+         &self,
+         source_path: AbsolutePathBuf,
+@@ -358,7 +383,13 @@ impl PluginStore {
+     ) -> Result<PluginInstallResult, PluginStoreError> {
+         let manifest = resolve_install_manifest(source_path.as_path(), manifest);
+         let plugin_version = plugin_version_for_install_manifest(source_path.as_path(), manifest)?;
+-        self.install_with_version_and_manifest(source_path, plugin_id, plugin_version, manifest)
++        self.install_with_version_and_manifest(
++            source_path,
++            plugin_id,
++            plugin_version,
++            manifest,
++            false,
++        )
+     }
+
+     fn install_with_version_and_manifest(
+@@ -367,6 +398,7 @@ impl PluginStore {
+         plugin_id: PluginId,
+         plugin_version: String,
+         manifest: InstallManifest<'_>,
++        enable: bool,
+     ) -> Result<PluginInstallResult, PluginStoreError> {
+         if !source_path.as_path().is_dir() {
+             return Err(PluginStoreError::Invalid(format!(
+@@ -379,12 +411,19 @@ impl PluginStore {
+         validate_install_name(source_path.as_path(), manifest, &plugin_id)?;
+         validate_plugin_version_segment(&plugin_version).map_err(PluginStoreError::Invalid)?;
+         let installed_path = self.plugin_root(&plugin_id, &plugin_version);
+-        replace_local_plugin_root(
+-            source_path.as_path(),
+-            self.plugin_base_root(&plugin_id).as_path(),
+-            &plugin_version,
+-            manifest,
+-        )?;
++        let lock = self.transaction_lock()?;
++        let prepare = |stage: &Path, _: &Path| {
++            prepare_plugin_root(source_path.as_path(), stage, &plugin_version, manifest)
++                .map_err(|err| io::Error::other(err.to_string()))
++        };
++        let market = &plugin_id.marketplace_name;
++        let name = &plugin_id.plugin_name;
++        if enable {
++            lock.install_enabled(market, name, prepare)
++        } else {
++            lock.install(market, name, prepare)
++        }
++        .map_err(|err| PluginStoreError::io("failed to commit plugin transaction", err))?;
+
+         Ok(PluginInstallResult {
+             plugin_id,
+@@ -394,6 +433,7 @@ impl PluginStore {
+     }
+
+     pub fn uninstall(&self, plugin_id: &PluginId) -> Result<(), PluginStoreError> {
++        let _lock = self.unpinned_lock(plugin_id)?;
+         if let Some(root) = self.existing_plugin_root(plugin_id)? {
+             cleanup_backup(detach(root.as_path(), self.root.as_path())?);
+         }
+@@ -401,6 +441,7 @@ impl PluginStore {
+     }
+
+     pub fn uninstall_remote(&self, plugin_id: &PluginId) -> Result<(), PluginStoreError> {
++        let _lock = self.unpinned_lock(plugin_id)?;
+         if let Some(root) = self.existing_plugin_root(plugin_id)? {
+             let staging = staging_dir(self.root.as_path())?;
+             cleanup_backup(detach(root.as_path(), &staging)?);
+@@ -408,6 +449,39 @@ impl PluginStore {
+         Ok(())
+     }
+
++    fn transaction_lock(&self) -> Result<plugin_transaction::StoreLock, PluginStoreError> {
++        let plugins = self
++            .root
++            .as_path()
++            .parent()
++            .ok_or_else(|| PluginStoreError::Invalid("plugin cache has no parent".into()))?;
++        plugin_transaction::StoreLock::acquire(plugins)
++            .map_err(|err| PluginStoreError::io("failed to lock plugin storage", err))
++    }
++
++    fn unpinned_lock(
++        &self,
++        id: &PluginId,
++    ) -> Result<plugin_transaction::StoreLock, PluginStoreError> {
++        let lock = self.transaction_lock()?;
++        reject_rollback_pin(&lock, &id.marketplace_name, &id.plugin_name)?;
++        Ok(lock)
++    }
++
++    pub fn uninstall_explicit(&self, id: &PluginId) -> Result<(), PluginStoreError> {
++        self.transaction_lock()?
++            .uninstall(&id.marketplace_name, &id.plugin_name)
++            .map_err(|err| PluginStoreError::io("failed to commit plugin uninstall", err))
++    }
++
++    pub fn rollback(&self, id: &PluginId) -> Result<(), PluginStoreError> {
++        self.transaction_lock()?
++            .rollback(&id.marketplace_name, &id.plugin_name, |backup, stage| {
++                copy_dir_recursive(backup, stage).map_err(|err| io::Error::other(err.to_string()))
++            })
++            .map_err(|err| PluginStoreError::io("failed to roll back plugin", err))
++    }
++
+     fn existing_plugin_root(
+         &self,
+         plugin_id: &PluginId,
+@@ -611,36 +685,28 @@ pub(crate) fn migrate_staged_commands(staged_version_root: &Path) {
+     }
+ }
+
+-/// Install a marketplace plugin from a local source directory.
+-fn replace_local_plugin_root(
++fn reject_rollback_pin(
++    lock: &plugin_transaction::StoreLock,
++    market: &str,
++    name: &str,
++) -> Result<(), PluginStoreError> {
++    if lock
++        .is_pinned(market, name)
++        .map_err(|err| PluginStoreError::io("failed to inspect rollback pin", err))?
++    {
++        return Err(PluginStoreError::Invalid(
++            "plugin is pinned after rollback".into(),
++        ));
++    }
++    Ok(())
++}
++
++fn prepare_plugin_root(
+     source: &Path,
+-    target_root: &Path,
++    staged_root: &Path,
+     plugin_version: &str,
+     manifest: InstallManifest<'_>,
+ ) -> Result<(), PluginStoreError> {
+-    let Some(parent) = target_root.parent() else {
+-        return Err(PluginStoreError::Invalid(format!(
+-            "plugin cache path has no parent: {}",
+-            target_root.display()
+-        )));
+-    };
+-
+-    fs::create_dir_all(parent)
+-        .map_err(|err| PluginStoreError::io("failed to create plugin cache directory", err))?;
+-
+-    let Some(plugin_dir_name) = target_root.file_name() else {
+-        return Err(PluginStoreError::Invalid(format!(
+-            "plugin cache path has no directory name: {}",
+-            target_root.display()
+-        )));
+-    };
+-    let staged_dir = tempfile::Builder::new()
+-        .prefix(".plugin-install-")
+-        .tempdir_in(parent)
+-        .map_err(|err| {
+-            PluginStoreError::io("failed to create temporary plugin cache directory", err)
+-        })?;
+-    let staged_root = staged_dir.path().join(plugin_dir_name);
+     let staged_version_root = staged_root.join(plugin_version);
+     let (source_manifest_relative_path, source_manifest_contents) = match manifest {
+         InstallManifest::OnDisk => {
+@@ -699,30 +765,6 @@ fn replace_local_plugin_root(
+     }
+     migrate_staged_commands(&staged_version_root);
+
+-    let target_version_root = target_root.join(plugin_version);
+-    let receipt = target_root.join(REMOTE_PLUGIN_INSTALL_METADATA_FILE);
+-    // Local upgrades can move just the new version into place.
+-    if target_root.exists()
+-        && !target_version_root.exists()
+-        && !receipt.is_symlink()
+-        && read_remote_plugin_id(&receipt).is_ok_and(|cached| cached.is_none())
+-    {
+-        fs::rename(&staged_version_root, &target_version_root).map_err(|err| {
+-            PluginStoreError::io("failed to activate updated plugin cache version", err)
+-        })?;
+-        remove_old_plugin_versions(target_root, plugin_version)?;
+-        return Ok(());
+-    }
+-
+-    let backup = if target_root.exists() {
+-        Some(detach(target_root, parent)?)
+-    } else {
+-        None
+-    };
+-    if let Some(backup) = replace_plugin_root(target_root, backup, RootChange::Local(&staged_root))?
+-    {
+-        cleanup_backup(backup);
+-    }
+     Ok(())
+ }
+
+@@ -745,6 +787,22 @@ pub(crate) fn replace_remote_plugin_root(
+     staged: Option<&StagedBundle>,
+     before: &PluginStoreEntryState,
+ ) -> Result<RemoteReplacement, PluginStoreError> {
++    // Published bundles, receipt-only updates and automatic removals respect the same pin.
++    let invalid = || PluginStoreError::Invalid("invalid plugin cache root".into());
++    let market = live.parent().ok_or_else(invalid)?;
++    let plugins = market.parent().and_then(Path::parent).ok_or_else(invalid)?;
++    let lock = plugin_transaction::StoreLock::acquire(plugins)
++        .map_err(|err| PluginStoreError::io("failed to lock remote cache", err))?;
++    reject_rollback_pin(
++        &lock,
++        market
++            .file_name()
++            .and_then(|name| name.to_str())
++            .ok_or_else(invalid)?,
++        live.file_name()
++            .and_then(|name| name.to_str())
++            .ok_or_else(invalid)?,
++    )?;
+     let entry = staged.map(|bundle| bundle.directory.path().join("entry"));
+     let replace = || {
+         if (staged.is_none() && *before == PluginStoreEntryState::Absent)
+@@ -814,7 +872,6 @@ fn detach(live: &Path, backup_parent: &Path) -> Result<TempDir, PluginStoreError
+ }
+
+ enum RootChange<'a> {
+-    Local(&'a Path),
+     Remote {
+         staged: Option<&'a Path>,
+         before: &'a PluginStoreEntryState,
+@@ -827,7 +884,6 @@ fn replace_plugin_root(
+     change: RootChange<'_>,
+ ) -> Result<Option<TempDir>, PluginStoreError> {
+     let (staged, expected_remote) = match change {
+-        RootChange::Local(staged) => (Some(staged), None),
+         RootChange::Remote { staged, before } => (staged, Some(before)),
+     };
+     let changed = expected_remote
+@@ -871,49 +927,6 @@ pub(crate) fn cleanup_backup(backup: TempDir) {
+     }
+ }
+
+-fn remove_old_plugin_versions(
+-    target_root: &Path,
+-    plugin_version: &str,
+-) -> Result<(), PluginStoreError> {
+-    let Ok(entries) = fs::read_dir(target_root) else {
+-        return Ok(());
+-    };
+-
+-    for entry in entries.filter_map(Result::ok) {
+-        let Ok(file_type) = entry.file_type() else {
+-            continue;
+-        };
+-        if !file_type.is_dir() {
+-            continue;
+-        }
+-        let Ok(version) = entry.file_name().into_string() else {
+-            continue;
+-        };
+-        if version == plugin_version || validate_plugin_version_segment(&version).is_err() {
+-            continue;
+-        }
+-
+-        if fs::remove_dir_all(entry.path()).is_err()
+-            && old_plugin_version_would_stay_active(&version, plugin_version)
+-        {
+-            return Err(PluginStoreError::Invalid(format!(
+-                "failed to activate updated plugin cache version `{plugin_version}` while `{version}` remains active"
+-            )));
+-        }
+-    }
+-
+-    Ok(())
+-}
+-
+-fn old_plugin_version_would_stay_active(old_version: &str, new_version: &str) -> bool {
+-    old_version == DEFAULT_PLUGIN_VERSION
+-        || compare_plugin_versions(old_version, new_version).is_gt()
+-}
+-
+-fn compare_plugin_versions(left: &str, right: &str) -> Ordering {
+-    codex_core_plugin_common::installed::compare_plugin_versions(left, right)
+-}
+-
+ fn copy_dir_recursive(source: &Path, target: &Path) -> Result<(), PluginStoreError> {
+     fs::create_dir_all(target)
+         .map_err(|err| PluginStoreError::io("failed to create plugin target directory", err))?;
+diff --git a/codex-rs/plugin-materialization/src/store_tests.rs b/codex-rs/plugin-materialization/src/store_tests.rs
+index 82ad1af..710890f 100644
+--- a/codex-rs/plugin-materialization/src/store_tests.rs
++++ b/codex-rs/plugin-materialization/src/store_tests.rs
+@@ -681,7 +681,7 @@ fn active_plugin_version_compares_semver_versions_semantically() {
+ }
+
+ #[test]
+-fn local_upgrade_keeps_the_root_but_same_version_reinstall_replaces_it() {
++fn local_upgrade_backs_up_the_root_and_reinstall_replaces_it() {
+     let tmp = tempdir().unwrap();
+     let store = PluginStore::new(tmp.path().to_owned());
+     let id = PluginId::new("sample".into(), "debug".into()).unwrap();
+@@ -698,7 +698,12 @@ fn local_upgrade_keeps_the_root_but_same_version_reinstall_replaces_it() {
+     let marker = store.plugin_base_root(&id).join("marker");
+     fs::write(marker.as_path(), "").unwrap();
+     let new = install("2.0.0");
+-    assert!(marker.as_path().exists());
++    assert!(!marker.as_path().exists());
++    assert!(
++        tmp.path()
++            .join("plugins/.backups/debug/sample/marker")
++            .is_file()
++    );
+     assert!(!old.as_path().exists());
+     assert_eq!(store.active_plugin_version(&id).as_deref(), Some("2.0.0"));
+
+@@ -709,13 +714,16 @@ fn local_upgrade_keeps_the_root_but_same_version_reinstall_replaces_it() {
+ }
+
+ #[test]
+-fn old_plugin_version_would_stay_active_for_local_or_later_versions() {
+-    assert!(old_plugin_version_would_stay_active(
+-        DEFAULT_PLUGIN_VERSION,
+-        "1.0.0"
+-    ));
+-    assert!(old_plugin_version_would_stay_active("10.0.0", "9.0.0"));
+-    assert!(!old_plugin_version_would_stay_active("1.0.0", "2.0.0"));
++fn journaled_downgrade_cannot_leave_a_higher_version_active() {
++    let home = tempdir().unwrap();
++    let store = PluginStore::new(home.path().to_owned());
++    let id = PluginId::new("sample".into(), "debug".into()).unwrap();
++    let source = AbsolutePathBuf::try_from(home.path().join("source")).unwrap();
++    for version in [DEFAULT_PLUGIN_VERSION, "10.0.0", "9.0.0"] {
++        write_plugin_with_version(home.path(), "source", "sample", Some(version));
++        store.install(source.clone(), id.clone()).unwrap();
++        assert_eq!(store.active_plugin_version(&id).as_deref(), Some(version));
++    }
+ }
+
+ #[test]
+@@ -921,3 +929,56 @@ fn unexpected_detached_files_survive_even_if_restore_is_blocked() {
+         assert_eq!(fs::read_to_string(saved.join("local")).unwrap(), "keep");
+     }
+ }
++
++#[test]
++fn rollback_pin_blocks_automatic_cache_writes_until_explicit_uninstall() {
++    let tmp = tempdir().unwrap();
++    let id = PluginId::new("sample-plugin".to_string(), "debug".to_string()).unwrap();
++    let source = AbsolutePathBuf::try_from(tmp.path().join("sample-plugin")).unwrap();
++    let store = PluginStore::new(tmp.path().to_path_buf());
++    write_plugin_with_version(tmp.path(), "sample-plugin", "sample-plugin", Some("1.0.0"));
++    store.install(source.clone(), id.clone()).unwrap();
++    write_plugin_with_version(tmp.path(), "sample-plugin", "sample-plugin", Some("2.0.0"));
++    store.install(source.clone(), id.clone()).unwrap();
++    store.rollback(&id).unwrap();
++    assert_eq!(store.active_plugin_version(&id).as_deref(), Some("1.0.0"));
++    assert!(store.install(source.clone(), id.clone()).is_err());
++    assert!(store.uninstall(&id).is_err());
++    assert!(store.uninstall_remote(&id).is_err());
++    let live = store.plugin_base_root(&id);
++    assert!(matches!(
++        replace_remote_plugin_root(live.as_path(), None, &PluginStoreEntryState::Absent),
++        Err(PluginStoreError::Invalid(message)) if message.contains("pinned")
++    ));
++    assert!(
++        store
++            .backfill_remote_plugin_id(&id, "1.0.0", "slack")
++            .is_err()
++    );
++    assert!(store.write_remote_plugin_id(&id, "new-remote-id").is_err());
++    assert_eq!(store.active_plugin_version(&id).as_deref(), Some("1.0.0"));
++    store.uninstall_explicit(&id).unwrap();
++    store.install(source, id.clone()).unwrap();
++    assert_eq!(store.active_plugin_version(&id).as_deref(), Some("2.0.0"));
++}
++
++#[test]
++fn explicit_lifecycle_commits_enabled_config_with_cache() {
++    let tmp = tempdir().unwrap();
++    let id = PluginId::new("sample-plugin".to_string(), "debug".to_string()).unwrap();
++    let source = AbsolutePathBuf::try_from(tmp.path().join("sample-plugin")).unwrap();
++    write_plugin_with_version(tmp.path(), "sample-plugin", "sample-plugin", Some("1.0.0"));
++    std::fs::write(tmp.path().join("config.toml"), "model = \"example\"\n").unwrap();
++    let store = PluginStore::new(tmp.path().to_path_buf());
++    store
++        .install_explicit(source, id.clone(), None, None)
++        .unwrap();
++    let config = std::fs::read_to_string(tmp.path().join("config.toml")).unwrap();
++    assert!(config.contains("enabled = true"));
++    assert_eq!(store.active_plugin_version(&id).as_deref(), Some("1.0.0"));
++    store.uninstall_explicit(&id).unwrap();
++    let config = std::fs::read_to_string(tmp.path().join("config.toml")).unwrap();
++    assert!(config.contains("model = \"example\""));
++    assert!(!config.contains("sample-plugin@debug"));
++    assert!(!store.is_installed(&id));
++}

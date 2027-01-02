@@ -2,9 +2,10 @@ import React, {useState} from 'react';
 import {ListGroup, ListRow, SkeletonRow} from '../../design-system';
 import {hasSettingsText} from '../../i18n/settings';
 import {readCardImageFetch, saveCardImageFetch} from '../../native/cardImageFetch';
-import {NotedGroup, Page, SelectSheet, useOperation, useSettings, type SelectOption} from '../kit';
+import {confirm, failureText, NotedGroup, Page, SelectSheet, useOperation, useOverlay, useSettings, type SelectOption} from '../kit';
 import {useGatewayRead} from '../hooks';
-import {CODEX, bindingView, boundGroup, compatible, featureScenes, groupName, membersLine, runtimeEntry, runtimeName, sceneName, type RuntimeList} from '../model';
+import {CODEX, bindingView, boundGroup, compatible, featureScenes, groupName, membersLine, runtimeEntry, runtimeName, sceneName, type AgentRuntime, type RuntimeList} from '../model';
+import {acceptsUpdateQuote, runtimeUpdateInFlight, runtimeUpdateView, updateScheduleNote} from '../runtimeUpdates';
 import {useAssistantModel} from './ModelPage';
 
 type Receipt = {undo?: Record<string, unknown>};
@@ -16,13 +17,16 @@ type Sheet = {kind: 'runtime'} | {kind: 'scene'; scene: string} | null;
  * routing are in Developer.
  */
 export function AgentPage() {
-  const {t, call, push, toast, system, refreshSystem, preview} = useSettings();
+  const {t, call, push, toast, system, refreshSystem, preview, focused} = useSettings();
   // Photos in cards (`taku_card_image_fetch`): whether Interactive cards may fetch a public photo from its page.
   const [cardPhotos, setCardPhotos] = useState(() => preview || readCardImageFetch());
   const {busy, run} = useOperation();
   const [sheet, setSheet] = useState<Sheet>(null);
-  const runtimes = useGatewayRead<RuntimeList>('runtime/list', {}, {intervalMs: 1500,
-    follow: list => sheet?.kind === 'runtime' && list.runtimes.some(r => runtimeEntry(r, r.id === list.active, t).poll)});
+  // The Agent and background updater can start a check while the last snapshot is idle.
+  const runtimes = useGatewayRead<RuntimeList>('runtime/list', focused ? {} : null, {
+    intervalMs: preview ? 0 : 1500, idleIntervalMs: 3000,
+    follow: list => list.runtimes.some(runtimeUpdateInFlight)
+      || (sheet?.kind === 'runtime' && list.runtimes.some(r => runtimeEntry(r, r.id === list.active, t).poll))});
   const model = useAssistantModel(runtimes);
   if (!system || !model) return null;
 
@@ -73,6 +77,8 @@ export function AgentPage() {
         status={model.magpieMissing ? {tone: 'error', label: t('groupUnavailable')} : undefined}
         onPress={() => push({name: 'model'})} />
     </NotedGroup>
+    {typeof runtimes.value?.autoUpdate === 'boolean'
+      ? <RuntimeUpdates list={runtimes.value} failed={runtimes.failed} refresh={runtimes.read} /> : null}
     <ListGroup title={t('groupFeatureModels')}>
       {featureScenes.map(scene => {
         const view = bindingView(system, scene, t);
@@ -104,4 +110,61 @@ export function AgentPage() {
     <SelectSheet visible={sheet?.kind === 'scene'} title={sheet?.kind === 'scene' ? sceneName(sheet.scene, t) ?? sheet.scene : ''}
       options={sheet?.kind === 'scene' ? sceneOptions(sheet.scene) : []} empty={t('noCompatibleGroups')} onClose={() => setSheet(null)} />
   </Page>;
+}
+
+/** Installed versions, the next verified offer and the switch all come from the same broker read. */
+function RuntimeUpdates({list, failed, refresh}: {list: RuntimeList; failed: boolean; refresh: () => Promise<void>}) {
+  const {t, call, language} = useSettings();
+  const overlay = useOverlay();
+  const {busy, run, mounted} = useOperation();
+  const [autoFailure, setAutoFailure] = useState<{enabled: boolean; problem: unknown} | null>(null);
+  // A successful external change also retires the old refusal, even if the switch changes back.
+  if (autoFailure && autoFailure.enabled === list.autoUpdate) setAutoFailure(null);
+  const autoError = autoFailure ? failureText(autoFailure.problem, t) : null;
+  const checking = list.runtimes.some(runtime => runtime.update?.state === 'checking');
+  const change = (operation: () => Promise<unknown>, onFailure?: (problem: unknown) => null) => void run(async () => {
+    try { await operation(); } finally { await refresh(); }
+  }, onFailure);
+  const setAuto = (enabled: boolean) => change(async () => {
+    await call('runtime/update/auto', {enabled});
+    if (mounted.current) setAutoFailure(null);
+  }, problem => {
+    // Keep the recovery advice beside the switch across polls, even at large font sizes.
+    if (mounted.current) setAutoFailure({enabled, problem});
+    return null;
+  });
+  const install = (runtime: AgentRuntime, message?: string) => {
+    const {version, quote} = runtime.update ?? {};
+    if (!version || !quote || !message) return;
+    confirm(overlay, t, {
+      title: t('rtUpdateTitle', {name: runtimeName(runtime), version}),
+      message, confirmLabel: t('rtUpdateInstall'),
+      onConfirm: () => change(async () => {
+        const current = await call<AgentRuntime>('runtime/read', {id: runtime.id});
+        if (!acceptsUpdateQuote(runtime, current)) throw new Error('RUNTIME_UPDATE_CHANGED');
+        // The Broker checks the original offer atomically with enqueueing.
+        await call('runtime/update', {id: runtime.id, quote});
+      }),
+    });
+  };
+
+  return <ListGroup title={t('rtUpdates')}>
+    <ListRow type="toggle" label={t('rtUpdateAuto')} note={autoError ?? t('rtUpdateAutoNote')}
+      noteTone={autoError ? 'destructive' : 'secondary'}
+      selected={list.autoUpdate} disabled={busy || failed} onValueChange={setAuto} />
+    {failed ? <ListRow type="action" label={t('retry')} note={t('unavailableTitle')} onPress={() => void refresh()} />
+      : <ListRow type="action" label={t(checking ? 'rtUpdateChecking' : 'rtUpdateCheck')} disabled={busy || checking}
+        note={checking ? undefined : updateScheduleNote(list, t, language)}
+        onPress={() => change(() => call('runtime/update/check'))} />}
+    {list.runtimes.map(runtime => {
+      const view = runtimeUpdateView(runtime, t);
+      if (!view) return null;
+      // Keep the spoken label in sync as an Update button becomes a read-only progress row.
+      const name = runtimeName(runtime);
+      return <ListRow key={runtime.id} label={name} accessibilityLabel={[name, view.note, view.action].filter(Boolean).join(', ')}
+        note={view.note} noteTone={view.error ? 'destructive' : 'secondary'}
+        type={view.action ? 'nav' : 'info'} value={view.action} download={!!view.action}
+        disabled={!!view.action && (busy || failed || checking)} onPress={view.action ? () => install(runtime, view.confirmation) : undefined} />;
+    })}
+  </ListGroup>;
 }

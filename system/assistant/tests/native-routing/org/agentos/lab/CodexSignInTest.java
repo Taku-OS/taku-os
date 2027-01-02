@@ -264,6 +264,7 @@ public final class CodexSignInTest {
             check(proxy().equals("http://127.0.0.1:" + port), "The conversation starts through the proxy");
         }
         dueTick();
+        check(CodexAppServer.updateWouldInterrupt(), "An update must preserve the newly composed thread");
         check(CodexAppServer.shared == proxied, "An idle tick keeps the only process that has the conversation");
         CodexAppServer.login("chatgptDeviceCode");
         check(CodexAppServer.shared == proxied, "So does a sign-in");
@@ -284,9 +285,11 @@ public final class CodexSignInTest {
             direct.freshThreads.get(thread).expectedUntil = System.nanoTime();
             File waiting = publish(tasks, "12", firstMessage(thread));
             dueTick();
+            check(CodexAppServer.updateWouldInterrupt(), "An update must wait for the queued first message");
             check(CodexAppServer.shared == direct, "A first message waiting behind other tasks still needs this process");
             TaskBroker.write(new File(waiting, "done"), "cancelled");
             dueTick();
+            check(!CodexAppServer.updateWouldInterrupt(), "An abandoned draft cannot block updates forever");
             check(CodexAppServer.shared == null, "An abandoned conversation does not pin the old route");
             CodexAppServer.shared();
             check(proxy().equals("http://127.0.0.1:" + port), "The next process uses the proxy that now listens");

@@ -133,6 +133,7 @@ java_library {
     srcs: [
         "system/assistant/broker/**/*.java",
         "system/assistant/broker/**/*.kt",
+        ":taku-runtime-updates",
         ":taku-memory-recall-request",
         "system/assistant/src/org/agentos/assistant/ClawJobs.java",
         "system/assistant/src/org/agentos/assistant/ClawIdentity.java",

@@ -14,6 +14,7 @@ TASK_BROKER_SHARED_SOURCES=(
   "$task_broker_root"/system/memory/src/org/agentos/memory/RecallRequest.java
 )
 TASK_BROKER_SOURCES=(
+  "$task_broker_root"/adapters/multi-runtime/updates/*.kt
   "$task_broker_root"/system/assistant/broker/org/agentos/lab/*.java
   "$task_broker_root"/system/assistant/broker/org/agentos/lab/*.kt
   "$task_broker_root"/system/assistant/src/org/agentos/assistant/ClawJobs.java

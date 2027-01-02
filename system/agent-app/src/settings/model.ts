@@ -248,6 +248,16 @@ export type AgentRuntime = {
   hasToken?: boolean;
   capabilities?: Record<string, boolean>;
   account?: RuntimeAccount;
+  /** Present for independently updatable runtimes. version above is the active version. */
+  update?: {
+    state: string;
+    version?: string;
+    quote?: string;
+    totalBytes?: number;
+    downloadedBytes?: number;
+    requiredRom?: string;
+    error?: string;
+  };
   download?: {
     state: string;
     totalBytes: number;
@@ -258,7 +268,13 @@ export type AgentRuntime = {
     busy: boolean;
   };
 };
-export type RuntimeList = {active: string; runtimes: AgentRuntime[]};
+export type RuntimeList = {
+  active: string;
+  runtimes: AgentRuntime[];
+  autoUpdate?: boolean;
+  lastUpdateCheckAt?: number;
+  nextAutoUpdateCheckAt?: number;
+};
 
 export const CODEX = 'codex';
 
@@ -269,11 +285,13 @@ export function runtimeName({id, name}: {id: string; name?: string}): string {
   return name || id;
 }
 
+export const runtimeSize = (bytes: number) => Math.ceil(bytes / 1_000_000) + ' MB';
+
 /** Only offer a transfer once the broker has checked shared files and quoted its cost. */
 export function runtimeDownload(runtime: AgentRuntime, active: boolean, t: SettingsText) {
   const d = runtime.download;
   if (!d || runtime.id === CODEX) return null;
-  const size = (bytes: number) => Math.ceil(bytes / 1_000_000) + ' MB';
+  const size = runtimeSize;
   const remaining = size(d.remainingBytes);
   const cost = d.remainingBytes ? t('rtCost', {size: remaining}) : t('rtCached');
   const checking = d.state === 'checking' || (d.state !== 'unavailable' && d.state !== 'installed' &&

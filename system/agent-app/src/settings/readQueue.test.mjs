@@ -103,3 +103,16 @@ test('a fetch that throws at once is a failure, not a stuck queue', async () => 
   await queue.poll();
   assert.deepEqual(outcomes, ['failed', 'ok']);
 });
+
+test('leaving the page also cancels a trailing read queued during an older poll', async () => {
+  const remote = gateway();
+  const shown = [];
+  const queue = createReadQueue(remote.fetch, result => shown.push(result));
+  const poll = queue.poll();
+  const refresh = queue.read();
+  queue.invalidate();
+  await remote.answer('stale');
+  assert.equal(remote.pending.length, 0);
+  await Promise.all([poll, refresh]);
+  assert.deepEqual(shown, []);
+});

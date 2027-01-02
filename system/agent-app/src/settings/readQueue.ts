@@ -50,9 +50,10 @@ export function createReadQueue<T>(fetch: () => Promise<T>, apply: (outcome: Rea
     read,
     /** A periodic or foreground read: skipped while one is in flight, whose answer is just as fresh. */
     poll: (): Promise<void> => running ?? read(),
-    /** Drops the answer of any read in flight: something newer is already shown. */
+    /** Drop the old answer and any queued refresh when leaving the page or showing a newer write. */
     invalidate: () => {
       generation += 1;
+      again = false;
     },
   };
 }

@@ -1,0 +1,34 @@
+{
+  "scope": "local-build-only",
+  "version": "0.180.0",
+  "target": "aarch64-unknown-linux-musl",
+  "upstreamCommit": "cc8ab2ea5654c15673ca3095fee461c88429a0c3",
+  "sourceSha256": "fe7c2c5b7f594c902a23098c88529020372ad0f48227b2a01c16a15c7a6d115d",
+  "sourceInputs": {
+    "adapters/codex-runtime/candidates/0.180.0/retire-panel-tools.patch": "98a1c7169dd4876aa9a06793816c4f3e98b381b1570e6d83de7706af7832a038",
+    "adapters/codex-runtime/candidates/0.180.0/plugin-transaction/codex-0.180.0.patch": "48dc2667e78e1c39f79acb5f2dd79cc8aee752a97b1eb5b49c5a73230c8fa7fe",
+    "adapters/codex-runtime/candidates/0.180.0/source-build-container-experiment.sh": "20f4878b427ab5d2966fdcbb0902949665ffcc0252ee000a82051055cdf8d3f7",
+    "adapters/codex-runtime/candidates/0.180.0/build-source-experiment.sh": "5e3b7190074e6107d4c98428a665f45909d030da2b03f2136326e2d5555e22f1",
+    "adapters/codex-runtime/candidates/0.180.0/prepare.py": "35fd4f605ae960d8dcffd138fc4d3b0d747e101302a38e2324e5ca4372d4960a",
+    "adapters/codex-runtime/candidates/0.180.0/smoke.py": "7692cdeb20c8fdbd7467482e447a7956a620bed90f8a500450b922fdf0015dfd",
+    "adapters/codex-runtime/plugin-transaction/transaction.rs": "2fed31d8a2834b58b5a5306c185689c43cb2f180e86cb6597763338b50eb1468"
+  },
+  "files": {
+    "codex-aarch64-unknown-linux-musl": {
+      "sha256": "fa942d746506eeb3535415a7f04cfcbe2764513b7a77414131294db1a83f91f7",
+      "bytes": 441697392
+    },
+    "code-mode-host.tar.gz": {
+      "sha256": "e8bf862489d767f387807ddfd3b1c2c5fd51ecfba38d9fc432a35c83b92590e8",
+      "bytes": 23454562
+    },
+    "codex.tar.gz": {
+      "sha256": "dd309631964b0113f3b14cd98e055abbc3eef99c84771a1559015bbdb7f7d996",
+      "bytes": 165027029
+    },
+    "codex-code-mode-host": {
+      "sha256": "5b04ca9d454276596cfe9eae0b86122f6ce48cf999162dd72de374df59745773",
+      "bytes": 61991256
+    }
+  }
+}

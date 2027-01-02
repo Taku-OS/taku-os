@@ -7,7 +7,7 @@ import java.util.function.Predicate;
 import org.json.JSONObject;
 
 /**
- * Who may start, pause or remove a runtime download, through the public entry points.
+ * Who may start, pause, remove or schedule a runtime transfer through the public entry points.
  *
  * Open access (AgentOpenAccessProvider) applies {@link AgentOpenAccessPolicy#denial} and then
  * sends {@link RuntimeUiBridge#brokerRequest} to the Broker; the Taku Agent UI gateway
@@ -20,7 +20,10 @@ public final class RuntimeAccessContractTest {
     private static final Map<String, String> ACTIONS = Map.of(
             "runtime/install", "install",
             "runtime/install/cancel", "cancelInstall",
-            "runtime/uninstall", "uninstall");
+            "runtime/uninstall", "uninstall",
+            "runtime/update/check", "checkUpdates",
+            "runtime/update", "update",
+            "runtime/update/auto", "autoUpdate");
 
     private record Caller(String name, boolean trusted, Predicate<String> grants) {}
 
@@ -36,7 +39,11 @@ public final class RuntimeAccessContractTest {
             check(AgentOpenAccessPolicy.CREDENTIAL_METHODS.contains(method), method + " is trusted-only");
             check(AgentGatewayProtocol.ACTIONS.contains(method), method + " is a gateway action");
             check(RuntimeUiBridge.ACTIONS.contains(method), method + " is a runtime bridge action");
-            String arg = "{\"id\":\"dsh\"}";
+            String arg = switch (method) {
+                case "runtime/update/check" -> "{}";
+                case "runtime/update/auto" -> "{\"enabled\":true}";
+                default -> "{\"id\":\"dsh\"}";
+            };
             JSONObject ownerSent = null;
 
             for (Caller caller : callers.values()) {
@@ -45,8 +52,8 @@ public final class RuntimeAccessContractTest {
                 if (caller.trusted()) {
                     check(transfers[0] == 1 && sent != null, caller.name() + " reaches the Broker for " + method);
                     ownerSent = sent;
-                    check(sent.getString("op").equals("runtime") && sent.getString("action").equals(entry.getValue())
-                            && sent.getString("id").equals("dsh") && sent.length() == 3, method + " -> " + sent);
+                    JSONObject expected = new JSONObject(arg).put("op", "runtime").put("action", entry.getValue());
+                    check(expected.similar(sent), method + " -> " + sent);
                 } else {
                     check(transfers[0] == 0 && sent == null, caller.name() + " is refused " + method + " with no transfer change");
                 }
@@ -57,9 +64,9 @@ public final class RuntimeAccessContractTest {
             JSONObject ui = RuntimeUiBridge.brokerRequest(method, AgentGatewayProtocol.request(method, arg));
             check(ui.similar(ownerSent), "same Broker action from both entry points: " + ui);
 
-            // Only the runtime id: never a URL, hash or command.
-            for (String extra : List.of("url", "hash", "command")) {
-                String code = failure(() -> RuntimeUiBridge.brokerRequest(method, new JSONObject().put("id", "dsh").put(extra, "x")));
+            // No caller can supply download details or override the Broker action.
+            for (String extra : List.of("url", "hash", "command", "version", "action", "op")) {
+                String code = failure(() -> RuntimeUiBridge.brokerRequest(method, new JSONObject(arg).put(extra, "x")));
                 check("INVALID_ARGUMENT".equals(code), method + " rejects " + extra + ": " + code);
             }
         }
@@ -71,7 +78,35 @@ public final class RuntimeAccessContractTest {
             check("fixture".equals(ui.getString(field)), "model selection reaches the Broker");
             check(ui.similar(openAccess(method, request, callers.get("owner"), new int[1])), "same model selection via Agent");
         }
-        System.out.println("RuntimeAccessContractTest passed: install, cancel and uninstall are owner-only; owner and Taku AI reach the same Broker actions");
+        for (String id : List.of("codex", "claude", "dsh", "opencode")) {
+            JSONObject update = RuntimeUiBridge.brokerRequest("runtime/update", new JSONObject().put("id", id));
+            check(id.equals(update.getString("id")), "keep the selected built-in runtime");
+        }
+        String quote = "89abcdef".repeat(8);
+        JSONObject offer = new JSONObject().put("id", "claude").put("quote", quote);
+        JSONObject quoted = RuntimeUiBridge.brokerRequest("runtime/update", offer);
+        check(quoted.similar(new JSONObject(offer.toString()).put("op", "runtime").put("action", "update")),
+                "preserve the exact approved quote for the Broker");
+        for (Object bad : List.of("", quote.substring(1), quote + "a", quote.toUpperCase(java.util.Locale.ROOT),
+                quote + "\n", "z".repeat(64), 1, true, JSONObject.NULL))
+            invalid("runtime/update", new JSONObject().put("id", "codex").put("quote", bad));
+        invalid("runtime/update/check", new JSONObject().put("quote", quote));
+        invalid("runtime/update/auto", new JSONObject().put("enabled", true).put("quote", quote));
+        JSONObject off = RuntimeUiBridge.brokerRequest("runtime/update/auto", new JSONObject().put("enabled", false));
+        check(Boolean.FALSE.equals(off.get("enabled")), "disable automatic updates");
+        invalid("runtime/update/check", new JSONObject().put("id", "dsh"));
+        invalid("runtime/update", new JSONObject());
+        invalid("runtime/update/auto", new JSONObject());
+        for (Object bad : List.of("acp:host", " dsh", "", 1, true, JSONObject.NULL))
+            invalid("runtime/update", new JSONObject().put("id", bad));
+        for (Object bad : List.of("true", "false", 0, 1, JSONObject.NULL))
+            invalid("runtime/update/auto", new JSONObject().put("enabled", bad));
+        System.out.println("RuntimeAccessContractTest passed: install and update controls are owner-only and share Broker actions");
+    }
+
+    private static void invalid(String method, JSONObject body) {
+        String code = failure(() -> RuntimeUiBridge.brokerRequest(method, body));
+        check("INVALID_ARGUMENT".equals(code), method + " rejects " + body + ": " + code);
     }
 
     /** The open-access sequence: policy first, then the Broker request; returns what reached the Broker. */

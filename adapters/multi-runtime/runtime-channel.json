@@ -1,0 +1,9 @@
+{
+  "publicKey": "",
+  "versions": {
+    "codex": "0.161.0",
+    "claude": "2.1.345",
+    "dsh": "0.3.0-rc.2",
+    "opencode": "2.6.6"
+  }
+}

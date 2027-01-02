@@ -353,6 +353,7 @@ public final class TaskBroker {
                     }
                 }
             }
+            RuntimeManager.tickUpdates();
             CodexAppServer.tick();
             Thread.sleep(150);
         }

@@ -30,6 +30,8 @@ These are the engineering docs for this repository. For user-facing installation
 
 ## Agents, runtime & extensions
 
+- [Runtime updates](runtime/updates.md) covers device behavior and [local signed QA](runtime/qa-channel.md). See the [Pixel 9 verification report](runtime/pixel-qa-2026-12-29.md).
+- [Daily runtime monitoring](runtime/monitor.md) covers [upstream checks](runtime/upstream.md), [trusted channel configuration](runtime/channel.md) and [release verification](runtime/release.md).
 - [Agent module](agent-module.md): assistant session, runtime orchestration, and UI gateway
 - [Agent harness](agent-harness.md): versioned context, receipts, and skill lifecycle
 - [Agent open access](agent-open-access.md): OS-wide agent access contract and interface parity
