@@ -244,7 +244,9 @@ final class SaveSync {
         int window = screen.owner(event.getWindowId());
         if (window == Screen.NO_WINDOW) return;
         AccessibilityNodeInfo panel = screen.source(event);
-        if (panel == null || !readable(panel) || fromPage(panel) || !PANEL.equals(id(panel))) return;
+        // Chrome sets the panel's paneTitle while the sheet is still sliding in (visible=false for ~15 ms).
+        // Confirmation still waits in look() until the panel and its folder row are actually visible to the user.
+        if (panel == null || panel.isPassword() || panel.isAccessibilityDataSensitive() || fromPage(panel) || !PANEL.equals(id(panel))) return;
         saveClicks.put(app, at);
         Click next = new Click(app, source, "", null, window, false, at, true);
         next.byPanel = true;

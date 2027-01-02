@@ -1185,6 +1185,46 @@ public final class SaveSyncTest {
         assertEquals(TITLE, saved().get(0).title);
     }
 
+    @Test public void aPanelThatTitlesBeforeItBecomesVisibleStillSaves() throws Exception {
+        on(SaveApp.BROWSER);
+        windowTitle = "Chrome: Example Domains";
+        AccessibilityNodeInfo page = page(CHROME, ""), bar = addressBar("iana.org/help/example-domains"), panel = savedPanel();
+        AccessibilityNodeInfo folder = panel.getChild(0);
+        panel.setVisibleToUser(false);
+        folder.setVisibleToUser(false);
+        show(CHROME, page, panel, bar);
+        // Chrome 159 emits PANE_TITLE ("书签已保存") ~14 ms before the bottom sheet becomes visible,
+        // and the folder row becomes visible ~170 ms later.
+        int state = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED, none = AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED;
+        saves.follow(reported(state, panel, AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_TITLE));
+        pass(12);
+        saves.follow(focusedActivity());
+        pass(2);
+        panel.setVisibleToUser(true);
+        saves.follow(reported(state, panel, none));
+        pass(1);
+        saves.follow(focusedPage(page));
+        pass(170);
+        folder.setVisibleToUser(true);
+        pass(SaveSync.CONFIRM_MS * 2);
+        assertEquals(1, saved().size());
+        assertEquals("Example Domains", saved().get(0).title);
+
+        // A panel that stays invisible through the entire window never confirms or reads the page.
+        pass(SaveSync.CONFIRM_MS);
+        windowTitle = "Chrome: Hidden Panel";
+        AccessibilityNodeInfo hidden = savedPanel();
+        hidden.setVisibleToUser(false);
+        hidden.getChild(0).setVisibleToUser(false);
+        show(CHROME, page(CHROME, ""), hidden, bar);
+        reads.clear();
+        documents = 0;
+        saves.follow(reported(state, hidden, AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_TITLE));
+        pass(SaveSync.CONFIRM_MS * 2);
+        assertEquals("still only the visible save", 1, saved().size());
+        assertEquals("page never read without visible confirmation", 0, documents);
+    }
+
     @Test public void aWindowNamedAfterItsBrowserGivesNoTitle() throws Exception {
         for (String title : List.of("Chrome: 标题", "Google Chrome: 标题", "Chromium: 标题", "Chrome：标题", "Chrome ： 标题", "My Browser: 标题", "标题", " 标题 "))
             assertEquals(title, "标题", SaveApp.pageTitle(title, "My Browser"));
@@ -1339,7 +1379,7 @@ public final class SaveSyncTest {
             }
         }
         for (java.util.function.Consumer<AccessibilityNodeInfo> secret : List.<java.util.function.Consumer<AccessibilityNodeInfo>>of(
-                node -> node.setPassword(true), node -> node.setAccessibilityDataSensitive(true), node -> node.setVisibleToUser(false))) {
+                node -> node.setPassword(true), node -> node.setAccessibilityDataSensitive(true))) {
             AccessibilityNodeInfo panel = panel(words, words);
             secret.accept(panel);
             others.add(panel);
