@@ -93,8 +93,10 @@ test('a long press on a card is the conversation’s, and a card under a menu is
   assert.equal(runtime.native.reportsLongPress, false, 'nobody takes it: the card keeps its own');
   assert.equal(runtime.native.concealed, false);
   const pressed = [];
-  const inChat = concealed => element => createElement(ChatCardsConcealed.Provider, {value: concealed},
-    createElement(ChatCardLongPress.Provider, {value: (frame, text) => pressed.push([!!frame, text])}, element));
+  const inChat = concealed => function wrap(element) {
+    return createElement(ChatCardsConcealed.Provider, {value: concealed},
+      createElement(ChatCardLongPress.Provider, {value: (frame, text) => pressed.push([!!frame, text])}, element));
+  };
   await view.render({}, inChat(false));
   assert.equal(runtime.native.reportsLongPress, true);
   await act(async () => runtime.native.onCardLongPress({nativeEvent: {presentationRef: card.presentationRef}}));
