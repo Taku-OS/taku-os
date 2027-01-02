@@ -42,6 +42,21 @@ public final class AgentGatewaySubmissionTest {
             throw new java.io.IOException("THREAD_BUSY");
         });
         if (!sendLost.getString("state").equals("deliveryUnknown") || sendLost.has("code")) throw new AssertionError("Publication error guessed notSent");
+        // The broker's refusal is proof, though the receipt already named the task.
+        JSONObject refused = store.submit("refused-send", "thread", "Keep draft", () -> {}, before -> {
+            before.persist("112");
+            throw new TaskRequests.Refused("THREAD_UNAVAILABLE");
+        });
+        JSONObject refusedReplay = new AgentGatewaySubmissions(root).submit("refused-send", "thread", "Keep draft", () -> {}, before -> { throw new AssertionError("Refused publication replayed"); });
+        if (!refused.getString("state").equals("notSent") || !refused.getString("code").equals("THREAD_UNAVAILABLE")
+                || !refusedReplay.getBoolean("replayed") || !refusedReplay.getString("state").equals("notSent")) throw new AssertionError("Refused publication left uncertain: " + refused);
+        JSONObject refusedLater = store.steer("refused-steer", "thread", "old-turn", "Keep draft", () -> { throw new java.io.IOException("TURN_CHANGED"); },
+                () -> { throw new AssertionError("Denied steer mutated the turn"); }, new AgentGatewaySubmissions.Fallback() {
+            public void check() {}
+            public String publish(TaskRequests.BeforePublish before) throws Exception { before.persist("113"); throw new TaskRequests.Refused("THREAD_UNAVAILABLE"); }
+            public boolean published(String task) { return false; }
+        });
+        if (!refusedLater.getString("state").equals("notSent") || !refusedLater.getString("code").equals("THREAD_UNAVAILABLE")) throw new AssertionError("Refused follow-up left uncertain: " + refusedLater);
         int[] deniedSteer = {0};
         JSONObject noSteer = store.steer("denied-steer", "thread", "old-turn", "Keep draft", () -> {
             throw new java.io.IOException("TURN_CHANGED");

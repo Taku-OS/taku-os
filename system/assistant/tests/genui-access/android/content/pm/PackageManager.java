@@ -11,5 +11,5 @@ public class PackageManager {
     public final Set<String> platformSigned = new HashSet<>();
 
     public String[] getPackagesForUid(int uid) { return installed.get(uid); }
-    public int checkSignatures(String one, String other) { return one.equals("android") && platformSigned.contains(other) ? SIGNATURE_MATCH : -3; }
+    public int checkSignatures(String one, String other) { return (one.equals("android") || one.equals("org.agentos.assistant")) && platformSigned.contains(other) ? SIGNATURE_MATCH : -3; }
 }

@@ -66,18 +66,26 @@ public final class TakuUiPropValidatorTest {
 
     /** The charts and what music and posts are shown as, in the same way. */
     private static void chartsAndMedia() {
-        String imports = "import { TakuCover, TakuDotTrend, TakuPhotoStack, TakuRangeScale, TakuRings } from \"taku-ui\";\n";
+        String imports = "import { TakuCover, TakuCoverText, TakuDotGlyph, TakuDotTrend, TakuPhotoStack, TakuProgress, TakuRangeScale, TakuRings } from \"taku-ui\";\n";
         isRefused(imports + "<TakuDotTrend data={rates} accessibilityLabel=\"Heart rate\" />", "<TakuDotTrend> has no \"data\"", "needs \"values\"");
         isRefused(imports + "<TakuDotTrend values={rates} />", "needs \"accessibilityLabel\"");
         passes(imports + "<TakuDotTrend values={rates} min={50} max={110} accessibilityLabel=\"Heart rate\" />");
         isRefused(imports + "<TakuRings items={goals} />", "has no \"items\"", "needs \"rings\"");
         passes(imports + "<TakuRings rings={[{ value: 67, label: \"Move\", icon: \"flame\" }]} size={96} />");
+        isRefused(imports + "<TakuProgress value={1} total={3} />", "<TakuProgress> has no \"total\"", "value", "max");
+        passes(imports + "<TakuProgress value={1} max={3} height={8} tone=\"positive\" accessibilityLabel=\"Done\" />");
         isRefused(imports + "<TakuRangeScale value={80} segments={parts} />", "has no \"segments\"");
         passes(imports + "<TakuRangeScale value={80} min={0} max={100} good=\"low\" labels={[\"Calm\", \"Loud\"]} accessibilityLabel=\"Noise\" />");
         isRefused(imports + "<TakuPhotoStack photos={posts} />", "has no \"photos\"", "needs \"items\"");
         passes(imports + "<TakuPhotoStack items={[{ image: beach, name: \"Ada\", footer: <Text>12</Text> }]} index={0} onChange={({ index }) => front.set(index)} />");
         isRefused(imports + "<TakuCover title=\"Blue Train\" />", "has no \"title\"", "needs \"name\"");
         passes(imports + "<TakuCover name=\"Blue Train\" image={cover} record playing={playing()} size={96} />");
+        isRefused(imports + "<TakuCoverText picture={street} headline=\"Gion at dusk\" />", "has no \"picture\", \"headline\"", "needs \"image\", \"title\"");
+        passes(imports + "<TakuCoverText image={street} shade=\"#7A5C3E\" meta=\"Kyoto\" title=\"Gion at dusk\" detail=\"Tea at 15:00\" class=\"aspect-square\" onPress={open} accessibilityLabel=\"A street\" />");
+        // A sign is one of the design's by its name, or a card's own by its rows.
+        isRefused(imports + "<TakuDotGlyph grid={[\"#\"]} />", "<TakuDotGlyph> has no \"grid\"");
+        passes(imports + "<TakuDotGlyph rows={[\"....#....\", \"...###...\"]} size={64} tone=\"brand\" />");
+        passes(imports + "<TakuDotGlyph name=\"rain\" />");
     }
 
     private static void whatIsNotTheLibrarysPasses() {

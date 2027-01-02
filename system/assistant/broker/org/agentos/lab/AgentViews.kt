@@ -19,6 +19,8 @@ internal class AgentViews {
         private val rawThreads = HashMap<String, JSONObject>()
         private val replies = HashMap<String, MainReplySession>()
         private val liveThreads = HashSet<String>()
+        /** What the marker of each thread says ([threadAvailability]), read once; "" without one. */
+        private val availability = HashMap<String, String>()
 
         /**
          * The runtime marks a thread it never stores as ephemeral: title and memory organizer runs
@@ -107,7 +109,8 @@ internal class AgentViews {
             snapshot(id)
         }
 
-        private fun existing(id: String): JSONObject? {
+        /** What is known of [id]: the live projection, or else the last one saved. */
+        fun existing(id: String): JSONObject? {
             if (!id.matches(Regex("[a-f0-9-]{36}"))) throw IOException("Invalid conversation identifier")
             rawThreads[id]?.let { return JSONObject(it.toString()) }
             threads[id]?.let { return JSONObject(it.toString()) }
@@ -201,27 +204,38 @@ internal class AgentViews {
         /**
          * Archived and permanently deleted threads leave the projection the same way. The last
          * native observation of each thread is kept beside it so a panel source can tell them apart,
-         * and a permanent deletion is never overwritten by a later observation.
+         * and a permanent deletion is never overwritten by a later observation. An archived thread can
+         * still be read; it is `current` again only once it has been restored.
          */
         @JvmStatic
         fun threadAvailability(thread: String?, state: String) {
             if (thread == null || !thread.matches(Regex("[a-f0-9-]{36}"))) return
             synchronized(AgentViews::class.java) {
                 try {
-                    val directory = File(ROOT.parentFile, "thread-availability")
+                    val file = marker(thread)
+                    val directory = file.parentFile!!
                     if (!directory.isDirectory && !directory.mkdirs()) return
-                    val file = File(directory, "$thread.json")
-                    if (file.isFile) {
-                        val value = JSONObject(TaskBroker.read(file))
-                        if ("deleted" == value.optString("state") || state == value.optString("state")) return
-                    }
+                    val known = availability(thread)
+                    if ("deleted" == known || state == known) return
                     TaskBroker.write(file, JSONObject().put("schema", "taku.thread-availability/1")
                         .put("threadId", thread).put("state", state)
                         .put("observedAt", System.currentTimeMillis()).toString())
+                    availability[thread] = state
                 } catch (_: Exception) {
                     // A missing marker must not fail the native call that observed the thread.
                 }
             }
+        }
+
+        /** Whether [thread] is archived: it can be read, but the list does not show it. */
+        @JvmStatic
+        fun archived(thread: String): Boolean = synchronized(AgentViews::class.java) { availability(thread) == "archived" }
+
+        private fun marker(thread: String) = File(ROOT.parentFile, "thread-availability/$thread.json")
+
+        private fun availability(thread: String): String = availability.getOrPut(thread) {
+            val file = marker(thread)
+            if (file.isFile) try { JSONObject(TaskBroker.read(file)).optString("state") } catch (_: Exception) { "" } else ""
         }
 
         @JvmStatic
@@ -424,7 +438,6 @@ internal class AgentViews {
                 replies.remove(id)
                 liveThreads.remove(id)
                 events.publish(id, "session/resync", JSONObject().put("reason", "thread-unavailable"))
-                ThreadActivity.forget(id)
                 index()
             }
         }
@@ -467,19 +480,32 @@ internal class AgentViews {
                 ROOT.mkdirs()
                 val rows = JSONArray()
                 for (view in threads.values) {
-                    val row = JSONObject()
-                    for (key in arrayOf("id", "name", "preview", "createdAt", "updatedAt", "status")) {
-                        if (view.has(key)) row.put(key, view.get(key))
-                    }
-                    // Latest user message, reply and read times, unread, and a generated title. A reply
-                    // record dropped as unreadable (saved before the reply protocol was read) is rebuilt here.
+                    // A reply record dropped as unreadable (saved before the reply protocol was read) is rebuilt here.
                     val id = view.getString("id")
+                    if (availability(id) == "archived") continue
                     if (ThreadActivity.replyPending(id)) ThreadActivity.restoreReply(id, latestReadable(id))
-                    ThreadActivity.fields(id, row)
-                    rows.put(row)
+                    rows.put(row(view))
                 }
                 TaskBroker.write(File(ROOT, "threads.json"), JSONObject().put("data", ThreadListOrder.sorted(rows)).put("source", "app-server").toString())
             }
+        }
+
+        /** [threads] as rows of the list, for conversations it does not hold (the archived ones), in the same order. */
+        @JvmStatic
+        @Throws(Exception::class)
+        fun rows(threads: JSONArray): JSONArray {
+            val rows = JSONArray()
+            for (i in 0 until threads.length()) rows.put(row(threads.getJSONObject(i)))
+            return ThreadListOrder.sorted(rows)
+        }
+
+        /** What the runtime says of [thread], with its latest user message, reply and read times, unread, pin and generated title. */
+        private fun row(thread: JSONObject): JSONObject {
+            val row = JSONObject()
+            for (key in arrayOf("id", "name", "preview", "createdAt", "updatedAt", "status")) {
+                if (thread.has(key)) row.put(key, thread.get(key))
+            }
+            return ThreadActivity.fields(thread.getString("id"), row)
         }
 
         @JvmStatic

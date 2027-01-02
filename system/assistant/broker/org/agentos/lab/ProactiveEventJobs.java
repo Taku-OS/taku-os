@@ -57,6 +57,11 @@ final class ProactiveEventJobs {
 
     static volatile RequestHook requestHook;
 
+    /** Hands a prepared job to the task queue. The broker refuses one whose conversation is on its way out; the wake is retried until it is purged. */
+    interface Publisher { void publish(File directory, String thread) throws Exception; }
+
+    static volatile Publisher publisher = (directory, thread) -> write(new File(directory, "ready"), "1");
+
     static JSONObject request(JSONObject wake, long now) throws Exception {
         JSONObject binding = wake.getJSONObject("binding");
         String permission = permission(wake);
@@ -85,7 +90,7 @@ final class ProactiveEventJobs {
         if (!new File(directory, "state.json").isFile()) state(directory, saved, auto ? "queued" : "needs_user", auto ? QUEUED : proposalMessage(wake));
         // TaskBroker announces a queued job itself when it starts; only a proposal needs the user now.
         if (auto) {
-            if (!new File(directory, "ready").exists()) write(new File(directory, "ready"), "1");
+            if (!new File(directory, "ready").exists()) publisher.publish(directory, saved.getString("conversationId"));
         }
     }
 
@@ -105,7 +110,7 @@ final class ProactiveEventJobs {
         saved.put("permissionMode", permission).put("prompt", ProactiveEventContext.wakePrompt(wake, permission)).put("confirmedAt", now);
         write(request, saved.toString());
         state(directory, saved, "queued", QUEUED);
-        write(new File(directory, "ready"), "1");
+        publisher.publish(directory, saved.getString("conversationId"));
     }
 
     void declined(JSONObject wake, long now) throws Exception {

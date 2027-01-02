@@ -672,6 +672,10 @@ final class NotebookBridge {
 // The routing fixtures keep conversation activity persistence outside their scope.
 final class ThreadActivity {
     static void forget(String thread) {}
+    interface Reader {JSONObject read(String thread) throws Exception;}
+    static java.util.List<JSONObject> pinnedBeyond(java.util.function.Predicate<String> listed, Reader reader, String provider) {return java.util.List.of();}
+    static JSONObject pinToTop(String thread, boolean pin, long now) {return new JSONObject();}
+    static void restored(String thread, long used, long stamped) {}
     static boolean replyPending(String thread) {return false;}
     static void restoreReply(String thread, String reply) {}
     static JSONObject fields(String thread, JSONObject row) {return row;}
@@ -693,9 +697,14 @@ final class RuntimeManager {
     static JSONObject control(JSONObject input) { throw new AssertionError("Unexpected runtime control"); }
     static JSONObject createAcpThread() { throw new AssertionError("Unexpected ACP thread"); }
     static boolean hasAcpHistory() { return false; }
+    static SessionRemovals.State acpRemovalState(String threadId) { throw new AssertionError("Unexpected ACP removal"); }
+    static java.util.List<JSONObject> archivedAcpThreads() { return java.util.List.of(); }
     static void restoreAcpThreads() {}
     static boolean readyForThread(String threadId) { return isAnyRuntimeReady(); }
     static JSONObject readAcpThread(String threadId) { throw new AssertionError("Unexpected ACP read"); }
+    static void requireAvailableAcpThread(String threadId) { throw new AssertionError("Unexpected ACP check"); }
+    /** No ACP turn runs here. */
+    static void stopAcpTurn(String threadId) {}
     static JSONObject controlAcpTurn(String method, JSONObject params) {
         if (method.equals("turn/steer") && acpThreads.contains(params.optString("threadId"))) return new JSONObject();
         throw new AssertionError("Unexpected ACP control");
