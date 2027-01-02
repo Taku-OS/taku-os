@@ -54,6 +54,7 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
   private var capturedAt = 0L
   private var characterInvocation: String? = null
   private var menuVoiceHold = false
+  private val sideKey = LiveSideKey.Press()
   /** The assistant UI is already open for this invocation; the capture follows it to the gateway. */
   private var uiStarted = false
   /** A handoff for an already open assistant is running; a hide must not abort it. */
@@ -79,12 +80,23 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
     uiStarted = false
     handoffInFlight = false
     invocationToken = null
+    sideKey.prepare(version, null)
     setUiEnabled(false)
     // No screenshot grant, gesture session or assist payload while Android setup owns the screen.
     if (!DeviceSetup.isReady(ctx)) {
       request = null
       menuVoiceHold = false
       return
+    }
+    val powerPress = SystemAssistantEntry.physicalPowerPress(args, flags)
+    if (powerPress) {
+      val action = AssistantSession.get(ctx).sideKeyAction()
+      if (action != LiveSideKey.Action.Text) {
+        // A call needs neither this page nor its screenshot, and the app in front stays there.
+        sideKey.prepare(version, action)
+        menuVoiceHold = false
+        return
+      }
     }
     val route = SystemAssistantEntry.routeFor(args?.getString(SystemAssistantEntry.TRIGGER))
     menuVoiceHold = route == SystemAssistantEntry.Route.NavHold &&
@@ -102,7 +114,6 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
       }
       AssistantSession.get(ctx).beginCharacterInvocation(characterInvocation, route == SystemAssistantEntry.Route.NavDoubleTap)
       val capturedAt = SystemClock.elapsedRealtime()
-      val autoScreenshot = SystemAssistantEntry.autoScreenshot(args)
       // Named before the UI can open: a message sent before this invocation's capture reaches the
       // gateway names it too, so the gateway sends it as plain text instead of reading the
       // previous invocation's screenshot.
@@ -111,7 +122,7 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
       IO.execute {
         if (version != generation || !DeviceSetup.isReady(ctx)) return@execute
         try {
-          val result = try { gateway("assistInvocation", begin(capturedAt, autoScreenshot, invocationId)) }
+          val result = try { gateway("assistInvocation", begin(capturedAt, autoScreenshot = powerPress, invocationId)) }
           catch (rejected: IllegalStateException) {
             // A gateway without the one-shot grant (#57) or invocation IDs answers INVALID_ARGUMENT
             // to the field; the screenshot is still worth delivering, the user can attach it themselves.
@@ -131,6 +142,13 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
     if (request == null || !DeviceSetup.isReady(ctx)) {
       generation++
       request = null
+      hide()
+      return
+    }
+    sideKey.take(generation)?.let { action ->
+      request = null
+      // Android lets this process start the microphone while the session shows, so it hides only afterwards.
+      AssistantSession.get(ctx).sideKey(action)
       hide()
       return
     }
@@ -190,7 +208,7 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
     }
   }
 
-  private fun isSuggestion(args: Bundle): Boolean = !menuVoiceHold && args.containsKey("jevTestToken")
+  private fun isSuggestion(args: Bundle): Boolean = !menuVoiceHold && args.containsKey(SystemAssistantEntry.SUGGESTION_TOKEN)
 
   private fun cancelMenuHold(args: Bundle?) {
     if (!menuVoiceHold) return
@@ -254,7 +272,7 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
       try {
         // A menu submit names this invocation, but its only image is the staged camera photo.
         if (version != generation || menuHold) return@execute
-        val payload = if (suggestion) JSONObject().put("jevTestToken", args.getString("jevTestToken"))
+        val payload = if (suggestion) JSONObject().put("jevTestToken", args.getString(SystemAssistantEntry.SUGGESTION_TOKEN))
           .put("manualScreen", args.getBoolean("manualScreen")).put("captureForeground", page)
         else JSONObject().put("operation", "receive").put("token", invocationToken ?: error("CAPTURE_UNAVAILABLE"))
           .put("foreground", page)

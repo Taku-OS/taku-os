@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Checking a window before a step needs Android 14 (takeScreenshotOfWindow). -->
+    <bool name="live_screen_service_supported">false</bool>
+</resources>

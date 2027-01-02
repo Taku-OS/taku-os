@@ -1,5 +1,7 @@
-import type {ChatTextKey} from './chatText';
-import type {LiveCapabilities, LiveTalkState, LiveTranscriptEntry} from './useLiveTalk';
+import type {Language} from '../i18n';
+import {hasSettingsText, settingsTextFor} from '../i18n/settings';
+import {chatText, type ChatTextKey} from './chatText';
+import type {LiveConfirmation, LiveRemediation, LiveTalkState, LiveTranscriptEntry} from './useLiveTalk';
 
 export type LiveVideoSource = 'none' | 'screen';
 
@@ -8,22 +10,23 @@ export function nextVideoSource(current: LiveVideoSource): LiveVideoSource {
   return current === 'none' ? 'screen' : 'none';
 }
 
-/** Single capability declaration: screen sharing is supported when the provider declares it (MOSS-Live). */
-export function liveVideoSupported(
-  provider: string | null | undefined,
-  lifecycle: string | undefined,
-  _muted: boolean | undefined = false,
-  source: LiveVideoSource = 'none',
-  capabilities?: LiveCapabilities | null,
-): boolean {
-  const capable = capabilities ? capabilities.screenShare : provider === 'moss-live';
-  return capable && (source === 'screen' || lifecycle === 'active');
+/** Whether the video button works: the call can share the screen now, and is connected or already sharing. */
+export function liveVideoSupported({capabilities, lifecycle, video}: Pick<LiveTalkState, 'capabilities' | 'lifecycle' | 'video'>): boolean {
+  return !!capabilities?.screenShare && (video?.source === 'screen' || lifecycle === 'active');
 }
 
-/** Accessibility label key describing what the next press does. */
-export function liveVideoLabel(current: LiveVideoSource, supported: boolean) {
-  if (!supported) return 'liveVideoUnavailable' as const;
-  return current === 'none' ? 'liveVideoShareScreen' as const : 'liveVideoStop' as const;
+/** A Live model by the name Settings gives it; one this build does not know keeps its own id. */
+export function liveProviderName(provider: string, language: Language): string {
+  const key = `live.${provider}`;
+  return hasSettingsText(key) ? settingsTextFor(language)(key) : provider;
+}
+
+/** Accessibility label describing what the next press does, and who would see the screen. */
+export function liveVideoLabel(voice: LiveTalkState, language: Language): string {
+  const t = chatText(language);
+  if (!liveVideoSupported(voice)) return t('liveVideoUnavailable');
+  return voice.video?.source === 'screen' ? t('liveVideoStop')
+    : t('liveVideoShareScreen').replace('{provider}', liveProviderName(voice.provider ?? '', language));
 }
 
 /** Formats call duration in seconds: m:ss under 1 hour, h:mm:ss at or over 1 hour (Spec B 2.1/2.2/2.8). */
@@ -40,80 +43,90 @@ export function formatCallDuration(totalSeconds: number, padMinutes = false): st
   return `${mm}:${ss}`;
 }
 
-export type LiveToastInfo = {
-  key: ChatTextKey;
-  /** Tap to fix: the fal key card, the microphone permission, Taku Audio, or the Taku AI page holding "Allow assistant screenshots". */
-  action: 'fal' | 'microphone' | 'audioSettings' | 'manageKey' | 'addKey' | 'screenshotSettings' | null;
-};
+export type LiveToastInfo = {key: ChatTextKey; remediation: LiveRemediation | null};
 
-/** Maps Live Talk error codes to short iOS-style pill toast copy + optional tap-to-fix target (Spec B 2.1/2.2). */
-export function liveToastForError(
-  error: string | null | undefined,
-  setup?: 'fal' | null,
-): LiveToastInfo | null {
-  if (setup === 'fal') return {key: 'liveFalKeyMissing', action: 'fal'};
-  if (!error) return null;
+/** What fixes a request the phone refused before there was a call to report it. */
+const refusals: Record<string, LiveRemediation> = {
+  PERMISSION_DENIED: {kind: 'permission', target: 'microphone'},
+  SCREENSHOTS_OFF: {kind: 'screen-consent', target: 'assist-screenshot'},
+};
+const notConfigured: Partial<Record<LiveRemediation['kind'], ChatTextKey>> = {
+  account: 'liveErrSignIn', 'local-endpoint': 'liveErrNoServer', provider: 'liveErrUnsupported',
+};
+const notAccepted: Partial<Record<LiveRemediation['kind'], ChatTextKey>> = {account: 'liveErrSignInAgain', 'local-endpoint': 'liveErrServerAuth'};
+
+function liveErrorText(error: string, kind: LiveRemediation['kind'] | undefined): ChatTextKey {
   switch (error) {
     case 'PERMISSION_DENIED':
-    case 'MIC_PERMISSION_DENIED':
-      return {key: 'liveErrPermission', action: 'microphone'};
+    case 'MIC_PERMISSION_DENIED': return 'liveErrPermission';
     // Neither is a missing permission (TAKU-587): sending the user to grant it led them astray.
-    case 'FOREGROUND_REQUIRED':
-      return {key: 'liveErrForeground', action: null};
-    case 'RESOURCE_BUSY':
-      return {key: 'liveErrBusy', action: null};
-    case 'PROVIDER_QUOTA_EXHAUSTED':
-      return {key: 'liveErrQuota', action: 'audioSettings'};
-    case 'PROVIDER_BILLING':
-      return {key: 'liveErrBilling', action: 'audioSettings'};
-    case 'PROVIDER_AUTH_FAILED':
-      return {key: 'liveErrAuth', action: 'manageKey'};
+    case 'FOREGROUND_REQUIRED': return 'liveErrForeground';
+    case 'RESOURCE_BUSY': return 'liveErrBusy';
+    case 'PROVIDER_QUOTA_EXHAUSTED': return 'liveErrQuota';
+    case 'PROVIDER_BILLING': return 'liveErrBilling';
+    case 'PROVIDER_AUTH_FAILED': return kind && notAccepted[kind] || 'liveErrAuth';
     case 'PROVIDER_NOT_CONFIGURED':
-    case 'PROVIDER_REMOVED':
-      return {key: 'liveErrNotConfigured', action: 'addKey'};
-    case 'PROVIDER_REJECTED':
-      return {key: 'liveErrRejected', action: 'audioSettings'};
-    case 'PROVIDER_RATE_LIMITED':
-      return {key: 'liveErrRateLimited', action: null};
-    case 'CONNECT_TIMEOUT':
-      return {key: 'liveErrTimeout', action: null};
+    case 'PROVIDER_REMOVED': return kind && notConfigured[kind] || 'liveErrNotConfigured';
+    // Still set up, unlike PROVIDER_REMOVED: only the call that began before the change had to end.
+    case 'PROVIDER_CHANGED': return 'liveErrChanged';
+    case 'UNSUPPORTED_PROFILE': return 'liveErrUnsupported';
+    case 'PROVIDER_REJECTED': return 'liveErrRejected';
+    case 'PROVIDER_RATE_LIMITED': return 'liveErrRateLimited';
+    case 'CONNECT_TIMEOUT': return 'liveErrTimeout';
     case 'NETWORK_FAILED':
     case 'PROVIDER_DISCONNECTED':
-    case 'SESSION_EXPIRED':
-      return {key: 'liveErrNetwork', action: null};
-    case 'DEVICE_LOCKED':
-      return {key: 'liveErrLocked', action: null};
-    case 'SCREEN_SHARE_DISABLED':
-    case 'SCREENSHOTS_OFF':
-      return {key: 'liveScreenShareDisabled', action: 'screenshotSettings'};
-    case 'VIDEO_UNSUPPORTED':
-      return {key: 'liveVideoUnavailable', action: null};
-    default:
-      return {key: 'liveFailed', action: null};
+    case 'SESSION_EXPIRED': return 'liveErrNetwork';
+    case 'DEVICE_LOCKED': return 'liveErrLocked';
+    case 'SCREENSHOTS_OFF': return 'liveScreenShareDisabled';
+    case 'VIDEO_UNSUPPORTED': return 'liveVideoUnavailable';
+    default: return 'liveFailed';
   }
+}
+
+/** Live Talk error codes as short iOS-style pill toast copy, with what fixes them (Spec B 2.1/2.2). */
+export function liveToastForError(error: string | null | undefined,
+  remediation: LiveRemediation | null = error ? refusals[error] ?? null : null): LiveToastInfo | null {
+  return error ? {key: liveErrorText(error, remediation?.kind), remediation} : null;
 }
 
 /** Returns whether a LiveTalkState represents a screen-share error toast worth surfacing. */
 export function liveVideoErrorToast(state: LiveTalkState | null | undefined): LiveToastInfo | null {
   const video = state?.video;
-  if (!video) return null;
-  const isError = video.phase === 'error' || (video.source === 'none' && !!video.reason);
-  if (!isError || !video.reason) return null;
-  if (video.reason === 'PERMISSION_DENIED') return {key: 'liveVideoPermissionDenied', action: null};
-  if (video.reason === 'SCREEN_SHARE_DISABLED' || video.reason === 'SCREENSHOTS_OFF') {
-    return {key: 'liveScreenShareDisabled', action: 'screenshotSettings'};
-  }
-  return {key: 'liveVideoFailed', action: null};
+  if (!video?.reason || video.phase !== 'error' && video.source !== 'none') return null;
+  const key = video.reason === 'PERMISSION_DENIED' ? 'liveVideoPermissionDenied'
+    : video.reason === 'SCREENSHOTS_OFF' ? 'liveScreenShareDisabled' : 'liveVideoFailed';
+  return {key, remediation: state?.remediation ?? null};
 }
 
-/** Resolve the failed session, not the provider selected after it ended. */
-export function liveProviderTarget(provider?: string | null) {
-  switch (provider) {
-    case 'moss-live': return {name: 'MOSS-Live', key: 'moss'};
-    case 'fal-grok': return {name: 'Grok Voice (fal)', key: 'fal'};
-    case 'gemini-live': return {name: 'Gemini Live', key: 'gemini'};
+/** What an open call asks of the user on its own surfaces; a failed share that is fixed elsewhere stays a toast. */
+export function liveCallPrompt(state: LiveTalkState):
+  {kind: 'confirm'; confirmation: LiveConfirmation} | {kind: 'retry'; message: ChatTextKey} | null {
+  if (state.lifecycle === 'closed') return null;
+  if (state.pendingConfirmation) return {kind: 'confirm', confirmation: state.pendingConfirmation};
+  const failed = state.remediation?.kind === 'retry' && state.remediation.target === 'screen' ? liveVideoErrorToast(state) : null;
+  return failed && {kind: 'retry', message: failed.key};
+}
+
+/** The button of a Live toast: call again, the Settings page it opens, or Android's microphone prompt without one. */
+export function liveFix({key, remediation}: LiveToastInfo): {label: ChatTextKey; page: string | null; retry?: 'call'} | null {
+  switch (remediation?.kind) {
+    case 'account': return {label: 'liveSignIn', page: `/system-ai?section=${remediation.target}`};
+    case 'voice-key': return {label: key === 'liveErrNotConfigured' ? 'liveAddKey' : 'liveManageKey',
+      page: `/system-ai?section=voice-keys&from=${remediation.target}`};
+    case 'local-endpoint': return {label: 'liveSetServer', page: `/system-ai?section=voice-keys&from=${remediation.target}`};
+    case 'provider': return {label: 'liveOpenAudioSettings', page: '/system-ai?section=live-provider'};
+    case 'permission': return {label: 'allowMicrophone', page: null};
+    case 'screen-consent': return {label: 'liveOpenScreenshotSettings', page: '/system-ai'};
+    case 'retry': return remediation.target === 'call' ? {label: 'retry', page: null, retry: 'call'} : null;
     default: return null;
   }
+}
+
+/** The toast's text. A problem with the provider names it: the failed call's, not the one selected since. */
+export function liveToastMessage({key, remediation}: LiveToastInfo, provider: string | null | undefined, language: Language): string {
+  const named = provider && (key === 'liveErrChanged'
+    || remediation && ['account', 'voice-key', 'local-endpoint', 'provider'].includes(remediation.kind));
+  return (named ? `${liveProviderName(provider, language)} · ` : '') + chatText(language)(key);
 }
 
 /**

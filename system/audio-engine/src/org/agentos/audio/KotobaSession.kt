@@ -13,7 +13,7 @@ class KotobaSession(private val source: String,private val target: String,
     private val text: (String,Boolean)->Unit,private val audio: (ByteArray)->Unit) : StreamingTranslation {
     override val outputSampleRate=24000
     private val client=OkHttpClient.Builder().connectTimeout(90,TimeUnit.SECONDS).readTimeout(0,TimeUnit.SECONDS)
-        .pingInterval(20,TimeUnit.SECONDS).retryOnConnectionFailure(false).build()
+        .pingInterval(20,TimeUnit.SECONDS).retryOnConnectionFailure(false).followRedirects(false).followSslRedirects(false).build()
     private val ready=CountDownLatch(1)
     private val committed=CountDownLatch(1)
     private val closed=AtomicBoolean()

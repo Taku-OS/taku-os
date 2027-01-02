@@ -7,7 +7,7 @@ import java.io.File
 /** Real local ASR adapter, shared by microphone runtime and fixed-audio device verification. */
 class StreamingRecognizer(base: File, language: String, private val text: (String,Boolean)->Unit) : AutoCloseable {
     private val recognizer: OnlineRecognizer
-    private val stream: OnlineStream
+    private var stream: OnlineStream
     private var last=""
     init {
         if(!ModelResources.ready(base,language))throw AudioFailure("MODEL_MISSING","Install the speech model first")
@@ -28,6 +28,11 @@ class StreamingRecognizer(base: File, language: String, private val text: (Strin
             if(current.isNotBlank())text(current,true)
             recognizer.reset(stream);last=""
         }else if(current.isNotBlank()&&current!=last){text(current,false);last=current}
+    }
+    /** Forgets everything heard. A new stream, because resetting one keeps the sound that was not decoded yet. */
+    fun restart() {
+        val fresh=recognizer.createStream()
+        stream.release();stream=fresh;last=""
     }
     fun finish() {
         stream.acceptWaveform(FloatArray(8000),16000);stream.inputFinished();decode()

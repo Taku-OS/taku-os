@@ -16,6 +16,7 @@ import {liveLightStyle} from './liveGlow';
 import {followsBottom, formatCallDuration, liveTranscriptView, liveVideoLabel, liveVideoSupported, nextVideoSource} from './liveVideo';
 import {LiveHangupIcon, LiveMicOffIcon} from './LiveCallIcons';
 import {LiveCallButton, SELECTED_INK} from './LiveCallButton';
+import {LiveCallPrompt, type LivePromptActions} from './LiveCallPrompt';
 import {GlassRim} from './ChatSurfaces';
 import {ChromeIcon} from './ChromeIcon';
 import {chatBlur, chatMetrics, chatType} from './chatTheme';
@@ -23,7 +24,7 @@ import {containsChinese} from '../theme';
 import type {LiveTalkState, LiveTranscriptEntry} from './useLiveTalk';
 
 
-interface LiveCallScreenProps {
+interface LiveCallScreenProps extends LivePromptActions {
   voice: LiveTalkState;
   language: 'en' | 'zh';
   insetTop: number;
@@ -50,6 +51,8 @@ export function LiveCallScreen({
   onToggleVideo,
   onToggleMic,
   onHangup,
+  onConfirm,
+  onRetryVideo,
   prompt,
 }: LiveCallScreenProps) {
   const ct = chatText(language);
@@ -117,7 +120,7 @@ export function LiveCallScreen({
 
   const liveLevel = !voice.muted || voice.playback.state === 'speaking' ? (voice.levels.at(-1) ?? 0) : 0;
   const videoSource = voice.video?.source ?? 'none';
-  const videoSupported = liveVideoSupported(voice.provider, voice.lifecycle, voice.muted, videoSource, voice.capabilities);
+  const videoSupported = liveVideoSupported(voice);
   const videoActive = videoSource === 'screen' && (!!voice.video?.active || voice.video?.phase === 'switching');
   const muted = voice.muted;
 
@@ -192,6 +195,7 @@ export function LiveCallScreen({
       </EdgeBlur>
 
       <View style={styles.capture}>
+        <LiveCallPrompt voice={voice} language={language} onConfirm={onConfirm} onRetryVideo={onRetryVideo} />
         <VoiceEffect kind="wave" target="live" level={liveLevel} flat={muted} style={styles.wave} />
         {partial && <Text numberOfLines={3} style={[chatType.bodyMd(containsChinese(partial.text)), styles.caption]}>
           “{partial.text}”
@@ -202,7 +206,7 @@ export function LiveCallScreen({
         <View style={styles.leftGroup}>
           <LiveCallButton
             testID="live-talk-video"
-            label={ct(liveVideoLabel(videoSource, videoSupported))}
+            label={liveVideoLabel(voice, language)}
             size={BUTTON}
             selected={videoActive}
             disabled={!videoSupported}

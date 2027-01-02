@@ -6,6 +6,7 @@ import type {Language} from '../i18n';
 import type {AccountText} from '../i18n/accounts';
 import type {SettingsText} from '../i18n/settings';
 import {hasSettingsText} from '../i18n/settings';
+import {voiceKeyRows} from '../native/assistantRoute';
 import type {PageRef} from './kit';
 
 export const TAKU_API_KEYS_URL = 'https://taku.ai/console/api-keys';
@@ -626,13 +627,13 @@ const sectionPages: Record<string, PageRef> = {
   taku: {name: 'account'}, account: {name: 'account'}, connection: {name: 'agent'}, usage: {name: 'usage'}, jev: {name: 'developer'},
   routing: {name: 'routing'}, voice: {name: 'voice'}, 'live-provider': {name: 'liveProvider'}, 'voice-input': {name: 'voiceInput'}, reading: {name: 'reading'},
   'video-translation': {name: 'translation', params: {page: 'video'}}, 'call-translation': {name: 'translation', params: {page: 'call'}},
-  'audio-status': {name: 'audioStatus'}, keyboard: {name: 'keyboard'}, 'app-access': {name: 'appAccess'}, workspaces: {name: 'workspaces'},
+  chatgpt: chatGptAccountPage, 'audio-status': {name: 'audioStatus'}, keyboard: {name: 'keyboard'}, 'app-access': {name: 'appAccess'}, workspaces: {name: 'workspaces'},
 };
 
 /** The pages a link opens: Home, then the section's page (Voice pages over Settings › Voice, so Back goes there first). */
 export function settingsStack(section: unknown, from: unknown): PageRef[] {
   if (section === 'voice-keys') {
-    const key = typeof from === 'string' && ['moss', 'fal', 'gemini'].includes(from) ? from : '';
+    const key = typeof from === 'string' && voiceKeyRows.includes(from) ? from : '';
     return [{name: 'home'}, {name: 'account', params: {from: 'voice', key}}];
   }
   const page = typeof section === 'string' && Object.hasOwn(sectionPages, section) ? sectionPages[section] : undefined;

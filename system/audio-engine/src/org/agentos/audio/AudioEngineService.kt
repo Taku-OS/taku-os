@@ -39,6 +39,11 @@ class AudioEngineService : Service(), LiveVideoHost {
                     screenshotsAllowed = { screenshotsAllowed() },
                     // Read now, off this thread, so a share's first frame already knows the protected apps.
                     screenMask = LiveScreenPolicySource.of(this).let { policy -> policy.prefetch(); { policy.reason() } })
+                AudioProfiles.LIVE_SKYDIVE -> SkydiveDriver(this, request, livePhone(),
+                    AudioSettings.skydiveAuthorization(config) ?: throw AudioFailure("PROVIDER_NOT_CONFIGURED", "Sign in to ChatGPT in Settings"),
+                    { org.agentos.audio.realtime.LiveRtcBinding.transport(this) }, ::sharedPixels)
+                AudioProfiles.LIVE_QWEN -> QwenOmniDriver(this, request, livePhone(), liveHttp, MirroredScreen::jpeg)
+                AudioProfiles.LIVE_LOCAL -> localDriver(request)
                 else -> throw AudioFailure("UNSUPPORTED_PROFILE", "Choose a Live Talk provider")
             }
             "SPEAK" -> KokoroDriver(this, request)
@@ -46,6 +51,36 @@ class AudioEngineService : Service(), LiveVideoHost {
             "CALL_TRANSLATE" -> CallTranslationDriver(this, request)
             else -> if (request.profileId == "fal-whisper") WhisperDictationDriver(this, request) else ZipformerDriver(this, request)
         }
+    }
+    private fun livePhone()=LivePhone(
+        speech={KokoroLiveSpeech(ModelResources.root(this),::readingVoice)},
+        screen={MirroredScreen(this)},
+        screenBlocked=LiveScreenPolicySource.of(this,foregroundMs=0).let{policy->policy.prefetch();{if(screenshotsAllowed())policy.reason()else "SCREENSHOTS_OFF"}},
+        allowLockedRead={AudioSettings.allowLockedReads(config)},cue=LiveConnectCue(this))
+    /** The user's own model server: a realtime one over TLS, or a chat server that the phone listens and speaks for. */
+    private fun localDriver(request: AudioRequest): AudioDriver {
+        val saved=config?.optJSONObject("live")?.optJSONObject("local")
+        val model=saved?.optString("model").orEmpty()
+        val address=saved?.optString("endpoint").orEmpty()
+        val revision=AudioSettings.localRevision(config)
+        val server=LocalEndpoint(address,model,{ localKey(address,revision) })
+        if(server.isRealtime)return QwenOmniDriver(this,request,livePhone(),server.realtimeClient,MirroredScreen::jpeg,server.realtimeRequest())
+        return LocalCustomDriver(this,request,livePhone(),model,server::model,{ words,failed -> ZipformerEars(ModelResources.root(this),request.language,words,failed) })
+    }
+    /** The key saved for the user's own server at [address], if it needs one; refused once anything has changed since [revision]. */
+    private fun localKey(address: String,revision: Long): String? = try {
+        EngineConfig.control(JSONObject().put("op","localCredential").put("endpoint",address).put("revision",revision)).run { if(isNull("key")) null else getString("key") }
+    } catch(failure: AudioFailure) { throw failure }
+    catch(_: Exception) { throw AudioFailure("CONFIG_UNAVAILABLE","Voice configuration is temporarily unavailable") }
+    /** The voice and speed the user reads with in [language]. */
+    private fun readingVoice(language: String): Pair<LocalVoice,Float> {
+        val chosen=config?.optJSONObject("reading")?.optJSONObject(language)
+        return VoiceCatalog.select(language,chosen?.optString("voiceId").orEmpty()) to (chosen?.optDouble("speed",1.0) ?: 1.0).toFloat()
+    }
+    private fun sharedPixels(bytes: ByteArray): SharedPixels {
+        val memory=SharedMemory.create("live-screen",bytes.size)
+        memory.mapReadWrite().let{view->try{view.put(bytes)}finally{SharedMemory.unmap(view)}}
+        return SharedPixels(memory,memory::close)
     }
     private val dictationResolver by lazy { DictationResolver(this) }
     /** The armed wake listener (main thread writes; the wake thread reads it for notification updates). */
@@ -94,8 +129,7 @@ class AudioEngineService : Service(), LiveVideoHost {
         }
         if(!next.optBoolean("enabled") || !next.optBoolean("audioEnabled"))runtime.revoke("POLICY_REVOKED")
         if(next.optJSONObject("fal")?.optBoolean("configured")!=true)runtime.revokeProfiles(AudioProfiles.fal,"PROVIDER_REMOVED")
-        if(!geminiConfigured(next))runtime.revokeProfiles(setOf(AudioProfiles.LIVE_GEMINI),"PROVIDER_REMOVED")
-        if(!mossConfigured(next))runtime.revokeProfiles(setOf(AudioProfiles.LIVE_MOSS),"PROVIDER_REMOVED")
+        AudioSettings.endedLive(current,next).forEach{(profile,reason)->runtime.revokeProfiles(setOf(profile),reason)}
         for((binder,value) in clients.toMap()) {
             val uid=value.first.substringBefore(':').toInt()
             if(!allowedConfig(uid)) {
@@ -105,19 +139,7 @@ class AudioEngineService : Service(), LiveVideoHost {
         }
     }
 
-    private fun liveProfile(snapshot: JSONObject?): String =
-        snapshot?.optJSONObject("live")?.optString("profileId")?.takeIf { it in AudioProfiles.live } ?: AudioProfiles.LIVE_GROK
-
-    private fun geminiConfigured(snapshot: JSONObject?): Boolean =
-        snapshot?.optJSONObject("live")?.optJSONObject("gemini")?.optBoolean("configured") == true
-    private fun mossConfigured(snapshot: JSONObject?): Boolean =
-        snapshot?.optJSONObject("live")?.optJSONObject("moss")?.optBoolean("configured") == true
-
-    private fun liveConfigured(snapshot: JSONObject?): Boolean = when(liveProfile(snapshot)) {
-        AudioProfiles.LIVE_GEMINI -> geminiConfigured(snapshot)
-        AudioProfiles.LIVE_MOSS -> mossConfigured(snapshot)
-        else -> snapshot?.optJSONObject("fal")?.optBoolean("configured") == true
-    }
+    private fun liveConfigured(snapshot: JSONObject?): Boolean = AudioSettings.liveProfile(snapshot)?.let{AudioSettings.liveConfigured(snapshot,it)}==true
     private fun cancelPendingReads(binder: IBinder,code: String) {
         pendingReads[binder]?.forEach { pending ->
             if(pending.failure==null)pending.failure=AudioFailure(code,"Audio configuration is no longer valid")
@@ -303,7 +325,8 @@ class AudioEngineService : Service(), LiveVideoHost {
                     val targetLanguage=params.optString("targetLanguage","zh-CN")
                     val liveProfile = if (purpose == "LIVE_TALK") {
                         val previous = runtime.findRequest(owner, params.optString("requestKey"))
-                        val profile = previous?.let { runtime.request(owner, it).profileId } ?: liveProfile(snapshot)
+                        val profile = previous?.let { runtime.request(owner, it).profileId } ?: AudioSettings.liveProfile(snapshot)?.id
+                            ?: throw AudioFailure("UNSUPPORTED_PROFILE", "Choose a Live Talk provider again in Taku Audio")
                         if (params.has("profileId") && params.getString("profileId") != profile)
                             throw AudioFailure(if (previous == null) "UNSUPPORTED_PROFILE" else "REQUEST_CONFLICT", "Live Talk uses the selected provider")
                         profile
@@ -312,10 +335,9 @@ class AudioEngineService : Service(), LiveVideoHost {
                     val hybrid=selectedProfile=="local-hybrid"
                     val defaults=snapshot?.optJSONObject("reading")?.optJSONObject(if(hybrid)targetLanguage else language)
                     val outgoingProfile=params.optString("outgoingProfileId",selectedProfile)
-                    val needsFal = liveProfile == AudioProfiles.LIVE_GROK || media && (selectedProfile in AudioProfiles.fal || call && outgoingProfile in AudioProfiles.fal)
+                    val needsFal = media && (selectedProfile in AudioProfiles.fal || call && outgoingProfile in AudioProfiles.fal)
                     if(needsFal && snapshot?.optJSONObject("fal")?.optBoolean("configured")!=true)throw AudioFailure("PROVIDER_NOT_CONFIGURED","Add a fal Key in Taku Audio first")
-                    if(liveProfile == AudioProfiles.LIVE_GEMINI && !geminiConfigured(snapshot))throw AudioFailure("PROVIDER_NOT_CONFIGURED","Add a Gemini Live key in Taku Audio first")
-                    if(liveProfile == AudioProfiles.LIVE_MOSS && !mossConfigured(snapshot))throw AudioFailure("PROVIDER_NOT_CONFIGURED","Add a MOSS API key in Taku Audio first")
+                    AudioProfiles.live(liveProfile)?.let{if(!AudioSettings.liveConfigured(snapshot,it))throw AudioFailure("PROVIDER_NOT_CONFIGURED",setupMessage(it))}
                     val voice=if(purpose=="SPEAK" || media)params.optString("voiceId",if(purpose=="SPEAK" || hybrid)defaults?.optString("voiceId") ?: "" else "")else ""
                     val speed=if(purpose=="SPEAK" || hybrid)params.optDouble("speed",defaults?.optDouble("speed",1.0) ?: 1.0).toFloat()else 1f
                     if(purpose=="DICTATION" || purpose=="LIVE_TALK") {
@@ -329,7 +351,7 @@ class AudioEngineService : Service(), LiveVideoHost {
                         params.optString("outgoingVoiceId",if(outgoingProfile=="local-hybrid")snapshot?.optJSONObject("reading")?.optJSONObject(language)?.optString("voiceId") ?: "" else ""),
                         params.optDouble("outgoingSpeed",if(outgoingProfile=="local-hybrid")snapshot?.optJSONObject("reading")?.optJSONObject(language)?.optDouble("speed",1.0) ?: 1.0 else 1.0).toFloat(),params.optBoolean("interruptible",false),params.optBoolean("muted",false),
                         params.optJSONArray("history")?.let{turns->List(turns.length()){index->turns.getJSONObject(index).let{LiveHistoryTurn(it.getString("role"),it.getString("text"))}}} ?: emptyList(),params.opt("video") as? String,
-                        params.opt("wake") as? String,params.optBoolean("greet",false))
+                        params.opt("wake") as? String,params.optBoolean("greet",false),params.optBoolean("screenActions",false))
                     if(purpose=="SPEAK")VoiceCatalog.select(request.language,request.voiceId)
                     if(request.interruptible || purpose=="LIVE_TALK") {
                         if(checkSelfPermission("android.permission.RECORD_AUDIO")!=PackageManager.PERMISSION_GRANTED)throw AudioFailure("PERMISSION_DENIED","Allow the audio engine to use the microphone")
@@ -379,6 +401,14 @@ class AudioEngineService : Service(), LiveVideoHost {
             releaseIfOpen(message)
             respondFailure(reply,requestId,e)
         }
+    }
+    private fun setupMessage(profile: LiveProfile): String = when(profile.id) {
+        AudioProfiles.LIVE_SKYDIVE -> "Sign in to ChatGPT in Settings first"
+        AudioProfiles.LIVE_LOCAL -> "Add the address of your model server in Taku Audio first"
+        AudioProfiles.LIVE_QWEN -> "Add a Qwen API key in Taku Audio first"
+        AudioProfiles.LIVE_MOSS -> "Add a MOSS API key in Taku Audio first"
+        AudioProfiles.LIVE_GEMINI -> "Add a Gemini Live key in Taku Audio first"
+        else -> "Add a fal Key in Taku Audio first"
     }
     /** Opens a session and takes the foreground and microphone accounting it needs. */
     private fun openSession(owner: String,request: AudioRequest,requestKey: String,metadata: DictationSessionMetadata?,
@@ -440,7 +470,7 @@ class AudioEngineService : Service(), LiveVideoHost {
 
     private fun snapshot(reply: Messenger,requestId: String,owner: String,id: String) {
         val request=runtime.request(owner,id)
-        if(request.purpose!="LIVE_TALK" || request.profileId!=AudioProfiles.LIVE_MOSS || runtime.status(owner,id).phase!=AudioPhase.Running)
+        if(request.purpose!="LIVE_TALK" || AudioProfiles.live(request.profileId)?.capabilities?.contains(LiveCapability.SNAPSHOT)!=true || runtime.status(owner,id).phase!=AudioPhase.Running)
             throw AudioFailure("SESSION_CHANGED","Live Talk is not running")
         if(!MossLiveDriver.screenShared)throw AudioFailure("SCREENSHOT_UNAVAILABLE","Share the screen in Live Talk first")
         if(getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked || !getSystemService(PowerManager::class.java).isInteractive)
@@ -472,7 +502,7 @@ class AudioEngineService : Service(), LiveVideoHost {
     private fun sessionInfo(owner: String,id: String): JSONObject {
         val request=runtime.request(owner,id)
         return JSONObject().put("sessionId",id).put("purpose",request.purpose).put("language",request.language)
-            .put("profileId",request.profileId).put("processing",if(request.purpose=="LIVE_TALK")"CLOUD_AUDIO" else if(request.purpose=="LEGACY_REALTIME")"EXTERNAL_LEGACY" else if(request.purpose=="CALL_TRANSLATE")if(request.profileId in AudioProfiles.fal || request.outgoingProfileId in AudioProfiles.fal)"CLOUD_AUDIO" else "CLOUD_TEXT" else if(request.profileId=="local-hybrid")"CLOUD_TEXT" else if(request.purpose in listOf("MEDIA_TRANSLATE","CALL_TRANSLATE"))"CLOUD_AUDIO" else "LOCAL_ONLY")
+            .put("profileId",request.profileId).put("processing",if(request.purpose=="LIVE_TALK")AudioProfiles.live(request.profileId)?.processing else if(request.purpose=="LEGACY_REALTIME")"EXTERNAL_LEGACY" else if(request.purpose=="CALL_TRANSLATE")if(request.profileId in AudioProfiles.fal || request.outgoingProfileId in AudioProfiles.fal)"CLOUD_AUDIO" else "CLOUD_TEXT" else if(request.profileId=="local-hybrid")"CLOUD_TEXT" else if(request.purpose in listOf("MEDIA_TRANSLATE","CALL_TRANSLATE"))"CLOUD_AUDIO" else "LOCAL_ONLY")
             .put("voiceId",if(request.purpose=="SPEAK")VoiceCatalog.select(request.language,request.voiceId).id else if(request.profileId=="fal-grok")request.voiceId.ifBlank{"eve"} else if(request.profileId=="local-hybrid")VoiceCatalog.select(request.targetLanguage,request.voiceId).id else "").put("speed",request.speed).put("interruptible",request.interruptible)
             .put("outgoingProfileId",request.outgoingProfileId).put("outgoingProcessing",if(request.outgoingProfileId=="local-hybrid")"CLOUD_TEXT" else "CLOUD_AUDIO").put("outgoingVoiceId",if(request.outgoingProfileId=="fal-grok")request.outgoingVoiceId.ifBlank{"eve"}else if(request.outgoingProfileId=="local-hybrid")VoiceCatalog.select(request.language,request.outgoingVoiceId).id else "").put("outgoingSpeed",request.outgoingSpeed)
             .put("targetLanguage",request.targetLanguage).put("targetPackage",request.targetPackage).put("output",request.output).put("originalAudio",request.originalAudio)
@@ -638,7 +668,9 @@ class AudioEngineService : Service(), LiveVideoHost {
         for(purpose in listOf("DICTATION","SPEAK","MEDIA_TRANSLATE","CALL_TRANSLATE","LIVE_TALK")) {
             if(selectedPurpose.isNotEmpty() && selectedPurpose!=purpose)continue
             val media=purpose in listOf("MEDIA_TRANSLATE","CALL_TRANSLATE")
-            val profiles=if(purpose=="LIVE_TALK")listOf(liveProfile(snapshot)) else if(media)AudioProfiles.media else if(purpose=="DICTATION")AudioProfiles.dictation.keys else listOf("kokoro")
+            // An empty profile stands for a saved choice this build does not know: listed as unavailable, never replaced.
+            val live=if(purpose=="LIVE_TALK")AudioSettings.liveProfile(snapshot)else null
+            val profiles=if(purpose=="LIVE_TALK")listOf(live?.id ?: "") else if(media)AudioProfiles.media else if(purpose=="DICTATION")AudioProfiles.dictation.keys else listOf("kokoro")
             for(profile in profiles) {
                 if(purpose=="CALL_TRANSLATE" && profile=="fal-whisper")continue
                 val supported=if(purpose=="DICTATION")AudioProfiles.dictation.getValue(profile).languages else if(media && profile!="local-hybrid")listOf("en-US","zh-CN","ja-JP","ko-KR")else listOf("en-US","zh-CN")
@@ -659,22 +691,22 @@ class AudioEngineService : Service(), LiveVideoHost {
                     if(missing.isNotEmpty())reasons.add("PERMISSION_DENIED")
                     if(inCall && purpose!="CALL_TRANSLATE")reasons.add("CALL_IN_PROGRESS")
                     if(!inCall && purpose=="CALL_TRANSLATE")reasons.add("CALL_UNAVAILABLE")
-                    val needsAsr=profile=="local-hybrid"
-                    val needsTts=purpose=="SPEAK" || profile=="local-hybrid" && output=="SPEECH"
+                    val needsAsr=profile=="local-hybrid" || live?.hearsOnPhone==true
+                    val needsTts=purpose=="SPEAK" || profile=="local-hybrid" && output=="SPEECH" || live?.speaksOnPhone==true
+                    if(purpose=="LIVE_TALK" && live==null && snapshot!=null)reasons.add("UNSUPPORTED_PROFILE")
                     val modelReady=if(dictationStatus!=null)"MODEL_MISSING" !in dictationStatus.unavailableReasons else (!needsAsr || language in installedLanguages) && (!needsTts || ttsReady)
                     if(dictationStatus==null && language in supported && !modelReady)reasons.add("MODEL_MISSING")
                     val textConfigured=snapshot?.optBoolean("textTranslationConfigured")==true
                     val configured=when {
+                        purpose=="LIVE_TALK" -> liveConfigured(snapshot)
                         profile in AudioProfiles.fal -> fal
-                        profile==AudioProfiles.LIVE_GEMINI -> geminiConfigured(snapshot)
-                        profile==AudioProfiles.LIVE_MOSS -> mossConfigured(snapshot)
                         profile=="local-hybrid" -> textConfigured
                         else -> true
                     }
-                    if(dictationStatus==null && !configured && (purpose=="LIVE_TALK" || profile in AudioProfiles.fal))reasons.add("PROVIDER_NOT_CONFIGURED")
+                    if(dictationStatus==null && !configured && (live!=null || profile in AudioProfiles.fal))reasons.add("PROVIDER_NOT_CONFIGURED")
                     if(media && profile in listOf("local-hybrid","fal-whisper") && !textConfigured)reasons.add("TEXT_MODEL_NOT_CONFIGURED")
                     val row=JSONObject().put("purpose",purpose).put("profileId",profile).put("language",language).put("output",output)
-                        .put("registered",true).put("configured",configured).put("modelResourcesReady",modelReady)
+                        .put("registered",purpose!="LIVE_TALK" || live!=null).put("configured",configured).put("modelResourcesReady",modelReady)
                         .put("available",reasons.isEmpty()).put("unavailableReasons",org.json.JSONArray(reasons)).put("missingPermissions",org.json.JSONArray(missing))
                         .put("requiredPermissions",org.json.JSONArray(required)).put("sourceChecked",false).put("requiresActiveSource",media)
                     if(purpose=="LIVE_TALK")row.put("duplex",AudioCapabilities.liveTalkDuplex()).put("degradedReasons",org.json.JSONArray(if(AudioCapabilities.aecAvailable())emptyList() else listOf(LiveDuplex.AEC_UNAVAILABLE)))
@@ -687,9 +719,10 @@ class AudioEngineService : Service(), LiveVideoHost {
             .put("requiresMicrophone",true).put("readyRecognitionLanguages",languages).put("qualityVerified",false)
         return JSONObject().put("speechInterruption",interruption).put("availability",availability).put("permissions",permissions).put("consumerAuthorized",authorizedConsumer(uid,snapshot))
             .put("dictation",JSONObject().put("assistant-entry",dictationView.toJson()))
-            .put("live",JSONObject().put("configured",liveConfigured(snapshot)).put("profileId",liveProfile(snapshot)).put("echoCancelerAvailable",AudioCapabilities.aecAvailable()).put("duplex",AudioCapabilities.liveTalkDuplex()).put("qualityVerified",false)
-                .put("video",JSONObject().put("providers",org.json.JSONArray().put(AudioProfiles.LIVE_MOSS))
-                    .put("screen",if(checkSelfPermission(LiveVideoIo.CAPTURE_VIDEO_OUTPUT)==PackageManager.PERMISSION_GRANTED)"system" else "consent")))
+            .put("live",JSONObject().put("configured",liveConfigured(snapshot)).put("profileId",AudioSettings.liveProfile(snapshot)?.id ?: "").put("echoCancelerAvailable",AudioCapabilities.aecAvailable()).put("duplex",AudioCapabilities.liveTalkDuplex()).put("qualityVerified",false)
+                .put("video",JSONObject().put("providers",org.json.JSONArray(AudioProfiles.liveProfiles.filter{LiveCapability.SCREEN_SHARE in it.capabilities}.map{it.id}))
+                    .put("screen",if(checkSelfPermission(LiveVideoIo.CAPTURE_VIDEO_OUTPUT)==PackageManager.PERMISSION_GRANTED)"system" else "consent"))
+                .put("profiles",org.json.JSONArray().apply{for(profile in AudioProfiles.liveProfiles)put(profile.toJson().put("configured",AudioSettings.liveConfigured(snapshot,profile)))}))
             .put("resourceState",JSONObject().put("busy",resource.busy).put("purpose",resource.purpose).put("profileId",resource.profileId).put("phase",resource.phase?.name ?: "Idle")
                 .put("ownedByCaller",resource.ownedByCaller).put("previousRestoreConfirmed",resource.previousRestoreConfirmed ?: JSONObject.NULL))
             .put("availabilityScope","Local prerequisites only; source, remote authorization and connectivity are checked at open")

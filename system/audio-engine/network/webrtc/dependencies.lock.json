@@ -1,0 +1,21 @@
+{
+  "aar": {
+    "coordinate": "io.github.webrtc-sdk:android:150.7871.10",
+    "file": "webrtc-150.7871.10.aar",
+    "url": "https://repo.maven.apache.org/maven2/io/github/webrtc-sdk/android/150.7871.10/android-150.7871.10.aar",
+    "sha256": "a7fce0bd117e52e7dcf5f89a8a706ff4b7c03fb54f496fb404a03f87b215e343",
+    "license": "MIT/BSD; upstream WebRTC notices apply"
+  },
+  "notices": [
+    {
+      "file": "webrtc-sdk-LICENSE.txt",
+      "url": "https://raw.githubusercontent.com/webrtc-sdk/android/v150.7871.10/LICENSE",
+      "sha256": "e6b282fe6c0fb353928923470457f31b44cbab203effd60c0cde4a5bb96c8aec"
+    },
+    {
+      "file": "webrtc-NOTICES.md",
+      "url": "https://raw.githubusercontent.com/webrtc-sdk/android/v150.7871.10/Licenses/WEBRTC.md",
+      "sha256": "d1f9382c6878ac024155fd6d44a5977329108bb8b0a01cea40e4a2f1d7de252e"
+    }
+  ]
+}

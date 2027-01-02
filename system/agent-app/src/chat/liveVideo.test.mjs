@@ -3,7 +3,11 @@ import assert from 'node:assert/strict';
 import {
   followsBottom,
   formatCallDuration,
-  liveProviderTarget, liveToastForError,
+  liveCallPrompt,
+  liveFix,
+  liveProviderName,
+  liveToastForError,
+  liveToastMessage,
   liveVideoErrorToast,
   liveVideoLabel,
   liveFullscreen,
@@ -18,21 +22,27 @@ test('video button toggles screen sharing on and off', () => {
   assert.equal(nextVideoSource('screen'), 'none');
 });
 
-test('single capability declaration drives screen-share support across providers and call-style mute', () => {
-  assert.equal(liveVideoSupported('moss-live', 'active', false, 'none', {screenShare: true}), true);
-  // Spec B 2.1: call-style mute keeps connection & screen sharing capability alive.
-  assert.equal(liveVideoSupported('moss-live', 'active', true, 'none', {screenShare: true}), true);
-  assert.equal(liveVideoSupported('moss-live', 'connecting', false, 'none', {screenShare: true}), false);
-  assert.equal(liveVideoSupported('moss-live', 'connecting', false, 'screen', {screenShare: true}), true);
-  assert.equal(liveVideoSupported('grok-live', 'active', false, 'none', {screenShare: false}), false);
-  assert.equal(liveVideoSupported('gemini-live', 'active', false, 'none', {screenShare: false}), false);
-  assert.equal(liveVideoSupported(null, 'active', false), false);
+const sharing = {source: 'screen', active: true, masked: false, reason: null, phase: 'active'};
+
+test('the video button follows the published capability, whoever the provider is', () => {
+  for (const provider of ['moss-live', 'skydive', 'qwen-omni', 'future-live']) {
+    const call = {provider, lifecycle: 'active', capabilities: {screenShare: true}};
+    assert.equal(liveVideoSupported(call), true);
+    // Spec B 2.1: call-style mute keeps connection & screen sharing capability alive.
+    assert.equal(liveVideoSupported({...call, muted: true}), true);
+    assert.equal(liveVideoSupported({...call, lifecycle: 'connecting'}), false);
+    assert.equal(liveVideoSupported({...call, lifecycle: 'connecting', video: sharing}), true);
+    assert.equal(liveVideoSupported({...call, capabilities: {screenShare: false}}), false);
+    assert.equal(liveVideoSupported({...call, capabilities: undefined}), false);
+  }
 });
 
-test('labels describe the next action', () => {
-  assert.equal(liveVideoLabel('none', false), 'liveVideoUnavailable');
-  assert.equal(liveVideoLabel('none', true), 'liveVideoShareScreen');
-  assert.equal(liveVideoLabel('screen', true), 'liveVideoStop');
+test('the video button says what the next press does and who would see the screen', () => {
+  const call = {provider: 'qwen-omni', lifecycle: 'active', capabilities: {screenShare: true}};
+  assert.equal(liveVideoLabel(call, 'en'), 'Share screen with Qwen Omni');
+  assert.equal(liveVideoLabel({...call, provider: 'moss-live'}, 'zh'), '向 MOSS-Live 共享屏幕');
+  assert.equal(liveVideoLabel({...call, video: sharing}, 'en'), 'Stop video');
+  assert.equal(liveVideoLabel({...call, capabilities: {screenShare: false}}, 'en'), 'Video sharing unavailable');
 });
 
 test('call duration formats m:ss, mm:ss and h:mm:ss', () => {
@@ -44,52 +54,84 @@ test('call duration formats m:ss, mm:ss and h:mm:ss', () => {
   assert.equal(formatCallDuration(-10), '0:00');
 });
 
-test('toast mapping maps actionable permission/key errors and transient failures', () => {
+const fix = (kind, target = null) => ({kind, target});
+
+test('a refused start or share is explained and fixed without a call to report it', () => {
   // The refusal of a start and the failure of a call name the microphone and offer the permission itself (ONB-005).
-  for (const code of ['PERMISSION_DENIED', 'MIC_PERMISSION_DENIED'])
-    assert.deepEqual(liveToastForError(code), {key: 'liveErrPermission', action: 'microphone'});
-  assert.deepEqual(liveToastForError('FOREGROUND_REQUIRED'), {key: 'liveErrForeground', action: null});
-  assert.deepEqual(liveToastForError('RESOURCE_BUSY'), {key: 'liveErrBusy', action: null});
-  assert.deepEqual(liveToastForError('PROVIDER_NOT_CONFIGURED', 'fal'), {key: 'liveFalKeyMissing', action: 'fal'});
-  assert.deepEqual(liveToastForError('PROVIDER_AUTH_FAILED'), {key: 'liveErrAuth', action: 'manageKey'});
-  assert.deepEqual(liveToastForError('NETWORK_FAILED'), {key: 'liveErrNetwork', action: null});
-  assert.deepEqual(liveToastForError('SCREEN_SHARE_DISABLED'), {key: 'liveScreenShareDisabled', action: 'screenshotSettings'});
-  assert.deepEqual(liveToastForError('SCREENSHOTS_OFF'), {key: 'liveScreenShareDisabled', action: 'screenshotSettings'});
+  assert.deepEqual(liveToastForError('PERMISSION_DENIED'), {key: 'liveErrPermission', remediation: fix('permission', 'microphone')});
+  assert.deepEqual(liveToastForError('PERMISSION_DENIED', fix('permission', 'microphone')), liveToastForError('PERMISSION_DENIED'));
+  assert.deepEqual(liveToastForError('SCREENSHOTS_OFF'), {key: 'liveScreenShareDisabled', remediation: fix('screen-consent', 'assist-screenshot')});
+  for (const [code, key] of [['FOREGROUND_REQUIRED', 'liveErrForeground'], ['RESOURCE_BUSY', 'liveErrBusy'], ['NETWORK_FAILED', 'liveErrNetwork'], ['NEW_CODE', 'liveFailed']])
+    assert.deepEqual(liveToastForError(code), {key, remediation: null});
   assert.equal(liveToastForError(null), null);
+  assert.deepEqual(liveFix(liveToastForError('PERMISSION_DENIED')), {label: 'allowMicrophone', page: null});
+  assert.deepEqual(liveFix(liveToastForError('SCREENSHOTS_OFF')), {label: 'liveOpenScreenshotSettings', page: '/system-ai'});
 });
 
-test('video error toast surfaces permission or settings disabled errors only', () => {
+test('each failure of a call opens the page that the call names, in a link Settings accepts', async () => {
+  const {redirectSystemPath} = await import('../native/assistantRoute.ts');
+  const {settingsStack} = await import('../settings/model.ts');
+  const voice = key => ({name: 'account', params: {from: 'voice', key}});
+  const cases = [
+    ['PROVIDER_NOT_CONFIGURED', fix('account', 'chatgpt'), 'liveErrSignIn', 'liveSignIn', {name: 'runtime', params: {id: 'codex'}}],
+    ['PROVIDER_AUTH_FAILED', fix('account', 'chatgpt'), 'liveErrSignInAgain', 'liveSignIn', {name: 'runtime', params: {id: 'codex'}}],
+    ...['qwen', 'moss', 'gemini', 'fal'].flatMap(key => [
+      ['PROVIDER_NOT_CONFIGURED', fix('voice-key', key), 'liveErrNotConfigured', 'liveAddKey', voice(key)],
+      ['PROVIDER_REMOVED', fix('voice-key', key), 'liveErrNotConfigured', 'liveAddKey', voice(key)],
+      ['PROVIDER_AUTH_FAILED', fix('voice-key', key), 'liveErrAuth', 'liveManageKey', voice(key)]]),
+    ['PROVIDER_NOT_CONFIGURED', fix('local-endpoint', 'local'), 'liveErrNoServer', 'liveSetServer', voice('local')],
+    ['PROVIDER_REMOVED', fix('local-endpoint', 'local'), 'liveErrNoServer', 'liveSetServer', voice('local')],
+    ['PROVIDER_AUTH_FAILED', fix('local-endpoint', 'local'), 'liveErrServerAuth', 'liveSetServer', voice('local')],
+    ['PROVIDER_NOT_CONFIGURED', fix('provider'), 'liveErrUnsupported', 'liveOpenAudioSettings', {name: 'liveProvider'}],
+    ['UNSUPPORTED_PROFILE', fix('provider'), 'liveErrUnsupported', 'liveOpenAudioSettings', {name: 'liveProvider'}],
+    ['PROVIDER_QUOTA_EXHAUSTED', fix('provider'), 'liveErrQuota', 'liveOpenAudioSettings', {name: 'liveProvider'}],
+    ['PROVIDER_BILLING', fix('provider'), 'liveErrBilling', 'liveOpenAudioSettings', {name: 'liveProvider'}],
+  ];
+  for (const [error, remediation, key, label, page] of cases) {
+    const info = liveToastForError(error, remediation), button = liveFix(info);
+    assert.equal(info.key, key, `${error} ${remediation.kind}`);
+    assert.equal(button.label, label);
+    assert.equal(redirectSystemPath({path: `taku-agent://${button.page}`, initial: false}), button.page);
+    const query = new URLSearchParams(button.page.split('?')[1]);
+    assert.deepEqual(settingsStack(query.get('section') ?? undefined, query.get('from') ?? undefined).at(-1), page);
+  }
+  for (const code of ['PROVIDER_RATE_LIMITED', 'CONNECT_TIMEOUT', 'PROVIDER_CHANGED'])
+    assert.deepEqual(liveFix(liveToastForError(code, fix('retry', 'call'))), {label: 'retry', page: null, retry: 'call'});
+});
+
+test('a problem with the provider names the one that failed', () => {
+  const info = liveToastForError('PROVIDER_NOT_CONFIGURED', fix('account', 'chatgpt'));
+  assert.equal(liveToastMessage(info, 'skydive', 'en'), 'Skydive · Sign in to ChatGPT first.');
+  assert.equal(liveToastMessage(info, null, 'zh'), '请先登录 ChatGPT。');
+  assert.equal(liveToastMessage(liveToastForError('NETWORK_FAILED', fix('retry', 'call')), 'skydive', 'en').includes('Skydive'), false);
+  // Deleting the optional key of a model server ends the call, but there is no server to add.
+  const changed = liveToastForError('PROVIDER_CHANGED', fix('retry', 'call'));
+  assert.equal(liveToastMessage(changed, 'local', 'en'), 'Local model · Settings changed. Start the call again.');
+  assert.equal(liveToastMessage(changed, 'local', 'zh'), '本地模型 · 设置已更改，请重新开始通话。');
+  assert.equal(liveProviderName('future-live', 'en'), 'future-live');
+});
+
+test('a failed screen share is surfaced with its own fix, a protected or shared screen is not', () => {
+  const failed = (reason, remediation) => liveVideoErrorToast({video: {source: 'none', active: false, masked: false, reason, phase: 'error'}, remediation});
   assert.equal(liveVideoErrorToast(null), null);
-  assert.equal(liveVideoErrorToast({video: {source: 'screen', active: true, masked: false, reason: null, phase: 'active'}}), null);
-  assert.deepEqual(
-    liveVideoErrorToast({video: {source: 'none', active: false, masked: false, reason: 'PERMISSION_DENIED', phase: 'error'}}),
-    {key: 'liveVideoPermissionDenied', action: null},
-  );
-  assert.deepEqual(
-    liveVideoErrorToast({video: {source: 'none', active: false, masked: false, reason: 'SCREENSHOTS_OFF', phase: 'error'}}),
-    {key: 'liveScreenShareDisabled', action: 'screenshotSettings'},
-  );
+  assert.equal(liveVideoErrorToast({video: sharing}), null);
+  assert.equal(liveVideoErrorToast({video: {source: 'screen', active: false, masked: true, reason: 'FLAG_SECURE', phase: 'masked'}}), null);
+  assert.deepEqual(failed('PERMISSION_DENIED', null), {key: 'liveVideoPermissionDenied', remediation: null});
+  assert.deepEqual(failed('SCREENSHOTS_OFF', fix('screen-consent', 'assist-screenshot')),
+    {key: 'liveScreenShareDisabled', remediation: fix('screen-consent', 'assist-screenshot')});
+  assert.equal(failed('CAPTURE_FAILED', fix('retry', 'screen')).key, 'liveVideoFailed');
 });
 
-test('the Live disclosures name the shared screen and where it goes', async () => {
-  const {chatText} = await import('./chatText.ts');
-  const en = chatText('en'), zh = chatText('zh');
-  assert.match(en('liveDisclosureMoss'), /screen/);
-  assert.match(en('liveDisclosureMoss'), /MOSI/);
-  assert.match(en('liveDisclosure'), /screen/);
-  assert.match(zh('liveDisclosureMoss'), /屏幕/);
-  assert.match(zh('liveDisclosure'), /屏幕/);
-  assert.match(en('liveVideoShareScreen'), /MOSI/);
-  assert.match(zh('liveVideoShareScreen'), /MOSI/);
-});
-
-test('live billing distinguishes quota, billing, key and transient failures', () => {
-  assert.deepEqual(liveToastForError('PROVIDER_QUOTA_EXHAUSTED'), {key: 'liveErrQuota', action: 'audioSettings'});
-  assert.deepEqual(liveToastForError('PROVIDER_BILLING'), {key: 'liveErrBilling', action: 'audioSettings'});
-  assert.equal(liveToastForError('PROVIDER_NOT_CONFIGURED').action, 'addKey');
-  for (const code of ['PROVIDER_RATE_LIMITED', 'CONNECT_TIMEOUT']) assert.equal(liveToastForError(code).action, null);
-  assert.deepEqual(['moss-live', 'gemini-live', 'fal-grok'].map(id => liveProviderTarget(id).key), ['moss','gemini','fal']);
-  assert.equal(liveProviderTarget(null), null);
+test('an open call asks for an approval first, then offers to retry its screen share', () => {
+  const failed = {source: 'none', active: false, masked: false, reason: 'CAPTURE_FAILED', phase: 'error'};
+  const confirmation = {id: 'c1', action: 'submit', text: 'Book a table', taskId: null};
+  const call = {lifecycle: 'active', video: failed, remediation: fix('retry', 'screen')};
+  assert.deepEqual(liveCallPrompt(call), {kind: 'retry', message: 'liveVideoFailed'});
+  assert.deepEqual(liveCallPrompt({...call, pendingConfirmation: confirmation}), {kind: 'confirm', confirmation});
+  assert.equal(liveCallPrompt({...call, lifecycle: 'closed', pendingConfirmation: confirmation}), null);
+  assert.equal(liveCallPrompt({...call, remediation: fix('screen-consent', 'assist-screenshot')}), null);
+  // Snapshots of a phone that knows neither field ask nothing.
+  assert.equal(liveCallPrompt({lifecycle: 'active', video: sharing}), null);
 });
 
 /** One render of useLiveTalk's handoff rules: the next handoff, and whether the call is fullscreen. */

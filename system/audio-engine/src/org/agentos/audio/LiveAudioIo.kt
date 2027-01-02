@@ -140,8 +140,16 @@ internal class LiveAudioIo(
      * The words spoken after "Hey Taku" ([preroll]) followed by the live microphone audio read while they
      * are still being sent, in order; empty for any other call.
      */
-    private val held = ArrayDeque<ByteArray>()
+    private val held = ArrayDeque<HeldBlock>()
     private var heldBytes = 0
+    /** When [preroll] put the conversation behind real time, or 0 once it has caught up. */
+    private var behindSince = 0L
+    private var pauseBytes = 0
+
+    /** Words the user has already said are still on their way to the model. */
+    val catchingUp get() = held.isNotEmpty()
+
+    private class HeldBlock(val bytes: ByteArray, val voice: Boolean)
 
     private class PcmChunk(val turn: LiveOutputTurn, val bytes: ByteArray, val ack: PlaybackChunkAck?, var offset: Int = 0)
     private class InFlightChunk(val turn: LiveOutputTurn, val ack: PlaybackChunkAck, val endFrame: Long)
@@ -354,6 +362,14 @@ internal class LiveAudioIo(
         const val PREROLL_BACKLOG_BYTES = 16_000L
         /** 20 s of 16 kHz PCM16: the 8 s preroll and the microphone behind it. */
         const val MAX_HELD_BYTES = 640_000
+        /** A connection that takes audio faster than it is spoken has drained the preroll by then. */
+        const val DRAIN_MS = 1_000L
+        /** 200 ms: no longer noticeable as a delay. */
+        const val CAUGHT_UP_BYTES = 6_400L
+        /** 80 ms, kept of a pause on either side of the words, whose soft beginnings and ends are not voiced. */
+        const val PAUSE_KEPT_BYTES = 2_560
+        /** Somebody who has not paused by then speaks over a noise that hides every pause. */
+        const val MAX_BEHIND_MS = 15_000L
     }
 
     private fun routeUnavailable(reason: String) {
@@ -391,44 +407,67 @@ internal class LiveAudioIo(
     /**
      * Sends [pcm] (16 kHz PCM16, the wake capture) as the first user audio, before the live microphone.
      * It goes out as fast as the connection drains, never more than [PREROLL_BACKLOG_BYTES] ahead;
-     * microphone audio read meanwhile waits behind it, so nothing is reordered or lost.
+     * microphone audio read meanwhile waits behind it, so nothing is reordered. A connection that plays
+     * audio out in real time never drains it, so after [DRAIN_MS] the middle of each pause is left out
+     * until the model hears the user as they speak; no word is.
      */
     fun preroll(pcm: ByteArray) {
         var offset = 0
         while(offset + 1 < pcm.size) {
             val count = minOf(captureBuffer.size, pcm.size - offset) and 1.inv()
-            held.addLast(pcm.copyOfRange(offset, offset + count)); heldBytes += count
+            hold(pcm.copyOfRange(offset, offset + count), voiced(pcm, offset, count))
             offset += count
         }
+        behindSince = SystemClock.elapsedRealtime()
         Log.i("AudioLive", "preroll bytes=$heldBytes")
         drainHeld()
     }
 
-    private fun hold(bytes: ByteArray, count: Int) {
-        if(heldBytes + count > MAX_HELD_BYTES) {
-            // The connection did not drain the preroll in time: continue live rather than fall further behind.
-            Log.w("AudioLive", "prerollDropped bytes=$heldBytes")
-            held.clear(); heldBytes = 0
-            if(allowed() && listener.upload(bytes, count)) uploadedFrames += count / 2
-            return
-        }
-        held.addLast(bytes.copyOf(count)); heldBytes += count
-    }
+    private fun hold(bytes: ByteArray, voice: Boolean) { held.addLast(HeldBlock(bytes, voice)); heldBytes += bytes.size }
+
+    /** Forgets audio that waits for the connection: it belongs to the connection, and to the time before a mute. */
+    fun dropHeld() { held.clear(); heldBytes = 0; behindSince = 0; pauseBytes = 0 }
 
     private fun drainHeld() {
-        while(held.isNotEmpty() && allowed() && listener.uploadBacklog() < PREROLL_BACKLOG_BYTES) {
-            val chunk = held.peekFirst() ?: return
-            if(!listener.upload(chunk, chunk.size)) return
-            held.removeFirst(); heldBytes -= chunk.size
-            uploadedFrames += chunk.size / 2
+        val behindMs = if(behindSince == 0L) 0L else SystemClock.elapsedRealtime() - behindSince
+        if(heldBytes > MAX_HELD_BYTES || behindMs >= MAX_BEHIND_MS) {
+            // The connection did not drain the preroll in time: continue live rather than stay behind.
+            Log.w("AudioLive", "prerollDropped bytes=$heldBytes behindMs=$behindMs")
+            return dropHeld()
         }
+        while(allowed()) {
+            val backlog = listener.uploadBacklog()
+            if(heldBytes + backlog <= CAUGHT_UP_BYTES) behindSince = 0
+            val block = held.peekFirst() ?: return
+            if(behindSince != 0L && behindMs >= DRAIN_MS && !block.voice && pauseBytes >= PAUSE_KEPT_BYTES) {
+                // Whether the pause goes on is known only from what follows it.
+                if(heldBytes < block.bytes.size + PAUSE_KEPT_BYTES) return
+                if(pauseGoesOn()) { held.removeFirst(); heldBytes -= block.bytes.size; continue }
+            }
+            if(backlog >= PREROLL_BACKLOG_BYTES || !listener.upload(block.bytes, block.bytes.size)) return
+            held.removeFirst(); heldBytes -= block.bytes.size
+            pauseBytes = if(block.voice) 0 else pauseBytes + block.bytes.size
+            uploadedFrames += block.bytes.size / 2
+        }
+    }
+
+    private fun pauseGoesOn(): Boolean {
+        var ahead = 0
+        for(block in held.drop(1)) {
+            if(ahead >= PAUSE_KEPT_BYTES) break
+            if(block.voice) return false
+            ahead += block.bytes.size
+        }
+        return true
     }
 
     /**
      * Drops what the recorder buffered while the worker was not reading it (between a lost connection
-     * and the next ready), so the dialing pulse played meanwhile is never uploaded. Returns bytes dropped.
+     * and the next ready, or while muted) and what still waited for the connection, so neither the dialing
+     * pulse nor anything said meanwhile is uploaded. Returns bytes dropped.
      */
     fun discardBuffered(): Int {
+        dropHeld()
         val capture = recorder ?: return 0
         var dropped = 0
         lock.withLock {
@@ -473,32 +512,47 @@ internal class LiveAudioIo(
             capturedFrames += count / 2
             // Turn-taking drains the microphone during replies but never treats them as user speech.
             if(!duplex.listens(outputs.isNotEmpty() || queuedBytes > 0, now) { resetVoice(); if(speaking) setSpeech(false) }) return@repeat
-            detectSpeech(captureBuffer, count)
-            if(held.isNotEmpty()) hold(captureBuffer, count)
+            val voice = detectSpeech(captureBuffer, count)
+            if(behindSince != 0L || held.isNotEmpty()) hold(captureBuffer.copyOf(count), voice)
             else if(allowed() && listener.upload(captureBuffer, count)) uploadedFrames += count / 2
         }
         drainHeld()
     }
 
-    private fun detectSpeech(bytes: ByteArray, count: Int) {
+    /** How loud PCM16 is and how often it changes sign, which tells a voice from a hum and from noise. */
+    private class Sound(bytes: ByteArray, offset: Int, count: Int) {
         val frames = count / 2
-        if(frames == 0) return
-        var sum = 0.0; var crossings = 0; var previous = 0
-        for(i in 0 until frames) {
-            val sample = ((bytes[i * 2].toInt() and 255) or (bytes[i * 2 + 1].toInt() shl 8)).toShort().toInt()
-            sum += sample.toDouble() * sample
-            if(i > 0 && (sample >= 0) != (previous >= 0)) crossings++
-            previous = sample
+        val sum: Double
+        val crossingRate: Double
+        val rms get() = sqrt(sum / frames)
+        init {
+            var squares = 0.0; var crossings = 0; var previous = 0
+            for(i in 0 until frames) {
+                val at = offset + i * 2
+                val sample = ((bytes[at].toInt() and 255) or (bytes[at + 1].toInt() shl 8)).toShort().toInt()
+                squares += sample.toDouble() * sample
+                if(i > 0 && (sample >= 0) != (previous >= 0)) crossings++
+                previous = sample
+            }
+            sum = squares; crossingRate = crossings.toDouble() / frames
         }
-        val rms = sqrt(sum / frames)
+    }
+
+    private fun voiced(sound: Sound) = sound.rms > maxOf(450.0, noiseRms * 3.5) && sound.crossingRate in 0.015..0.40
+    private fun voiced(pcm: ByteArray, offset: Int, count: Int) = voiced(Sound(pcm, offset, count))
+
+    /** Returns whether these bytes hold a voice. */
+    private fun detectSpeech(bytes: ByteArray, count: Int): Boolean {
+        val sound = Sound(bytes, 0, count)
+        val frames = sound.frames; val sum = sound.sum; val rms = sound.rms
+        if(frames == 0) return false
         meterFrames += frames; meterSquares += sum
         if(meterFrames >= 1600) {
             val level = ((20 * log10(maxOf(sqrt(meterSquares / meterFrames), 1.0) / 32768) + 60) / 60).toFloat().coerceIn(0f, 1f)
             if(allowed()) listener.level(level, meterFrames)
             meterFrames = 0; meterSquares = 0.0
         }
-        val crossingRate = crossings.toDouble() / frames
-        val voice = rms > maxOf(450.0, noiseRms * 3.5) && crossingRate in 0.015..0.40
+        val voice = voiced(sound)
         if(voice) { voicedFrames += frames; quietFrames = 0 }
         else {
             voicedFrames = 0; quietFrames += frames
@@ -506,6 +560,7 @@ internal class LiveAudioIo(
         }
         if(!speaking && voicedFrames >= 1920) listener.localSpeechStarted()
         else if(speaking && quietFrames >= 9600 && listener.localSpeechMayEnd()) setSpeech(false)
+        return voice
     }
 
     fun setSpeech(active: Boolean) {
@@ -649,7 +704,7 @@ internal class LiveAudioIo(
         return heard * 1000L / outputRate
     }
 
-    fun clear() { pcm.clear(); inFlightChunks.clear(); outputs.clear(); queuedBytes = 0; held.clear(); heldBytes = 0 }
+    fun clear() { pcm.clear(); inFlightChunks.clear(); outputs.clear(); queuedBytes = 0; dropHeld() }
 
     fun release(): Boolean = lock.withLock {
         var restored = true

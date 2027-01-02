@@ -73,10 +73,12 @@ class AudioRecord(source:Int,rate:Int,channel:Int,encoding:Int,size:Int) {
     fun startRecording() { recordingState=RECORDSTATE_RECORDING }
     fun stop() { recordingState=0 }; fun release() {}
     /** Microphone bytes the next reads return (value 7); 0 keeps every read empty. */
-    fun read(b:ByteArray,o:Int,n:Int,mode:Int):Int { val count=minOf(available,n) and 1.inv(); available-=count; b.fill(7,o,o+count); return count }
+    fun read(b:ByteArray,o:Int,n:Int,mode:Int):Int { val count=minOf(available,n) and 1.inv(); available-=count; if(count>0) microphone(b,o,count); return count }
 }
 /** Shared by every fake recorder: how many microphone bytes are waiting. */
 var available=0
+/** What those bytes are. */
+var microphone: (ByteArray,Int,Int)->Unit={ bytes,offset,count -> bytes.fill(7,offset,offset+count) }
 class AudioTrack {
     companion object { const val STATE_INITIALIZED=1; const val PLAYSTATE_PLAYING=3; const val WRITE_NON_BLOCKING=1; fun getMinBufferSize(a:Int,b:Int,c:Int)=6400 }
     val state=STATE_INITIALIZED; val bufferSizeInFrames=3200; val playbackHeadPosition=0

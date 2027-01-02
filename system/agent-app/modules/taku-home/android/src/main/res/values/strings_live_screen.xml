@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="live_screen_service_label">Taku Live</string>
+    <string name="live_screen_service_description">During a Live call in which you share your screen, the model can tap, swipe, type, open apps and draw on the main screen. It stops when you touch the screen, lock the phone or stop sharing. Password fields, permission dialogs and protected apps stay off limits.</string>
+</resources>

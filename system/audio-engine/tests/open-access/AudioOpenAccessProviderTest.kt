@@ -118,6 +118,60 @@ fun main() {
     check(!AudioSettings.allowLockedReads(null) && !AudioSettings.allowLockedReads(JSONObject()))
     println("PASS AudioOpenAccessProviderTest: configureLiveTalk stores allowLockedReads (default on) and is a taku.control setting an app may only turn off")
 
+    // The Live models: every registered one can be selected and is described; a saved one this build does not know is
+    // reported by its name and as unsupported, and a session finds no model to open rather than another one.
+    fun action(name: String, vararg fields: Pair<String, Any?>) = JSONObject().put("action", name).apply { fields.forEach { (k, v) -> put(k, v) } }.toString()
+    for (id in AudioProfiles.live) check(call(2000, select(id)).getJSONObject("result").getJSONObject("live").getString("profileId") == id) { id }
+    val live = call(2000, action("saveQwenKey", "key" to "fixture", "workspace" to "ws-1")).getJSONObject("result").getJSONObject("live")
+    check(EngineConfig.requests.last().keySet() == setOf("op", "action", "key", "workspace") && !live.toString().contains("fixture"))
+    val profiles = live.getJSONArray("profiles").let { list -> List(list.length(), list::getJSONObject) }.associateBy { it.getString("profileId") }
+    check(profiles.keys == AudioProfiles.live && live.getBoolean("chatgptLiveSignedIn"))
+    check(profiles.filterValues { it.getBoolean("configured") }.keys == setOf("skydive", "qwen-omni")) { "each model by its own login or key: $profiles" }
+    fun can(id: String) = profiles.getValue(id).getJSONArray("capabilities").let { list -> List(list.length(), list::getString) }.toSet()
+    check(can("skydive") == setOf("screenShare", "act", "annotate", "delegate", "interrupt")) { "Skydive never says what it heard" }
+    check(can("moss-live") == setOf("screenShare", "snapshot", "delegate", "interrupt", "inputTranscript"))
+    check(can("qwen-omni") == setOf("screenShare", "act", "annotate", "delegate", "interrupt", "inputTranscript"))
+    for (id in listOf("gemini-live", "fal-grok", "local")) check(can(id) == setOf("delegate", "interrupt", "inputTranscript")) { id }
+    check(profiles.mapValues { it.value.getString("account") } == mapOf("skydive" to "chatgpt", "qwen-omni" to "qwen", "moss-live" to "moss",
+        "gemini-live" to "gemini", "fal-grok" to "fal", "local" to "local")) { "what a settings page offers for a model that is not ready" }
+    fun localKey(answer: JSONObject) = answer.getJSONObject("result").getJSONObject("live").getJSONObject("local").getJSONObject("key").getBoolean("configured")
+    val savedLocalKey = call(2000, action("saveLocalKey", "key" to "fixture", "expectedEndpoint" to "https://10.0.0.1"))
+    check(localKey(savedLocalKey) && !savedLocalKey.toString().contains("fixture") && EngineConfig.requests.last().keySet() == setOf("op", "action", "key", "expectedEndpoint"))
+    // The server got another address since the key was typed: the Broker's refusal keeps its name.
+    EngineConfig.refusal = "SERVER_CHANGED"
+    check(call(2000, action("saveLocalKey", "key" to "fixture", "expectedEndpoint" to "https://10.0.0.1")).let { it.getString("code") == "SERVER_CHANGED" && !it.toString().contains("fixture") })
+    EngineConfig.refusal = null
+    check(!localKey(call(2000, action("removeLocalKey"))))
+    check(!AudioSettingsCommand.SaveQwenKey("secret", null).toString().contains("secret") && !AudioSettingsCommand.SaveLocalKey("secret", "https://10.0.0.1").toString().contains("secret"))
+    for (arg in listOf(action("saveQwenKey"), action("saveQwenKey", "key" to "k", "extra" to 1), action("saveLocalEndpoint", "endpoint" to "https://10.0.0.1"),
+        action("removeQwenKey", "key" to "k"), action("saveLocalKey", "key" to "k"), action("saveLocalKey", "key" to "k", "endpoint" to "https://10.0.0.1"),
+        action("saveLocalKey", "key" to "k", "expectedEndpoint" to JSONObject.NULL))) check(call(2000, arg).getString("code") == "INVALID_ARGUMENT") { arg }
+    val writesBefore = EngineConfig.requests.size
+    for (arg in listOf(action("saveQwenKey", "key" to "k"), action("removeQwenKey"), action("saveLocalEndpoint", "endpoint" to "https://10.0.0.1", "model" to "m"), action("removeLocalEndpoint"),
+        action("saveLocalKey", "key" to "k", "expectedEndpoint" to "https://10.0.0.1"), action("removeLocalKey")))
+        check(call(thirdParty, arg).getString("code") == "PERMISSION_DENIED") { "a granted app changed where the user is heard: $arg" }
+    check(EngineConfig.requests.size == writesBefore)
+    check(live.isNull("error") && !live.has("skydiveAuthorization") && AudioSettings.skydiveAuthorization(JSONObject().put("live", JSONObject().put("skydiveAuthorization", "a:1"))) == "a:1" &&
+        AudioSettings.skydiveAuthorization(JSONObject().put("live", JSONObject().put("skydiveAuthorization", JSONObject.NULL))) == null) { "which sign-in it is stays between broker and engine" }
+    // Which calls end when the settings change, and why: what is gone must be added again, what was changed only takes a new call.
+    fun state(authorization: Any, signedIn: Boolean = true) = EngineConfig.control(JSONObject()).apply {
+        getJSONObject("live").put("skydiveAuthorization", authorization).put("chatgptLiveSignedIn", signedIn) }
+    val unconfigured = listOf("fal-grok", "gemini-live", "moss-live", "local").associateWith { "PROVIDER_REMOVED" }
+    check(AudioSettings.endedLive(state("a:1"), state("a:1")) == unconfigured && AudioSettings.endedLive(null, state("a:1")) == unconfigured)
+    check(AudioSettings.endedLive(state("a:1"), state("a:2")) == unconfigured + ("skydive" to "PROVIDER_CHANGED")) { "another sign-in ends the call, though it is as good" }
+    check(AudioSettings.endedLive(state("a:1"), state(JSONObject.NULL, signedIn = false)) == unconfigured + ("skydive" to "PROVIDER_REMOVED"))
+    // The masked key and the address look the same; only the Broker's number tells that they were changed.
+    fun server(revision: Long) = state("a:1").apply { getJSONObject("live").put("localRevision", revision).getJSONObject("local").put("configured", true) }
+    check("local" !in AudioSettings.endedLive(server(3), server(3)) && "local" !in AudioSettings.endedLive(null, server(3)))
+    check(AudioSettings.endedLive(server(3), server(4))["local"] == "PROVIDER_CHANGED") { "another key or address, or no key any more, ends the call, however alike it looks" }
+    check(AudioSettings.endedLive(server(3), state("a:1").apply { getJSONObject("live").put("localRevision", 4L) })["local"] == "PROVIDER_REMOVED") { "a deleted server is gone, not changed" }
+    EngineConfig.provider = "future-live"
+    call(2000, action("read")).getJSONObject("result").getJSONObject("live").let { check(it.getString("profileId") == "future-live" && it.getString("error") == "UNSUPPORTED_PROFILE") { "$it" } }
+    check(AudioSettings.failure("UNSUPPORTED_PROFILE").code == "UNSUPPORTED_PROFILE")
+    check(AudioSettings.liveProfile(EngineConfig.control(JSONObject())) == null && AudioSettings.liveProfile(null) == null) { "an unknown model is no model" }
+    EngineConfig.provider = AudioProfiles.LIVE_MOSS
+    println("PASS AudioOpenAccessProviderTest: six Live models with their own capabilities and accounts; an unknown one is refused")
+
     // Hey Taku: the snapshot carries the setting and the engine's runtime state.
     fun wake(answer: JSONObject) = answer.getJSONObject("result").getJSONObject("wake")
     fun configureWake(vararg fields: Pair<String, Any?>) = JSONObject().put("action", "configureWake").apply { fields.forEach { (k, v) -> put(k, v) } }.toString()

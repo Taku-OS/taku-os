@@ -30,6 +30,10 @@ sherpa-onnx maintainers' confirmation in k2-fsa/sherpa-onnx#3802; the Apache
 The engine writes no secure settings: Live Talk's locked-reads
 choice is stored by the root Broker in `audio-settings.json`.
 
+The APK also carries WebRTC 150.7871.10 for the private `:live_rtc` process
+(`network/webrtc/`), with its notices in `assets/licenses/webrtc/`. It adds the
+ordinary `ACCESS_NETWORK_STATE` permission and no privileged one.
+
 ## Prepare the frozen inputs
 
 ```sh

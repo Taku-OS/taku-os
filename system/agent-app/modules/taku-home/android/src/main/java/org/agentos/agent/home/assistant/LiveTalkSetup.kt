@@ -2,7 +2,17 @@ package org.agentos.agent.home.assistant
 
 import android.content.Context
 import android.net.Uri
+import org.agentos.audio.AudioProfiles
 import org.json.JSONObject
+
+/**
+ * Where the user can fix a Live Talk failure. [kind] is `account` (sign in), `voice-key` (add or replace a key),
+ * `local-endpoint` (the user's own model server), `provider` (choose another model), `permission`,
+ * `screen-consent` (Android's switch for assistant screenshots) or `retry`. [target] says which one.
+ */
+internal data class LiveRemediation(val kind: String, val target: String? = null) {
+  fun json() = JSONObject().put("kind", kind).put("target", target ?: JSONObject.NULL)
+}
 
 /**
  * Which Taku Home setup page (the `ai-setup` services) fixes a Live Talk failure. The Audio Engine
@@ -11,7 +21,6 @@ import org.json.JSONObject
  */
 internal object LiveTalkSetup {
   const val FAL = "fal"
-  private const val FAL_GROK = "fal-grok"
   private val MISSING_KEY = setOf("PROVIDER_NOT_CONFIGURED", "PROVIDER_REMOVED")
   private const val AUDIO = "content://org.agentos.audio.open-access"
 
@@ -26,10 +35,31 @@ internal object LiveTalkSetup {
    */
   fun service(code: String, provider: String?, settings: JSONObject?): String? {
     if (!missingKey(code)) return null
-    if (provider != null) return FAL.takeIf { provider == FAL_GROK }
+    if (provider != null) return FAL.takeIf { provider == AudioProfiles.LIVE_GROK }
     val selected = settings?.optJSONObject("live")?.optString("profileId")
     val falConfigured = settings?.optJSONObject("fal")?.opt("configured") as? Boolean ?: return null
-    return FAL.takeIf { selected == FAL_GROK && !falConfigured }
+    return FAL.takeIf { selected == AudioProfiles.LIVE_GROK && !falConfigured }
+  }
+
+  /** What fixes a call with [provider] that ended with [code]; null when only waiting or unlocking helps. */
+  fun remediation(code: String, provider: String?): LiveRemediation? = when (code) {
+    "PROVIDER_NOT_CONFIGURED", "PROVIDER_REMOVED", "PROVIDER_AUTH_FAILED" -> when (val account = AudioProfiles.live(provider)?.account) {
+      null -> LiveRemediation("provider")
+      "chatgpt" -> LiveRemediation("account", account)
+      "local" -> LiveRemediation("local-endpoint", account)
+      else -> LiveRemediation("voice-key", account)
+    }
+    "PROVIDER_QUOTA_EXHAUSTED", "PROVIDER_BILLING", "PROVIDER_REJECTED", "UNSUPPORTED_PROFILE" -> LiveRemediation("provider")
+    "PERMISSION_DENIED", "MIC_PERMISSION_DENIED" -> LiveRemediation("permission", "microphone")
+    "DEVICE_LOCKED", "FOREGROUND_REQUIRED", "POLICY_REVOKED", "POLICY_DISABLED", "MODEL_MISSING" -> null
+    else -> LiveRemediation("retry", "call")
+  }
+
+  /** The same for a screen share that failed with [reason] while the call goes on. */
+  fun videoRemediation(reason: String): LiveRemediation? = when (reason) {
+    "SCREENSHOTS_OFF" -> LiveRemediation("screen-consent", "assist-screenshot")
+    "VIDEO_UNSUPPORTED", "PERMISSION_DENIED", "DEVICE_LOCKED" -> null
+    else -> LiveRemediation("retry", "screen")
   }
 
   /**

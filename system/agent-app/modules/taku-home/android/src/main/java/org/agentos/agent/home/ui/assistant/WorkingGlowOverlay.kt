@@ -7,6 +7,7 @@ import android.util.Log
 import android.view.Gravity
 import android.widget.FrameLayout
 import org.agentos.agent.home.VoiceEffectView
+import org.agentos.agent.home.assistant.LiveInkMark
 import org.agentos.agent.home.ui.effects.WorkingGlowClock
 import org.agentos.agent.home.ui.effects.WorkingGlowView
 import android.view.WindowManager
@@ -28,12 +29,14 @@ import androidx.compose.runtime.setValue
  * A Hey Taku call over another app also shows the designer's bottom `voice-light-field`
  * ([requestLightField]) in this same window. One window keeps the combined opacity of Taku's
  * overlays at the touch-occlusion limit; a second overlapping window would add up past it and
- * block touches to the app beneath.
+ * block touches to the app beneath. For the same reason the marks a Live model draws ([requestInk])
+ * are a layer of this window too; they light nothing up by themselves.
  */
 internal class WorkingGlowOverlay private constructor(private val context: Context) {
   private val windows = context.getSystemService(WindowManager::class.java)
   private val requests = HashMap<Any, Boolean>()
   private val fieldRequests = HashMap<Any, Boolean>()
+  private val inkRequests = LinkedHashMap<Any, List<LiveInkMark>>()
   private val clock = WorkingGlowClock()
   private var root: FrameLayout? = null
   private var view: WorkingGlowView? = null
@@ -41,6 +44,8 @@ internal class WorkingGlowOverlay private constructor(private val context: Conte
   private var lightField: VoiceEffectView? = null
   private var fieldShown = false
   private var fieldLevel = 0f
+  /** The model's marks while there are any. */
+  private var ink: LiveInkView? = null
 
   /** False once the system refused the overlay window; callers then draw the glow themselves. */
   var available by mutableStateOf(Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
@@ -64,19 +69,43 @@ internal class WorkingGlowOverlay private constructor(private val context: Conte
     update()
   }
 
-  /** [owner] left the screen (disposed): it no longer asks for the glow or the light field. */
+  /** [owner] wants exactly these [marks] on the screen; none takes them away at once, without a fade. */
+  fun requestInk(owner: Any, marks: List<LiveInkMark>) {
+    if (!available) return
+    if (marks.isEmpty()) { if (inkRequests.remove(owner) == null) return } else inkRequests[owner] = marks
+    update()
+  }
+
+  /** [owner] left the screen (disposed): it no longer asks for the glow, the light field or its marks. */
   fun release(owner: Any) {
     val glow = requests.remove(owner) != null
     val light = fieldRequests.remove(owner) != null
-    if (glow || light) update()
+    val marks = inkRequests.remove(owner) != null
+    if (glow || light || marks) update()
   }
 
   private fun update() {
     val glowWanted = requests.values.any { it }
     val fieldWanted = fieldRequests.values.any { it }
-    if ((glowWanted || fieldWanted) && root == null && attach() == null) return
+    if ((glowWanted || fieldWanted || inkRequests.isNotEmpty()) && root == null && attach() == null) return
     view?.setWorking(glowWanted)
     showField(fieldWanted)
+    showInk(inkRequests.values.flatten())
+  }
+
+  private fun showInk(marks: List<LiveInkMark>) {
+    val host = root ?: return
+    if (marks.isNotEmpty()) {
+      val layer = ink ?: LiveInkView(context).also {
+        host.addView(it, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        ink = it
+      }
+      layer.marks = marks
+    } else ink?.let { layer ->
+      host.removeView(layer)
+      ink = null
+      removeIfIdle()
+    }
   }
 
   private fun showField(on: Boolean) {
@@ -142,6 +171,7 @@ internal class WorkingGlowOverlay private constructor(private val context: Conte
       available = false
       requests.clear()
       fieldRequests.clear()
+      inkRequests.clear()
       null
     }
   }
@@ -150,16 +180,16 @@ internal class WorkingGlowOverlay private constructor(private val context: Conte
     if (view === glow) removeIfIdle()
   }
 
-  /** The window goes once the glow has faded out and the light field is gone. */
+  /** The window goes once the glow has faded out and the light field and the marks are gone. */
   private fun removeIfIdle() {
     val host = root ?: return
-    if (clock.visible || lightField != null) return
+    if (clock.visible || lightField != null || ink != null) return
     root = null
     view = null
     fieldShown = false
     runCatching { windows.removeViewImmediate(host) }
     // A request may have come back while the fade-out finished.
-    if (requests.values.any { it } || fieldRequests.values.any { it }) update()
+    if (requests.values.any { it } || fieldRequests.values.any { it } || inkRequests.isNotEmpty()) update()
   }
 
   companion object {

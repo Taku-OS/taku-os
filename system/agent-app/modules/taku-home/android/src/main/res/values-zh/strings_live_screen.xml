@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="live_screen_service_label">Taku Live</string>
+    <string name="live_screen_service_description">在 Live 通话中共享屏幕时，模型可以在主屏幕上点按、滑动、输入、打开应用和标注。你触碰屏幕、锁屏或停止共享，它就会停下。密码框、权限弹窗和受保护的应用不会被操作。</string>
+</resources>

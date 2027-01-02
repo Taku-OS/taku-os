@@ -103,9 +103,12 @@ test('Provider opens its own page with every provider, the one in use and the ke
   assert.deepEqual(settings.all('sheet'), []);
   const option = {type: 'select', noteTone: 'secondary', selected: false, disabled: false};
   assert.deepEqual(settings.providers(), [
-    {...option, label: 'Grok Voice', note: zh('live.fal-grok.note'), selected: true},
-    {...option, label: 'Gemini Live', note: zh('liveKeyMissing')},
+    {...option, label: zh('live.skydive'), note: zh('liveSignInMissing')},
+    {...option, label: zh('live.qwen-omni'), note: zh('live.qwen-omni.note')},
     {...option, label: 'MOSS-Live', note: zh('live.moss-live.note')},
+    {...option, label: 'Gemini Live', note: zh('liveKeyMissing')},
+    {...option, label: 'Grok Voice', note: zh('live.fal-grok.note'), selected: true},
+    {...option, label: zh('live.local'), note: zh('live.local.note')},
   ]);
   // The one in use is not saved again.
   await settings.press('Grok Voice');

@@ -9,7 +9,8 @@ import org.json.JSONObject
 
 /** The Android side of [LiveScreenPolicy]: the top task on the default display, and the assistant's policy read. */
 internal object LiveScreenPolicySource {
-    fun of(context: Context) = LiveScreenPolicy({ topPackage(context) }, { readBlocked(context) }, { SystemClock.elapsedRealtime() })
+    fun of(context: Context, foregroundMs: Long = LiveScreenPolicy.FOREGROUND_MS) =
+        LiveScreenPolicy({ topPackage(context) }, { readBlocked(context) }, { SystemClock.elapsedRealtime() }, foregroundMs = foregroundMs)
 
     /** The package of the top task on the default display; null when it cannot be known. */
     private fun topPackage(context: Context): String? {
@@ -23,8 +24,8 @@ internal object LiveScreenPolicySource {
     }
 
     private fun readBlocked(context: Context): Set<String>? {
-        val bundle = context.contentResolver.call(Uri.parse("content://org.agentos.assistant.open-access"),
-            "workspaces/livePolicy", "{}", null) ?: return null
+        val bundle = context.contentResolver.call(Uri.parse("content://${LiveScreenPolicy.POLICY_AUTHORITY}"),
+            LiveScreenPolicy.POLICY_METHOD, "{}", null) ?: return null
         val envelope = JSONObject(bundle.getString("result") ?: return null)
         if (!envelope.optBoolean("ok")) return null
         val list = envelope.getJSONObject("result").getJSONArray("blockedPackages")

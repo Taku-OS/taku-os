@@ -99,8 +99,3 @@ internal class AssistantException(val code: String, message: String): RuntimeExc
 internal class GatewayException(val code: String, message: String): RuntimeException(message)
 internal object AssistantSession { const val MAX_TEXT = 16_000 }
 internal object VoiceState { const val LEVEL_HISTORY = 32 }
-internal object LiveTalkSetup {
-  fun service(code: String, provider: String?, settings: JSONObject?): String? = null
-  fun missingKey(code: String) = false
-  fun readAudioSettings(context: Context) = JSONObject()
-}

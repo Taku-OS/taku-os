@@ -160,6 +160,8 @@ class IslandPublisherService : Service() {
   /** The wake call whose Live card was asked to expand, and the watch that folds its overlay with the card. */
   private var wakeCardSession: String? = null
   private var wakeCardWatch: Job? = null
+  /** The task confirmation the Live card was last expanded for. */
+  private var confirmationShown: String? = null
   private var botAvatarIcon: Icon? = null
 
   /**
@@ -206,7 +208,12 @@ class IslandPublisherService : Service() {
       return
     }
     postLive(live)
-    if (liveFingerprint != null) presentWakeCard(live.sessionId)
+    if (liveFingerprint == null) return
+    presentWakeCard(live.sessionId)
+    // The user approves a task in the call's own screen; its card, one tap away from there, opens once to say so.
+    val confirmation = live.pendingConfirmation?.id
+    if (confirmation != null && confirmation != confirmationShown) SystemIslandBridge.expandLive(this) {}
+    confirmationShown = confirmation
   }
 
   /**

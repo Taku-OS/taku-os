@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Everything leaves the phone over TLS, a model server in the user's own network included. Only a server
+     on the phone itself may be asked in plain HTTP; LocalEndpoint and the broker hold to the same two names. -->
+<network-security-config>
+ <base-config cleartextTrafficPermitted="false" />
+ <domain-config cleartextTrafficPermitted="true">
+  <domain includeSubdomains="false">localhost</domain>
+  <domain includeSubdomains="false">127.0.0.1</domain>
+ </domain-config>
+</network-security-config>

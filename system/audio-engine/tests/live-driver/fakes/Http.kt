@@ -8,7 +8,7 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
 open class WebSocket {
-  val messages = mutableListOf<String>()
+  val messages: MutableList<String> = java.util.concurrent.CopyOnWriteArrayList()
   val binary = mutableListOf<ByteArray>()
   /** A dead socket refuses sends (OkHttp returns false), as in production. */
   var acceptSends = true
@@ -20,7 +20,8 @@ open class WebSocket {
   var queued = 0L
   fun queueSize() = queued
   fun close(code: Int, message: String?) = true
-  fun cancel() {}
+  @Volatile var cancelled = false
+  fun cancel() { cancelled = true }
 }
 open class WebSocketListener {
   open fun onOpen(ws: WebSocket, response: Response) {}
@@ -72,7 +73,9 @@ class OkHttpClient(val eventListenerFactory: EventListener.Factory? = null) {
   val dispatcher = Dispatcher()
   val connectionPool = Pool()
   val requests = mutableListOf<Request>()
-  fun newWebSocket(request: Request, listener: WebSocketListener): WebSocket { requests.add(request); return WebSocket() }
+  /** Every socket with its listener, so a test can play the service. */
+  val sockets = java.util.concurrent.CopyOnWriteArrayList<Pair<WebSocket, WebSocketListener>>()
+  fun newWebSocket(request: Request, listener: WebSocketListener): WebSocket { requests.add(request); return WebSocket().also { sockets.add(it to listener) } }
 }
 class Dispatcher { val executorService = Executor() }
 class Executor { var shutdown = false; fun shutdown() { shutdown = true } }

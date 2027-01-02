@@ -35,12 +35,51 @@ internal object HomeAssistantAccess {
   fun requiresReadyPhone(method: String, params: JSONObject?): Boolean = when (method) {
     "assistant/get", "assistant/chat-voice-get", "assistant/live-get",
     "assistant/voice-cancel", "assistant/chat-voice-cancel", "assistant/character-cancel",
-    "assistant/stop", "assistant/live-stop", "assistant/reply-stop", "assistant/collapse",
+    "assistant/stop", "assistant/live-stop", "assistant/live-confirm", "assistant/reply-stop", "assistant/collapse",
     "assistant/dismiss", "assistant/close-input", "assistant/reset", "assistant/release",
     "assistant/reclaim", "options/dismiss", "options/share/cancel" -> false
     "gesture/event" -> params?.optString("action") != "cancel"
     else -> true
   }
+
+  /** Who called, as Binder named it before the provider took its own identity. [trusted]: see `TakuCallerAccess.isTrusted`. */
+  class Caller(val uid: Int, val trusted: Boolean)
+  /**
+   * Whose the current Live call is: it runs in this app, in the Android user of [hostUid], and [startedBy] asked for
+   * it. The two can be of different users, because root and system start calls in any of them.
+   */
+  class LiveOwner(val hostUid: Int, val startedBy: Int, val sessionId: String)
+
+  /** `UserHandle.PER_USER_RANGE`. */
+  private const val PER_USER = 100_000
+  /** Root and system act for every Android user; they have their UIDs in the first one only. */
+  private val EVERY_USER = setOf(0, 1000)
+  private fun userOf(uid: Int) = uid / PER_USER
+
+  /**
+   * Whether [caller] may read or operate the Live call of [owner], or with no call start one. Trusted callers may, in
+   * the Android user the call runs in, which without a call is that of this app ([ownUid]); any other app only a call
+   * that was started for itself. No Permission Center grant changes any of this.
+   */
+  fun ownsLive(caller: Caller, owner: LiveOwner?, ownUid: Int): Boolean = when {
+    caller.uid in EVERY_USER -> true
+    userOf(caller.uid) != userOf(owner?.hostUid ?: ownUid) -> false
+    else -> caller.trusted || caller.uid == owner?.startedBy
+  }
+
+  /**
+   * Why [caller] may not call [method], or null. Someone else's app names the very call it means, so it cannot reach
+   * a later one. Approving a task a model heard is a tap in the call's own screen: no other caller stands in for it.
+   */
+  fun liveRefusal(method: String, params: JSONObject?, caller: Caller, owner: LiveOwner?, ownUid: Int): String? {
+    if (!method.startsWith("assistant/live-") || method == LiveWake.METHOD) return null
+    if (!ownsLive(caller, owner, ownUid) || !caller.trusted && params?.opt("sessionId") != owner?.sessionId) return "PERMISSION_DENIED"
+    return if (method == "assistant/live-confirm" && params?.opt("approved") == true && caller.uid != ownUid) "USER_CONFIRMATION_REQUIRED" else null
+  }
+
+  /** [state] without the Live call when it is not [caller]'s to see. */
+  fun withoutForeignLive(state: JSONObject, caller: Caller, owner: LiveOwner?, ownUid: Int): JSONObject =
+    if (!state.has("liveTalk") || ownsLive(caller, owner, ownUid)) state else state.put("liveTalk", JSONObject.NULL)
 
   private val UI_FIELDS = listOf(
     "entry", "expansionRequest", "islandRequest", "islandHost", "listeningHeaderHost", "sending", "abandoned",

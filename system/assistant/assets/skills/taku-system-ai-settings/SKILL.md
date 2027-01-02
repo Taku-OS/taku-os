@@ -17,7 +17,8 @@ Open Connector and Plugins directly from the Taku Agent sidebar.
 Turning Taku off greys the rows that depend on it; their values are kept.
 Direct sections are `/system-ai?section=connection` (Agent), `account`, `usage`, `jev` (Developer),
 `routing` (hand-edited model groups and scene bindings), `voice`, `voice-input`, `reading`,
-`video-translation`, `call-translation`, `audio-status`, `keyboard`, `app-access` and `workspaces`. A link
+`video-translation`, `call-translation`, `audio-status`, `keyboard`, `app-access`, `workspaces`, `live-provider` (the Live Talk picker), `voice-keys`
+(optionally `&from=fal|gemini|moss|qwen|local`) and `chatgpt` (the ChatGPT account Skydive uses). A link
 to a Settings that is already open replaces its pages with the link's. Agent › AI access lists `apps`
 (`setApp`), with Photos in cards under Interactive cards (`settings --user 0 get|put secure
 taku_card_image_fetch`, `0` off, `1` or unset on).
@@ -229,8 +230,8 @@ entry or settings screen of its own. **Settings › Voice** (`/system-ai?section
 voice switch, the microphone, the Live Talk provider and locked reads, "Hey Taku" (with Pause,
 Resume and Stop), the default fal translation model and links to **Voice input** (`voice-input`),
 **Video translation** (`video-translation`), **Call translation** (`call-translation`), **Local
-reading** (`reading`) and **Audio status** (`audio-status`). The fal, Gemini API (Gemini Live) and
-MOSS keys are in **Settings › Account › Voice**. Opening a page starts no recording or inference.
+reading** (`reading`) and **Audio status** (`audio-status`). The fal, Gemini API (Gemini Live),
+MOSS and Qwen keys and the user's own model server are in **Settings › Account › Voice**. Opening a page starts no recording or inference.
 `org.agentos.audio/.AudioHomeActivity` and the old page activities still open: they forward to the
 matching Settings page. `org.agentos.audio/.AudioPermissionActivity` (signature only) asks for Taku
 Audio's microphone and notification permissions over Settings.
@@ -240,9 +241,9 @@ content calls. No assistant permission or private socket access is needed.
 
 Root, the system Agent, ADB shell and platform-signed callers use every command
 directly. An ordinary app needs the App Permission Center grant `taku.control`
-for the non-credential commands (reads, provider and model selection, voice policy,
+for the non-credential commands (reads, fal model selection, voice policy,
 reading, dictation, `configureLiveTalk`, and switching "Hey Taku" off, tightening it,
-pausing or stopping it); saving or removing a fal, Gemini or MOSS-Live key, and turning
+pausing or stopping it); saving or removing any voice key, choosing the Live Talk provider or model server, and turning
 "Hey Taku" on, allowing it while locked or resuming it, stay with those trusted callers
 even with the grant (`PERMISSION_DENIED`). Public reads return only masked key status. The runtime
 credential channel stays private.
@@ -327,7 +328,7 @@ Each `arg` is a JSON object with exactly the fields for its action.
 | `saveFalKey` | `key`, one string containing a complete fal API Key. |
 | `removeFalKey` | None. |
 | `selectFalModel` | `model`, a string ID from the latest returned `fal.models`. |
-| `selectLiveProvider` | `profileId`: `moss-live`, `fal-grok`, or `gemini-live`. |
+| `selectLiveProvider` | `profileId`: `skydive`, `qwen-omni`, `moss-live`, `gemini-live`, `fal-grok` or `local`. |
 | `configureLiveTalk` | `allowLockedReads`, a JSON boolean: whether Live Talk may read task status, results and this conversation's history to the voice provider while the phone is locked. A missing, non-boolean or extra field is `INVALID_ARGUMENT`. |
 | `configureWake` | At least one of `enabled` and `allowWhenLocked`, each a JSON boolean, and nothing else: "Listen for 'Hey Taku'" and "Also when locked". A missing (both absent), non-boolean or extra field is `INVALID_ARGUMENT`. |
 | `wakeControl` | `mode`: `pause`, `resume` or `stop`, the listening notification's buttons. |
@@ -335,6 +336,12 @@ Each `arg` is a JSON object with exactly the fields for its action.
 | `removeLiveKey` | None. Removes only the Gemini key. |
 | `saveMossKey` | `key`, one string containing a MOSS-Live API key. |
 | `removeMossKey` | None. Removes only the MOSS-Live key. |
+| `saveQwenKey` | `key`, one string containing a Model Studio API key; optional `workspace`, the workspace ID it belongs to. |
+| `removeQwenKey` | None. |
+| `saveLocalEndpoint` | `endpoint` and `model` of the user's own model server: `https` or `wss` in their own network, `http` only for `localhost` and `127.0.0.1`. |
+| `removeLocalEndpoint` | None. Removes the server and its key. |
+| `saveLocalKey` | `key` for that server, if it asks for one, and `expectedEndpoint`, the address it is for as `live.local.endpoint` reads. Fails with `SERVER_CHANGED` if the server has another address by now. |
+| `removeLocalKey` | None. |
 | `setAudioEnabled` | `enabled`, a JSON boolean. |
 | `configureReading` | `language`, `voiceId`, and `speed`. |
 | `resetReading` | `language`. |
@@ -361,10 +368,12 @@ characters, and commas. Reading or saving settings makes no provider validation
 call and does not require OpenRouter or a model catalog refresh. Key replacement
 and removal retain the selected model. Model selection requires a readable fal key.
 
-`live.profileId` is the selected Live Talk provider: `moss-live` (MOSS-Live by MOSI),
-`fal-grok` (Grok Voice via fal), or `gemini-live` (Google Gemini Live). Until the user selects one, the provider follows the saved keys on every read: a MOSS key → `moss-live`, else a fal key → `fal-grok`, else a Gemini key → `gemini-live`, else `fal-grok` (Taku Audio then asks for a fal key). Saving or removing a key never stores a provider; only `selectLiveProvider` does. `live.gemini` and `live.moss` report
-`configured`, `masked`, and `error` for the separate Gemini and MOSS-Live keys. `masked` is null without a readable key. `error` is null or `KEY_UNREADABLE`.
-`live.configured` reports whether the selected provider has a saved, readable key.
+`live.profileId` is the selected Live Talk provider: `skydive` (ChatGPT, over an unofficial interface), `qwen-omni`
+(Qwen Omni by Alibaba Cloud), `moss-live` (MOSS-Live by MOSI), `gemini-live` (Google Gemini Live), `fal-grok` (Grok Voice
+via fal) or `local` (the user's own model server); `live.profiles` describes them all. A saved one this version does not
+know stays selected and reports `live.error:"UNSUPPORTED_PROFILE"`. Until the user selects one, the provider follows the saved keys on every read: a MOSS key → `moss-live`, else a fal key → `fal-grok`, else a Gemini key → `gemini-live`, else `fal-grok` (Taku Audio then asks for a fal key). Saving or removing a key never stores a provider; only `selectLiveProvider` does. `live.gemini`, `live.moss`, `live.qwen` and `live.local.key` report
+`configured`, `masked`, and `error` for their separate keys, `live.chatgptLiveSignedIn` the phone's ChatGPT login. `masked` is null without a readable key. `error` is null or `KEY_UNREADABLE`.
+`live.configured` reports whether the selected provider has what it needs: a readable key, a login or a server.
 `live.allowLockedReads` is a boolean and is `true` until `configureLiveTalk` saves
 `false` (stored by the broker as `liveTalk.allowLockedReads` in `audio-settings.json`).
 It is the Taku Audio page's "Read results while locked" toggle. An app granted
@@ -512,7 +521,7 @@ restarts the observer, within about a minute, or when another voice client conne
 
 Failures contain `{ok:false,code,message}`. Codes include `INVALID_ARGUMENT`,
 `UNSUPPORTED_OPERATION`, `PERMISSION_DENIED` (an ungranted app, a credential change,
-or turning on, allowing while locked or resuming "Hey Taku" from an app), `PROVIDER_NOT_CONFIGURED`, `SETTINGS_UNREADABLE`,
+choosing the Live model or its local server, or turning on, allowing while locked or resuming "Hey Taku" from an app), `PROVIDER_NOT_CONFIGURED`, `SETTINGS_UNREADABLE`,
 `SETTINGS_NOT_SAVED`, and `CONFIG_UNAVAILABLE`. A failed or interrupted save can have an unknown outcome.
 Read the current state before trying a mutation again. Report the failure and
 keep the last observed state separate from a confirmed save.

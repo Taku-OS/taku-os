@@ -19,7 +19,12 @@ class EngineConfig(private val update: (JSONObject) -> Unit, private val unavail
             socket.connect(LocalSocketAddress("taku-audio-config"))
             val peerUid = socket.peerCredentials.uid
             check(peerUid == 0 || peerUid == Process.SYSTEM_UID)
-            socket.soTimeout=if(request.optString("op")=="translate")30000 else 5000
+            socket.soTimeout=when(request.optString("op")) {
+                "translate" -> 30000
+                // The broker gives up after 28 s.
+                "exchangeSkydiveOffer" -> 30000
+                else -> 5000
+            }
             socket.outputStream.write((request.toString()+"\n").toByteArray())
             val answer=JSONObject(socket.inputStream.bufferedReader().readLine() ?: error("Audio configuration service did not respond"))
             // Keep the broker's reason code (PROVIDER_NOT_CONFIGURED, POLICY_REVOKED, …) for the drivers and UI.

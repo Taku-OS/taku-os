@@ -237,14 +237,18 @@ class AssistantSession private constructor(private val context: Context, private
   /** Live Talk is open and its chat is not on screen: the island's Live capsule hosts it. */
   internal val liveIsland = liveIslandFlow.asStateFlow()
   /**
-   * The Live session a Hey Taku wake started over an unlocked app, while its presentation lasts: the
+   * The Live session a Hey Taku wake or the side key started over an unlocked app, while its presentation lasts: the
    * expanded Live card with the edge glow and the bottom light field. It ends when the card folds,
    * the chat opens or the call ends; null otherwise.
    */
   private val liveWakeFlow = MutableStateFlow<String?>(null)
   internal val liveWake = liveWakeFlow.asStateFlow()
-  /** The Live session a wake started: it runs without a chat from its first connection on. */
-  private var wakeSessionId: String? = null
+  /** The Live session a wake or the side key started: it runs without a chat from its first connection on. */
+  private var chatlessSessionId: String? = null
+  /** The side key's Live session until it has connected once. */
+  private var sideKeySessionId: String? = null
+  /** Who asked for the open Live call; see [HomeAssistantAccess.LiveOwner]. */
+  private var liveStartedBy = android.os.Process.myUid()
   /** A wake session whose card folded: its glow stays off while the island hosts it. */
   private var wakeFolded: String? = null
   private val liveGlowFoldedFlow = MutableStateFlow(false)
@@ -264,6 +268,7 @@ class AssistantSession private constructor(private val context: Context, private
       flow.update { it.copy(voiceContinuous = snapshot.open, voicePaused = paused, liveTransition = snapshot.open && it.liveTransition) }
     val previous = liveFlow.value
     liveFlow.value = snapshot
+    if (snapshot.sessionId == sideKeySessionId) followSideKey(snapshot)
     // Audio levels and captions publish many times a second; the island and the glow follow only these.
     if (previous == null || previous.open != snapshot.open || previous.lifecycle != snapshot.lifecycle ||
       previous.generation != snapshot.generation || previous.threadId != snapshot.threadId) refreshLiveIsland()
@@ -272,7 +277,8 @@ class AssistantSession private constructor(private val context: Context, private
     endRequested = { endLiveTalk() },
     allowLockedRead = { liveLockedReads },
     refreshLockedRead = { readLiveLockedReads() },
-    assistScreenshotsEnabled = ::assistScreenshotsEnabled)
+    assistScreenshotsEnabled = ::assistScreenshotsEnabled,
+    screen = if (android.os.Build.VERSION.SDK_INT >= 34) TakuLiveScreenService else null)
   private var voiceStartSequence = 0L
   internal var voiceStartPending = false
     private set
@@ -347,12 +353,13 @@ class AssistantSession private constructor(private val context: Context, private
           startedChats.add(activity)
           onChatVoiceFocus(ChatVoiceSession.get(context).visibleThread)
         }
+        if (activity.javaClass.name == SystemAssistantEntry.HOME) homeResumed = true
         if (activity is AssistantOverlayActivity || activity.javaClass.name == "org.agentos.agent.home.HomeActivity") {
           if (flow.value.liveTransition && handoffActivityLaunched) flow.update { it.copy(liveTransition = false) }
           if (flow.value.entry == EntryMode.Text) refreshDraft()
         }
       }
-      override fun onActivityPaused(activity: android.app.Activity) = Unit
+      override fun onActivityPaused(activity: android.app.Activity) { if (activity.javaClass.name == SystemAssistantEntry.HOME) homeResumed = false }
       override fun onActivitySaveInstanceState(activity: android.app.Activity, outState: android.os.Bundle) = Unit
       override fun onActivityDestroyed(activity: android.app.Activity) { startedChats.remove(activity); refreshLiveIsland() }
     })
@@ -757,6 +764,7 @@ class AssistantSession private constructor(private val context: Context, private
     // check must never cancel a retry that is still creating a thread.
     liveLaunchJob?.cancel()
     live.begin(flow.value.threadId, handoff = true, entry = "keep_talking")
+    liveStartedBy = android.os.Process.myUid()
     val launchSession = live.snapshot?.sessionId ?: return
     fun ownsLaunch() = gesture.id == gestureId && live.snapshot?.let { it.open && it.sessionId == launchSession } == true
     // Bind and handshake the engine while the dictation lease is handed over and the chat opens.
@@ -799,7 +807,8 @@ class AssistantSession private constructor(private val context: Context, private
     }
   }
 
-  fun startLiveTalk(threadId: String) {
+  /** [callerUid] is who asked for the call. */
+  fun startLiveTalk(threadId: String, callerUid: Int = android.os.Process.myUid()) {
     val id = threadId.trim().ifEmpty { null }
     requireLiveHost(id)
     val snapshot = live.snapshot
@@ -812,6 +821,7 @@ class AssistantSession private constructor(private val context: Context, private
     if (voice !is EngineVoiceInput) voice.cancel()
     flow.update { it.copy(entry = EntryMode.None, island = IslandMode.Hidden) }
     live.begin(id)
+    liveStartedBy = callerUid
     connectLiveTalk()
   }
 
@@ -824,23 +834,69 @@ class AssistantSession private constructor(private val context: Context, private
    */
   internal fun wakeLiveTalk(request: LiveWake.Request): LiveTalkSnapshot {
     val current = live.snapshot
-    val voiceBusy = live.handingOff || gesture.held || voiceStartPending || voice.state.value.listening
-    LiveWake.refusal(current?.open == true, current?.lifecycle, voiceBusy)?.let {
+    LiveWake.refusal(current?.open == true, current?.lifecycle, voiceBusy())?.let {
       throw AssistantException(it, "Voice is already active")
     }
     if (!EngineVoiceInput.available(context)) throw AssistantException("VOICE_UNAVAILABLE", "The Taku Audio Engine is not installed")
+    return startWithoutChat(request.locked) { live.beginWake(request.wakeId) }
+  }
+
+  private fun voiceBusy() = live.handingOff || gesture.held || voiceStartPending || voice.state.value.listening
+
+  /** No chat host and no video: the island hosts the call from its first connection. */
+  private fun startWithoutChat(locked: Boolean, begin: () -> String?): LiveTalkSnapshot {
     liveLaunchJob?.cancel(); liveLaunchJob = null
     revokeVoice(cancelCapture = false)
     flow.update { it.copy(entry = EntryMode.None, island = IslandMode.Hidden) }
-    val sessionId = live.beginWake(request.wakeId) ?: throw AssistantException("VOICE_BUSY", "Live Talk is already active")
-    wakeSessionId = sessionId
+    val sessionId = begin() ?: throw AssistantException("VOICE_BUSY", "Live Talk is already active")
+    liveStartedBy = android.os.Process.myUid()
+    chatlessSessionId = sessionId
     wakeFolded = null
-    liveWakeFlow.value = sessionId.takeIf { LiveWake.overApp(request.locked, !voiceDeviceUnavailable()) }
-    // No chat host and no video: the island hosts the call from its first connection.
+    liveWakeFlow.value = sessionId.takeIf { LiveWake.overApp(locked, !voiceDeviceUnavailable()) }
     live.connect(sessionId)
     refreshLiveIsland()
     return live.snapshot ?: throw AssistantException("SESSION_CHANGED", "Live Talk has changed")
   }
+
+  /** What holding the side key does right now. */
+  internal fun sideKeyAction(): LiveSideKey.Action = LiveSideKey.action(callOpen = live.snapshot?.open == true, locked = voiceDeviceUnavailable(),
+    canTalk = EngineVoiceInput.available(context) && !MicrophoneAccess.missing(context) && !voiceBusy())
+
+  /** Does what [sideKeyAction] settled for this press, unless the call it was about has come or gone since. */
+  internal fun sideKey(action: LiveSideKey.Action) {
+    val open = live.snapshot?.open == true
+    when (action) {
+      LiveSideKey.Action.HangUp -> endLiveTalk()
+      LiveSideKey.Action.Start -> if (!open && !voiceDeviceUnavailable()) startWithoutChat(locked = false) { live.beginSideKey().also { sideKeySessionId = it } }
+      LiveSideKey.Action.Refuse, LiveSideKey.Action.Text -> Unit
+    }
+  }
+
+  /**
+   * A side key call that Android or the setup refused at once has no chat to say so. The key then opens the assistant
+   * for text, where the user can go on; a call that timed out much later opens nothing over what they do by then.
+   */
+  private fun followSideKey(snapshot: LiveTalkSnapshot) {
+    if (snapshot.open && snapshot.connectedAt == 0L) return
+    sideKeySessionId = null
+    if (snapshot.open || snapshot.endReason != "connect_failed" || snapshot.error == "CONNECT_TIMEOUT" || voiceDeviceUnavailable()) return
+    try { context.startActivity(SystemAssistantEntry.launch(context, null)) }
+    catch (failure: RuntimeException) { android.util.Log.w("LiveTalk", "Assistant UI unavailable", failure) }
+  }
+
+  internal val liveOwner get() = live.snapshot?.let { HomeAssistantAccess.LiveOwner(android.os.Process.myUid(), liveStartedBy, it.sessionId) }
+
+  /** The user's answer on the screen to a task the model heard; see [LiveTalk.answerConfirmation]. */
+  internal fun answerLiveConfirmation(sessionId: String, confirmationId: String, approved: Boolean) {
+    requireLiveSession(null, sessionId)?.takeIf { it.open } ?: throw AssistantException("SESSION_CHANGED", "Live Talk has changed")
+    if (approved && voiceDeviceUnavailable()) throw AssistantException("DEVICE_LOCKED", "Unlock the device before approving a task")
+    live.answerConfirmation(confirmationId, approved)
+  }
+
+  private var homeResumed = false
+  /** Home is in front with nothing of Taku's open on it that asks the user something. */
+  internal val launcherInFront get() = homeResumed && flow.value.run { entry == EntryMode.None && characterTryOn == null &&
+    (island == IslandMode.Hidden || island == IslandMode.Collapsed) }
 
   internal fun canOpenLiveConversation(sessionId: String) = live.canOpenConversation(sessionId)
 
@@ -936,9 +992,9 @@ class AssistantSession private constructor(private val context: Context, private
     val inChat = startedChats.isNotEmpty() && !voiceDeviceUnavailable()
     liveIslandFlow.value = current != null && current.open && !live.handingOff &&
       current.generation > 0L && !inChat
-    // A wake call whose chat opened is an ordinary Live call from then on.
-    if (current == null || !current.open || current.sessionId != wakeSessionId || current.threadId != null && chatVisible(current.threadId)) {
-      wakeSessionId = null; wakeFolded = null; liveWakeFlow.value = null
+    // A call without a chat whose chat opened is an ordinary Live call from then on.
+    if (current == null || !current.open || current.sessionId != chatlessSessionId || current.threadId != null && chatVisible(current.threadId)) {
+      chatlessSessionId = null; wakeFolded = null; liveWakeFlow.value = null
     }
     val running = liveIslandFlow.value && current?.lifecycle in setOf("connecting", "active") && !voiceDeviceUnavailable()
     val wakeShown = running && current != null && liveWakeFlow.value == current.sessionId
@@ -1026,7 +1082,7 @@ class AssistantSession private constructor(private val context: Context, private
     val current = live.snapshot ?: return false
     return current.open && !live.handingOff && current.generation > 0L &&
       (current.lifecycle in DETACHABLE || current.lifecycle == "connecting" &&
-        (current.connection.phase == "reconnecting" || current.sessionId == wakeSessionId))
+        (current.connection.phase == "reconnecting" || current.sessionId == chatlessSessionId))
   }
 
   private fun releaseLiveHost() { if (!liveDetached()) endLiveTalk() }

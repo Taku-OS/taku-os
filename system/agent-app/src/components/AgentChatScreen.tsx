@@ -3,12 +3,12 @@ import {ActivityIndicator, Alert, Animated, AppState, BackHandler, FlatList, Ima
 import type {NativeScrollEvent, NativeSyntheticEvent, StyleProp, ViewStyle} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {useLocales} from 'expo-localization';
-import {useRouter} from 'expo-router';
+import {useRouter, type Href} from 'expo-router';
 import {StatusBar} from 'expo-status-bar';
 import Svg, {Defs, LinearGradient, Rect, Stop} from 'react-native-svg';
 import {AssistantBubble, ComposerGlassRim, QuickStarts} from '../chat/ChatSurfaces';
 import {useLiveTalk} from '../chat/useLiveTalk';
-import {liveProviderTarget, liveToastForError, liveVideoErrorToast, type LiveToastInfo} from '../chat/liveVideo';
+import {liveCallPrompt, liveFix, liveToastForError, liveToastMessage, liveVideoErrorToast, type LiveToastInfo} from '../chat/liveVideo';
 import {LiveCallScreen} from '../chat/LiveCallScreen';
 import {LiveEventPrompt} from '../chat/LiveEventPrompt';
 import {FLOATING_CARD_HEIGHT, LiveFloatingCard, floatingCardGlass} from '../chat/LiveFloatingCard';
@@ -476,6 +476,8 @@ function WorkspaceCard({workspace, language, onPress}: {workspace: WorkspaceView
 /** [opens] is the outside-open count when the layer was shown; a later outside open hides it. */
 type Layer = {kind: 'sidebar'; opens: number; closing?: boolean};
 
+let toastCount = 0;
+const nextToastId = () => ++toastCount;
 /** A stable numeric toast id for a derived toast key (negative, so it never meets a manual toast's id). */
 function toastIdOf(key: string): number {
   let hash = 0;
@@ -975,33 +977,14 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const [manualToast, setManualToast] = useState<LiveToastPayload | null>(null);
   const [dismissedToastId, setDismissedToastId] = useState<string | null>(null);
   const [selectedCall, setSelectedCall] = useState<LiveCallRecord | null>(null);
-  const toastSeq = useRef(0);
-  /** The tap-to-fix button of a Live toast: the fal key card, the microphone permission, Taku Audio, or the assistant screenshots switch. */
   const liveToastContent = (info: LiveToastInfo, provider?: string | null): Omit<LiveToastPayload, 'id'> => {
-    const target = liveProviderTarget(provider);
-    const related = ['audioSettings', 'manageKey', 'addKey', 'fal'].includes(info.action ?? '');
-    const prefix = target && related ? target.name + ' · ' : '';
-    return {message: prefix + chatText(language)(info.key), ...liveToastFix(info, target?.key)};
+    const fix = liveFix(info);
+    return {message: liveToastMessage(info, provider, language), ...fix && {actionLabel: chatText(language)(fix.label),
+      onAction: () => { if (fix.page) router.push(fix.page as Href); else if (fix.retry) beginLiveTalk(); else void allowMicrophone(); }}};
   };
-  const liveToastFix = (info: LiveToastInfo, key?: string): Pick<LiveToastPayload, 'actionLabel' | 'onAction'> => {
-    const tChat = chatText(language);
-    switch (info.action) {
-      case 'fal': return {actionLabel: tChat('liveAddKey'),
-        onAction: () => router.push({pathname: '/system-ai', params: {section: 'voice-keys', from: 'fal'}})};
-      case 'microphone': return {actionLabel: tChat('allowMicrophone'), onAction: () => { void allowMicrophone(); }};
-      case 'manageKey':
-      case 'addKey': return {actionLabel: tChat(info.action === 'addKey' ? 'liveAddKey' : 'liveManageKey'),
-        onAction: () => router.push({pathname: '/system-ai', params: {section: 'voice-keys', from: key ?? ''}})};
-      case 'audioSettings': return {actionLabel: tChat('liveOpenAudioSettings'),
-        onAction: () => router.push('/system-ai?section=live-provider')};
-      case 'screenshotSettings': return {actionLabel: tChat('liveOpenScreenshotSettings'), onAction: () => router.push('/system-ai')};
-      default: return {};
-    }
-  };
-  const surfaceLiveError = (code: string | null | undefined, setup?: 'fal' | null) => {
-    const info = liveToastForError(code, setup);
-    if (!info) return;
-    setManualToast({id: ++toastSeq.current, ...liveToastContent(info, live.state?.provider)});
+  const surfaceLiveError = (code: string) => {
+    const info = liveToastForError(code);
+    if (info) setManualToast({id: nextToastId(), ...liveToastContent(info, live.state?.provider)});
   };
   // A derived toast keeps one key, and one id, for as long as its cause lasts: later snapshots of the same
   // state neither restart its timer nor bring it back once dismissed.
@@ -1010,11 +993,12 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     if (!s) return null;
     const derived = (key: string, info: LiveToastInfo) => dismissedToastId === key ? null
       : {key, payload: {id: toastIdOf(key), ...liveToastContent(info, s.provider)}};
-    if (s.lifecycle === 'closed' && (s.error || s.setup === 'fal')) {
-      const info = liveToastForError(s.error, s.setup);
+    if (s.lifecycle === 'closed' && s.error) {
+      const info = liveToastForError(s.error, s.remediation ?? null);
       return info ? derived(`close:${s.sessionId}`, info) : null;
     }
-    const videoInfo = liveVideoErrorToast(s);
+    // A share that can be retried says so on the call's own surfaces.
+    const videoInfo = liveCallPrompt(s)?.kind === 'retry' ? null : liveVideoErrorToast(s);
     return videoInfo ? derived(`video:${s.sessionId}:${s.video?.reason ?? ''}`, videoInfo) : null;
   })();
   const liveToast = manualToast ?? derivedToast?.payload ?? null;
@@ -1024,6 +1008,11 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   };
   const selectVideoSource = (target: 'none' | 'screen') => {
     void live.setVideo(target).catch(err => surfaceLiveError(err?.code ?? 'VIDEO_FAILED'));
+  };
+  const retryVideo = () => selectVideoSource('screen');
+  const answerLive = (confirmationId: string, approved: boolean) => {
+    // A request that stopped waiting has already left the screen.
+    void live.confirm(confirmationId, approved).catch(err => { if (err?.code !== 'CONFIRMATION_CHANGED') surfaceLiveError(err?.code); });
   };
   const beginLiveTalk = () => {
     void live.start().catch(err => {
@@ -1414,6 +1403,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         onToggleVideo={selectVideoSource}
         onToggleMic={() => { void live.toggleMic().catch(err => surfaceLiveError(err?.code)); }}
         onHangup={live.stop}
+        onConfirm={answerLive}
+        onRetryVideo={retryVideo}
       />
     )}
     {live.floating && voice && livePrompts.length > 0 && <View style={[styles.livePrompt, {top: floatingCardTop + FLOATING_CARD_HEIGHT + 8}]} pointerEvents="box-none"
@@ -1431,6 +1422,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         onToggleVideo={selectVideoSource}
         onToggleMic={() => { void live.toggleMic().catch(err => surfaceLiveError(err?.code)); }}
         onHangup={live.stop}
+        onConfirm={answerLive}
+        onRetryVideo={retryVideo}
       />
     ) : <>
     {scrollState.showToBottom && visibleBlocks.length > 0 && (

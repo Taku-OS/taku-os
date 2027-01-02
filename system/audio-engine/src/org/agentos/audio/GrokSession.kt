@@ -16,7 +16,7 @@ class GrokSession(private val source: String,private val target: String,private 
     private val sourceText: (String,Boolean)->Unit = {_,_->}) : StreamingTranslation {
     override val outputSampleRate=16000
     private val client=OkHttpClient.Builder().connectTimeout(90,TimeUnit.SECONDS).readTimeout(0,TimeUnit.SECONDS)
-        .pingInterval(20,TimeUnit.SECONDS).retryOnConnectionFailure(false).build()
+        .pingInterval(20,TimeUnit.SECONDS).retryOnConnectionFailure(false).followRedirects(false).followSslRedirects(false).build()
     private val ready=CountDownLatch(1)
     private val manualReady=CountDownLatch(1)
     private val drained=CountDownLatch(1)

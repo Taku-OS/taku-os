@@ -66,7 +66,7 @@ class SystemAssistantService : VoiceInteractionService() {
       if (!token.matches(Regex("[a-f0-9-]{36}"))) throw AssistantException("INVALID_ARGUMENT", "invalid capture token")
       val service = active ?: throw AssistantException("UNAVAILABLE", "system assistant is not ready")
       service.showSession(Bundle().apply {
-        putString("jevTestToken", token)
+        putString(SystemAssistantEntry.SUGGESTION_TOKEN, token)
         putBoolean("manualScreen", manual)
       }, VoiceInteractionSession.SHOW_WITH_ASSIST or VoiceInteractionSession.SHOW_WITH_SCREENSHOT)
     }
@@ -92,6 +92,8 @@ object SystemAssistantEntry {
   const val SERVICE = "org.agentos.agent.home.assistant.SystemAssistantService"
   const val TRIGGER = "org.agentos.assistant.extra.TRIGGER" // Existing gesture protocol stays compatible.
   const val GESTURE_ID = "org.agentos.assistant.extra.GESTURE_ID"
+  /** Marks a capture asked for through [SystemAssistantService.requestCapture]. */
+  internal const val SUGGESTION_TOKEN = "jevTestToken"
   internal const val EXTRA_CHARACTER_TEXT_INVOCATION = "org.agentos.agent.extra.CHARACTER_TEXT_INVOCATION"
 
   fun home(context: Context): Intent = Intent(Intent.ACTION_MAIN)
@@ -113,16 +115,23 @@ object SystemAssistantEntry {
   /** `AssistUtils.INVOCATION_TYPE_POWER_BUTTON_LONG_PRESS`. */
   const val POWER_BUTTON_LONG_PRESS = 6
 
-  /**
-   * The first message after a long press of the power key carries that moment's screenshot. Only
-   * the system's power-button invocation type grants it: `cmd voiceinteraction show`, Agent and
-   * unknown launches also open the [Route.Hardware] overlay but carry no screenshot by themselves.
-   */
-  fun autoScreenshot(args: android.os.Bundle?): Boolean =
-    autoScreenshot(args?.getString(TRIGGER), args?.getInt(INVOCATION_TYPE, -1) ?: -1)
+  /** Who may show the assistant session, as Android records it; an app sets the arguments but never these. */
+  private const val SOURCES = VoiceInteractionSession.SHOW_SOURCE_ASSIST_GESTURE or VoiceInteractionSession.SHOW_SOURCE_APPLICATION or
+    VoiceInteractionSession.SHOW_SOURCE_ACTIVITY or VoiceInteractionSession.SHOW_SOURCE_PUSH_TO_TALK or
+    VoiceInteractionSession.SHOW_SOURCE_NOTIFICATION or VoiceInteractionSession.SHOW_SOURCE_AUTOMOTIVE_SYSTEM_UI
 
-  fun autoScreenshot(trigger: String?, invocationType: Int): Boolean =
-    trigger.isNullOrEmpty() && invocationType == POWER_BUTTON_LONG_PRESS
+  /**
+   * The user really held the power key: SystemUI alone shows the session as an assist gesture, and names this key.
+   * The invocation type by itself proves nothing, as any app in front can pass it to `Activity.showAssist()`.
+   * `cmd voiceinteraction show`, Agent, suggestions, navigation gestures and unknown launches are no press either.
+   * It alone starts or ends a Live call ([LiveSideKey]), and grants the first message that moment's screenshot.
+   */
+  fun physicalPowerPress(args: Bundle?, flags: Int): Boolean =
+    physicalPowerPress(args?.getString(TRIGGER), args?.getInt(INVOCATION_TYPE, -1) ?: -1, flags, args?.containsKey(SUGGESTION_TOKEN) == true)
+
+  fun physicalPowerPress(trigger: String?, invocationType: Int, flags: Int, suggestion: Boolean = false): Boolean =
+    trigger.isNullOrEmpty() && !suggestion && invocationType == POWER_BUTTON_LONG_PRESS &&
+      flags and SOURCES == VoiceInteractionSession.SHOW_SOURCE_ASSIST_GESTURE
 
   fun routeFor(trigger: String?): Route = when (trigger) {
     "nav_handle_long_press" -> Route.NavHold

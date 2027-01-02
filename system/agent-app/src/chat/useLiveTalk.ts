@@ -11,8 +11,29 @@ export type LiveTranscriptEntry = {
   final: boolean;
   at: number;
 };
+/** What the call can do right now: its model's abilities, less what the phone does not allow at the moment. */
 export type LiveCapabilities = {
   screenShare: boolean;
+  snapshot: boolean;
+  observeNodes: boolean;
+  act: boolean;
+  annotate: boolean;
+  delegate: boolean;
+  interrupt: boolean;
+  inputTranscript: boolean;
+};
+/** Where the user can fix a failure; [target] says which account, key, permission or setting. */
+export type LiveRemediation = {
+  kind: 'account' | 'voice-key' | 'local-endpoint' | 'provider' | 'permission' | 'screen-consent' | 'retry';
+  target: string | null;
+};
+/** A task the model heard the user ask for, in its own words; it goes to the Agent once the user approves it. */
+export type LiveConfirmation = {
+  id: string;
+  action: 'submit' | 'steer' | 'correct';
+  text: string;
+  /** The running task it changes. */
+  taskId: string | null;
 };
 export type LiveVideoState = {
   source: 'none' | 'screen';
@@ -38,7 +59,6 @@ export type LiveTalkState = {
   provider: string | null;
   /** Wall-clock epoch ms when this call first connected (0 while connecting); persists across reconnects. */
   connectedAt?: number;
-  /** Single provider capability declaration (Spec B 2.1). */
   capabilities?: LiveCapabilities;
   /** Reason the call ended: user_hangup, model_stop, idle_timeout, call_interrupted, connect_failed. */
   endReason?: string | null;
@@ -63,6 +83,10 @@ export type LiveTalkState = {
   error: string | null;
   /** Last failure code observed in this session; retained across close. */
   lastError?: string | null;
+  /** What fixes `error`, or a screen share that failed. */
+  remediation?: LiveRemediation | null;
+  /** The task waiting for the user's approval; it leaves when answered, replaced, locked or timed out. */
+  pendingConfirmation?: LiveConfirmation | null;
   /** The setup page that fixes `error`: `fal` when Live Talk needs a fal key. */
   setup?: 'fal' | null;
   /** `turn-taking` when the device has no working echo cancellation: the mic listens only between replies. */
@@ -221,6 +245,8 @@ export function useLiveTalk(conversation: string, loading: boolean, selectThread
     stop: () => { if (open && state) stopSession(state.sessionId); },
     setVideo: (source: 'none' | 'screen') => state && open
       ? action('assistant/live-set-video', {sessionId: state.sessionId, source}) : Promise.resolve(),
+    confirm: (confirmationId: string, approved: boolean) => state && open
+      ? action('assistant/live-confirm', {sessionId: state.sessionId, confirmationId, approved}) : Promise.resolve(),
     toggleMic: () => state && open
       ? action('assistant/live-set-mic', {sessionId: state.sessionId, muted: !state.muted}) : Promise.resolve(),
   };

@@ -39,6 +39,11 @@ fun main() {
   screen.reason(); run(); now += LiveScreenPolicy.FOREGROUND_MS
   check(screen.reason() == LiveScreenPolicy.SENSITIVE_APP && reads == 3) { "a later read applies the user's new block" }
 
+  var asked = 0
+  val current = LiveScreenPolicy({ asked++; "com.example.maps" }, { emptySet() }, { now }, { it.run() }, foregroundMs = 0)
+  repeat(3) { current.reason() }
+  check(asked == 3) { "a caller about to send a picture never hears an earlier answer" }
+
   val never = LiveScreenPolicy({ "com.example.maps" }, { null }, { now }, { it.run() })
   check(never.reason() == LiveScreenPolicy.SENSITIVE_APP) { "a policy that cannot be read masks" }
   println("PASS LiveScreenPolicyTest: protected, blocked and unknown apps mask; reads are off-thread, cached and rate-limited")

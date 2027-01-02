@@ -924,6 +924,8 @@ public final class CodexAppServer implements AutoCloseable {
                             diagnostics,
                             event -> {
                                 AgentAccount.event(event);
+                                // Live Talk's ChatGPT sign-in is this account, whichever route the assistant uses.
+                                if (event.optString("method").startsWith("account/")) AudioConfigBridge.accountEvent(event.getString("method"), event.optJSONObject("params"));
                                 AgentViews.event(event);
                                 try { HarnessContext.event(event); }
                                 catch (Exception auditUnavailable) { HarnessContext.auditIncomplete = true; }

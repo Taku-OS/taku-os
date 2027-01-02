@@ -133,7 +133,11 @@ export function createDeviceFixture(): DeviceGateway {
         {profileId: 'zipformer', languages: ['zh-CN', 'en-US'], processing: 'LOCAL', available: true, unavailableReasons: []},
         {profileId: 'fal-whisper', languages: ['zh-CN', 'en-US'], processing: 'CLOUD_AUDIO', available: true, unavailableReasons: []}]}},
     fal: {...key('fal-…7c2e'), model: 'kotoba', models: [{id: 'kotoba', name: 'Kotoba STS'}, {id: 'grok', name: 'Grok Voice'}, {id: 'whisper', name: 'Whisper'}]},
-    live: {configured: true, profileId: 'fal-grok', allowLockedReads: true, gemini: key(null), moss: key('moss-…11ab')},
+    live: {configured: true, profileId: 'fal-grok', allowLockedReads: true, error: null, gemini: key(null), moss: key('moss-…11ab'),
+      qwen: {...key('sk-…90ef'), workspace: 'ws-example'}, chatgptLiveSignedIn: false,
+      local: {configured: true, endpoint: 'https://studio.lan/v1', model: 'qwen3-vl', key: key(null)},
+      profiles: [['skydive', 'chatgpt'], ['qwen-omni', 'qwen'], ['moss-live', 'moss'], ['gemini-live', 'gemini'], ['fal-grok', 'fal'], ['local', 'local']]
+        .map(([profileId, account]) => ({profileId, account, configured: !['chatgpt', 'gemini'].includes(account)}))},
     wake: {enabled: true, allowWhenLocked: false, state: 'listening', blockedReason: null},
     localVoices: [{id: 'zh-CN-local-3', language: 'zh-CN', label: 'Chinese female voice 1'}, {id: 'zh-CN-local-58', language: 'zh-CN', label: 'Chinese male voice 1'},
       {id: 'en-US-local-0', language: 'en-US', label: 'American English female voice 1'}, {id: 'en-US-local-1', language: 'en-US', label: 'American English female voice 2'}],

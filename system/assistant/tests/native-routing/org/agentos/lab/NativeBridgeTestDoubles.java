@@ -467,7 +467,11 @@ final class MemoryGen {
     static JSONObject run(String kind,String input,String choice) throws Exception {throw new java.io.IOException("No title model on the host");}
 }
 final class ImeReplies { static JSONObject control(JSONObject input,int uid) { return new JSONObject(); } }
-final class AudioConfigBridge { static void start() { throw new AssertionError("Audio service is outside this routing test"); } }
+final class AudioConfigBridge {
+    static void start() { throw new AssertionError("Audio service is outside this routing test"); }
+    static void changed() { }
+    static void accountEvent(String method, JSONObject params) { }
+}
 final class AppPermissionPolicy {
     static boolean isRootSocketAllowed(int uid) { throw new AssertionError("App permissions are outside this routing test"); }
     static JSONObject control(JSONObject input, int uid) { throw new AssertionError("App permissions are outside this routing test"); }

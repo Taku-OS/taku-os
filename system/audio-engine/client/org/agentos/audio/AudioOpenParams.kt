@@ -5,7 +5,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** `audio.session.open` parameters for a typed [AudioRequest]; every field the engine reads from it is carried. */
-fun audioOpenParams(request: AudioRequest): JSONObject = JSONObject().put("purpose",request.purpose).put("language",request.language).put("profileId",request.profileId).put("voiceId",request.voiceId).put("speed",request.speed).apply {
+fun audioOpenParams(request: AudioRequest): JSONObject = JSONObject().put("purpose",request.purpose).put("language",request.language).put("voiceId",request.voiceId).put("speed",request.speed).apply {
+    if(request.profileId.isNotEmpty())put("profileId",request.profileId)
     if(request.interruptible)put("interruptible",true)
     if(request.purpose=="LIVE_TALK") {
         put("muted",request.muted)
@@ -14,6 +15,7 @@ fun audioOpenParams(request: AudioRequest): JSONObject = JSONObject().put("purpo
         request.video?.let{put("video",it)}
         request.wake?.let{put("wake",it)}
         if(request.greet)put("greet",true)
+        if(request.screenActions)put("screenActions",true)
     }
     if(request.purpose in listOf("MEDIA_TRANSLATE","CALL_TRANSLATE"))put("targetLanguage",request.targetLanguage).put("targetPackage",request.targetPackage).put("output",request.output).put("originalAudio",request.originalAudio)
     if(request.purpose=="CALL_TRANSLATE")put("outgoingProfileId",request.outgoingProfileId).put("outgoingVoiceId",request.outgoingVoiceId).put("outgoingSpeed",request.outgoingSpeed)
