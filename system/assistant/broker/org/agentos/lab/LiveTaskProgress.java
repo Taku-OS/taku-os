@@ -308,6 +308,19 @@ public final class LiveTaskProgress {
             case "back":
             case "home":
                 return "Navigating on the phone";
+            case "quick_actions": {
+                JSONObject args = step.nativeAction.isEmpty() ? parseArgs(step.rawArguments) : null;
+                return switch (step.nativeAction.isEmpty() ? (args == null ? "" : args.optString("action")) : step.nativeAction) {
+                    case "screenshot" -> "Capturing the screen";
+                    case "screen_record_start" -> "Starting screen recording";
+                    case "screen_record_stop" -> "Saving screen recording";
+                    case "clipboard_get" -> "Reading clipboard";
+                    case "clipboard_set", "clipboard_clear" -> "Updating clipboard";
+                    case "wallpaper_set" -> "Applying wallpaper";
+                    case "wallpaper_get" -> "Checking wallpaper";
+                    default -> "Checking screen recording";
+                };
+            }
             case "camera":
             case "recorder":
             case "calls":

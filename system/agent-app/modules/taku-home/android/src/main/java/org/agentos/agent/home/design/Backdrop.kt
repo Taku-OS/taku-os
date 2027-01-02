@@ -1,5 +1,6 @@
 package org.agentos.agent.home.design
 
+import android.app.WallpaperManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -63,15 +64,37 @@ class Backdrop(val sharp: ImageBitmap, val blurred: ImageBitmap, val screen: Int
     /** What the night ends in at the bottom of the screen, and so what the bottom edge fades into. */
     internal val NIGHT_FLOOR = Color(0xFF323236)
 
-    /** By day the bundled wallpaper, by night the design's gradient: a photograph dimmed to the same depth is only gray. */
+    /** Returns the active static system wallpaper ID, or 0 when unavailable. */
+    fun systemWallpaperId(context: Context): Int = runCatching {
+      val manager = WallpaperManager.getInstance(context)
+      if (manager.wallpaperInfo != null) 0 else manager.getWallpaperId(WallpaperManager.FLAG_SYSTEM)
+    }.getOrDefault(0)
+
+    /** Prefer a readable static wallpaper. Otherwise use the backdrop for this appearance. */
     fun load(context: Context, screen: IntSize, blurSigmaPx: Float, dark: Boolean): Backdrop {
-      val sharp = if (dark) night(screen) else wallpaper(context, screen)
+      val sharp = wallpaper(context, screen, dark)
       // Blur at 1/8 scale: σ scales with it and the result is upsampled smoothly.
       val scale = 8
       val small = Bitmap.createScaledBitmap(sharp, (screen.width / scale).coerceAtLeast(1), (screen.height / scale).coerceAtLeast(1), true)
       val blurred = boxBlur3(small, (blurSigmaPx / scale).coerceAtLeast(0.5f))
       return Backdrop(sharp.asImageBitmap(), blurred.asImageBitmap(), screen)
     }
+
+    private fun loadSystemWallpaper(context: Context, screen: IntSize): Bitmap? = runCatching {
+      val manager = WallpaperManager.getInstance(context)
+      val id = systemWallpaperId(context)
+      if (id <= 0) return null
+      // decodeFileDescriptor leaves the descriptor position unchanged. Both passes
+      // must use the same open file even if a wallpaper change races this load.
+      manager.getWallpaperFile(WallpaperManager.FLAG_SYSTEM)?.use { pfd ->
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFileDescriptor(pfd.fileDescriptor, null, bounds)
+        val sample = WallpaperDecode.sample(bounds.outWidth, bounds.outHeight, screen.width, screen.height)
+        if (sample == 0) return null
+        val decode = BitmapFactory.Options().apply { inSampleSize = sample; inPreferredConfig = Bitmap.Config.ARGB_8888 }
+        BitmapFactory.decodeFileDescriptor(pfd.fileDescriptor, null, decode)?.takeIf { systemWallpaperId(context) == id }
+      }
+    }.getOrNull()
 
     /** Rises almost straight down the screen, and slightly to the right. */
     private fun night(screen: IntSize): Bitmap {
@@ -89,12 +112,13 @@ class Backdrop(val sharp: ImageBitmap, val blurred: ImageBitmap, val screen: Int
     /** The share of the night's rise that is from left to right. */
     private const val NIGHT_LEAN = 0.15f
 
-    /** The bundled Taku wallpaper, centre-cropped to the screen (Figma FILL). */
-    private fun wallpaper(context: Context, screen: IntSize): Bitmap {
-      val source = context.assets.open("feed/home/wallpaper.jpg").use { BitmapFactory.decodeStream(it) }
+    private fun wallpaper(context: Context, screen: IntSize, dark: Boolean): Bitmap {
+      val source = loadSystemWallpaper(context, screen)
+        ?: if (dark) return night(screen)
+        else context.assets.open("feed/home/wallpaper.jpg").use { checkNotNull(BitmapFactory.decodeStream(it)) }
       val target = screen.width.toFloat() / screen.height
-      val (cw, ch) = if (source.width.toFloat() / source.height > target) (source.height * target).roundToInt() to source.height
-      else source.width to (source.width / target).roundToInt()
+      val (cw, ch) = if (source.width.toFloat() / source.height > target) (source.height * target).roundToInt().coerceIn(1, source.width) to source.height
+      else source.width to (source.width / target).roundToInt().coerceIn(1, source.height)
       val cropped = Bitmap.createBitmap(source, (source.width - cw) / 2, (source.height - ch) / 2, cw, ch)
       return Bitmap.createScaledBitmap(cropped, screen.width, screen.height, true)
     }

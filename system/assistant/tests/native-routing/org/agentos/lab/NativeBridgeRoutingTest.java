@@ -1355,6 +1355,79 @@ public final class NativeBridgeRoutingTest {
         awaitReply(server,request);check(!server.replies.get(request).getBoolean("success")&&MemoryBridge.appsWrites==writes,"Inactive turn rejects apps mutation");
     }
 
+    private static JSONObject quickActionsArgs(String action) {
+        JSONObject args=new JSONObject().put("action",action);
+        if(action.equals("screen_record_start"))args.put("title","Exact screen").put("maxDurationSeconds",30);
+        if(action.equals("wallpaper_set"))args.put("mediaId",42).put("target","both");
+        if(action.equals("clipboard_set"))args.put("text","safe text").put("label","Taku");
+        return args;
+    }
+    private static void quickActionsPhonePermissions(CodexAppServer server) throws Exception {
+        String thread="quick-actions-thread",turn="quick-actions-turn";start(thread,turn);
+        int id=39000,writes=MemoryBridge.quickActionsWrites;
+        for(String mode:new String[]{"full","ask","readOnly"}) {
+            NativeBridge.setPhonePermission(thread,mode);
+            for(String action:new String[]{"screen_record_status","clipboard_get","wallpaper_get"})
+                for(String alias:new String[]{"quick_actions","taku_phone.quick_actions","taku_phone/quick_actions","taku_phone__quick_actions"}) {
+                    int request=id++;moduleRequest(server,call(request,thread,turn,alias,quickActionsArgs(action)));awaitReply(server,request);
+                    check(server.replies.get(request).getBoolean("success")&&!NativeBridge.hasPhoneQuestion(thread),"Quick actions observation in "+mode);
+                }
+        }
+        for(String action:new String[]{"screenshot","screen_record_start","screen_record_stop","clipboard_set","clipboard_clear","wallpaper_set"}) {
+            NativeBridge.setPhonePermission(thread,"readOnly");
+            int request=id++;moduleRequest(server,call(request,thread,turn,"quick_actions",quickActionsArgs(action)));awaitReply(server,request);
+            check(!server.replies.get(request).getBoolean("success"),"Read-only blocks "+action);
+            int direct=id++;NativeBridge.executePhone(server,direct,call(direct,thread,turn,"quick_actions",quickActionsArgs(action)).getJSONObject("params"));awaitReply(server,direct);
+            check(!server.replies.get(direct).getBoolean("success"),"Direct read-only blocked "+action);
+            boolean mandatory=action.equals("screen_record_start")||action.equals("wallpaper_set");
+            for(String mode:new String[]{"full","ask"}) {
+                NativeBridge.setPhonePermission(thread,mode);JSONObject args=quickActionsArgs(action);
+                if(!mandatory&&mode.equals("full")) {
+                    request=id++;moduleRequest(server,call(request,thread,turn,"taku_phone.quick_actions",args));awaitReply(server,request);writes++;
+                    check(server.replies.get(request).getBoolean("success")&&!NativeBridge.hasPhoneQuestion(thread),"Normal quick actions write in full");continue;
+                }
+                request=id++;moduleRequest(server,call(request,thread,turn,"taku_phone__quick_actions",args));
+                check(NativeBridge.hasPhoneQuestion(thread)&&!server.replies.containsKey(request),"Quick actions approval "+action+" in "+mode);
+                JSONObject pending=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
+                String details=pending.getJSONArray("approvalDetails").toString();
+                if(action.equals("screen_record_start"))check(details.contains("Exact screen")&&details.contains("30")&&details.contains("Silent")&&details.contains("ScreenRecordings"),"Exact silent recording approval");
+                if(action.equals("screen_record_stop"))check(details.contains("Exact screen")&&details.contains("session-1"),"Exact stop session");
+                if(action.equals("wallpaper_set"))check(details.contains("Exact image.png")&&details.contains("external_primary")&&details.contains("revision 77")&&details.contains("both")&&details.contains("a".repeat(64)),"Exact wallpaper digest approval");
+                NativeBridge.respond(key(thread),new JSONObject().put("decision","cancel"));
+                check(!server.replies.get(request).getBoolean("success")&&MemoryBridge.quickActionsWrites==writes,"Cancellation never writes");
+                request=id++;moduleRequest(server,call(request,thread,turn,"taku_phone/quick_actions",args));
+                args.put("text","changed").put("title","changed").put("mediaId",999).put("sessionId","changed");
+                String card=key(thread);
+                if(mandatory) {
+                    try { NativeBridge.respond(card,new JSONObject().put("decision","accept"));throw new AssertionError("UI voucher required"); }
+                    catch(java.io.IOException expected){check(expected.getMessage().equals("QUICK_ACTIONS_CONFIRMATION_REQUIRED"),"CLI confirmation fails closed");}
+                    NativeBridge.respond(card,new JSONObject().put("decision","accept"),"real-ui-voucher");
+                } else NativeBridge.respond(card,new JSONObject().put("decision","accept"));
+                awaitReply(server,request);writes++;
+                check(server.replies.get(request).getBoolean("success")&&MemoryBridge.quickActionsWrites==writes&&MemoryBridge.lastQuickActionsMethod.equals(action),"Accepted frozen operation "+action);
+                if(action.equals("screen_record_start"))check(MemoryBridge.lastQuickActionsRequest.getString("title").equals("Exact screen"),"Frozen title");
+                if(action.equals("screen_record_stop"))check(MemoryBridge.lastQuickActionsRequest.getString("sessionId").equals("session-1")&&MemoryBridge.lastQuickActionsRequest.getString("title").equals("Exact screen"),"Frozen stop target");
+                if(action.equals("wallpaper_set"))check(MemoryBridge.lastQuickActionsRequest.getLong("mediaId")==42&&MemoryBridge.lastQuickActionsRequest.getString("imageSha256").equals("a".repeat(64)),"Frozen wallpaper image");
+                if(action.equals("clipboard_set"))check(MemoryBridge.lastQuickActionsRequest.getString("text").equals("safe text"),"Frozen clipboard text");
+                if(mandatory) {
+                    int forged=id++;moduleRequest(server,call(forged,thread,turn,"quick_actions",quickActionsArgs(action)));
+                    NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"),"forged");awaitReply(server,forged);
+                    check(!server.replies.get(forged).getBoolean("success")&&MemoryBridge.quickActionsWrites==writes,"Provider rejects forged voucher");
+                }
+                direct=id++;NativeBridge.executePhone(server,direct,call(direct,thread,turn,"quick_actions",quickActionsArgs(action)).getJSONObject("params"));awaitReply(server,direct);
+                check(!server.replies.get(direct).getBoolean("success")&&MemoryBridge.quickActionsWrites==writes,"Direct dispatch cannot bypass approval");
+            }
+            NativeBridge.setPhonePermission(thread,"ask");request=id++;moduleRequest(server,call(request,thread,turn,"quick_actions",quickActionsArgs(action)));
+            NativeBridge.setPhonePermission(thread,"readOnly");
+            if(mandatory)NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"),"real-ui-voucher");
+            else NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+            awaitReply(server,request);check(!server.replies.get(request).getBoolean("success")&&MemoryBridge.quickActionsWrites==writes,"Revoked quick action stays blocked");
+        }
+        awaitCleanup();complete(thread,turn);
+        int request=id++;NativeBridge.executePhone(server::nativeReply,request,call(request,thread,turn,"quick_actions",quickActionsArgs("clipboard_clear")).getJSONObject("params"),true);
+        awaitReply(server,request);check(!server.replies.get(request).getBoolean("success")&&MemoryBridge.quickActionsWrites==writes,"Inactive turn blocks quick actions");
+    }
+
     private static JSONObject cameraArgs(String action) {
         JSONObject args=new JSONObject().put("action",action);
         if (action.equals("torch")) args.put("enabled",true);
@@ -3090,7 +3163,7 @@ public final class NativeBridgeRoutingTest {
         String thread="queued-native-write",turn="queued-turn";
         String[][] mutations={{"calls","mark_read"},{"contacts","delete"},{"photos","delete"},
                 {"clock","delete_alarm"},{"files","delete"},{"device_settings","set"},{"sms","send"},
-                {"notifications","dismiss"},{"media","play_track"},{"recorder","start"},{"camera","capture_photo"},{"apps","revoke_permission"}};
+                {"notifications","dismiss"},{"media","play_track"},{"recorder","start"},{"camera","capture_photo"},{"apps","revoke_permission"},{"quick_actions","wallpaper_set"}};
         int id=32000;
         for (String[] mutation:mutations) for (boolean restore:new boolean[]{false,true}) {
             start(thread,turn); NativeBridge.setPhonePermission(thread,"full");
@@ -3309,6 +3382,7 @@ public final class NativeBridgeRoutingTest {
             cameraPhonePermissions(server);
             batch3PhonePermissions(server);
             appsPhonePermissions(server);
+            quickActionsPhonePermissions(server);
             revokedBeforeDispatch(server);
             System.out.println("NativeBridgeRoutingTest: "+checks+" checks passed (test doubles; no device actions)");
         } finally { NativeBridge.closed(); }

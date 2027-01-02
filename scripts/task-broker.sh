@@ -18,6 +18,7 @@ TASK_BROKER_SOURCES=(
   "$task_broker_root"/system/assistant/broker/org/agentos/lab/*.kt
   "$task_broker_root"/system/assistant/src/org/agentos/assistant/ClawJobs.java
   "$task_broker_root"/system/assistant/src/org/agentos/assistant/ClawIdentity.java
+  "$task_broker_root"/system/assistant/src/org/agentos/assistant/QuickActionsLogic.java
   "$task_broker_root"/system/ai/client/org/agentos/ai/NotebookSocialSource.java
   "$task_broker_root"/tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java
   "${TASK_BROKER_SHARED_SOURCES[@]}"

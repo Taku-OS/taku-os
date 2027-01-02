@@ -60,6 +60,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
   private lateinit var pool: ReactCardPool
   private var homeSignal by mutableIntStateOf(0)
+  private var wallpaperVersion by mutableIntStateOf(0)
+  private var lastWallpaperId = -1
+  private val wallpaperDispatcher = Dispatchers.Default.limitedParallelism(1)
   /**
    * `OPEN_PANEL`: the Panel to select once the directory holds it, with a counter so asking
    * twice still scrolls. The registry validated the id before starting us; the desktop checks
@@ -108,6 +111,14 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
     }
   }
 
+  private val wallpaperChanged = object : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+      lastWallpaperId = Backdrop.systemWallpaperId(applicationContext)
+      wallpaperVersion++
+    }
+  }
+
+  @Suppress("DEPRECATION")
   override fun onCreate(savedInstanceState: Bundle?) {
     drawBehindSystemBars(resources.configuration.isNightModeActive)
     super.onCreate(savedInstanceState)
@@ -115,6 +126,8 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
     pool = ReactCardPool(this)
     ContextCompat.registerReceiver(this, screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
+    ContextCompat.registerReceiver(this, wallpaperChanged, IntentFilter(Intent.ACTION_WALLPAPER_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED)
+    lastWallpaperId = Backdrop.systemWallpaperId(applicationContext)
     val repo = FeedRepository.get(this)
     requestPanel(intent)
     requestMyProjects(intent)
@@ -135,6 +148,7 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
       val feedList = rememberLazyListState()
       val homeScroll = rememberScrollState()
       val metrics = resources.displayMetrics
+      val version = wallpaperVersion
       // The activity stays when the system changes its appearance (uiMode in the manifest); the composition follows.
       val dark = isSystemInDarkTheme()
       LaunchedEffect(dark) {
@@ -143,12 +157,13 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
         // My projects is drawn by React Native, which hears of it only from its activities.
         pool.host?.onConfigurationChanged(this@HomeActivity)
       }
-      val backdrop by produceState<Backdrop?>(null, dark) {
+      val backdrop by produceState<Backdrop?>(null, dark, version) {
         // Not the other appearance's: the canvas stands in for the moment it takes.
         value = null
-        value = withContext(Dispatchers.Default) {
+        val loaded = withContext(wallpaperDispatcher) {
           runCatching { Backdrop.load(applicationContext, IntSize(metrics.widthPixels, metrics.heightPixels), 16f * metrics.density, dark) }.getOrNull()
         }
+        if (version == wallpaperVersion) value = loaded
       }
       LaunchedEffect(homeSignal) {
         if (homeSignal == 0) return@LaunchedEffect
@@ -368,6 +383,8 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
     // Start can run behind the keyguard, where voice is refused; resuming after unlock renews it.
     org.agentos.agent.home.assistant.AssistantSession.get(this).prewarmVoice()
     ensureWakeListening()
+    val currentWallpaperId = Backdrop.systemWallpaperId(applicationContext)
+    if (currentWallpaperId != lastWallpaperId) { lastWallpaperId = currentWallpaperId; wallpaperVersion++ }
     if (resetOnResume) { resetOnResume = false; resetAfterScreenOff = true; homeSignal++ }
   }
 
@@ -417,6 +434,7 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
     }
     window.decorView.removeOnLayoutChangeListener(edgeExclusion)
     unregisterReceiver(screenOff)
+    unregisterReceiver(wallpaperChanged)
     panelRequest = null
     PanelNavigation.publish(PanelNavigation.Snapshot())
     pool.destroy()
