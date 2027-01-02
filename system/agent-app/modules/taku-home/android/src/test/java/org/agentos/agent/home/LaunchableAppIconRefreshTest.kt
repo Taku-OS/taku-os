@@ -83,6 +83,19 @@ class LaunchableAppIconRefreshTest {
     assertEquals(1, versions.version("example.social"))
   }
 
+  @Test fun snapshotIsUnaffectedByLaterBumps() {
+    // refresh() snapshots before getActivityList: an update landing mid-refresh
+    // must not pair the pre-update activity info with the new version.
+    val versions = PackageIconVersions()
+    versions.bump("example.social")
+    val snapshot = versions.snapshot()
+    versions.bump("example.social")
+    versions.bump("example.other")
+    assertEquals(1, snapshot["example.social"])
+    assertEquals(null, snapshot["example.other"])
+    assertEquals(2, versions.version("example.social"))
+  }
+
   @Test fun iconVersionDefaultsToZeroWhenNotSupplied() {
     val app = LaunchableApp("example.social/.Main", "example.social", "Social", false, false, -1)
     assertEquals(0, app.iconVersion)

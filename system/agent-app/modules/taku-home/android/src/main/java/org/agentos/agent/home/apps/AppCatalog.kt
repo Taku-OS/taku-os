@@ -70,6 +70,14 @@ internal class PackageIconVersions {
 
   @Synchronized fun version(packageName: String): Int = versions[packageName] ?: 0
 
+  /**
+   * Copy of the counters as of now. [AppCatalog.refresh] takes this before listing
+   * activities, so an update landing mid-refresh cannot pair the pre-update
+   * [LauncherActivityInfo] with the new version and cache the old icon under it;
+   * that update's own refresh then rebuilds the entry with the new version.
+   */
+  @Synchronized fun snapshot(): Map<String, Int> = HashMap(versions)
+
   @Synchronized fun bump(packageName: String) {
     versions[packageName] = (versions[packageName] ?: 0) + 1
   }
@@ -115,6 +123,8 @@ class AppCatalog private constructor(private val context: Context) {
     scope.launch {
       try {
         val core = corePackages()
+        // Snapshot before listing: see PackageIconVersions.snapshot.
+        val versions = iconVersions.snapshot()
         val list = launcher.getActivityList(null, user)
           .filterNot { it.componentName.packageName == context.packageName && !it.componentName.className.endsWith(".MainActivity") }
         val collator = Collator.getInstance(Locale.getDefault())
@@ -129,7 +139,7 @@ class AppCatalog private constructor(private val context: Context) {
             // Only the glyph apps are monochrome; every other app, system or not, keeps its icon.
             val role = core[pkg]?.takeIf { it in LauncherPresentation.coreRoles }
             val asset = LauncherPresentation.iconAsset(pkg, role)
-            LaunchableApp(key, pkg, info.label.toString(), asset != null, system, appInfo.category, asset, role, iconVersions.version(pkg))
+            LaunchableApp(key, pkg, info.label.toString(), asset != null, system, appInfo.category, asset, role, versions[pkg] ?: 0)
           }
         }.sortedWith(compareBy(collator) { it.label })
         _apps.value = apps
