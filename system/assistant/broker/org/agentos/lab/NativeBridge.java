@@ -92,8 +92,9 @@ final class NativeBridge {
  static final BlockingQueue<Call> inbox=new LinkedBlockingQueue<>(64);
  static final WorkspaceAdmissions admissions=new WorkspaceAdmissions(() -> DedicatedScreensOnDevice.shared());
  static boolean enqueue(Call call)throws Exception {
-  if(!call.cleanup && (call.method.equals("thread/archive")||call.method.equals("thread/delete"))){
-   call.result.complete(SessionRemovalRuntime.submit(call.params.getString("threadId"),call.method.equals("thread/delete")?"delete":"archive"));
+  String removal=call.cleanup?null:Map.of("thread/archive","archive","thread/delete","delete","thread/unarchive","restore").get(call.method);
+  if(removal!=null){
+   call.result.complete(SessionRemovalRuntime.submit(call.params.getString("threadId"),removal));
    return true;
   }
   if(call.params!=null && WorkspaceAdmissions.execution(call.method) && SessionRemovalRuntime.pending(call.params.optString("threadId")))
@@ -554,6 +555,7 @@ final class NativeBridge {
     if(!assistantPeer(uid,peerDomain(s)))throw new SecurityException("APPS_PERMISSION_DENIED");
     answer=AppsBridge.runtimePermission(input.getJSONObject("arguments"));break;
    case "sessionRemovals":answer=SessionRemovalRuntime.control(input);break;
+   case "publishTask":if(uid!=0&&uid!=1000)throw new SecurityException("PERMISSION_DENIED");answer=SessionRemovalRuntime.publish(input);break;
    case "dedicatedScreensDebug":answer=dedicatedScreensDebug(uid,input);break;
    case "protocol":answer=protocol();break;
    case "pluginCatalogAdd":answer=PluginCreator.catalogAdd(java.nio.file.Paths.get(input.getString("path")));break;
@@ -666,6 +668,7 @@ final class NativeBridge {
     Throwable cause=failure;
     while(cause.getCause()!=null)cause=cause.getCause();
     if(cause instanceof SteerNotSubmitted)error.put("code","STEER_NOT_SUBMITTED");
+    if(cause instanceof SessionRemovalRuntime.Unavailable)error.put("code",cause.getMessage());
     if(cause instanceof Connectors.Failure connector)error.put("code",connector.code);
     if(cause instanceof TakuServices.Failure serviceFailure){
      error.put("code",serviceFailure.code);
@@ -810,7 +813,7 @@ final class NativeBridge {
   if(result.has("thread")){
    JSONObject thread=result.getJSONObject("thread");String id=thread.getString("id");
    DedicatedScreensOnDevice.shared().observeRemovalThread(thread);
-   if(method.equals("thread/start")||method.equals("thread/read")||method.equals("thread/resume"))threadAvailability(id,"current");
+   if(method.equals("thread/start")||method.equals("thread/resume")||method.equals("thread/read")&&!AgentViews.archived(id))threadAvailability(id,"current");
    if((method.equals("thread/read")||method.equals("thread/resume"))&&!MemoryGen.owns(id))AgentViews.prepareReply(id,true);
    boolean metadata=method.equals("thread/resume")&&params!=null&&params.optBoolean("excludeTurns")||method.equals("thread/read")&&(params==null||!params.optBoolean("includeTurns"));
    if(metadata)AgentViews.saveMetadata(thread);else AgentViews.save(thread);

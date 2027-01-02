@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyTaskState, emptyTaskBoard, liveTasks, markAnswered, pinnedTasks, pollDelay, retainTasks, roundTasks, sessionTaskState,
-  taskCards, taskDecision, taskQuote, taskState, IDLE_POLL_MS, LIVE_POLL_MS, SWEEP_EVERY,
+  taskCards, taskDecision, taskQuote, taskState, taskWork, IDLE_POLL_MS, LIVE_POLL_MS, SWEEP_EVERY,
 } from './taskStatus.ts';
 
 const labels = {allowOnce: 'Allow once', decline: 'Don’t allow'};
@@ -24,6 +24,24 @@ test('a status-only read becomes Needs you, In progress, Done or Didn’t finish
   assert.equal(taskState(read('build'), 'build').status, 'done');
   assert.equal(taskState(read('build', {}, {id: '7', state: 'failed', published: true}), 'build').status, 'failed');
   assert.equal(taskState(read('build', {}, {id: '7', state: 'needs_user', published: true}), 'build').status, 'failed');
+});
+
+test('a Task is idle only when its state says so, whatever its label reads', () => {
+  const work = (native, task) => taskWork(taskState(read('build', native, task), 'build'));
+  const task = (state, published = true) => ({id: '7', state, published});
+  assert.equal(work({}), 'idle');
+  assert.equal(work({}, task('completed')), 'idle');
+  assert.equal(work({}, task('running', false)), 'idle');
+  assert.equal(work({activeTurnId: 'turn-1'}), 'busy');
+  assert.equal(work({}, task('queued')), 'busy');
+  assert.equal(work({}, task('running')), 'busy');
+  // Needs you, by its label: with a turn behind the request, one the chat cannot draw, and a request alone.
+  assert.equal(work({activeTurnId: 'turn-1', requests: [ask('build')]}), 'busy');
+  assert.equal(work({activeTurnId: 'turn-1', unsupportedRequestCount: 1}), 'busy');
+  assert.equal(work({requests: [ask('build')]}), 'busy');
+  assert.equal(work({ready: false}), 'unknown');
+  assert.equal(taskWork(taskState({}, 'build')), 'unknown');
+  assert.equal(taskWork(undefined), 'unknown');
 });
 
 test('an unpublished or stale task record never reads as work in progress', () => {

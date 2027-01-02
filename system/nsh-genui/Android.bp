@@ -43,6 +43,9 @@ genrule {
 android_app {
     name: "TakuNshGenUi",
     manifest: "AndroidManifest.xml",
+    // Keep upstream nsh.aar manifest permissions (INTERNET / ACCESS_NETWORK_STATE)
+    // out of this offline isolated render host; image/verify-artifacts.py rejects them.
+    dont_merge_manifests: true,
     srcs: ["src/**/*.kt", ":taku-genui-contract-sources"],
     asset_dirs: ["assets"],
     assets: [
@@ -51,6 +54,11 @@ android_app {
     ],
     static_libs: ["taku-nsh-runtime"],
     jni_libs: ["libtaku_nsh_compiler"],
+    // Soong drops prebuilt JNI from AARs (extract_jni) unless the app embeds its native
+    // libraries; without this TakuNshGenUi.apk omits libnsh.so and fails to render cards.
+    // Embedded libs are stored uncompressed and Soong sets extractNativeLibs=false, so
+    // AndroidManifest.xml must not set extractNativeLibs=true.
+    use_embedded_native_libs: true,
     static_kotlin_stdlib: true,
     sdk_version: "current",
     system_ext_specific: true,

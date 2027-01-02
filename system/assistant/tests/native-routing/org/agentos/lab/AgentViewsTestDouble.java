@@ -9,6 +9,7 @@ import org.json.JSONObject;
 /** Routing-only tests opt into this double; projection tests compile the production AgentViews. */
 final class AgentViews {
     static JSONArray delivered;
+    static JSONArray rows(JSONArray threads) { return threads; }
     static void memoryToolDelivered(String thread, String turn, JSONArray records) { delivered=records; }
     static JSONArray citationGroups(String thread, JSONArray requests) { throw new AssertionError("Unexpected check"); }
     interface EventHook { void accept(JSONObject event) throws Exception; }
@@ -24,12 +25,14 @@ final class AgentViews {
     static void mergeTurnPage(String id,JSONArray turns,boolean descending,boolean hasOlder,boolean full) {
         throw new AssertionError("History paging is outside this routing test");
     }
+    static JSONObject restoreAcp(String id) { return snapshot(id); }
     static void index() {}
     static JSONObject snapshot(String id) {return threads.get(id);}
     static void interruptReply(String thread,String turn) {}
     static void prepareReply(String thread,boolean enabled) {}
     static JSONObject mainReplyRead(JSONObject input) {throw new AssertionError("Reply reads are outside this routing test");}
     static void threadAvailability(String thread,String state) {}
+    static boolean archived(String thread) { return false; }
     static SessionEvents.Subscription subscribe(JSONObject request) throws Exception {
         String id=request.getString("threadId");
         JSONObject thread=threads.get(id);

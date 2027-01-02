@@ -1,0 +1,170 @@
+name: Build & Publish NSH Compiler JNI
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Create GitHub Release with libtaku_nsh_compiler.so (requires main branch)'
+        type: boolean
+        required: false
+        default: false
+      ndk_version:
+        description: 'Android NDK version archive suffix (e.g. r27c)'
+        type: string
+        required: false
+        default: 'r27c'
+
+permissions:
+  contents: read
+
+jobs:
+  build-compiler:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Install Android NDK and Rust aarch64-linux-android target
+        env:
+          NDK_VERSION: ${{ inputs.ndk_version || 'r27c' }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$NDK_VERSION" =~ ^r[0-9]{2}[a-z]?$ ]]; then
+            echo "Invalid NDK version: $NDK_VERSION" >&2
+            exit 1
+          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang libclang-dev pkg-config unzip
+          mkdir -p "$RUNNER_TEMP/android-ndk"
+          curl -fsSL -o "$RUNNER_TEMP/ndk.zip" "https://dl.google.com/android/repository/android-ndk-${NDK_VERSION}-linux.zip"
+          unzip -q "$RUNNER_TEMP/ndk.zip" -d "$RUNNER_TEMP/android-ndk"
+          rm -f "$RUNNER_TEMP/ndk.zip"
+          NDK_DIR="$(ls -d "$RUNNER_TEMP"/android-ndk/android-ndk-* | head -n 1)"
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          rustup update stable --no-self-update
+          rustup target add --toolchain stable aarch64-linux-android
+      - name: Verify locked compiler sources before build
+        run: |
+          python3 - <<'PY'
+          import importlib.util, json, os
+          from pathlib import Path
+
+          root = Path.cwd()
+          spec = importlib.util.spec_from_file_location("nsh_rom", root / "system/nsh-genui/prepare-rom.py")
+          nsh_rom = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(nsh_rom)
+          ver = nsh_rom.expected_nsh_version(root)
+          rev = nsh_rom.validate_cargo_lock(root, ver)
+          before = nsh_rom.compiler_source_inputs(root)
+          (Path(os.environ["RUNNER_TEMP"]) / "compiler-source-inputs-before.json").write_text(
+              json.dumps(before, sort_keys=True), encoding="utf-8"
+          )
+          print(f"Verified pinned longbridge/nsh v{ver} revision {rev}")
+          PY
+      - name: Cross-compile libtaku_nsh_compiler.so (arm64-v8a)
+        run: |
+          set -euo pipefail
+          RUST_TOOLCHAIN=stable bash system/nsh-genui/compiler-jni/build-compiler.sh
+          git diff --exit-code -- system/nsh-genui/compiler-jni
+          if [[ -n "$(git status --porcelain -- system/nsh-genui/compiler-jni)" ]]; then
+            echo "Compiler build mutated system/nsh-genui/compiler-jni:" >&2
+            git status --short -- system/nsh-genui/compiler-jni >&2
+            exit 1
+          fi
+      - name: Verify ELF metadata and prepare release metadata
+        id: meta
+        run: |
+          python3 - <<'PY'
+          import importlib.util, json, os, re, shutil, subprocess
+          from pathlib import Path
+
+          root = Path.cwd()
+          so = root / "system/nsh-genui/prebuilt/arm64-v8a/libtaku_nsh_compiler.so"
+          spec = importlib.util.spec_from_file_location("nsh_rom", root / "system/nsh-genui/prepare-rom.py")
+          nsh_rom = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(nsh_rom)
+          spec_fmt = importlib.util.spec_from_file_location("rom_formats", root / "system/ai/rom_formats.py")
+          fmt = importlib.util.module_from_spec(spec_fmt)
+          spec_fmt.loader.exec_module(fmt)
+
+          raw = so.read_bytes()
+          elf = fmt.elf_info(raw)
+          if elf["elfClass"] != 64 or elf["machine"] != 183 or elf["executable"] or elf["loadAlignment"] < 16384:
+              raise SystemExit(f"Invalid ELF metadata: {elf}")
+
+          ver = nsh_rom.expected_nsh_version(root)
+          nsh_git_rev = nsh_rom.validate_cargo_lock(root, ver)
+          before_inputs = json.loads(
+              (Path(os.environ["RUNNER_TEMP"]) / "compiler-source-inputs-before.json").read_text(encoding="utf-8")
+          )
+          source_inputs = nsh_rom.compiler_source_inputs(root)
+          if source_inputs != before_inputs:
+              raise SystemExit("Compiler source inputs changed during build; refusing to bind release metadata")
+          source_commit = subprocess.check_output(
+              ["git", "log", "-n", "1", "--format=%H", "--", "system/nsh-genui/compiler-jni"],
+              text=True,
+          ).strip()
+          tag = f"nsh-compiler-v{ver}-{source_commit[:8]}"
+          asset_name = f"libtaku_nsh_compiler-v{ver}-arm64-v8a.so"
+          staged = Path(os.environ["RUNNER_TEMP"]) / asset_name
+          shutil.copy2(so, staged)
+
+          lock_snippet = {
+              "path": "system/nsh-genui/prebuilt/arm64-v8a/libtaku_nsh_compiler.so",
+              "url": f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/{tag}/{asset_name}",
+              "githubRelease": {
+                  "repo": os.environ["GITHUB_REPOSITORY"],
+                  "tag": tag,
+                  "asset": asset_name,
+              },
+              "sha256": nsh_rom.sha256_bytes(raw),
+              "bytes": len(raw),
+              "license": "Apache-2.0",
+              "nshVersion": ver,
+              "nshGitRevision": nsh_git_rev,
+              "abi": "arm64-v8a",
+              "loadAlignment": elf["loadAlignment"],
+              "sourceCommit": source_commit,
+              "sourceInputs": source_inputs,
+          }
+          print(json.dumps(lock_snippet, indent=2))
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"tag={tag}\n")
+              out.write(f"asset_name={asset_name}\n")
+              out.write(f"asset_path={staged}\n")
+              out.write(f"sha256={lock_snippet['sha256']}\n")
+              out.write(f"bytes={lock_snippet['bytes']}\n")
+              out.write(f"nsh_version={ver}\n")
+              out.write(f"source_commit={source_commit}\n")
+          PY
+      - name: Publish immutable GitHub Release asset
+        if: ${{ inputs.publish_release == true && github.ref == 'refs/heads/main' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          ASSET_PATH: ${{ steps.meta.outputs.asset_path }}
+          NSH_VER: ${{ steps.meta.outputs.nsh_version }}
+          SOURCE_COMMIT: ${{ steps.meta.outputs.source_commit }}
+          SHA256: ${{ steps.meta.outputs.sha256 }}
+          BYTES: ${{ steps.meta.outputs.bytes }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release tag $TAG already exists; refusing to overwrite immutable asset." >&2
+            exit 1
+          fi
+          gh release create "$TAG" "$ASSET_PATH" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$SOURCE_COMMIT" \
+            --latest=false \
+            --title "NSH Compiler JNI v${NSH_VER} (${TAG})" \
+            --notes "Cross-compiled arm64-v8a libtaku_nsh_compiler.so (16KB page aligned) for TakuNshGenUi.
+
+          - SHA-256: \`${SHA256}\`
+          - Bytes: \`${BYTES}\`"

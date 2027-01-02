@@ -220,6 +220,15 @@ class LibraryTest(unittest.TestCase):
         skill = read(ROOT / 'system/assistant/assets/skills/taku-open-access/references/genui.md')
         self.assertEqual(components - set(re.findall(r'\bTaku\w+', skill)), set(), 'genui.md lists every component')
 
+    def test_the_reference_offers_a_route_action_only_where_the_prompt_does(self):
+        """`genui capabilities` hands a model the README beside the prompt: the two must not ask for different cards."""
+        step = 'When there is a real next step, offer it:'
+        for guide in ('system/assistant/broker/org/agentos/lab/GenUiGuide.java', 'system/assistant/assets/skills/taku-open-access/references/genui.md'):
+            self.assertIn(step + ' times=', read(ROOT / guide), guide)
+        route = re.search(r'^\| `TakuRoute` \|.*$', read(LIBRARY / 'README.md'), re.M).group(0)
+        self.assertIn(step + ' `times` for real departures to choose from, else an `action`. An itinerary that only informs has neither', route)
+        self.assertNotRegex(route, r'\balways\b', 'a route card that only informs has nothing to press')
+
     def test_the_compiler_gives_a_project_what_the_library_imports(self):
         given = set(re.findall(r'"([^"]+)"', re.search(r'TAKU_UI_FILES = listOf\((.*?)\)', read(KOTLIN / 'CompilerProvider.kt')).group(1)))
         self.assertEqual(given, {'index.tsx', 'tokens.json', *(name if '.' in name else name + '.ts' for name in re.findall(r'from "\./([^"]+)"', self.source))})

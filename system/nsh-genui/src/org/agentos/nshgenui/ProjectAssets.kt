@@ -9,6 +9,7 @@ import java.io.InputStream
  */
 internal class ProjectAssets(private val workRoot: File, private var files: Int) {
     private var bytes = 0L
+    val paths = mutableListOf<String>()
 
     fun write(path: String, content: ByteArray) {
         val relative = CompilerQuotas.sanitizeRelativePath(path)
@@ -24,6 +25,7 @@ internal class ProjectAssets(private val workRoot: File, private var files: Int)
         if (target.exists()) throw CompilerQuotaException("INVALID_PROJECT", "Asset $relative is given twice")
         target.parentFile?.mkdirs()
         target.writeBytes(content)
+        paths.add(relative)
     }
 
     /** Reads no more of [content] than it takes to see that it is too large. */
