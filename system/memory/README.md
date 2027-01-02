@@ -426,7 +426,7 @@ Authority：`content://org.agentos.memory`，状态版本 `taku.memory/2`。调�
 bash system/memory/build.sh                      # 正式构建（首次自动准备向量依赖）；回放评测用 TAKU_DEBUG_HOOKS=1
 bash system/assistant/build.sh
 bash system/memory/build-tests.sh
-bash system/memory/test-storage-host.sh          # 主机端：两个库的加密、升级、撤销、锁屏（先运行 build.sh，不连设备）
+bash system/memory/test-storage-host.sh          # 主机端：两个库的加密、升级、撤销、锁屏（自行编译当前代码到临时目录，不连设备）
 bash system/memory/test-host.sh                  # 主机端：ROM 原生库打包契约 + 缺原生库降级（不连设备）
 ```
 

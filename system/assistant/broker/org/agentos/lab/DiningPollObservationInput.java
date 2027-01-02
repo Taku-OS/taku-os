@@ -129,7 +129,7 @@ final class DiningPollObservationInput {
     private static void requireIdle(Binding binding) throws Exception {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         try (CleanupWork.Held held = NativeBridge.lock()) {
-            if (!"full".equals(NativeBridge.phonePermissions.getOrDefault(binding.thread(), "full")))
+            if (!"full".equals(NativeBridge.phonePermission(binding.thread())))
                 throw error("DINING_POLL_PERMISSION_REQUIRED");
             if (SessionRemovalRuntime.pending(binding.thread()) || CodexAppServer.currentRequest != null
                     || !CodexAppServer.activeThread.isEmpty() || !CodexAppServer.activeTurn.isEmpty()

@@ -1,6 +1,7 @@
 package org.agentos.assistant;
 
 import org.json.JSONArray;
+import org.agentos.lab.SensitiveActionConfirmation;
 import org.json.JSONObject;
 
 public final class AgentGatewayProtocolTest {
@@ -13,6 +14,24 @@ public final class AgentGatewayProtocolTest {
         assertions++; try { check.run(); } catch (Exception expected) { return; }
         throw new AssertionError("Expected rejection");
     }
+    /** The user's tap on a schedule's card, from the gateway to the task service, which reads the same arguments back in any key order. */
+    private static void scheduleGrantIsProvenOnce() throws Exception {
+        JSONObject tapped = new JSONObject("{\"taskId\":\"7\",\"expectedRevision\":2,\"always\":true}");
+        JSONObject received = new JSONObject("{\"always\":true,\"expectedRevision\":2,\"taskId\":\"7\"}");
+        String voucher = UiConfirmationVouchers.issue(SensitiveActionConfirmation.eventGrantKey(tapped), "", "", SensitiveActionConfirmation.eventGrantDecision("confirm", tapped));
+        check(consumed("confirm", received, voucher));
+        check(!consumed("confirm", received, voucher));
+        // A tap on "just this once" allows neither the whole schedule nor another revision or run of it.
+        JSONObject once = new JSONObject("{\"taskId\":\"7\",\"expectedRevision\":2}");
+        for (String other : new String[]{"{\"taskId\":\"7\",\"expectedRevision\":2,\"always\":true}", "{\"taskId\":\"7\",\"expectedRevision\":3}", "{\"taskId\":\"8\",\"expectedRevision\":2}"})
+            check(!consumed("confirm", new JSONObject(other), UiConfirmationVouchers.issue(SensitiveActionConfirmation.eventGrantKey(once), "", "",
+                    SensitiveActionConfirmation.eventGrantDecision("confirm", once))));
+    }
+
+    private static boolean consumed(String action, JSONObject args, String voucher) {
+        return UiConfirmationVouchers.consume(SensitiveActionConfirmation.eventGrantKey(args), "", "", SensitiveActionConfirmation.eventGrantDecision(action, args), voucher);
+    }
+
     private static void rejectsWithCode(String code, Checked check) throws Exception {
         assertions++;
         try { check.run(); }
@@ -355,7 +374,7 @@ public final class AgentGatewayProtocolTest {
         rejectsWithCode("INVALID_arguments", () -> AgentGatewayProtocol.request("pluginManager", "{\"operation\":\"call-tool\",\"arguments\":[]}"));
         rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("pluginManager", "{\"operation\":\"ping\",\"command\":\"sh\"}"));
         // The Proactivity page's view of the event bus: the GUI operations only, `args` left to the task service.
-        for (String operation : new String[]{"status", "list", "set", "delete", "authorize", "proposals", "confirm", "decline", "log"})
+        for (String operation : new String[]{"status", "list", "set", "delete", "authorize", "proposals", "confirm", "decline", "acknowledge", "log"})
             check(AgentGatewayProtocol.request("events", new JSONObject().put("operation", operation).put("args", new JSONObject()).toString()).getString("operation").equals(operation));
         JSONObject binding = AgentGatewayProtocol.request("events", new JSONObject().put("operation", "set").put("args", new JSONObject()
                 .put("threadId", THREAD).put("source", "calendar").put("matchKey", "*").put("doNotDisturb", JSONObject.NULL)).toString()).getJSONObject("args");
@@ -363,8 +382,9 @@ public final class AgentGatewayProtocolTest {
         // Producing events, purging a conversation and the buffer stay with the Agent interface.
         for (String operation : new String[]{"publish", "purge", "buffer", "clearBuffer", "rpc", "wait"})
             rejectsWithCode("UNSUPPORTED_EVENT_OPERATION", () -> AgentGatewayProtocol.request("events", new JSONObject().put("operation", operation).put("args", new JSONObject()).toString()));
-        // A request can never name the native operation or its action itself.
-        for (String key : new String[]{"op", "action"})
+        scheduleGrantIsProvenOnce();
+        // A request can never name the native operation or its action itself, or bring its own proof of a tap.
+        for (String key : new String[]{"op", "action", "uiVoucher"})
             rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("events", new JSONObject().put("operation", "list").put("args", new JSONObject().put(key, "appPermissions")).toString()));
         rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("events", "{\"operation\":\"list\",\"args\":{},\"threadId\":\"" + THREAD + "\"}"));
         rejectsWithCode("INVALID_operation", () -> AgentGatewayProtocol.request("events", "{\"operation\":7,\"args\":{}}"));

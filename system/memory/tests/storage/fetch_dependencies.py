@@ -4,11 +4,20 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / "scripts"))
 from download_retry import download  # noqa: E402
+
+
+def write(file, data):
+    """In one step: another run of the suite may be reading the same cache."""
+    with tempfile.NamedTemporaryFile(dir=file.parent, delete=False) as temporary:
+        temporary.write(data)
+    Path(temporary.name).replace(file)
+
 
 target = Path(sys.argv[1]).resolve()
 target.mkdir(parents=True, exist_ok=True)
@@ -21,11 +30,11 @@ for artifact in json.loads((Path(__file__).parent / "dependencies.json").read_te
         data = download(host + path)
         if hashlib.sha256(data).hexdigest() != digest:
             raise SystemExit(f"Checksum mismatch: {path}")
-        file.write_bytes(data)
+        write(file, data)
     if file.suffix == ".aar":
         jar = file.with_suffix(".jar")
         with zipfile.ZipFile(file) as archive:
-            jar.write_bytes(archive.read("classes.jar"))
+            write(jar, archive.read("classes.jar"))
         file = jar
     jars.append(str(file))
 print(":".join(jars))

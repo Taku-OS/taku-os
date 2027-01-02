@@ -118,14 +118,19 @@ class TakuIconButton @JvmOverloads constructor(context: Context, attrs: Attribut
         set(value) { field = value; refresh() }
     var icon: TakuIcon = TakuIcon.ARROW_RIGHT
         set(value) { field = value; refresh() }
+    /** Draws the icon at the size [size] gives it. Without it the icon is 24dp, which the screens already using this button are laid out for. */
+    internal var fitsIcon = false
+        set(value) { field = value; refresh() }
 
     init { refresh() }
 
     fun refresh() {
         val paint = TakuButtonPaint.of(TakuTheme.colors(this), hierarchy, isEnabled, iconButton = true)
         background = TakuShapes.fill(context, paint.fill, TakuRadius.FULL)
-        TakuIcons.apply(this, icon, paint.icon, size.iconButtonIcon)
-        setPadding(0, 0, 0, 0)
+        if (fitsIcon) TakuIcons.fit(this, icon, paint.icon, size.iconButtonIcon, size.iconButton) else {
+            TakuIcons.apply(this, icon, paint.icon, size.iconButtonIcon)
+            setPadding(0, 0, 0, 0)
+        }
         requestLayout()
     }
 
@@ -148,42 +153,62 @@ enum class TakuFloatingSize(internal val extent: Float, internal val icon: Float
 }
 
 /**
- * A round floating action over content (voice input, header actions). GLASS follows the appearance;
- * SOLID is a near-white disc in both appearances, as Figma pins it to light.
+ * How a floating control is filled. GLASS follows the appearance; SOLID is a near-white disc in both
+ * appearances, as Figma pins it to light; PRIMARY is the opaque primary action (the "+" over a list):
+ * dark with a light glyph, and the reverse in the dark appearance.
  */
+enum class TakuFloatingStyle { GLASS, SOLID, PRIMARY }
+
+/** A round floating action over content (voice input, header actions, new item), filled per [style]. */
 class TakuFloatingControl @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null, defStyleAttr: Int = 0) :
     ImageButton(context, attrs, defStyleAttr) {
-    var solid = false
+    var style = TakuFloatingStyle.GLASS
         set(value) { field = value; refresh() }
+    /** Shorthand for [style]: SOLID when true, GLASS when false. */
+    var solid: Boolean
+        get() = style == TakuFloatingStyle.SOLID
+        set(value) { style = if (value) TakuFloatingStyle.SOLID else TakuFloatingStyle.GLASS }
     var size = TakuFloatingSize.MEDIUM
         set(value) { field = value; refresh() }
     var icon: TakuIcon = TakuIcon.PLUS
         set(value) { field = value; refresh() }
+    /** A brand dot at the top end: something behind this control is new. */
+    internal var badged = false
+        set(value) { field = value; invalidate() }
+    private val badge = Paint(Paint.ANTI_ALIAS_FLAG)
     private var finish: FloatingControlFinish? = null
 
     init { refresh() }
 
     fun refresh() {
         val colors = if (solid) TakuColors.LIGHT else TakuTheme.colors(this)
-        background = if (solid) TakuShapes.fill(context, colors.backgroundsTranslucentPrimary, TakuRadius.FULL)
-        else TakuGlassDrawable(this, TakuGlassPreset.SOFT, colors.glassFloatingControlSurface, colors, TakuRadius.FULL).apply {
-            // Keep the lens. The circular finish supplies the two reflections instead of panel lighting.
-            glass.rim = 0
-            glass.highlight = 0
-            glass.rimWidth = 0f
+        background = when (style) {
+            TakuFloatingStyle.SOLID -> TakuShapes.fill(context, colors.backgroundsTranslucentPrimary, TakuRadius.FULL)
+            TakuFloatingStyle.PRIMARY -> TakuShapes.fill(context, colors.actionsPrimaryBackground, TakuRadius.FULL)
+            TakuFloatingStyle.GLASS -> TakuGlassDrawable(this, TakuGlassPreset.SOFT, colors.glassFloatingControlSurface, colors, TakuRadius.FULL).apply {
+                // Keep the lens. The circular finish supplies the two reflections instead of panel lighting.
+                glass.rim = 0
+                glass.highlight = 0
+                glass.rimWidth = 0f
+            }
         }
-        finish = if (solid) null else FloatingControlFinish(context, colors)
-        TakuIcons.apply(this, icon, colors.labelsSolid, size.icon)
-        // ImageView.CENTER would reset the bounds to the vector's intrinsic 24 dp.
-        val padding = TakuTheme.dpInt(context, (size.extent - size.icon) / 2f)
-        setPadding(padding, padding, padding, padding)
-        scaleType = ScaleType.FIT_CENTER
+        finish = if (style == TakuFloatingStyle.GLASS) FloatingControlFinish(context, colors) else null
+        badge.color = colors.accentsBrand
+        TakuIcons.fit(this, icon, if (style == TakuFloatingStyle.PRIMARY) colors.iconsOnPrimary else colors.labelsSolid, size.icon, size.extent)
         requestLayout()
     }
 
     override fun onDraw(canvas: Canvas) {
         finish?.draw(canvas, width, height)
         super.onDraw(canvas)
+        if (badged) drawBadge(canvas)
+    }
+
+    private fun drawBadge(canvas: Canvas) {
+        val radius = TakuTheme.dp(context, TakuSize.STATUS_DOT) / 2f
+        val fromEnd = TakuTheme.dp(context, BADGE_END_DP) + radius
+        val x = if (layoutDirection == LAYOUT_DIRECTION_RTL) fromEnd else width - fromEnd
+        canvas.drawCircle(x, TakuTheme.dp(context, BADGE_TOP_DP) + radius, radius, badge)
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -194,6 +219,12 @@ class TakuFloatingControl @JvmOverloads constructor(context: Context, attrs: Att
     override fun drawableStateChanged() { super.drawableStateChanged(); alpha = if (isPressed) TakuOpacity.PRESSED else 1f }
     override fun onAttachedToWindow() { super.onAttachedToWindow(); refresh(); TakuViews.expandTouchTarget(this) }
     override fun onConfigurationChanged(newConfig: Configuration?) { super.onConfigurationChanged(newConfig); refresh() }
+
+    private companion object {
+        /** Where the dot sits on a 40dp control, raw in Figma (Memory / Unread, `2930:7908`). */
+        const val BADGE_END_DP = 2f
+        const val BADGE_TOP_DP = 1f
+    }
 }
 
 /** Toggle sizes: 32 x 20, 40 x 24 (settings rows) and 48 x 28dp. */
@@ -280,18 +311,15 @@ class TakuToggle @JvmOverloads constructor(context: Context, attrs: AttributeSet
         val colors = TakuTheme.colors(this)
         alpha = if (isEnabled) 1f else TakuOpacity.TOGGLE_DISABLED
         rect.set(0f, 0f, width.toFloat(), height.toFloat())
-        paint.color = blend(motion?.offTrack ?: colors.separatorsDefault, colors.accentsBrand, trackPosition)
+        paint.color = TakuColor.blend(motion?.offTrack ?: colors.separatorsDefault, colors.accentsBrand, trackPosition)
         canvas.drawRoundRect(rect, height / 2f, height / 2f, paint)
         val inset = TakuTheme.dp(context, TakuSpace.TIGHT)
         val thumb = TakuTheme.dp(context, size.thumb)
         val x = inset + (width - 2 * inset - thumb) * position
-        paint.color = if (motion == null) blend(colors.backgroundsPrimary, colors.labelsSolid, position)
+        paint.color = if (motion == null) TakuColor.blend(colors.backgroundsPrimary, colors.labelsSolid, position)
             else if (checked) colors.labelsSolid else colors.backgroundsPrimary
         canvas.drawOval(x, (height - thumb) / 2f, x + thumb, (height + thumb) / 2f, paint)
     }
-
-    private fun blend(from: Int, to: Int, fraction: Float): Int =
-        android.animation.ArgbEvaluator().evaluate(fraction, from, to) as Int
 
     override fun setEnabled(enabled: Boolean) { super.setEnabled(enabled); invalidate() }
     override fun onAttachedToWindow() { super.onAttachedToWindow(); TakuViews.expandTouchTarget(this) }

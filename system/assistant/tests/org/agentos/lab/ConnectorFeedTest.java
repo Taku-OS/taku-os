@@ -811,6 +811,7 @@ public final class ConnectorFeedTest {
         check(FeedAgent.hiddenTask(new File(directory, "tasks"), wake), "its turn is never announced");
         check(request.getJSONObject("feedBinding").getString("account").equals(account) && request.getJSONObject("feedBinding").getJSONObject("sources").has("gmail"),
                 "the wake is bound to the account and the sources' generations: " + request.optJSONObject("feedBinding"));
+        check(bus.admit(wake, request.getString("conversationId")) != null, "the task queue admits the wake");
         agent.turnStarted(request);
         JSONObject context = agent.tool(thread, new JSONObject().put("action", "context").put("wake", wake));
         JSONObject first = context.getJSONObject("events").getJSONArray("events").getJSONObject(0);

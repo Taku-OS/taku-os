@@ -28,7 +28,7 @@ internal class Moment(
 )
 
 /** Whether the saved library can be read; its catalog may still be moving out of the old Notebook package. */
-internal enum class SavedLibrary { READY, MOVING, MOVE_FAILED, UNAVAILABLE }
+internal enum class SavedLibrary { READY, MOVING, MOVE_FAILED, KEY_REQUIRED, UNAVAILABLE }
 
 internal class TimelinePage(
     val moments: List<Moment>,
@@ -45,6 +45,8 @@ internal class TimelineReader(private val a: MemoryActivity) {
 
     fun read(filter: TimelineFilter, size: Int): TimelinePage {
         var library = savedLibrary()
+        // Recorded moments need the same key. Show the transfer reason before querying either store.
+        if (library == SavedLibrary.KEY_REQUIRED) return TimelinePage(emptyList(), false, emptyList(), library)
         fun saved(filter: TimelineFilter, from: Long, size: Int): List<Moment> {
             if (library != SavedLibrary.READY) return emptyList()
             return try {
@@ -66,10 +68,14 @@ internal class TimelineReader(private val a: MemoryActivity) {
         notebook.transferStatus(true)
     }
 
-    private fun savedLibrary() = when (notebook.transferStatus(false).getString("state")) {
-        "complete" -> SavedLibrary.READY
-        "failed" -> SavedLibrary.MOVE_FAILED
-        else -> SavedLibrary.MOVING
+    private fun savedLibrary(): SavedLibrary {
+        val migration = notebook.transferStatus(false)
+        return when (migration.getString("state")) {
+            "complete" -> SavedLibrary.READY
+            "failed" -> if (migration.optString("error") == "LIBRARY_HARDWARE_KEY_REQUIRED")
+                SavedLibrary.KEY_REQUIRED else SavedLibrary.MOVE_FAILED
+            else -> SavedLibrary.MOVING
+        }
     }
 
     private fun newestFirst(saved: List<Moment>, recorded: List<Moment>) =

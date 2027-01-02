@@ -64,7 +64,7 @@ final class PhoneActionObservation {
 
     private void requirePhonePermission(String thread) throws Exception {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-        String mode = NativeBridge.phonePermissions.getOrDefault(thread, "full");
+        String mode = NativeBridge.callPermission(call);
         if (!NativeBridge.phoneTurnActive(call) || NativeBridge.hasPhoneQuestion(thread)
                 || mode.equals("readOnly") || (mode.equals("ask") && !approved))
             throw new IOException("ACTION_PERMISSION_CHANGED");

@@ -41,13 +41,15 @@ public final class ProactiveEventBusTest {
     static ProactiveEventBus.Caller agent(String thread) { return ProactiveEventBus.Caller.agent(thread); }
     static ProactiveEventBus.Producer system() { return ProactiveEventBus.Producer.system(); }
 
+    /** A binding the user lets wake by itself, unless [extra] says otherwise. */
     static JSONObject userBinding(ProactiveEventBus bus, String thread, String source, String key, JSONObject extra) throws Exception {
-        JSONObject spec = new JSONObject(extra == null ? "{}" : extra.toString()).put("threadId", thread).put("source", source).put("matchKey", key);
+        JSONObject spec = new JSONObject().put("authorization", "preauthorized").put("threadId", thread).put("source", source).put("matchKey", key);
+        if (extra != null) for (String name : extra.keySet()) spec.put(name, extra.get(name));
         return bus.setBinding(user(), spec);
     }
 
     static void finishAll(ProactiveEventBus bus, List<JSONObject> wakes) throws Exception {
-        for (JSONObject wake : wakes) { bus.materialized(wake.getString("taskId")); if (wake.getString("kind").equals("wake")) bus.taskFinished(wake.getString("taskId"), "completed"); }
+        for (JSONObject wake : wakes) { bus.materialized(wake.getString("taskId")); if (wake.getString("kind").equals("wake")) bus.taskFinished(wake.getString("taskId"), "completed", null); }
     }
 
     static void invitationSetup() throws Exception {
@@ -237,10 +239,10 @@ public final class ProactiveEventBusTest {
         check(wakes.size() == 2, "Both bindings are due");
         check(wakes.stream().anyMatch(w -> w.getString("bindingId").equals(mine.getString("id")) && w.getString("kind").equals("proposal")), "Agent binding asks first");
         check(wakes.stream().anyMatch(w -> w.getString("bindingId").equals(owned.getString("id")) && w.getString("kind").equals("wake")), "User binding wakes by itself");
-        JSONObject promoted = bus.authorize(mine.getString("id"), "preauthorized", "ask", mine.getLong("revision"));
+        JSONObject promoted = bus.authorize(user(), mine.getString("id"), "preauthorized", "ask", mine.getLong("revision"), null);
         check(promoted.getString("authorization").equals("preauthorized") && promoted.getString("permissionMode").equals("ask"), "User can preauthorize an agent binding");
-        rejects("EVENT_BINDING_STALE_REVISION", () -> bus.authorize(mine.getString("id"), "proposal", "", mine.getLong("revision")));
-        rejects("EVENT_PERMISSION_MODE_INVALID", () -> bus.authorize(mine.getString("id"), "preauthorized", "full", 0));
+        rejects("EVENT_BINDING_STALE_REVISION", () -> bus.authorize(user(), mine.getString("id"), "proposal", "", mine.getLong("revision"), null));
+        rejects("EVENT_PERMISSION_MODE_INVALID", () -> bus.authorize(user(), mine.getString("id"), "preauthorized", "full", 0, null));
         rejects("EVENT_PERMISSION_MODE_INVALID", () -> userBinding(bus, A, "xx", "yy", new JSONObject().put("permissionMode", "full")));
         // Conversation events: never back to the emitter, rate limited, and only under source `thread`.
         bus.setBinding(agent(A), new JSONObject().put("source", "thread").put("matchKey", "handoff").put("cadence", "silent_buffer"));
@@ -265,7 +267,7 @@ public final class ProactiveEventBusTest {
         check(first.size() == 1 && first.get(0).getJSONArray("eventIds").length() == ProactiveEventBus.MAX_EVENTS_PER_WAKE, "One job per conversation, 50 events at most");
         bus.materialized(first.get(0).getString("taskId"));
         check(flush(bus).isEmpty(), "No second job while the first is queued");
-        bus.taskFinished(first.get(0).getString("taskId"), "completed");
+        bus.taskFinished(first.get(0).getString("taskId"), "completed", null);
         List<JSONObject> second = flush(bus);
         check(second.size() == 1 && second.get(0).getJSONArray("eventIds").length() == 10, "Remaining events follow without truncation");
         finishAll(bus, second);
@@ -314,7 +316,7 @@ public final class ProactiveEventBusTest {
     static void cron() throws Exception {
         clock.set(Instant.parse("2026-12-01T20:00:00Z").toEpochMilli());
         ProactiveEventBus bus = bus(new Memory());
-        JSONObject morning = bus.setBinding(user(), new JSONObject().put("threadId", A).put("cron", new JSONObject().put("expr", "0 7 * * *").put("timeZone", "Asia/Shanghai")).put("label", "Morning brief"));
+        JSONObject morning = bus.setBinding(user(), new JSONObject().put("threadId", A).put("authorization", "preauthorized").put("cron", new JSONObject().put("expr", "0 7 * * *").put("timeZone", "Asia/Shanghai")).put("label", "Morning brief"));
         check(morning.getString("source").equals("cron") && morning.getString("matchKey").equals(morning.getString("id")), "A cron binding listens to itself");
         long due = morning.getJSONObject("cron").getLong("nextFireAt");
         check(due == Instant.parse("2026-12-01T23:00:00Z").toEpochMilli(), "07:00 Shanghai is 23:00 UTC the day before");
@@ -376,7 +378,7 @@ public final class ProactiveEventBusTest {
         List<JSONObject> again = crashed.unmaterialized();
         check(again.size() == 1 && again.get(0).getString("taskId").equals(resumed.get(0).getString("taskId")), "A half-created wake is resumed, not duplicated");
         crashed.materialized(again.get(0).getString("taskId"));
-        check(crashed.unmaterialized().isEmpty() && crashed.runningTasks().size() == 1, "Materialized wake is queued");
+        check(crashed.unmaterialized().isEmpty() && crashed.executing().size() == 1, "Materialized wake is queued");
         clock.set(t0 + 120_000);
         check(flush(crashed).size() == 1, "A wait's timeout still fires after a restart");
         // A failed save never leaves a half-applied change visible.
@@ -451,10 +453,10 @@ public final class ProactiveEventBusTest {
         check(proposals.proposals(agent(A)).length() == 1 && proposals.proposals(agent(B)).length() == 0, "Proposals are visible to their conversation");
         proposals.publish(system(), "mail", "b", "", new JSONObject());
         check(flush(proposals).isEmpty(), "One open proposal per binding");
-        JSONObject confirmed = proposals.confirm(proposal.getString("taskId"), "ask");
+        JSONObject confirmed = proposals.confirm(user(), proposal.getString("taskId"), "ask", proposal.getJSONObject("binding").getLong("revision"), false);
         check(confirmed.getString("state").equals("confirmed") && confirmed.getString("permissionMode").equals("ask"), "Confirm records the user's permission");
-        rejects("EVENT_PROPOSAL_NOT_OPEN", () -> proposals.confirm(proposal.getString("taskId"), ""));
-        proposals.taskFinished(proposal.getString("taskId"), "completed");
+        rejects("EVENT_PROPOSAL_NOT_OPEN", () -> proposals.confirm(user(), proposal.getString("taskId"), "", 1, false));
+        proposals.taskFinished(proposal.getString("taskId"), "completed", null);
         JSONObject second = flush(proposals).get(0);
         proposals.materialized(second.getString("taskId"));
         check(proposals.decline(second.getString("taskId")).getString("state").equals("declined"), "Decline closes the proposal");
@@ -469,7 +471,8 @@ public final class ProactiveEventBusTest {
         JSONObject purged = proposals.purgeThread(A);
         check(purged.getInt("bindingsRemoved") == 1 && purged.getInt("droppedDeliveries") == 1 && proposals.listBindings(user(), A).length() == 0, "Removing a conversation removes its bindings");
         check(!proposals.snapshot().getJSONObject("bindings").has(binding.getString("id")), "Binding is gone");
-        // Retention: settled history is pruned after seven days.
+        // Retention: settled history is pruned after seven days, once its job files were closed.
+        for (JSONObject ended : proposals.unclosed()) proposals.closed(ended.getString("taskId"));
         clock.addAndGet(ProactiveEventBus.RETAIN_MS + 1);
         flush(proposals);
         check(proposals.snapshot().getJSONArray("events").length() == 0 && proposals.snapshot().getJSONArray("deliveries").length() == 0, "Settled history is pruned");

@@ -90,7 +90,7 @@ final class PhoneYelpSearchRoute {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         try (CleanupWork.Held held = NativeBridge.lock()) {
             if (!NativeBridge.phoneTurnActive(call)) throw new IOException("PHONE_TURN_STOPPED");
-            if ("readOnly".equals(NativeBridge.phonePermissions.get(call.getString("threadId"))))
+            if ("readOnly".equals(NativeBridge.callPermission(call)))
                 throw new IOException("YELP_SEARCH_PERMISSION_REQUIRED");
         }
     }

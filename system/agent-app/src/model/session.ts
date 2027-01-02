@@ -256,6 +256,10 @@ function activity(item: Json, turnId: string, outputs: Json, index: number): Act
     ...(named?.node !== undefined ? {node: named.node} : {}), text: details.filter(Boolean).join('\n'), status: itemStatus(item)};
 }
 
+/** How many calls that manage schedules and subscriptions this conversation has finished: each may leave the user a question. */
+export const finishedEventCalls = (blocks: readonly Pick<MessageBlock, 'activity'>[]): number =>
+  blocks.reduce((sum, block) => sum + block.activity.filter(item => item.titleKey === 'manageEvents' && item.status === 'completed').length, 0);
+
 /** A running tool step (TaskStep, without its item) as an Activity, for its name. */
 export function stepActivity(step: {type: string; tool?: string; server?: string; namespace?: string}): Activity {
   return activity({type: step.type, tool: step.tool ?? '', server: step.server ?? '', namespace: step.namespace ?? '', status: 'inProgress'}, 'step', {}, 0);

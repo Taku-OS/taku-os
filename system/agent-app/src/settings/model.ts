@@ -624,14 +624,13 @@ export function settingsScrollPosition(y: number, height: number, viewport: numb
 /** Deep-link sections (`/system-ai?section=…`, kept for native callers) and the page each opens. */
 const sectionPages: Record<string, PageRef> = {
   taku: {name: 'account'}, account: {name: 'account'}, connection: {name: 'agent'}, usage: {name: 'usage'}, jev: {name: 'developer'},
-  routing: {name: 'routing'}, voice: {name: 'voice'}, 'voice-input': {name: 'voiceInput'}, reading: {name: 'reading'},
+  routing: {name: 'routing'}, voice: {name: 'voice'}, 'live-provider': {name: 'liveProvider'}, 'voice-input': {name: 'voiceInput'}, reading: {name: 'reading'},
   'video-translation': {name: 'translation', params: {page: 'video'}}, 'call-translation': {name: 'translation', params: {page: 'call'}},
   'audio-status': {name: 'audioStatus'}, keyboard: {name: 'keyboard'}, 'app-access': {name: 'appAccess'}, workspaces: {name: 'workspaces'},
 };
 
 /** The pages a link opens: Home, then the section's page (Voice pages over Settings › Voice, so Back goes there first). */
 export function settingsStack(section: unknown, from: unknown): PageRef[] {
-  if (section === 'live-provider') return [{name: 'home'}, {name: 'voice', params: {picker: 'live'}}];
   if (section === 'voice-keys') {
     const key = typeof from === 'string' && ['moss', 'fal', 'gemini'].includes(from) ? from : '';
     return [{name: 'home'}, {name: 'account', params: {from: 'voice', key}}];
@@ -639,7 +638,7 @@ export function settingsStack(section: unknown, from: unknown): PageRef[] {
   const page = typeof section === 'string' && Object.hasOwn(sectionPages, section) ? sectionPages[section] : undefined;
   if (!page) return [{name: 'home'}];
   if (page.name === 'account' && from === 'connectors') return [{name: 'account', params: {from: 'connectors'}}];
-  if (['voiceInput', 'reading', 'translation', 'audioStatus'].includes(page.name)) return [{name: 'home'}, {name: 'voice'}, page];
+  if (['liveProvider', 'voiceInput', 'reading', 'translation', 'audioStatus'].includes(page.name)) return [{name: 'home'}, {name: 'voice'}, page];
   return [{name: 'home'}, page];
 }
 

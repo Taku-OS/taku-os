@@ -41,7 +41,7 @@ final class ConnectorTools {
                                 .put("description", "The tool's input as a JSON object string matching its input schema, e.g. {\"query\":\"is:unread\"}"))));
         return new JSONObject().put("type", "namespace").put("name", NAMESPACE)
                 .put("description", "The user's connected apps and services outside the phone (email, chat, documents, calendars, code hosting and more), reached with the accounts they connected on the Connector page. Prefer these over operating the app's screen when the app is connected.")
-                .put("tools", tools);
+                .put("tools", PhoneConfirmation.revisable(tools, java.util.Set.of("execute")));
     }
 
     /** A function tool whose listed properties are all required, as the runtime's dynamic tools expect. */

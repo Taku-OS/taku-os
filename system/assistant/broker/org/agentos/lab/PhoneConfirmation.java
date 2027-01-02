@@ -8,6 +8,9 @@ import org.json.JSONObject;
 
 /** Confirmation of the exact, bounded details shown by one pending native call. */
 final class PhoneConfirmation {
+    /** The argument with which a call names the confirmation the user wanted changed. */
+    static final String REVISES="revises";
+
     /** Who made a card, which sets how many facts it may hold. */
     enum Origin {
         /** The model's confirm_action, and the connector and Spotify cards: one fact per block of the bottom surface. */
@@ -25,6 +28,20 @@ final class PhoneConfirmation {
 
         /** A pending card's origin: only the broker puts the takuService marker on a call it queues. */
         static Origin of(JSONObject params) { return params.has("takuService")?TAKU_SERVICE:STANDARD; }
+    }
+
+    /**
+     * Lets the tools named here, whose cards the user can ask to change, name the confirmation they revise.
+     * The one optional input: a first confirmation revises none.
+     */
+    static JSONArray revisable(JSONArray tools,Set<String> names) throws Exception {
+        for(int i=0;i<tools.length();i++) {
+            JSONObject tool=tools.getJSONObject(i);
+            if(names.contains(tool.optString("name")))tool.getJSONObject("inputSchema").getJSONObject("properties")
+                .put(REVISES,new JSONObject().put("type","string").put("maxLength",80)
+                    .put("description","Only when the user chose to change an earlier confirmation and this is the changed version: that confirmation's confirmationId"));
+        }
+        return tools;
     }
 
     static JSONObject validate(Origin origin,JSONObject arguments) throws Exception {

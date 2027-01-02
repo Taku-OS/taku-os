@@ -288,6 +288,9 @@ class ArtifactBoundary(unittest.TestCase):
                 (None, None), ('missing-apk', apk), ('platform', 'non-platform signing'),
                 ('internet', 'network permissions'), ('shared', 'network permissions'),
                 ('dex', 'Missing NSH GenUI component'), ('taku-ui', 'Missing bundled taku-ui'),
+                ('missing-libnsh', 'Missing NSH GenUI native library'),
+                ('missing-libcompiler', 'Missing NSH GenUI native library'),
+                ('compressed-libnsh', 'stored uncompressed'),
                 ('coordinator', 'Missing GenUiCoordinator'), (genui_ref, genui_ref),
             ]:
                 with self.subTest(fault=fault):
@@ -303,6 +306,14 @@ class ArtifactBoundary(unittest.TestCase):
                             app.writestr('classes.dex', b'Lorg/agentos/nshgenui/CompilerProvider;\nLorg/agentos/nshgenui/RenderHostProvider;')
                         if fault != 'taku-ui':
                             app.writestr('assets/taku-ui/index.tsx', b'export const TAKU_UI_VERSION = "1.0.0";')
+                        if fault != 'missing-libnsh':
+                            lib_info = zipfile.ZipInfo('lib/arm64-v8a/libnsh.so')
+                            lib_info.compress_type = zipfile.ZIP_DEFLATED if fault == 'compressed-libnsh' else zipfile.ZIP_STORED
+                            app.writestr(lib_info, b'\x7fELFlibnsh')
+                        if fault != 'missing-libcompiler':
+                            comp_info = zipfile.ZipInfo('lib/arm64-v8a/libtaku_nsh_compiler.so')
+                            comp_info.compress_type = zipfile.ZIP_STORED
+                            app.writestr(comp_info, b'\x7fELFlibcompiler')
                     entries = {} if fault == 'missing-apk' else {apk: payload.getvalue()}
                     cert = AOSP_TEST_CERTIFICATE if fault == 'platform' else apk_signing_fixture.OTHER_CERTIFICATE
                     product, results = self.fixture(omit=fault, extra_entries=entries, signers={'TakuNshGenUi': cert})

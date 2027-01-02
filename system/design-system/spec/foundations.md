@@ -534,6 +534,21 @@ All files are in `system/design-system/icons/svg/`, downloaded unmodified from t
   - `Pause` is a CSS shape: a 16×16 rounded rectangle at inset 4px, radius `Corner Radius/04 Minimal`, fill `Main/Foreground` / `Actions/Primary/Foreground`. Visually it is a "stop" square.
   - The Checkbox container (border, fill and radius) is CSS. Only its glyphs are SVG.
 
+### Icons from the Memory boards (12)
+
+The library frame has no glyph for these, so they come from the Memory page (`2828:7651`) of the Taku Mobile
+OS file. Each has one `-dark` SVG. Its masters are mostly 2px strokes; the SVGs here hold the same lines as
+filled outlines, as in the rest of the set, and every line is 2px.
+
+| Icon | Master | Changed |
+|---|---|---|
+| `folder`, `note`, `link`, `calendar`, `cart`, `restaurant`, `code` | `2834:1561`, `1557`, `1564`, `1571`, `1607`, `1612`, `1626` | outlined |
+| `bell` | `2930:7500` | outlined |
+| `person` | `2934:14799` | outlined |
+| `shield` | `2898:6801` | outlined, line 1.8 to 2 |
+| `chat` | in `2899:7151` | filled already; scaled 1.1 so its 1.82 line is 2 |
+| `sync` | `2947:11858` | filled already; scaled 0.89 so its 2.25 line is 2 |
+
 ### Overlap with `system/agent-app/src/theme/icons.json` (26 icons)
 
 | icons.json | Figma equivalent |

@@ -91,8 +91,8 @@ final class ProactiveEventSources {
     static final String[] TAKU_PACKAGE_PREFIXES = {"org.agentos.", "org.taku."};
     static final Set<String> TAKU_PACKAGES = Set.of("org.agentos", "org.taku");
 
-    /** Task outcomes that are not a task finishing: TaskBroker control records and declined event proposals. */
-    static final Set<String> NOT_TERMINAL = Set.of("control", "declined");
+    /** Task outcomes that are not a task finishing: TaskBroker control records and event proposals that never ran. */
+    static final Set<String> NOT_TERMINAL = Set.of("control", "declined", "expired");
 
     static final int MAX_TITLE = 200, MAX_TEXT = 1000, MAX_NAME = 120, MAX_SUMMARY = 1000, MAX_ATTENDEES = 10;
     static final long CALENDAR_LEAD_MS = 15 * 60_000L;

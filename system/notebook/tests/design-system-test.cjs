@@ -51,7 +51,7 @@ for (const font of matches(fonts, /"(\w+)"/g)) assert(fs.existsSync(`system/desi
 
 // Packaging: Soong and the host build of Taku Memory, which contains Notebook, take tokens, components and license texts from the same places.
 const soong = read(`${notebook}/Android.bp`);
-const script = read('system/memory/build.sh');
+const script = read('system/memory/compile.sh') + read('system/memory/build.sh');
 const group = (file, name) => read(file).match(new RegExp(`filegroup \\{\\n    name: "${name}",[\\s\\S]*?\\n\\}`))?.[0] ?? assert.fail(`${file} has no ${name}`);
 assert.match(soong, /static_libs: \["taku-design-system"\]/);
 for (const [file, name, base, asset] of [

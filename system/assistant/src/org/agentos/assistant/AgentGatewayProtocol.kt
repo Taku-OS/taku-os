@@ -118,7 +118,7 @@ internal class AgentGatewayProtocol private constructor() {
          * a conversation stay with the Agent interface: the GUI does neither.
          */
         @JvmField val EVENT_OPERATIONS: Set<String> = java.util.Set.of("status", "list", "set", "delete",
-            "authorize", "proposals", "confirm", "decline", "log")
+            "authorize", "proposals", "confirm", "decline", "acknowledge", "log")
         @JvmField val QUESTIONS: Set<String> = java.util.Set.of("phone/askUser", "phone/confirmAction",
             "phone/action/requestApproval", "item/tool/requestUserInput")
         private val SECRET_KEYS: Set<String> = java.util.Set.of("accesstoken", "refreshtoken", "idtoken",
@@ -477,7 +477,7 @@ internal class AgentGatewayProtocol private constructor() {
                 // The gateway names the native operation and its action; a request never does. The task
                 // service validates every other field of `args`, as it does for `events/<operation>`.
                 val args = input.getJSONObject("args")
-                if (args.has("op") || args.has("action")) throw IOException("UNSUPPORTED_PARAMETER")
+                if (args.has("op") || args.has("action") || args.has("uiVoucher")) throw IOException("UNSUPPORTED_PARAMETER")
             }
             if (action == "memoryCitation") {
                 val operation = text(input, "action", 12)

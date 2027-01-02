@@ -165,7 +165,10 @@ final class LibraryControls {
         return new JSONObject().put("id", id).put("restored", true);
     }
 
-    /** Importing the same event twice leaves one entry. Events come from the calendar page or from an .ics file. */
+    /**
+     * Importing the same event twice leaves one entry. Events come from the calendar page or from an .ics file.
+     * A file whose events were all skipped is an answer, not an error.
+     */
     private JSONObject importPlans(JSONObject p, boolean local) throws Exception {
         List<JSONObject> events = new ArrayList<>();
         int skipped = 0;
@@ -177,7 +180,7 @@ final class LibraryControls {
             JSONArray selected = p.getJSONArray("events");
             for (int i = 0; i < selected.length(); i++) events.add(selected.getJSONObject(i));
         }
-        if (events.isEmpty() || events.size() > MAX_IMPORT) throw new IllegalArgumentException("INVALID_PLAN_IMPORT");
+        if (events.isEmpty() && skipped == 0 || events.size() > MAX_IMPORT) throw new IllegalArgumentException("INVALID_PLAN_IMPORT");
         boolean allow = allowed(p, local);
         JSONArray saved = new JSONArray();
         for (JSONObject event : events) {
@@ -243,12 +246,15 @@ final class LibraryControls {
                 && Arrays.stream(enabled.split(":")).anyMatch(name -> service.equals(ComponentName.unflattenFromString(name)));
     }
 
-    /** One entry for every setting; {@code library} holds the saved library's own. Its values are checked and written first. */
+    /** One entry for every setting; {@code library} holds the saved library's own. Both halves are checked before either is written. */
     JSONObject configure(JSONObject p) throws Exception {
         if (p.has("testNow")) throw new SecurityException("Test time is available only for development diagnostics");
         JSONObject own = new JSONObject(p.toString());
         JSONObject library = (JSONObject) own.remove("library");
-        JSONObject saved = library == null ? NotebookSettings.read(memory.context) : NotebookSettings.apply(memory.context, library);
-        return (own.length() == 0 ? memory.config() : memory.configure(own)).put("library", saved);
+        if (library != null) NotebookSettings.validate(memory.context, library);
+        memory.validate(own);
+        // Memory goes first: a lock can still refuse it here, and the saved library must not have changed by then.
+        JSONObject config = own.length() == 0 ? memory.config() : memory.configure(own);
+        return config.put("library", library == null ? NotebookSettings.read(memory.context) : NotebookSettings.apply(memory.context, library));
     }
 }

@@ -23,7 +23,7 @@ test('a status-only read becomes Needs you, In progress, Done or Didn’t finish
   assert.equal(taskState(read('build', {}, {id: '7', state: 'completed', published: true}), 'build').status, 'done');
   assert.equal(taskState(read('build'), 'build').status, 'done');
   assert.equal(taskState(read('build', {}, {id: '7', state: 'failed', published: true}), 'build').status, 'failed');
-  assert.equal(taskState(read('build', {}, {id: '7', state: 'needs_user', published: true}), 'build').status, 'failed');
+  assert.equal(taskState(read('build', {}, {id: '7', state: 'needs_user', published: true}), 'build').status, 'needsYou');
 });
 
 test('a Task is idle only when its state says so, whatever its label reads', () => {
@@ -85,20 +85,20 @@ test('an unchanged read keeps the same board so nothing re-renders', () => {
 });
 
 test('an unknown state forgets the Task instead of keeping its last capsule', () => {
-  const board = applyTaskState(emptyTaskBoard, 'build', {status: 'inProgress', questions: []});
+  const board = applyTaskState(emptyTaskBoard, 'build', {status: 'inProgress', atWork: true, questions: []});
   assert.deepEqual(applyTaskState(board, 'build', null).states, {});
   assert.equal(applyTaskState(emptyTaskBoard, 'build', null), emptyTaskBoard);
 });
 
 test('capsules list only Tasks at work and keep the list’s order when a status changes', () => {
   let board = emptyTaskBoard;
-  board = applyTaskState(board, 'design', {status: 'inProgress', questions: []});
-  board = applyTaskState(board, 'build', {status: 'needsYou', questions: [ask('build')]});
-  board = applyTaskState(board, 'trip', {status: 'done', questions: []});
+  board = applyTaskState(board, 'design', {status: 'inProgress', atWork: true, questions: []});
+  board = applyTaskState(board, 'build', {status: 'needsYou', atWork: true, questions: [ask('build')]});
+  board = applyTaskState(board, 'trip', {status: 'done', atWork: false, questions: []});
   assert.deepEqual(liveTasks(tasks, board).map(item => [item.thread.id, item.status]),
     [['design', 'inProgress'], ['build', 'needsYou']]);
   // The answered Task turns in place: its capsule does not jump past the other.
-  board = applyTaskState(board, 'build', {status: 'inProgress', questions: []});
+  board = applyTaskState(board, 'build', {status: 'inProgress', atWork: true, questions: []});
   assert.deepEqual(liveTasks(tasks, board).map(item => [item.thread.id, item.status]),
     [['design', 'inProgress'], ['build', 'inProgress']]);
   assert.deepEqual(liveTasks(tasks, emptyTaskBoard), []);
@@ -120,16 +120,16 @@ test('choosing an option in the main stream turns the capsule and the card to In
 });
 
 test('the answered card leaves when the Task finishes and gives way to its next question', () => {
-  const answered = markAnswered(applyTaskState(emptyTaskBoard, 'build', {status: 'inProgress', questions: []}), 'build', 'Card');
-  const finished = applyTaskState(answered, 'build', {status: 'done', questions: []});
+  const answered = markAnswered(applyTaskState(emptyTaskBoard, 'build', {status: 'inProgress', atWork: true, questions: []}), 'build', 'Card');
+  const finished = applyTaskState(answered, 'build', {status: 'done', atWork: false, questions: []});
   assert.deepEqual(finished.answered, {});
   assert.deepEqual(taskCards(tasks, finished, labels), []);
-  const asked = applyTaskState(answered, 'build', {status: 'needsYou', questions: [ask('build', 'q-2', ['Yes', 'No'])]});
+  const asked = applyTaskState(answered, 'build', {status: 'needsYou', atWork: true, questions: [ask('build', 'q-2', ['Yes', 'No'])]});
   const [card] = taskCards(tasks, asked, labels);
   assert.equal(card.answer, '');
   assert.deepEqual(card.decision.options.map(option => option.label), ['Yes', 'No']);
   // A later, unrelated run of the same Task does not bring the old answer back.
-  assert.deepEqual(taskCards(tasks, applyTaskState(finished, 'build', {status: 'inProgress', questions: []}), labels), []);
+  assert.deepEqual(taskCards(tasks, applyTaskState(finished, 'build', {status: 'inProgress', atWork: true, questions: []}), labels), []);
 });
 
 test('an approval is answerable in place with the page’s own responses', () => {
@@ -164,26 +164,26 @@ test('free text, secrets, several questions and long lists stay on the Task’s 
 });
 
 test('the board follows live Tasks closely and only checks in otherwise', () => {
-  const live = applyTaskState(emptyTaskBoard, 'build', {status: 'inProgress', questions: []});
+  const live = applyTaskState(emptyTaskBoard, 'build', {status: 'inProgress', atWork: true, questions: []});
   assert.equal(pollDelay(live, ['design', 'build']), LIVE_POLL_MS);
   assert.equal(pollDelay(live, ['design']), IDLE_POLL_MS);
-  assert.equal(pollDelay(applyTaskState(emptyTaskBoard, 'build', {status: 'done', questions: []}), ['build']), IDLE_POLL_MS);
+  assert.equal(pollDelay(applyTaskState(emptyTaskBoard, 'build', {status: 'done', atWork: false, questions: []}), ['build']), IDLE_POLL_MS);
 });
 
 test('between sweeps a round reads only the Tasks at work', () => {
   const ids = ['design', 'build', 'trip'];
-  const live = applyTaskState(applyTaskState(emptyTaskBoard, 'build', {status: 'needsYou', questions: []}), 'trip', {status: 'done', questions: []});
+  const live = applyTaskState(applyTaskState(emptyTaskBoard, 'build', {status: 'needsYou', atWork: true, questions: []}), 'trip', {status: 'done', atWork: false, questions: []});
   assert.deepEqual(roundTasks(live, ids, 0), ids, 'the first round reads every followed Task');
   assert.deepEqual(roundTasks(live, ids, 1), ['build']);
   assert.deepEqual(roundTasks(live, ids, SWEEP_EVERY - 1), ['build']);
   assert.deepEqual(roundTasks(live, ids, SWEEP_EVERY), ids);
-  const idle = applyTaskState(emptyTaskBoard, 'build', {status: 'done', questions: []});
+  const idle = applyTaskState(emptyTaskBoard, 'build', {status: 'done', atWork: false, questions: []});
   assert.deepEqual(roundTasks(idle, ids, 1), ids, 'with nothing at work every round is a sweep');
 });
 
 test('a Task that left the list cannot keep a capsule or an answer', () => {
-  const board = markAnswered(applyTaskState(applyTaskState(emptyTaskBoard, 'build', {status: 'inProgress', questions: []}),
-    'gone', {status: 'needsYou', questions: []}), 'gone', 'Yes');
+  const board = markAnswered(applyTaskState(applyTaskState(emptyTaskBoard, 'build', {status: 'inProgress', atWork: true, questions: []}),
+    'gone', {status: 'needsYou', atWork: true, questions: []}), 'gone', 'Yes');
   const kept = retainTasks(board, ['build']);
   assert.deepEqual(Object.keys(kept.states), ['build']);
   assert.deepEqual(kept.answered, {});
@@ -196,8 +196,8 @@ test('only working Tasks are pinned, each with its current step; a decision or a
   const step = {type: 'webSearch', title: 'Searching a hotel'};
   let board = emptyTaskBoard;
   board = applyTaskState(board, 'design', taskState(read('design', {activeTurnId: 't', step: {...step, tool: 'x'}}), 'design'));
-  board = applyTaskState(board, 'build', {status: 'needsYou', questions: [ask('build')]});
-  board = applyTaskState(board, 'trip', {status: 'done', questions: []});
+  board = applyTaskState(board, 'build', {status: 'needsYou', atWork: true, questions: [ask('build')]});
+  board = applyTaskState(board, 'trip', {status: 'done', atWork: false, questions: []});
   assert.deepEqual(pinnedTasks(rows, board).map(item => [item.thread.id, item.step?.title, item.step?.tool]),
     [['design', 'Searching a hotel', 'x']]);
   assert.deepEqual(taskCards(rows, board, labels).map(card => [card.thread.id, card.status]),
@@ -235,4 +235,14 @@ test('an expanded Task knows its turn to stop, its plan, and what Ask Taku quote
   assert.deepEqual(taskQuote('trip', 'Kyoto travel plan', 'In progress · Planning each day', state.plan), {kind: 'task', id: 'trip', title: 'Kyoto travel plan',
     text: 'In progress · Planning each day\nFitting the stops into three days with a break for lunch.\n✓ Grouping stops\n→ Planning each day\n· Booking'});
   assert.equal(taskQuote('x', 'T', 'In progress', undefined).text, 'In progress');
+});
+
+test('a run that stopped because it needs the user says so, and its card leaves once its page was read', () => {
+  const stopped = taskState(read('build', {}, {id: '7', state: 'needs_user', published: true}), 'build');
+  assert.deepEqual([stopped.status, stopped.atWork], ['needsYou', false]);
+  const board = applyTaskState(emptyTaskBoard, 'build', stopped), labels = {allowOnce: 'Allow once', decline: 'Decline'};
+  assert.deepEqual(taskCards([{id: 'build', unread: true}], board, labels).map(card => card.status), ['needsYou']);
+  assert.deepEqual(taskCards([{id: 'build', unread: false}], board, labels), []);
+  // Nothing of it is running, so it is not followed as closely as work is.
+  assert.equal(pollDelay(board, ['build']), pollDelay(emptyTaskBoard, ['build']));
 });

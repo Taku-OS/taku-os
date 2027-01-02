@@ -507,6 +507,7 @@
  <string name="library_settings">Collection settings</string>
  <string name="library_settings_help">Screenshot actions, arrival reminders and appearance</string>
  <string name="transfer_pending">Moving saved items to Memory…</string>
+ <string name="transfer_key_required">Transfer stopped. This device needs a hardware-backed key to encrypt your library. Your original library is still on this device.</string>
  <string name="transfer_failed">Transfer stopped. The original library is still on this device. Repair missing originals before retrying.</string>
  <string name="transfer_retry">Retry transfer</string>
  <string name="notes_unavailable">Note excerpts are hidden until Saved is available again.</string>

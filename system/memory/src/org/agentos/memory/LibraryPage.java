@@ -110,6 +110,9 @@ final class LibraryPage {
                     a.main.post(() -> {
                         if (!active(section, request)) return;
                         int label = failed ? R.string.transfer_failed : R.string.transfer_pending;
+                        if (failed && "LIBRARY_HARDWARE_KEY_REQUIRED".equals(migration.optString("error"))) {
+                            label = R.string.transfer_key_required;
+                        }
                         a.add(section, ui.text(a.s(label), 14, MUTED), 8, 14);
                         if (failed) a.add(section, ui.action(a.s(R.string.transfer_retry), false,
                                 () -> a.async(() -> notebook.transferStatus(true), ignored -> a.refreshContent())), 0, 14);

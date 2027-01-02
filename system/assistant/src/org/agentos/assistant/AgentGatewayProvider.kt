@@ -267,9 +267,10 @@ class AgentGatewayProvider : ContentProvider() {
             "nativeFigurineDelivery" -> return figurineDelivery(input, callerUid)
             "panels" -> return matters.panels.call(input.getString("operation"), input.getJSONObject("args"))
             "cardView" -> return matters.panels.cardView(input.getString("operation"), input.getJSONObject("args"))
-            // The event bus's user surface, exactly as `events/<operation>` reaches it from open access:
-            // one `proactiveEvents` control call, validated and answered by the task service.
-            "events" -> return TaskNotifications.events(context!!, input.getString("operation"), input.getJSONObject("args"))
+            // The event bus's user surface, one `proactiveEvents` control call as `events/<operation>` makes it
+            // from open access. Only here is it the user's own tap, which the task service asks proof of
+            // before it lets a schedule or a proposal run.
+            "events" -> return TaskNotifications.eventsFromUi(context!!, input.getString("operation"), input.getJSONObject("args"))
             "readMatter" -> return matters.read(input.getString("matterId"))
             "subscribeMatter" -> return matterStreams.subscribe(input.getJSONArray("matterIds"), callerUid)
             "unsubscribeMatter" -> return matterStreams.unsubscribe(input.getString("subscriptionId"), callerUid)

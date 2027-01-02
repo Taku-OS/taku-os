@@ -5,6 +5,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.time.format.ResolverStyle;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -14,7 +15,7 @@ import org.json.JSONObject;
 /** Reads timed, one-off events from an .ics file. Anything it cannot place exactly is counted as skipped, never guessed. */
 final class CalendarFile {
     private static final int MAX_LENGTH = 262_144;
-    private static final DateTimeFormatter LOCAL = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss");
+    private static final DateTimeFormatter LOCAL = DateTimeFormatter.ofPattern("uuuuMMdd'T'HHmmss").withResolverStyle(ResolverStyle.STRICT);
 
     record Result(List<JSONObject> events, int skipped) {}
 
@@ -56,7 +57,8 @@ final class CalendarFile {
     private static JSONObject event(Map<String, String[]> event, ZoneId device) {
         String[] title = event.get("SUMMARY"), start = event.get("DTSTART"), end = event.get("DTEND"), length = event.get("DURATION");
         String[] status = event.get("STATUS");
-        if (title == null || start == null || event.containsKey("RRULE") || event.containsKey("RDATE")
+        // RECURRENCE-ID marks one moved instance of a series, which is skipped like the series itself.
+        if (title == null || start == null || event.containsKey("RRULE") || event.containsKey("RDATE") || event.containsKey("RECURRENCE-ID")
                 || status != null && status[1].equalsIgnoreCase("CANCELLED")) return null;
         try {
             ZoneId zone = zone(start, device);

@@ -982,7 +982,9 @@ public final class LanPrinterHostTest {
         for (int i = 0; i < tools.length(); i++) {
             JSONObject schema = tools.getJSONObject(i).getJSONObject("inputSchema");
             check(!schema.getBoolean("additionalProperties")
-                    && schema.getJSONArray("required").length() == schema.getJSONObject("properties").length(),
+                    && schema.getJSONArray("required").length() == schema.getJSONObject("properties").length()
+                    // The link to a confirmation the user wanted changed is the bridge's, not an input of the printer.
+                    - (schema.getJSONObject("properties").has(PhoneConfirmation.REVISES) ? 1 : 0),
                     "strict schema for " + tools.getJSONObject(i).getString("name"));
             check(!schema.toString().toLowerCase().contains("api_key") && !schema.toString().toLowerCase().contains("apikey"),
                     "no schema takes an API key");

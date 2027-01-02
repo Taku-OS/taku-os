@@ -175,12 +175,12 @@ The same provider manages both stores as one library. Every method refuses ordin
 | `libraryWrite` | `kind:"capture"`, `action:"delete"`, `id` | Deletes one captured record or conversation turn |
 | `profileSet` | none, or `key`, `value`, `allowUse` | Without arguments, the details the assistant may use (none while `queryEnabled` is off). With them, a receipt for that detail only. An empty `value` removes it |
 | `personAllow` | `name`, `allowed` | Whether a person may appear in the card the assistant receives |
-| `planImport` | `events` (`title`, `start`, `end`, `zone`) or `ics` | Saved plans and `skipped`, which counts all-day, recurring and unreadable events |
+| `planImport` | `events` (`title`, `start`, `end`, `zone`) or `ics` | Saved plans and `skipped`, which counts all-day, recurring and unreadable events. An `ics` with only such events returns empty `items`; one without events fails with `INVALID_PLAN_IMPORT` |
 | `clearCaptures` | none | Erases automatic records and what was derived from them. Saved memories and saved items stay |
 | `reminders` | none | `conflicts`, `suggestions`, `ongoing`, `nearby` |
 | `setup` | none | `needed`: whether the user has yet to confirm recording for the first time |
 | `saveSync` | none | `accessibilityEnabled`, `connected`, `days`, and for each app its `configure` switch `key` (`saveSyncBrowser`, `saveSyncXiaohongshu`, `saveSyncInstagram`, `saveSyncYoutube`), `enabled`, `packages` and `recent`, the items kept in the last `days` days. They appear in `timeline` with `kind` `saved`. Needs the `ObservationService` accessibility grant, not `enabled` |
-| `configure` | any Memory setting, and `library` with `screenshots`, `placeReminders`, `aiFiling`, `appearance` | All settings |
+| `configure` | any Memory setting, and `library` with `screenshots`, `placeReminders`, `aiFiling`, `appearance` | All settings. If either group is refused, neither is changed |
 
 `kind` and `source` are open sets. Show a kind you do not know as plain text. With `queryEnabled` off, `recordsAvailable` is false and only saved items are returned. Granting use (`allowUse:true`, `allowed:true`) or confirming `setup` from here fails with `MEMORY_USER_CONFIRMATION_REQUIRED`: only the phone's own pages or a confirmation card can do that. In a conversation prefer `taku_phone.library_timeline`, `library_reminders`, `library_restore`, `library_import_plans` and the four tools above. Records the user had forgotten are left out of `items`, `more` and the counts.
 

@@ -398,6 +398,7 @@ Use Assistant v59 with **this revision of the Broker** (including `memoryFocus`)
 ```sh
 bash system/memory/build.sh
 bash system/memory/build-tests.sh
+bash system/memory/test-storage-host.sh   # host only: both encrypted stores, compiled from this checkout into a temporary directory
 bash system/memory/test-host.sh   # host only: ROM native-library packaging contract + missing-library fallback
 bash system/assistant/build.sh
 bash system/surfaces/build.sh

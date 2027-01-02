@@ -65,7 +65,7 @@ class TakuMenuItem @JvmOverloads constructor(context: Context, attrs: AttributeS
         background = TakuShapes.fill(context, if (isSelected || isPressed) colors.fillsControlBackground else 0, TakuRadius.COMPACT_CARDS)
         TakuTheme.text(label, TakuText.BODY_16_24, colors.labelsPrimary)
         iconView.visibility = if (icon == null) GONE else VISIBLE
-        icon?.let { TakuIcons.apply(iconView, it, colors.iconsPrimary, TakuSize.MENU_ITEM_ICON) }
+        icon?.let { TakuIcons.fit(iconView, it, colors.iconsPrimary, TakuSize.MENU_ITEM_ICON) }
         alpha = if (isEnabled) 1f else TakuOpacity.DISABLED
     }
 

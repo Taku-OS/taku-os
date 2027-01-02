@@ -39,8 +39,13 @@ enum class TakuGlassPreset(frost: Float, refraction: Float, depth: Float, disper
     val frost: Float get() = optics.frost
 }
 
-/** Color helpers for stacked translucent fills. */
+/** Color helpers for stacked translucent fills and for colors between two states. */
 object TakuColor {
+    private val between = android.animation.ArgbEvaluator()
+
+    /** The color [fraction] of the way from [from] to [to]. */
+    internal fun blend(from: Int, to: Int, fraction: Float): Int = between.evaluate(fraction, from, to) as Int
+
     /** [top] drawn over [bottom] (source-over), as one ARGB color. */
     @JvmStatic
     fun over(top: Int, bottom: Int): Int {
