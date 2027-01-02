@@ -42,6 +42,7 @@ enum SaveApp {
             Set.of("player_video_title_view", "video_title", "reel_title"), Set.of("channel_name"), false);
 
     private static final Pattern COUNT = Pattern.compile("[\\s,，·:：]*[0-9][0-9.,]*\\s*[万千亿kmw]?\\+?$");
+    private static final Set<String> BLANK_TABS = Set.of("new tab", "about:blank", "新标签页", "新分頁");
     private static final Pattern READING_LIST = Pattern.compile("saved in [\"“]?reading list[\"”]?|已保存至“?阅读清单”?");
 
     /** The switch in {@code configure}, off until the user turns it on. */
@@ -82,8 +83,19 @@ enum SaveApp {
     boolean confirms(String text) { return confirmation.matcher(plain(text)).matches(); }
     /** Chromium's bookmark panel also opens for a link put on the reading list, which is not the page on screen. */
     static boolean readingList(String folder) { return READING_LIST.matcher(plain(folder)).matches(); }
-    /** A browser has no title view: the page's own title is on its WebView. */
+    /** A browser has no title view: the page's own title is on its document or, without one there, in the name of its window. */
     boolean readsWebPage() { return titles.isEmpty(); }
+
+    /**
+     * The page's title out of its window's, which Chrome words "Chrome: Example Domains". Empty when the window is named after
+     * the browser alone or shows a blank tab.
+     * @param browser what the browser calls itself on this phone
+     */
+    static String pageTitle(String windowTitle, String browser) {
+        String name = "(?:Google Chrome|Chrome|Chromium|" + Pattern.quote(browser) + ")";
+        String title = windowTitle.strip().replaceFirst("^" + name + "(?:\\s*：\\s*|:\\s+|:?$)", "");
+        return title.matches(name) || BLANK_TABS.contains(plain(title)) ? "" : title;
+    }
 
     private static String normal(String label) { return COUNT.matcher(plain(label)).replaceFirst(""); }
     private static String plain(String text) { return text.strip().toLowerCase(Locale.ROOT).replaceFirst("[.。!！]+$", ""); }

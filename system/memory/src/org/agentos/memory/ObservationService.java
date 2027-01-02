@@ -116,6 +116,7 @@ public final class ObservationService extends AccessibilityService implements Sa
  @Override public AccessibilityNodeInfo child(AccessibilityNodeInfo node,int index){return node.getChild(index,0);}
  @Override public AccessibilityNodeInfo now(AccessibilityNodeInfo node){return node.refresh()?node:null;}
  @Override public List<AccessibilityNodeInfo> byId(AccessibilityNodeInfo root,String id){return root.findAccessibilityNodeInfosByViewId(root.getPackageName()+":id/"+id);}
+ @Override public String windowTitle(int id){AccessibilityWindowInfo window=window(w->w.getId()==id);return window==null||window.getTitle()==null?"":window.getTitle().toString();}
  @Override public AccessibilityNodeInfo focused(AccessibilityNodeInfo root){return root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);}
  /** The platform tells a service about FLAG_SECURE only by refusing this call. Pixels are closed immediately, never read or saved. */
  @Override public void unlessSecure(int window,Runnable then){

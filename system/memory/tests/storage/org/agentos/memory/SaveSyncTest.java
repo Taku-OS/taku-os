@@ -52,6 +52,8 @@ public final class SaveSyncTest {
     private final Map<AccessibilityNodeInfo, AccessibilityNodeInfo> replaced = new HashMap<>();
     private AccessibilityNodeInfo active, pressed, focused;
     private int front = PAGE;
+    /** What the page's window is called. */
+    private String windowTitle = "";
     private boolean secure, slow;
     private Runnable lateAnswer;
     private Runnable beforeWrite = () -> { }, duringLook = () -> { };
@@ -87,6 +89,10 @@ public final class SaveSyncTest {
             @Override public List<AccessibilityNodeInfo> byId(AccessibilityNodeInfo root, String id) {
                 reads.add("byId " + id);
                 return all(root).stream().filter(node -> (root.getPackageName() + ":id/" + id).equals(node.getViewIdResourceName())).toList();
+            }
+            @Override public String windowTitle(int window) {
+                reads.add("windowTitle");
+                return window == PAGE ? windowTitle : "";
             }
             @Override public AccessibilityNodeInfo focused(AccessibilityNodeInfo root) { return focused; }
             @Override public void unlessSecure(int window, Runnable then) {
@@ -507,13 +513,13 @@ public final class SaveSyncTest {
     }
 
     private void noItemRead() {
-        List<String> items = new ArrayList<>(List.of("url_bar"));
+        List<String> items = new ArrayList<>(List.of("windowTitle", "byId url_bar"));
         for (SaveApp app : SaveApp.values()) {
-            items.addAll(app.titles);
-            items.addAll(app.authors);
+            for (String id : app.titles) items.add("byId " + id);
+            for (String id : app.authors) items.add("byId " + id);
         }
         assertEquals("a document brings its title along", 0, documents);
-        assertTrue(reads.toString(), reads.stream().noneMatch(read -> items.contains(read.substring("byId ".length()))));
+        assertTrue(reads.toString(), reads.stream().noneMatch(items::contains));
     }
 
     @Test public void nothingIsReadFromAProtectedWindow() throws Exception {
@@ -906,7 +912,11 @@ public final class SaveSyncTest {
         ReflectionHelpers.callInstanceMethod(window, "setDisplayId", ReflectionHelpers.ClassParameter.from(int.class, 0));
         Shadows.shadowOf(service).setWindows(List.of(window));
         service.root(PAGE);
-        assertEquals("the button, a child and the root, each alone", List.of(0, 0, 0), Fetches.ahead);
+        assertEquals("", service.windowTitle(PAGE));
+        ReflectionHelpers.callInstanceMethod(window, "setTitle", ReflectionHelpers.ClassParameter.from(CharSequence.class, "Chrome: Example Domains"));
+        assertEquals("Chrome: Example Domains", service.windowTitle(PAGE));
+        assertEquals("a window that is gone", "", service.windowTitle(OTHER));
+        assertEquals("the button, a child and the root, each alone, and none for a window's title", List.of(0, 0, 0), Fetches.ahead);
     }
 
     private static void connect(Object source) {
@@ -1070,34 +1080,193 @@ public final class SaveSyncTest {
         return event;
     }
 
-    /** What Chrome 159 reported on a Pixel 9 after a tap on the star in its menu, in that order and at that pace. No click is among it. */
-    private void tapStarInMenu(AccessibilityNodeInfo page, AccessibilityNodeInfo panel) {
+    /**
+     * Every event Chrome 159.0.8154.112 reported on a Pixel 9 after a tap on the star in its menu, in that order and at that
+     * pace. No click is among them. The panel still has its last title as it appears and takes the new one once it is in sight.
+     */
+    private void tapStarInMenu(AccessibilityNodeInfo page, AccessibilityNodeInfo panel, AccessibilityNodeInfo... around) {
         int state = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED, content = AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED;
         int subtree = AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE, none = AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED;
         show(CHROME, page);
+        add(active, around);
         AccessibilityNodeInfo frame = active;
         saves.follow(windows(MENU, AccessibilityEvent.WINDOWS_CHANGE_REMOVED));
         saves.follow(windows(PAGE, AccessibilityEvent.WINDOWS_CHANGE_ADDED));
-        pass(38);
-        saves.follow(reported(content, frame, subtree));
-        pass(4);
+        pass(14);
         add(active, panel);
+        panel.setVisibleToUser(false);
+        AccessibilityEvent appeared = opened(panel);
+        appeared.getText().set(0, "书签保存流程已关闭");
+        saves.follow(appeared);
+        pass(1);
         saves.follow(reported(content, frame, subtree));
-        saves.follow(opened(panel));
-        pass(10);
+        pass(1);
+        saves.follow(reported(content, node(CHROME, "bottom_sheet_content", FRAME, null), subtree));
+        panel.setVisibleToUser(true);
+        saves.follow(reported(state, panel, AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_TITLE));
+        pass(19);
         saves.follow(reported(content, frame, subtree));
-        AccessibilityEvent activity = event(state, CHROME, PAGE);
-        activity.setClassName("org.chromium.chrome.browser.ChromeTabbedActivity");
-        saves.follow(activity);
+        saves.follow(focusedActivity());
         saves.follow(event(AccessibilityEvent.TYPE_VIEW_FOCUSED, CHROME, PAGE));
-        pass(5);
-        saves.follow(reported(content, frame, subtree));
+        pass(2);
+        saves.follow(reported(content, panel, subtree));
         saves.follow(reported(state, panel, none));
-        saves.follow(reported(content, panel, none));
+        saves.follow(focusedPage(page));
         saves.follow(reported(AccessibilityEvent.TYPE_VIEW_FOCUSED, panel, none));
         for (int i = 0; i < 4; i++) {
             pass(100);
-            saves.follow(reported(content, frame, subtree));
+            saves.follow(reported(content, panel, subtree));
+        }
+    }
+
+    private AccessibilityEvent focusedActivity() {
+        AccessibilityEvent event = reported(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED, active, AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED);
+        event.setClassName("org.chromium.chrome.browser.ChromeTabbedActivity");
+        event.getText().add(windowTitle);
+        return event;
+    }
+
+    /** The page's host as it gets the focus back. A new document is reported in the same words. */
+    private static AccessibilityEvent focusedPage(AccessibilityNodeInfo page) {
+        AccessibilityEvent event = reported(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED, page.getChild(1), AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED);
+        event.setContentDescription("网页视图");
+        return event;
+    }
+
+    private static AccessibilityEvent renamed() { return windows(PAGE, AccessibilityEvent.WINDOWS_CHANGE_TITLE); }
+
+    /** The address as Chrome shows it: without its scheme, so it is no link. */
+    private static AccessibilityNodeInfo addressBar(String address) {
+        AccessibilityNodeInfo bar = node(CHROME, "url_bar", "android.widget.EditText", address);
+        bar.setEditable(true);
+        return bar;
+    }
+
+    private static AccessibilityNodeInfo savedPanel() { return panel("书签已保存", "已保存至“移动设备书签”"); }
+
+    @Test public void theRecordedStarKeepsTheTitleOfItsWindow() throws Exception {
+        on(SaveApp.BROWSER);
+        windowTitle = "Chrome: Example Domains";
+        secure = true;
+        tapStarInMenu(page(CHROME, ""), savedPanel(), addressBar("iana.org/help/example-domains"));
+        nothingSaved("a protected window");
+        assertEquals(List.of(), reads);
+        assertEquals(0, documents);
+        secure = false;
+        for (String folder : List.of("已保存至“阅读清单”", "Saved in Reading list")) {
+            tapStarInMenu(page(CHROME, ""), panel("书签已保存", folder), addressBar("iana.org/help/example-domains"));
+            nothingSaved(folder);
+        }
+        noItemRead();
+
+        reads.clear();
+        slow = true;
+        tapStarInMenu(page(CHROME, ""), savedPanel(), addressBar("iana.org/help/example-domains"));
+        assertEquals("before the first answer", List.of(), reads);
+        Runnable first = lateAnswer;
+        lateAnswer = null;
+        first.run();
+        pass(SaveSync.CHECK_GAP_MS);
+        assertNotNull("proven and checked again", lateAnswer);
+        noItemRead();
+        slow = false;
+        lateAnswer.run();
+        nothingSavedBut("Example Domains");
+        assertNull("no scheme is made up", saved().get(0).sourceUrl);
+
+        // The answer is there before the page has its focus back.
+        windowTitle = "Chrome: 另一页";
+        tapStarInMenu(page(CHROME, ""), savedPanel(), addressBar("iana.org/help"));
+        pass(SaveSync.CONFIRM_MS * 2);
+        assertEquals("另一页", saved().get(0).title);
+        // A document that has a title is asked first.
+        tapStarInMenu(page(CHROME, TITLE), savedPanel());
+        pass(SaveSync.CONFIRM_MS * 2);
+        assertEquals(TITLE, saved().get(0).title);
+    }
+
+    @Test public void aWindowNamedAfterItsBrowserGivesNoTitle() throws Exception {
+        for (String title : List.of("Chrome: 标题", "Google Chrome: 标题", "Chromium: 标题", "Chrome：标题", "Chrome ： 标题", "My Browser: 标题", "标题", " 标题 "))
+            assertEquals(title, "标题", SaveApp.pageTitle(title, "My Browser"));
+        assertEquals("only its own name", "Chrome: 标题", SaveApp.pageTitle("Chrome: Chrome: 标题", "Chrome"));
+        for (String title : List.of("Chrome tips: part 1", "Chromebook", "chrome://version", "Jelly: 标题"))
+            assertEquals(title, title, SaveApp.pageTitle(title, "Chrome"));
+        on(SaveApp.BROWSER);
+        for (String title : List.of("", "  ", "Chrome", "Chrome:", "Chrome: ", "Chrome：", "Google Chrome", "Chromium", "Chrome: Chrome", CHROME,
+                "New tab", "Chrome: New Tab", "新标签页", "Chrome: 新标签页", "Chrome：新标签页", "Chrome: about:blank")) {
+            windowTitle = title;
+            pass(SaveSync.CONFIRM_MS);
+            tapStarInMenu(page(CHROME, ""), savedPanel());
+            nothingSaved("\"" + title + "\"");
+        }
+        windowTitle = "Chrome: " + TITLE;
+        show(CHROME, add(node(CHROME, "compositor_view_holder", FRAME, null), node(CHROME, null, WEB_VIEW, null)), savedPanel());
+        saves.follow(opened(active.getChild(1)));
+        nothingSaved("a window's title without a document it could belong to");
+    }
+
+    @Test public void aPageThatChangesAfterItWasReadIsNotKept() throws Exception {
+        on(SaveApp.BROWSER);
+        for (String when : List.of("while it settles", "before the write")) {
+            for (String what : List.of("window title", "document", "address", "nothing", "address out of sight")) {
+                pass(SaveSync.CONFIRM_MS);
+                int before = saved().size();
+                windowTitle = "Chrome: " + what + " " + when;
+                AccessibilityNodeInfo page = page(CHROME, ""), bar = addressBar("iana.org/help/example-domains"), panel = savedPanel();
+                show(CHROME, page, bar, panel);
+                Runnable change = switch (what) {
+                    case "window title" -> () -> windowTitle = "Chrome: 没有收藏的下一页";
+                    case "document" -> () -> replaced.put(document(page), web(node(CHROME, null, WEB_VIEW, ""), "rootWebArea"));
+                    case "address" -> () -> bar.setText("iana.org/help");
+                    case "address out of sight" -> () -> bar.setVisibleToUser(false);
+                    default -> () -> { };
+                };
+                if (when.equals("before the write")) beforeWrite = change;
+                documents = 0;
+                saves.follow(opened(panel));
+                if (when.equals("while it settles")) {
+                    pass(SaveSync.CHECK_GAP_MS + SaveSync.SETTLE_MS / 2);
+                    assertTrue("read", documents > 0);
+                    change.run();
+                }
+                pass(SaveSync.CONFIRM_MS * 2);
+                beforeWrite = () -> { };
+                boolean same = what.equals("nothing") || what.equals("address out of sight");
+                assertEquals(what + " " + when, before + (same ? 1 : 0), saved().size());
+            }
+        }
+    }
+
+    /** The focus that comes back and a new document are reported in the same words, so one such report is let through, and only then. */
+    @Test public void onlyTheReturningFocusIsNotANavigation() throws Exception {
+        on(SaveApp.BROWSER);
+        for (boolean answered : new boolean[] {true, false}) {
+            for (String what : List.of("focus", "focus and a navigation", "another tab", "another title", "too late", "another window")) {
+                // Nothing was looked at yet that it could differ from. Its title's event is what tells then.
+                if (what.equals("another tab") && !answered) continue;
+                pass(SaveSync.CONFIRM_MS);
+                int before = saved().size();
+                windowTitle = "Chrome: " + what + " " + answered;
+                AccessibilityNodeInfo page = page(CHROME, ""), panel = savedPanel();
+                show(CHROME, page, panel);
+                slow = !answered;
+                saves.follow(opened(panel));
+                AccessibilityEvent activity = focusedActivity();
+                if (what.equals("another window"))
+                    ReflectionHelpers.setField(android.view.accessibility.AccessibilityRecord.class, activity, "mSourceWindowId", OTHER);
+                saves.follow(activity);
+                if (what.equals("too late")) pass(SaveSync.REFOCUS_MS + 1);
+                if (what.equals("another tab")) replaced.put(page.getChild(1), host(CHROME, null, FRAME, ""));
+                if (what.equals("another title")) saves.follow(renamed());
+                saves.follow(focusedPage(page));
+                if (what.equals("focus and a navigation")) saves.follow(focusedPage(page));
+                if (slow) {
+                    slow = false;
+                    lateAnswer.run();
+                }
+                pass(SaveSync.CONFIRM_MS * 2);
+                assertEquals(what + " " + answered, before + (what.equals("focus") ? 1 : 0), saved().size());
+            }
         }
     }
 
@@ -1170,7 +1339,7 @@ public final class SaveSyncTest {
             }
         }
         for (java.util.function.Consumer<AccessibilityNodeInfo> secret : List.<java.util.function.Consumer<AccessibilityNodeInfo>>of(
-                node -> node.setPassword(true), node -> node.setAccessibilityDataSensitive(true))) {
+                node -> node.setPassword(true), node -> node.setAccessibilityDataSensitive(true), node -> node.setVisibleToUser(false))) {
             AccessibilityNodeInfo panel = panel(words, words);
             secret.accept(panel);
             others.add(panel);
@@ -1179,6 +1348,7 @@ public final class SaveSyncTest {
         for (AccessibilityNodeInfo other : others) {
             if (other.getPaneTitle() == null) other.setPaneTitle(words);
             events.add(opened(other));
+            events.add(reported(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED, other, AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_TITLE));
         }
         AccessibilityNodeInfo panel = panel(words, "已保存至“移动设备书签”");
         for (int type : new int[] {AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED, AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED}) {
@@ -1186,8 +1356,7 @@ public final class SaveSyncTest {
             event.getText().add(words);
             events.add(event);
         }
-        for (int changes : new int[] {AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED, AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_TITLE,
-                AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_DISAPPEARED})
+        for (int changes : new int[] {AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED, AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_DISAPPEARED})
             events.add(reported(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED, panel, changes));
         for (java.util.function.Consumer<AccessibilityEvent> change : List.<java.util.function.Consumer<AccessibilityEvent>>of(
                 event -> event.setPassword(true), event -> event.setAccessibilityDataSensitive(true),
@@ -1254,6 +1423,7 @@ public final class SaveSyncTest {
                     // The page's own frame, with and without its node, looks just like the panel's.
                     () -> saves.follow(reported(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED, page.getChild(1), AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED)),
                     () -> saves.follow(navigated(FRAME)),
+                    () -> saves.follow(renamed()),
                     () -> saves.follow(reported(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
                             web(node(CHROME, "bottom_sheet", FRAME, null), "genericContainer"), AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED)),
                     () -> saves.follow(clicked(CHROME, button(CHROME, null, "Back"), "Back")),

@@ -29,8 +29,8 @@ import org.agentos.notebook.NotebookStore;
  * in it is reported, so there the bookmark panel that opens stands in for the click. Nothing of a window is looked at before
  * it is known not to be protected against capture, save for the one control an event itself reports: as the clicked button, as
  * the app's notice, or as the frame that changed, which may be that notice. No title, address or web document is fetched
- * before the save is proven. Whatever the user does next moves {@link #interactionEpoch} on, and {@link #stands} is the one
- * check that every step, the library's own included, has to pass.
+ * before the save is proven, a window's title included. Whatever the user does next moves {@link #interactionEpoch} on, and
+ * {@link #stands} is the one check that every step, the library's own included, has to pass.
  */
 final class SaveSync {
     /** How long a save may take to be proven, and how long its notice may still turn up after the next click. */
@@ -40,6 +40,8 @@ final class SaveSync {
     static final long CHECK_GAP_MS = 350;
     /** Scrolling is reported up to a tenth of a second late, so what was read waits this long for it. */
     static final long SETTLE_MS = 150;
+    /** How soon after its activity has the focus again a browser's page reports that. Recorded: 2 ms, from the same dispatch. */
+    static final long REFOCUS_MS = 250;
     private static final int MAX_TITLE = 200;
     /** What a browser keeps its page in: Chromium's and Jelly's. */
     private static final Set<String> PAGE_HOLDERS = Set.of("compositor_view_holder", "webView");
@@ -50,6 +52,7 @@ final class SaveSync {
 
     /** Chromium's panel for a new bookmark, and the line in it that says where the bookmark went. */
     private static final String PANEL = "bottom_sheet", PANEL_FOLDER = "bookmark_title";
+    private static final int PANE_SHOWN = AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_APPEARED | AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_TITLE;
 
     /** What the accessibility service can see and check. Every node comes alone, without any the platform would fetch ahead. */
     interface Screen {
@@ -65,6 +68,8 @@ final class SaveSync {
         AccessibilityNodeInfo now(AccessibilityNodeInfo node);
         /** The app's own views with this id, given without the package. */
         List<AccessibilityNodeInfo> byId(AccessibilityNodeInfo root, String id);
+        /** What the window is called, empty if it has no name or is gone. A browser names it after its page. */
+        String windowTitle(int window);
         /** The node with the input focus, or null. */
         AccessibilityNodeInfo focused(AccessibilityNodeInfo root);
         /** Runs {@code then} only if the window is not protected against capture. */
@@ -91,6 +96,18 @@ final class SaveSync {
     private enum Button { GONE, OFFERED, SAVED }
     private record Item(String title, String author, String link) {}
     private record Notice(AccessibilityNodeInfo control, String text) {}
+    /**
+     * A browser's page as it was read.
+     * @param address as the address field words it, empty while the field is out of sight or in use
+     * @param link the same, if it is complete enough to be a link, or empty
+     */
+    private record Page(AccessibilityNodeInfo document, String windowTitle, String address, String link) {
+        /** An address that has scrolled out of sight says nothing. One that reads differently does. */
+        boolean same(Page now) {
+            return now != null && document.equals(now.document) && windowTitle.equals(now.windowTitle)
+                    && (address.isEmpty() || now.address.isEmpty() || address.equals(now.address));
+        }
+    }
 
     private final class Click {
         final SaveApp app;
@@ -107,8 +124,8 @@ final class SaveSync {
         Phase phase = Phase.PROBING;
         /** The views that may hold the page, as first seen. Another tab brings its own. */
         List<AccessibilityNodeInfo> hosts = List.of();
-        /** The page that was read. Null until then: fetching this node brings its title along. */
-        AccessibilityNodeInfo document;
+        /** The page that was read. Null until then: each part of it can tell the title. */
+        Page page;
         /** The notice shown at the first look. Unless it announced itself it was there before, and proves nothing until it changes. */
         Notice earlier;
         /** The notices that announced themselves since the click. */
@@ -150,6 +167,9 @@ final class SaveSync {
     private Click click;
     /** When each app's save button was last clicked, or its panel opened without a click. Outlives the click, whatever became of it. */
     private final Map<SaveApp, Long> saveClicks = new EnumMap<>(SaveApp.class);
+    /** The window whose activity last reported having the focus, until its page has reported the same, and when that was. */
+    private int focusedWindow = Screen.NO_WINDOW;
+    private long focusedAt;
 
     SaveSync(MemoryStore store, Screen screen, Handler main, Executor writes) {
         this.store = store;
@@ -173,6 +193,10 @@ final class SaveSync {
             case AccessibilityEvent.TYPE_WINDOWS_CHANGED -> windowsChanged(event);
             case AccessibilityEvent.TYPE_VIEW_SCROLLED -> scrolled(event);
             case AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED, AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
+                if (activityFocused(event)) {
+                    focusedWindow = event.getWindowId();
+                    focusedAt = event.getEventTime();
+                }
                 if (click == null) panelOpened(event);
                 else changed(event);
             }
@@ -203,12 +227,13 @@ final class SaveSync {
     }
 
     /**
-     * Only the browser's own panel, only as it opens, and not right after another save, whose panel it may be. The event
-     * brings the words, so the panel is asked for only once they match.
+     * Only the browser's own panel, only as it opens, and not right after another save, whose panel it may be. Chrome's
+     * appears under the title it had when it last closed and takes its new one once it is in sight, so either event may be
+     * the one that says it. The event brings the words, so the panel is asked for only once they match.
      */
     private void panelOpened(AccessibilityEvent event) {
         if (event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-                || (event.getContentChangeTypes() & AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_APPEARED) == 0
+                || (event.getContentChangeTypes() & PANE_SHOWN) == 0
                 || event.isPassword() || event.isAccessibilityDataSensitive()) return;
         String source = String.valueOf(event.getPackageName());
         SaveApp app = SaveApp.of(source);
@@ -219,7 +244,7 @@ final class SaveSync {
         int window = screen.owner(event.getWindowId());
         if (window == Screen.NO_WINDOW) return;
         AccessibilityNodeInfo panel = screen.source(event);
-        if (panel == null || panel.isPassword() || panel.isAccessibilityDataSensitive() || fromPage(panel) || !PANEL.equals(id(panel))) return;
+        if (panel == null || !readable(panel) || fromPage(panel) || !PANEL.equals(id(panel))) return;
         saveClicks.put(app, at);
         Click next = new Click(app, source, "", null, window, false, at, true);
         next.byPanel = true;
@@ -234,7 +259,13 @@ final class SaveSync {
     }
 
     private void windowsChanged(AccessibilityEvent event) {
-        if (click == null || (event.getWindowChanges() & AccessibilityEvent.WINDOWS_CHANGE_ACTIVE) == 0) return;
+        if (click == null) return;
+        if (click.app.readsWebPage() && event.getWindowId() == click.window
+                && (event.getWindowChanges() & AccessibilityEvent.WINDOWS_CHANGE_TITLE) != 0) {
+            advance();   // Another page. Known at any step without reading either title.
+            return;
+        }
+        if ((event.getWindowChanges() & AccessibilityEvent.WINDOWS_CHANGE_ACTIVE) == 0) return;
         boolean menuClosed = click.menuCloses && event.getWindowId() == click.window && screen.front() == click.window;
         if (menuClosed) click.menuCloses = false;
         else advance();
@@ -247,10 +278,8 @@ final class SaveSync {
 
     private void changed(AccessibilityEvent event) {
         if (click == null || event.getWindowId() != click.window || event.getEventTime() < click.at) return;
-        int changes = event.getContentChangeTypes();
-        int panes = AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_APPEARED | AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_TITLE;
-        if ((changes & panes) != 0) announced(event);
-        else if (click.app.readsWebPage() && navigated(event)) advance();
+        if ((event.getContentChangeTypes() & PANE_SHOWN) != 0) announced(event);
+        else if (click.app.readsWebPage() && hostChanged(event) && !focusReturned(event)) advance();
     }
 
     /**
@@ -258,10 +287,33 @@ final class SaveSync {
      * changed below it, the notice being added included, so a frame counts only without a kind. Chromium's bookmark panel
      * is such a frame too and reports itself the same way as it opens.
      */
-    private boolean navigated(AccessibilityEvent event) {
+    private boolean hostChanged(AccessibilityEvent event) {
         String type = String.valueOf(event.getClassName());
         if (!FRAME.equals(type)) return WEB_VIEW.equals(type);
         return event.getContentChangeTypes() == AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED && !isNotice(screen.source(event));
+    }
+
+    /** A window that gets the focus reports itself under its activity's name. What changes inside it has a view's name. */
+    private static boolean activityFocused(AccessibilityEvent event) {
+        return event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && event.getClassName() != null
+                && event.getContentChangeTypes() == AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED
+                && !event.getClassName().toString().startsWith("android.");
+    }
+
+    /**
+     * Chromium's host view reports the focus coming back, as when the menu closes, just as it reports a new document. Only
+     * the first report right after the activity's own is taken for that, so a navigation at the same moment is one too many.
+     * It proves nothing about the page: {@link #stands} compares that at the next step as at any other.
+     */
+    private boolean focusReturned(AccessibilityEvent event) {
+        long since = event.getEventTime() - focusedAt;
+        boolean returned = FRAME.contentEquals(event.getClassName()) && event.getWindowId() == focusedWindow && since >= 0 && since <= REFOCUS_MS;
+        if (returned) focusedWindow = Screen.NO_WINDOW;
+        return returned;
+    }
+
+    private boolean samePage(Click since, AccessibilityNodeInfo root) {
+        return since.hosts.equals(hosts(root)) && (since.page == null || since.page.same(page(since, root)));
     }
 
     private static boolean confirms(SaveApp app, AccessibilityEvent event) {
@@ -398,8 +450,7 @@ final class SaveSync {
         AccessibilityNodeInfo button = now(since);
         Button state = state(since.app, button);
         if (since.app.readsWebPage())
-            return since.hosts.equals(hosts(root)) && (since.document == null || since.document.equals(document(root)))
-                    && !(phase.proven() && state == Button.OFFERED);
+            return samePage(since, root) && !(phase.proven() && state == Button.OFFERED);
         // Here only the button tells which item was saved. Once it is gone no notice can say so in its place.
         return phase.proven() ? state == Button.SAVED && since.inPlace(button) : state != Button.GONE;
     }
@@ -429,10 +480,12 @@ final class SaveSync {
         if (focused != null && (focused.isPassword() || focused.isAccessibilityDataSensitive())) return null;
         String title, author = "", link = "";
         if (click.app.readsWebPage()) {
-            click.document = document(root);
-            title = click.document == null ? "" : text(click.document);
-            String address = BrowserAddress.committed(controls(root, Set.of(BrowserAddress.viewId(click.source))));
-            if (address != null) link = address;
+            click.page = page(click, root);
+            if (click.page == null) return null;
+            title = text(click.page.document);
+            // Chrome 159 leaves its document without a title and has it in the window's.
+            if (title.isEmpty()) title = line(SaveApp.pageTitle(click.page.windowTitle, sourceLabel(click.source)));
+            link = click.page.link;
         } else if (click.app.feed) {
             AccessibilityNodeInfo button = now(click);
             if (button == null) return null;
@@ -444,6 +497,17 @@ final class SaveSync {
             author = only(controls(root, click.app.authors));
         }
         return title.isEmpty() ? null : new Item(title, author, link);
+    }
+
+    /** Only for a proven save. Null unless the document is certain. */
+    private Page page(Click click, AccessibilityNodeInfo root) {
+        AccessibilityNodeInfo document = document(root);
+        if (document == null) return null;
+        List<AccessibilityNodeInfo> bars = controls(root, Set.of(BrowserAddress.viewId(click.source)));
+        String address = bars.stream().filter(bar -> !bar.isFocused() && bar.getText() != null)
+                .map(bar -> bar.getText().toString().strip()).findFirst().orElse("");
+        String link = BrowserAddress.committed(bars);
+        return new Page(document, screen.windowTitle(click.window), address, link == null ? "" : link);
     }
 
     private List<AccessibilityNodeInfo> controls(AccessibilityNodeInfo root, Collection<String> ids) {
@@ -550,8 +614,10 @@ final class SaveSync {
     }
 
     /** The first line. A caption's remaining lines are the post itself. */
-    private static String text(AccessibilityNodeInfo node) {
-        String line = node.getText() == null ? "" : node.getText().toString().strip().lines().findFirst().orElse("").strip();
+    private static String text(AccessibilityNodeInfo node) { return node.getText() == null ? "" : line(node.getText().toString()); }
+
+    private static String line(String text) {
+        String line = text.strip().lines().findFirst().orElse("").strip();
         return line.length() <= MAX_TITLE ? line : line.substring(0, line.offsetByCodePoints(0, line.codePointCount(0, MAX_TITLE)));
     }
 
