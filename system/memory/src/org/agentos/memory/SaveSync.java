@@ -25,11 +25,12 @@ import org.agentos.notebook.NotebookStore;
  * Keeps what the user saves in another app, for the apps they switched on. Independent of page capture: neither needs the
  * other to be on.
  *
- * <p>One click is followed at a time, through the steps of {@link Phase}. Nothing of a window is looked at before it is
- * known not to be protected against capture, save for the one control an event itself reports as the clicked button or as the
- * app's notice. No title, address or web document is fetched before the save is proven. Whatever the user does next
- * moves {@link #interactionEpoch} on, and {@link #stands} is the one check that every step, the library's own included,
- * has to pass.
+ * <p>One click is followed at a time, through the steps of {@link Phase}. Chrome closes its menu before the click on the star
+ * in it is reported, so there the bookmark panel that opens stands in for the click. Nothing of a window is looked at before
+ * it is known not to be protected against capture, save for the one control an event itself reports: as the clicked button, as
+ * the app's notice, or as the frame that changed, which may be that notice. No title, address or web document is fetched
+ * before the save is proven. Whatever the user does next moves {@link #interactionEpoch} on, and {@link #stands} is the one
+ * check that every step, the library's own included, has to pass.
  */
 final class SaveSync {
     /** How long a save may take to be proven, and how long its notice may still turn up after the next click. */
@@ -46,6 +47,9 @@ final class SaveSync {
     private static final String WEB_VIEW = "android.webkit.WebView", FRAME = "android.widget.FrameLayout";
     /** Chromium names the role of every node that comes from a page, and of no other. */
     private static final String WEB_ROLE = "AccessibilityNodeInfo.chromeRole", DOCUMENT = "rootWebArea";
+
+    /** Chromium's panel for a new bookmark, and the line in it that says where the bookmark went. */
+    private static final String PANEL = "bottom_sheet", PANEL_FOLDER = "bookmark_title";
 
     /** What the accessibility service can see and check. Every node comes alone, without any the platform would fetch ahead. */
     interface Screen {
@@ -67,7 +71,7 @@ final class SaveSync {
         void unlessSecure(int window, Runnable then);
     }
 
-    /** From the click to the library. Without a click there is nothing to follow. */
+    /** From the click, or the panel in its place, to the library. */
     private enum Phase {
         /** Waiting to hear that the window is not protected. */
         PROBING,
@@ -91,6 +95,7 @@ final class SaveSync {
     private final class Click {
         final SaveApp app;
         final String source, label;
+        /** Null when it went with its menu. */
         final AccessibilityNodeInfo button;
         final Rect place = new Rect();
         final int window;
@@ -108,6 +113,8 @@ final class SaveSync {
         Notice earlier;
         /** The notices that announced themselves since the click. */
         final Set<AccessibilityNodeInfo> announced = new HashSet<>();
+        /** No click was reported, only the panel. What was clicked is not known then. */
+        boolean byPanel;
         boolean offered;
         long checked;
 
@@ -141,7 +148,7 @@ final class SaveSync {
     private final AtomicLong interactionEpoch = new AtomicLong();
     /** Main thread only, like everything here except {@link #keep} and what it asks. */
     private Click click;
-    /** When each app's save button was last clicked. Outlives the click, whatever became of it. */
+    /** When each app's save button was last clicked, or its panel opened without a click. Outlives the click, whatever became of it. */
     private final Map<SaveApp, Long> saveClicks = new EnumMap<>(SaveApp.class);
 
     SaveSync(MemoryStore store, Screen screen, Handler main, Executor writes) {
@@ -165,7 +172,10 @@ final class SaveSync {
             case AccessibilityEvent.TYPE_VIEW_CLICKED -> clicked(event);
             case AccessibilityEvent.TYPE_WINDOWS_CHANGED -> windowsChanged(event);
             case AccessibilityEvent.TYPE_VIEW_SCROLLED -> scrolled(event);
-            case AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED, AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> changed(event);
+            case AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED, AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
+                if (click == null) panelOpened(event);
+                else changed(event);
+            }
             default -> { }
         }
     }
@@ -189,8 +199,37 @@ final class SaveSync {
         Long before = saveClicks.put(app, at);
         Click next = new Click(app, source, label, button, window, event.getWindowId() != window, at,
                 before == null || at - before >= CONFIRM_MS);
+        begin(next);
+    }
+
+    /**
+     * Only the browser's own panel, only as it opens, and not right after another save, whose panel it may be. The event
+     * brings the words, so the panel is asked for only once they match.
+     */
+    private void panelOpened(AccessibilityEvent event) {
+        if (event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                || (event.getContentChangeTypes() & AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_APPEARED) == 0
+                || event.isPassword() || event.isAccessibilityDataSensitive()) return;
+        String source = String.valueOf(event.getPackageName());
+        SaveApp app = SaveApp.of(source);
+        if (app != SaveApp.BROWSER || !allowed(app) || !confirms(app, event)) return;
+        long at = Math.min(event.getEventTime(), SystemClock.uptimeMillis());
+        Long before = saveClicks.get(app);
+        if (before != null && at - before < CONFIRM_MS) return;
+        int window = screen.owner(event.getWindowId());
+        if (window == Screen.NO_WINDOW) return;
+        AccessibilityNodeInfo panel = screen.source(event);
+        if (panel == null || panel.isPassword() || panel.isAccessibilityDataSensitive() || fromPage(panel) || !PANEL.equals(id(panel))) return;
+        saveClicks.put(app, at);
+        Click next = new Click(app, source, "", null, window, false, at, true);
+        next.byPanel = true;
+        next.announced.add(panel);
+        begin(next);
+    }
+
+    private void begin(Click next) {
         click = next;
-        main.postAtTime(() -> { if (click == next && next.phase.untilConfirmed()) advance(); }, at + CONFIRM_MS);
+        main.postAtTime(() -> { if (click == next && next.phase.untilConfirmed()) advance(); }, next.at + CONFIRM_MS);
         probe(next, () -> firstLook(next));
     }
 
@@ -211,23 +250,33 @@ final class SaveSync {
         int changes = event.getContentChangeTypes();
         int panes = AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_APPEARED | AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_TITLE;
         if ((changes & panes) != 0) announced(event);
-        else if (click.app.readsWebPage() && navigated(String.valueOf(event.getClassName()), changes)) advance();
+        else if (click.app.readsWebPage() && navigated(event)) advance();
     }
 
     /**
      * Chromium reports a new document as a change of its host view, without saying which kind. Any other frame reports what
-     * changed below it, the notice being added included, so a frame counts only without a kind.
+     * changed below it, the notice being added included, so a frame counts only without a kind. Chromium's bookmark panel
+     * is such a frame too and reports itself the same way as it opens.
      */
-    private static boolean navigated(String type, int changes) {
-        return WEB_VIEW.equals(type) || FRAME.equals(type) && changes == AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED;
+    private boolean navigated(AccessibilityEvent event) {
+        String type = String.valueOf(event.getClassName());
+        if (!FRAME.equals(type)) return WEB_VIEW.equals(type);
+        return event.getContentChangeTypes() == AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED && !isNotice(screen.source(event));
+    }
+
+    private static boolean confirms(SaveApp app, AccessibilityEvent event) {
+        return event.getText().stream().anyMatch(text -> app.confirms(String.valueOf(text)));
+    }
+
+    private boolean isNotice(AccessibilityNodeInfo control) {
+        return control != null && click.app.notices.contains(id(control)) && !fromPage(control);
     }
 
     /** The words come with the event, so a control is asked for only if it says what the notice would say. */
     private void announced(AccessibilityEvent event) {
-        if (!click.source.contentEquals(String.valueOf(event.getPackageName()))
-                || event.getText().stream().noneMatch(text -> click.app.confirms(String.valueOf(text)))) return;
+        if (!click.source.contentEquals(String.valueOf(event.getPackageName())) || !confirms(click.app, event)) return;
         AccessibilityNodeInfo control = screen.source(event);
-        if (control != null && click.app.notices.contains(id(control)) && !fromPage(control)) click.announced.add(control);
+        if (isNotice(control)) click.announced.add(control);
     }
 
     /** The answer may come late or never, so it is taken only while the click still stands. */
@@ -262,7 +311,14 @@ final class SaveSync {
         if (state == Button.OFFERED || current.app.offers(current.label)
                 && (state == Button.GONE || current.app.saved(label(button)))) current.offered = true;
         if (state == Button.SAVED && current.offered) return true;
-        return newNotice(current) && state != Button.OFFERED;
+        return newNotice(current) && state != Button.OFFERED && (!current.byPanel || keepsShownPage(current));
+    }
+
+    /** The panel does not say which page it is for, only where that went. Until it says so nothing is certain. */
+    private boolean keepsShownPage(Click current) {
+        AccessibilityNodeInfo root = screen.root(current.window);
+        String folder = root == null ? "" : only(controls(root, Set.of(PANEL_FOLDER)));
+        return !folder.isEmpty() && !SaveApp.readingList(folder);
     }
 
     /**
@@ -280,7 +336,7 @@ final class SaveSync {
     private Notice notice(Click current, AccessibilityNodeInfo root) {
         if (root == null) return null;
         for (AccessibilityNodeInfo control : controls(root, current.app.notices))
-            if (current.app.confirms(label(control))) return new Notice(control, label(control));
+            if (current.app.confirms(words(control))) return new Notice(control, words(control));
         return null;
     }
 
@@ -480,6 +536,12 @@ final class SaveSync {
     private static String label(AccessibilityNodeInfo node) {
         CharSequence label = node.getContentDescription() == null ? node.getText() : node.getContentDescription();
         return label == null ? "" : label.toString();
+    }
+
+    /** What a notice says. A panel has no text of its own, only the title it is announced with. */
+    private static String words(AccessibilityNodeInfo notice) {
+        String label = label(notice);
+        return label.isEmpty() && notice.getPaneTitle() != null ? notice.getPaneTitle().toString() : label;
     }
 
     private static String label(AccessibilityEvent event) {

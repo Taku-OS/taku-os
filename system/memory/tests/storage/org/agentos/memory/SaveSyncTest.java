@@ -1043,6 +1043,250 @@ public final class SaveSyncTest {
         nothingSavedBut(TITLE);
     }
 
+    /** Chrome's bookmark panel. Its title is a pane title: the frame itself has neither text nor description. */
+    private static AccessibilityNodeInfo panel(String title, String folder) {
+        AccessibilityNodeInfo panel = node(CHROME, "bottom_sheet", FRAME, null);
+        panel.setPaneTitle(title);
+        return add(panel, node(CHROME, "bookmark_title", "android.widget.TextView", folder),
+                node(CHROME, "bookmark_subtitle", "android.widget.TextView", "someone@example.com"));
+    }
+
+    private static AccessibilityEvent reported(int type, AccessibilityNodeInfo node, int changes) {
+        AccessibilityEvent event = event(type, String.valueOf(node.getPackageName()), PAGE);
+        event.setClassName(node.getClassName());
+        event.setContentChangeTypes(changes);
+        if (node.getPaneTitle() != null && type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) event.getText().add(node.getPaneTitle());
+        Shadows.shadowOf(event).setSourceNode(node);
+        return event;
+    }
+
+    private static AccessibilityEvent opened(AccessibilityNodeInfo panel) {
+        return reported(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED, panel, AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_APPEARED);
+    }
+
+    private static AccessibilityEvent windows(int window, int change) {
+        AccessibilityEvent event = event(AccessibilityEvent.TYPE_WINDOWS_CHANGED, null, window);
+        ReflectionHelpers.setField(event, "mWindowChangeTypes", change);
+        return event;
+    }
+
+    /** What Chrome 159 reported on a Pixel 9 after a tap on the star in its menu, in that order and at that pace. No click is among it. */
+    private void tapStarInMenu(AccessibilityNodeInfo page, AccessibilityNodeInfo panel) {
+        int state = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED, content = AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED;
+        int subtree = AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE, none = AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED;
+        show(CHROME, page);
+        AccessibilityNodeInfo frame = active;
+        saves.follow(windows(MENU, AccessibilityEvent.WINDOWS_CHANGE_REMOVED));
+        saves.follow(windows(PAGE, AccessibilityEvent.WINDOWS_CHANGE_ADDED));
+        pass(38);
+        saves.follow(reported(content, frame, subtree));
+        pass(4);
+        add(active, panel);
+        saves.follow(reported(content, frame, subtree));
+        saves.follow(opened(panel));
+        pass(10);
+        saves.follow(reported(content, frame, subtree));
+        AccessibilityEvent activity = event(state, CHROME, PAGE);
+        activity.setClassName("org.chromium.chrome.browser.ChromeTabbedActivity");
+        saves.follow(activity);
+        saves.follow(event(AccessibilityEvent.TYPE_VIEW_FOCUSED, CHROME, PAGE));
+        pass(5);
+        saves.follow(reported(content, frame, subtree));
+        saves.follow(reported(state, panel, none));
+        saves.follow(reported(content, panel, none));
+        saves.follow(reported(AccessibilityEvent.TYPE_VIEW_FOCUSED, panel, none));
+        for (int i = 0; i < 4; i++) {
+            pass(100);
+            saves.follow(reported(content, frame, subtree));
+        }
+    }
+
+    @Test public void aStarInChromesMenuIsFollowedFromItsPanel() throws Exception {
+        on(SaveApp.BROWSER);
+        int count = 0;
+        for (String[] words : new String[][] {{"书签已保存", "已保存至“移动设备书签”"}, {"Bookmark saved", "Saved in Mobile bookmarks"},
+                {"Bookmark saved", "Bookmark saved"}}) {
+            pass(SaveSync.CONFIRM_MS);
+            tapStarInMenu(page(CHROME, TITLE + count), panel(words[0], words[1]));
+            pass(SaveSync.CONFIRM_MS * 2);
+            assertEquals(words[1], ++count, saved().size());
+            assertEquals(TITLE + (count - 1), saved().get(0).title);
+        }
+        for (String text : List.of(TITLE, "someone@example.com", "移动设备书签")) assertFalse(text, onDisk(text));
+        // A star outside the menu reports its click, and the same panel proves it.
+        pass(SaveSync.CONFIRM_MS);
+        show(CHROME, page(CHROME, "工具栏上的星标"));
+        click(CHROME, null, "Bookmark this page");
+        AccessibilityNodeInfo panel = panel("书签已保存", "已保存至“移动设备书签”");
+        add(active, panel);
+        saves.follow(reported(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED, panel, AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED));
+        saves.follow(opened(panel));
+        pass(SaveSync.CONFIRM_MS * 2);
+        assertEquals("工具栏上的星标", saved().get(0).title);
+    }
+
+    @Test public void aPanelsWindowIsCheckedBeforeAnythingInItIsRead() throws Exception {
+        on(SaveApp.BROWSER);
+        slow = true;
+        AccessibilityNodeInfo page = page(CHROME, TITLE);
+        tapStarInMenu(page, panel("书签已保存", "已保存至“移动设备书签”"));
+        assertNotNull(lateAnswer);
+        assertEquals("before the first answer", List.of(), reads);
+        Runnable first = lateAnswer;
+        lateAnswer = null;
+        first.run();
+        pass(SaveSync.CHECK_GAP_MS);
+        assertNotNull("proven and checked again", lateAnswer);
+        noItemRead();
+        slow = false;
+        lateAnswer.run();
+        assertTrue("read after the second answer", documents > 0 && reads.contains("byId url_bar"));
+        nothingSavedBut(TITLE);
+
+        pass(SaveSync.CONFIRM_MS);
+        documents = 0;
+        reads.clear();
+        secure = true;
+        tapStarInMenu(page(CHROME, "受保护的网页"), panel("书签已保存", "已保存至“移动设备书签”"));
+        nothingSavedBut(TITLE);
+        assertEquals("a protected window", List.of(), reads);
+        assertEquals(0, documents);
+    }
+
+    /** Whatever is not the browser's own panel opening gets no further than its event. */
+    @Test public void nothingElseStandsInForAClick() throws Exception {
+        on(SaveApp.values());
+        String words = "书签已保存";
+        List<AccessibilityNodeInfo> others = new ArrayList<>(List.of(
+                web(panel(words, words), "dialog"),
+                node(CHROME, "status", FRAME, null), node(CHROME, null, FRAME, null),
+                node(CHROME, "snackbar_message", "android.widget.TextView", null), node(CHROME, "snackbar_text", "android.widget.TextView", null),
+                node("com.example.other", "bottom_sheet", FRAME, null)));
+        for (Stage stage : List.of(RED, INSTA, TUBE)) {
+            for (String id : List.of("bottom_sheet", "snackbar_text")) {
+                AccessibilityNodeInfo notice = node(stage.source, id, FRAME, null);
+                notice.setPaneTitle(stage.message);
+                others.add(notice);
+            }
+        }
+        for (java.util.function.Consumer<AccessibilityNodeInfo> secret : List.<java.util.function.Consumer<AccessibilityNodeInfo>>of(
+                node -> node.setPassword(true), node -> node.setAccessibilityDataSensitive(true))) {
+            AccessibilityNodeInfo panel = panel(words, words);
+            secret.accept(panel);
+            others.add(panel);
+        }
+        List<AccessibilityEvent> events = new ArrayList<>();
+        for (AccessibilityNodeInfo other : others) {
+            if (other.getPaneTitle() == null) other.setPaneTitle(words);
+            events.add(opened(other));
+        }
+        AccessibilityNodeInfo panel = panel(words, "已保存至“移动设备书签”");
+        for (int type : new int[] {AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED, AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED}) {
+            AccessibilityEvent event = reported(type, panel, AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_APPEARED);
+            event.getText().add(words);
+            events.add(event);
+        }
+        for (int changes : new int[] {AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED, AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_TITLE,
+                AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_DISAPPEARED})
+            events.add(reported(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED, panel, changes));
+        for (java.util.function.Consumer<AccessibilityEvent> change : List.<java.util.function.Consumer<AccessibilityEvent>>of(
+                event -> event.setPassword(true), event -> event.setAccessibilityDataSensitive(true),
+                event -> event.getText().set(0, "已保存至“移动设备书签”"), event -> event.getText().set(0, "正在跟踪价格"),
+                event -> ReflectionHelpers.setField(android.view.accessibility.AccessibilityRecord.class, event, "mSourceWindowId", OTHER),
+                event -> Shadows.shadowOf(event).setSourceNode(null))) {
+            AccessibilityEvent event = opened(panel);
+            change.accept(event);
+            events.add(event);
+        }
+        for (int i = 0; i < events.size(); i++) {
+            pass(SaveSync.CONFIRM_MS);
+            String source = String.valueOf(events.get(i).getPackageName());
+            show(source, page(source, TITLE), panel);
+            events.get(i).setEventTime(SystemClock.uptimeMillis());
+            saves.follow(events.get(i));
+            nothingSaved("event " + i);
+        }
+        assertEquals(List.of(), reads);
+        assertEquals(0, documents);
+
+        configure(SaveApp.BROWSER.key, false);
+        tapStarInMenu(page(CHROME, TITLE), panel);
+        configure(SaveApp.BROWSER.key, true);
+        var keyguard = Shadows.shadowOf(context.getSystemService(KeyguardManager.class));
+        keyguard.setKeyguardLocked(true);
+        tapStarInMenu(page(CHROME, TITLE), panel);
+        keyguard.setKeyguardLocked(false);
+        nothingSaved("switched off, then locked");
+        assertEquals(List.of(), reads);
+    }
+
+    @Test public void aPanelForAnotherPageOrNoneIsNotThisPages() throws Exception {
+        on(SaveApp.BROWSER);
+        for (String folder : List.of("已保存至“阅读清单”", "Saved in Reading list", "")) {
+            tapStarInMenu(page(CHROME, TITLE), panel("书签已保存", folder));
+            nothingSaved("a link of the page may have been put there: " + folder);
+        }
+        noItemRead();
+    }
+
+    @Test public void oneSaveIsFollowedOnceHoweverOftenItsPanelOpens() throws Exception {
+        on(SaveApp.BROWSER);
+        AccessibilityNodeInfo panel = panel("书签已保存", "已保存至“移动设备书签”");
+        tapStarInMenu(page(CHROME, TITLE), panel);
+        pass(SaveSync.LOOK_MS * 2);
+        assertEquals(1, saved().size());
+        show(CHROME, page(CHROME, "下一页"), panel);
+        saves.follow(opened(panel));
+        nothingSavedBut(TITLE);
+        // A click that was withdrawn is not taken up again by the panel it opened.
+        show(CHROME, page(CHROME, "点了又离开"), panel);
+        click(CHROME, null, "Bookmark this page");
+        saves.follow(activated(OTHER));
+        saves.follow(opened(panel));
+        nothingSavedBut(TITLE);
+    }
+
+    @Test public void aSaveFollowedFromItsPanelIsWithdrawnLikeAnyOther() throws Exception {
+        on(SaveApp.BROWSER);
+        for (String when : List.of("before the first answer", "while it settles", "before the write")) {
+            AccessibilityNodeInfo page = page(CHROME, TITLE);
+            List<Runnable> moves = List.of(
+                    // The page's own frame, with and without its node, looks just like the panel's.
+                    () -> saves.follow(reported(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED, page.getChild(1), AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED)),
+                    () -> saves.follow(navigated(FRAME)),
+                    () -> saves.follow(reported(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
+                            web(node(CHROME, "bottom_sheet", FRAME, null), "genericContainer"), AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED)),
+                    () -> saves.follow(clicked(CHROME, button(CHROME, null, "Back"), "Back")),
+                    () -> saves.follow(activated(OTHER)),
+                    () -> front = OTHER,
+                    () -> {
+                        context.sendBroadcast(new android.content.Intent(android.content.Intent.ACTION_SCREEN_OFF));
+                        Shadows.shadowOf(Looper.getMainLooper()).idle();
+                    },
+                    () -> configure(SaveApp.BROWSER.key, true));
+            for (int i = 0; i < moves.size(); i++) {
+                pass(SaveSync.CONFIRM_MS);
+                AccessibilityNodeInfo panel = panel("书签已保存", "已保存至“移动设备书签”");
+                show(CHROME, page, panel);
+                slow = when.equals("before the first answer");
+                if (when.equals("before the write")) beforeWrite = moves.get(i);
+                documents = 0;
+                saves.follow(opened(panel));
+                if (slow) {
+                    moves.get(i).run();
+                    slow = false;
+                    lateAnswer.run();
+                } else if (when.equals("while it settles")) {
+                    pass(SaveSync.CHECK_GAP_MS + SaveSync.SETTLE_MS / 2);
+                    assertTrue("read", documents > 0);
+                    moves.get(i).run();
+                }
+                nothingSaved("move " + i + " " + when);
+                beforeWrite = () -> { };
+            }
+        }
+    }
+
     @Test public void aNavigationReportedAfterTheFirstAnswerStillCounts() throws Exception {
         on(SaveApp.BROWSER);
         slow = true;

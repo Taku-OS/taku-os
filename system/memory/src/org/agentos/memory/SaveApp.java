@@ -13,7 +13,7 @@ import java.util.regex.Pattern;
  * searched for. A notice called {@code snackbar_text} is the one of Android's Material library.
  */
 enum SaveApp {
-    // Ids and wording from Chromium's app menu, snackbar and bookmark save flow, and from Jelly's menu.
+    // Ids and wording from Chromium's app menu, snackbar and bookmark panel, and from Jelly's menu.
     BROWSER("saveSyncBrowser", Set.of("com.android.chrome", "com.chrome.beta", "com.chrome.dev", "com.chrome.canary",
             "org.chromium.chrome", "org.lineageos.jelly"), false, Set.of("bookmark_this_page_id"),
             Set.of("bookmark", "bookmark this page", "bookmark this tab", "add to bookmarks", "add to favorites",
@@ -21,7 +21,7 @@ enum SaveApp {
             Set.of("edit bookmark", "bookmarked", "修改书签", "已加书签", "已添加书签"),
             "bookmark saved(?: to .+)?|bookmarked(?: to .+)?|bookmark added|added to favorites"
                     + "|书签已保存(?:到.+)?|已加书签|已添加书签|已将书签添加到.+|已添加到收藏夹",
-            Set.of("snackbar_message", "snackbar_text"), Set.of(), Set.of(), false),
+            Set.of("snackbar_message", "snackbar_text", "bottom_sheet"), Set.of(), Set.of(), false),
     // The app's count follows its label: "收藏 128", then "已收藏 129".
     XIAOHONGSHU("saveSyncXiaohongshu", Set.of("com.xingin.xhs"), true, Set.of(),
             Set.of("收藏", "收藏笔记", "未收藏", "collect", "save"),
@@ -42,6 +42,7 @@ enum SaveApp {
             Set.of("player_video_title_view", "video_title", "reel_title"), Set.of("channel_name"), false);
 
     private static final Pattern COUNT = Pattern.compile("[\\s,，·:：]*[0-9][0-9.,]*\\s*[万千亿kmw]?\\+?$");
+    private static final Pattern READING_LIST = Pattern.compile("saved in [\"“]?reading list[\"”]?|已保存至“?阅读清单”?");
 
     /** The switch in {@code configure}, off until the user turns it on. */
     final String key;
@@ -79,6 +80,8 @@ enum SaveApp {
     boolean offers(String label) { return offers.contains(normal(label)); }
     boolean saved(String label) { return saved.contains(normal(label)); }
     boolean confirms(String text) { return confirmation.matcher(plain(text)).matches(); }
+    /** Chromium's bookmark panel also opens for a link put on the reading list, which is not the page on screen. */
+    static boolean readingList(String folder) { return READING_LIST.matcher(plain(folder)).matches(); }
     /** A browser has no title view: the page's own title is on its WebView. */
     boolean readsWebPage() { return titles.isEmpty(); }
 
