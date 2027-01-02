@@ -33,8 +33,9 @@ OC_REPO = 'anomalyco/opencode'
 OC_API = f'https://api.github.com/repos/{OC_REPO}/releases'
 OC_SITE = f'https://github.com/{OC_REPO}/releases'
 OC_ARCHIVE = 'opencode-linux-arm64-musl.tar.gz'
+AGY_MANIFEST = 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/android_arm64.json'
 NODE = 'Node (same major)'
-CLI = {'codex': 'Codex', 'claude': 'Claude Code', 'dsh': DSH, 'opencode': 'OpenCode'}
+CLI = {'codex': 'Codex', 'claude': 'Claude Code', 'dsh': DSH, 'opencode': 'OpenCode', 'agy': 'Antigravity CLI'}
 COMPONENTS = {
     'claude': {NODE, ACP, f'{ACP} → {WRAPPER}', f'{ACP} → {SDK}'},
     'dsh': {NODE, f'{DSH} → {DSH_APP}', f'{DSH_APP} → {DSH_ACP}', f'{DSH_ACP} → {SDK}'},
@@ -111,16 +112,19 @@ def fetch(url, *, head=False, limit=2 << 20, direct=False, verify_asset=None):
                     if length != str(size):
                         raise Rejected('release asset length mismatch')
                     total, sha = 0, hashlib.sha256()
+                    vendor = hashlib.sha512() if len(digest) == 128 else None
                     while chunk := response.read(1024 * 1024):
                         total += len(chunk)
                         if total > size:
                             raise Rejected('release asset too large')
                         sha.update(chunk)
+                        if vendor:
+                            vendor.update(chunk)
                     if total < size:
                         raise http.client.IncompleteRead(b'', size - total)
-                    if sha.hexdigest() != digest:
+                    if (vendor or sha).hexdigest() != digest:
                         raise Rejected('release archive integrity mismatch')
-                    return
+                    return sha.hexdigest()
                 if head:
                     count = int(length or '0')
                     if count <= 0:
@@ -247,6 +251,21 @@ def opencode_latest(pin):
     return pinned, latest, archive
 
 
+def agy_latest(lock):
+    from runtime_release import ACP
+    pin = ACP['agy_asset'](lock)
+    source = json.loads(fetch(AGY_MANIFEST, direct=True, limit=16384))
+    tag, url, vendor_digest = source['version'], source['url'], source['sha512']
+    if not ACP['agy_url'](url, tag) or not re.fullmatch('[a-f0-9]{128}', vendor_digest):
+        raise Rejected('unexpected Antigravity Android release')
+    size = fetch(url, direct=True, head=True)
+    if not positive(size) or size > 1 << 30:
+        raise Rejected('invalid Antigravity archive size')
+    if tag == lock['version'] and (url, size, vendor_digest) != (pin['url'], pin['bytes'], pin['sha512']):
+        raise Rejected('Antigravity package changed without a version bump')
+    return dict(version=tag, url=url, bytes=size, sha512=vendor_digest)
+
+
 def codex_patches(directory, pinned, target):
     candidate = directory / 'candidates' / target
     use_candidate = candidate.is_dir()
@@ -300,8 +319,8 @@ def reviewed_codex_build(root, tag, source, companion):
 
 def signed_versions(catalog):
     """Trust only bounded, current v2 release versions and known component names."""
-    from runtime_release import LIBS, PROFILE_FILES, SCHEMA, artifact_url
-    entries = catalog['releases']
+    from runtime_release import ACP as adapter, LIBS, PROFILE_FILES, SCHEMA, artifact_url, catalog_entries
+    entries = catalog_entries(catalog)
     if (not positive(catalog['schema']) or catalog['schema'] != SCHEMA or not positive(catalog['serial'])
             or not positive(catalog['expires']) or catalog['expires'] <= time.time()
             or not isinstance(entries, list) or not 1 <= len(entries) <= len(CLI)):
@@ -322,10 +341,13 @@ def signed_versions(catalog):
         for item in files:
             if (not positive(item['bytes']) or item['bytes'] > 1 << 30
                     or not re.fullmatch('[0-9a-f]{64}', item['sha256'])
-                    or item['url'] != artifact_url(item['name'], item['sha256'], release['version'])):
+                    or not (adapter['agy_url'](item['url'], release['version']) if runtime == 'agy' else
+                            item['url'] == artifact_url(item['name'], item['sha256'], release['version']))):
                 raise Rejected('invalid release artifact')
+        if runtime == 'agy' and release.get('romFiles') != {}:
+            raise Rejected('unexpected Antigravity ROM dependencies')
         rom = release.get('romFiles', {})
-        common = set() if runtime == 'codex' else LIBS.keys()
+        common = set() if runtime in ('codex', 'agy') else LIBS.keys()
         if (not isinstance(rom, dict) or not common <= rom.keys()
                 or not all(re.fullmatch('[0-9a-f]{64}', digest) for digest in rom.values())):
             raise Rejected('invalid release ROM dependencies')
@@ -333,7 +355,7 @@ def signed_versions(catalog):
             if (runtime not in COMPONENTS or not path.startswith(('etc/taku-acp/native/', 'bin/taku-acp-native/'))
                     or any(part in ('', '.', '..') for part in path.split('/'))):
                 raise Rejected('invalid release native file')
-        if runtime in COMPONENTS:
+        if runtime in COMPONENTS or runtime == 'agy':
             if not re.fullmatch('[0-9a-f]{64}', release['tree']):
                 raise Rejected('invalid release dependency tree')
         elif release.get('tree', '') != '':
@@ -498,6 +520,18 @@ def audit(root, channel=None, public_key=None, *, check_channel=None):
             data = npm(child, data['dependencies'][child])
             check_package(child, data, parent)
 
+    def agy():
+        lock = json.loads((base / 'agy.lock.json').read_bytes())
+        latest = agy_latest(lock)
+        add('agy', CLI['agy'], lock['version'], latest['version'])
+        rows[-1]['verification'] = 'metadata only'
+        evidence['agy'] = dict(latest, verified=False)
+        digest = fetch(latest['url'], direct=True, verify_asset=(latest['bytes'], latest['sha512']))
+        if lock['version'] == latest['version'] and digest != lock['assets'][0]['sha256']:
+            raise Rejected('Antigravity archive differs from the approved pin')
+        evidence['agy'].update(sha256=digest, verified=True)
+        rows[-1]['verification'] = 'archive verified'
+
     def opencode():
         pin, latest, archive = opencode_latest(assets[OC_ARCHIVE])
         add('opencode', CLI['opencode'], pin, latest)
@@ -537,7 +571,7 @@ def audit(root, channel=None, public_key=None, *, check_channel=None):
             rows.append(dict(component=name, pinned=pin, published=None, upstream=latest,
                              status='current' if pin == latest else 'ROM review'))
 
-    for probe in (codex, claude, dsh, opencode, node, alpine):
+    for probe in (codex, claude, dsh, opencode, agy, node, alpine):
         try:
             probe()
         except urllib.error.HTTPError as exc:
@@ -610,7 +644,7 @@ def main():
     for row in report['components']:
         status = row['status']
         if 'verification' in row:
-            asset = 'code-mode-host' if row['component'] == CLI['codex'] else 'OpenCode'
+            asset = 'code-mode-host' if row['component'] == CLI['codex'] else row['component']
             status += f" · {asset} {row['verification']}"
         print('| {component} | {pinned} | {signed} | {observed} | {result} |'.format(
             **row, result=status, signed=row['published'] or '—', observed=row['upstream'] or '—'))

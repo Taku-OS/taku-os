@@ -18,6 +18,7 @@ internal class RuntimeRegistry(
     internal val managed: (RuntimeProfile) -> Boolean = RuntimeHostClient::manages,
     private val hostInstalled: (String) -> Boolean = RuntimeHostClient::installed,
     private val hasOpenCodeLauncher: Boolean = File(HOSTED_OPENCODE_COMMAND).canExecute(),
+    private val agyHosted: Boolean = RuntimeHostClient.agyAvailable && File(AGY_COMMAND).canExecute(),
     private val openCodeHosted: Boolean = hosted || RuntimeHostClient.openCodeOnly,
 ) {
     private fun hostedLogin(id: String) = if (id == HOSTED_OPENCODE_ID) openCodeHosted else hosted
@@ -48,7 +49,7 @@ internal class RuntimeRegistry(
         // The user's choice stands while its files are missing or the host does not answer: a new
         // task then fails with a runtime error the user can repair or switch from, and is never sent
         // to Codex, another provider and account, in its place.
-        return if (active == HOSTED_OPENCODE_ID || profile(active) != null) active else CODEX_ID
+        return if (active == AGY_ID || active == HOSTED_OPENCODE_ID || profile(active) != null) active else CODEX_ID
     }
 
     @Synchronized
@@ -90,6 +91,12 @@ internal class RuntimeRegistry(
                 builtIn = true,
             ))
         }
+        // The legacy Gemini connection is a Codex model. Never migrate it or its credentials.
+        if (agyHosted || state.optString("active") == AGY_ID) {
+            result.add(RuntimeProfile(id = AGY_ID, name = "agy (Google Antigravity)",
+                transport = RuntimeProfile.TRANSPORT_ACP_STDIO, command = AGY_COMMAND,
+                args = emptyList(), useMagpie = false, builtIn = true))
+        }
         val customKeys = custom.keys()
         val sortedCustom = ArrayList<String>()
         while (customKeys.hasNext()) sortedCustom.add(customKeys.next())
@@ -107,9 +114,11 @@ internal class RuntimeRegistry(
     @Synchronized
     fun isInstalled(profile: RuntimeProfile): Boolean = when (profile.transport) {
         RuntimeProfile.TRANSPORT_CODEX -> File(profile.command).let { it.isFile && it.canExecute() }
-        RuntimeProfile.TRANSPORT_ACP_STDIO ->
-            (!managed(profile) || hostInstalled(profile.id)) &&
-                profile.command.isNotEmpty() && File(profile.command).let { it.isFile && it.canExecute() }
+        RuntimeProfile.TRANSPORT_ACP_STDIO -> if (profile.id == AGY_ID) {
+            // agyHosted includes the ROM launcher check even on preinstalled images.
+            agyHosted && managed(profile) && hostInstalled(profile.id)
+        } else (!managed(profile) || hostInstalled(profile.id)) &&
+            profile.command.isNotEmpty() && File(profile.command).let { it.isFile && it.canExecute() }
         RuntimeProfile.TRANSPORT_ACP_TCP -> profile.endpoint.isNotEmpty()
         else -> false
     }
@@ -117,6 +126,11 @@ internal class RuntimeRegistry(
     @Synchronized
     internal fun requireSelectable(target: RuntimeProfile) {
         if (!isInstalled(target)) throw IOException("RUNTIME_NOT_INSTALLED")
+        if (target.id == AGY_ID) {
+            val account = accountStatus(AGY_ID)
+            if (!account.optBoolean("configured")) throw IOException("AGY_SIGN_IN_REQUIRED")
+            if (account.optString("directModel").isEmpty()) throw IOException("AGY_MODEL_UNAVAILABLE")
+        }
         if (target.isLocalOpenCode) {
             if (!target.useMagpie || !target.validOpenCodeArgs) throw IOException("INVALID_RUNTIME_CONFIG")
             if (!accountStatus(target.id).optBoolean("configured")) throw IOException("UNSUPPORTED_RUNTIME_CAPABILITY")
@@ -159,6 +173,7 @@ internal class RuntimeRegistry(
         // Existing custom TCP bridges with the same id retain their own settings.
         // The phone tool allowlist is keyed by runtime ID. Never register the same
         // launcher under another name, including a path with redundant separators.
+        if (isAgyLauncher(command)) throw IOException("INVALID_RUNTIME_CONFIG")
         if (transport == RuntimeProfile.TRANSPORT_ACP_STDIO && isOpenCodeLauncher(command) &&
             (id != OPENCODE_ID || command != OPENCODE_COMMAND)) {
             throw IOException("INVALID_RUNTIME_CONFIG")
@@ -217,7 +232,7 @@ internal class RuntimeRegistry(
 
     @Synchronized
     fun remove(id: String) {
-        if (id == CODEX_ID || id == CLAUDE_ID || id == DSH_ID || id == HOSTED_OPENCODE_ID) {
+        if (id == CODEX_ID || id == CLAUDE_ID || id == DSH_ID || id == AGY_ID || id == HOSTED_OPENCODE_ID) {
             throw IOException("INVALID_RUNTIME_CONFIG")
         }
         if (id == activeRuntimeId()) {
@@ -328,6 +343,7 @@ internal class RuntimeRegistry(
     @Synchronized
     fun accountStatus(id: String): JSONObject {
         val target = profile(id) ?: throw IOException("RUNTIME_NOT_FOUND")
+        if (id == AGY_ID) return agyStatus()
         val subSupported = target.isLocalOpenCode || supportsSubscription(target.id)
         if (target.id == CODEX_ID) {
             return JSONObject()
@@ -432,6 +448,18 @@ internal class RuntimeRegistry(
     /** Keep all supplied fields until the local OpenCode policy has validated the route. */
     @Synchronized
     fun saveAccount(id: String, input: JSONObject): JSONObject {
+        if (id == AGY_ID) {
+            if (input.optString("connectionMode") != "direct" || input.optString("authKind") != "subscription" ||
+                listOf("authMode", "apiKey", "magpieModel", "goModel", "baseUrl").any(input::has))
+                throw IOException("UNSUPPORTED_RUNTIME_CAPABILITY")
+            val state = agyStatus()
+            if (!state.getBoolean("configured")) throw IOException("AGY_SIGN_IN_REQUIRED")
+            val model = input.opt("directModel") as? String ?: throw IOException("INVALID_ARGUMENT")
+            val available = state.getJSONArray("models")
+            val choices = (0 until available.length()).map { available.getString(it) }
+            if (model !in choices) throw IOException("AGY_MODEL_UNAVAILABLE")
+            return connectAgy(choices, model)
+        }
         val baseUrl = input.optString("baseUrl")
         val apiKey = if (input.has("apiKey")) input.optString("apiKey") else null
         val legacy = !input.has("connectionMode")
@@ -464,7 +492,7 @@ internal class RuntimeRegistry(
         goModel: String = "",
     ): JSONObject {
         val target = profile(id) ?: throw IOException("RUNTIME_NOT_FOUND")
-        if (target.id == CODEX_ID) throw IOException("INVALID_RUNTIME_CONFIG")
+        if (target.id == CODEX_ID || id == AGY_ID) throw IOException("INVALID_RUNTIME_CONFIG")
         val connMode = connectionMode.trim()
         if (connMode !in setOf("direct", "magpie")) throw IOException("INVALID_ARGUMENT")
         val cleanBase = baseUrl.trim()
@@ -569,6 +597,40 @@ internal class RuntimeRegistry(
         }
     }
 
+    // Only catalog ids and a choice are broker-owned. The CLI's credentials stay in the host.
+    private fun agyStatus(): JSONObject {
+        val path = accountMetaFile(AGY_ID)
+        val saved = if (path.isFile) runCatching { JSONObject(path.readText()) }.getOrNull() else null
+        val models = saved?.optJSONArray("models") ?: JSONArray()
+        val connected = models.length() > 0
+        val choice = saved?.optString("directModel").orEmpty()
+        val current = choice.takeIf { id -> (0 until models.length()).any { models.optString(it) == id } }.orEmpty()
+        return JSONObject().put("id", AGY_ID).put("provider", "google").put("connectionMode", "direct")
+            .put("supportsSubscription", true).put("subscriptionLabel", "Google")
+            .put("authMode", if (connected) "subscription" else "none")
+            .put("authKind", if (connected) "subscription" else "none")
+            .put("configured", connected).put("directModel", current).put("models", models)
+            .put("updatedAt", saved?.optLong("updatedAt") ?: 0L)
+            .put("subscription", JSONObject().put("supported", true).put("connected", connected)
+                .put("phase", if (connected) "connected" else "idle")
+                .put("error", if (connected && current.isEmpty()) "AGY_MODEL_UNAVAILABLE" else ""))
+    }
+
+    @Synchronized
+    fun connectAgy(models: List<String>, selected: String? = null): JSONObject {
+        if (models.isEmpty() || models.size > 256 || models.any { !AgyProtocol.modelId(it) })
+            throw IOException("AGY_MODEL_LIST_UNAVAILABLE")
+        val old = agyStatus()
+        // A retired model needs explicit reselection. Do not silently change a user's choice.
+        val chosen = selected ?: if (old.getBoolean("configured")) old.getString("directModel") else models.first()
+        if (selected != null && chosen !in models) throw IOException("AGY_MODEL_UNAVAILABLE")
+        val meta = JSONObject().put("models", JSONArray(models.distinct())).put("directModel", chosen)
+            .put("updatedAt", System.currentTimeMillis())
+        writeSecretFile(accountMetaFile(AGY_ID), meta.toString())
+        if (old.getString("directModel") != agyStatus().getString("directModel")) accountChanged(AGY_ID)
+        return agyStatus()
+    }
+
     @Synchronized
     fun connectGo(id: String, models: List<String>): JSONObject {
         if (profile(id)?.isLocalOpenCode != true || models.isEmpty() || models.any { !validDirectModel(it) })
@@ -601,7 +663,7 @@ internal class RuntimeRegistry(
     @Synchronized
     fun updateSubscriptionState(id: String, phase: String, plan: String = "", code: String = "", url: String = ""): JSONObject {
         val target = profile(id) ?: throw IOException("RUNTIME_NOT_FOUND")
-        if (!supportsSubscription(target.id)) throw IOException("UNSUPPORTED_RUNTIME_CAPABILITY")
+        if (id == AGY_ID || !supportsSubscription(target.id)) throw IOException("UNSUPPORTED_RUNTIME_CAPABILITY")
         val meta = if (accountMetaFile(id).isFile) {
             runCatching { JSONObject(accountMetaFile(id).readText(StandardCharsets.UTF_8)) }.getOrDefault(JSONObject())
         } else JSONObject()
@@ -684,6 +746,9 @@ internal class RuntimeRegistry(
         const val CODEX_ID = "codex"
         const val CLAUDE_ID = "claude"
         const val DSH_ID = "dsh"
+        const val AGY_ID = "agy"
+        const val AGY_COMMAND = "/system_ext/bin/agy-acp"
+        fun isAgyLauncher(command: String) = command.isNotEmpty() && File(command).normalize().path == AGY_COMMAND
         const val HOSTED_OPENCODE_ID = "opencode"
         private const val HOSTED_OPENCODE_COMMAND = "/system_ext/bin/opencode-acp"
         private const val OPENCODE_ID = "acp:opencode"
@@ -754,6 +819,7 @@ internal class RuntimeRegistry(
         private val ALLOWED_BINARY_PREFIXES = listOf("/system_ext/bin/", "/data/local/agentos/bin/", "/data/local/agentos/runtimes/")
 
         fun providerForRuntime(id: String): String = when (id) {
+            AGY_ID -> "google"
             CODEX_ID -> "openai"
             CLAUDE_ID -> "anthropic"
             DSH_ID -> "deepseek"
@@ -761,11 +827,12 @@ internal class RuntimeRegistry(
         }
 
         fun supportsSubscription(id: String): Boolean = when (id) {
-            CODEX_ID, CLAUDE_ID -> true
+            CODEX_ID, CLAUDE_ID, AGY_ID -> true
             else -> false
         }
 
         fun subscriptionLabelForRuntime(id: String): String = when (id) {
+            AGY_ID -> "Google"
             CODEX_ID -> "ChatGPT subscription"
             CLAUDE_ID -> "Claude Pro / Max subscription"
             else -> ""

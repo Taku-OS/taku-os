@@ -80,7 +80,7 @@ internal class AgentGatewayProtocol private constructor() {
             LIVE_TASK_READ, LIVE_TASK_REPLACE, LIVE_TASK_CANCEL, LIVE_SEND_MESSAGE, LIVE_SAVE_CALL, LIVE_CALLS,
             "connectChatGpt", "cancelChatGpt", "readJev", "connectJev", "enableJev",
             "runtime/list", "runtime/read", "runtime/select", "runtime/configure", "runtime/test", "runtime/remove",
-            "runtime/install", "runtime/install/cancel", "runtime/uninstall",
+            "runtime/install", "runtime/install/cancel", "runtime/cancelDownload", "runtime/uninstall",
             "runtime/update/check", "runtime/update", "runtime/update/auto",
             "runtime/account/read", "runtime/account/save", "runtime/account/clear",
             "runtime/account/login", "runtime/account/cancel", "runtime/account/auth")
@@ -396,7 +396,7 @@ internal class AgentGatewayProtocol private constructor() {
                 "accounts/read", "accounts/refresh", "accounts/login", "accounts/cancel", "accounts/openMagpie", "accounts/keys", "accounts/removeKey", "accounts/saveKey",
                 "accounts/agyRead", "accounts/agyRefresh", "accounts/agySignIn", "accounts/agyCancel", "accounts/agyCode", "accounts/agyUse",
                 "runtime/list", "runtime/read", "runtime/select", "runtime/configure", "runtime/test", "runtime/remove",
-                "runtime/install", "runtime/install/cancel", "runtime/uninstall",
+                "runtime/install", "runtime/install/cancel", "runtime/cancelDownload", "runtime/uninstall",
                 "runtime/update/check", "runtime/update", "runtime/update/auto",
                 "runtime/account/read", "runtime/account/save", "runtime/account/clear",
                 "runtime/account/login", "runtime/account/cancel", "runtime/account/auth" -> return input

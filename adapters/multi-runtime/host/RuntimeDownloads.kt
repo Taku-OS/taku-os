@@ -1,7 +1,6 @@
 package org.taku.acphost
 
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import java.net.URL
 import java.nio.file.Files
@@ -10,8 +9,8 @@ import java.security.MessageDigest
 import org.json.JSONObject
 
 /**
- * Downloads of the pinned runtime files. One transfer at a time: both profiles own the same Node
- * and adapter archive.
+ * Downloads of pinned runtime files. One transfer at a time. Claude and dsh share
+ * the Node and adapter archive. OpenCode and agy own independent files.
  *
  * Cost: a complete local file counts as reusable only after its digest was checked, so `status`
  * reports `costConfirmed=false` (state `checking`) while that runs. An install never transfers
@@ -28,9 +27,23 @@ internal class RuntimeDownloads(
     private val prepare: () -> Unit = {},
     private val transport: Transport = CheckedTransport(),
 ) {
-    private data class Asset(val name: String, val hash: String, val size: Long, val url: URL)
-    private val ids = setOf("claude", "dsh", "opencode")
-    val enabled = pins.isFile
+    private data class Asset(
+        val name: String, val hash: String, val size: Long, val url: URL,
+        val elfHash: String = "", val elfBytes: Long = 0
+    )
+    private val ids = setOf("claude", "dsh", "opencode", "agy")
+    // The agy pin is independent of the Node/Claude and OpenCode installation layouts.
+    private val agyPins = File(pins.parentFile, "agy.txt")
+    val enabled = pins.isFile || agyPins.isFile
+
+    private fun agyAsset(): Asset? = runCatching {
+        val row = agyPins.readLines().single().split(' ')
+        require(row.size == 6 && row[0] == "agy.tar.gz" && isAgyUrl(row[3]))
+        require(row[1].matches(HASH) && row[4].matches(HASH))
+        require(row[2].toLong() in 1..1073741824L && row[5].toLong() in 64..1073741824L)
+        Asset(row[0], row[1], row[2].toLong(), URL(row[3]), row[4], row[5].toLong())
+    }.getOrNull()
+
     private val assets by lazy {
         runCatching {
             val all = pins.readLines().map { row ->
@@ -46,9 +59,11 @@ internal class RuntimeDownloads(
             if (pins.name == "opencode.txt") require(names == listOf("opencode"))
             else require(names == legacy || names == legacy + "opencode")
             all
-        }.getOrDefault(emptyList())
+        }.getOrDefault(emptyList()) + listOfNotNull(agyAsset())
     }
     private var removing = false
+    private var discard = false
+    private val traffic = mutableMapOf<String, Long>()
     @Volatile private var working: String? = null
     @Volatile private var cancelled = false
     private val errors = mutableMapOf<String, String>()
@@ -62,15 +77,21 @@ internal class RuntimeDownloads(
         when (it.name) {
             "node", "modules.tar.gz" -> id == "claude" || id == "dsh"
             "claude", "opencode" -> id == it.name
+            "agy.tar.gz" -> id == "agy"
             else -> false
         }
     }
     private fun receipt(id: String) = File(cache, "$id.installed")
     private fun pending(id: String) = File(cache, "$id.pending")
-    private fun version(id: String) = required(id).joinToString(" ") { it.hash }
+    private fun version(id: String) = required(id).joinToString(" ") {
+        if (it.elfHash.isEmpty()) it.hash else it.hash + " " + it.elfHash
+    }
     private fun Asset.file() = File(cache, hash)
     private fun Asset.part() = File(cache, "$hash.part")
-    private fun Asset.ready() = file().isFile && file().length() == size
+    private fun Asset.binary() = File(cache, "agy-$elfHash")
+    private fun Asset.ready() = Files.isRegularFile(file().toPath(), LinkOption.NOFOLLOW_LINKS) && file().length() == size
+    private fun Asset.present() = ready() && (elfHash.isEmpty() ||
+        (Files.isRegularFile(binary().toPath(), LinkOption.NOFOLLOW_LINKS) && binary().length() == elfBytes))
     private fun Asset.verdict(): Boolean? = checked[hash]?.takeIf { it.first == file().lastModified() }?.second
     /** Bytes on the phone this asset can reuse: a checked complete file, or a partial file the server resumes. */
     private fun Asset.reusable(): Long = when {
@@ -80,7 +101,8 @@ internal class RuntimeDownloads(
     }
 
     fun installed(id: String): Boolean = enabled && id in ids && required(id).isNotEmpty() &&
-        runCatching { receipt(id).readText() == version(id) }.getOrDefault(false) && required(id).all { it.ready() }
+        !Files.isSymbolicLink(cache.toPath()) && Files.isRegularFile(receipt(id).toPath(), LinkOption.NOFOLLOW_LINKS) &&
+        runCatching { receipt(id).readText() == version(id) }.getOrDefault(false) && required(id).all { it.present() }
 
     @Synchronized
     fun status(id: String): JSONObject {
@@ -106,14 +128,37 @@ internal class RuntimeDownloads(
         return JSONObject().put("state", state).put("totalBytes", total).put("downloadedBytes", bytes)
             .put("remainingBytes", total - bytes).put("busy", working != null && working != VERIFYING)
             .put("costConfirmed", unchecked.isEmpty())
+            .put("transferredBytes", traffic[id] ?: 0L)
             .put("error", error ?: if (needed.isEmpty()) "RUNTIME_INVALID_MANIFEST" else "")
+    }
+
+    private fun discardPartial(id: String) {
+        if (installed(id)) return
+        remove(pending(id))
+        errors.remove(id)
+        for (asset in required(id)) {
+            if ((ids - id).any { pending(it).exists() && asset in required(it) }) continue
+            remove(asset.part())
+            noResume.remove(asset.hash)
+            // Only this profile owns the standalone archive. Keep shared components.
+            if (asset.elfHash.isNotEmpty()) {
+                remove(asset.file())
+                remove(asset.binary())
+                checked.remove(asset.hash)
+            }
+        }
     }
 
     @Synchronized
     fun change(id: String, action: String) {
         if (!enabled || id !in ids || required(id).isEmpty()) throw IOException("RUNTIME_DOWNLOAD_UNAVAILABLE")
-        if (action == "cancelInstall") {
-            if (working == id) cancelled = true
+        if (Files.isSymbolicLink(cache.toPath())) throw IOException("RUNTIME_STORAGE_ERROR")
+        if (action == "cancelInstall" || action == "cancelDownload") {
+            if (action == "cancelDownload" && id != "agy") throw IOException("UNSUPPORTED_RUNTIME_ACTION")
+            if (working == id && !removing) {
+                if (action == "cancelDownload") discard = true
+                cancelled = true
+            } else if (action == "cancelDownload" && working != id) discardPartial(id)
             return
         }
         // A background check may run on: the install checks its files itself.
@@ -128,6 +173,7 @@ internal class RuntimeDownloads(
             for (asset in removed) {
                 remove(asset.file())
                 remove(asset.part())
+                if (asset.elfHash.isNotEmpty()) remove(asset.binary())
                 checked.remove(asset.hash)
                 noResume.remove(asset.hash)
             }
@@ -151,7 +197,11 @@ internal class RuntimeDownloads(
         if (!cache.isDirectory && !cache.mkdirs()) throw IOException("RUNTIME_STORAGE_ERROR")
         // The quote the user accepted. Unchecked complete files are counted as needed.
         var allowance = required(id).sumOf { it.size - it.reusable() }
+        if (cache.usableSpace < allowance + required(id).sumOf { it.elfBytes }) throw IOException("RUNTIME_STORAGE_ERROR")
+        if (Files.isSymbolicLink(pending(id).toPath())) throw IOException("RUNTIME_STORAGE_ERROR")
         pending(id).writeText(version(id))
+        traffic[id] = 0L
+        discard = false
         working = id
         cancelled = false
         kotlin.concurrent.thread(name = "acp-install", isDaemon = true) {
@@ -167,10 +217,13 @@ internal class RuntimeDownloads(
                         remove(asset.file())
                     }
                     // This file's share of the quote: what the files after it still need comes off first.
-                    allowance -= download(asset, allowance - files.drop(index + 1).sumOf { it.size - it.reusable() })
+                    allowance -= download(id, asset, allowance - files.drop(index + 1).sumOf { it.size - it.reusable() })
                 }
                 checkCancelled()
                 if (files.any { it.name == "modules.tar.gz" }) prepare()
+                for (asset in files) if (asset.elfHash.isNotEmpty()) {
+                    extractAgy(asset.file(), asset.binary(), asset.elfHash, asset.elfBytes, ::checkCancelled)
+                }
                 synchronized(this) {
                     checkCancelled()
                     if (!pending(id).renameTo(receipt(id))) throw IOException("RUNTIME_STORAGE_ERROR")
@@ -183,7 +236,10 @@ internal class RuntimeDownloads(
                     }
                 }
             } finally {
-                synchronized(this) { working = null }
+                synchronized(this) {
+                    if (discard) runCatching { discardPartial(id) }.onFailure { errors[id] = "RUNTIME_STORAGE_ERROR" }
+                    working = null
+                }
             }
         }
     }
@@ -202,14 +258,19 @@ internal class RuntimeDownloads(
      */
     @Synchronized
     fun reconcile() {
-        if (working != null || assets.isEmpty() || !cache.isDirectory) return
+        if (working != null || assets.isEmpty() || !cache.isDirectory || Files.isSymbolicLink(cache.toPath())) return
+        // One invalid manifest must not cause cleanup of the other profiles'
+        // receipts and downloads. Only reclaim after reading all present pins.
+        if (pins.isFile && assets.none { it.elfHash.isEmpty() } ||
+            agyPins.isFile && assets.none { it.elfHash.isNotEmpty() }) return
         reconciled = true
-        val keep = assets.flatMap { listOf(it.hash, "${it.hash}.part") }.toSet()
+        val keep = assets.flatMap { listOf(it.hash, "${it.hash}.part", it.binary().name) }.toSet()
         for (id in ids) for (file in listOf(receipt(id), pending(id))) {
             if (file.isFile && runCatching { file.readText() }.getOrNull() != version(id)) remove(file)
         }
         for (file in cache.listFiles().orEmpty()) {
-            if ((file.name.matches(HASH) || file.name.matches(PART)) && file.name !in keep) {
+            if ((file.name.matches(HASH) || file.name.matches(PART) || file.name.matches(AGY_BINARY) ||
+                    (file.name.startsWith(".agy-") && file.name.endsWith(".tmp"))) && file.name !in keep) {
                 remove(file)
                 checked.remove(file.name.removeSuffix(".part"))
                 noResume.remove(file.name.removeSuffix(".part"))
@@ -271,62 +332,14 @@ internal class RuntimeDownloads(
     }
 
     /** Downloads [asset], transferring at most [allowance] bytes; returns the bytes transferred. */
-    private fun download(asset: Asset, allowance: Long): Long {
-        val part = asset.part()
-        if (part.length() > asset.size || asset.hash in noResume) remove(part)
-        var transferred = 0L
-        if (part.length() < asset.size) {
-            val offset = part.length()
-            if (asset.size - offset > allowance) throw IOException("RUNTIME_COST_CHANGED")
-            transport.get(asset.url, offset).use { response ->
-                val append = when (response.code) {
-                    200 -> {
-                        // The server ignored Range and sends the whole object, which the quote may not cover.
-                        if (offset > 0) {
-                            synchronized(this) { noResume += asset.hash }
-                            if (asset.size > allowance) throw IOException("RUNTIME_COST_CHANGED")
-                        }
-                        false
-                    }
-                    206 -> {
-                        if (offset == 0L || response.header("Content-Range") != "bytes $offset-${asset.size - 1}/${asset.size}") {
-                            remove(part)
-                            throw IOException("RUNTIME_INTEGRITY_FAILED")
-                        }
-                        true
-                    }
-                    else -> throw IOException("RUNTIME_DOWNLOAD_FAILED")
-                }
-                var left = asset.size - if (append) offset else 0L
-                if (response.header("Content-Length")?.toLongOrNull() != left) {
-                    remove(part)
-                    throw IOException("RUNTIME_INTEGRITY_FAILED")
-                }
-                if (cache.usableSpace < left) throw IOException("RUNTIME_STORAGE_ERROR")
-                FileOutputStream(part, append).use { out ->
-                    val buf = ByteArray(128 * 1024)
-                    while (true) {
-                        checkCancelled()
-                        val count = response.body.read(buf)
-                        if (count < 0) break
-                        if (count > left) {
-                            remove(part)
-                            throw IOException("RUNTIME_INTEGRITY_FAILED")
-                        }
-                        out.write(buf, 0, count)
-                        left -= count
-                        transferred += count
-                    }
-                    if (left != 0L) throw IOException("RUNTIME_DOWNLOAD_FAILED")
-                    out.fd.sync()
-                }
-            }
-        }
-        if (digest(part) != asset.hash) {
-            remove(part)
-            throw IOException("RUNTIME_INTEGRITY_FAILED")
-        }
-        if (!part.setReadOnly() || !part.renameTo(asset.file())) throw IOException("RUNTIME_STORAGE_ERROR")
+    private fun download(id: String, asset: Asset, allowance: Long): Long {
+        if (asset.hash in noResume) remove(asset.part())
+        val previous = synchronized(this) { traffic.getValue(id) }
+        val transferred = transferPinned(
+            RuntimeFile(asset.name, asset.size, asset.hash, asset.url), asset.part(), asset.file(),
+            transport, allowance, digest = { digest(it) },
+            onIgnoredRange = { synchronized(this) { noResume += asset.hash } }, checkpoint = ::checkCancelled,
+        ) { received, _ -> synchronized(this) { traffic[id] = previous + received } }
         synchronized(this) {
             checked[asset.hash] = asset.file().lastModified() to true
             noResume -= asset.hash
@@ -338,6 +351,7 @@ internal class RuntimeDownloads(
         const val VERIFYING = "#verify"
         const val STAGE_AGE_MS = 60 * 60 * 1000L
         val HASH = Regex("[a-f0-9]{64}")
+        val AGY_BINARY = Regex("agy-[a-f0-9]{64}")
         val PART = Regex("[a-f0-9]{64}\\.part")
     }
 }

@@ -49,6 +49,7 @@ class RuntimeUpstream(unittest.TestCase):
         self.pkgs = {name: dict(packages['node_modules/' + name], name=name)
                      for name in (rt.ACP, rt.DSH, rt.DSH_APP, rt.DSH_ACP, rt.WRAPPER)}
         self.pkgs['@openai/codex'] = dict(name='@openai/codex', version=self.codex)
+        self.agy = json.loads((ROOT / release.ACP['AGY_LOCK']).read_bytes())
         self.urls = []
         pin = next(a for a in lock['assets'] if Path(a['path']).name == rt.OC_ARCHIVE)
         tag = pin['githubRelease']['tag']
@@ -64,6 +65,16 @@ class RuntimeUpstream(unittest.TestCase):
 
     def fetch(self, url, **options):
         self.urls.append(url)
+        agy = self.agy['assets'][0]
+        if url == rt.AGY_MANIFEST:
+            self.assertTrue(options['direct'])
+            return json.dumps(dict(version=self.agy['version'], url=agy['url'], sha512=agy['sha512']))
+        if url == agy['url']:
+            self.assertTrue(options['direct'])
+            if options.get('head'):
+                return agy['bytes']
+            self.assertEqual(options['verify_asset'], (agy['bytes'], agy['sha512']))
+            return agy['sha256']
         tag = 'rust-v' + self.pkgs['@openai/codex']['version']
         site = 'https://github.com/openai/codex/releases'
         companion = f'{site}/download/{tag}/{rt.CODEX_COMPANION}'
@@ -112,9 +123,31 @@ class RuntimeUpstream(unittest.TestCase):
         for name in (rt.DSH_APP, rt.DSH_ACP, rt.WRAPPER):
             self.assertTrue(any(url.endswith(name.replace('/', '%2f') + '/' + self.pkgs[name]['version'])
                                 for url in self.urls))
-        self.assertEqual(14, len(report['components']))
+        self.assertEqual(15, len(report['components']))
+        self.assertTrue(report['evidence']['agy']['verified'])
         self.assertIn(self.asset['browser_download_url'], self.urls)
         self.assertEqual(self.asset['digest'][7:], report['evidence']['opencode']['sha256'])
+
+    def test_google_direct_and_vendor_digest_guard(self):
+        official = self.agy['assets'][0]
+        with patch.object(rt, 'fetch', self.fetch):
+            for invalid in ({'url': official['url'].replace('android-arm', 'linux-arm')},
+                            {'sha512': 'f' * 128}, {'bytes': official['bytes'] + 1}):
+                with patch.dict(official, invalid):
+                    report = self.audit_rom()
+                    self.assertFalse(report['preflightComplete'])
+                    self.assertTrue(any(msg.startswith('agy preflight failed') for msg in report['blockers']))
+            official['url'] = official['url'].replace(self.agy['version'], '98.0.0')
+            self.agy['version'] = '98.0.0'
+            next_release = self.audit_rom()
+            self.assertTrue(next_release['changed'])
+            self.assertEqual(next_release['evidence']['agy']['version'], '98.0.0')
+            self.assertFalse(next_release['releaseAuthorized'])
+        with patch.object(rt.urllib.request, 'urlopen', return_value=response(b'abc')):
+            self.assertEqual(rt.fetch('https://example.test', verify_asset=(3, hashlib.sha512(b'abc').hexdigest())),
+                             hashlib.sha256(b'abc').hexdigest())
+        with patch.object(rt.urllib.request, 'urlopen', return_value=response(b'abc')), self.assertRaises(rt.Rejected):
+            rt.fetch('https://example.test', verify_asset=(3, '0' * 128))
 
     def test_drift_invokes_real_patch_preflight_and_matching_companion(self):
         self.pkgs['@openai/codex']['version'] = '99.0.0'

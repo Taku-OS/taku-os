@@ -1,6 +1,7 @@
 # Managed runtime updates on Taku OS
 
 TAKU-597 covers built-in Codex, Claude Code, DeepSeek Harness and hosted OpenCode.
+TAKU-604 adds Google Antigravity CLI (`agy`) as an independent ACP runtime.
 Settings → Agent → Runtime updates and the [Agent methods](../../system/assistant/assets/skills/taku-open-access/references/assistant.md)
 use one broker. Custom executables and remote bridges do not participate.
 [Upstream checks](upstream.md) run separately from [release promotion](release.md).
@@ -27,8 +28,9 @@ and the selected slot on this phone. An upstream tag alone cannot start a downlo
 | Claude Code | CLI, Node and the verified ACP module tree | CLI version and ACP initialization |
 | DeepSeek Harness | Node and the verified DSH module tree | CLI version and ACP initialization |
 | OpenCode | One ARM64 musl binary in the hosted ACP directory | OpenCode version and ACP initialization |
+| agy | Google Android ARM64 archive containing one unmodified `antigravity` executable | CLI and ACP versions match, ACP v1 reports session loading, HTTP MCP and personal OAuth |
 
-All four share the update queue, signature validation, idle switching, rollback
+All five share the update queue, signature validation, idle switching, rollback
 and Settings controls. OpenCode participates only when the image supplies the
 built-in ACP host and launcher. Its sign-in, account status, model listing and
 chat use the same selected binary. An active sign-in or model lookup delays
@@ -36,10 +38,16 @@ activation. The offline startup check uses an empty home without provider access
 The independent bridge named `acp:opencode` and its credentials stay outside
 the managed store.
 
+The standalone `agy` profile keeps its own Google login and sessions in the
+ACP host. Selecting it leaves the earlier Gemini connection under Codex intact.
+Settings and `runtime/list` show the active signed version when present and
+the factory pin for a fresh install. The selected slot supplies both the
+login commands and the ACP process. Rollback stays within `agy`.
+
 ## First compatible system image
 
 Ship the updated TakuAgent, Assistant gateway, broker, launchers, native helpers,
-ACP host for on-demand builds and the channel public key together. A new Settings
+ACP host on both ARM64 layouts and the channel public key together. A new Settings
 APK alone cannot enable updates. The repository ships with an empty key until
 the release owner provisions a trusted signer. The device rejects both automatic
 enrollment and catalog downloads without a pin. Never use the preview key on a
@@ -62,6 +70,22 @@ grants no general execution permission on Taku data. Do not grant one. On
 images that reject those paths, withhold promotion until a supported executable
 delivery mechanism is available. A failed verification, execution or handshake
 leaves the running version available. Never disable SELinux to qualify a build.
+
+### First install of agy
+
+Both ARM64 layouts include `TakuAcpHost`, `/system_ext/bin/agy-acp` and
+`/system_ext/etc/taku-acp/agy.txt`. On either layout the user must confirm
+the first download. Google serves the pinned Android archive directly.
+The [factory lock](../../adapters/multi-runtime/agy.lock.json) records the
+archive and executable separately. The host checks both before use. Reserve
+space for both files and any retained rollback slot. No Node, musl or npm
+download is needed for this profile.
+
+An identical archive can be reused after verification. A failed transfer can
+resume from a matching partial file when the origin honors byte ranges.
+A changed archive needs a full download if the phone has none of that
+archive. Record actual transfer bytes separately from download progress,
+which also credits bytes on disk.
 
 ## How a release reaches users
 
@@ -148,10 +172,14 @@ continuity or persistence across a device restart.
 3. Hold a generation, a background task and a pending approval in separate runs.
    Check that the original task finishes once before activation and resumes history.
 4. Compare the GUI, Agent read, process version and tool result after a restart.
-   Check both untouched profiles. Inject local launch failure and repeated crashes.
+   Check all untouched profiles. Inject local launch failure and repeated crashes.
    Verify recovery, session readability, and quarantine after another restart.
 5. Exercise authorization, connectivity, quota and model failures independently.
    Verify that the active runtime stays selected and the underlying errors are visible.
+6. For agy, use the [Google-specific release checks](release.md#google-antigravity-cli).
+   On an isolated image, make Codex and the legacy relay unavailable. Verify
+   that agy still handles a conversation, a resumed task and approved tools.
+   Compare the signed version, the process version and the ACP handshake.
 
 The [Lody release notes](https://github.com/LodyAI/Lody/blob/main/.agents/notes/implemented/process/2026-09-17-managed-runtime-refresh.zh.md)
 informed the publish-last catalog design. The [Lody background updater](https://github.com/LodyAI/Lody/blob/main/apps/cli-rs/crates/runtime/src/managed_runtime_updates.rs)

@@ -1,8 +1,19 @@
 import type {SettingsText, SettingsTextKey} from '../i18n/settings';
-import {runtimeSize, type AgentRuntime, type RuntimeList} from './model';
+import {runtimeCost, runtimeSize, runtimeTraffic, type AgentRuntime, type RuntimeList} from './model';
 
 /** Shared by synchronous gateway errors and failures reported later by runtime/list. */
 export const runtimeErrorKeys: Record<string, SettingsTextKey> = {
+  AGY_SIGN_IN_REQUIRED: 'geminiSignInFirst',
+  AGY_MODEL_UNAVAILABLE: 'rtAgyModelUnavailable',
+  AGY_MODEL_LIST_UNAVAILABLE: 'rtAgyModelsFailed',
+  AGY_QUOTA_EXCEEDED: 'rtAgyQuota',
+  AGY_MODEL_FORBIDDEN: 'rtAgyDenied',
+  AGY_PLAN_UNSUPPORTED: 'rtAgyPlanUnsupported',
+  AGY_LOGIN_TIMEOUT: 'rtAgyTimeout',
+  AGY_LOGIN_FAILED: 'rtAgyFailed',
+  AGY_UNAVAILABLE: 'rtOffline',
+  AGY_MCP_UNSUPPORTED: 'rtAgyTools',
+  AGY_SESSION_UNSUPPORTED: 'rtAgySession',
   RUNTIME_DOWNLOAD_FAILED: 'rtInterrupted',
   RUNTIME_INVALID_MANIFEST: 'rtUnavailable',
   RUNTIME_DOWNLOAD_UNAVAILABLE: 'rtUnavailable',
@@ -96,6 +107,6 @@ export function runtimeUpdateView(runtime: AgentRuntime, t: SettingsText) {
   const target = u.version && u.version !== active && ['queued', 'downloading', 'pending', 'incompatible', 'failed'].includes(u.state)
     ? active + ' → ' + u.version : active;
   const size = action ? runtimeSize(total) : '';
-  const confirmation = action ? [t('rtCost', {size}), t('rtUpdateNote')].join('\n') : undefined;
-  return {note: [target, detail(), size].filter(Boolean).join(' · '), action, error, confirmation};
+  const confirmation = action ? [runtimeCost(runtime, total, t), t('rtUpdateNote')].join('\n') : undefined;
+  return {note: [target, detail(), size, runtimeTraffic(runtime, t, 'update')].filter(Boolean).join(' · '), action, error, confirmation};
 }

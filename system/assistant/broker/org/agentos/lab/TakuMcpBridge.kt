@@ -11,6 +11,8 @@ import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -39,6 +41,7 @@ internal class TakuMcpBridge(
         val runtimeId: String,
         val createdAt: Long = System.currentTimeMillis(),
     ) {
+        val toolsListed = CountDownLatch(1)
         val isOpenCode get() = RuntimeRegistry.isOpenCode(runtimeId)
         // The catalog this turn discovered, built once per lease (outside equals/hashCode).
         @Volatile internal var catalog: List<JSONObject>? = null
@@ -86,7 +89,15 @@ internal class TakuMcpBridge(
     }
 
     fun revokeToken(token: String?) {
-        if (!token.isNullOrEmpty()) leases.remove(token)
+        if (!token.isNullOrEmpty()) leases.remove(token)?.toolsListed?.countDown()
+    }
+
+    // agy can acknowledge session/new before it has initialized its HTTP tools.
+    // Never send a prompt based solely on the capability advertised at handshake.
+    fun awaitTools(token: String, timeoutMs: Long = 12_000): Boolean {
+        val lease = leases[token] ?: return false
+        return lease.toolsListed.await(timeoutMs, TimeUnit.MILLISECONDS) &&
+            leases[token] === lease && !lease.byName.isNullOrEmpty()
     }
 
     private fun isActive(lease: TurnLease) = leases.values.any { it === lease }
@@ -192,9 +203,10 @@ internal class TakuMcpBridge(
             }
             // A native operation can outlive its OpenCode turn, e.g. while awaiting approval.
             // Do not return a late result (or its error details) on the retired connection.
-            val reply = if (lease.isOpenCode && !isActive(lease))
+            val reply = if ((lease.isOpenCode || lease.runtimeId == "agy") && !isActive(lease))
                 jsonRpcError(id, -32000, "TURN_CHANGED") else response
             writeHttp(output, 200, "OK", reply.toString())
+            if (method == "tools/list" && reply.has("result")) lease.toolsListed.countDown()
         }
     }
 
@@ -366,7 +378,9 @@ internal class TakuMcpBridge(
     @Synchronized
     override fun close() {
         closed = true
+        val remaining = leases.values.toList()
         leases.clear()
+        remaining.forEach { it.toolsListed.countDown() }
         runCatching { socket?.close() }
         socket = null
         workers.shutdownNow()

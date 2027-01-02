@@ -2,6 +2,7 @@
 """Promote one tested ARM64 runtime, retaining the other signed release entries."""
 import argparse
 import base64
+import gzip
 import hashlib
 import http.client
 import json
@@ -29,8 +30,10 @@ PROFILE_FILES = {
     'claude': {'node', 'modules.tar.gz', 'claude'},
     'dsh': {'node', 'modules.tar.gz'},
     'opencode': {'opencode'},
+    'agy': {'agy.tar.gz'},
 }
 RUNTIMES = tuple(PROFILE_FILES)
+VENDOR_FILES = {'claude', 'agy.tar.gz'}
 OPENCODE = upstream.OC_ARCHIVE
 OC_URL = upstream.OC_SITE + '/download/v{}/' + OPENCODE
 VENDOR = upstream.CLAUDE + '/{}/linux-arm64-musl/claude'
@@ -51,7 +54,32 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(',', ':')).encode()
 
 
+def catalog_fields(entries):
+    # Older v2 clients reject an unknown runtime in their four-entry array.
+    # Keep agy in a separately named field covered by the same catalog signature.
+    base = {'releases': []}
+    for entry in entries:
+        if entry['id'] == 'agy':
+            require('agy' not in base, 'Duplicate agy entry')
+            base['agy'] = entry
+        else:
+            base['releases'].append(entry)
+    return base
+
+
+def catalog_entries(catalog):
+    entries = catalog['releases']
+    require(isinstance(entries, list) and all(isinstance(row, dict) and row.get('id') != 'agy' for row in entries),
+            'Invalid v2 runtime array')
+    if 'agy' not in catalog:
+        return entries
+    extra = catalog['agy']
+    require(isinstance(extra, dict) and extra.get('id') == 'agy', 'Invalid agy catalog extension')
+    return [*entries, extra]
+
+
 def artifact_url(name, digest, tag):
+    require(name != 'agy.tar.gz', 'Use the exact Google download URL for agy')
     if name == 'claude':
         return VENDOR.format(tag)
     return f'{DEFAULT_PUBLIC_URL}/runtimes/sha256/{digest}/{name}'
@@ -82,6 +110,59 @@ def codex_files(root, lock, *, local_codex=False):
     require(re.fullmatch('[0-9a-f]{64}', main['executableSha256']), 'Missing patched Codex hash')
     codex_prebuilt.stage(root, lock['assets'])
     return tag, [root / codex_prebuilt.DIRECTORY / name for _, _, name in codex_prebuilt.EXECUTABLES], {}
+
+
+def check_agy_binary(header, size):
+    """Check the unmodified Bionic executable without loading or executing it."""
+    require(len(header) >= 64 and header[:6] == b'\x7fELF\x02\x01' and
+            struct.unpack_from('<HH', header, 16) == (3, 183), 'Expected Android ARM64 PIE')
+    offset = struct.unpack_from('<Q', header, 32)[0]
+    stride, count = struct.unpack_from('<HH', header, 54)
+    require(stride == 56 and count and offset + count * stride <= len(header), 'Invalid ELF program table')
+    interpreters, loads = [], []
+    for i in range(count):
+        kind, _, pos, _, _, n, _, align = struct.unpack_from('<IIQQQQQQ', header, offset + i * stride)
+        require(pos + n <= size, 'Invalid ELF segment size')
+        if kind == 3:
+            require(pos + n <= len(header), 'Unexpected ELF interpreter position')
+            interpreters.append(header[pos:pos + n])
+        if kind == 1:
+            loads.append(align)
+    require(interpreters == [b'/system/bin/linker64\x00'] and loads and min(loads) >= 16384,
+            'Expected Android linker64 and 16 KiB page support')
+
+
+def agy_files(root, lock):
+    asset = ACP['agy_asset'](lock)
+    archive = root / ACP['AGY_ARCHIVE']
+    require(archive.resolve() == archive and archive.is_file() and archive.stat().st_size == asset['bytes'],
+            'Missing or unexpected agy archive')
+    checksum = hashlib.sha512()
+    with archive.open('rb') as stream:
+        while chunk := stream.read(1 << 20):
+            checksum.update(chunk)
+    require(checksum.hexdigest() == asset['sha512'] and sha256_file(archive) == asset['sha256'],
+            'Google agy archive digest mismatch')
+    # The Android host accepts exactly one flat executable. Never extract paths.
+    with gzip.open(archive, 'rb') as stream:
+        member = tarfile.TarInfo.frombuf(stream.read(512), 'utf-8', 'strict')
+        require(member.name == 'antigravity' and member.type in (b'0', b'\0')
+                and member.size == asset['executableBytes'], 'Unexpected agy archive member')
+        remaining = member.size
+        prefix = stream.read(min(65536, remaining))
+        check_agy_binary(prefix, remaining)
+        digest = hashlib.sha256(prefix)
+        remaining -= len(prefix)
+        while remaining:
+            block = stream.read(min(1 << 20, remaining))
+            require(block, 'Truncated agy executable')
+            digest.update(block)
+            remaining -= len(block)
+        tail = stream.read(65537)
+        require(1024 + (-member.size % 512) <= len(tail) <= 65536 and not any(tail),
+                'Unexpected agy archive trailing data')
+        require(digest.hexdigest() == asset['executableSha256'], 'agy executable digest mismatch')
+    return lock['version'], [archive], dict(tree=digest.hexdigest(), romFiles={})
 
 
 def opencode_tag(asset):
@@ -218,6 +299,7 @@ def candidate(root, runtime, revision, required_rom, min_api=1, candidate_dir=No
         expected = {
             'codex': {codex_prebuilt.DIRECTORY + archive for archive, _, _ in codex_prebuilt.EXECUTABLES},
             'opencode': {str(ACP['DOWNLOADS'] / OPENCODE)},
+            'agy': {str(ACP['AGY_ARCHIVE'])},
             'claude': {str(ACP['DOWNLOADS'] / 'claude-bin')},
             'dsh': set(),
         }[runtime]
@@ -233,7 +315,7 @@ def candidate(root, runtime, revision, required_rom, min_api=1, candidate_dir=No
                     all(not (folder / (name + '.tmp')).is_symlink() for name in PROFILE_FILES[runtime]),
                     'Unsafe extraction directory')
         for asset in lock['assets']:
-            if Path(asset['path']).name in ('claude-bin', OPENCODE):
+            if Path(asset['path']).name in ('claude-bin', OPENCODE, 'agy.tar.gz'):
                 continue  # Verified against the staged binary / upstream archive below.
             path = root / asset['path']
             require(path.stat().st_size == asset['bytes'], 'Candidate archive size mismatch')
@@ -242,6 +324,10 @@ def candidate(root, runtime, revision, required_rom, min_api=1, candidate_dir=No
         lock = json.loads((root / 'image/runtime-assets.lock.json').read_text())
     if runtime == 'codex':
         tag, files, metadata = codex_files(root, lock, local_codex=external and local_codex)
+    elif runtime == 'agy':
+        if not external:
+            lock = json.loads((root / ACP['AGY_LOCK']).read_bytes())
+        tag, files, metadata = agy_files(root, lock)
     elif runtime == 'opencode':
         if external:
             rom = lock['romFiles']
@@ -258,13 +344,16 @@ def candidate(root, runtime, revision, required_rom, min_api=1, candidate_dir=No
     for path in files:
         size = path.stat().st_size
         require(path.is_file() and not path.is_symlink() and 0 < size <= 1 << 30, 'Invalid artifact')
-        if path.name != 'modules.tar.gz':
+        if path.name not in ('modules.tar.gz', 'agy.tar.gz'):
             require(ACP['elf_machine'](path) == 183, 'Expected ARM64 ELF')
         digest = sha256_file(path)
-        entries.append(dict(name=path.name, bytes=size, sha256=digest, url=artifact_url(path.name, digest, tag)))
+        url = lock['assets'][0]['url'] if runtime == 'agy' else artifact_url(path.name, digest, tag)
+        if runtime == 'agy':
+            require(digest == lock['assets'][0]['sha256'], 'agy archive changed during review')
+        entries.append(dict(name=path.name, bytes=size, sha256=digest, url=url))
     release = dict(id=runtime, version=tag, revision=revision, minApi=min_api, requiredRom=required_rom,
                    dataSchema=1, abi='arm64-v8a', files=entries, **metadata)
-    return release, {path.name: path for path in files if path.name != 'claude'}
+    return release, {path.name: path for path in files if path.name not in VENDOR_FILES}
 
 
 def evidence_id(release):
@@ -272,6 +361,8 @@ def evidence_id(release):
 
 
 def required_checks(release):
+    if release['id'] == 'agy':
+        return CHECKS + ('googleLogin', 'modelDiscovery', 'noCodex', 'cancellation', 'approval', 'incrementalBytes')
     if release['id'] == 'codex':
         return CHECKS + ('codeMode', 'sandboxRead', 'sandboxWriteDenied')
     return CHECKS
@@ -295,6 +386,9 @@ def check_rom_versions(root):
     expected = dict(codex=lock['version'], claude=cli['url'].split('/')[-3],
                     dsh=packages['node_modules/@deepseek-ai/dsh']['version'],
                     opencode=opencode_tag(next(a for a in lock['assets'] if Path(a['path']).name == OPENCODE)))
+    agy = json.loads((root / ACP['AGY_LOCK']).read_bytes())
+    ACP['agy_asset'](agy)
+    expected['agy'] = agy['version']
     require(config['versions'] == expected, 'ROM runtime versions differ from locked inputs')
 
 
@@ -388,8 +482,9 @@ def publish(store, release, files, private, public_der, serial):
         require(status == 200, 'Could not read channel')
         current = verify(previous, public_der)
         require(serial > current['serial'], 'Stale serial')
-        entries = {entry['id']: entry for entry in current['releases']}
-        require(len(entries) == len(current['releases']) and entries.keys() <= PROFILE_FILES.keys(),
+        previous_entries = catalog_entries(current)
+        entries = {entry['id']: entry for entry in previous_entries}
+        require(len(entries) == len(previous_entries) and entries.keys() <= PROFILE_FILES.keys(),
                 'Unknown or duplicate channel entry')
         condition = {'If-Match': headers['etag']}
     old = entries.get(release['id'])
@@ -399,7 +494,10 @@ def publish(store, release, files, private, public_der, serial):
                 'Runtime downgrade or revision reuse')
     entries[release['id']] = release
     catalog = dict(schema=SCHEMA, serial=serial, expires=int(time.time()) + 30 * 86400,
-                   releases=sorted(entries.values(), key=lambda entry: entry['id']))
+                   **catalog_fields(sorted(entries.values(), key=lambda entry: entry['id'])))
+    # Only isolated QA channels can start with an agy-only catalog.
+    require(catalog['releases'],
+            'No existing v2 releases. Publish Codex, Claude, DSH or OpenCode before agy so older clients can read the catalog.')
     upstream.signed_versions(catalog)
     checked = set()
     for item in entries.values():
@@ -407,7 +505,7 @@ def publish(store, release, files, private, public_der, serial):
             name, digest, size, url = asset['name'], asset['sha256'], asset['bytes'], asset['url']
             if url in checked:
                 continue
-            if item is release and name != 'claude':
+            if item is release and name not in VENDOR_FILES:
                 path = files[name]
                 key = url.removeprefix(DEFAULT_PUBLIC_URL + '/')
                 stored = store.object_sha256(key)
@@ -435,14 +533,15 @@ def preview(release, files, directory):
         openssl('genrsa', '-out', key, '2048')
         openssl('rsa', '-in', key, '-pubout', '-outform', 'DER', '-out', pub)
         for entry in release['files']:
-            if entry['name'] == 'claude':
+            if entry['name'] in VENDOR_FILES:
                 continue
             dest = directory / entry['url'].removeprefix(DEFAULT_PUBLIC_URL + '/')
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(files[entry['name']], dest)
             require(sha256_file(dest) == entry['sha256'], 'QA copy differs from tested release')
-        payload = dict(schema=SCHEMA, serial=1, expires=int(time.time()) + 86400, releases=[release])
+        payload = dict(schema=SCHEMA, serial=1, expires=int(time.time()) + 86400, **catalog_fields([release]))
         upstream.signed_versions(payload)
+        (directory / CHANNEL).parent.mkdir(exist_ok=True)
         (directory / CHANNEL).write_bytes(sign(payload, key, pub))
 
 
@@ -491,7 +590,7 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (ValueError, KeyError, TypeError, IndexError, StopIteration, OSError, NightlyError,
+    except (ValueError, KeyError, TypeError, IndexError, StopIteration, OSError, EOFError, NightlyError,
             http.client.HTTPException, tarfile.TarError, struct.error, subprocess.SubprocessError) as exc:
         raise SystemExit(str(exc) if isinstance(exc, ValueError) else
                          f'{type(exc).__name__}: check verified inputs, signing keys and delivery status') from None

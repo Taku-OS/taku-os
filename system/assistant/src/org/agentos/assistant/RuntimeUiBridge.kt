@@ -15,7 +15,7 @@ internal object RuntimeUiBridge {
         "runtime/read",
         "runtime/select",
         "runtime/install",
-        "runtime/install/cancel",
+        "runtime/install/cancel", "runtime/cancelDownload",
         "runtime/uninstall",
         "runtime/update/check",
         "runtime/update",
@@ -48,8 +48,9 @@ internal object RuntimeUiBridge {
                 PanelProtocol.exact(input, setOf("id"))
                 "read"
             }
-            "runtime/install", "runtime/install/cancel", "runtime/uninstall" -> {
+            "runtime/install", "runtime/install/cancel", "runtime/cancelDownload", "runtime/uninstall" -> {
                 PanelProtocol.exact(input, setOf("id"))
+                if (method == "runtime/cancelDownload" && input.opt("id") != "agy") PanelProtocol.invalid()
                 if (method == "runtime/install/cancel") "cancelInstall" else method.substringAfter('/')
             }
             "runtime/update/check" -> {
@@ -63,7 +64,7 @@ internal object RuntimeUiBridge {
                     if (quote !is String || !quote.matches(Regex("[a-f0-9]{64}"))) PanelProtocol.invalid()
                 }
                 when (input.opt("id")) {
-                    "codex", "claude", "dsh", "opencode" -> "update"
+                    "codex", "claude", "dsh", "opencode", "agy" -> "update"
                     else -> PanelProtocol.invalid()
                 }
             }
@@ -109,7 +110,9 @@ internal object RuntimeUiBridge {
                 "accountCancel"
             }
             "runtime/account/auth" -> {
-                PanelProtocol.exact(input, setOf("id", "methodId", "code"))
+                // Accept Google codes only through the read-only credential descriptor.
+                if (input.optString("id") == "agy") PanelProtocol.exact(input, setOf("id", "methodId"))
+                else PanelProtocol.exact(input, setOf("id", "methodId", "code"))
                 "accountAuth"
             }
             else -> throw IOException("UNKNOWN_METHOD")

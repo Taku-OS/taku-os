@@ -45,14 +45,15 @@ class ChannelTest(unittest.TestCase):
         self.work = Path(temp.name)
         self.root, self.overlay = self.work / 'checkout', self.work / 'overlay'
         self.source = self.root / channel.CONFIG
-        for path in ('image/runtime-assets.lock.json', 'adapters/multi-runtime/package-lock.json'):
-            (self.root / path).parent.mkdir(parents=True)
+        for path in ('image/runtime-assets.lock.json', 'adapters/multi-runtime/package-lock.json',
+                     'adapters/multi-runtime/agy.lock.json'):
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
             (self.root / path).write_bytes((ROOT / path).read_bytes())
         self.baseline = dict(publicKey='', versions=channel.configuration(ROOT)['versions'])
         self.source.write_bytes(release.canonical(self.baseline))
         self.calls, self.objects, self.headers = [], {}, {}
         self.catalog = dict(schema=2, serial=5, expires=int(time.time()) + 20 * 86400,
-                            releases=[self.entry(name) for name in release.RUNTIMES])
+                            **release.catalog_fields(self.entry(name) for name in release.RUNTIMES))
         for mock in (patch.object(channel, 'ROOT', self.root),
                      patch.object(channel.urllib.request, 'build_opener', self.opener)):
             mock.start()
@@ -63,12 +64,15 @@ class ChannelTest(unittest.TestCase):
         files = []
         for item in sorted(release.PROFILE_FILES[name]):
             data = b'fixture-' + item.encode()
-            url = release.artifact_url(item, sha(data), tag)
+            url = (release.ACP['AGY_ORIGIN'] + tag + '-123/android-arm/cli_android_arm64.tar.gz'
+                   if name == 'agy' else release.artifact_url(item, sha(data), tag))
             self.objects[url] = data
             files.append(dict(name=item, url=url, bytes=len(data), sha256=sha(data)))
         entry = dict(id=name, version=tag, revision=2, abi='arm64-v8a', minApi=1,
                      requiredRom='Taku OS 1.5', dataSchema=1, files=files)
-        if name != 'codex':
+        if name == 'agy':
+            entry.update(tree='2' * 64, romFiles={})
+        elif name != 'codex':
             entry['romFiles'] = dict.fromkeys(release.LIBS, '0' * 64)
         if name in channel.upstream.COMPONENTS:
             entry['tree'] = '1' * 64
@@ -200,7 +204,7 @@ class ChannelTest(unittest.TestCase):
         self.assertFalse(self.overlay.exists())
         self.assertFalse(self.calls)
 
-    def test_approved_overlay_checks_all_four_and_shared_bytes_once(self):
+    def test_approved_overlay_checks_all_five_and_shared_bytes_once(self):
         self.bind()
         self.sign()
         args = ('check', '--overlay', self.overlay)
@@ -211,7 +215,8 @@ class ChannelTest(unittest.TestCase):
         self.assertEqual(result['status'], 'ok')
         self.assertEqual(result['serial'], 5)
         self.assertEqual(result['expires'], self.catalog['expires'])
-        self.assertEqual(result['verifiedArtifacts'], 6)
+        self.assertEqual(result['verifiedArtifacts'], 7)
+        self.assertEqual(result['runtimes']['agy']['published'], '3.0.1')
         self.assertEqual(result['romVersions'], self.baseline['versions'])
         self.assertEqual(set(result['runtimes']), set(release.RUNTIMES))
         self.assertEqual(result['runtimes']['opencode']['published'], '3.0.1')
@@ -236,11 +241,13 @@ class ChannelTest(unittest.TestCase):
 
     def test_partial_catalog_expiry_warning_expiration_and_serial_floor(self):
         self.configured()
+        del self.catalog['agy']  # A legacy four-profile publisher has no extension.
         self.catalog.update(expires=int(time.time()) + 3600, releases=[self.entry('opencode')])
         self.sign()
         result = self.cli(3, 'check')
         self.assertEqual(result['status'], 'expiring')
         self.assertIsNone(result['runtimes']['codex']['published'])
+        self.assertIsNone(result['runtimes']['agy']['published'])
         self.assertEqual(result['verifiedArtifacts'], 1)
         self.calls.clear()
         self.assertIn('serial', self.cli(1, 'check', '--min-serial', 6)['message'])
@@ -313,7 +320,7 @@ class ChannelTest(unittest.TestCase):
                     self.assertTrue(errors)
                     self.assertEqual(again, retry)
             self.objects[url] = raw
-        self.assertEqual(self.cli(0, 'check')['verifiedArtifacts'], 6)
+        self.assertEqual(self.cli(0, 'check')['verifiedArtifacts'], 7)
 
 
 if __name__ == '__main__':

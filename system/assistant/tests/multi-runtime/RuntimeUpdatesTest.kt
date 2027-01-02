@@ -28,6 +28,7 @@ internal object RuntimeUpdatesTest {
     }
 
     private fun test(root: File) {
+        check(runtimeLayouts.getValue("agy").cliVersion("1.6.5") == "1.6.5")
         check(runtimeLayouts.getValue("opencode").cliVersion("opencode v2.6.7") == "2.6.7")
         check(runtimeLayouts.getValue("opencode").cliVersion("opencode v2.6.70") != "2.6.7")
         check(runtimeLayouts.getValue("codex").cliVersion("codex-cli 0.180.0") == "0.180.0")
@@ -37,6 +38,7 @@ internal object RuntimeUpdatesTest {
         val encoder = Base64.getEncoder()
         var now = 1800000000000L
         val versions = JSONObject().put("codex", "0.161.0").put("claude", "2.1.345").put("dsh", "0.3.0-rc.2").put("opencode", "2.6.6")
+            .put("agy", "1.0.0")
         val config = JSONObject().put("publicKey", encoder.encodeToString(keys.public.encoded)).put("versions", versions)
         val channel = RuntimeChannel(config) { now / 1000 }
         val system = File(root, "system")
@@ -45,36 +47,48 @@ internal object RuntimeUpdatesTest {
         val content = mutableMapOf<String, ByteArray>()
         fun feed(serial: Int, api: Int = 1, schema: Int = 1, rev: Int = serial, seconds: Long = 864000, format: Int = 2): String {
             val releases = JSONArray()
+            var agy: JSONObject? = null
             for (id in runtimeIds) {
                 val v = when (id) {
                     "codex" -> "0.${161 + rev}.0"
+                    "agy" -> "1.0.$rev"
                     "opencode" -> "2.6.${6 + rev}"
                     "claude" -> "2.1.${345 + rev}"
                     else -> "0.3.0-rc.${2 + rev}"
                 }
                 val names = when (id) {
                     "codex" -> listOf(CODEX, "codex-code-mode-host")
+                    "agy" -> listOf("agy.tar.gz")
                     "opencode" -> listOf("opencode")
                     "dsh" -> listOf("node", "modules.tar.gz")
                     else -> listOf("node", "modules.tar.gz", "claude")
                 }
                 val files = JSONArray()
                 for (name in names) {
-                    val bytes = "$v:$name".toByteArray()
+                    val bytes = if (id == "agy") AgyArchiveFixture.archive() else "$v:$name".toByteArray()
                     val hash = MessageDigest.getInstance("SHA-256").digest(bytes).hex()
-                    val url = if (name == "claude") "https://downloads.claude.ai/claude-code-releases/$v/linux-arm64-musl/claude"
-                        else "https://nightly.taku.ai/runtimes/sha256/$hash/$name"
+                    val url = when (name) {
+                        "agy.tar.gz" -> "https://storage.googleapis.com/antigravity-public/antigravity-cli/$v-123/android-arm/cli_android_arm64.tar.gz"
+                        "claude" -> "https://downloads.claude.ai/claude-code-releases/$v/linux-arm64-musl/claude"
+                        else -> "https://nightly.taku.ai/runtimes/sha256/$hash/$name"
+                    }
                     content[url] = bytes
                     files.put(JSONObject().put("name", name).put("bytes", bytes.size).put("sha256", hash).put("url", url))
                 }
                 val links = JSONObject()
-                for (name in common) links.put(name, File(system, name).sha256())
-                releases.put(JSONObject().put("id", id).put("version", v).put("revision", rev)
+                if (id != "agy") for (name in common) links.put(name, File(system, name).sha256())
+                val tree = when (id) {
+                    "agy" -> AgyArchiveFixture.executableHash
+                    "opencode" -> null
+                    else -> "a".repeat(64)
+                }
+                val row = JSONObject().put("id", id).put("version", v).put("revision", rev)
                     .put("minApi", api).put("abi", "arm64-v8a").put("dataSchema", schema)
-                    .put("romFiles", links).put("tree", if (id == "opencode") null else "a".repeat(64)).put("files", files).put("requiredRom", "Taku OS 2"))
+                    .put("romFiles", links).put("tree", tree).put("files", files).put("requiredRom", "Taku OS 2")
+                if (id == "agy") agy = row else releases.put(row)
             }
             val payload = JSONObject().put("serial", serial).put("schema", format).put("expires", now / 1000 + seconds)
-                .put("releases", releases).toString().toByteArray()
+                .put("releases", releases).put("agy", agy).toString().toByteArray()
             val signature = Signature.getInstance("SHA256withRSA").run {
                 initSign(keys.private)
                 update(payload)
@@ -109,8 +123,8 @@ internal object RuntimeUpdatesTest {
         val account = File(root, "home/config").apply { parentFile!!.mkdirs(); writeText("existing history") }
         fun open(dir: File = File(root, "state")) = RuntimeUpdates(dir, channel, present::contains, stage = { release, keep, progress ->
             installs.add(release.id)
-            if (release.id in setOf("codex", "opencode")) {
-                slots.prune(release.id, keep)
+            if (release.id in setOf("codex", "opencode", "agy")) {
+                slots.prune(release.id, keep, release)
                 slots.prepare(release, progress)
             }
         }, fetch = { checks++; if (mode == "offline") throw IOException(); raw }, now = { now }, worker = jobs)
@@ -300,11 +314,31 @@ internal object RuntimeUpdatesTest {
         store = open()
         checkAll()
         check(store.version("opencode") == "2.6.6" && state("opencode") == "rolled_back")
+        // The optional vendor extension must not enroll agy during a scheduled
+        // check until the user has installed the ROM-pinned base.
+        check("agy" !in installs && state("agy") == "idle")
+        check(runCatching { store.request("agy") }.exceptionOrNull()?.message == "RUNTIME_NOT_INSTALLED")
+        present.add("agy")
+        checkAll()
+        check(state("agy") == "available")
+        request("agy")
+        check(state("agy") == "pending")
+        activate("agy")
+        store = open()
+        val agy = store.active("agy")!!
+        check(agy.version == "1.0.6" && agy.romFiles.isEmpty() && agy.layout.hostOnly && !agy.layout.modules)
+        check(File(slots.verify(agy), "agy").sha256() == AgyArchiveFixture.executableHash)
+        check(store.unhealthy("agy", agy.slot))
+        store = open()
+        checkAll()
+        check(store.version("agy") == "1.0.0" && state("agy") == "rolled_back")
+        check(store.version("opencode") == "2.6.6" && store.version("codex") == first.version)
+        check(runCatching { store.request("agy") }.exceptionOrNull()?.message == "RUNTIME_UPDATE_CHANGED")
         versions.put("codex", "0.190.0")
         store = open()
         checkAll()
         check(store.active("codex") == null && state() == "current")
-        println("Runtime updates passed: trust, expiry, anti-downgrade, four profiles, serial queue, automatic/manual, idle, offline, ENOSPC, corrupt, preflight rejection, restart, crash rollback, quarantine and install races")
+        println("Runtime updates passed: trust, expiry, anti-downgrade, five profiles, serial queue, automatic/manual, idle, offline, ENOSPC, corrupt, preflight rejection, restart, crash rollback, quarantine and install races")
     }
 
     private fun testAutomaticSchedule(root: File, channel: RuntimeChannel, raw: String, start: Long) {
@@ -490,13 +524,13 @@ internal object RuntimeUpdatesTest {
 
         updates.check()
         check(state("codex") == "checking")
-        for (id in listOf("claude", "dsh", "opencode")) expectIdle(id)
+        for (id in listOf("claude", "dsh", "opencode", "agy")) expectIdle(id)
         present.add("dsh") // First install during a check must not join that round.
         expectIdle("dsh")
         jobs.drain()
         check(state("codex") == "failed" && updates.status("codex").getString("error") == "RUNTIME_DOWNLOAD_FAILED")
         present.add("claude") // First install after a failure must not inherit it either.
-        for (id in listOf("claude", "dsh", "opencode")) expectIdle(id)
+        for (id in listOf("claude", "dsh", "opencode", "agy")) expectIdle(id)
 
         updates.check()
         check(state("dsh") == "checking")

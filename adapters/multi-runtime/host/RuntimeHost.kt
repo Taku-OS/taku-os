@@ -55,7 +55,7 @@ class RuntimeHost : ContentProvider() {
         transfer = job
         transfers.execute {
             job.result = try {
-                slots.prune(id, keep)
+                slots.prune(id, keep, release)
                 slots.prepare(release) { job.bytes = it }
                 "ready"
             } catch (failure: Exception) { failure.updateCode() }
@@ -71,7 +71,9 @@ class RuntimeHost : ContentProvider() {
         val response = Bundle()
         try {
             when (method) {
-                "start", "login", "status", "logout", "models" -> {
+                "start", "login", "status", "logout", "models", "version" -> {
+                    if ((method == "version" && id != "agy") || (method == "models" && id == "agy"))
+                        throw IOException("RUNTIME_UNSUPPORTED")
                     requireNotNull(extras)
                     val owner = requireNotNull(extras.getBinder("owner"))
                     val child = start(id, method, extras)
@@ -92,13 +94,15 @@ class RuntimeHost : ContentProvider() {
                     response.putString("result", job.result)
                     response.putLong("bytes", job.bytes)
                 }
-                "read", "install", "uninstall", "cancelInstall" -> {
+                "read", "install", "uninstall", "cancelInstall", "cancelDownload" -> {
                     if (method == "uninstall" && transfer?.result == "busy") updateError("UPDATE_BUSY")
                     if (method != "read") downloads.change(id, method)
                     if (method == "uninstall") transfers.execute {
                         runCatching { slots.prune(id, emptySet()) }
                     }
-                    response.putString("download", downloads.status(id).toString())
+                    val status = downloads.status(id)
+                    if (id == "agy") status.put("updateTransferredBytes", slots.agyTransferredBytes)
+                    response.putString("download", status.toString())
                 }
                 else -> throw IllegalArgumentException()
             }
@@ -111,29 +115,40 @@ class RuntimeHost : ContentProvider() {
     private fun start(id: String, method: String, extras: Bundle): java.lang.Process {
         if (!downloads.installed(id)) throw IOException("RUNTIME_NOT_INSTALLED")
         val command = if (method == "start") listOf("/system_ext/bin/$id-acp")
+        else if (id == "agy") listOf("/system_ext/bin/agy-acp", if (method == "version") "--version" else method)
         else if (id == "opencode") listOf("/system_ext/bin/opencode-acp", method)
         else {
             require(method != "models")
             require(id == "claude")
             listOf("/system_ext/bin/claude", "auth", method) + if (method == "login") listOf("--claudeai") else emptyList()
         }
-        val home = File(root, id).apply { mkdirs() }
-        val work = File(home, "work").apply { mkdirs() }
-        val decisions = File(work, "personal-decisions")
-        if (!decisions.isDirectory && !decisions.mkdirs()) throw java.io.IOException("WORK_DIRECTORY_UNAVAILABLE")
+        fun profileDir(parent: File, name: String): File {
+            val dir = File(parent, name)
+            // Do not follow a symlink to another runtime's profile, even on a
+            // reinstall that retains the user's earlier configuration.
+            if (id == "agy" && java.nio.file.Files.isSymbolicLink(dir.toPath())) updateError("STORAGE_ERROR")
+            if (!dir.isDirectory && !dir.mkdir()) updateError("STORAGE_ERROR")
+            return dir
+        }
+        val home = profileDir(root, id)
+        val work = profileDir(home, "work")
+        profileDir(work, "personal-decisions")
         val builder = ProcessBuilder(command).directory(work)
-        if (method == "login") builder.redirectErrorStream(true)
+        if (method == "login" || (id == "agy" && method == "status")) builder.redirectErrorStream(true)
         else builder.redirectError(ProcessBuilder.Redirect.to(File("/dev/null")))
         builder.environment().apply {
             clear()
             put("HOME", home.path)
-            put("TMPDIR", requireNotNull(context).cacheDir.path)
+            put("TMPDIR", if (id == "agy") profileDir(home, "tmp").path else requireNotNull(context).cacheDir.path)
             put("NO_PROXY", "127.0.0.1,localhost,::1")
             put("BROWSER", "true")
             put("CI", "")
             for (dir in listOf("config", "data", "cache")) {
-                put("XDG_" + dir.uppercase() + "_HOME", File(home, dir).apply { mkdirs() }.path)
+                put("XDG_" + dir.uppercase() + "_HOME", profileDir(home, dir).path)
             }
+            // Google OAuth belongs solely to the CLI's own private profile. Do
+            // not forward Magpie, an API key, or any other provider credentials.
+            if (id == "agy") return@apply
             if (id == "opencode") {
                 for (key in listOf("TAKU_OC_ROUTE", "TAKU_OC_CREDENTIAL")) extras.getString(key)?.let { put(key, it) }
             }

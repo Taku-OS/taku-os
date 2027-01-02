@@ -28,6 +28,7 @@ static int verified_fd(const char *component) {
         if (!strcmp(component, "node") && (!strcmp(id, "dsh") || !strcmp(id, "claude"))) key = "TAKU_NODE_SHA256";
         else if (!strcmp(component, "claude") && !strcmp(id, "claude")) key = "TAKU_CLAUDE_SHA256";
         else if (!strcmp(component, "opencode") && !strcmp(id, "opencode") && getuid() >= 10000) key = "TAKU_OPENCODE_SHA256";
+        else if (!strcmp(component, "agy") && !strcmp(id, "agy") && getuid() >= 10000) key = "TAKU_AGY_SHA256";
         else return -1;
         const char *hash = getenv(key);
         const char *hex = "0123456789abcdef";
@@ -36,6 +37,16 @@ static int verified_fd(const char *component) {
         memcpy(digest, hash, sizeof(digest));
         const char *base = getuid() >= 10000 ? "/data/user/0/org.taku.acphost/no_backup" : "/data/local/agentos";
         snprintf(path, sizeof(path), "%s/runtime-updates/%s/%s/%s", base, id, slot, component);
+    } else if (!strcmp(component, "agy")) {
+        if (getuid() < 10000) return -1;
+        // Independent pin for the extracted Android executable, not the .tar.gz hash.
+        FILE *pins = fopen(LIB "/agy.txt", "re");
+        if (!pins) return -1;
+        int ok = fscanf(pins, "agy.tar.gz %*64[0-9a-f] %*s %*s %64[0-9a-f] %zu ", digest, &size) == 2 &&
+            fgetc(pins) == EOF && !ferror(pins) && strlen(digest) == 64 && size && size <= 1024UL*1024*1024;
+        fclose(pins);
+        if (!ok) return -1;
+        snprintf(path, sizeof(path), CACHE "agy-%s", digest);
     } else {
         if (getuid() < 10000) return -1;
         FILE *pins = fopen(LIB "/downloads.txt", "re");
@@ -76,13 +87,25 @@ static int verified_fd(const char *component) {
 int main(int argc, char **argv) {
     int claude = argc > 1 && !strcmp(argv[1], "--taku-claude");
     int opencode = argc > 1 && !strcmp(argv[1], "--taku-opencode");
-    int fd = verified_fd(opencode ? "opencode" : claude ? "claude" : "node");
+    int agy = argc > 1 && !strcmp(argv[1], "--taku-agy");
+    if (agy && argc != 3) return 126;
+    int fd = verified_fd(agy ? "agy" : opencode ? "opencode" : claude ? "claude" : "node");
     if (fd < 0) {
         fputs("RUNTIME_INTEGRITY_FAILED\n", stderr);
         return 126;
     }
     char path[64];
     snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
+    if (agy) {
+        // Pass the same verified read-only descriptor to the Android loader.
+        const char *loader = "/system/bin/linker64";
+        if (!strcmp(argv[2], "start")) execl(loader, loader, path, "acp", (char *)NULL);
+        else if (!strcmp(argv[2], "login")) execl(loader, loader, path, "login", "--no-browser", (char *)NULL);
+        else if (!strcmp(argv[2], "status")) execl(loader, loader, path, "login", "--status", (char *)NULL);
+        else if (!strcmp(argv[2], "logout")) execl(loader, loader, path, "logout", (char *)NULL);
+        else if (!strcmp(argv[2], "--version")) execl(loader, loader, path, "--version", (char *)NULL);
+        return 126;
+    }
     char **args = calloc((size_t)argc + 9, sizeof(*args));
     if (!args) return 126;
     int n = 0;

@@ -22,6 +22,9 @@ DOWNLOADS = ADAPTER / 'downloads'
 ROM = DOWNLOADS / 'rom'
 PACKAGE_FILES = ('package.json', 'package-lock.json')
 PREPARE = ADAPTER / 'prepare-rom.py'
+AGY_LOCK = ADAPTER / 'agy.lock.json'
+AGY_ARCHIVE = DOWNLOADS / 'agy.tar.gz'
+AGY_ORIGIN = 'https://storage.googleapis.com/antigravity-public/antigravity-cli/'
 OPENCODE = Path('adapters/opencode-runtime')
 OPENCODE_FILES = ('opencode', 'THIRD_PARTY_NOTICES.md')
 GZIP_COMPRESSLEVEL = 6
@@ -77,7 +80,7 @@ def native_inputs(root):
 
 def input_digest(root, assets):
     inputs = {item['path']: (item['sha256'], item['url']) for item in assets}
-    sources = [PREPARE, *(ADAPTER / name for name in PACKAGE_FILES), *(OPENCODE / name for name in OPENCODE_FILES)]
+    sources = [PREPARE, AGY_LOCK, *(ADAPTER / name for name in PACKAGE_FILES), *(OPENCODE / name for name in OPENCODE_FILES)]
     inputs.update({str(path): sha256(root / path) for path in sources})
     return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
 
@@ -532,6 +535,31 @@ def stage(root):
             return build_stage(root, assets)
 
 
+def agy_url(url, version):
+    return (isinstance(version, str) and re.fullmatch(r'(?:0|[1-9][0-9]{0,6})(?:\.(?:0|[1-9][0-9]{0,6})){2}', version)
+            and isinstance(url, str) and re.fullmatch(re.escape(AGY_ORIGIN + version)
+                                                      + r'-[0-9]{1,20}/android-arm/cli_android_arm64\.tar\.gz', url))
+
+
+def agy_asset(lock):
+    # No CLI bytes enter the image or its shared asset cache. The user downloads
+    # the unmodified Android package from Google on both ARM64 layouts.
+    if lock['id'] != 'agy' or len(lock['assets']) != 1:
+        raise ValueError('Expected one Google Antigravity archive')
+    asset = lock['assets'][0]
+    if (asset['path'] != str(AGY_ARCHIVE) or not agy_url(asset['url'], lock['version'])
+            or not re.fullmatch('[a-f0-9]{128}', asset['sha512'])
+            or any(not re.fullmatch('[a-f0-9]{64}', asset[k]) for k in ('sha256', 'executableSha256'))
+            or any(type(asset[k]) is not int or not 0 < asset[k] <= 1 << 30 for k in ('bytes', 'executableBytes'))):
+        raise ValueError('Expected a pinned Android ARM64 Antigravity package')
+    return asset
+
+
+def agy_pin(lock):
+    asset = agy_asset(lock)
+    return 'agy.tar.gz {sha256} {bytes} {url} {executableSha256} {executableBytes}\n'.format(**asset)
+
+
 def write_downloads(output, assets):
     # Only derived resources go to R2. The CLI stays at the vendor's locked URL.
     upstream = next(item for item in assets if Path(item['path']).name == 'claude-bin')
@@ -594,6 +622,7 @@ def build_stage(root, assets):
         module_digest = sha256(output / 'modules.tar.gz')
         (output / 'modules.sha256').write_text(module_digest + '\n')
         write_downloads(output, assets)
+        (output / 'agy.txt').write_text(agy_pin(json.loads((root / AGY_LOCK).read_bytes())))
         files = {path.relative_to(output).as_posix(): sha256(path)
                  for path in sorted(output.rglob('*')) if path.is_file() and path.name != 'modules.tar.gz'}
         files['modules.tar.gz'] = module_digest

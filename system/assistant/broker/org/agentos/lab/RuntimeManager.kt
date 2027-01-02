@@ -94,7 +94,7 @@ internal object RuntimeManager {
             updates.schedule()
             for (id in updates.pending()) {
                 updates.activate(id, idle = {
-                    !ModelConnection.busy() && reservedRuntime == null && !openCodeAccount.busy(id) && activeAcpTurn == null && claudeLoginProcess == null &&
+                    !ModelConnection.busy() && reservedRuntime == null && !openCodeAccount.busy(id) && !agyAccount.busy(id) && activeAcpTurn == null && claudeLoginProcess == null &&
                         !CodexAppServer.booting && (id != "codex" ||
                         (!CodexAppServer.updateWouldInterrupt() &&
                         JSONObject(AgentAccount.snapshot()).optString("phase") != "pending"))
@@ -111,6 +111,7 @@ internal object RuntimeManager {
         }
     }
 
+    private val agyAccount = AgyAccount(registry)
     private val openCodeAccount = OpenCodeAccount(registry)
     private val acpInstances = AcpConnections(registry, ::newAcp) { runtime ->
         runtime.verifyDecisionIsolation(decisionDirectory(runtime.runtimeId, runtime.usesHost).absolutePath)
@@ -135,13 +136,14 @@ internal object RuntimeManager {
         private val cancel = File(directory, "cancel")
         private var cancellationSent = false
 
-        fun bind(request: JSONObject, version: String) {
+        fun bind(request: JSONObject, version: String, model: String? = null) {
             requireUnbound(info.parentFile, request, threadId)
             TaskBroker.write(info, JSONObject()
                 .put("taskId", taskId)
                 .put("threadId", threadId)
                 .put("turnId", turnId)
                 .put("runtime", "$runtimeId-$version")
+                .put("model", model)
                 .put("runtimeId", runtimeId)
                 .put("turnStarted", true)
                 .toString())
@@ -200,7 +202,7 @@ internal object RuntimeManager {
     // Never hold the monitor across the prompt or the queue's control callbacks.
     internal fun <T> usingRuntime(id: String, work: () -> T): T {
         synchronized(this) {
-            if (reservedRuntime != null || openCodeAccount.busy(id)) throw IOException("TASKS_RUNNING")
+            if (reservedRuntime != null || openCodeAccount.busy(id) || agyAccount.busy(id)) throw IOException("TASKS_RUNNING")
             reservedRuntime = id
         }
         try {
@@ -224,6 +226,7 @@ internal object RuntimeManager {
         val action = input.optString("action", "list")
         if (action == "accountAuth") {
             val id = input.getString("id")
+            if (id == AgyProtocol.ID) return controlLocked(action, input)
             if (id != RuntimeRegistry.CLAUDE_ID || input.optString("code").isBlank()) {
                 // Authentication can join a cold probe. Reserve the profile without
                 // holding the manager monitor while waiting for the transport.
@@ -247,7 +250,7 @@ internal object RuntimeManager {
                 && reservedRuntime == input.optString("id").trim()) throw IOException("TASKS_RUNNING")
         val targetId = input.optString("id").trim()
         if (action in setOf("configure", "remove", "accountSave", "accountClear", "test") &&
-            openCodeAccount.busy(targetId)) throw IOException("TASKS_RUNNING")
+            (openCodeAccount.busy(targetId) || (action != "accountClear" && agyAccount.busy(targetId)))) throw IOException("TASKS_RUNNING")
         return when (action) {
             "list" -> listRuntimes()
             "checkUpdates" -> { updates.check(); listRuntimes() }
@@ -262,15 +265,16 @@ internal object RuntimeManager {
             }
             "read" -> readRuntime(input.getString("id"))
             "select" -> selectRuntime(input.getString("id"))
-            "install", "uninstall", "cancelInstall" -> {
+            "install", "uninstall", "cancelInstall", "cancelDownload" -> {
                 val id = input.getString("id")
                 val profile = registry.profile(id) ?: throw IOException("RUNTIME_NOT_FOUND")
+                if (action == "cancelDownload" && id != AgyProtocol.ID) throw IOException("INVALID_ARGUMENT")
                 val downloads = RuntimeHostClient
                 if (!downloads.manages(profile)) throw IOException("RUNTIME_DOWNLOAD_UNAVAILABLE")
                 if (action == "uninstall") {
                     updates.requireRemovable(id)
                     if (activeRuntimeId() == id) throw IOException("RUNTIME_ACTIVE")
-                    if (reservedRuntime == id || openCodeAccount.busy(id) || activeAcpTurn?.runtimeId == id ||
+                    if (reservedRuntime == id || openCodeAccount.busy(id) || agyAccount.busy(id) || activeAcpTurn?.runtimeId == id ||
                         (id == RuntimeRegistry.CLAUDE_ID && claudeLoginProcess != null)
                     ) throw IOException("TASKS_RUNNING")
                     closeInstance(id)
@@ -320,7 +324,12 @@ internal object RuntimeManager {
             }
             "accountClear" -> {
                 val id = input.getString("id")
-                if (id == RuntimeRegistry.CODEX_ID) {
+                if (id == AgyProtocol.ID) {
+                    val profile = registry.profile(id) ?: throw IOException("RUNTIME_NOT_FOUND")
+                    closeInstance(id)
+                    agyAccount.cancel()
+                    agyAccount.begin(profile, "logout")
+                } else if (id == RuntimeRegistry.CODEX_ID) {
                     runCatching { cancelSubscriptionLogin(id) }
                     if (ModelConnection.local()) {
                         ModelConnection.control(JSONObject().put("action", "select").put("mode", "openai").put("model", ""))
@@ -351,7 +360,10 @@ internal object RuntimeManager {
                 val id = input.getString("id")
                 cancelSubscriptionLogin(id)
             }
-            "accountAuth" -> submitClaudeAuthCode(input.getString("code").trim())
+            "accountAuth" -> if (targetId == AgyProtocol.ID) {
+                if (input.optString("methodId") !in setOf("", "oauth-personal")) throw IOException("INVALID_ARGUMENT")
+                agyAccount.submit(input.optString("code").trim())
+            } else submitClaudeAuthCode(input.getString("code").trim())
             else -> throw IOException("UNSUPPORTED_RUNTIME_ACTION")
         }
     }
@@ -375,7 +387,13 @@ internal object RuntimeManager {
         val view = describeProfile(profile)
         if (profile.id != RuntimeRegistry.CODEX_ID) {
             val running = acpInstances[profile.id]
-            view.put("models", running?.listModels() ?: JSONArray())
+            if (id == AgyProtocol.ID) {
+                val ids = view.getJSONObject("account").getJSONArray("models")
+                view.put("models", JSONArray((0 until ids.length()).map {
+                    val model = ids.getString(it)
+                    JSONObject().put("id", model).put("name", model)
+                }))
+            } else view.put("models", running?.listModels() ?: JSONArray())
         }
         return view
     }
@@ -384,7 +402,7 @@ internal object RuntimeManager {
     @Throws(Exception::class)
     @Synchronized
     fun selectRuntime(id: String): JSONObject {
-        if (ModelConnection.busy() || isBusy()) {
+        if (ModelConnection.busy() || isBusy() || agyAccount.busy(id)) {
             throw IOException("TASKS_RUNNING")
         }
         val previous = registry.activeRuntimeId()
@@ -451,7 +469,7 @@ internal object RuntimeManager {
         val profile = registry.profile(runtimeId) ?: throw IOException("RUNTIME_NOT_FOUND")
         // An empty chat has no turn to release the OpenCode child. Validate now and
         // let runReserved start the transport with the first message.
-        val runtime = if (profile.isLocalOpenCode) null else acquireAcp(runtimeId)
+        val runtime = if (profile.isLocalOpenCode || profile.id == AgyProtocol.ID) null else acquireAcp(runtimeId)
         return saveAcpThread(profile, runtime)
     }
 
@@ -460,7 +478,7 @@ internal object RuntimeManager {
         val runtimeId = profile.id
         if (registry.activeRuntimeId() != runtimeId || registry.profile(runtimeId) != profile ||
             (runtime != null && runtime !== acpInstances[runtimeId])) throw IOException("RUNTIME_CHANGED")
-        if (profile.isLocalOpenCode) registry.requireSelectable(profile)
+        if (profile.isLocalOpenCode || profile.id == AgyProtocol.ID) registry.requireSelectable(profile)
         val threadId = UUID.randomUUID().toString()
         val now = System.currentTimeMillis() / 1000L
         // Allocate the remote session with the first real turn's tool descriptor.
@@ -578,6 +596,7 @@ internal object RuntimeManager {
                 registry.saveThreadMeta(threadId, runtimeId, it)
             }
         } catch (error: IOException) {
+            if (runtimeId == AgyProtocol.ID && finishAgyFailure(directory, request, error)) return
             if (remoteSessionId.isEmpty()) throw error
             val message = if (error.message == "SESSION_LOAD_UNSUPPORTED")
                 "This runtime cannot restore a saved conversation. Start a new chat."
@@ -586,14 +605,15 @@ internal object RuntimeManager {
             return
         }
         remoteSessionId = attachment.session
-        if (request.optString("modelPreference") == "economy" && !request.has("model") && runtime.capabilities.modelSelection) {
+        if (runtimeId != AgyProtocol.ID && request.optString("modelPreference") == "economy" && !request.has("model") && runtime.capabilities.modelSelection) {
             // Automatic reminders run on the runtime's cheaper model when its catalog has one.
             runCatching { FeedTurns.economyModel(runtime.listModels())?.let { runtime.setModel(remoteSessionId, it) } }
         }
         try {
             if (CodexAppServer.cancelledBeforeTurn(directory, request)) return
             val active = ActiveAcpTurn(directory, runtimeId, threadId, remoteSessionId, turnId)
-            active.bind(request, if (runtime.managedSlot != null) updates.version(runtimeId) else runtime.runtimeVersion)
+            val model = if (runtimeId == AgyProtocol.ID) runtime.agyCatalog.current else null
+            active.bind(request, if (runtime.managedSlot != null) updates.version(runtimeId) else runtime.runtimeVersion, model)
             activeAcpTurn = active
             // A removal submitted since then stops the turn it finds ([stopAcpTurn]); one from before finds none.
             requireAvailableAcpThread(threadId)
@@ -602,6 +622,7 @@ internal object RuntimeManager {
             val reply = try {
                 runtime.runPrompt(threadId, remoteSessionId, turnId, prompt, mode)
             } catch (failure: IOException) {
+                if (runtimeId == AgyProtocol.ID && finishAgyFailure(directory, request, failure)) return
                 if (failure.cause !is java.util.concurrent.TimeoutException) throw failure
                 finish(directory, request, "failed", "Execution timed out. Check the results of any actions.")
                 return
@@ -615,6 +636,13 @@ internal object RuntimeManager {
             PhoneNativeTools.actionTurnEnded(threadId, turnId)
             PhoneGestures.endTurn(threadId, turnId)
         }
+    }
+
+    private fun finishAgyFailure(directory: File, request: JSONObject, error: IOException): Boolean {
+        val failure = RuntimeStartFailure.fromCode(error.message) ?: return false
+        if (failure == RuntimeStartFailure.AGY_SIGN_IN_REQUIRED) agyAccount.expired()
+        finish(directory, request, "failed", failure.message)
+        return true
     }
 
     private fun finish(directory: File, request: JSONObject, state: String, message: String) {
@@ -671,6 +699,11 @@ internal object RuntimeManager {
             } else {
                 runtime.loadSession(thread, saved, cwd, descriptor)
                 saved
+            }
+            if (runtime.runtimeId == AgyProtocol.ID) {
+                if (!bridge.awaitTools(binding)) throw IOException("AGY_MCP_UNSUPPORTED")
+                val selected = registry.accountStatus(AgyProtocol.ID).getString("directModel")
+                runtime.setModel(session, selected)
             }
             return AcpAgentRuntime.Attachment(session, binding).also { runtime.attached[thread] = it }
         } catch (error: Exception) {
@@ -748,6 +781,7 @@ internal object RuntimeManager {
     private fun acquireAcp(runtimeId: String): AcpAgentRuntime {
         val profile = registry.profile(runtimeId) ?: throw IOException("RUNTIME_NOT_FOUND")
         if (!registry.isInstalled(profile)) throw IOException(missingRuntimeCode(profile))
+        if (runtimeId == AgyProtocol.ID) registry.requireSelectable(profile)
         val before = if (updatable(profile)) runtimeSlot(runtimeId) else null
         return try {
             acpInstances.acquire(profile)
@@ -788,6 +822,16 @@ internal object RuntimeManager {
 
     private fun startSubscriptionLogin(id: String, methodId: String): JSONObject {
         val profile = registry.profile(id) ?: throw IOException("RUNTIME_NOT_FOUND")
+        if (id == AgyProtocol.ID) {
+            if (methodId.startsWith("plan:")) return agyAccount.begin(profile, methodId)
+            val kind = when (methodId) {
+                "", "oauth-personal" -> "login"
+                "refresh" -> "status"
+                else -> throw IOException("UNSUPPORTED_RUNTIME_CAPABILITY")
+            }
+            closeInstance(id)
+            return agyAccount.begin(profile, kind)
+        }
         if (profile.isLocalOpenCode) {
             if (!registry.isInstalled(profile)) throw IOException("RUNTIME_NOT_INSTALLED")
             closeInstance(id)
@@ -991,6 +1035,7 @@ internal object RuntimeManager {
 
     private fun cancelSubscriptionLogin(id: String): JSONObject {
         val profile = registry.profile(id) ?: throw IOException("RUNTIME_NOT_FOUND")
+        if (id == AgyProtocol.ID) return agyAccount.cancel()
         if (profile.isLocalOpenCode) {
             openCodeAccount.cancel(id)
             return registry.accountStatus(id)
@@ -1011,6 +1056,7 @@ internal object RuntimeManager {
     }
 
     private fun resolveAccountStatus(profile: RuntimeProfile): JSONObject {
+        if (profile.id == AgyProtocol.ID) return agyAccount.status()
         if (profile.isLocalOpenCode) return openCodeAccount.status(profile.id)
         if (profile.id != RuntimeRegistry.CODEX_ID) {
             return registry.accountStatus(profile.id)
@@ -1052,6 +1098,7 @@ internal object RuntimeManager {
     }
 
     internal fun buildAccountEnv(profile: RuntimeProfile, registry: RuntimeRegistry = this.registry): Map<String, String> {
+        if (profile.id == AgyProtocol.ID) return emptyMap()
         val hosted = registry.managed(profile)
         val status = if (profile.isLocalOpenCode || hosted) registry.accountStatus(profile.id)
             else runCatching { registry.accountStatus(profile.id) }.getOrNull() ?: return emptyMap()
@@ -1147,8 +1194,8 @@ internal object RuntimeManager {
             version = if (!installed) "" else if (updatable(profile)) updates.version(profile.id).ifEmpty {
                 inst?.runtimeVersion.orEmpty()
             } else inst?.runtimeVersion.orEmpty()
-            caps = inst?.capabilities ?: RuntimeCapabilities(supportsSubscription = profile.isLocalOpenCode || RuntimeRegistry.supportsSubscription(profile.id))
-            authMethods = inst?.authMethods() ?: JSONArray()
+            caps = inst?.capabilities ?: RuntimeCapabilities(magpieCompatible = profile.id != AgyProtocol.ID, supportsSubscription = profile.isLocalOpenCode || RuntimeRegistry.supportsSubscription(profile.id))
+            authMethods = if (profile.id == AgyProtocol.ID) AgyProtocol.authMethods() else inst?.authMethods() ?: JSONArray()
         }
         return profile.toJson()
             .put("installed", installed)

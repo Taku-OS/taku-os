@@ -4,7 +4,8 @@ import {hasSettingsText} from '../../i18n/settings';
 import {readCardImageFetch, saveCardImageFetch} from '../../native/cardImageFetch';
 import {confirm, failureText, NotedGroup, Page, SelectSheet, useOperation, useOverlay, useSettings, type SelectOption} from '../kit';
 import {useGatewayRead} from '../hooks';
-import {CODEX, bindingView, boundGroup, compatible, featureScenes, groupName, membersLine, runtimeEntry, runtimeName, sceneName, type AgentRuntime, type RuntimeList} from '../model';
+import {useAgySwitch} from '../useAgySwitch';
+import {AGY, CODEX, agyRuntimeView, bindingView, boundGroup, compatible, featureScenes, groupName, membersLine, runtimeEntry, runtimeName, sceneName, type AgentRuntime, type RuntimeList} from '../model';
 import {acceptsUpdateQuote, runtimeUpdateInFlight, runtimeUpdateView, updateScheduleNote} from '../runtimeUpdates';
 import {useAssistantModel} from './ModelPage';
 
@@ -28,6 +29,7 @@ export function AgentPage() {
     follow: list => list.runtimes.some(runtimeUpdateInFlight)
       || (sheet?.kind === 'runtime' && list.runtimes.some(r => runtimeEntry(r, r.id === list.active, t).poll))});
   const model = useAssistantModel(runtimes);
+  const selectAgy = useAgySwitch(run, () => void runtimes.read());
   if (!system || !model) return null;
 
   const active = runtimes.value?.runtimes.find(runtime => runtime.id === runtimes.value?.active);
@@ -57,6 +59,11 @@ export function AgentPage() {
           push({name: entry.target, params: {id: runtime.id, from: 'agent'}});
           return;
         }
+        if (runtime.id === AGY) {
+          const modelId = agyRuntimeView(runtime).selected;
+          if (modelId) selectAgy(modelId);
+          return;
+        }
         void run(async () => { await call('runtime/select', {id: runtime.id}); changed(); });
       },
     };
@@ -73,8 +80,8 @@ export function AgentPage() {
         onPress={() => { void runtimes.read(); setSheet({kind: 'runtime'}); }} /> : runtimes.failed
         ? <ListRow type="action" label={t('retry')} note={t('unavailableTitle')} onPress={() => void runtimes.read()} />
         : <SkeletonRow note />}
-      <ListRow label={t('agentModel')} value={model.magpieMissing || model.unresolved ? undefined : model.value ?? t('notSet')} disabled={busy}
-        status={model.magpieMissing ? {tone: 'error', label: t('groupUnavailable')} : undefined}
+      <ListRow label={t('agentModel')} value={model.modelUnavailable || model.unresolved ? undefined : model.value ?? t('notSet')} disabled={busy}
+        status={model.modelUnavailable ? {tone: 'error', label: t('groupUnavailable')} : undefined}
         onPress={() => push({name: 'model'})} />
     </NotedGroup>
     {typeof runtimes.value?.autoUpdate === 'boolean'

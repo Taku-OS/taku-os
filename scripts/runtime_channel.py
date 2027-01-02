@@ -165,7 +165,7 @@ def check(overlay, fingerprint, min_serial, report):
     versions = upstream.signed_versions(catalog)
     report['serial'] = catalog['serial']
     require(catalog['serial'] >= min_serial, 'Catalog serial is below the approved floor')
-    rows = {entry['id']: entry for entry in catalog['releases']}
+    rows = {entry['id']: entry for entry in release.catalog_entries(catalog)}
     report.update(stage='artifacts', verifiedArtifacts=0)
     checked = {}
     for runtime, entry in rows.items():

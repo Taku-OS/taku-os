@@ -3,11 +3,16 @@
 [Upstream checks](upstream.md) identify candidates. The [publisher](../../scripts/runtime_release.py)
 operates on reviewed, locked Taku artifacts. Each run replaces one profile in the
 signed catalog. The other profiles keep their own binaries, dependency versions
-and revisions. Codex, Claude Code, DSH and OpenCode use schema 2 at
-`runtimes/stable-v2.json`. The legacy `stable-v1.json` stays untouched for
-older clients. The first v2 publication starts with one approved profile.
-Publish each additional profile separately. A missing entry leaves the
-corresponding runtime on its existing installation.
+and revisions. The signed payload at `runtimes/stable-v2.json` keeps Codex,
+Claude Code, DSH and OpenCode in the schema 2 `releases` array. A separate
+optional `agy` object in the same payload lets older clients continue to read
+the array. The legacy `stable-v1.json` stays untouched.
+
+On a shared channel, publish at least one approved array entry before adding
+agy. The publisher refuses an agy-only production catalog because older
+clients reject an empty array. Use the updated publisher for
+every subsequent promotion and renewal, since an older publisher can drop
+the extension. A missing profile leaves its current installation in place.
 
 Promotion requires no ROM rebuild or device credentials. The publisher reads
 the public configuration and checks it against the target image receipt. Never change the
@@ -29,8 +34,9 @@ channel. Existing ROM-pinned installation still works. Changing this trust
 anchor requires a compatible system image.
 
 Keep `versions` synchronized with the preinstalled and on-demand pins in the
-[asset lock](../../image/runtime-assets.lock.json) and [npm lock](../../adapters/multi-runtime/package-lock.json).
-The release test checks both. A device continues to use its original ROM
+[asset lock](../../image/runtime-assets.lock.json), [npm lock](../../adapters/multi-runtime/package-lock.json)
+and [agy lock](../../adapters/multi-runtime/agy.lock.json).
+The release test checks all three. A device continues to use its original ROM
 baseline until it accepts a newer signed runtime.
 
 ## Prepare one candidate
@@ -77,6 +83,33 @@ target `/system_ext`. This example uses placeholders for all hashes.
 The publisher extracts one regular `opencode` member and verifies ARM64.
 Only the original musl ELF ships. The launcher, loader and libraries stay
 on the device. This profile has no Node, npm modules or tree digest.
+
+### Google Antigravity CLI
+
+Use `--id agy` throughout planning, preview and promotion. Review the
+[Antigravity terms](https://antigravity.google/terms/) and the
+[Google terms](https://policies.google.com/terms?hl=en-US) for the intended
+deployment. Keep the CLI unmodified, use its supported ACP and MCP interfaces
+and leave Google authentication inside the CLI. Never copy its credentials
+to a model relay or another profile. Keep the archive out of the ROM,
+source control, shared QA artifacts and release storage. Both QA and
+production devices download from Google.
+
+Use [agy.lock.json](../../adapters/multi-runtime/agy.lock.json) as the shape
+for a separate `$CANDIDATE/runtime.lock.json`. For an update, use the newly
+reviewed version and exact Android ARM64 URL from the
+[upstream check](upstream.md). Place the archive at
+`$CANDIDATE/adapters/multi-runtime/downloads/agy.tar.gz`. Record the
+compressed `bytes`, Google's `sha512`, the measured archive `sha256` and
+the uncompressed `executableBytes` and `executableSha256`. The publisher
+verifies both sets, checks for one regular `antigravity` member and checks
+the Android ARM64 PIE, `/system/bin/linker64` and 16 KiB load alignment.
+
+For agy, `tree` is the SHA-256 of that executable. The signed file entry
+identifies the complete Google archive. The map `romFiles` is empty because
+the Android build uses Bionic. Verify both ARM64 layouts on an enforcing
+system with the hosted launcher. See [local QA](qa-channel.md#google-archive-readback)
+for a reproducible signed catalog and Google archive check.
 
 ### Codex
 
@@ -166,6 +199,18 @@ of the following boolean fields. Mark each true only after verification.
 | `rollback` | Controlled start, handshake and crash failures recover without an install loop |
 | `dataCompatible` | The previous release can read the resulting configuration and history |
 | `licenses` | Reviewed redistribution rights, dependency notices and required source offers |
+
+For agy, the plan requires six additional checks. Record the actual CLI version
+and model on the test account. Redact authorization codes and account data.
+
+| Field | Evidence |
+|---|---|
+| `googleLogin` | Both Settings entry points, consent, cancellation, timeout, sign-out and sign-in again |
+| `modelDiscovery` | The account's available models, selected model and model used by the task agree |
+| `noCodex` | Multi-turn work and a resumed background task run with Codex and the legacy relay unavailable |
+| `cancellation` | Cancel a streaming response, then start a new turn without replay |
+| `approval` | An approved phone write reads back correctly, and a denied request leaves the phone unchanged |
+| `incrementalBytes` | Record actual bytes for cold install, cache reuse, interruption, resume, upgrade and retry |
 
 For Codex, the plan also requires the three checks below on the target
 system service with its production identity and security policy.

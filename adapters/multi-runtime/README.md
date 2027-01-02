@@ -1,4 +1,4 @@
-# Multi-runtime device adapter (Claude Code & DSH)
+# Multi-runtime device adapters
 
 Downloads and installs prebuilt ARM64 (`linux-arm64-musl`) runtime binaries and
 ACP adapters for **Claude Code** (`claude-acp`) and **DeepSeek Harness**
@@ -9,7 +9,7 @@ Prebuilt binaries are never committed to git; `downloads/` is gitignored and
 verified by SHA-256 during bootstrap. Credentials and user accounts are never
 packaged or copied by these scripts.
 
-## Usage
+## Development installer for Claude Code and DSH
 
 ```sh
 # 1. Download and verify pinned prebuilt ARM64 artifacts + npm ACP adapters
@@ -26,6 +26,25 @@ TAKU_SERIAL=emulator-5680 bash adapters/multi-runtime/install.sh
 - `/data/local/agentos/runtimes/claude/` — Prebuilt Claude Code `linux-arm64-musl` binary + `@agentclientprotocol/claude-agent-acp`
 - `/data/local/agentos/runtimes/dsh/` — `@deepseek-ai/dsh` + `@deepseek-ai/dsh-acp-app`
 - `/data/local/agentos/bin/{bun,claude,claude-acp,dsh,dsh-acp}` — Android shell launchers automatically discovered by `RuntimeRegistry`
+
+## Google Antigravity on ARM64 (TAKU-604)
+
+Both ARM64 layouts include the TakuAcpHost app, a fixed `agy-acp` launcher and the
+`agy.txt` pin generated from [agy.lock.json](agy.lock.json). The development
+installer above does not install these components. The first system image must
+include all three. The Google CLI stays on demand even with Claude and DSH
+preinstalled. Settings obtains the Android ARM64 archive from Google's origin
+after user confirmation. Keep vendor bytes and account data out of release
+bundles, developer scripts and Git. See the [Google CLI reference](https://antigravity.google/docs/cli/reference/)
+and [runtime release guide](../../docs/runtime/release.md).
+
+The independent `agy` profile never starts Codex, forwards a Magpie credential or
+inherits a Gemini connection. Google login and ACP share a private home under
+the host UID. The launcher uses Android's 64-bit linker with a verified open file
+descriptor. A saved chat resumes with `session/load` and a new turn-scoped MCP
+binding. A failed resume ends the task without submitting a replacement prompt.
+See [Agent commands](../../system/assistant/assets/skills/taku-open-access/references/assistant.md)
+for sign-in, transfer counts, cancellation and recovery.
 
 ## Pixel Nightly downloads (TAKU-589)
 
@@ -46,8 +65,8 @@ can upload the exact Node, adapter archive and OpenCode bytes referenced by the 
 The OpenCode archive pin must match the development lock. The Nightly publisher
 serves its raw executable. The ROM includes the launcher and notices under
 `/system_ext`. Review [upstream notices](../opencode-runtime/THIRD_PARTY_NOTICES.md)
-and distribution requirements before publishing. The only
-download authority is `/system_ext/etc/taku-acp/downloads.txt`, produced by
+and distribution requirements before publishing. For these three runtimes the
+download authority on Pixel is `/system_ext/etc/taku-acp/downloads.txt`, produced by
 `prepare-rom.py`. Keep content-addressed R2 objects under `runtimes/sha256/`
 for the lifetime of every image using them. Exclude that prefix from any
 Nightly build expiration rules. The Claude executable uses the locked vendor

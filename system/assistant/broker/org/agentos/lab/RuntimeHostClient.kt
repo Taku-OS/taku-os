@@ -24,8 +24,10 @@ internal object RuntimeHostClient {
     private const val AUTHORITY = "org.taku.acphost"
     val enabled = File("/system_ext/etc/taku-acp/downloads.txt").isFile
     val openCodeOnly = File("/system_ext/etc/taku-acp/opencode.txt").isFile
+    val agyAvailable = File("/system_ext/etc/taku-acp/agy.txt").isFile
     fun manages(profile: RuntimeProfile) = profile.builtIn &&
-        (enabled || (openCodeOnly && profile.id == RuntimeRegistry.HOSTED_OPENCODE_ID)) &&
+        (if (profile.id == RuntimeRegistry.AGY_ID) agyAvailable
+         else enabled || (openCodeOnly && profile.id == RuntimeRegistry.HOSTED_OPENCODE_ID)) &&
         org.taku.acphost.runtimeLayouts[profile.id]?.acp == true && profile.transport == RuntimeProfile.TRANSPORT_ACP_STDIO &&
         profile.command == "/system_ext/bin/${profile.id}-acp"
 
@@ -128,7 +130,7 @@ internal object RuntimeHostClient {
             val args = Bundle().apply {
                 putBinder("owner", host.token)
                 RuntimeManager.updates.active(id)?.let { putString("catalog", it.envelope) }
-                for ((key, value) in env) {
+                if (id != RuntimeRegistry.AGY_ID) for ((key, value) in env) {
                     if ((id == "opencode" && key in setOf("TAKU_OC_ROUTE", "TAKU_OC_CREDENTIAL")) ||
                         key.startsWith("OPENAI_") || key.startsWith("ANTHROPIC_") || key.startsWith("DEEPSEEK_"))
                         putString(key, value)

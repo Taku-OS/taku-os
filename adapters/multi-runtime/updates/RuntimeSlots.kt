@@ -33,8 +33,9 @@ internal class RuntimeSlots(
         return dir
     }
 
-    fun prune(id: String, retain: Set<String>) {
-        parent(id).listFiles()?.filter { it.name !in retain }?.forEach(::deleteTree)
+    fun prune(id: String, retain: Set<String>, pending: Release? = null) {
+        val partial = pending?.takeIf { id == "agy" && it.id == id }?.files?.single()?.let { ".${it.digest}.part" }
+        parent(id).listFiles()?.filter { it.name !in retain && it.name != partial }?.forEach(::deleteTree)
     }
 
     fun compatible(release: Release) = release.compatible && release.romFiles.all { (name, digest) ->
@@ -42,7 +43,38 @@ internal class RuntimeSlots(
         file.isFile && file.sha256() == digest
     }
 
+    @Volatile var agyTransferredBytes = 0L
+        private set
+
+    private fun agyArchive(file: RuntimeFile, dir: File, output: File, progress: (Long) -> Unit) {
+        // Identical reissues (metadata-only changes) should use the existing
+        // vendor archive. Copy instead of linking into a different slot.
+        val cached = File(root.parentFile, "acp/${file.digest}")
+        val candidates = listOf(cached) + dir.listFiles().orEmpty()
+            .filter { it.name.matches(hashPattern) && Files.isDirectory(it.toPath(), LinkOption.NOFOLLOW_LINKS) }
+            .map { File(it, file.name) }
+        val partial = File(dir, ".${file.digest}.part")
+        for (source in candidates) {
+            if (Files.isRegularFile(source.toPath(), LinkOption.NOFOLLOW_LINKS) &&
+                source.length() == file.size && source.sha256() == file.digest) {
+                Files.copy(source.toPath(), output.toPath())
+                if (!output.setReadOnly() || output.sha256() != file.digest) updateError("INTEGRITY_FAILED")
+                partial.delete()
+                progress(file.size)
+                return
+            }
+        }
+        val start = System.nanoTime()
+        transferPinned(file, partial, output, transport, file.size, checkpoint = {
+            if (System.nanoTime() - start > TimeUnit.HOURS.toNanos(2)) updateError("DOWNLOAD_FAILED")
+        }) { received, available ->
+            agyTransferredBytes = received
+            progress(available)
+        }
+    }
+
     fun prepare(release: Release, progress: (Long) -> Unit) {
+        if (release.id == "agy") agyTransferredBytes = 0L
         if (!compatible(release)) updateError("UPDATE_COMPATIBILITY")
         val dir = parent(release.id)
         if (!dir.mkdirs() && !dir.isDirectory) updateError("STORAGE_ERROR")
@@ -57,6 +89,10 @@ internal class RuntimeSlots(
             val started = System.nanoTime()
             for (file in release.files) {
                 val output = File(stage, file.name)
+                if (release.id == "agy") {
+                    agyArchive(file, dir, output, progress)
+                    continue
+                }
                 val digest = MessageDigest.getInstance("SHA-256")
                 transport.get(file.url, 0).use { response ->
                     if (response.code != 200) updateError("DOWNLOAD_FAILED")
@@ -89,6 +125,8 @@ internal class RuntimeSlots(
                     // support the launch path, which is exercised again in the probe.
                     if (!binary.canExecute()) updateError("UPDATE_COMPATIBILITY")
                 }
+            } else if (release.id == "agy") {
+                extractAgy(File(stage, "agy.tar.gz"), File(stage, "agy"), release.tree)
             } else if (release.layout.modules) {
                 val modules = File(stage, "modules")
                 if (!modules.mkdir()) updateError("STORAGE_ERROR")
@@ -117,6 +155,11 @@ internal class RuntimeSlots(
             val path = File(slot, file.name)
             if (!Files.isRegularFile(path.toPath(), LinkOption.NOFOLLOW_LINKS) || path.length() != file.size ||
                 path.sha256() != file.digest) updateError("INTEGRITY_FAILED")
+        }
+        if (release.id == "agy") {
+            val binary = File(slot, "agy")
+            if (!Files.isRegularFile(binary.toPath(), LinkOption.NOFOLLOW_LINKS) ||
+                binary.length() !in 64..1073741824L || binary.sha256() != release.tree) updateError("INTEGRITY_FAILED")
         }
         if (release.layout.modules && !command(File(system, "bin/taku-acp-verify-tree").path,
                 File(slot, "modules").path, release.tree)) updateError("INTEGRITY_FAILED")
@@ -150,9 +193,22 @@ internal fun ProcessBuilder.useSlot(release: Release, slot: File) {
     val env = environment()
     env["TAKU_RUNTIME_SLOT"] = slot.name
     env["TAKU_RUNTIME_ID"] = release.id
+    if (release.id == "agy") {
+        env["TAKU_AGY_SHA256"] = release.tree
+        return
+    }
     for (file in release.files) if (release.layout.acp && file.name != "modules.tar.gz") {
         env["TAKU_" + file.name.uppercase() + "_SHA256"] = file.digest
     }
+}
+
+/** Reject incompatible builds before switching any user sessions to them. */
+internal fun acceptsAgyHandshake(result: JSONObject, version: String): Boolean {
+    val capabilities = result.optJSONObject("agentCapabilities") ?: return false
+    val auth = result.optJSONArray("authMethods") ?: return false
+    return result.optInt("protocolVersion") == 1 && result.optJSONObject("agentInfo")?.optString("version") == version &&
+        capabilities.optBoolean("loadSession") && capabilities.optJSONObject("mcpCapabilities")?.optBoolean("http") == true &&
+        (0 until auth.length()).any { auth.optJSONObject(it)?.optString("id") == "oauth-personal" }
 }
 
 /** Offline smoke test with a disposable, empty HOME. No API key, user database or real prompt. */
@@ -183,7 +239,11 @@ private fun probeRuntime(slot: File, release: Release) {
                     child.outputStream.flush()
                     val result = input.lineSequence().take(24).map { JSONObject(it) }
                         .first { it.optInt("id", -1) == 1 }.getJSONObject("result")
-                    require(if (codex) result.has("userAgent") else result.optInt("protocolVersion") == 1)
+                    require(when {
+                        codex -> result.has("userAgent")
+                        release.id == "agy" -> acceptsAgyHandshake(result, release.version)
+                        else -> result.optInt("protocolVersion") == 1
+                    })
                 } else {
                     require(release.layout.cliVersion(input.readLine().orEmpty()) == release.version)
                     require(child.waitFor() == 0)

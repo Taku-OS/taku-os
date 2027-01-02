@@ -12,6 +12,10 @@ WIZARD_POLICY = 'SYSTEM_EXT/etc/permissions/TakuSetupWizard.xml'
 BOOT_ANIMATION = 'PRODUCT/media/bootanimation.zip'
 BOOT_SOURCE = 'image/bootanimation/bootanimation.zip'
 ACP_HOST = 'SYSTEM_EXT/priv-app/TakuAcpHost/TakuAcpHost.apk'
+AGY_PIN = 'SYSTEM_EXT/etc/taku-acp/agy.txt'
+AGY_LAUNCHER = 'SYSTEM_EXT/bin/agy-acp'
+AGY_ROW = runpy.run_path(str(ROOT / 'adapters/multi-runtime/prepare-rom.py'))['agy_pin'](
+    json.loads((ROOT / 'adapters/multi-runtime/agy.lock.json').read_bytes())).encode()
 RUNTIME_SOURCE = 'adapters/multi-runtime/runtime-channel.json'
 RUNTIME_ENTRY = 'SYSTEM_EXT/etc/taku-acp/runtime-channel.json'
 OC_PIN = 'SYSTEM_EXT/etc/taku-acp/opencode.txt'
@@ -125,7 +129,8 @@ class ArtifactBoundary(unittest.TestCase):
                 if omit == 'preinstalled-acp' and name in ('bin/taku-node', 'bin/taku-claude', 'etc/taku-acp/modules.tar.gz'):
                     continue
                 z.writestr('SYSTEM_EXT/'+name, b'2'*64 if name == 'etc/taku-acp/modules.sha256' else b'contract fixture only')
-            hosted = {ACP_HOST: b'host fixture', BROKER_RC: (ROOT / 'image/runtime/taku-runtime.rc').read_bytes(),
+            hosted = {AGY_PIN: AGY_ROW, AGY_LAUNCHER: b'launcher',
+                      ACP_HOST: b'host fixture', BROKER_RC: (ROOT / 'image/runtime/taku-runtime.rc').read_bytes(),
                       'SYSTEM_EXT/bin/opencode-acp': b'launcher fixture',
                       'SYSTEM_EXT/etc/taku-acp/OPENCODE-NOTICES': b'notices fixture'}
             if 'SYSTEM_EXT/etc/taku-acp/downloads.txt' not in (extra_entries or {}):
@@ -175,6 +180,18 @@ class ArtifactBoundary(unittest.TestCase):
         product,results=self.fixture(**kw)
         p=subprocess.run([sys.executable,str(ROOT/'image/verify-artifacts.py'),str(product),str(results)],capture_output=True,text=True)
         return p,results
+    def test_only_vendor_pin_ships_for_agy_on_both_layouts(self):
+        for options in ({}, self.on_demand_options()):
+            for extra in ({AGY_PIN: AGY_ROW.replace(b'googleapis.com', b'example.test')},
+                          {'SYSTEM_EXT/bin/agy': b'payload'}):
+                entries = {**options.get('extra_entries', {}), **extra}
+                result, _ = self.invoke(**{**options, 'extra_entries': entries})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Antigravity', result.stderr)
+        for required in (AGY_PIN, AGY_LAUNCHER):
+            result, _ = self.invoke(omit=required)
+            self.assertIn(required, result.stderr)
+
     def test_preinstalled_requires_separately_signed_opencode_host(self):
         for entry in (OC_PIN, ACP_HOST, 'SYSTEM_EXT/bin/opencode-acp', 'SYSTEM_EXT/etc/taku-acp/OPENCODE-NOTICES'):
             with self.subTest(omitted=entry):

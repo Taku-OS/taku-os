@@ -1,0 +1,15 @@
+{
+  "id": "agy",
+  "version": "1.6.5",
+  "assets": [
+    {
+      "path": "adapters/multi-runtime/downloads/agy.tar.gz",
+      "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.5-6320729260687360/android-arm/cli_android_arm64.tar.gz",
+      "bytes": 89208406,
+      "sha512": "577e25db394af3a7a87f489aff22f2998539c12ba151797c0ea6ce9a121f25ce0710de18bb636eaef5a670e06751bb712dd6754d5c414bc784f24d6653b63bca",
+      "sha256": "88eb130aa8965d69b3b5348c348b34ab4adb8f1cf4e591819f3e856c1090a61b",
+      "executableBytes": 287315600,
+      "executableSha256": "5329f8bc3186fbb6ffc0ec5f2f06eb828d283cbf81651947a878cd91c0c27952"
+    }
+  ]
+}

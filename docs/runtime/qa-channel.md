@@ -1,9 +1,10 @@
 # Local runtime channel QA
 
 Use this fixture to check the [runtime update flow](updates.md) before publication.
-It signs a temporary schema 2 catalog, serves the verified files over loopback HTTPS
+It signs a temporary schema 2 catalog, serves the catalog and local files over loopback HTTPS
 and generates a source overlay for an isolated development build. It never publishes,
 deploys to a device, changes a checkout or reads production signing credentials.
+The [agy archive](#google-archive-readback) always comes directly from Google.
 
 ## Prepare a session
 
@@ -19,7 +20,7 @@ The source hashes, executable pin, matching upstream companion lock, and both
 archives remain required. The production publisher rejects this local source.
 
 Set `CANDIDATE` to one such directory. Repeat `--candidate` once per other runtime
-to test Codex, Claude Code, DSH and OpenCode together. Use a revision greater than
+to test Codex, Claude Code, DSH, OpenCode and agy together. Use a revision greater than
 the latest installed or quarantined revision and a version newer than the ROM pin.
 Choose an unused port before building.
 
@@ -31,7 +32,7 @@ python3 -B scripts/runtime-qa/qa.py serve "$QA"
 ```
 
 The destination must be new and outside the checkout and all candidates. The tool
-copies candidate inputs for extraction and verifies them with the repository's
+checks agy in place, copies other candidate inputs for extraction and applies the
 [release checks](../../scripts/runtime_release.py). The signing key is discarded
 after signing. The session contains the signed manifest, hashed objects, public key,
 two-day TLS certificate and a private TLS key restricted to the session owner.
@@ -59,19 +60,57 @@ dependencies and installed runtime versions aligned with its factory pins.
 Never copy this overlay into a production build or commit it.
 
 Connect the test device's loopback port to the same port on the host through your
-existing development tunnel. The tool does not configure the tunnel. The transport
-only accepts the canonical upstream URLs, preserves their paths and sends requests
-directly to IPv4 loopback with no redirects or proxy. It checks TLS identity and
-the pinned certificate. The existing catalog signature, digest, ABI, module tree,
-preflight, idle activation and rollback checks still run. The server exposes only
-the catalog and assets in that catalog. Install on-demand runtimes before this
-test if the initial ROM download pins differ from the candidate files.
+existing development tunnel. The tool does not configure the tunnel. For the
+catalog and locally served artifacts, the transport preserves the canonical
+paths, connects directly to IPv4 loopback and checks the pinned TLS certificate.
+For the signed Google archive URL it uses the production HTTPS transport.
+Neither path permits redirects. The existing catalog signature, digest, ABI, module tree,
+preflight, idle activation and rollback checks still run. The server exposes the catalog
+and the local files it lists. Install other on-demand runtimes before this
+test if their initial ROM download pins differ from the candidate files.
 
 In Settings, open Agent and check for updates. Compare the offered version, size
 and errors with the [broker commands](updates.md). Start an update during a task
 and check that activation waits for idle. Verify the active version after restart.
 Use a fresh test profile for a new session so prior catalog serials and installed
 revisions cannot mask results.
+
+## Google archive readback
+
+This example verifies the current [factory lock](../../adapters/multi-runtime/agy.lock.json)
+without executing the CLI. Place the reviewed Google Android ARM64 archive
+in a private external directory. Set `AGY_ARCHIVE` to its absolute path.
+Use a private scratch location on the same filesystem. The hard link keeps one
+copy of the vendor bytes. Choose an unused local port.
+
+```sh
+umask 077
+WORK="$(mktemp -d "$(dirname "$AGY_ARCHIVE")/agy-qa.XXXXXXXX")"
+CANDIDATE="$WORK/candidate"
+QA="$WORK/session"
+mkdir -p "$CANDIDATE/adapters/multi-runtime/downloads"
+cp adapters/multi-runtime/agy.lock.json "$CANDIDATE/runtime.lock.json"
+ln "$AGY_ARCHIVE" "$CANDIDATE/adapters/multi-runtime/downloads/agy.tar.gz"
+python3 -B scripts/runtime_release.py plan --id agy --revision 1 \
+  --candidate-dir "$CANDIDATE" --required-rom QA > "$WORK/plan.json"
+python3 -B scripts/runtime-qa/qa.py prepare --candidate "$CANDIDATE" \
+  --out "$QA" --revision 1 --port 45305
+printf 'QA directory %s\n' "$QA"
+python3 -B scripts/runtime-qa/qa.py serve "$QA"
+```
+
+In a second shell, set `QA` to the printed session directory and run
+`python3 -B scripts/runtime-qa/qa.py readback "$QA"`. The host checks the
+signed loopback catalog and independently streams the archive from Google.
+Verify that `$QA/objects` is empty for an agy-only session. A check of
+version 1.6.5 with revision 1 verified one artifact of 89,208,406 bytes
+and returned `releaseAuthorized: false`. Each prepared session has a fresh key.
+Share only redacted report fields.
+
+The same-version example checks delivery. To exercise an actual upgrade,
+use a newer reviewed candidate and a higher revision. The test host and
+device both need direct access to Google. A successful readback alone
+does not demonstrate sign-in, device installation or rollback.
 
 ## Failures and cleanup
 
@@ -87,9 +126,13 @@ The following modes leave all files and signatures on disk untouched.
 | `--mode corrupt` | The asset digest check fails. |
 | `--mode normal` | The original signed catalog and files are served again. |
 
-The server supports HEAD and single byte ranges for initial downloads. Runtime
-slot updates restart a failed transfer from zero. Validation here covers the
-local delivery path. It does not establish public CDN availability, provider
+The server supports HEAD and single byte ranges for initial downloads. Its
+failure modes affect the loopback catalog and locally served files. They
+cannot slow, drop or corrupt the direct Google transfer. Test agy resumption
+with a controlled device network interruption and verify the received bytes.
+Other runtime slot upgrades restart failed transfers from zero.
+
+Loopback tests cannot establish production CDN availability, provider
 authentication, device deployment or release readiness. Run the host tests with
 `python3 -B tests/runtime-qa.test.py`. At the end, stop the server, close the
 development tunnel, restore the ordinary build and discard the private session.

@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts/runtime-qa'))
@@ -221,6 +222,42 @@ class QaTest(unittest.TestCase):
             self.server.mode = mode
             with self.subTest(mode=mode), self.assertRaises((ValueError, http.client.IncompleteRead)):
                 qa.readback(self.session, port)
+
+    def test_agy_session_serves_only_catalog_and_requires_direct_google_readback(self):
+        source = self.root / 'agy-source'
+        source.mkdir()
+        lock = json.loads((ROOT / qa.release.ACP['AGY_LOCK']).read_bytes())
+        (source / 'runtime.lock.json').write_bytes(qa.release.canonical(lock))
+        asset, = lock['assets']
+        item = dict(name='agy.tar.gz', url=asset['url'], bytes=asset['bytes'], sha256=asset['sha256'])
+        entry = dict(id='agy', version=lock['version'], revision=1, minApi=1, requiredRom='QA',
+                     abi='arm64-v8a', dataSchema=1, tree=asset['executableSha256'], romFiles={}, files=[item])
+        session = self.root / 'agy-session'
+        # The release tests exercise extraction. This fixture has no copy of the vendor binary.
+        with patch.object(qa.release, 'candidate', return_value=(entry, {})) as candidate_check:
+            qa.prepare(session, [source], 1, 45297)
+            candidate_check.assert_called_once_with(ROOT, 'agy', 1, 'QA', candidate_dir=source)
+        routes = qa.verified_routes(session)
+        self.assertEqual(set(routes), {self.catalog})
+        self.assertEqual(list((session / 'objects').iterdir()), [])
+        transport = (session / 'overlay' / qa.ACP / 'updates/QaLoopbackTransport.kt').read_text()
+        self.assertIn('if (isAgyUrl(origin)) return CheckedTransport().get(url, offset)', transport)
+        with Server(0, routes, session / 'tls.crt', session / 'tls.key', 'normal') as server:
+            thread = threading.Thread(target=server.serve_forever, args=(0.02,))
+            thread.start()
+            try:
+                with patch.object(qa.release, 'readback') as vendor:
+                    result = qa.readback(session, server.server_address[1])
+                    vendor.assert_called_once_with(item['url'], item['bytes'], item['sha256'])
+                    self.assertFalse(result['releaseAuthorized'])
+                    self.assertEqual(result['verifiedBytes'], item['bytes'])
+                    self.assertEqual(result['runtimes']['agy']['version'], lock['version'])
+                    vendor.side_effect = OSError('Google unreachable')
+                    with self.assertRaisesRegex(OSError, 'Google unreachable'):
+                        qa.readback(session, server.server_address[1])
+            finally:
+                server.shutdown()
+                thread.join()
 
     def test_readback_requires_the_key_pinned_in_the_device_overlay(self):
         with tempfile.TemporaryDirectory() as scratch:

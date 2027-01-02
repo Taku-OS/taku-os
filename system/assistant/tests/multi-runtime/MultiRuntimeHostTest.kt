@@ -33,6 +33,7 @@ object MultiRuntimeHostTest {
         testMissingRuntimeEndsTaskWithItsCode()
         testHostedOpenCode()
         testOpenCodeAccounts()
+        AgyAccountTest.run()
         testHostedModelRoutes()
         testAcpTaskOwnership()
         testRuntimeDownloads()
@@ -381,6 +382,7 @@ object MultiRuntimeHostTest {
     }
 
     private fun testRuntimeDownloads() {
+        AgyHostTest.run()
         val root = Files.createTempDirectory("runtime-downloads").toFile()
         try {
             val pins = File(root, "pins")
@@ -1005,6 +1007,14 @@ object MultiRuntimeHostTest {
             val initialized = postJson(url, "Bearer $token",
                 JSONObject().put("jsonrpc", "2.0").put("method", "notifications/initialized"))
             check(initialized.first == 202 && initialized.second.isEmpty())
+
+            val agy = bridge.mintToken("thread-agy", "turn-agy", "agy")
+            check(!bridge.awaitTools(agy, 1))
+            val discovery = postJson(url, "Bearer $agy", JSONObject().put("jsonrpc", "2.0")
+                .put("id", 99).put("method", "tools/list"))
+            check(discovery.first == 200 && bridge.awaitTools(agy, 1_000))
+            bridge.revokeToken(agy)
+            check(!bridge.awaitTools(agy, 1))
 
             // 3. Valid token -> tools/list
             val listed = postJson(url, "Bearer $token", JSONObject().put("jsonrpc", "2.0").put("id", 2).put("method", "tools/list"))

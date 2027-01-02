@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {acceptOptimisticReceipt, beginOptimisticSubmission, reconcileOptimisticSubmission, recoverQueuedSubmission, FIRST_RESPONSE_TIMEOUT_MS} from './optimisticChat.ts';
+import {RUNTIME_START_FAILURES} from './taskMessage.ts';
 import {projectSession} from './session.ts';
 import {chatPresentation} from './chatPresentation.ts';
 import {mainReply, replyItems} from './mainReplyFixtures.mjs';
@@ -97,7 +98,7 @@ test('an uninstalled runtime reaches both the failure card and the reply row wit
   assert.equal(visible(failed, reconcileOptimisticSubmission(request, failed, 200))[1].responseErrorCode, 'RUNTIME_NOT_INSTALLED');
 });
 
-for (const code of ['RUNTIME_NOT_INSTALLED', 'RUNTIME_NOT_FOUND', 'RUNTIME_UNAVAILABLE']) {
+for (const code of RUNTIME_START_FAILURES) {
   const startFailure = extra => session([], {task: {id: 'first', state: 'failed', message: 'Cannot start.', messageCode: code, ...extra}, request: {prompt}});
   const answered = text => session([turn([user('u', text), reply()], 'completed')],
     {task: {id: 'second', state: 'completed'}, request: {prompt: text}, runtime: {turnId: 'turn', turnStarted: true}});

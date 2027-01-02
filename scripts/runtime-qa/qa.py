@@ -83,6 +83,10 @@ def copy_candidate(source, scratch):
 
 
 def stage(source, session, revision):
+    # Keep Google bytes at the vendor even in QA. Validate the local candidate
+    # in-place and expose only its signed metadata through the loopback server.
+    if json.loads(regular(source, 'runtime.lock.json').read_bytes())['id'] == 'agy':
+        return release.candidate(ROOT, 'agy', revision, 'QA', candidate_dir=source)[0]
     with tempfile.TemporaryDirectory(dir=session) as tmp:
         work = Path(tmp)
         runtime = copy_candidate(source, work)
@@ -127,7 +131,7 @@ def prepare(out, candidates, revision, port):
         (session / 'objects').mkdir(mode=0o700)
         entries = [stage(src, session, revision) for src in sources]
         now = int(time.time())
-        catalog = dict(schema=release.SCHEMA, serial=now, expires=now + 86400, releases=entries)
+        catalog = dict(schema=release.SCHEMA, serial=now, expires=now + 86400, **release.catalog_fields(entries))
         release.upstream.signed_versions(catalog)
         with tempfile.TemporaryDirectory(dir=session) as scratch:
             tls_config = Path(scratch) / 'openssl.cnf'
@@ -166,7 +170,7 @@ def verified_routes(session):
     require(envelope.stat().st_size <= 128 * 1024, 'Oversized catalog')
     catalog = release.verify(envelope.read_bytes(), public)
     release.upstream.signed_versions(catalog)
-    # No directory serving. Only exact URL paths in the signed catalog are mapped.
+    # Only legacy entries are mirrored. The agy extension references Google directly.
     routes = {'/' + release.CHANNEL: envelope}
     for entry in catalog['releases']:
         for item in entry['files']:
@@ -214,8 +218,12 @@ def readback(session, port):
     catalog = release.verify(raw, public)
     release.upstream.signed_versions(catalog)
     checked = {}
-    for entry in catalog['releases']:
+    for entry in release.catalog_entries(catalog):
         for item in entry['files']:
+            if entry['id'] == 'agy':
+                release.readback(item['url'], item['bytes'], item['sha256'])
+                checked[item['url']] = (item['bytes'], item['sha256'])
+                continue
             path = urlsplit(item['url']).path
             pin = item['bytes'], item['sha256']
             if path in checked:
@@ -226,7 +234,7 @@ def readback(session, port):
     require(catalog['expires'] > time.time(), 'Catalog expired during readback')
     return dict(scope='loopback-qa', releaseAuthorized=False, serial=catalog['serial'],
                 catalogSha256=hashlib.sha256(raw).hexdigest(), checkedAt=int(time.time()),
-                runtimes={r['id']: dict(version=r['version'], revision=r['revision']) for r in catalog['releases']},
+                runtimes={r['id']: dict(version=r['version'], revision=r['revision']) for r in release.catalog_entries(catalog)},
                 verifiedArtifacts=len(checked), verifiedBytes=sum(size for size, _ in checked.values()))
 
 

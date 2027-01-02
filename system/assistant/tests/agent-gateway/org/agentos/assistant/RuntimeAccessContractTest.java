@@ -20,6 +20,7 @@ public final class RuntimeAccessContractTest {
     private static final Map<String, String> ACTIONS = Map.of(
             "runtime/install", "install",
             "runtime/install/cancel", "cancelInstall",
+            "runtime/cancelDownload", "cancelDownload",
             "runtime/uninstall", "uninstall",
             "runtime/update/check", "checkUpdates",
             "runtime/update", "update",
@@ -40,6 +41,7 @@ public final class RuntimeAccessContractTest {
             check(AgentGatewayProtocol.ACTIONS.contains(method), method + " is a gateway action");
             check(RuntimeUiBridge.ACTIONS.contains(method), method + " is a runtime bridge action");
             String arg = switch (method) {
+                case "runtime/cancelDownload" -> "{\"id\":\"agy\"}";
                 case "runtime/update/check" -> "{}";
                 case "runtime/update/auto" -> "{\"enabled\":true}";
                 default -> "{\"id\":\"dsh\"}";
@@ -95,6 +97,19 @@ public final class RuntimeAccessContractTest {
         JSONObject off = RuntimeUiBridge.brokerRequest("runtime/update/auto", new JSONObject().put("enabled", false));
         check(Boolean.FALSE.equals(off.get("enabled")), "disable automatic updates");
         invalid("runtime/update/check", new JSONObject().put("id", "dsh"));
+        invalid("runtime/cancelDownload", new JSONObject().put("id", "dsh"));
+        check("update".equals(RuntimeUiBridge.brokerRequest("runtime/update", new JSONObject().put("id", "agy")).getString("action")),
+                "agy accepts the common signed update action");
+        JSONObject agy = new JSONObject().put("id", "agy");
+        invalid("runtime/account/auth", new JSONObject().put("id", "agy").put("code", "inline"));
+        for (String method : List.of("runtime/account/auth", "runtime/account/login", "runtime/account/cancel",
+                "runtime/account/clear", "runtime/account/save", "runtime/select")) {
+            check(RuntimeUiBridge.brokerRequest(method, agy).similar(openAccess(method, agy.toString(), callers.get("owner"), new int[1])),
+                    method + " agy request uses the shared broker path");
+            for (Caller caller : callers.values()) if (!caller.trusted()) {
+                check(openAccess(method, agy.toString(), caller, new int[1]) == null, method + " remains owner-only");
+            }
+        }
         invalid("runtime/update", new JSONObject());
         invalid("runtime/update/auto", new JSONObject());
         for (Object bad : List.of("acp:host", " dsh", "", 1, true, JSONObject.NULL))

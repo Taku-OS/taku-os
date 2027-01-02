@@ -225,13 +225,15 @@ export type RuntimeAccount = {
   magpieModel?: string;
   openCode?: boolean;
   directModel?: string;
+  /** Account-scoped model IDs discovered by the standalone agy host. */
+  models?: string[];
   goModel?: string;
   goModels?: string[];
   keyMasked?: string;
   baseUrl?: string;
   supportsSubscription?: boolean;
   subscriptionLabel?: string;
-  subscription?: {supported?: boolean; connected?: boolean; phase?: string; plan?: string; code?: string; url?: string};
+  subscription?: {supported?: boolean; connected?: boolean; phase?: string; operation?: string; plans?: number[]; error?: string; plan?: string; code?: string; url?: string};
 };
 export type AgentRuntime = {
   id: string;
@@ -263,6 +265,8 @@ export type AgentRuntime = {
     totalBytes: number;
     downloadedBytes: number;
     remainingBytes: number;
+    transferredBytes?: number;
+    updateTransferredBytes?: number;
     costConfirmed?: boolean;
     error?: string;
     busy: boolean;
@@ -277,15 +281,32 @@ export type RuntimeList = {
 };
 
 export const CODEX = 'codex';
+export const AGY = 'agy';
 
 // Older system images include the acronym in the built-in runtime's display name.
 export function runtimeName({id, name}: {id: string; name?: string}): string {
   if (id === 'dsh' && (!name || name === 'DeepSeek Harness (DSH)')) return 'DeepSeek Harness';
+  if (id === AGY) return AGY;
   if (id === CODEX && !name) return 'Codex';
   return name || id;
 }
 
 export const runtimeSize = (bytes: number) => Math.ceil(bytes / 1_000_000) + ' MB';
+
+// The progress row may include cached files. Confirm the amount to download,
+// and report the host's actual transfer counters separately from that progress.
+export function runtimeCost(runtime: AgentRuntime, bytes: number, t: SettingsText) {
+  if (!bytes) return t('rtCached');
+  const size = runtime.id === AGY ? t('rtExactSize', {bytes: bytes.toLocaleString()}) : runtimeSize(bytes);
+  return t('rtCost', {size});
+}
+
+export function runtimeTraffic(runtime: AgentRuntime, t: SettingsText, kind: 'install' | 'update') {
+  if (runtime.id !== AGY) return;
+  const bytes = kind === 'install' ? runtime.download?.transferredBytes : runtime.download?.updateTransferredBytes;
+  if (typeof bytes !== 'number' || !Number.isSafeInteger(bytes) || bytes <= 0) return;
+  return t(kind === 'install' ? 'rtTransferred' : 'rtUpdateTransferred', {bytes: bytes.toLocaleString()});
+}
 
 /** Only offer a transfer once the broker has checked shared files and quoted its cost. */
 export function runtimeDownload(runtime: AgentRuntime, active: boolean, t: SettingsText) {
@@ -314,14 +335,17 @@ export function runtimeDownload(runtime: AgentRuntime, active: boolean, t: Setti
         return cost;
     }
   };
+  const pause = transferring && !checking && d.remainingBytes > 0;
+  const cancel = runtime.id === AGY && !runtime.installed && (pause ||
+    (idle && (d.state === 'paused' || (d.state === 'failed' && d.downloadedBytes > 0))));
   return {
     summary: summary(), cost, poll: pending && d.state !== 'unavailable',
-    pause: transferring && !checking && d.remainingBytes > 0,
+    pause, cancel,
     install: idle && !runtime.installed ? t(d.state === 'paused' ? 'rtResume' : d.state === 'failed'
       ? 'retry' : d.remainingBytes ? 'rtDownload' : 'rtInstall') : null,
-    remove: !active && !pending && (runtime.installed && d.state === 'installed' ||
+    remove: !active && !pending && !cancel && (runtime.installed && d.state === 'installed' ||
       (d.state === 'paused' || d.state === 'failed') && d.downloadedBytes > 0),
-    fallback: active && !runtime.installed && !pending,
+    fallback: runtime.id !== AGY && active && !runtime.installed && !pending,
   };
 }
 
@@ -329,7 +353,8 @@ export function runtimeDownload(runtime: AgentRuntime, active: boolean, t: Setti
 export function acceptsRuntimeQuote(quoted: AgentRuntime, current: AgentRuntime, t: SettingsText): boolean {
   return current.id === quoted.id && !!current.download && !!quoted.download &&
     !!runtimeDownload(current, false, t)?.install && !!runtimeDownload(quoted, false, t)?.install &&
-    current.download.remainingBytes <= quoted.download.remainingBytes;
+    current.download.remainingBytes <= quoted.download.remainingBytes &&
+    (quoted.id !== AGY || (quoted.version === current.version && quoted.download.totalBytes === current.download.totalBytes));
 }
 
 export const chatGptAccountPage: PageRef = {name: 'runtime', params: {id: CODEX}};
@@ -413,7 +438,27 @@ export function membersLine(group: ModelGroup, models: SystemAiModel[], t: Setti
 
 export type RuntimeStatus = {label: string; tone: 'active' | 'idle' | 'error'; signingIn: boolean; connected: boolean};
 
-const signingInPhases = ['starting', 'pending', 'verifying'];
+const signingInPhases = ['starting', 'pending', 'verifying', 'plan_required'];
+
+/** Keep the standalone catalog separate from the Gemini provider inside Codex. */
+export function agyRuntimeView(runtime: AgentRuntime) {
+  const account = runtime.account;
+  const sub = account?.subscription;
+  // A failed status refresh may leave a previous account intact. It can still be
+  // refreshed, signed out or reconfigured, but is not eligible for a new switch.
+  const connected = runtime.id === AGY && runtime.installed === true && sub?.connected === true &&
+    (sub.phase === 'connected' || sub.phase === 'failed');
+  const models = connected && Array.isArray(account?.models)
+    ? [...new Set(account.models.filter(id => typeof id === 'string' && id.trim().length > 0))] : [];
+  // A stale selection stays unavailable until the user picks a model. Never infer a default.
+  const selected = models.find(id => id === account?.directModel);
+  const ready = !!selected && account?.configured === true && sub?.phase === 'connected' && !sub.error;
+  return {connected, models, selected, ready};
+}
+
+export function agyModelParams(directModel: string) {
+  return {id: AGY, connectionMode: 'direct', authKind: 'subscription', directModel};
+}
 
 /** Only the selected runtime's account matters. A stopped process can still be signed in.
  * Custom bridges own their authentication outside Settings, except for local OpenCode. */
@@ -474,8 +519,19 @@ export function runtimeStatus(runtime: AgentRuntime, t: SettingsText): RuntimeSt
   const account = runtime.account ?? {};
   const subscription = account.subscription ?? {};
   const signingIn = signingInPhases.includes(subscription.phase ?? '');
-  if (signingIn) return {label: t('runtimeSigningIn'), tone: 'idle', signingIn, connected: false};
+  if (signingIn) {
+    const action = runtime.id === AGY ? subscription.operation : undefined;
+    return {label: t(action === 'logout' ? 'rtAgySigningOut' : action === 'status' ? 'rtAgyRefreshing' : 'runtimeSigningIn'),
+      tone: 'idle', signingIn, connected: false};
+  }
   if (!runtime.installed && runtime.id !== CODEX) return {label: t('runtimeNotInstalled'), tone: 'idle', signingIn, connected: false};
+  if (runtime.id === AGY) {
+    const {connected, ready} = agyRuntimeView(runtime);
+    if (subscription.error || subscription.phase === 'failed' || subscription.phase === 'reauth_required') {
+      return {label: t('rtSetup'), tone: 'error', signingIn, connected: false};
+    }
+    return {label: t(connected ? 'runtimeSignedIn' : 'runtimeNotConnected'), tone: connected ? 'active' : 'idle', signingIn, connected: ready};
+  }
   if (account.openCode && !account.configured) return {label: t('rtSetup'), tone: 'idle', signingIn, connected: false};
   if (account.connectionMode === 'magpie') return {label: t('runtimeViaMagpie'), tone: 'active', signingIn, connected: true};
   if (subscription.connected && (!account.openCode || account.authKind === 'subscription')) {
@@ -521,6 +577,7 @@ export const planName = (plan: string) => plan ? plan.charAt(0).toUpperCase() + 
 /** The direct option of a runtime other than Codex: which credential it would use, if any. */
 export function directCredential(runtime: AgentRuntime): 'subscription' | 'api_key' | null {
   const account = runtime.account ?? {};
+  if (runtime.id === AGY) return agyRuntimeView(runtime).connected ? 'subscription' : null;
   if (account.keyMasked && (account.authKind === 'api_key' || !account.subscription?.connected)) return 'api_key';
   if (account.subscription?.connected) return 'subscription';
   if (account.keyMasked) return 'api_key';

@@ -1,4 +1,4 @@
-# Tracking upstream runtimes (TAKU-597)
+# Tracking upstream runtimes (TAKU-597 and TAKU-604)
 
 The [Runtime upstream preflight workflow](../../.github/workflows/runtime-upstream.yml)
 runs daily at 00:17 UTC on the default branch of Taku-OS/taku-os. Once this
@@ -117,13 +117,23 @@ leaves production artifact verification, device acceptance and signing open.
    SHA-256 against GitHub metadata. Replacing the pinned archive under the
    same version blocks the check. Verify the extracted executable on ARM64
    and test ACP sessions, permissions and tools before promotion.
-5. Update both npm inputs together. Check the proposed npm tarball integrity
+5. For Google Antigravity (`agy`), the job follows the
+   [Android ARM64 manifest](https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/android_arm64.json)
+   used by Google's [CLI installer](https://antigravity.google/cli/install.sh).
+   It checks the versioned Google Storage URL, content length and SHA-512
+   while computing SHA-256. See `evidence.agy` for the exact URL and digests.
+   A changed URL, size or digest at the [factory version](../../adapters/multi-runtime/agy.lock.json)
+   blocks the probe. A new release needs an independent
+   [candidate lock and executable checks](release.md#google-antigravity-cli).
+   Keep the original Google URL and verify account and
+   [regional availability](https://antigravity.google/docs/faq/) on the target device.
+6. For Node-based adapters, update both npm inputs together. Check the proposed npm tarball integrity
    and entry points, then run a frozen install with scripts disabled. Inspect
    the full dependency and license diff. Rebuild the [ARM64 profile](../../adapters/multi-runtime/README.md).
    The job follows the pinned Node major and Alpine branch. Verify the Node
    musl build digest independently. Changes to the loader, native add-ons,
    system libraries, permissions or broker protocol require a compatible ROM.
-6. Run both preinstalled and on-demand profiles, verify real process versions,
+7. Run both preinstalled and on-demand profiles, verify real process versions,
    active tasks, history, authentication, tools and rollback. Record the exact
    tested inputs. The host tests cover the checked-in implementation and do
    not run unreviewed upstream code. An HTTP size probe is only an availability

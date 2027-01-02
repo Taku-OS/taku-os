@@ -45,7 +45,7 @@ def archive_asset(root, rel, member, content):
 def inputs(root, newer=False):
     stage = root / r.ACP['ROM']
     stage.mkdir(parents=True)
-    for name in (*r.ACP['PACKAGE_FILES'], 'prepare-rom.py'):
+    for name in (*r.ACP['PACKAGE_FILES'], 'prepare-rom.py', 'agy.lock.json'):
         shutil.copyfile(ROOT / r.ACP['ADAPTER'] / name, root / r.ACP['ADAPTER'] / name)
     for name in r.ACP['OPENCODE_FILES']:
         rel = r.ACP['OPENCODE'] / name
@@ -120,6 +120,7 @@ class Store:
     def __init__(self):
         self.objects = {}
         self.read = []
+        self.google = {}
         self.raced = False
 
     def _request(self, method, key, **kwargs):
@@ -145,7 +146,9 @@ class Store:
 
     def readback(self, url, size, sha):
         self.read.append(url)
-        if url.startswith('https://downloads.claude.ai/'):
+        if url in self.google:
+            data = self.google[url]
+        elif url.startswith('https://downloads.claude.ai/'):
             assert url in (r.VENDOR.format('2.1.345'), r.VENDOR.format('2.1.346'))
             data = ELF + b'claude'
         else:
@@ -202,16 +205,95 @@ class RuntimeReleaseTest(unittest.TestCase):
         }
         return root, {name: dict(lock, id=name) for name, lock in locks.items()}
 
+    def agy_candidate(self, root):
+        raw = bytearray(256)
+        raw[:6] = b'\x7fELF\x02\x01'
+        struct.pack_into('<HH', raw, 16, 3, 183)
+        struct.pack_into('<Q', raw, 32, 64)
+        struct.pack_into('<HH', raw, 54, 56, 2)
+        interp = b'/system/bin/linker64\0'
+        struct.pack_into('<8xQQQQQQ', raw, 64, 0, 0, 0, len(raw), len(raw), 16384)
+        struct.pack_into('<I', raw, 64, 1)
+        struct.pack_into('<IIQQQQQQ', raw, 120, 3, 0, 176, 0, 0, len(interp), len(interp), 1)
+        raw[176:176 + len(interp)] = interp
+        asset = archive_asset(root, r.ACP['AGY_ARCHIVE'], 'antigravity', raw)
+        compressed = (root / asset['path']).read_bytes()
+        asset.update(url=r.ACP['AGY_ORIGIN'] + '1.6.6-123/android-arm/cli_android_arm64.tar.gz',
+                     sha512=hashlib.sha512(compressed).hexdigest(),
+                     executableSha256=digest(raw), executableBytes=len(raw))
+        self.store.google[asset['url']] = compressed
+        return dict(id='agy', version='1.6.6', assets=[asset])
+
+    def test_production_rejects_agy_only_first_release_and_renewal_before_upload(self):
+        candidate, _ = self.new_inputs()
+        lock = self.agy_candidate(candidate)
+        write(candidate / 'runtime.lock.json', r.canonical(lock))
+        offer, files = r.candidate(self.root, 'agy', 1, 'QA', candidate_dir=candidate)
+        empty = dict(schema=2, serial=1, expires=2**31, releases=[], agy=offer)
+        for existing in ({}, {r.CHANNEL: r.sign(empty, self.key, self.pub)}):
+            self.store.objects = existing.copy()
+            with patch.object(r, 'readback') as read, self.assertRaisesRegex(ValueError, 'No existing v2 releases.*before agy'):
+                r.publish(self.store, offer, files, self.key, self.pub, 2)
+            read.assert_not_called()
+            self.assertEqual(self.store.objects, existing)
+
+    def test_google_direct_preserves_signed_legacy_entries_bidirectionally(self):
+        candidate, _ = self.new_inputs()
+        lock = self.agy_candidate(candidate)
+        write(candidate / 'runtime.lock.json', r.canonical(lock))
+        offer, files = r.candidate(self.root, 'agy', 2, 'QA', candidate_dir=candidate)
+        self.assertEqual(files, {})
+        self.assertEqual(offer['romFiles'], {})
+        self.assertEqual(offer['tree'], lock['assets'][0]['executableSha256'])
+        self.assertIn('noCodex', r.required_checks(offer))
+        self.send(1)
+        before = r.verify(self.store.objects[r.CHANNEL], self.pub)
+        with patch.object(r, 'readback', self.store.readback):
+            r.publish(self.store, offer, files, self.key, self.pub, 2)
+        current = r.verify(self.store.objects[r.CHANNEL], self.pub)
+        self.assertEqual(current['releases'], before['releases'])
+        self.assertEqual(current['agy'], offer)
+        self.assertIn(offer['files'][0]['url'], self.store.read)
+        self.assertFalse(any('agy' in key for key in self.store.objects))
+        self.send(3, 'opencode')
+        continued = r.verify(self.store.objects[r.CHANNEL], self.pub)
+        self.assertEqual(continued['agy'], offer)
+        self.assertEqual(len(continued['releases']), 2)
+        for bad in (dict(current, releases=[offer]), dict(current, agy=before['releases'][0]),
+                    dict(current, agy=dict(offer, tree='')), dict(current, agy=dict(offer, romFiles={'extra':'a'*64})),
+                    dict(current, agy=dict(offer, files=[dict(offer['files'][0], url='https://example.org')])),
+                    dict(current, agy=dict(offer, version='1.6.7'))):
+            with self.assertRaises(ValueError):
+                r.upstream.signed_versions(bad)
+        preview = self.root / 'preview'
+        r.preview(offer, files, preview)
+        self.assertEqual(sorted(p.name for p in preview.rglob('*') if p.is_file()),
+                         ['qa-public.der', 'stable-v2.json'])
+        verified = r.verify((preview / r.CHANNEL).read_bytes(), preview / 'qa-public.der')
+        self.assertEqual(r.catalog_entries(verified), [offer])
+
+    def test_unauthorized_or_mismatched_google_candidate(self):
+        candidate, _ = self.new_inputs()
+        lock = self.agy_candidate(candidate)
+        asset = lock['assets'][0]
+        for bad in ({'url': asset['url'] + '?redirect'}, {'url': asset['url'].replace('android-arm','linux-arm')},
+                    {'bytes': 9}, {'sha512': 'e'*128}, {'executableSha256': '1'*64}, {'executableBytes': 1}):
+            with patch.dict(asset, bad), self.assertRaises(ValueError):
+                write(candidate / 'runtime.lock.json', r.canonical(lock))
+                r.candidate(self.root, 'agy', 2, 'QA', candidate_dir=candidate)
+        with self.assertRaises(ValueError):
+            r.check_agy_binary(ELF, len(ELF))
+
     def test_cli_promotes_one_at_a_time_without_changing_rom_or_legacy_channel(self):
         root, locks = self.new_inputs()
         legacy = 'runtimes/stable-v1.json'
         self.store.objects[legacy] = b'untouched'
-        for serial, name in enumerate(r.RUNTIMES, 1):
+        for serial, name in enumerate(('codex', 'claude', 'dsh', 'opencode'), 1):
             self.send(serial, name)
-        entries = {name: self.plan(name)[0] for name in r.RUNTIMES}
+        entries = {name: self.plan(name)[0] for name in locks}
         config = self.root / r.ACP['ADAPTER'] / 'runtime-channel.json'
         write(config, r.canonical(dict(publicKey=base64.b64encode(self.pub.read_bytes()).decode(),
-                                       versions={name: e['version'] for name, e in entries.items()})))
+                                       versions=dict({name: e['version'] for name, e in entries.items()}, agy='1.6.5'))))
         baseline = {p: p.read_bytes() for p in (config, self.root / 'image/runtime-assets.lock.json',
                                                  self.root / r.ACP['ADAPTER'] / 'package-lock.json')}
         for serial, (name, lock) in enumerate(locks.items(), 5):
@@ -303,7 +385,7 @@ class RuntimeReleaseTest(unittest.TestCase):
         r.check_rom_versions(ROOT)
         config = self.root / r.ACP['ADAPTER'] / 'runtime-channel.json'
         data = dict(publicKey='', versions=dict(codex='0.161.0', claude='2.1.345',
-                    dsh=self.plan('dsh')[0]['version'], opencode='2.6.6'))
+                    dsh=self.plan('dsh')[0]['version'], opencode='2.6.6', agy='1.6.5'))
         write(config, r.canonical(data))
         with self.assertRaisesRegex(ValueError, 'Release key'):
             r.check_channel(self.root, self.pub)
@@ -326,14 +408,14 @@ class RuntimeReleaseTest(unittest.TestCase):
                          ['modules.tar.gz', 'node', 'qa-public.der', 'stable-v2.json'])
 
     def test_independent_releases_reuse_shared_assets_and_preserve_other_entries(self):
-        for serial, name in enumerate(r.RUNTIMES, 1):
+        for serial, name in enumerate(('codex', 'claude', 'dsh', 'opencode'), 1):
             self.send(serial, name)
             current = r.verify(self.store.objects[r.CHANNEL], self.pub)
             self.assertEqual(current['serial'], serial)
             self.assertEqual(self.store.read[-1], f'{r.DEFAULT_PUBLIC_URL}/{r.CHANNEL}')
         self.assertEqual(len(self.store.objects), 6)  # 2 Codex, 2 ACP, 1 OpenCode, 1 catalog
         self.assertTrue(any(url.startswith('https://downloads.claude.ai/') for url in self.store.read))
-        self.assertEqual(current['releases'], [self.plan(name)[0] for name in sorted(r.RUNTIMES)])
+        self.assertEqual(current['releases'], [self.plan(name)[0] for name in sorted(r.RUNTIMES) if name != 'agy'])
         self.assertEqual(current['schema'], 2)
         oc = current['releases'][-1]
         self.assertEqual([f['name'] for f in oc['files']], ['opencode'])

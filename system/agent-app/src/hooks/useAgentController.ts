@@ -4,6 +4,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import {useLocales} from 'expo-localization';
 import {getPanel} from '../panels/client';
 import {callAgent, closeAgent, consumePanelLaunch, conversationRoute, isPanelLaunchConsumed, launchPanelTarget, launchThreadId, newRequestId, onOpenThread, selectConversation, setHandoffCandidate, subscribeSession, watchConversationVisible, AgentGatewayError, type PanelTarget} from '../native/agent';
+import {runtimeFailureMessage} from '../model/taskMessage';
 import {handoffCandidate, sendInFlight} from '../model/islandHandoff';
 import {checkRemoval, removalDone, submitRemoval, type RemovalOutcome} from '../native/sessionRemovals';
 import {editArchived, editThreads, type TaskEdits} from '../model/taskEdits';
@@ -333,7 +334,7 @@ export function useAgentController() {
       PICKER_UNAVAILABLE: ['The attachment picker could not open. Please try again.', '无法打开附件选择器，请重试。'],
       PICKER_BUSY: ['An attachment picker is already open.', '附件选择器已经打开。'],
     };
-    return messages[code]?.[zh ? 1 : 0] || (zh ? '暂时无法连接 Agent。内容已保留，请重试。' : 'Could not reach Agent. Your content is retained; please try again.');
+    return messages[code]?.[zh ? 1 : 0] || runtimeFailureMessage(zh ? 'zh' : 'en', code) || (zh ? '暂时无法连接 Agent。内容已保留，请重试。' : 'Could not reach Agent. Your content is retained; please try again.');
   }, [zh]);
   const messageRef = useRef(message);
   messageRef.current = message;

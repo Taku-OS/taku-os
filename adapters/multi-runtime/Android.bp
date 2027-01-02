@@ -202,12 +202,30 @@ prebuilt_etc {
     system_ext_specific: true,
 }
 
+// Both ARM64 layouts download Google's pinned Android package directly.
+sh_binary {
+    name: "taku-acp-agy-launcher",
+    filename: "agy-acp",
+    src: "agy-acp.sh",
+    system_ext_specific: true,
+}
+
+prebuilt_etc {
+    name: "taku-acp-agy-pin",
+    src: "downloads/rom/agy.txt",
+    filename_from_src: true,
+    sub_dir: "taku-acp",
+    system_ext_specific: true,
+}
+
 phony {
     name: "taku-acp-common",
     required: [
         "taku-acp-opencode-launcher",
         "taku-acp-opencode-notices",
         "TakuAcpHost",
+        "taku-acp-agy-launcher",
+        "taku-acp-agy-pin",
         "taku-acp-run",
         "taku-acp-verify-tree",
         "taku-acp-exec-path",

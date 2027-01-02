@@ -46,7 +46,10 @@ internal class AcpAgentRuntime(
 ) : AgentRuntime {
 
     override val runtimeId: String = profile.id
-    val closeAfterTurn = profile.isLocalOpenCode
+    private val agy = runtimeId == AgyProtocol.ID
+    val closeAfterTurn = profile.isLocalOpenCode || agy
+    internal var agyCatalog = AgyProtocol.Catalog(emptyList(), "", null)
+        private set
     private val openCodeStdio = RuntimeRegistry.isOpenCode(runtimeId) && profile.transport == RuntimeProfile.TRANSPORT_ACP_STDIO
     @Volatile override var runtimeVersion: String = "acp"
         private set
@@ -164,15 +167,21 @@ internal class AcpAgentRuntime(
             .put("protocolVersion", 1)
             .put("clientCapabilities", clientCapabilities)
             .put("clientInfo", JSONObject().put("name", "taku-broker").put("version", "1.0"))
-        if (!openCodeStdio && token.isNotEmpty()) {
+        if (!agy && !openCodeStdio && token.isNotEmpty()) {
             params.put("_meta", JSONObject().put("takuToken", token))
         }
         val result = try {
             rpcCall("initialize", params, if (usesHost) 60_000L else HANDSHAKE_TIMEOUT_MS).also {
-                if (slot != null && it.optInt("protocolVersion") != 1) throw IOException("RUNTIME_UPDATE_HEALTH")
+                if ((agy || slot != null) && it.optInt("protocolVersion") != 1) throw IOException("RUNTIME_UPDATE_HEALTH")
+                if (agy) {
+                    val caps = it.optJSONObject("agentCapabilities")
+                    if (caps?.optBoolean("loadSession") != true) throw IOException("AGY_SESSION_UNSUPPORTED")
+                    if (caps.optJSONObject("mcpCapabilities")?.optBoolean("http") != true)
+                        throw IOException("AGY_MCP_UNSUPPORTED")
+                }
             }
         } catch (failure: IOException) {
-            if (failure.cause is java.util.concurrent.TimeoutException || failure.message == "RUNTIME_UPDATE_HEALTH" ||
+            if (failure.cause is java.util.concurrent.TimeoutException || failure.message in setOf("RUNTIME_UPDATE_HEALTH", "AGY_MCP_UNSUPPORTED", "AGY_SESSION_UNSUPPORTED") ||
                 !isTransportAlive()) RuntimeManager.bootFailed(runtimeId, slot)
             throw failure
         }
@@ -186,7 +195,8 @@ internal class AcpAgentRuntime(
         isolatedDecisions = result.optJSONObject("_meta")?.opt("takuIsolatedDecisions") == true
         capabilities = parseCapabilities(result)
         parseModelsFrom(result.optJSONArray("models"))
-        parseAuthMethodsFrom(result.optJSONArray("authMethods"))
+        if (agy) parseAuthMethodsFrom(AgyProtocol.authMethods())
+        else parseAuthMethodsFrom(result.optJSONArray("authMethods"))
     }
 
     @Throws(Exception::class)
@@ -200,6 +210,7 @@ internal class AcpAgentRuntime(
         val result = rpcCall("session/new", params, SESSION_TIMEOUT_MS)
         val sessionId = result.optString("sessionId")
         if (sessionId.isEmpty()) throw IOException("RUNTIME_UNAVAILABLE")
+        if (agy) agyCatalog = AgyProtocol.catalog(result)
         if (sessionId in decisionSessions) throw InvitationDecision.IsolationUnavailable()
         parseModelsFrom(result.optJSONObject("models")?.optJSONArray("availableModels") ?: result.optJSONArray("models"))
         return sessionId
@@ -215,7 +226,8 @@ internal class AcpAgentRuntime(
             .put("sessionId", remoteSessionId)
             .put("cwd", cwd)
             .put("mcpServers", mcpServers)
-        rpcCall("session/load", params, SESSION_TIMEOUT_MS)
+        val result = rpcCall("session/load", params, SESSION_TIMEOUT_MS)
+        if (agy) agyCatalog = AgyProtocol.catalog(result)
     }
 
     private class DecisionOutput {
@@ -303,7 +315,7 @@ internal class AcpAgentRuntime(
             } catch (failure: IOException) {
                 // A stopped process may exit without a reply or ignore cancellation.
                 // Retire it, then finish any partial message through the normal stop path.
-                if (!openCodeStdio || !ctx.stopping) throw failure
+                if ((!openCodeStdio && !agy) || !ctx.stopping) throw failure
                 close()
                 JSONObject()
             }
@@ -396,6 +408,11 @@ internal class AcpAgentRuntime(
     override fun setModel(remoteSessionId: String, modelId: String) {
         if (!capabilities.modelSelection) throw IOException("UNSUPPORTED_RUNTIME_CAPABILITY")
         ensureReady()
+        if (agy) {
+            agyCatalog.select(remoteSessionId, modelId) { method, params -> rpcCall(method, params, SESSION_TIMEOUT_MS) }
+            agyCatalog = agyCatalog.copy(current = modelId)
+            return
+        }
         rpcCall("session/set_model", JSONObject().put("sessionId", remoteSessionId).put("modelId", modelId), SESSION_TIMEOUT_MS)
     }
 
@@ -458,6 +475,11 @@ internal class AcpAgentRuntime(
     }
 
     private fun connectTransport() {
+        // There is no local, Magpie or custom transport fallback for a missing isolated host.
+        if ((agy || RuntimeRegistry.isAgyLauncher(profile.command)) &&
+            (!agy || !usesHost || profile.command != RuntimeRegistry.AGY_COMMAND ||
+                profile.useMagpie || profile.args.isNotEmpty() || token.isNotEmpty() || accountEnv.isNotEmpty()))
+            throw IOException("INVALID_RUNTIME_CONFIG")
         when (profile.transport) {
             RuntimeProfile.TRANSPORT_ACP_STDIO -> {
                 // Also validate previously persisted profiles before starting a child.
@@ -612,7 +634,9 @@ internal class AcpAgentRuntime(
                 val future = pending.remove(id) ?: return
                 if (msg.has("error") && !msg.isNull("error")) {
                     val err = msg.optJSONObject("error")
-                    future.completeExceptionally(IOException(err?.optString("message", "RUNTIME_UNAVAILABLE") ?: "RUNTIME_UNAVAILABLE"))
+                    val reason = if (agy) AgyProtocol.failure(err)
+                        else err?.optString("message", "RUNTIME_UNAVAILABLE") ?: "RUNTIME_UNAVAILABLE"
+                    future.completeExceptionally(IOException(reason))
                 } else {
                     future.complete(msg.optJSONObject("result") ?: JSONObject())
                 }
@@ -732,7 +756,7 @@ internal class AcpAgentRuntime(
         // native approval may have no final tool frame. Never leave a spinner or infer
         // success for an operation without a result. Other runtimes keep their own final
         // frames on a normal end; only a stopped or failed turn closes what is still open.
-        if (!RuntimeRegistry.isOpenCode(runtimeId) && outcome == TurnOutcome.DONE) return
+        if (!agy && !RuntimeRegistry.isOpenCode(runtimeId) && outcome == TurnOutcome.DONE) return
         for ((id, title) in ctx.toolTitles) {
             if (ctx.finishedTools.add(id)) {
                 emitTool(ctx, id, title, if (outcome == TurnOutcome.FAILED) "failed" else "interrupted")
@@ -827,7 +851,7 @@ internal class AcpAgentRuntime(
             compaction = ext.optBoolean("compact", false),
             modelSelection = ext.optBoolean("modelSelection", true),
             mcpTools = mcpCaps.optBoolean("http", true),
-            magpieCompatible = profile.useMagpie || profile.transport == RuntimeProfile.TRANSPORT_ACP_STDIO,
+            magpieCompatible = !agy && (profile.useMagpie || profile.transport == RuntimeProfile.TRANSPORT_ACP_STDIO),
             imageAttachments = promptCaps.optBoolean("image", false),
             supportsSubscription = profile.isLocalOpenCode || RuntimeRegistry.supportsSubscription(profile.id) || (initResult.optJSONArray("authMethods")?.length() ?: 0) > 0,
         )

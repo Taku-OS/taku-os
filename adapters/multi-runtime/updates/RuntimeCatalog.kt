@@ -30,8 +30,16 @@ internal val runtimeLayouts = mapOf(
     "codex" to RuntimeLayout(setOf(CODEX, "codex-code-mode-host"), "codex", acp = false, versionPrefix = "codex-cli "),
     "claude" to RuntimeLayout(setOf("node", "modules.tar.gz", "claude"), "claude"),
     "dsh" to RuntimeLayout(setOf("node", "modules.tar.gz"), "dsh"),
+    "agy" to RuntimeLayout(setOf("agy.tar.gz"), "agy-acp", hostOnly = true),
     "opencode" to RuntimeLayout(setOf("opencode"), "opencode-acp", hostOnly = true, versionPrefix = "opencode v"),
 )
+// First install and signed offers use exactly the same vendor-only policy.
+private val agyArchive = Regex("""https://storage\.googleapis\.com/antigravity-public/antigravity-cli/((?:0|[1-9][0-9]{0,6})(?:\.(?:0|[1-9][0-9]{0,6})){2})-[0-9]{1,20}/android-arm/cli_android_arm64\.tar\.gz""")
+internal fun isAgyUrl(url: String, version: String? = null): Boolean {
+    val match = agyArchive.matchEntire(url) ?: return false
+    return version == null || match.groupValues[1] == version
+}
+
 internal val runtimeIds = runtimeLayouts.keys
 internal val hashPattern = Regex("[a-f0-9]{64}")
 internal fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
@@ -113,8 +121,15 @@ internal class RuntimeChannel(
             require(body.getInt("schema") == 2 && (installed || expires > now()))
             val serial = body.getLong("serial")
             val rows = body.getJSONArray("releases")
-            require(serial > 0 && rows.length() in 1..runtimeIds.size)
-            val releases = (0 until rows.length()).map { parse(rows.getJSONObject(it), envelope, expires) }
+            // The signed extension keeps the v2 array readable by four-profile builds.
+            require(serial > 0 && rows.length() <= runtimeIds.size - 1)
+            val releases = (0 until rows.length()).map { index ->
+                parse(rows.getJSONObject(index), envelope, expires).also { require(it.id != "agy") }
+            }.toMutableList()
+            if (body.has("agy")) {
+                releases += parse(body.getJSONObject("agy"), envelope, expires).also { require(it.id == "agy") }
+            }
+            require(releases.isNotEmpty())
             require(releases.distinctBy { it.id }.size == releases.size)
             return Catalog(serial, releases.associateBy { it.id })
         } catch (_: Exception) {
@@ -137,15 +152,20 @@ internal class RuntimeChannel(
             val hash = asset.getString("sha256")
             val size = asset.getLong("bytes")
             require(hash.matches(hashPattern) && size in 1..1073741824L)
-            val url = if (name == "claude") "https://downloads.claude.ai/claude-code-releases/$version/linux-arm64-musl/claude"
-                else "https://nightly.taku.ai/runtimes/sha256/$hash/$name"
-            require(asset.getString("url") == url)
+            val url = asset.getString("url")
+            require(when (name) {
+                "agy.tar.gz" -> isAgyUrl(url, version)
+                "claude" -> url == "https://downloads.claude.ai/claude-code-releases/$version/linux-arm64-musl/claude"
+                else -> url == "https://nightly.taku.ai/runtimes/sha256/$hash/$name"
+            })
             RuntimeFile(name, size, hash, URL(url))
         }
         require(files.map { it.name }.toSet() == expected)
         val tree = row.optString("tree")
         val rom = mutableMapOf<String, String>()
-        if (layout.acp) {
+        if (id == "agy") {
+            require(hashPattern.matches(tree) && row.getJSONObject("romFiles").length() == 0)
+        } else if (layout.acp) {
             if (layout.modules) require(hashPattern.matches(tree)) else require(tree.isEmpty())
             val pins = row.getJSONObject("romFiles")
             for (name in pins.keys()) {

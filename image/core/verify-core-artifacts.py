@@ -458,7 +458,7 @@ def verify_runtime_channel(archive, root):
         config = json.loads(raw.decode('utf-8'), object_pairs_hook=unique)
         if (not isinstance(config, dict) or set(config) != {'publicKey', 'versions'}
                 or not isinstance(config['versions'], dict)
-                or set(config['versions']) != {'codex', 'claude', 'dsh', 'opencode'}
+                or set(config['versions']) != {'codex', 'claude', 'dsh', 'opencode', 'agy'}
                 or not all(isinstance(v, str) and v for v in config['versions'].values())):
             raise CoreViolation('Invalid runtime channel configuration')
         pin = base64.b64decode(config['publicKey'], validate=True)
@@ -466,6 +466,28 @@ def verify_runtime_channel(archive, root):
         raise CoreViolation('Invalid runtime channel or frozen input manifest') from error
     return {'configSha256': digest, 'configured': bool(pin),
             'publicKeySha256': hashlib.sha256(pin).hexdigest() if pin else None}
+
+
+def verify_agy_pin(archive, root):
+    """Both layouts carry a launcher and Google pin, never the licensed payload."""
+    pin = 'SYSTEM_EXT/etc/taku-acp/agy.txt'
+    names = archive.namelist()
+    if any(name.split('/')[-1] in ('agy', 'agy.tar.gz', 'cli_android_arm64.tar.gz', 'antigravity')
+           for name in names if name.startswith(('SYSTEM_EXT/', 'SYSTEM/', 'PRODUCT/'))):
+        raise CoreViolation('Antigravity must be downloaded directly from Google')
+    try:
+        lock = json.loads((root / 'adapters/multi-runtime/agy.lock.json').read_bytes())
+        version = json.loads((root / 'adapters/multi-runtime/runtime-channel.json').read_bytes())['versions']['agy']
+        asset, = lock['assets']
+        expected = 'agy.tar.gz {sha256} {bytes} {url} {executableSha256} {executableBytes}\n'.format(**asset).encode()
+        if (lock['id'] != 'agy' or lock['version'] != version
+                or not re.fullmatch(r'https://storage\.googleapis\.com/antigravity-public/antigravity-cli/'
+                                    + re.escape(version) + r'-[0-9]{1,20}/android-arm/cli_android_arm64\.tar\.gz', asset['url'])
+                or names.count(pin) != 1 or archive.getinfo(pin).file_size != len(expected)
+                or archive.read(pin) != expected):
+            raise CoreViolation('Antigravity download pin mismatch')
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise CoreViolation('Invalid Antigravity download pin') from error
 
 
 def _active_nameservers(raw_bytes):
@@ -564,6 +586,7 @@ def verify_archive(archive, config=None, expected_platform_sha256=None, root=ROO
             raise CoreViolation('Missing Taku integration: ' + suffix)
     opencode = verify_acp(archive, names, config)
     runtime_channel = verify_runtime_channel(archive, root)
+    verify_agy_pin(archive, root)
     verify_bootanimation(archive, names, root)
     if tryon_preinstall:
         tryon_entry = 'SYSTEM_EXT/app/TakuTryOn/TakuTryOn.apk'

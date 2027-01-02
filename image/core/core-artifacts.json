@@ -74,6 +74,8 @@
     "SYSTEM_EXT/bin/taku-acp-verify-tree",
     "SYSTEM_EXT/etc/taku-acp/exec-path.cjs",
     "SYSTEM_EXT/etc/taku-acp/runtime-channel.json",
+    "SYSTEM_EXT/etc/taku-acp/agy.txt",
+    "SYSTEM_EXT/bin/agy-acp",
     "SYSTEM_EXT/priv-app/TakuMemory/TakuMemory.apk",
     "SYSTEM_EXT/etc/default-permissions/taku-memory.xml"
   ],
@@ -117,12 +119,14 @@
     "bin/claude*",
     "bin/dsh*",
     "bin/opencode-acp",
+    "bin/agy-acp",
     "bin/ld-musl",
     "etc/taku-acp/native/*",
     "etc/taku-acp/lib/*",
     "etc/taku-acp/modules.*",
     "etc/taku-acp/downloads.txt",
     "etc/taku-acp/opencode.txt",
+    "etc/taku-acp/agy.txt",
     "etc/taku-acp/exec-path.cjs",
     "etc/taku-acp/OPENCODE-NOTICES",
     "etc/taku-acp/NODE-LICENSE"

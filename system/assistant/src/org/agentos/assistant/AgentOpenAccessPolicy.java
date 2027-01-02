@@ -38,7 +38,7 @@ public final class AgentOpenAccessPolicy {
             "taku_account/login_oauth_start", "taku_account_login_oauth_start",
             "taku_account/logout", "taku_account_logout",
             "runtime/configure", "runtime/select", "runtime/remove",
-            "runtime/install", "runtime/install/cancel", "runtime/uninstall",
+            "runtime/install", "runtime/install/cancel", "runtime/cancelDownload", "runtime/uninstall",
             "runtime/update/check", "runtime/update", "runtime/update/auto",
             "runtime/account/save", "runtime/account/clear", "runtime/account/login", "runtime/account/cancel", "runtime/account/auth");
 

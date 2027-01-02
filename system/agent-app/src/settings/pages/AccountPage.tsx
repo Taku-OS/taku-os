@@ -5,21 +5,22 @@ import {AudioKeys, OpenRouterKeys, ProfileName} from '../AccountSettings';
 import {failureText, NotedGroup, Page, useOperation, useSettings} from '../kit';
 import {useGatewayRead} from '../hooks';
 import {TakuCreditsAccount, type TakuSignOutAction} from '../TakuCreditsAccount';
-import {runtimeEntry, runtimeName, type RuntimeList} from '../model';
+import {AGY, runtimeEntry, runtimeName, type RuntimeList} from '../model';
 
 /**
  * Account: the Taku account first, then how each agent runtime and model service signs in, then
  * saved API keys. Which runtime and model the assistant uses is chosen in Agent.
  */
 export function AccountPage({params}: {params: Record<string, string>}) {
-  const {t, accountText, call, push, back, refreshSystem} = useSettings();
+  const {t, accountText, call, push, back, refreshSystem, focused} = useSettings();
   const {run} = useOperation();
   const fromConnectors = params.from === 'connectors';
   const voiceFirst = params.from === 'translation' || params.from === 'voice';
-  const runtimes = useGatewayRead<RuntimeList>('runtime/list', {}, {intervalMs: 2000,
+  const runtimes = useGatewayRead<RuntimeList>('runtime/list', focused ? {} : null, {intervalMs: 1500, idleIntervalMs: 3000,
     follow: list => list.runtimes.some(runtime => runtimeEntry(runtime, runtime.id === list.active, t).poll)});
-  const agy = useGatewayRead<AgyStatus>('accounts/agyRead');
-  const agySummary = agy.value ? agyView(agy.value) : null;
+  const showLegacyStatus = focused && runtimes.value && runtimes.value.active !== AGY;
+  const agy = useGatewayRead<AgyStatus>('accounts/agyRead', showLegacyStatus ? {} : null);
+  const agySummary = showLegacyStatus && agy.value ? agyView(agy.value) : null;
   const [signOut, setSignOut] = useState<TakuSignOutAction | null>(null);
 
   // Sign out sits alone at the bottom of the page, away from the account's other rows.
@@ -34,12 +35,13 @@ export function AccountPage({params}: {params: Record<string, string>}) {
     <NotedGroup title={t('groupRuntimes')} note={t('runtimeChooseInAgent')}>
       {runtimes.value ? runtimes.value.runtimes.filter(runtime => runtime.builtIn !== false || runtime.account?.openCode || runtime.id === 'codex').map(runtime => {
         const entry = runtimeEntry(runtime, runtime.id === runtimes.value?.active, t);
-        return <ListRow key={runtime.id} label={runtimeName(runtime)} status={entry.status} download={entry.download}
+        return <ListRow key={runtime.id} label={runtimeName(runtime)} note={runtime.id === AGY && runtime.installed ? runtime.version : undefined}
+          status={entry.status} download={entry.download}
           onPress={() => push({name: 'runtime', params: {id: runtime.id}})} />;
       }) : runtimes.failed ? <ListRow type="action" label={t('retry')} note={t('unavailableTitle')} onPress={() => void runtimes.read()} /> : <><SkeletonRow /><SkeletonRow /></>}
     </NotedGroup>
     <ListGroup title={t('groupModelServices')}>
-      <ListRow label={t('gemini')} status={agySummary ? {tone: agySummary.active || agySummary.canUse ? 'active' : 'idle',
+      <ListRow label={t('rtAgyLegacy')} status={agySummary ? {tone: agySummary.active || agySummary.canUse ? 'active' : 'idle',
         label: agySummary.summary === 'agyMissing' ? t('runtimeNotInstalled')
           : accountText(agySummary.summary, {plan: agySummary.plan}).replace(/[.。].*$/, '')} : undefined}
         onPress={() => push({name: 'gemini'})} />
