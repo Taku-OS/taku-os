@@ -256,6 +256,7 @@ internal class TimelineHome(private val a: MemoryActivity, saved: Bundle?) {
                 when (page.library) {
                     SavedLibrary.READY -> {}
                     SavedLibrary.MOVING -> add(Notice(R.string.transfer_pending, false))
+                    SavedLibrary.KEY_REQUIRED -> add(Notice(R.string.transfer_key_required, true))
                     SavedLibrary.MOVE_FAILED -> add(Notice(R.string.transfer_failed, true))
                     SavedLibrary.UNAVAILABLE -> add(Notice(R.string.saved_unavailable, false))
                 }
