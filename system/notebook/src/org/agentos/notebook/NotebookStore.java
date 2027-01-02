@@ -48,6 +48,9 @@ public final class NotebookStore {
     static final Uri ENTRIES_URI = URI.buildUpon().appendPath("entries").build();
     static final Uri LISTS_URI = URI.buildUpon().appendPath("lists").build();
     static final String INBOX_ID = "inbox";
+    private static final String NOTE = "knowledge";
+    /** An item the user saved in another app. */
+    static final String FOUND = "saved";
     static final String SOURCE_PENDING = "pending";
     static final String SOURCE_LINKED = "linked";
     static final String SOURCE_NOT_FOUND = "not_found";
@@ -79,6 +82,7 @@ public final class NotebookStore {
     private static final Pattern LIST_ID = Pattern.compile("[a-z0-9][a-z0-9-]{0,63}");
     private static final Pattern X_POST_PATH = Pattern.compile(
             "/(?:[A-Za-z0-9_]{1,15}|i/web)/status/[1-9][0-9]{0,19}/?");
+    private static final Pattern TRACKING = Pattern.compile("(?i)(?:utm_[a-z_]+|fbclid|gclid|igsh|igshid)(?:=|$)");
     private static final Pattern FILING_EXAMPLE_REFERENCES = Pattern.compile(
             "(?i)\\b(?:[a-z][a-z0-9+.-]*://|mailto:|tel:|data:|www\\.)\\S+|\\b[0-9a-f]{64}\\b");
     private static final Pattern FILING_EXAMPLE_WHITESPACE = Pattern.compile("[\\p{Cc}\\s]+");
@@ -87,6 +91,7 @@ public final class NotebookStore {
     static final String CHANGED_DURING_CHECK = "NOTEBOOK_CHANGED_DURING_CHECK";
     /** How long a deleted entry can still be restored. */
     public static final long UNDO_MS = 24 * 60 * 60_000L;
+    static final long FOUND_REPEAT_MS = 60_000L;
     private static final String PENDING_PREFIX = ".pending-";
     private static final String TAG = "NotebookStore";
     private static final int MAX_TITLE_LENGTH = 300;
@@ -209,7 +214,7 @@ public final class NotebookStore {
             this.sourceLabel = sourceLabel;
             this.sourceUrl = sourceUrl;
             // Older text notes recorded a screenshot lookup outcome without running a lookup.
-            this.sourceResolution = "knowledge".equals(kind) ? "" : sourceResolution;
+            this.sourceResolution = NOTE.equals(kind) ? "" : sourceResolution;
             this.capturedAt = capturedAt;
             this.sha256 = sha256;
             this.mimeType = mimeType;
@@ -262,7 +267,7 @@ public final class NotebookStore {
 
     private static Entry currentNote(NotebookCatalog catalog, String id, int revision) throws IOException {
         Entry entry = requireEntry(catalog, id);
-        if (!"knowledge".equals(entry.kind)) throw new IllegalArgumentException("NOT_A_TEXT_NOTE");
+        if (!NOTE.equals(entry.kind)) throw new IllegalArgumentException("NOT_A_TEXT_NOTE");
         if (revision != entry.revision) throw new IllegalArgumentException("NOTE_CHANGED");
         return entry;
     }
@@ -317,6 +322,56 @@ public final class NotebookStore {
             notifyEntryChanges(List.of(id), true);
             return entry;
         });
+    }
+
+    /**
+     * Something the user has just saved in another app, kept as a title and a link in the inbox. Refused as a whole when
+     * either holds a credential or the link a personal number.
+     * @param author tells items of the same title apart; may be empty, and is not kept
+     * @param link may be empty or no link at all. Only a link identifies an item for good: different posts share a title,
+     *             so without one just the same save reported again within {@link #FOUND_REPEAT_MS} is left out
+     * @param allowed asked again once the library is about to change
+     * @return null when it is no longer allowed or the library already has it
+     */
+    public Entry saveFound(String sourcePackage, String sourceLabel, String title, String author, String link,
+            java.util.function.BooleanSupplier allowed) throws IOException {
+        String name = SensitiveText.accept(checkedText(title, MAX_TITLE_LENGTH, false, "INVALID_TITLE"));
+        String url = SensitiveText.acceptLink(link).isEmpty() ? null : plainLink(link);
+        int user = android.os.Process.myUserHandle().hashCode();
+        String item = cipher.blind("found|" + user + "|" + sourcePackage + "|"
+                + (url == null ? "author:" + author + "\ntitle:" + name : url));
+        String id = hex(sha256().digest(UUID.randomUUID().toString().getBytes(StandardCharsets.UTF_8)));
+        return withCatalog(catalog -> {
+            long now = System.currentTimeMillis();
+            if (!allowed.getAsBoolean()
+                    || (url == null ? catalog.capturedBetween(item, now - FOUND_REPEAT_MS, now) : catalog.captured(item))) return null;
+            Entry entry = new Entry(id, name, requireList(catalog, INBOX_ID).name, sourcePackage, foundLabel(sourceLabel, 200, ""),
+                    url, now, "", "text/plain", 0, "", INBOX_ID, "", now, false, false, url == null ? "" : SOURCE_LINKED, 0,
+                    "", false, "", FOUND, 1);
+            catalog.insertEntry(entry, url == null ? NotebookCatalog.momentKey(item, now) : item);
+            notifyEntryChanges(List.of(id), true);
+            return entry;
+        });
+    }
+
+    /** How many items saved in these apps have been kept since {@code from}. */
+    public int found(java.util.Collection<String> packages, long from) throws IOException {
+        return withCatalog(catalog -> catalog.found(packages, from));
+    }
+
+    /** The same page has one link: a post's permanent address, otherwise without what only tracks the visit. */
+    private static String plainLink(String value) {
+        String url = verifiedWebUrl(value);
+        if (url == null) return null;
+        NotebookSocialSource platform = NotebookSocialSource.byUrl(url);
+        if (platform != null) return platform.canonicalUrl(url);
+        Uri link = Uri.parse(url);
+        Uri.Builder plain = link.buildUpon().fragment(null).clearQuery();
+        String query = link.getEncodedQuery();
+        if (query == null) return plain.build().toString();
+        String kept = Arrays.stream(query.split("&")).filter(part -> !TRACKING.matcher(part).lookingAt())
+                .collect(java.util.stream.Collectors.joining("&"));
+        return (kept.isEmpty() ? plain : plain.encodedQuery(kept)).build().toString();
     }
 
     public Entry save(Uri original, String title, String category, String sourcePackage,
@@ -789,17 +844,17 @@ public final class NotebookStore {
         });
     }
 
-    /** Saved items since {@code from}, newest first; a null {@code kind} covers screenshots and notes. */
     /** Entries the user asked to be reminded of nearby. */
     public List<Entry> placeReminders() throws IOException {
         return withCatalog(catalog -> catalog.entries(null, null, null, "e.saved_at DESC", MAX_PAGE_SIZE, 0,
                 entry -> entry.placeReminder));
     }
 
-    public List<Entry> recent(String kind, long from, int limit, int offset) throws IOException {
+    /** Entries since {@code from}, newest first: the user's own notes, everything else, or both when {@code notes} is null. */
+    public List<Entry> recent(Boolean notes, long from, int limit, int offset) throws IOException {
         requirePage(limit, offset);
         return withCatalog(catalog -> catalog.entries(null, from, null, "e.saved_at DESC", limit, offset,
-                kind == null ? null : entry -> entry.kind.equals(kind)));
+                notes == null ? null : entry -> notes == NOTE.equals(entry.kind)));
     }
 
     private static boolean matchesSource(Entry entry, String source) {

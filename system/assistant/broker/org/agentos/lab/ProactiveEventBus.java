@@ -613,6 +613,9 @@ final class ProactiveEventBus {
      * withdrawn after has already ended. Returns what its task record must state. {@code endRevision} is
      * the binding the run ended under, so a later grant answers what it stopped on.
      */
+    /** Message written when an event run is stopped before completing normally. */
+    static final String STOPPED = "Stopped. Completed actions will not be automatically undone.";
+
     synchronized EventOutcome.Verdict conclude(String taskId, EventOutcome.Verdict reached) throws Exception {
         JSONObject held = find(state, taskId);
         if (held == null) return reached;
@@ -623,7 +626,7 @@ final class ProactiveEventBus {
         if (at.equals("stopping") || !WakeState.EXECUTING.contains(at)) {
             // A failure of the runtime itself, such as a stop it could not confirm, stays said; what the tools reached is not how this ended.
             boolean runtime = reached.state().equals("failed") && EventOutcome.Obstacle.fromMessage(reached.message()) == null;
-            reached = new EventOutcome.Verdict("cancelled", runtime || reached.state().equals("cancelled") ? reached.message() : ProactiveEventJobs.STOPPED);
+            reached = new EventOutcome.Verdict("cancelled", runtime || reached.state().equals("cancelled") ? reached.message() : STOPPED);
             if (!WakeState.unfinished(held)) return reached;
         }
         EventOutcome.Verdict end = reached;

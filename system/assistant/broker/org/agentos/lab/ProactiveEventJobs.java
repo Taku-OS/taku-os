@@ -24,7 +24,7 @@ final class ProactiveEventJobs {
     static final String DECLINED = "Event proposal declined. Nothing was run.";
     static final String EXPIRED = "Event proposal expired without an answer. Nothing was run.";
     static final String REVOKED = "This scheduled task was changed or switched off. Nothing was run.";
-    static final String STOPPED = "Stopped. Completed actions will not be automatically undone.";
+    static final String STOPPED = ProactiveEventBus.STOPPED;
     static final String SNOOZED = "Event proposal snoozed until %s. It will ask again then; nothing runs before you confirm.";
     final File tasks;
     interface Notifier { void dispatch(String taskId) throws Exception; }

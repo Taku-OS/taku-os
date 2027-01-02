@@ -241,7 +241,7 @@
  <string name="analysis_batch_done">Last batch completed (%1$d records)</string>
  <string name="analysis_stale">Result expired; queued records retained</string>
  <string name="analysis_backoff">Service unavailable; queue retained for retry</string>
- <string name="observation_description">After you enable capture and choose apps, readable page text is saved automatically when the page settles. Locked screens, protected windows, passwords, and editable input are excluded. Model analysis uses on-device Magpie. You can pause capture or delete memories at any time.</string>
+ <string name="observation_description">After you enable capture and choose apps, readable page text is saved automatically when the page settles. Locked screens, protected windows, passwords, and editable input are excluded. Model analysis uses on-device Magpie. Separately, for each app you turn on under synced saves, tapping its save button keeps the item\'s title and link. You can pause capture or delete memories at any time.</string>
  <string name="error_model_id_too_long">Model identifier is too long</string>
  <string name="error_too_many_sources">Too many source apps</string>
  <string name="error_invalid_source">Invalid app package name</string>

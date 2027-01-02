@@ -10,7 +10,6 @@ import android.view.accessibility.AccessibilityWindowInfo;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.regex.Pattern;
 
 record ScreenSource(String packageName, String label, String url, int windowId, List<String> webText,
@@ -18,10 +17,6 @@ record ScreenSource(String packageName, String label, String url, int windowId, 
     record Post(String handle, String text) {}
     static final ScreenSource UNKNOWN = new ScreenSource("", "Unknown source", null, -1, List.of(), null);
     private static final Pattern X_HANDLE = Pattern.compile("@[A-Za-z0-9_]{1,15}");
-    private static final Map<String, List<String>> ADDRESS_BARS = Map.of(
-            "com.android.chrome", List.of("url_bar"),
-            "org.chromium.chrome", List.of("url_bar"),
-            "org.lineageos.jelly", List.of("autoCompleteTextView"));
 
     static ScreenSource read(AccessibilityService service, boolean includeUrl) {
         return read(service, includeUrl, false);
@@ -147,15 +142,9 @@ record ScreenSource(String packageName, String label, String url, int windowId, 
     }
 
     private static String url(AccessibilityNodeInfo root, String pkg) {
-        for (String id : ADDRESS_BARS.getOrDefault(pkg, List.of())) {
-            for (var address : root.findAccessibilityNodeInfosByViewId(pkg + ":id/" + id)) {
-                if (!address.isVisibleToUser() || isPrivate(address) || address.isFocused() || address.getText() == null) continue;
-                String text = address.getText().toString().strip();
-                Uri parsed = Uri.parse(text);
-                if (("https".equals(parsed.getScheme()) || "http".equals(parsed.getScheme()))
-                        && parsed.getHost() != null && parsed.getUserInfo() == null) return text;
-            }
-        }
-        return null;
+        String id = BrowserAddress.viewId(pkg);
+        if (id == null) return null;
+        String address = BrowserAddress.committed(root.findAccessibilityNodeInfosByViewId(pkg + ":id/" + id));
+        return address == null || Uri.parse(address).getUserInfo() != null ? null : address;
     }
 }

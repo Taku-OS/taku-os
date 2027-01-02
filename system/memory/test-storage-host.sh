@@ -24,7 +24,7 @@ PRODUCT="$O/product/classes:$O/product/ort/classes.jar:$MARKDOWN_CP"
 "$JDK/bin/javac" -nowarn -cp "$PRODUCT:$LIBRARIES:$ANDROID_JAR" -d "$O/classes" \
  system/notebook/transfer/LibraryTransfer.java $M/tests/storage/org/agentos/*/*.java
 # One process per class: work a store leaves on its background threads must not reach the next class.
-for test in notebook.SensitiveTextTest notebook.NotebookStorageTest memory.MemoryStorageTest; do
+for test in notebook.SensitiveTextTest notebook.NotebookStorageTest memory.MemoryStorageTest memory.SaveSyncTest; do
  "$JDK/bin/java" --add-opens java.base/java.lang=ALL-UNNAMED --add-opens java.base/java.io=ALL-UNNAMED -cp "$O/classes:$PRODUCT:$LIBRARIES:$ANDROID_JAR" \
   org.junit.runner.JUnitCore "org.agentos.$test" > "$O/$test.log" 2>&1 || { grep -A 12 -E '^[0-9]+\) ' "$O/$test.log" >&2 || tail -n 40 "$O/$test.log" >&2; exit 1; }
  echo "$test: $(grep '^OK' "$O/$test.log")"
