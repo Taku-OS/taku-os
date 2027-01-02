@@ -98,6 +98,14 @@ class ImageToolingPathsTest(unittest.TestCase):
 
 
 class RequiredCheckTest(unittest.TestCase):
+    def test_verify_includes_both_routing_suites_on_every_pull_request(self):
+        self.assertEqual(trigger_paths('ci.yml', 'pull_request'), [])
+        workflow = (ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8')
+        self.assertRegex(workflow, r'run: python3 scripts/run-checks\.py --shard \$\{\{ matrix\.shard \}\}/\d+ verify\b')
+        commands = [command for _, command in RUN_CHECKS.commands(['verify'], ROOT)]
+        for suite in ('native-routing', 'agent-view-routing'):
+            self.assertIn(f'bash system/assistant/test-{suite}-host.sh', commands)
+
     def test_core_reports_the_verify_matrix_even_on_failure(self):
         text = (ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8')
         core = re.split(r'^  [\w-]+:', text.split('\n  core:\n', 1)[1], maxsplit=1, flags=re.M)[0]
